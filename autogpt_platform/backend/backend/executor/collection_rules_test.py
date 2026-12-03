@@ -67,9 +67,30 @@ async def test_an_unknown_failure_tells_the_owner_nothing_of_the_backend(
     db.rule_start_failed.assert_awaited_once_with("fire-1", "The run couldn't start")
 
 
-def _db(starts: list[RuleStart]) -> SimpleNamespace:
+async def test_a_date_rules_runs_start_like_any_rules(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    db = _db([], dated=[_start("fire-date")])
+    monkeypatch.setattr(
+        collection_rules, "get_database_manager_async_client", lambda: db
+    )
+    add = AsyncMock(return_value=SimpleNamespace(id="run-1"))
+    monkeypatch.setattr(collection_rules.execution_utils, "add_graph_execution", add)
+
+    assert await collection_rules.start_date_rule_runs() == 1
+
+    assert add.await_args.kwargs["trigger"] is ExecutionTrigger.COLLECTION
+    assert add.await_args.kwargs["trigger_ref"] == "fire-date"
+    db.rule_started.assert_awaited_once_with("fire-date", "run-1")
+    db.claim_rule_starts.assert_not_awaited()
+
+
+def _db(
+    starts: list[RuleStart], dated: list[RuleStart] | None = None
+) -> SimpleNamespace:
     return SimpleNamespace(
         claim_rule_starts=AsyncMock(return_value=starts),
+        claim_date_rule_starts=AsyncMock(return_value=dated or []),
         rule_started=AsyncMock(),
         rule_start_failed=AsyncMock(),
     )

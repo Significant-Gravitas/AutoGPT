@@ -149,7 +149,11 @@ from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH, normalize_schedule_n
 from backend.data.user import is_user_refused
 from backend.executor import schedule_events, schedule_skips
 from backend.executor import utils as execution_utils
-from backend.executor.collection_rules import RULE_DISPATCH_SECONDS, start_rule_runs
+from backend.executor.collection_rules import (
+    RULE_DISPATCH_SECONDS,
+    start_date_rule_runs,
+    start_rule_runs,
+)
 from backend.executor.jobstore import (
     WRITE_TIMEOUT,
     ResilientSQLAlchemyJobStore,
@@ -2403,6 +2407,11 @@ def run_collection_rules():
     run_async(start_rule_runs())
 
 
+def run_date_rules():
+    """Start the runs date rules owe the users whose morning it is."""
+    run_async(start_date_rule_runs())
+
+
 def purge_collection_trash():
     """Delete for good the collection rows deleted more than 30 days ago."""
 
@@ -3428,6 +3437,17 @@ class Scheduler(AppService):
                 id="run_collection_rules",
                 trigger="interval",
                 seconds=RULE_DISPATCH_SECONDS,
+                replace_existing=True,
+                max_instances=1,
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # DATE RULES — hourly, because "07:00 where the owner is" is a
+            # different UTC hour for each of them.
+            system_jobs.add_job(
+                run_date_rules,
+                CronTrigger.from_crontab("5 * * * *"),
+                id="run_date_rules",
                 replace_existing=True,
                 max_instances=1,
                 jobstore=Jobstores.EXECUTION.value,

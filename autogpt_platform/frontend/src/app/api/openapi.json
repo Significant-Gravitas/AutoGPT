@@ -26695,7 +26695,12 @@
           "name": { "type": "string", "title": "Name" },
           "event": {
             "type": "string",
-            "enum": ["row_added", "field_changed", "field_set_to"],
+            "enum": [
+              "row_added",
+              "field_changed",
+              "field_set_to",
+              "date_reached"
+            ],
             "title": "Event"
           },
           "field": {
@@ -26710,6 +26715,10 @@
               { "type": "null" }
             ],
             "title": "Value"
+          },
+          "days": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Days"
           },
           "library_agent_id": { "type": "string", "title": "Library Agent Id" },
           "workflow_name": { "type": "string", "title": "Workflow Name" },
@@ -41397,7 +41406,12 @@
           },
           "event": {
             "type": "string",
-            "enum": ["row_added", "field_changed", "field_set_to"],
+            "enum": [
+              "row_added",
+              "field_changed",
+              "field_set_to",
+              "date_reached"
+            ],
             "title": "Event"
           },
           "field": {
@@ -41412,6 +41426,13 @@
               { "type": "null" }
             ],
             "title": "Value"
+          },
+          "days": {
+            "anyOf": [
+              { "type": "integer", "maximum": 365.0, "minimum": -365.0 },
+              { "type": "null" }
+            ],
+            "title": "Days"
           },
           "workflow": { "type": "string", "minLength": 1, "title": "Workflow" },
           "inputs": {

@@ -8,8 +8,9 @@ over its caps pauses itself, and the changes it skips are not replayed.
 
 import uuid
 from collections import defaultdict
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from prisma.models import (
     CollectionRow,
@@ -23,8 +24,10 @@ from backend.data.db import query_raw_with_schema, transaction
 
 from . import files, history, links, rules
 from .fields import FieldSet, stored_fields
-from .model import IMPORTED, FieldType, RuleRan, rule_writer
+from .model import IMPORTED, Condition, FieldType, RowQuery, RuleRan, rule_writer
+from .query import Params, where_clause
 from .rule_model import (
+    DATE_RULE_HOUR,
     MAX_FAILED_STARTS,
     USER_HOURLY_RULE_RUNS,
     RuleCause,
@@ -75,10 +78,33 @@ async def claim_rule_starts(
             for rule in by_collection[change.collectionId]:
                 if rule.id in paused or not matches(rule, change):
                     continue
-                found = await _claim(tx, rule, change, now, paused)
+                assert change.rowId is not None
+                found = await _claim(
+                    tx, rule, change.rowId, change.id, change.depth + 1, now, paused
+                )
                 if found is not None:
                     claimed.append((*found, rule))
     # Read once committed: a link's other row is read outside the transaction.
+    return [
+        start.model_copy(update={"inputs": await _inputs(rule, row)})
+        for start, row, rule in claimed
+    ]
+
+
+async def claim_date_rule_starts(now: datetime | None = None) -> list[RuleStart]:
+    """The runs date rules start in their owners' mornings: one per row holding
+    the rule's date, and never twice for the same row and date."""
+    now = now or datetime.now(UTC)
+    due = await CollectionRule.prisma().find_many(
+        where={"event": "date_reached", "enabled": True, "pausedReason": None},
+        include={"User": True},
+        order={"createdAt": "asc"},
+    )
+    claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]] = []
+    for listed in due:
+        today = _morning(listed, now)
+        if today is not None:
+            claimed += await _claim_dated(listed.id, today, now)
     return [
         start.model_copy(update={"inputs": await _inputs(rule, row)})
         for start, row, rule in claimed
@@ -148,20 +174,100 @@ def matches(rule: CollectionRule, change: CollectionRowChange) -> bool:
     return rule.event == "field_changed" or _now_has(changed, rule.value)
 
 
+async def _claim_dated(
+    rule_id: str, today: date, now: datetime
+) -> list[tuple[RuleStart, CollectionRow, CollectionRule]]:
+    async with transaction() as tx:
+        # Locked, so a second pass waits and then sees this morning checked.
+        await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"CollectionRule" WHERE "id" = $1 FOR UPDATE',
+            rule_id,
+            client=tx,
+        )
+        rule = await CollectionRule.prisma(tx).find_unique(
+            where={"id": rule_id}, include={"Collection": True, "User": True}
+        )
+        if rule is None or rule.pausedReason or not rule.enabled:
+            return []
+        if _morning(rule, now) != today or rule.Collection is None:
+            return []
+        await CollectionRule.prisma(tx).update(
+            where={"id": rule.id}, data={"datesCheckedAt": now}
+        )
+        fields = FieldSet(stored_fields(rule.Collection.fields))
+        field = fields.find(rule.field or "")
+        if field is None or field.type is not FieldType.DATE:
+            await rules.pause(tx, rule, f"'{rule.field}' is no longer a date field")
+            return []
+        target = today - timedelta(days=rule.days or 0)
+        claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]] = []
+        paused: set[str] = set()
+        for row_id in await _rows_dated(tx, rule, fields, field.name, target):
+            found = await _claim(
+                tx, rule, row_id, f"date:{row_id}:{target}", 1, now, paused
+            )
+            if rule.id in paused:
+                break
+            if found is not None:
+                claimed.append((*found, rule))
+        return claimed
+
+
+def _morning(rule: CollectionRule, now: datetime) -> date | None:
+    """The owner's date, once their morning has come and if the rule wasn't
+    already checked on it."""
+    zone = _zone(rule.User.timezone if rule.User else "")
+    local = now.astimezone(zone)
+    if local.hour < DATE_RULE_HOUR:
+        return None
+    checked = rule.datesCheckedAt
+    if checked is not None and checked.astimezone(zone).date() >= local.date():
+        return None
+    return local.date()
+
+
+def _zone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except (ValueError, ZoneInfoNotFoundError):
+        return ZoneInfo("UTC")
+
+
+async def _rows_dated(
+    tx: Any, rule: CollectionRule, fields: FieldSet, field: str, day: date
+) -> list[str]:
+    params = Params(rule.userId, rule.collectionId)
+    query = RowQuery(
+        conditions=[Condition(field=field, op="is", value=day.isoformat())]
+    )
+    found = await query_raw_with_schema(
+        f'SELECT r."id" FROM {{schema_prefix}}"CollectionRow" r '
+        f"WHERE {where_clause(fields, query, params)} "
+        f'ORDER BY r."createdAt", r."id" LIMIT {params.add(CLAIM_BATCH)}',
+        *params.values,
+        client=tx,
+    )
+    return [r["id"] for r in found]
+
+
 async def _claim(
     tx: Any,
     rule: CollectionRule,
-    change: CollectionRowChange,
+    row_id: str,
+    change_key: str,
+    depth: int,
     now: datetime,
     paused: set[str],
 ) -> tuple[RuleStart, CollectionRow] | None:
+    """Claim *rule*'s run for the row once per *change_key*: a change's id, or
+    ``date:<row>:<day>`` for a date rule."""
     reason = await _over_cap(tx, rule, now)
     if reason is not None:
         await rules.pause(tx, rule, reason)
         paused.add(rule.id)
         return None
     row = await CollectionRow.prisma(tx).find_first(
-        where={"id": change.rowId, "userId": rule.userId}
+        where={"id": row_id, "userId": rule.userId}
     )
     if row is None:
         return None
@@ -174,9 +280,9 @@ async def _claim(
         now,
         rule.id,
         rule.userId,
-        change.id,
+        change_key,
         row.id,
-        change.depth + 1,
+        depth,
         client=tx,
     )
     if not claimed:

@@ -53,7 +53,9 @@ async def refresh_active(tx: Any, collection_id: str) -> None:
     await execute_raw_with_schema(
         'UPDATE {schema_prefix}"Collection" SET "activeRules" = (SELECT count(*) '
         'FROM {schema_prefix}"CollectionRule" WHERE "collectionId" = $1 '
-        'AND "enabled" AND "pausedReason" IS NULL) WHERE "id" = $1',
+        'AND "enabled" AND "pausedReason" IS NULL '
+        # A date rule waits for its morning pass, not for a row to change.
+        'AND "event" <> \'date_reached\') WHERE "id" = $1',
         collection_id,
         client=tx,
     )

@@ -524,10 +524,12 @@ def catalogue() -> dict[str, Any]:
             "delete_collection": "collection; asks the user first",
             "rules": "collection; its rules, and why any is paused",
             "set_rule": "collection, rule {name, event: row_added | field_changed "
-            "| field_set_to, field?, value?, workflow (library agent id), inputs "
-            "{workflow input: field or link_field.field}, hourly_cap?, daily_cap?}; "
-            "runs the workflow when a row changes; replaces the rule of the same "
-            "name; asks the user first",
+            "| field_set_to | date_reached, field?, value?, days? (date_reached: "
+            "days after the date, negative before), workflow (library agent id), "
+            "inputs {workflow input: field or link_field.field}, hourly_cap?, "
+            "daily_cap?}; runs the workflow when a row changes, or each morning for "
+            "rows on the date; replaces the rule of the same name; asks the user "
+            "first",
             "delete_rule": "collection, rule {name}; asks the user first",
         },
         "field_types": [t.value for t in FieldType],

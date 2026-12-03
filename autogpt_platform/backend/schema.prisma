@@ -1733,10 +1733,14 @@ model CollectionRule {
   User         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   name           String
-  // row_added, field_changed or field_set_to.
+  // row_added, field_changed, field_set_to or date_reached.
   event          String
   field          String?
   value          Json?
+  // date_reached: days after the date it runs, negative for before.
+  days           Int?
+  // date_reached: when the daily pass last looked at the rule.
+  datesCheckedAt DateTime?
   libraryAgentId String
   // Workflow input name -> the row's field, or link_field.field.
   inputs         Json     @default("{}")

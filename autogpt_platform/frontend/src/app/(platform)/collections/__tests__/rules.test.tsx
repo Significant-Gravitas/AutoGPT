@@ -89,7 +89,7 @@ interface Write {
   body: unknown;
 }
 
-function serve(writes: Write[]) {
+function serve(writes: Write[], rules: unknown[] = [WON, ADDED]) {
   server.use(
     http.get(`${API}/deals`, () =>
       HttpResponse.json({
@@ -100,7 +100,7 @@ function serve(writes: Write[]) {
     http.get(`${API}/deals/rows`, () =>
       HttpResponse.json({ rows: [], total: 0 }),
     ),
-    http.get(`${API}/deals/rules`, () => HttpResponse.json([WON, ADDED])),
+    http.get(`${API}/deals/rules`, () => HttpResponse.json(rules)),
     http.patch(`${API}/deals/rules/:ruleID`, async ({ request }) => {
       writes.push({
         method: "PATCH",
@@ -147,6 +147,29 @@ test("each rule says what runs it, how often it ran, and why it paused", async (
       .getByRole("switch", { name: "Rule Score new deals" })
       .getAttribute("aria-checked"),
   ).toBe("false");
+});
+
+test("a date rule says how far from the date it runs", async () => {
+  const dated = [-3, 0, 1].map((days) => ({
+    ...WON,
+    id: `rule-${days}`,
+    name: `Remind ${days}`,
+    event: "date_reached",
+    field: "close_date",
+    value: null,
+    days,
+  }));
+  serve([], dated);
+  render(<CollectionViewPage />);
+
+  const rules = within(await screen.findByRole("region", { name: "Rules" }));
+  expect(
+    await rules.findByText("3 days before close_date, run Send welcome pack"),
+  ).toBeDefined();
+  expect(rules.getByText("On close_date, run Send welcome pack")).toBeDefined();
+  expect(
+    rules.getByText("1 day after close_date, run Send welcome pack"),
+  ).toBeDefined();
 });
 
 test("switching a paused rule on unpauses it, and a rule can be deleted", async () => {
