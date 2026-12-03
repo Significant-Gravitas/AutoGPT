@@ -6335,6 +6335,47 @@ async def test_hidden_templates_reach_only_staff_and_their_cohort(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_hire_of_a_hidden_template_can_still_retry_its_setup(
+    server: SpinTestServer, test_user, monkeypatch
+):
+    """Losing the flag closes a template to new hires, not to a hire the user
+    already holds: re-hiring starts its failed setup again. An archived hire
+    of it is not revived."""
+    suffix = uuid.uuid4().hex[:8]
+    draft = await _template(f"Dana {suffix}", isDraft=True)
+    on = {Flag.EXPERT_DRAFTS.value}
+    spawn = MagicMock(side_effect=lambda coro, name: coro.close())
+    monkeypatch.setattr(experts_db, "spawn_background_task", spawn)
+
+    with patch.object(
+        visibility,
+        "is_flag_key_enabled",
+        AsyncMock(side_effect=lambda key, user_id: key in on),
+    ):
+        hired = await experts_db.hire_expert(test_user.id, draft.id, None)
+        await prisma.models.Expert.prisma().update(
+            where={"id": hired.expert.id},
+            data={"setupStatus": prisma.enums.ExpertSetupStatus.FAILED},
+        )
+        on.clear()
+        spawn.reset_mock()
+
+        # Kills: checking the template's visibility before the user's own hire.
+        retried = await experts_db.hire_expert(test_user.id, draft.id, None)
+        assert retried.expert.id == hired.expert.id
+        assert [c.kwargs["name"] for c in spawn.call_args_list] == [
+            f"hire-setup-{hired.expert.id}"
+        ]
+
+        await prisma.models.Expert.prisma().update(
+            where={"id": hired.expert.id}, data={"isArchived": True}
+        )
+        # Kills: a hidden template reviving an archived hire.
+        with pytest.raises(experts_db.ExpertTemplateNotFoundError):
+            await experts_db.hire_expert(test_user.id, draft.id, None)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_list_templates_filters_by_category(server: SpinTestServer):
     """A category chip narrows the roster, and never widens it: an expert
     filed under another category must not surface under an unrelated chip."""

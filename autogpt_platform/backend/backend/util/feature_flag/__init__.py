@@ -666,9 +666,11 @@ async def evaluate_feature_flag(
 async def is_flag_key_enabled(flag_key: str, user_id: str) -> bool:
     """:func:`is_feature_enabled` for a key that comes from data rather than
     from ``Flag``, such as a roster expert's access flag; off unless PostHog
-    serves it as true."""
-    enabled, _ = await _evaluate_boolean_flag(flag_key, user_id)
-    return enabled
+    serves it as true for this user or an override sets it. A read made
+    without the user's details, after a failed lookup, is off too: a flag
+    served to everyone but some users would otherwise let them in."""
+    enabled, authoritative = await _evaluate_boolean_flag(flag_key, user_id)
+    return enabled and authoritative
 
 
 async def _evaluate_boolean_flag(

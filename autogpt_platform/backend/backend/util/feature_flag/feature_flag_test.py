@@ -919,6 +919,18 @@ class TestFlagKeyFromData:
         monkeypatch.setenv("FORCE_FLAG_EXPERT_BETA", "true")
         assert await is_flag_key_enabled("expert-beta", "u-1") is True
 
+    @pytest.mark.asyncio
+    async def test_a_degraded_user_context_is_off(self, posthog_client, mocker):
+        """A failed user lookup still gets PostHog's answer, for a user without
+        the targeted details: a flag served to everyone but some users would
+        let them see a restricted expert."""
+        mocker.patch(
+            "backend.util.feature_flag._fetch_user_context_status",
+            return_value=(_UserContext(key="u-1", anonymous=True), False),
+        )
+        posthog_client.get_feature_flag_result.return_value = served(True)
+        assert await is_flag_key_enabled("expert-beta", "u-1") is False
+
 
 class TestRequestAttributes:
     """Facts known only per request (the visitor's country) reach targeting."""

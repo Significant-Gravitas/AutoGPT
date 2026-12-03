@@ -428,12 +428,19 @@ async def get_template(template_id: str, user_id: str | None = None) -> Expert |
 async def _visible_template(
     template_id: str, user_id: str | None, include: prisma.types.ExpertInclude
 ) -> prisma.models.Expert | None:
-    row = await prisma.models.Expert.prisma().find_first(
-        where={"id": template_id, **TEMPLATE_ROWS}, include=include
-    )
+    row = await _template_row(template_id, include)
     if row is None or not await template_visible(row.isDraft, row.accessFlag, user_id):
         return None
     return row
+
+
+async def _template_row(
+    template_id: str, include: prisma.types.ExpertInclude
+) -> prisma.models.Expert | None:
+    """One live template, hidden or not: callers filter it."""
+    return await prisma.models.Expert.prisma().find_first(
+        where={"id": template_id, **TEMPLATE_ROWS}, include=include
+    )
 
 
 def _template_where(
@@ -1148,9 +1155,14 @@ async def _hire_expert_impl(
     surface: HireSurface | None,
     via: HireVia | None = None,
 ) -> HireResult:
-    template = await _visible_template(template_id, user_id, _WORKFLOW_INCLUDE)
+    template = await _template_row(template_id, _WORKFLOW_INCLUDE)
     if template is None:
         raise ExpertTemplateNotFoundError(template_id)
+    # A template the user may not see takes no new hire, but a hire of it they
+    # already hold can still start its failed setup again.
+    held_only = not await template_visible(
+        template.isDraft, template.accessFlag, user_id
+    )
 
     # Copy the plain description, never the template's sample envelope: a hire
     # that skips the voice pick must not leave raw JSON in the prompt, and the
@@ -1183,12 +1195,16 @@ async def _hire_expert_impl(
     create_data["setupStartedAt"] = datetime.now(UTC)
 
     try:
-        expert, state = await _reserve_hired_expert(user_id, template_id, create_data)
+        expert, state = await _reserve_hired_expert(
+            user_id, template_id, create_data, held_only=held_only
+        )
     except prisma.errors.UniqueViolationError:
         # A caller running older code may not participate in the advisory lock.
         # Retry after the failed transaction so its winning row is handled by
         # the same capacity-aware path.
-        expert, state = await _reserve_hired_expert(user_id, template_id, create_data)
+        expert, state = await _reserve_hired_expert(
+            user_id, template_id, create_data, held_only=held_only
+        )
 
     if state == "revived":
         # Resuming the revived expert's schedules resumes its memory crons.
@@ -1405,12 +1421,16 @@ async def _reserve_hired_expert(
     user_id: str,
     template_id: str,
     create_data: prisma.types.ExpertCreateInput,
+    *,
+    held_only: bool = False,
 ) -> tuple[prisma.models.Expert, Literal["existing", "revived", "created"]]:
     """Atomically get, revive, or create one hired expert.
 
     Hires share the same per-user lock and active-team capacity check as
     raised experts. An idempotent retry of an already-active hire does not
-    consume capacity, while reviving an archived hire does.
+    consume capacity, while reviving an archived hire does. With *held_only*,
+    for a template the user may no longer see, only their active hire comes
+    back; reviving or creating one is refused as if the template were gone.
     """
     async with transaction() as tx:
         await _lock_expert_creation(tx, user_id)
@@ -1426,6 +1446,8 @@ async def _reserve_hired_expert(
                 raise ExpertNotFoundError(existing.id)
             if not existing.isArchived:
                 return existing, "existing"
+            if held_only:
+                raise ExpertTemplateNotFoundError(template_id)
             await _ensure_active_expert_capacity(tx, user_id)
             revived = await tx.expert.update(
                 where={"id": existing.id},
@@ -1436,6 +1458,8 @@ async def _reserve_hired_expert(
                 raise ExpertNotFoundError(existing.id)
             return revived, "revived"
 
+        if held_only:
+            raise ExpertTemplateNotFoundError(template_id)
         await _ensure_active_expert_capacity(tx, user_id)
         created = await tx.expert.create(
             data=create_data,
