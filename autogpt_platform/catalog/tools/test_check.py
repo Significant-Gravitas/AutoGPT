@@ -32,6 +32,14 @@ class ApprovalWaitTests(unittest.TestCase):
             1,
         )
 
+    def test_a_typographic_apostrophe_reads_as_a_straight_one(self):
+        for text in (
+            "Wait for the owner's approval before acting.",
+            "Wait for the owner\u2019s approval before acting.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(len(self.errors(bio=text)), 1)
+
     def test_who_decides_and_what_the_expert_does_are_allowed(self):
         allowed = (
             "Never commit the team to a date the decision maker has not approved. "

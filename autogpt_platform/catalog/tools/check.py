@@ -322,8 +322,10 @@ def _check_expert(
         _check_routines(label, data["routines"], errors)
 
     for where, text in _roster_text(data):
-        # A literal block keeps its line breaks, which can fall mid-phrase.
-        for match in _APPROVAL_WAIT_RE.finditer(" ".join(text.split())):
+        # A literal block keeps its line breaks, which can fall mid-phrase,
+        # and a typographic apostrophe reads the same as a straight one.
+        flat = " ".join(text.split()).replace("\u2019", "'")
+        for match in _APPROVAL_WAIT_RE.finditer(flat):
             errors.append(f"{label}: {where} '{match.group(0)}' {APPROVAL_WAIT_HINT}")
 
     if "skills" in data:
