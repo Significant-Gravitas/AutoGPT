@@ -26,6 +26,7 @@ called via dispatch from `install_autostart()` / `uninstall_autostart()`.
 from __future__ import annotations
 
 import csv
+import html
 import os
 import platform as _platform
 import re
@@ -39,7 +40,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.sax.saxutils import escape as _xml_escape
 
-from . import platform_info
+from . import packaged, platform_info
 from .fsops import temporary_sibling
 from .supervise import SUPERVISE_OPTION
 
@@ -175,8 +176,11 @@ def resolve_shim_command() -> tuple[str, ...]:
 
     Prefer the `autogpt-shim` console script on PATH, then the one beside
     this interpreter (a pipx or venv install run by absolute path), then
-    `python -m autogpt_local_executor`.
+    `python -m autogpt_local_executor`. A packaged shim is its own command
+    (_packaged_shim).
     """
+    if packaged.is_packaged():
+        return (_packaged_shim(),)
     found = shutil.which("autogpt-shim") or shutil.which(
         "autogpt-shim", path=str(Path(sys.executable).parent)
     )
@@ -184,7 +188,52 @@ def resolve_shim_command() -> tuple[str, ...]:
         # A relative PATH entry gives a relative path, which a service
         # started from another working directory couldn't run.
         return (_absolute_as_given(found),)
-    return (sys.executable, "-m", "autogpt_local_executor")
+    return tuple(packaged.shim_command())
+
+
+def _packaged_shim() -> str:
+    """The packaged shim that is running, by the path a service should
+    start it with.
+
+    That is the `autogpt-shim` on PATH when it is this same file: a link an
+    installer keeps to the build's folder, which it moves to the next
+    build's at an update, where the file's own path names one build. An
+    `autogpt-shim` on PATH that is another program (an earlier install on a
+    Python, say) is not the one the person ran `install` with, so the
+    running file's own path is used.
+
+    The link is looked for where the install script puts it as well
+    (INSTALLER_LINK), on PATH or not: straight after a first install the
+    terminal that ran the script doesn't have that folder on PATH yet, and
+    a person who runs the shim there by its full path would otherwise get
+    a service that names one build's folder, which an update or two later
+    is gone."""
+    for candidate in (shutil.which("autogpt-shim"), _installer_link()):
+        if not candidate:
+            continue
+        try:
+            if os.path.samefile(candidate, sys.executable):
+                return _absolute_as_given(candidate)
+        except OSError:
+            pass
+    return sys.executable
+
+
+# Where the setup card's install script links the command on macOS and
+# Linux (frontend/public/local-pc/install.sh), under the home folder. On
+# Windows the script keeps the program in one folder that never moves, so
+# the running file's own path is already the one that lasts.
+INSTALLER_LINK = (".local", "bin", "autogpt-shim")
+
+
+def _installer_link() -> str | None:
+    if sys.platform == "win32":
+        return None
+    try:
+        return str(Path.home().joinpath(*INSTALLER_LINK))
+    except RuntimeError:
+        # No home folder to be found for this account.
+        return None
 
 
 def default_stdout_log() -> Path:
@@ -310,6 +359,91 @@ def write_windows_task_xml(
     return _write_atomic(
         target, render_template("taskscheduler.xml.template", ctx), encoding="utf-16"
     )
+
+
+# ── What an installed entry starts ───────────────────────────────────────────
+
+
+def split_command_line(line: str) -> list[str]:
+    """The arguments in a Windows command line, by the rules
+    `subprocess.list2cmdline` writes them with (the C runtime's): a quote
+    opens and closes an argument that has spaces, 2n backslashes before a
+    quote are n backslashes, and 2n+1 are n and the quote itself."""
+    arguments: list[str] = []
+    current: list[str] = []
+    quoted = started = False
+    backslashes = 0
+    for character in line:
+        if character == "\\":
+            backslashes += 1
+            started = True
+            continue
+        if character == '"':
+            current.append("\\" * (backslashes // 2))
+            if backslashes % 2:
+                current.append('"')
+            else:
+                quoted = not quoted
+            backslashes = 0
+            started = True
+            continue
+        current.append("\\" * backslashes)
+        backslashes = 0
+        if character in " \t" and not quoted:
+            if started:
+                arguments.append("".join(current))
+            current, started = [], False
+            continue
+        current.append(character)
+        started = True
+    current.append("\\" * backslashes)
+    if started:
+        arguments.append("".join(current))
+    return arguments
+
+
+def autostart_arguments(
+    *,
+    home: Path | None = None,
+    platform_name: str | None = None,
+    run: CommandRunner | None = None,
+) -> list[str] | None:
+    """What the autostart service starts the shim with, after the program
+    itself: the options `install` was given, then `start`. They say which
+    AutoGPT the service connects this computer to. None where there is no
+    service.
+
+    On Windows this is read from the task that is registered, which is
+    what the next login starts, and not from the copy of its XML that
+    `install` keeps beside the shim: a task registered for another address
+    whose copy was gone was taken for no service at all.
+
+    ValueError where the command can't be read: Task Scheduler couldn't be
+    asked, the task is not one `install` wrote, or the OS is one whose
+    entry is not read here yet (only Windows has a program that asks)."""
+    plat = platform_name or _current_platform_for_install()
+    if plat == "windows":
+        return _registered_task_arguments(run or run_command)
+    if not target_path_for(plat, home).is_file():
+        return None
+    raise ValueError(f"the autostart entry's command is not read on {plat}")
+
+
+def _registered_task_arguments(run: CommandRunner) -> list[str] | None:
+    seen = run(["schtasks", "/Query", "/TN", TASKSCHED_TASK_NAME, "/XML"], _ASK_SECONDS)
+    if seen.failure is not None:
+        raise ValueError(f"Task Scheduler could not be asked: {seen.failure}")
+    if not seen.succeeded:
+        # None that this account sees. (schtasks exits 1 for every failure
+        # and words them in the system's language: _stop_scheduled_task.)
+        return None
+    found = re.findall(r"<Arguments>(.*?)</Arguments>", seen.output, flags=re.DOTALL)
+    if len(found) != 1:
+        raise ValueError(f"the task {TASKSCHED_TASK_NAME} names no command, or more than one")
+    # However Task Scheduler wrote it out: a quote as itself, as `&quot;`
+    # or by its number. `install` writes only `&amp;`, `&lt;` and `&gt;`,
+    # but what is read here is Windows' own copy of the task.
+    return split_command_line(html.unescape(found[0]))
 
 
 # ── Status / uninstall helpers ───────────────────────────────────────────────
@@ -557,6 +691,9 @@ def run_command(argv: Sequence[str], timeout: float) -> CommandResult:
             stderr=subprocess.STDOUT,
             timeout=timeout,
             check=False,
+            # No console window for it when the tray program asks, which
+            # has no console of its own for schtasks to use (Windows).
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except FileNotFoundError:
         return CommandResult(None, failure=f"`{argv[0]}` was not found on PATH")

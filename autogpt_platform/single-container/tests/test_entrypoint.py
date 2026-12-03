@@ -118,8 +118,65 @@ class AccountRegistrationTest(unittest.TestCase):
         self.assertIn("account registration is closed", result.stdout)
         self.assertTrue(result.stdout.endswith("false\n"))
 
+    def test_allowlist_limits_signup(self) -> None:
+        result = self._configure(
+            "https://autogpt.example.com",
+            signup_allowlist="owner@example.com",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("account registration is limited", result.stdout)
+        self.assertNotIn("open account registration is enabled", result.stdout)
+        self.assertTrue(result.stdout.endswith("true\n"))
+
+    def test_blank_allowlist_leaves_signup_open(self) -> None:
+        result = self._configure(
+            "https://autogpt.example.com", signup_allowlist=" , "
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("open account registration is enabled", result.stdout)
+        self.assertNotIn("account registration is limited", result.stdout)
+        self.assertTrue(result.stdout.endswith("true\n"))
+
+    def test_unicode_whitespace_allowlist_leaves_signup_open(self) -> None:
+        # The frontend trims entries with JavaScript's trim(), which also strips
+        # no-break spaces and the byte-order mark.
+        for locale in (None, "C.UTF-8"):
+            with self.subTest(locale=locale):
+                result = self._configure(
+                    "https://autogpt.example.com",
+                    signup_allowlist="﻿,  ,　",
+                    locale=locale,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("open account registration is enabled", result.stdout)
+                self.assertNotIn("account registration is limited", result.stdout)
+                self.assertTrue(result.stdout.endswith("true\n"))
+
+    def test_padded_allowlist_entry_limits_signup(self) -> None:
+        result = self._configure(
+            "https://autogpt.example.com",
+            signup_allowlist=" owner@example.com﻿",
+            locale="C.UTF-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("account registration is limited", result.stdout)
+
+    def test_closed_signup_ignores_allowlist(self) -> None:
+        result = self._configure(
+            "http://localhost:3000",
+            allow_new_accounts="false",
+            signup_allowlist="owner@example.com",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("account registration is closed", result.stdout)
+        self.assertTrue(result.stdout.endswith("false\n"))
+
     def _configure(
-        self, public_url: str, allow_new_accounts: str | None = None
+        self,
+        public_url: str,
+        allow_new_accounts: str | None = None,
+        signup_allowlist: str | None = None,
+        locale: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         environment = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -128,6 +185,10 @@ class AccountRegistrationTest(unittest.TestCase):
         }
         if allow_new_accounts is not None:
             environment["AUTH_ALLOW_NEW_ACCOUNTS"] = allow_new_accounts
+        if signup_allowlist is not None:
+            environment["AUTH_SIGNUP_ALLOWLIST"] = signup_allowlist
+        if locale is not None:
+            environment["LC_ALL"] = locale
         return subprocess.run(
             [
                 "bash",
