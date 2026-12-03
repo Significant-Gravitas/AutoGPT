@@ -122,8 +122,8 @@ class PostToXBlock(Block):
             disabled=True,
             id="9e8f844e-b4a5-4b25-80f2-9e1dd7d67625",
             description="Post to X / Twitter using Ayrshare",
-            # How the builder titles it; read off the class name it would be
-            # "Post To XBlock".
+            # The builder's title for it; read off the class name it would be
+            # "Post To XBlock" in messages.
             display_name="Post To X",
             categories={BlockCategory.SOCIAL},
             block_type=BlockType.AYRSHARE,
