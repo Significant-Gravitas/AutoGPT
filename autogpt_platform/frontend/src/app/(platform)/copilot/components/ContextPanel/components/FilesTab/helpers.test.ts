@@ -172,7 +172,7 @@ describe("downloadFilesAsZip", () => {
   test("does not save an archive if every file fails", async () => {
     const save = vi.fn();
     await expect(
-      downloadFilesAsZip([{ id: "missing" }], {
+      downloadFilesAsZip([{ id: "missing", name: "missing.txt" }], {
         fetchImpl: async () => {
           throw new Error("Network failure");
         },
