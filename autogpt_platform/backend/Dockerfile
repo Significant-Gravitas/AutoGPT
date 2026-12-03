@@ -209,6 +209,10 @@ COPY --from=docs-filter /docs /app/docs
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root
 
+# The skills catalog publish-skills-catalog publishes, last so an edit to it
+# rebuilds only this layer.
+COPY autogpt_platform/catalog /app/autogpt_platform/catalog
+
 ENV PORT=8000
 
 # The commit Sentry reports as the release. Declared after every layer so a new

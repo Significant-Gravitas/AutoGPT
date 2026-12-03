@@ -1,9 +1,8 @@
 """The shipped expert roster, for tests that assert on its content.
 
-The roster lives in the skills catalog (``experts/*.yml`` in
-``Significant-Gravitas/skills-catalog``), a separate repository. It is read
-from ``SKILLS_CATALOG_PATH`` or a cached download of the configured ref, so a
-run that cannot reach it skips the roster-content tests instead of erroring.
+The roster lives in the skills catalog (``autogpt_platform/catalog/experts``).
+A run pointed at a catalog it cannot read (``SKILLS_CATALOG_PATH`` or a
+configured ref) skips the roster-content tests instead of erroring.
 """
 
 import httpx
