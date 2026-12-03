@@ -268,6 +268,17 @@ class CodeGenerationBlock(Block):
         CodexModel.GPT5_6_LUNA: (1.0, 6.0),
         CodexModel.GPT5_3_CODEX: (1.75, 14.0),
     }
+    # OpenAI bills a request whose prompt is over 272K input tokens at a
+    # higher long-context rate (developers.openai.com pricing, 2026-12-02).
+    # A model missing here keeps its rate: gpt-5.6-luna's ($1/$6) already
+    # covers its $0.40/$1.80 long-context price, and gpt-5.3-codex's window
+    # is 400K with no long-context price listed. Add one with any new
+    # 1M-window model whose rate is below its long-context price.
+    _LONG_CONTEXT_INPUT_TOKENS: ClassVar[int] = 272_000
+    _MODEL_LONG_CONTEXT_USD_PER_1M: ClassVar[dict[CodexModel, tuple[float, float]]] = {
+        CodexModel.GPT5_6_SOL: (10.0, 45.0),
+        CodexModel.GPT5_6_TERRA: (4.0, 18.0),
+    }
 
     def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
         if input_data.get("transport") not in (
@@ -296,6 +307,10 @@ class CodeGenerationBlock(Block):
         output_tokens: int,
     ) -> float:
         input_rate, output_rate = cls._MODEL_USD_PER_1M[model]
+        if input_tokens > cls._LONG_CONTEXT_INPUT_TOKENS:
+            input_rate, output_rate = cls._MODEL_LONG_CONTEXT_USD_PER_1M.get(
+                model, (input_rate, output_rate)
+            )
         return (input_tokens * input_rate + output_tokens * output_rate) / 1_000_000
 
     async def call_codex(

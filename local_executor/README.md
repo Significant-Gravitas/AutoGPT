@@ -219,8 +219,11 @@ neither: it keeps its sign-in to be tried again, and the steps after this
 one take away the command that tries it.
 
 `autogpt-shim uninstall` stops the autostart service and removes its entry,
-if you set one up. Stop a shim you started yourself as well. Then remove the
-install. One the script made, on macOS and Linux:
+if you set one up. Stop a shim you started yourself as well. On Windows, if
+you used the tray program, turn **Start at login** off in its menu and
+choose **Quit**: the entry is the tray program's own, which `uninstall`
+leaves, and Windows won't remove a folder a program runs from. Then remove
+the install. One the script made, on macOS and Linux:
 
 ```bash
 rm -f ~/.local/bin/autogpt-shim
@@ -321,6 +324,67 @@ autogpt-shim \
 # refuses this flag with EX_CONFIG because capture + interpretation aren't yet
 # safe to expose end to end.
 ```
+
+### In the tray (Windows)
+
+On Windows the download holds a second program, `autogpt-tray.exe`, beside
+`autogpt-shim.exe`. It puts an icon in the notification area that shows
+whether this computer is connected, and when a chat is using it, and it
+runs the connection from a menu: no terminal stays open.
+
+```powershell
+& "$env:LOCALAPPDATA\autogpt-local-executor\autogpt-shim\autogpt-tray.exe"
+```
+
+It takes `--config`, `--platform-url` and `--platform-oauth-url`, as
+`autogpt-shim` does, for a platform other than the hosted one. A
+configuration that names one chat's session (`session_id`) is not run
+from the tray, which could neither show nor pause it: the tray program
+says a setting keeps it from starting. Use `autogpt-shim start` for that.
+
+| Icon | Means |
+|---|---|
+| Green disc | Connected. |
+| Grey ring | Not connected: not signed in, connecting, or stopped. The tooltip and the menu's first line say which, and why. |
+| Amber disc with two bars | Paused. |
+| Red disc with a white centre | A chat is using this computer: one of its requests is being handled, or was in the last ten seconds. |
+
+The menu has **Sign in** or **Sign out** (the browser opens, as for
+`autogpt-shim auth`), **Pause** or **Resume**, **Computer use** (asks
+before it is turned on, and starts the connection again with it),
+**Open logs**, **Start at login** and **Quit**. Quit stops the connection
+the tray program started, too, and whatever a chat still had running. An
+app that was opened on this computer for you stays open. The shell stays a
+command-line setting: the menu has no entry for it. Where computer use is
+on in the config file or the environment, its entry is ticked and can't be
+turned off from the menu.
+
+The tray program runs `autogpt-shim start` itself, with no window, and
+starts it again when it exits to be started again. So it is the tray
+program or the autostart service, never both:
+
+- When the tray program starts, it stops and removes a task that
+  `autogpt-shim install` set up, and turns its own **Start at login** on
+  in the task's place. Start at login is an entry of your account's own
+  (Task Manager lists it under Startup apps), which starts the tray
+  program, and with it the connection. A task that was installed for
+  another AutoGPT address (`install` with `--platform-url` or `--config`,
+  for a platform of your own) is not this program's to replace, and stays.
+- While a daemon you started another way has the connection (a terminal's
+  `autogpt-shim start`), the tray program starts none: it shows that
+  daemon's state, and its Pause works on it. Computer use shows what that
+  daemon runs with and can't be changed from the menu, and Quit leaves it
+  running: stop it where you started it.
+- A second `autogpt-tray.exe` does nothing and exits: one runs for an
+  account. `autogpt-tray.exe --quit` asks the one that runs to quit.
+
+To go back to the service, turn Start at login off in the menu, quit, and
+run `autogpt-shim install`. Before [updating](#updating), quit the tray
+program: Windows won't replace a folder a program runs from.
+[Removing it](#removing-it) says what to do first.
+
+macOS and Linux have no tray program yet: run `autogpt-shim start` there,
+or set up the autostart service.
 
 ### For development
 

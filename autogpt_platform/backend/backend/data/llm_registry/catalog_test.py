@@ -22,7 +22,7 @@ from backend.blocks.llm import (
 from backend.data.block_cost_config import BLOCK_COSTS, MODEL_COST, TOKEN_COST
 from backend.data.llm_registry import llm_models
 from backend.data.llm_registry.catalog import get_catalog
-from backend.data.llm_registry.catalog_model import CATALOG_SCHEMA_VERSION
+from backend.data.llm_registry.catalog_model import CATALOG_SCHEMA_VERSION, CatalogModel
 from backend.data.llm_registry.llm_models import retired_model_fallback
 
 CATALOG = get_catalog()
@@ -182,12 +182,29 @@ def test_models_their_provider_shuts_down_are_switched_off(
     assert retired_model_fallback(slug) == LLMModel(replacement)
 
 
-# Models shut down with their provider's whole service, so their fallback is
-# another provider's model. Read 2026-12-02: Vercel's v0 Model API route
+# Models shut down with their provider's whole service, or for every account
+# without a contract, so their fallback is another provider's model. Read
+# 2026-12-01: Meta closed the Llama API public preview (api.llama.com) on
+# 2026-07-06, https://www.promptfoo.dev/docs/providers/llamaApi/; Groq's
+# https://console.groq.com/docs/deprecations dates its two Llama models'
+# shutdown 2026-08-16 for free and developer accounts. Each fallback is
+# Meta's current Muse Ember on OpenRouter, billed at the cost OpenRouter
+# reports. Read 2026-12-02 from OpenRouter's model API: Ember $0.10/$0.50 per
+# 1M against Llama 4 Scout's $0.10/$0.30 and Maverick's $0.35/$1.00, and an
+# Artificial Analysis Intelligence Index of 36.1 (Maverick's was 18 at its
+# release, per DataCamp). Ember always reasons, at max effort unless asked for
+# less ("minimal" is its least).
+# Read 2026-12-02: Vercel's v0 Model API route
 # (https://api.v0.dev/v1/chat/completions) returns 404 and its docs page is
 # gone. v0's MD models go to Claude Sonnet 5.5 and its LG model to Claude
 # Opus 5.5, Anthropic's current mid and top tiers.
 SHUT_DOWN_WITH_THEIR_PROVIDER: dict[str, str] = {
+    "Llama-4-Maverick-17B-128E-Instruct-FP8": "meta/muse-ember",
+    "Llama-4-Scout-17B-16E-Instruct-FP8": "meta/muse-ember",
+    "Llama-3.3-70B-Instruct": "meta/muse-ember",
+    "Llama-3.3-8B-Instruct": "meta/muse-ember",
+    "llama-3.3-70b-versatile": "meta/muse-ember",
+    "llama-3.1-8b-instant": "meta/muse-ember",
     "v0-1.0-md": "claude-sonnet-5-5",
     "v0-1.5-md": "claude-sonnet-5-5",
     "v0-1.5-lg": "claude-opus-5-5",
@@ -398,6 +415,87 @@ def test_deepseek_chat_display_rate_tracks_openrouter():
     }
 
 
+@pytest.mark.parametrize(
+    "slug, credits, long_context_usd",
+    [
+        ("gpt-5.6-sol", (750.0, 4500.0), (10.0, 45.0)),
+        ("gpt-5.6-terra", (375.0, 2250.0), (4.0, 18.0)),
+    ],
+)
+def test_gpt5_6_prompts_stop_where_their_rate_bills_below_cost(
+    slug, credits, long_context_usd
+):
+    """OpenAI bills a GPT-5.6 Sol or Terra prompt over 272K input tokens at
+    its long-context rate (pricing page, read 2026-12-02), above the
+    catalog's input credits, so the blocks send at most 272K. The window
+    and the credits themselves stay as they are."""
+    model = LLMModel(slug)
+    rate = TOKEN_COST[model]
+    assert (rate.input, rate.output) == credits
+    assert rate.input < long_context_usd[0] * 100
+    assert model.max_input_tokens == 272000
+    assert model.context_window == 1050000
+
+
+def test_input_price_step_leaves_otto_compaction_alone():
+    """Otto's routes bill what the provider reports, so its history
+    compaction still works from the real 1.05M window."""
+    from backend.util.prompt import get_compression_target
+
+    assert get_compression_target("gpt-5.6-terra") == 1050000 - 60000
+
+
+def test_max_input_tokens_cannot_exceed_the_window():
+    entry = next(m for m in CATALOG.models if m.slug == "gpt-5.6-terra")
+    with pytest.raises(ValueError, match="max_input_tokens"):
+        CatalogModel.model_validate(entry.model_dump() | {"context_window": 200000})
+
+
+# OpenAI models whose list price has no long-context step (developers.openai
+# .com pricing page, read 2026-12-02), so one flat rate covers their whole
+# window. Every other OpenAI model bills prompts over 272K input tokens at a
+# higher rate the catalog can't express. Disabled models count too: stored
+# graphs can still run on one until its shutdown date.
+_OPENAI_FLAT_PRICED_OVER_272K = {
+    "gpt-4.1-2025-04-14",
+    "gpt-4.1-mini-2025-04-14",
+    "gpt-4.1-nano",
+    "gpt-5-2025-08-07",
+    "gpt-5-chat-latest",
+    "gpt-5-mini-2025-08-07",
+    "gpt-5-nano-2025-08-07",
+    "gpt-5-pro",
+    "gpt-5.1-2025-11-13",
+    "gpt-5.1-codex",
+    "gpt-5.2-2025-12-11",
+    "gpt-5.2-pro",
+    "gpt-5.3-codex",
+    "gpt-5.4-mini-2026-03-17",
+    "gpt-5.4-nano-2026-03-17",
+}
+# OpenAI prices these above 272K too, but their catalog credits already
+# cover the long-context price, so a longer prompt still bills above cost.
+# gpt-5.6-luna: 150/900 credits per 1M against OpenAI's $0.40/$1.80.
+_OPENAI_LONG_CONTEXT_COVERED = {"gpt-5.6-luna"}
+
+
+def test_openai_prompts_stop_at_the_272k_price_step():
+    """A direct OpenAI model bills our credits at its up-to-272K rate, so a
+    block sending a prompt past 272K would bill it below what OpenAI
+    charges. A long-window model needs max_input_tokens at 272K, or goes on
+    an allowlist only when OpenAI's pricing page shows no long-context rate
+    for it, or its credits cover that rate."""
+    over = sorted(
+        m.slug
+        for m in CATALOG.models
+        if m.provider == "openai"
+        and (m.max_input_tokens or m.context_window) > 272000
+        and m.slug not in _OPENAI_FLAT_PRICED_OVER_272K
+        and m.slug not in _OPENAI_LONG_CONTEXT_COVERED
+    )
+    assert over == []
+
+
 def test_claude_sonnet_5_bills_at_authored_rates():
     """Sonnet 5 bills credits set against a $3/$15 sticker (Anthropic's
     list price stayed $2/$10 when the rise was cancelled; credits are the
@@ -500,6 +598,7 @@ def test_gpt6_astra_bills_at_authored_rates():
     astra_entry = next(m for m in CATALOG.models if m.slug == "gpt-6-astra")
     assert astra_entry.price_tier == 3
     assert astra_entry.context_window == 1050000
+    assert astra_entry.max_input_tokens == 272000
 
 
 def test_gpt6_2_astra_bills_at_authored_rates():
@@ -537,6 +636,7 @@ def test_gpt6_sol_bills_at_authored_rates():
     sol_entry = next(m for m in CATALOG.models if m.slug == "gpt-6-sol")
     assert sol_entry.price_tier == 2
     assert sol_entry.context_window == 1050000
+    assert sol_entry.max_input_tokens == 272000
 
 
 def test_gpt6_1_sol_bills_at_authored_rates():
@@ -555,6 +655,7 @@ def test_gpt6_1_sol_bills_at_authored_rates():
     sol_entry = next(m for m in CATALOG.models if m.slug == "gpt-6.1-sol")
     assert sol_entry.price_tier == 2
     assert sol_entry.context_window == 1050000
+    assert sol_entry.max_input_tokens == 272000
 
 
 def test_gpt6_2_sol_bills_at_authored_rates():
@@ -592,6 +693,7 @@ def test_gpt6_1_terra_bills_at_authored_rates():
     terra_entry = next(m for m in CATALOG.models if m.slug == "gpt-6.1-terra")
     assert terra_entry.price_tier == 2
     assert terra_entry.context_window == 1050000
+    assert terra_entry.max_input_tokens == 272000
 
 
 def test_gpt6_luna_bills_at_authored_rates():
@@ -610,6 +712,7 @@ def test_gpt6_luna_bills_at_authored_rates():
     luna_entry = next(m for m in CATALOG.models if m.slug == "gpt-6-luna")
     assert luna_entry.price_tier == 1
     assert luna_entry.context_window == 1050000
+    assert luna_entry.max_input_tokens == 272000
 
 
 def test_claude_fable_5_1_bills_at_authored_rates():
