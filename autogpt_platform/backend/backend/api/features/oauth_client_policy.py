@@ -174,8 +174,8 @@ def _claimed_names(name: str) -> list[str]:
     must start with a long one (Claudecode, and so Claudette too); one only
     inside a word (Philanthropic) doesn't count. Otto is too common a start
     (Ottoman). A letter beyond ASCII that the lookalike table doesn't know is
-    read both ways: as nothing, and as any one letter, so neither an extra one
-    nor one put in place of a letter hides the name."""
+    read both ways: as nothing, and as any one letter, so neither extra ones
+    nor ones put in place of letters hide the name."""
     readings = (_words(name), _words(name, unknown=_UNKNOWN))
     return [
         key
@@ -232,10 +232,12 @@ def _reads_as(words: list[str], spelling: str) -> bool:
 
 def _fits(run: str, spelling: str) -> bool:
     """Whether the run begins the spelling, an unknown letter standing for
-    any one letter, once at most."""
+    any one letter, for at most a third of the spelling's letters: two of
+    Claude's six, or Otto's one. More would read a word in another alphabet,
+    all unknown letters, as the name."""
     return (
         len(run) <= len(spelling)
-        and run.count(_UNKNOWN) <= 1
+        and run.count(_UNKNOWN) <= len(spelling) // 3
         and all(have in (_UNKNOWN, want) for have, want in zip(run, spelling))
     )
 
