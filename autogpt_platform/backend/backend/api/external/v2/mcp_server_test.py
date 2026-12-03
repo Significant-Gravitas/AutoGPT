@@ -31,6 +31,7 @@ from backend.api.external.v2.mcp_server import (
     protected_resource_metadata,
 )
 from backend.api.external.v2.mcp_tenancy import TENANTED_ARGS
+from backend.api.external.v2.mcp_tool_hints import MCP_TOOL_HINTS
 from backend.api.external.v2.rate_limit import file_upload_limiter
 from backend.copilot import usage_activation_fixtures
 from backend.copilot.gate import gate_active
@@ -226,6 +227,36 @@ async def test_tools_list_leaves_out_tools_the_caller_has_no_scope_for(
     listed = {t.name for t in result.root.tools}
     assert listed == {name for name, perms in exposed.items() if perms <= granted}
     assert listed < set(exposed)
+
+
+async def test_tools_list_states_every_tools_title_and_hints(
+    mocker: pytest_mock.MockerFixture,
+):
+    """Directory reviews read these from tools/list, so each hint goes on the
+    wire, `false` included, rather than being left for a client to default."""
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.get_access_token",
+        return_value=SimpleNamespace(scopes=[p.value for p in APIKeyPermission]),
+    )
+    server = create_mcp_server()
+
+    result = await server._mcp_server.request_handlers[ListToolsRequest](
+        ListToolsRequest(method="tools/list")
+    )
+
+    wire = result.model_dump(by_alias=True, mode="json", exclude_none=True)
+    listed = {tool["name"]: tool for tool in wire["tools"]}
+    assert set(listed) == set(MCP_TOOL_HINTS)
+    for name, tool in listed.items():
+        hints = MCP_TOOL_HINTS[name]
+        assert tool["title"] == hints.title
+        assert tool["annotations"] == hints.model_dump(exclude_none=True)
+        assert set(tool["annotations"]) >= {
+            "readOnlyHint",
+            "destructiveHint",
+            "idempotentHint",
+            "openWorldHint",
+        }
 
 
 def test_exposed_tools_declare_permissions_as_a_sequence():

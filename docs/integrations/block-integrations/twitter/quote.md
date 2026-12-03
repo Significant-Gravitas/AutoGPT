@@ -1,7 +1,16 @@
+---
+description: Get the quote tweets of a tweet on Twitter/X.
+layout:
+  description:
+    visible: false
+---
+
 # Twitter Quote
 <!-- MANUAL: file_description -->
 Blocks for retrieving quote tweets on Twitter/X.
 <!-- END MANUAL -->
+
+[X (Twitter) on AutoGPT](https://agpt.co/integrations/x/)
 
 ## Twitter Get Quote Tweets
 
