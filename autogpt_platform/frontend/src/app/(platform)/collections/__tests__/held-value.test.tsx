@@ -10,6 +10,7 @@ const HELD = {
   theirs: "2026-12-04",
   mine: "2026-12-03",
   isShort: true,
+  verbs: { wrote: "wrote", set: "after you set" },
 };
 
 // In the app the write's refetch clears the held value, and so removes the

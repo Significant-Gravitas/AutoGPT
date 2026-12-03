@@ -63,6 +63,11 @@ class AddToCollectionBlock(CollectionBlockBase):
             description="Update the row whose key field holds this row's key.",
             default=False,
         )
+        create_missing_links: bool = SchemaField(
+            description="A link to a key no row has adds a row with that key.",
+            default=False,
+            advanced=True,
+        )
 
     class Output(BlockSchemaOutput):
         row: dict[str, Any] = SchemaField(description="The row as stored, with _id.")
@@ -123,6 +128,7 @@ class AddToCollectionBlock(CollectionBlockBase):
             graph_id=graph_id,
             match_on_key=input_data.match_on_key,
             write_id=node_exec_id,
+            create_missing_links=input_data.create_missing_links,
         )
         (row,) = result.rows
         yield "row", _row(row)
@@ -139,6 +145,7 @@ class AddToCollectionBlock(CollectionBlockBase):
         graph_id: str,
         match_on_key: bool,
         write_id: str,
+        create_missing_links: bool,
     ) -> WriteResult:
         return await collections_db().write_rows(
             user_id,
@@ -147,6 +154,7 @@ class AddToCollectionBlock(CollectionBlockBase):
             writer=workflow_writer(graph_id),
             match_on_key=match_on_key,
             write_id=write_id,
+            create_missing_links=create_missing_links,
         )
 
 

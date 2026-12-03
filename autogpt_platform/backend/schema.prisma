@@ -255,6 +255,7 @@ model User {
   Pages                 Page[]
   Collections           Collection[]
   CollectionRows        CollectionRow[]
+  CollectionRowLinks    CollectionRowLink[]
   PendingHumanReviews   PendingHumanReview[]
   Workspace             UserWorkspace?
   PlatformCostLogs      PlatformCostLog[]
@@ -1543,6 +1544,8 @@ model Collection {
   // Ordered list of {name, type, options, unit, aliases}.
   fields   Json    @default("[]")
   keyField String?
+  // The field a row is shown by wherever it is linked; unset means the key field.
+  titleField String?
   // Bumped on every schema change.
   revision Int     @default(1)
 
@@ -1577,10 +1580,36 @@ model CollectionRow {
   writtenBy    String
   revision     Int      @default(1)
 
+  LinksFrom CollectionRowLink[] @relation("LinkFrom")
+  LinksTo   CollectionRowLink[] @relation("LinkTo")
+
   @@unique([collectionId, key])
   @@unique([collectionId, writeId])
   @@index([collectionId, updatedAt])
   @@index([userId])
+}
+
+// One link from a row's link field to a row it names, rebuilt with the row, so
+// "which rows point here" needs no scan of every row's JSON.
+model CollectionRowLink {
+  id String @id @default(uuid())
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  fromRowId        String
+  FromRow          CollectionRow @relation("LinkFrom", fields: [fromRowId], references: [id], onDelete: Cascade)
+  fromCollectionId String
+  field            String
+  toRowId          String
+  ToRow            CollectionRow @relation("LinkTo", fields: [toRowId], references: [id], onDelete: Cascade)
+  toCollectionId   String
+  // The field makes the linking row a child of the row it names.
+  owns             Boolean       @default(false)
+
+  @@unique([fromRowId, field, toRowId])
+  @@index([toRowId])
+  @@index([fromCollectionId, field])
 }
 
 model LibraryFolder {

@@ -1,5 +1,10 @@
 import type { HeldFrom } from "@/app/api/__generated__/models/heldFrom";
-import { cellText, type TableColumn, type TableRow } from "../../helpers";
+import {
+  cellText,
+  rowText,
+  type TableColumn,
+  type TableRow,
+} from "../../helpers";
 
 // A value this long reads badly inside a sentence or on a button.
 const SHORT_CHARS = 28;
@@ -11,29 +16,47 @@ export interface Held {
   theirs: string;
   mine: string;
   isShort: boolean;
+  /** "wrote" and "after you set", or a link's "linked this to". */
+  verbs: { wrote: string; set: string };
 }
 
 /** The newer value waiting on a cell, or null; a held empty value counts. */
 export function heldOf(column: TableColumn, row: TableRow): Held | null {
   if (!(column.field in (row.pending ?? {}))) return null;
   const from = row.pending_from?.[column.field] ?? null;
-  const theirs = cellText(column, row.pending?.[column.field]);
-  const mine = cellText(column, row.values[column.field]);
+  const value = row.pending?.[column.field];
+  const theirs =
+    column.type === "link" ? linkedText(value, from) : cellText(column, value);
+  const mine = rowText(column, row);
   return {
     from,
     who: from ? writerName(from) : "Someone",
     theirs,
     mine,
     isShort: theirs.length <= SHORT_CHARS && mine.length <= SHORT_CHARS,
+    verbs: heldVerbs(column, theirs, mine),
   };
 }
 
-/** "Invoice intake wrote" and "after you set", by emptiness. */
-export function heldVerbs(held: Held) {
+function heldVerbs(column: TableColumn, theirs: string, mine: string) {
+  if (column.type === "link") {
+    return {
+      wrote: theirs ? "linked this to" : "removed the link",
+      set: mine ? "after you chose" : "after you removed it",
+    };
+  }
   return {
-    wrote: held.theirs ? "wrote" : "cleared this",
-    set: held.mine ? "after you set" : "after you cleared it",
+    wrote: theirs ? "wrote" : "cleared this",
+    set: mine ? "after you set" : "after you cleared it",
   };
+}
+
+/** A held link value's rows by title, or how many when no titles came. */
+function linkedText(value: unknown, from: HeldFrom | null) {
+  if (from?.titles?.length) return from.titles.join(", ");
+  const count = Array.isArray(value) ? value.length : value ? 1 : 0;
+  if (!count) return "";
+  return count === 1 ? "another row" : `${count} other rows`;
 }
 
 export function acceptLabel(held: Held) {

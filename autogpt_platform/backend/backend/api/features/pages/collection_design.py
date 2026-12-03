@@ -41,8 +41,13 @@ class RowButton(Strict):
 
     label: Short
     workflow: Ref = Field(description="A workflow with its own section on this page.")
-    inputs: dict[InputName, FieldName] = Field(
-        min_length=1, max_length=6, description="Workflow input -> the row's field."
+    inputs: dict[InputName, Annotated[str, Field(min_length=1, max_length=121)]] = (
+        Field(
+            min_length=1,
+            max_length=6,
+            description="Workflow input -> the row's field, or link_field.field "
+            "for a field of the row it links to.",
+        )
     )
 
 
@@ -198,7 +203,15 @@ def _number_field(
 
 
 def _button_fields(buttons: list[RowButton], names: dict[str, FieldType]) -> list[str]:
-    return _missing([f for b in buttons for f in b.inputs.values()], names)
+    named = [f for b in buttons for f in b.inputs.values()]
+    problems = _missing([f for f in named if "." not in f], names)
+    for path in (f for f in named if "." in f):
+        link = path.split(".", 1)[0]
+        if names.get(link.casefold()) is not FieldType.LINK:
+            problems.append(
+                f"'{path}' reads through '{link}', which is not a link field"
+            )
+    return problems
 
 
 def _names(collection: CollectionInfo) -> dict[str, FieldType]:

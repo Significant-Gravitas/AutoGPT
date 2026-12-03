@@ -14,6 +14,7 @@ import {
   type TableColumn,
   type TableRow,
 } from "../helpers";
+import { LinkCell } from "./LinkCell/LinkCell";
 import { HeldValue } from "./HeldValue/HeldValue";
 import { heldOf } from "./HeldValue/helpers";
 
@@ -70,13 +71,23 @@ export function EditableCell({
           (!held || column.type === "select") && "flex-1",
         )}
       >
-        <CellValue
-          column={column}
-          value={value}
-          label={label}
-          readOnly={readOnly}
-          onSave={onSave}
-        />
+        {column.type === "link" ? (
+          <LinkCell
+            column={column}
+            row={row}
+            label={label}
+            readOnly={readOnly}
+            onSave={onSave}
+          />
+        ) : (
+          <CellValue
+            column={column}
+            value={value}
+            label={label}
+            readOnly={readOnly}
+            onSave={onSave}
+          />
+        )}
       </div>
       {numeric ? null : marker}
     </div>

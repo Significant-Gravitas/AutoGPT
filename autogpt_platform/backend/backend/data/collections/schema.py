@@ -5,13 +5,14 @@ Never a workflow's: a block can only add fields, by writing them.
 
 from typing import Annotated, Any
 
-from prisma.models import Collection, CollectionRow
+from prisma.models import Collection, CollectionRow, CollectionRowLink
 from pydantic import BaseModel, Field
 
 from backend.data.db import execute_raw_with_schema
 from backend.util.json import SafeJson
 
-from .fields import FieldSet, check_field_name, key_text
+from . import links
+from .fields import FieldSet, check_field_name, check_key_field, key_text, stored_fields
 from .model import (
     MAX_FIELD_NAME_CHARS,
     MAX_FIELDS,
@@ -47,13 +48,20 @@ class SchemaChange(BaseModel):
         default_factory=list, max_length=MAX_FIELDS
     )
     change_types: list[TypeChange] = Field(default_factory=list, max_length=MAX_FIELDS)
+    title_field: str | None = Field(
+        default=None,
+        max_length=MAX_FIELD_NAME_CHARS,
+        description="The field a row is shown by where it is linked.",
+    )
+    clear_title: bool = False
 
 
 async def apply_schema_change(
-    tx: Any, locked: Collection, change: SchemaChange
+    tx: Any, locked: Collection, change: SchemaChange, user_id: str
 ) -> Collection:
-    fields = FieldSet([CollectionField.model_validate(f) for f in locked.fields])
+    fields = FieldSet(stored_fields(locked.fields))
     key_field = locked.keyField
+    title_field = locked.titleField
     for name in change.remove_fields:
         removed = fields.require(name)
         fields.fields.remove(removed)
@@ -61,6 +69,8 @@ async def apply_schema_change(
         await _strip_field(tx, locked.id, removed.name)
         if key_field == removed.name:
             key_field = None
+        if title_field == removed.name:
+            title_field = None
     for rename in change.rename_fields:
         old = fields.require(rename.field)
         new = rename.to.strip()
@@ -74,26 +84,41 @@ async def apply_schema_change(
         ]
         if key_field == old.name:
             key_field = new
+        if title_field == old.name:
+            title_field = new
         old.name = new
         fields.changed = True
     for retype in change.change_types:
         await _retype(tx, locked.id, fields, fields.require(retype.field), retype.type)
     for spec in change.add_fields:
-        fields.add(CollectionField(**spec.model_dump()))
+        fields.add(
+            await links.link_field(
+                tx, user_id, spec, self_id=locked.id, self_name=locked.name
+            )
+        )
     if change.clear_key:
         key_field = None
     if change.key_field:
-        key_field = fields.require(change.key_field).name
+        key_field = check_key_field(fields, change.key_field)
+    if change.clear_title:
+        title_field = None
+    if change.title_field:
+        title_field = fields.require(change.title_field).name
     if key_field != locked.keyField:
         await _rekey(tx, locked, key_field)
     data: dict[str, Any] = {
         "fields": SafeJson([f.model_dump(mode="json") for f in fields.fields]),
         "keyField": key_field,
+        "titleField": title_field,
     }
     if change.rename:
         clean = " ".join(change.rename.split())
         data |= {"name": clean, "nameKey": clean.casefold()}
-    if fields.changed or key_field != locked.keyField:
+    if (
+        fields.changed
+        or key_field != locked.keyField
+        or title_field != locked.titleField
+    ):
         data["revision"] = {"increment": 1}
     updated = await Collection.prisma(tx).update(where={"id": locked.id}, data=data)
     assert updated is not None
@@ -119,6 +144,9 @@ async def _rename_in_rows(tx: Any, collection_id: str, old: str, new: str) -> No
         new,
         client=tx,
     )
+    await CollectionRowLink.prisma(tx).update_many(
+        where={"fromCollectionId": collection_id, "field": old}, data={"field": new}
+    )
 
 
 async def _retype(
@@ -131,6 +159,10 @@ async def _retype(
     """Every row's value converted to *to*, refused while any would lose data."""
     if field.type is to:
         return
+    if FieldType.LINK in (field.type, to):
+        raise CollectionError(
+            f"'{field.name}' can't change to or from a link; add a new field instead"
+        )
     target = CollectionField(name=field.name, type=to, unit=field.unit)
     staged = FieldSet([target])
     rows = await CollectionRow.prisma(tx).find_many(
@@ -172,6 +204,9 @@ async def _strip_field(tx: Any, collection_id: str, name: str) -> None:
         collection_id,
         name,
         client=tx,
+    )
+    await CollectionRowLink.prisma(tx).delete_many(
+        where={"fromCollectionId": collection_id, "field": name}
     )
 
 

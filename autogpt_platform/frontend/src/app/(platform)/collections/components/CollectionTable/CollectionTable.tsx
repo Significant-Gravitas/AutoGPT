@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { useState } from "react";
 import type { PageButton } from "@/app/api/__generated__/models/pageButton";
 import { useRowButtons } from "../RowButtons/useRowButtons";
+import { DeleteOwnedDialog } from "./components/DeleteOwnedDialog";
 import { HeldDot } from "./components/HeldValue/HeldValue";
 import { TableRowView } from "./components/TableRowView";
 import { NewRowForm } from "./components/NewRowForm";
@@ -193,6 +194,7 @@ export function CollectionTable({
           {table.rows.length} of {table.total.toLocaleString("en-US")} rows
         </Text>
       ) : null}
+      {readOnly ? null : <DeleteOwnedDialog columns={columns} table={table} />}
     </div>
   );
 }

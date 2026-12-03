@@ -1,11 +1,26 @@
 import type { CollectionRowRecord } from "@/app/api/__generated__/models/collectionRowRecord";
 import type { Condition } from "@/app/api/__generated__/models/condition";
 import type { FieldType } from "@/app/api/__generated__/models/fieldType";
+import type { LinkRef } from "@/app/api/__generated__/models/linkRef";
 import type { PageTableColumn } from "@/app/api/__generated__/models/pageTableColumn";
 import { withUnit } from "@/lib/number-unit";
 
 export type TableColumn = PageTableColumn;
 export type TableRow = CollectionRowRecord;
+
+/** A row's cell as text; a link shows the titles of the rows it names. */
+export function rowText(column: TableColumn, row: TableRow): string {
+  if (column.type === "link") {
+    return linkedRows(row, column.field)
+      .map((ref) => ref.title)
+      .join(", ");
+  }
+  return cellText(column, row.values[column.field]);
+}
+
+export function linkedRows(row: TableRow, field: string): LinkRef[] {
+  return row.links?.[field] ?? [];
+}
 
 /** A cell as text, the way the table shows it when it is not being edited. */
 export function cellText(column: TableColumn, value: unknown): string {
@@ -26,9 +41,7 @@ export function cellText(column: TableColumn, value: unknown): string {
 
 /** "INV-2003": the row as its first column names it. */
 export function rowLabel(columns: TableColumn[], row: TableRow) {
-  return (
-    cellText(columns[0], row.values[columns[0]?.field ?? ""]) || "this row"
-  );
+  return (columns[0] ? rowText(columns[0], row) : "") || "this row";
 }
 
 /** "1 update waiting", "7 updates waiting". */

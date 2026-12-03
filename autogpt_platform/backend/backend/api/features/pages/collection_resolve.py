@@ -59,9 +59,10 @@ async def resolve_collection(
     by_name = _by_name(source.fields)
     buttons = _buttons(section_buttons(section), sources)
     button_fields = {f for b in section_buttons(section) for f in b.inputs.values()}
+    # A button input one link away ("company.domain") is read through the link.
     keep = {
         by_name[n.casefold()].name for n in button_fields if n.casefold() in by_name
-    }
+    } | {n for n in button_fields if "." in n}
     base = {
         "index": index,
         "collection_id": source.id,
@@ -103,6 +104,7 @@ async def _table(
             sort=section.sort,
             limit=TABLE_PAGE_ROWS,
             today=today,
+            hops=_hops(keep),
         ),
     )
     names = {field.name for field in shown} | keep
@@ -177,6 +179,7 @@ async def _board(
                     conditions=[*section.filter, _in_column(group, option)],
                     limit=BOARD_COLUMN_ROWS,
                     today=today,
+                    hops=_hops(keep),
                 ),
             )
             for option in options
@@ -224,6 +227,7 @@ async def _cards(
             sort=section.sort,
             limit=section.limit,
             today=today,
+            hops=_hops(keep),
         ),
     )
     names = {title.name, *(f.name for f in fields)} | keep
@@ -307,7 +311,12 @@ def _group_label(label: str | None, bucket: str, field: CollectionField) -> str:
 
 def _column(field: CollectionField) -> PageTableColumn:
     return PageTableColumn(
-        field=field.name, type=field.type, options=field.options, unit=field.unit
+        field=field.name,
+        type=field.type,
+        options=field.options,
+        unit=field.unit,
+        target=field.target,
+        many=field.many,
     )
 
 
@@ -324,9 +333,14 @@ def _only(row: CollectionRowRecord, names: set[str]) -> CollectionRowRecord:
         update={
             "values": {k: v for k, v in row.values.items() if k in names},
             "pending": {k: v for k, v in row.pending.items() if k in names},
+            "links": {k: v for k, v in row.links.items() if k in names},
             "pending_from": {k: v for k, v in row.pending_from.items() if k in names},
         }
     )
+
+
+def _hops(keep: set[str]) -> list[str]:
+    return sorted(name for name in keep if "." in name)
 
 
 def _number_text(value: float | None, field: CollectionField | None, op: str) -> str:

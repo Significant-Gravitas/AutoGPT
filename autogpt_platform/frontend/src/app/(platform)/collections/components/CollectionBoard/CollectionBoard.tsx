@@ -4,7 +4,7 @@ import type { PageCollectionBoard } from "@/app/api/__generated__/models/pageCol
 import { Select } from "@/components/atoms/Select/Select";
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
-import { cellText } from "../CollectionTable/helpers";
+import { rowText } from "../CollectionTable/helpers";
 import { RowCard } from "../RowCard/RowCard";
 import { NO_VALUE, useCollectionBoard } from "./useCollectionBoard";
 
@@ -63,7 +63,7 @@ export function CollectionBoard({ section, canEdit, onRunStarted }: Props) {
                     board.readOnly ? null : (
                       <Select
                         id={`move-${row.id}`}
-                        label={`Move ${cellText(section.card_title, row.values[section.card_title.field]) || "card"}`}
+                        label={`Move ${rowText(section.card_title, row) || "card"}`}
                         hideLabel
                         size="small"
                         wrapperClassName="!mb-0"

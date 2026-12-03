@@ -25,9 +25,16 @@ _SEARCHED = _TEXTUAL | {FieldType.MULTI_SELECT}
 
 
 class Params:
-    def __init__(self, *initial: Any, today: date | None = None):
+    def __init__(
+        self,
+        *initial: Any,
+        today: date | None = None,
+        link_titles: dict[str, str | None] | None = None,
+    ):
         self.values: list[Any] = list(initial)
         self.today = today or datetime.now(UTC).date()
+        # Per link field, the field its target's rows are titled by.
+        self.link_titles = link_titles or {}
 
     def add(self, value: Any) -> str:
         self.values.append(value)
@@ -40,6 +47,11 @@ def where_clause(fields: FieldSet, query: RowQuery | None, params: Params) -> st
     if query is None:
         return " AND ".join(parts)
     parts += [_condition(fields, c, params) for c in query.conditions]
+    if query.links_to:
+        parts.append(
+            'r."id" IN (SELECT l."fromRowId" FROM {schema_prefix}"CollectionRowLink" l '
+            f'WHERE l."toRowId" = {params.add(query.links_to)} AND l."userId" = $1)'
+        )
     if query.search and query.search.strip():
         searched = [f for f in fields.fields if f.type in _SEARCHED]
         if searched:
@@ -78,6 +90,8 @@ def order_clause(fields: FieldSet, sort: Sort | None, params: Params) -> str:
     if sort is None:
         return tie
     field = fields.require(sort.field)
+    if field.type is FieldType.LINK:
+        raise CollectionError(f"Rows can't be sorted by a link field ('{field.name}')")
     direction = "DESC" if sort.direction == "desc" else "ASC"
     return f"{_sortable(field, params)} {direction} NULLS LAST, {tie}"
 
@@ -137,6 +151,8 @@ def _condition(fields: FieldSet, condition: Condition, params: Params) -> str:
 
 
 def _equals(field: CollectionField, value: Any, params: Params) -> str:
+    if field.type is FieldType.LINK:
+        return _links_to(field, value, params)
     name = params.add(field.name)
     if field.type is FieldType.NUMBER:
         return f"{_number(name)} = {params.add(str(_value(field, value)))}::numeric"
@@ -209,6 +225,11 @@ def _day_count(op: str, value: Any) -> int:
 
 
 def _is_empty(field: CollectionField, name: str) -> str:
+    if field.type is FieldType.LINK:
+        return (
+            f"coalesce(r.\"data\" -> {name}, 'null'::jsonb) "
+            "IN ('null'::jsonb, '[]'::jsonb)"
+        )
     if field.type is FieldType.MULTI_SELECT:
         return (
             f'coalesce(jsonb_array_length(CASE WHEN jsonb_typeof(r."data" -> {name})'
@@ -217,6 +238,25 @@ def _is_empty(field: CollectionField, name: str) -> str:
     if field.type is FieldType.CHECKBOX:
         return f"jsonb_typeof(r.\"data\" -> {name}) IS DISTINCT FROM 'boolean'"
     return f"coalesce({_text(name)}, '') = ''"
+
+
+def _links_to(field: CollectionField, value: Any, params: Params) -> str:
+    """The cell links to a row whose id, key or title is *value*."""
+    if isinstance(value, bool) or value is None:
+        raise CollectionError(
+            f"Filter on '{field.name}': name a row by its key or title"
+        )
+    text = params.add(str(value).strip())
+    title = params.link_titles.get(field.name)
+    by_title = (
+        f' OR lower(t."data" ->> {params.add(title)}) = lower({text})' if title else ""
+    )
+    return (
+        'EXISTS (SELECT 1 FROM {schema_prefix}"CollectionRowLink" l '
+        'JOIN {schema_prefix}"CollectionRow" t ON t."id" = l."toRowId" '
+        f'WHERE l."fromRowId" = r."id" AND l."field" = {params.add(field.name)} '
+        f'AND (t."id" = {text} OR lower(t."key") = lower({text}){by_title}))'
+    )
 
 
 def _has_option(name: str, option: str, params: Params) -> str:
