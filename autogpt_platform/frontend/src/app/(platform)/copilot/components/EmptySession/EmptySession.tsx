@@ -198,9 +198,12 @@ export function EmptySession({
                   // (-mx-5); the composer stretches the same amount so their
                   // edges line up. No chrome of its own: the composer card is
                   // the only outline on screen. The regular hero keeps it
-                  // centered.
+                  // centered. The bleed only applies from md up: the chat
+                  // pane has no room for it at phone width, where overflow
+                  // before a scroll box's start can't be scrolled to and
+                  // would cut the composer's left edge off.
                   intro.isVisible
-                    ? "-mx-5 max-w-[50.5rem]"
+                    ? "md:-mx-5 max-w-[50.5rem]"
                     : "mx-auto w-full max-w-[42rem]",
                 )}
               >
