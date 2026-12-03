@@ -217,8 +217,17 @@ export function saveDraft(userId: string, draft: RaiseDraft) {
   }
 }
 
-export function clearDraft() {
+export function clearDraft(ownerId?: string) {
   try {
+    if (ownerId !== undefined) {
+      const raw = window.sessionStorage.getItem(RAISE_DRAFT_STORAGE_KEY);
+      if (
+        !raw ||
+        !isDraftOwner((JSON.parse(raw) as StoredDraft).ownerId, ownerId)
+      ) {
+        return;
+      }
+    }
     window.sessionStorage.removeItem(RAISE_DRAFT_STORAGE_KEY);
   } catch {
     // Clearing is best-effort under the same storage restrictions.

@@ -39,10 +39,23 @@ vi.mock("@/app/(platform)/copilot/store", () => ({
   },
 }));
 const { mockClearBuilderDrafts } = vi.hoisted(() => ({
-  mockClearBuilderDrafts: vi.fn(() => Promise.resolve()),
+  mockClearBuilderDrafts: vi.fn((_drafts: { ownerId?: string }[]) =>
+    Promise.resolve(),
+  ),
 }));
 vi.mock("@/lib/dexie/db", () => ({
-  db: { drafts: { clear: mockClearBuilderDrafts } },
+  db: {
+    drafts: {
+      filter: (predicate: (draft: { ownerId?: string }) => boolean) => ({
+        delete: () =>
+          mockClearBuilderDrafts(
+            [{ ownerId: "user-1" }, { ownerId: "user-2" }, {}].filter(
+              predicate,
+            ),
+          ),
+      }),
+    },
+  },
 }));
 vi.mock("../helpers", () => ({
   fetchUser: vi.fn(),
@@ -609,7 +622,10 @@ describe("useAuthStore unsaved drafts", () => {
 
     expect(window.sessionStorage.getItem(RAISE_DRAFT)).toBeNull();
     expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBeNull();
-    expect(mockClearBuilderDrafts).toHaveBeenCalled();
+    expect(mockClearBuilderDrafts).toHaveBeenCalledWith([
+      { ownerId: "user-1" },
+      {},
+    ]);
   });
 
   it("are cleared when another account takes over the tab", async () => {
@@ -618,7 +634,12 @@ describe("useAuthStore unsaved drafts", () => {
 
     expect(window.sessionStorage.getItem(RAISE_DRAFT)).toBeNull();
     expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBeNull();
-    await vi.waitFor(() => expect(mockClearBuilderDrafts).toHaveBeenCalled());
+    await vi.waitFor(() =>
+      expect(mockClearBuilderDrafts).toHaveBeenCalledWith([
+        { ownerId: "user-1" },
+        {},
+      ]),
+    );
   });
 
   it("are cleared in this tab when another tab signs out", async () => {

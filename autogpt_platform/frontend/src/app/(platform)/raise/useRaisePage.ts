@@ -39,7 +39,7 @@ export function useRaisePage(userId: string) {
   const { hasSkillsToOffer } = useSkillsAvailability();
   const hasSkillsBeat = draft.marketplace !== null || hasSkillsToOffer;
   const progress = useFlowProgress(beatTriggers(draft, hasSkillsBeat));
-  const { finish: submitRaise, isSubmitting } = useRaiseSubmission();
+  const { finish: submitRaise, isSubmitting } = useRaiseSubmission(userId);
 
   function finish(kit: RaiseKit) {
     void submitRaise(draft, kit);

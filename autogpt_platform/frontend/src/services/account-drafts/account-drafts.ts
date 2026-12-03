@@ -17,7 +17,9 @@ export function isDraftOwner(
 
 // The storage keys go at once, before any page change the caller makes next;
 // the builder's drafts follow once their database has loaded.
-export async function clearAccountDrafts(): Promise<void> {
+export async function clearAccountDrafts(
+  outgoingOwnerId?: string,
+): Promise<void> {
   if (typeof window === "undefined") return;
   for (const key of [RAISE_DRAFT_STORAGE_KEY, BUILDER_TEMP_FLOW_ID_KEY]) {
     try {
@@ -27,5 +29,7 @@ export async function clearAccountDrafts(): Promise<void> {
     }
   }
   const { db } = await import("@/lib/dexie/db");
-  await db.drafts.clear();
+  await db.drafts
+    .filter((draft) => !draft.ownerId || draft.ownerId === outgoingOwnerId)
+    .delete();
 }

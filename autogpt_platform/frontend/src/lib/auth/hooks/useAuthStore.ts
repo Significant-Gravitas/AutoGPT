@@ -1,6 +1,7 @@
 "use client";
 
 import type BackendAPI from "@/lib/autogpt-server-api/client";
+import { getQueryClient } from "@/lib/react-query/queryClient";
 import {
   isAnonymousIDSpentFor,
   setAnalyticsIdentitySignedIn,
@@ -311,6 +312,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
   async function logOut(params?: LogOutParams): Promise<void> {
     const api = params?.api ?? get().apiRef;
     const options = params?.options ?? {};
+    const outgoingOwnerId = get().user?.id;
 
     cancelRetry();
     // Whatever the outcome, answers to auth requests already in flight
@@ -360,7 +362,9 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     clearOnboardingHandoff();
     // Unsaved drafts outlive the session in this browser; the next account
     // to sign in here must not be offered them.
-    await afterSignOut("clear unsaved drafts", clearAccountDrafts);
+    await afterSignOut("clear unsaved drafts", () =>
+      clearAccountDrafts(outgoingOwnerId),
+    );
   }
 
   async function validateSessionInternal(
@@ -568,7 +572,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
 
     // The tab that signed out cleared the shared drafts; this tab's own
     // sessionStorage still holds its keys.
-    clearAccountDraftsQuietly();
+    clearAccountDraftsQuietly(get().user?.id);
     cancelRetry();
     endSessionEpoch();
     set({
@@ -660,7 +664,10 @@ useAuthStore.subscribe((state, previousState) => {
     // Another account took over. A dropped session keeps its drafts for the
     // same person signing back in; a draft is only ever restored for the
     // account that wrote it.
-    if (state.user) clearAccountDraftsQuietly();
+    if (state.user) {
+      getQueryClient().clear();
+      clearAccountDraftsQuietly(previousState.user.id);
+    }
   }
   // Signing out is reported here; the signed-out state on load once
   // initialize() is done. After the reset above, which already rotated the id.
@@ -694,8 +701,8 @@ function reportAnalyticsSession(userID: string | null): void {
   }
 }
 
-function clearAccountDraftsQuietly() {
-  clearAccountDrafts().catch((error) => {
+function clearAccountDraftsQuietly(outgoingOwnerId?: string) {
+  clearAccountDrafts(outgoingOwnerId).catch((error) => {
     console.debug("Couldn't clear unsaved drafts:", error);
   });
 }

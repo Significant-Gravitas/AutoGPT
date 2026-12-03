@@ -8,7 +8,7 @@ import {
   ArrowRight02Icon,
   RefreshIcon,
 } from "@hugeicons/core-free-icons";
-import { useRef, useState } from "react";
+import { useState } from "react";
 import {
   BEAT_KEYS,
   questionId,
@@ -52,13 +52,12 @@ export function RaiseFlow({ userId }: Props) {
   } = flow;
   const { scrollRef, canScrollUp, canScrollDown } = useConversationScroll();
   const [isRestartOpen, setIsRestartOpen] = useState(false);
-  const initialMessageIds = useRef<Set<string> | null>(null);
-  if (initialMessageIds.current === null) {
-    initialMessageIds.current = new Set(
-      items.filter((item) => item.kind === "message").map((item) => item.id),
-    );
-  }
-  const seenMessageIds = initialMessageIds.current;
+  const [seenMessageIds] = useState(
+    () =>
+      new Set(
+        items.filter((item) => item.kind === "message").map((item) => item.id),
+      ),
+  );
 
   function renderItem(item: RaiseFlowItem) {
     if (item.kind === "startButton") {

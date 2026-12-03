@@ -92,6 +92,12 @@ function unsavedWorkflowDraft(ownerId?: string) {
         data: {
           title: "Store Value",
           block_id: STORE_VALUE_BLOCK.id,
+          description: STORE_VALUE_BLOCK.description,
+          inputSchema: STORE_VALUE_BLOCK.inputSchema,
+          outputSchema: STORE_VALUE_BLOCK.outputSchema,
+          categories: [],
+          costs: [],
+          uiType: "Standard",
           hardcodedValues: { input: "a private api key" },
           metadata: {},
         },
@@ -128,7 +134,7 @@ function renderNewWorkflow() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <NuqsTestingAdapter hasMemory resetUrlUpdateQueueOnMount={false}>
         <OnboardingProvider>
@@ -137,8 +143,10 @@ function renderNewWorkflow() {
           </TooltipProvider>
         </OnboardingProvider>
       </NuqsTestingAdapter>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(tree());
+  return () => view.rerender(tree());
 }
 
 // The builder checks for a draft once a new workflow has loaded
@@ -171,4 +179,35 @@ test("does not offer an unsaved workflow saved without an owner", async () => {
 
   await waitFor(() => expect(drafts.has(TEMP_FLOW_ID)).toBe(false), CHECK_WAIT);
   expect(screen.queryByText("Restore changes")).toBeNull();
+});
+
+test("resets the canvas and checks recovery again when the account changes in place", async () => {
+  drafts.set(TEMP_FLOW_ID, unsavedWorkflowDraft("user-1"));
+  const rerender = renderNewWorkflow();
+  const restore = await screen.findByRole(
+    "button",
+    { name: "Restore changes" },
+    CHECK_WAIT,
+  );
+  restore.click();
+  expect(await screen.findByText("Store Value", {}, CHECK_WAIT)).toBeDefined();
+
+  auth.userId = "user-2";
+  setTabIntroSeen("build", auth.userId);
+  const nextDraft = unsavedWorkflowDraft("user-2");
+  nextDraft.nodes[0].id = "2";
+  drafts.set(TEMP_FLOW_ID, nextDraft);
+  rerender();
+
+  const nextRestore = await screen.findByRole(
+    "button",
+    { name: "Restore changes" },
+    CHECK_WAIT,
+  );
+  expect(screen.queryByText("Store Value")).toBeNull();
+  nextRestore.click();
+  const restoredBlock = await screen.findByText("Store Value", {}, CHECK_WAIT);
+  expect(restoredBlock.closest("[data-id]")?.getAttribute("data-id")).toBe(
+    "custom-node-2",
+  );
 });

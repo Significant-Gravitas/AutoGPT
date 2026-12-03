@@ -8,6 +8,7 @@ import {
 } from "@/services/builder-draft/draft-service";
 import { BuilderDraft } from "@/lib/dexie/db";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import {
   cleanNodes,
   cleanEdges,
@@ -23,9 +24,9 @@ import isEqual from "lodash/isEqual";
 const AUTO_SAVE_INTERVAL_MS = 15000; // 15 seconds
 
 interface DraftRecoveryState {
-  isOpen: boolean;
-  draft: BuilderDraft | null;
-  diff: DraftDiff | null;
+  flowId: string | null;
+  draft: BuilderDraft;
+  diff: DraftDiff;
 }
 
 /**
@@ -35,11 +36,7 @@ interface DraftRecoveryState {
  * - Checks for and manages unsaved drafts on load
  */
 export function useDraftManager(isInitialLoadComplete: boolean) {
-  const [state, setState] = useState<DraftRecoveryState>({
-    isOpen: false,
-    draft: null,
-    diff: null,
-  });
+  const [recovery, setRecovery] = useState<DraftRecoveryState | null>(null);
 
   // Drafts are saved under, and only offered to, the signed-in account.
   const userId = useAuth().user?.id ?? null;
@@ -48,11 +45,15 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     flowID: parseAsString,
     flowVersion: parseAsInteger,
   });
+  const currentRecovery =
+    recovery?.flowId === flowID && recovery.draft.ownerId === userId
+      ? recovery
+      : null;
+  const draft = currentRecovery?.draft ?? null;
 
   const lastSavedStateRef = useRef<DraftData | null>(null);
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isDirtyRef = useRef(false);
-  const hasCheckedForDraft = useRef(false);
 
   const getEffectiveFlowId = useCallback((): string => {
     return flowID || getOrCreateTempFlowId();
@@ -98,7 +99,7 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
   }, [getCurrentState, cleanStateForComparison]);
 
   const saveDraft = useCallback(async () => {
-    if (!userId) return;
+    if (!userId || useAuthStore.getState().user?.id !== userId) return;
     const effectiveFlowId = getEffectiveFlowId();
     const currentState = getCurrentState();
 
@@ -152,7 +153,11 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
 
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (isDirtyRef.current && userId) {
+      if (
+        isDirtyRef.current &&
+        userId &&
+        useAuthStore.getState().user?.id === userId
+      ) {
         const effectiveFlowId = getEffectiveFlowId();
         const currentState = getCurrentState();
 
@@ -197,69 +202,48 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
     });
   }, []);
 
-  const checkForDraft = useCallback(async () => {
+  useEffect(() => {
     const effectiveFlowId = flowID || getTempFlowId();
+    if (!isInitialLoadComplete || !effectiveFlowId || !userId) return;
+    let cancelled = false;
 
-    if (!effectiveFlowId || !userId) {
-      return;
-    }
-
-    try {
-      const draft = await draftService.loadDraft(effectiveFlowId, userId);
-
-      if (!draft) {
-        return;
-      }
-
-      const currentNodes = useNodeStore.getState().nodes;
-      const currentEdges = useEdgeStore.getState().edges;
-
-      const isDifferent = draftService.isDraftDifferent(
-        draft,
-        currentNodes,
-        currentEdges,
-      );
-
-      if (isDifferent && (draft.nodes.length > 0 || draft.edges.length > 0)) {
-        const diff = calculateDraftDiff(
-          draft.nodes,
-          draft.edges,
+    void loadRecovery(effectiveFlowId, userId);
+    async function loadRecovery(id: string, owner: string) {
+      try {
+        const draft = await draftService.loadDraft(id, owner);
+        if (cancelled || !draft) return;
+        const currentNodes = useNodeStore.getState().nodes;
+        const currentEdges = useEdgeStore.getState().edges;
+        const isDifferent = draftService.isDraftDifferent(
+          draft,
           currentNodes,
           currentEdges,
         );
-        setState({
-          isOpen: true,
-          draft,
-          diff,
-        });
-      } else {
-        await draftService.deleteDraft(effectiveFlowId);
+        if (isDifferent && (draft.nodes.length > 0 || draft.edges.length > 0)) {
+          setRecovery({
+            flowId: flowID,
+            draft,
+            diff: calculateDraftDiff(
+              draft.nodes,
+              draft.edges,
+              currentNodes,
+              currentEdges,
+            ),
+          });
+        } else {
+          await draftService.deleteDraft(id);
+        }
+      } catch (error) {
+        console.error("[DraftRecovery] Failed to check for draft:", error);
       }
-    } catch (error) {
-      console.error("[DraftRecovery] Failed to check for draft:", error);
     }
-  }, [flowID, userId]);
-
-  useEffect(() => {
-    if (isInitialLoadComplete && userId && !hasCheckedForDraft.current) {
-      hasCheckedForDraft.current = true;
-      checkForDraft();
-    }
-  }, [isInitialLoadComplete, userId, checkForDraft]);
-
-  useEffect(() => {
-    hasCheckedForDraft.current = false;
-    setState({
-      isOpen: false,
-      draft: null,
-      diff: null,
-    });
-  }, [flowID, userId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [flowID, isInitialLoadComplete, userId]);
 
   const loadDraft = useCallback(async () => {
-    if (!state.draft) return;
-
-    const { draft } = state;
+    if (!draft) return;
 
     try {
       useNodeStore.getState().setNodes(draft.nodes);
@@ -282,44 +266,35 @@ export function useDraftManager(isInitialLoadComplete: boolean) {
           );
       }
 
-      setTimeout(() => {
-        useHistoryStore.getState().initializeHistory();
-      }, 100);
+      useHistoryStore.getState().initializeHistory();
 
       await draftService.deleteDraft(draft.id);
 
-      setState({
-        isOpen: false,
-        draft: null,
-        diff: null,
-      });
+      setRecovery(null);
     } catch (error) {
       console.error("[DraftRecovery] Failed to load draft:", error);
     }
-  }, [state.draft]);
+  }, [draft]);
 
   const discardDraft = useCallback(async () => {
-    if (!state.draft) {
-      setState({ isOpen: false, draft: null, diff: null });
-      return;
-    }
+    if (!draft) return;
 
     try {
-      await draftService.deleteDraft(state.draft.id);
+      await draftService.deleteDraft(draft.id);
     } catch (error) {
       console.error("[DraftRecovery] Failed to discard draft:", error);
     }
 
-    setState({ isOpen: false, draft: null, diff: null });
-  }, [state.draft]);
+    setRecovery(null);
+  }, [draft]);
 
   return {
     // Recovery popup props
-    isRecoveryOpen: state.isOpen,
-    savedAt: state.draft?.savedAt ?? 0,
-    nodeCount: state.draft?.nodes.length ?? 0,
-    edgeCount: state.draft?.edges.length ?? 0,
-    diff: state.diff,
+    isRecoveryOpen: currentRecovery !== null,
+    savedAt: draft?.savedAt ?? 0,
+    nodeCount: draft?.nodes.length ?? 0,
+    edgeCount: draft?.edges.length ?? 0,
+    diff: currentRecovery?.diff ?? null,
     loadDraft,
     discardDraft,
   };
