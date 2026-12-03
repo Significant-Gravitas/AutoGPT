@@ -26,6 +26,12 @@ class ApprovalWaitTests(unittest.TestCase):
             with self.subTest(field=field):
                 self.assertEqual(len(self.errors(**{field: value})), 1)
 
+    def test_a_wait_split_across_lines_of_a_literal_block_is_refused(self):
+        self.assertEqual(
+            len(self.errors(bio="I draft the reply, then wait for your\napproval before acting.\n")),
+            1,
+        )
+
     def test_who_decides_and_what_the_expert_does_are_allowed(self):
         allowed = (
             "Never commit the team to a date the decision maker has not approved. "
