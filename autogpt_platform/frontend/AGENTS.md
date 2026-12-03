@@ -57,7 +57,7 @@ Do NOT skip these steps. If any command reports errors, fix them and re-run unti
 
 ### Taste (design system)
 
-**Before you write or change any UI, read @DESIGN.md and follow it.** It is the working guide: which colour role, `Text` variant, `Button` props, radius, shadow, layer and motion token to use for each need, and what to check before you say the work is done. Reuse an existing component before you build a new one.
+**Before you write or change any UI, read @DESIGN.md and follow it.** It is the working guide: which colour role, `Text` variant, `Button` props, radius, shadow, layer and motion token to use for each need, and what to check before you say the work is done. Reuse an existing component before you build a new one: `COMPONENTS.md` lists every shared component with its import path, the options of its style props (`variant`, `size`, `shape`, `tone`, `density`) and when to use it; its other props are in the source. After you add or change one, update its note in `scripts/ds/component-notes.json` and run `npx tsx scripts/ds/component-catalog.ts --write`.
 
 The full rules are in `docs/engineering/design-system.md`; `pnpm lint` enforces them as `design-system/*` rules, and each error names the token or component to use instead.
 

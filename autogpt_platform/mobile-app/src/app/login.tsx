@@ -8,6 +8,7 @@ import {
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 
 import { Button } from "@/components/Button";
+import { SocialSignIn } from "@/features/auth/components/SocialSignIn";
 import { useLoginScreen } from "@/features/auth/useLoginScreen";
 import { createStyles, radius, spacing, type, useColors } from "@/lib/theme";
 
@@ -20,9 +21,14 @@ export default function LoginScreen() {
     password,
     setPassword,
     error,
+    pending,
     isSubmitting,
     canSubmit,
     submit,
+    continueWith,
+    canSignInWithApple,
+    canSignInWithGoogle,
+    canSignInWithMicrosoft,
   } = useLoginScreen();
   const styles = useStyles();
   const colors = useColors();
@@ -73,11 +79,18 @@ export default function LoginScreen() {
           </Text>
         ) : null}
         <Button
-          label={isSubmitting ? "Signing in…" : "Sign in"}
+          label={pending === "email" ? "Signing in…" : "Sign in"}
           onPress={submit}
-          isLoading={isSubmitting}
-          disabled={!canSubmit && !isSubmitting}
+          isLoading={pending === "email"}
+          disabled={!canSubmit && pending !== "email"}
           fullWidth
+        />
+        <SocialSignIn
+          showApple={canSignInWithApple}
+          showGoogle={canSignInWithGoogle}
+          showMicrosoft={canSignInWithMicrosoft}
+          pending={pending}
+          onContinue={continueWith}
         />
         <Text style={styles.footer}>
           New here? Create your account at platform.agpt.co first.

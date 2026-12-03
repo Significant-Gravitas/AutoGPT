@@ -2309,6 +2309,57 @@ async def test_a_windows_command_that_cannot_get_a_job_is_refused_before_it_runs
     assert result["error_code"] == "INTERNAL_ERROR"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job objects")
+def test_a_windows_command_ends_with_a_shim_that_died_and_what_it_started_with_it(
+    tmp_path: Path,
+) -> None:
+    """A shim that crashed, or was ended from Task Manager, left a command
+    it was running to run on, and what the command had started: nothing
+    was left to show or stop them. A process stands in for the shim: it
+    starts a command as the shim does, in a job of its own, and ends
+    without a word."""
+    import subprocess
+
+    from autogpt_local_executor import local_state
+
+    held, ready = tmp_path / "held", tmp_path / "ready"
+    command = (
+        "import subprocess, sys, time; "
+        f"subprocess.Popen([sys.executable, '-c', {_holding_child(held, ready)!r}]); "
+        "time.sleep(600)"
+    )
+    shim = (
+        "import os, subprocess, sys, time\n"
+        "from autogpt_local_executor import windows_jobs\n"
+        "nothing = subprocess.DEVNULL\n"
+        "command = subprocess.Popen(\n"
+        "    [sys.executable, '-c', sys.argv[1]], stdin=nothing, stdout=nothing, stderr=nothing,\n"
+        "    creationflags=windows_jobs.CREATE_SUSPENDED,\n"
+        ")\n"
+        "windows_jobs.run_in_job(command.pid)\n"
+        "print(command.pid, flush=True)\n"
+        "while not os.path.exists(sys.argv[2]):\n"
+        "    time.sleep(0.05)\n"
+        "os._exit(3)\n"
+    )
+    died = subprocess.Popen(
+        [sys.executable, "-c", shim, command, str(ready)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    assert died.stdout is not None
+    pid = int(died.stdout.readline())
+    try:
+        assert died.wait(120) == 3
+        give_up = time.monotonic() + 60
+        while not _released(held) or local_state.process_runs(pid):
+            assert time.monotonic() < give_up, "the command outlived the shim that ran it"
+            time.sleep(0.05)
+    finally:
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, check=False)
+
+
 @pytest.mark.asyncio
 async def test_a_program_a_finished_command_started_in_the_background_keeps_running(
     tmp_path: Path,

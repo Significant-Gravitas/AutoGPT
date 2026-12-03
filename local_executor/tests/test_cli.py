@@ -281,6 +281,7 @@ async def test_all_auth_commands_construct_a_deployment_scoped_store(
 
     async def revoke(flow):
         scopes.append(flow.token_store.scope)
+        return True
 
     async def daemon_run(daemon):
         scopes.append(daemon.token_store.scope)
@@ -297,6 +298,32 @@ async def test_all_auth_commands_construct_a_deployment_scoped_store(
         assert await cli._cmd_revoke(config) == 0
 
     assert scopes == [CredentialScope.from_config(config)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("found", "says"), [(True, "Tokens revoked."), (False, "No sign-in for")])
+async def test_revoke_says_tokens_revoked_only_when_some_were(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    found: bool,
+    says: str,
+) -> None:
+    """`revoke` said "Tokens revoked." with no sign-in kept for the
+    deployment its settings name, which reads as leave to delete a sign-in
+    made with other settings from the keychain, unrevoked."""
+    from autogpt_local_executor.auth import OAuthFlow
+
+    async def revoke(_flow) -> bool:
+        return found
+
+    monkeypatch.setattr(OAuthFlow, "revoke_tokens", revoke)
+
+    assert await cli._cmd_revoke(ShimConfig(allowed_root=tmp_path)) == 0
+
+    output = capsys.readouterr().out
+    assert says in output
+    assert ("Tokens revoked." in output) is found
 
 
 @pytest.mark.asyncio
