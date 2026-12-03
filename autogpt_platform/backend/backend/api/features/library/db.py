@@ -1721,7 +1721,13 @@ async def create_folder(
         FolderAlreadyExistsError: If a folder with this name already exists.
         NotFoundError: If the parent folder doesn't exist.
     """
-    _check_folder_text(name=name, icon=icon, color=color)
+    _check_folder_write(
+        library_model.FolderCreateRequest,
+        name=name,
+        icon=icon,
+        color=color,
+        parent_id=parent_id,
+    )
     logger.debug(f"Creating folder '{name}' for user #{user_id}")
 
     # Authorization: FK only checks existence, not ownership.
@@ -1815,7 +1821,9 @@ async def update_folder(
         NotFoundError: If the folder doesn't exist.
         DatabaseError: If there's a database error.
     """
-    _check_folder_text(name=name, icon=icon, color=color)
+    _check_folder_write(
+        library_model.FolderUpdateRequest, name=name, icon=icon, color=color
+    )
     logger.debug(f"Updating folder #{folder_id} for user #{user_id}")
 
     # Authorization: update uses where={"id": ...} without userId,
@@ -1854,13 +1862,13 @@ async def update_folder(
     )
 
 
-def _check_folder_text(
-    name: Optional[str], icon: Optional[str], color: Optional[str]
+def _check_folder_write(
+    model: type[pydantic.BaseModel], **supplied: Optional[str]
 ) -> None:
-    """Hold a folder's text to the request models' rules at the write,
-    whichever caller makes it."""
+    """Hold a folder write to its own request model's rules, whichever caller
+    makes it, so a field added to that model is checked here too."""
     try:
-        library_model.FolderUpdateRequest(name=name, icon=icon, color=color)
+        model(**supplied)
     except pydantic.ValidationError as e:
         raise FolderValidationError(
             "; ".join(

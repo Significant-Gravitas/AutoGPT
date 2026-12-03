@@ -1,5 +1,5 @@
-"""A folder's name, icon and colour are checked where they are written, against
-the folder request models' rules, so every caller is held to them."""
+"""A folder write is held to the rules of the request model that describes it,
+whichever caller makes it, so a field that model declares is checked here too."""
 
 from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -9,13 +9,16 @@ import pytest
 
 from backend.api.features.library import db as library_db
 from backend.api.features.library.exceptions import FolderValidationError
-from backend.util.text_limits import MAX_NAME_LENGTH
+from backend.util.text_limits import MAX_ID_LENGTH, MAX_NAME_LENGTH
 
 REFUSED = {
-    "name too long": ("name", "n" * (MAX_NAME_LENGTH + 1)),
-    "icon too long": ("icon", "i" * (MAX_NAME_LENGTH + 1)),
-    "color too long": ("color", "#" + "a" * MAX_NAME_LENGTH),
-    "color not #RRGGBB": ("color", "red"),
+    "create: name too long": ("create", "name", "n" * (MAX_NAME_LENGTH + 1)),
+    "create: icon too long": ("create", "icon", "i" * (MAX_NAME_LENGTH + 1)),
+    "create: color not #RRGGBB": ("create", "color", "red"),
+    "create: parent_id too long": ("create", "parent_id", "p" * (MAX_ID_LENGTH + 1)),
+    "update: name too long": ("update", "name", "n" * (MAX_NAME_LENGTH + 1)),
+    "update: icon too long": ("update", "icon", "i" * (MAX_NAME_LENGTH + 1)),
+    "update: color not #RRGGBB": ("update", "color", "red"),
 }
 
 
@@ -23,9 +26,8 @@ class _Reached(Exception):
     """The write got as far as its query."""
 
 
-@pytest.mark.parametrize("writer", ["create", "update"])
-@pytest.mark.parametrize("field, value", REFUSED.values(), ids=REFUSED.keys())
-async def test_text_the_request_models_refuse_is_refused_before_any_query(
+@pytest.mark.parametrize("writer, field, value", REFUSED.values(), ids=REFUSED.keys())
+async def test_text_the_request_model_refuses_is_refused_before_any_query(
     writer: str, field: str, value: str
 ):
     queried = AssertionError("queried")
@@ -38,25 +40,28 @@ async def test_text_the_request_models_refuse_is_refused_before_any_query(
 
 @pytest.mark.parametrize("writer", ["create", "update"])
 async def test_text_at_the_bounds_is_written(writer: str):
-    with _queries(write=_Reached()), pytest.raises(_Reached):
-        await _write(
-            writer,
-            name="n" * MAX_NAME_LENGTH,
-            icon="i" * MAX_NAME_LENGTH,
-            color="#A1b2C3",
-        )
-
-
-async def _write(writer: str, **text: str):
+    at_bounds = {
+        "name": "n" * MAX_NAME_LENGTH,
+        "icon": "i" * MAX_NAME_LENGTH,
+        "color": "#A1b2C3",
+    }
     if writer == "create":
-        return await library_db.create_folder(user_id="user-1", **text)
-    return await library_db.update_folder(folder_id="f-1", user_id="user-1", **text)
+        at_bounds["parent_id"] = "p" * MAX_ID_LENGTH
+
+    with _queries(write=_Reached()), pytest.raises(_Reached):
+        await _write(writer, **at_bounds)
+
+
+async def _write(writer: str, **supplied: str):
+    if writer == "create":
+        return await library_db.create_folder(user_id="user-1", **supplied)
+    return await library_db.update_folder(folder_id="f-1", user_id="user-1", **supplied)
 
 
 @contextmanager
 def _queries(write: Exception, ownership: Exception | None = None):
-    """The folder write raises *write*; the update's ownership read raises
-    *ownership*, or answers as if the folder were the user's."""
+    """The folder write raises *write*; a folder read raises *ownership*, or
+    answers as if the folder were the user's."""
     client = MagicMock(
         create=AsyncMock(side_effect=write), update=AsyncMock(side_effect=write)
     )
