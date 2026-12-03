@@ -53,6 +53,9 @@ export const SIGNING_KEY_OPTIONS = {
   },
 } satisfies JwtOptions;
 
+// Per copy of this module: a production build loads it more than once (see
+// auth-db-pool.ts). Copies may each start a rotation; the advisory lock still
+// lets only one make or retire keys at a time.
 let rotation: Promise<Jwk[] | null> | null = null;
 let retryAfter = 0;
 
@@ -83,7 +86,7 @@ export async function readSigningKeys(
   return forBetterAuth(rotated ?? keys, new Date());
 }
 
-/** Settles when a rotation running in this process, if any, has finished. */
+/** Settles when a rotation this copy of the module started has finished. */
 export function settledRotation() {
   return rotation ?? Promise.resolve(null);
 }

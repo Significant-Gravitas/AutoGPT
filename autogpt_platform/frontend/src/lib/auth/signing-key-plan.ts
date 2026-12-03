@@ -101,6 +101,8 @@ function currentKey(keys: Jwk[], now: Date) {
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())[0];
 }
 
+// Covers every key type Better Auth makes (its algorithms are EdDSA, ES256,
+// ES512, PS256 and RS256; an RSA key is read as RS256), so any stored key.
 function algorithmOf(publicKey: string): Pick<Jwk, "alg" | "crv"> | null {
   let jwk: { kty?: unknown; crv?: unknown };
   try {

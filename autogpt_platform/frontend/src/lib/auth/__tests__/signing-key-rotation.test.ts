@@ -342,9 +342,12 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
       ]),
     );
 
-    expect(attempts.map((attempt) => attempt.status)).not.toContain(
-      "fulfilled",
-    );
+    for (const attempt of attempts) {
+      expect(attempt).toMatchObject({
+        status: "rejected",
+        reason: { body: { code: "SIGNING_KEY_UNAVAILABLE" } },
+      });
+    }
     expect(db.UserAuthJwks).toHaveLength(0);
 
     // No retry delay when nothing can sign: the very next request rotates.
@@ -371,7 +374,9 @@ describe("moving the signing key from P-256 to RSA-3072", () => {
     const keys = await instance.publishedKeys();
     expect(keys.keys.map((key) => key.kid)).toEqual([firstKid]);
     expect(await backendAccepts(lastToken, keys)).toBe(true);
-    await expect(instance.sign()).rejects.toThrow();
+    await expect(instance.sign()).rejects.toMatchObject({
+      body: { code: "SIGNING_KEY_UNAVAILABLE" },
+    });
     expect(db.UserAuthJwks).toHaveLength(1);
 
     lock.state.failing = false;
