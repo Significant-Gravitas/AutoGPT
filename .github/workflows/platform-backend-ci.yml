@@ -586,6 +586,12 @@ jobs:
             BASE_POETRY_VERSION=$(printf '%s\n' "$BASE_LOCK" | python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry -)
             echo "Found Poetry version ${BASE_POETRY_VERSION} in backend/poetry.lock on ${BASE_REF}"
             POETRY_VERSION=$(printf '%s\n' "$HEAD_POETRY_VERSION" "$BASE_POETRY_VERSION" | sort -V | tail -n1)
+            if [ "$POETRY_VERSION" != "$HEAD_POETRY_VERSION" ]; then
+              BASE_LOCK_FILE="$(mktemp)"
+              trap 'rm -f "$BASE_LOCK_FILE"' EXIT
+              printf '%s\n' "$BASE_LOCK" > "$BASE_LOCK_FILE"
+              export POETRY_LOCKFILE="$BASE_LOCK_FILE"
+            fi
           else
             POETRY_VERSION=$HEAD_POETRY_VERSION
           fi
