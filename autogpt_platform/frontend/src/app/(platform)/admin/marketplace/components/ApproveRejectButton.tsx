@@ -65,9 +65,8 @@ export function ApproveRejectButtons({
           description: "Check the latest submission and try again.",
           variant: "destructive",
         });
-      } finally {
-        startReview(() => router.refresh());
       }
+      startReview(() => router.refresh());
     });
   }
 

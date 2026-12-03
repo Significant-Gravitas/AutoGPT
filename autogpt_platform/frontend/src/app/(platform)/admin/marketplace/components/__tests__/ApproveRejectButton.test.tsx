@@ -33,33 +33,37 @@ beforeEach(() => {
   vi.resetAllMocks();
 });
 
+async function submitReview(action: "Approve" | "Reject") {
+  const user = userEvent.setup();
+  render(
+    <ApproveRejectButtons
+      version={
+        {
+          listing_version_id: "version-1",
+          status: "PENDING",
+        } as StoreSubmissionAdminView
+      }
+    />,
+    { wrapper: TooltipProvider },
+  );
+
+  await user.click(screen.getByRole("button", { name: action }));
+  const dialog = within(await screen.findByRole("dialog"));
+  if (action === "Reject") {
+    await user.type(
+      dialog.getByLabelText("Comments for Creator"),
+      "Please revise",
+    );
+  }
+  await user.click(dialog.getByRole("button", { name: action }));
+}
+
 it.each(["Approve", "Reject"] as const)(
   "shows the conflict and refreshes the submission after %s",
   async (action) => {
     const review = action === "Approve" ? approve : reject;
     review.mockResolvedValue({ conflict: true });
-    const user = userEvent.setup();
-    render(
-      <ApproveRejectButtons
-        version={
-          {
-            listing_version_id: "version-1",
-            status: "PENDING",
-          } as StoreSubmissionAdminView
-        }
-      />,
-      { wrapper: TooltipProvider },
-    );
-
-    await user.click(screen.getByRole("button", { name: action }));
-    const dialog = within(await screen.findByRole("dialog"));
-    if (action === "Reject") {
-      await user.type(
-        dialog.getByLabelText("Comments for Creator"),
-        "Please revise",
-      );
-    }
-    await user.click(dialog.getByRole("button", { name: action }));
+    await submitReview(action);
 
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(
@@ -71,3 +75,25 @@ it.each(["Approve", "Reject"] as const)(
     await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
   },
 );
+
+it("refreshes the listing after a successful review", async () => {
+  approve.mockResolvedValue({ conflict: false });
+
+  await submitReview("Approve");
+
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+  expect(toast).not.toHaveBeenCalled();
+});
+
+it("reports a failed review and refreshes the listing", async () => {
+  reject.mockRejectedValue(new Error("server unavailable"));
+
+  await submitReview("Reject");
+
+  await waitFor(() =>
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Could not save the review" }),
+    ),
+  );
+  await waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+});
