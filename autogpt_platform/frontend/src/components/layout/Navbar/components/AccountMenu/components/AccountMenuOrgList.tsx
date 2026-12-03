@@ -62,18 +62,19 @@ export function AccountMenuOrgList() {
           <button
             key={org.id}
             type="button"
+            aria-current={org.id === activeOrg?.id ? "true" : undefined}
             className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-body text-foreground-body hover:bg-surface-hover"
             onClick={() => switchOrg(org.id)}
           >
             <Avatar className="h-5 w-5">
-              <AvatarImage src={org.avatarUrl ?? ""} alt="" />
+              <AvatarImage src={org.avatar_url ?? ""} alt="" />
               <AvatarFallback className="text-caption">
                 {org.name.charAt(0)}
               </AvatarFallback>
             </Avatar>
             <span className="flex-1 truncate text-left">{org.name}</span>
-            {org.isPersonal && (
-              <Text variant="small-tight" as="span" tone="subtle">
+            {org.is_personal && (
+              <Text variant="small" leading="4" as="span" tone="subtle">
                 Personal
               </Text>
             )}
@@ -96,12 +97,13 @@ export function AccountMenuOrgList() {
               <button
                 key={team.id}
                 type="button"
+                aria-current={team.id === activeTeam?.id ? "true" : undefined}
                 className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-body text-foreground-body hover:bg-surface-hover"
                 onClick={() => switchTeam(team.id)}
               >
                 <span className="flex-1 truncate text-left">{team.name}</span>
                 {team.joinPolicy === "PRIVATE" && (
-                  <Text variant="small-tight" as="span" tone="subtle">
+                  <Text variant="small" leading="4" as="span" tone="subtle">
                     Private
                   </Text>
                 )}

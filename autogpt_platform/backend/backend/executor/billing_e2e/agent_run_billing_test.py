@@ -50,6 +50,13 @@ TOOL_CALLS = 2
 # so this leaves a slow runner room on both sides.
 TOOL_CALL_DELAY_LIMIT_S = 30
 PLATFORM_ANTHROPIC_KEY = "billing-e2e-platform-key"  # pragma: allowlist secret
+# The pod's first call to its own database service is refused until that
+# service has started, and the RPC client backs off up to 30 s between tries:
+# a service ready just after one try sat idle until the next, about 16 s
+# later. At most 1 s between tries stops waiting soon after the service is
+# up; 600 tries keep the pod waiting as long as the test does (its 600 s
+# limit) for a service that is slow to start.
+POD_RPC_RETRY_ENV = {"PYRO_CLIENT_MAX_WAIT": "1", "PYRO_CLIENT_COMM_RETRY": "600"}
 
 # An executor pod, as a deployment runs one: the executor's worker takes the
 # queued run under its cluster lock, beside the database service it bills
@@ -140,7 +147,9 @@ async def test_an_agent_run_costs_what_its_model_calls_cost(
     assert delays and max(delays) < TOOL_CALL_DELAY_LIMIT_S, delays
 
 
-def _agent_with_an_ai_tool() -> graph_model.Graph:
+def _agent_with_an_ai_tool(model: LLMModel = MODEL) -> graph_model.Graph:
+    """An agent in agent mode, on *model*, whose tool is an AI block on
+    *model*."""
     platform_key = {
         "id": credentials_store.anthropic_credentials.id,
         "provider": "anthropic",
@@ -151,14 +160,14 @@ def _agent_with_an_ai_tool() -> graph_model.Graph:
         block_id=OrchestratorBlock().id,
         input_default={
             "prompt": "Greet the user with your tool.",
-            "model": MODEL.value,
+            "model": model.value,
             "credentials": platform_key,
             "agent_mode_max_iterations": TOOL_CALLS + 3,
         },
     )
     tool = graph_model.Node(
         block_id=AITextGeneratorBlock().id,
-        input_default={"model": MODEL.value, "credentials": platform_key},
+        input_default={"model": model.value, "credentials": platform_key},
     )
     return graph_model.Graph(
         name="Agent with an AI tool",
@@ -199,16 +208,19 @@ async def _start_run(
     return message
 
 
-async def _run_on_an_executor_pod(run_entry: str, model_url: str) -> None:
+async def _run_on_an_executor_pod(
+    run_entry: str, model_url: str, script: str = EXECUTOR_POD
+) -> None:
     pod = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
-        EXECUTOR_POD,
+        script,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.STDOUT,
         env={
             **os.environ,
+            **POD_RPC_RETRY_ENV,
             "ENABLE_CREDIT": "true",
             "DATABASE_API_PORT": str(_free_port()),
             "ANTHROPIC_API_KEY": PLATFORM_ANTHROPIC_KEY,

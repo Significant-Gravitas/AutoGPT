@@ -1,7 +1,16 @@
+---
+description: Create, fork and star GitHub repositories, and read their metadata, releases, tags, discussions and stargazers.
+layout:
+  description:
+    visible: false
+---
+
 # GitHub Repo
 <!-- MANUAL: file_description -->
 Blocks for managing GitHub repositories, branches, files, and repository metadata.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Create Repository
 
