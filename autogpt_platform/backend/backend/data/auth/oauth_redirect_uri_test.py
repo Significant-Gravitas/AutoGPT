@@ -17,6 +17,9 @@ from backend.data.auth.oauth import is_safe_oauth_redirect_uri
         "http://[::1]:9000/callback",
         "cursor://anysphere.cursor-mcp/oauth/callback",
         "com.example.app:/oauth2redirect",
+        # An app's link never reaches DNS, so its host can be any name.
+        "com.example.app://oauth_callback",
+        "msauth.com.example.app://auth",
         # An international name, in the form a browser reaches it by.
         "https://xn--bcher-kva.example/callback",
         "https://AGENTS.example/callback",
@@ -75,6 +78,11 @@ def test_another_spelling_of_a_host_is_refused(uri: str):
         # A scheme with nothing after it, and one that isn't a scheme.
         "com.example.app:",
         "1app.example:/callback",
+        # The operating system's own, though dotted.
+        "x-apple.systempreferences:com.apple.preference.security",
+        "com.apple.mobilesafari:/open",
+        "microsoft.windows.camera:/capture",
+        "windows.immersivecontrolpanel:/settings",
     ],
 )
 def test_a_redirect_uri_the_browser_would_handle_itself_is_unsafe(uri: str):

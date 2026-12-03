@@ -432,12 +432,17 @@ async def register_public_client(
 # redirect URI, so javascript: would run in its own origin; or it could be the
 # operating system's (ms-msdt:, search-ms:).
 APP_SCHEMES_WITHOUT_A_DOT = frozenset({"cursor"})
+# A dotted scheme names its app after a domain the app's maker owns, so one
+# under these makers' names belongs to the operating system: a Settings pane,
+# the camera.
+OS_SCHEME_PREFIXES = ("com.apple.", "x-apple.", "microsoft.", "windows.")
+MAX_REDIRECT_URI_LENGTH = 2048
 
 
 def is_safe_oauth_redirect_uri(redirect_uri: str) -> bool:
     """A redirect URI an app may register: https to any host, http on the
     loopback interface, or a desktop app's private-use scheme."""
-    if not redirect_uri or len(redirect_uri) > 2048:
+    if not redirect_uri or len(redirect_uri) > MAX_REDIRECT_URI_LENGTH:
         return False
     if any(
         char.isspace() or char == "\\" or ord(char) < 32 or ord(char) == 127
@@ -454,12 +459,12 @@ def is_safe_oauth_redirect_uri(redirect_uri: str) -> bool:
 
     if parsed.fragment or parsed.username is not None or parsed.password is not None:
         return False
-    if host is not None and not is_canonical_host(host):
-        return False
-    if parsed.scheme == "https":
-        return bool(host)
-    if parsed.scheme == "http":
-        return bool(host) and is_loopback_host(host)
+    if parsed.scheme in ("http", "https"):
+        # Only here does a browser resolve the host, so only here must it be
+        # spelled one way. An app's link may name any host it likes.
+        if not host or not is_canonical_host(host):
+            return False
+        return parsed.scheme == "https" or is_loopback_host(host)
     return _is_app_scheme(parsed.scheme) and bool(parsed.netloc or parsed.path)
 
 
@@ -497,6 +502,8 @@ def is_loopback_host(host: str) -> bool:
 
 def _is_app_scheme(scheme: str) -> bool:
     if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
+        return False
+    if scheme.startswith(OS_SCHEME_PREFIXES):
         return False
     return "." in scheme or scheme in APP_SCHEMES_WITHOUT_A_DOT
 
