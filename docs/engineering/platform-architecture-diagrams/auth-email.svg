@@ -1,0 +1,171 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg width="418pt" height="825.7pt" viewBox="0.00 0.00 418 825.7" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<defs>
+<g id="i0" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#4A5568"/><g fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="3.4"/><path d="M5.5 19c0-3.4 2.9-5.6 6.5-5.6s6.5 2.2 6.5 5.6"/></g></g>
+<g id="i1" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#C35A17"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M2.5 8h19"/><path d="M10 11.5l-2.5 2.5 2.5 2.5M14 11.5l2.5 2.5-2.5 2.5"/></g></g>
+<g id="i2" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#2B5FA8"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13"/><path d="M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/></g></g>
+<g id="i3" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#3D5A80"/><g fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6.5" width="10" height="11" rx="1.5"/><path d="M11 12h9M17.5 9.5l2.5 2.5-2.5 2.5"/></g></g>
+</defs>
+<rect x="0" y="0" width="418" height="825.7" fill="#ffffff"/>
+
+<g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(4 756.2)">
+<title>G</title>
+<g id="NDID_#/actors/platformUsers" class="cluster">
+<title>cluster_#/actors/platformUsers</title>
+<g id="a_NDID_#/actors/platformUsers"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="165,-692 165,-744.2 253,-744.2 253,-692 165,-692"/>
+<text text-anchor="middle" x="209" y="-699.3" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">Platform users</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/frontend" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/frontend</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/frontend"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="141,-494.6 141,-573.2 277,-573.2 277,-494.6 141,-494.6"/>
+<text text-anchor="middle" x="209" y="-528.3" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">Frontend (Better Auth)</text>
+<text text-anchor="middle" x="209" y="-515.1" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[frontend] &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/rest_server" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/rest_server</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/rest_server"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="8,-297.2 8,-402.2 180,-402.2 180,-297.2 8,-297.2"/>
+<text text-anchor="middle" x="94" y="-357.3" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">Email request (/api/auth/</text>
+<text text-anchor="middle" x="94" y="-344.1" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">email/send)</text>
+<text text-anchor="middle" x="94" y="-330.9" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[rest_server] &#160;</text>
+<text text-anchor="middle" x="94" y="-317.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;autogpt_platform&#45;backend &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/notification_server" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/notification_server</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/notification_server"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="8,-126.2 8,-231.2 180,-231.2 180,-126.2 8,-126.2"/>
+<text text-anchor="middle" x="94" y="-186.3" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">notification_server (RPC,</text>
+<text text-anchor="middle" x="94" y="-173.1" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">:8007)</text>
+<text text-anchor="middle" x="94" y="-159.9" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[notification_server] &#160;</text>
+<text text-anchor="middle" x="94" y="-146.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;autogpt_platform&#45;backend &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_#/actors/postmark" class="cluster">
+<title>cluster_#/actors/postmark</title>
+<g id="a_NDID_#/actors/postmark"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="63,-8 63,-60.2 125,-60.2 125,-8 63,-8"/>
+<text text-anchor="middle" x="94" y="-15.3" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">Postmark</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.yml#/resources/db" class="cluster">
+<title>cluster_docker&#45;compose.yml#/resources/db</title>
+<g id="a_NDID_docker&#45;compose.yml#/resources/db"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="248,-323.6 248,-402.2 402,-402.2 402,-323.6 248,-323.6"/>
+<text text-anchor="middle" x="325" y="-357.3" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">PostgreSQL (verification)</text>
+<text text-anchor="middle" x="325" y="-344.1" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[db] pgvector pg15 &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_#/actors/platformUsers" class="node">
+<title>#/actors/platformUsers</title>
+<g id="a_NDID_#/actors/platformUsers"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="251,-742.2 167,-742.2 167,-715.2 251,-715.2 251,-742.2"/>
+<use xlink:href="#i0" x="195.5" y="-742.2"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/frontend" class="node">
+<title>docker&#45;compose.platform.yml#/resources/frontend</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/frontend"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="275,-571.2 143,-571.2 143,-544.2 275,-544.2 275,-571.2"/>
+<use xlink:href="#i1" x="195.5" y="-571.2"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;#/actors/platformUsers&#45;docker&#45;compose.platform.yml#/resources/frontend" class="edge">
+<title>#/actors/platformUsers&#45;&gt;docker&#45;compose.platform.yml#/resources/frontend</title>
+<g id="a_edge&#45;#/actors/platformUsers&#45;docker&#45;compose.platform.yml#/resources/frontend"><a xlink:title=" ">
+<path fill="none" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" d="M209,-692.0039C209,-659.3565 209,-612.4357 209,-583.572"/>
+<polygon fill="#d81b60" fill-opacity="0.549020" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" points="213.2001,-583.4698 209,-571.4699 204.8001,-583.4699 213.2001,-583.4698"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/rest_server" class="node">
+<title>docker&#45;compose.platform.yml#/resources/rest_server</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/rest_server"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="178,-400.2 10,-400.2 10,-373.2 178,-373.2 178,-400.2"/>
+<use xlink:href="#i1" x="80.5" y="-400.2"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/frontend&#45;docker&#45;compose.platform.yml#/resources/rest_server" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/frontend&#45;&gt;docker&#45;compose.platform.yml#/resources/rest_server</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/frontend&#45;docker&#45;compose.platform.yml#/resources/rest_server"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M166.5662,-494.6027C146.9083,-465.3723 124.7228,-432.3835 110.1157,-410.6633"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="113.4423,-408.0837 103.2604,-400.4699 106.472,-412.7714 113.4423,-408.0837"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.yml#/resources/db" class="node">
+<title>docker&#45;compose.yml#/resources/db</title>
+<g id="a_NDID_docker&#45;compose.yml#/resources/db"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="400,-400.2 250,-400.2 250,-373.2 400,-373.2 400,-400.2"/>
+<use xlink:href="#i2" x="311.5" y="-400.2"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/frontend&#45;docker&#45;compose.yml#/resources/db" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/frontend&#45;&gt;docker&#45;compose.yml#/resources/db</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/frontend&#45;docker&#45;compose.yml#/resources/db"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M251.8028,-494.6027C271.6316,-465.3723 294.01,-432.3835 308.7442,-410.6633"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="312.3981,-412.7584 315.659,-400.4699 305.4467,-408.0427 312.3981,-412.7584"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/notification_server" class="node">
+<title>docker&#45;compose.platform.yml#/resources/notification_server</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/notification_server"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="178,-229.2 10,-229.2 10,-202.2 178,-202.2 178,-229.2"/>
+<use xlink:href="#i1" x="80.5" y="-229.2"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/rest_server&#45;docker&#45;compose.platform.yml#/resources/notification_server" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/rest_server&#45;&gt;docker&#45;compose.platform.yml#/resources/notification_server</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/rest_server&#45;docker&#45;compose.platform.yml#/resources/notification_server"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M94,-297.2044C94,-276.803 94,-256.7055 94,-241.572"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="98.2001,-241.4698 94,-229.4699 89.8001,-241.4699 98.2001,-241.4698"/>
+</a>
+</g>
+</g>
+<g id="NDID_#/actors/postmark" class="node">
+<title>#/actors/postmark</title>
+<g id="a_NDID_#/actors/postmark"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="118,-58.2 70,-58.2 70,-31.2 118,-31.2 118,-58.2"/>
+<use xlink:href="#i3" x="80.5" y="-58.2"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/notification_server&#45;#/actors/postmark" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/notification_server&#45;&gt;#/actors/postmark</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/notification_server&#45;#/actors/postmark"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-dasharray="5,2" stroke-opacity="0.549020" d="M94,-126.2044C94,-105.803 94,-85.7055 94,-70.572"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="98.2001,-70.4698 94,-58.4699 89.8001,-70.4699 98.2001,-70.4698"/>
+</a>
+</g>
+</g>
+<g class="step"><rect x="201.0" y="-644.4" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="209.0" y="-632.6" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">T</text></g>
+<g class="step"><rect x="128.4" y="-457.8" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="136.4" y="-446.0" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">1</text></g>
+<g class="step"><rect x="274.2" y="-457.8" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="282.2" y="-446.0" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">4</text></g>
+<g class="step"><rect x="86.0" y="-275.4" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="94.0" y="-263.6" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">2</text></g>
+<g class="step"><rect x="86.0" y="-104.4" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="94.0" y="-92.6" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">3</text></g>
+</g>
+<g class="band">
+<line x1="11.00" y1="767.40" x2="407.00" y2="767.40" stroke="#0B2545" stroke-width="0.79"/>
+<text x="11.00" y="786.10" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="7.92" fill="#4a5068">Diagram</text>
+<text x="61.60" y="786.10" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="11.00" fill="#1a1a2e">AutoGPT Platform services and use cases (Docker Compose)</text>
+<text x="11.00" y="802.60" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="7.92" fill="#4a5068">Use case</text>
+<text x="61.60" y="802.60" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="11.00" fill="#1a1a2e">“Sign-up confirmation, password reset and other account emails”</text>
+<text x="407.00" y="819.10" text-anchor="end" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="9.46" fill="#4a5068">835eab3</text>
+</g>
+</svg>
