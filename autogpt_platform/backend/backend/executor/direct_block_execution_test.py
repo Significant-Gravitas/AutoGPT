@@ -124,12 +124,13 @@ class _StartsAHelper(_Block):
 
 
 class _ListsItems(_Block):
-    """Many small objects, which take long to decode."""
+    """Many small values: slow to decode for their size, so the server's copy of the
+    answer is a small part of what a decode costs."""
 
     id = name = "lists-items"
 
     async def execute(self, input_data, **kwargs):
-        yield "items", [{"n": n, "v": "value"} for n in range(input_data["items"])]
+        yield "items", [0] * input_data["items"]
 
 
 class _CapturesAnEvent(_Block):
@@ -312,14 +313,14 @@ async def test_a_large_answer_reaches_the_caller_without_stalling_its_loop(
     stalls = []
     for _ in range(3):  # One quiet run is enough; a paused runner rarely pauses thrice.
         answer, stall = await _longest_stall_during(
-            run_block_in_child(_ListsItems(), {"items": 500_000})
+            run_block_in_child(_ListsItems(), {"items": 6_000_000})
         )
         stalls.append(stall)
     started = time.monotonic()
     json.loads(answer)
     decoding = time.monotonic() - started
 
-    assert min(stalls) < decoding / 2
+    assert min(stalls) < decoding / 10
 
 
 @pytest.mark.asyncio
