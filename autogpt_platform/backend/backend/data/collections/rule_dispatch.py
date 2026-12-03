@@ -1,0 +1,284 @@
+"""The store side of the rule dispatcher.
+
+Changes flagged for rules are claimed oldest first, and each is matched to its
+collection's rules once: a ``CollectionRuleFire`` per (change, rule) is the
+record that it fired, so a restart or a second pass starts nothing twice. A rule
+over its caps pauses itself, and the changes it skips are not replayed.
+"""
+
+import uuid
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from prisma.models import (
+    CollectionRow,
+    CollectionRowChange,
+    CollectionRule,
+    CollectionRuleFire,
+    LibraryAgent,
+)
+
+from backend.data.db import query_raw_with_schema, transaction
+
+from . import history, links, rules
+from .fields import FieldSet, stored_fields
+from .model import RuleRan, rule_writer
+from .rule_model import (
+    MAX_FAILED_STARTS,
+    USER_HOURLY_RULE_RUNS,
+    RuleCause,
+    RuleStart,
+)
+from .rule_store import GONE_WORKFLOW
+
+CLAIM_BATCH = 200
+_COUNTED = ["claimed", "started"]
+
+
+async def claim_rule_starts(
+    limit: int = CLAIM_BATCH, now: datetime | None = None
+) -> list[RuleStart]:
+    """The runs the oldest flagged changes start, each claimed once."""
+    now = now or datetime.now(UTC)
+    async with transaction() as tx:
+        found = await query_raw_with_schema(
+            'SELECT "id" FROM {schema_prefix}"CollectionRowChange" WHERE "ruleCheck" '
+            'ORDER BY "at", "id" LIMIT $1 FOR UPDATE SKIP LOCKED',
+            limit,
+            client=tx,
+        )
+        ids = [r["id"] for r in found]
+        if not ids:
+            return []
+        await CollectionRowChange.prisma(tx).update_many(
+            where={"id": {"in": ids}}, data={"ruleCheck": False}
+        )
+        changes = await CollectionRowChange.prisma(tx).find_many(
+            where={"id": {"in": ids}}, order=[{"at": "asc"}, {"id": "asc"}]
+        )
+        listening = await CollectionRule.prisma(tx).find_many(
+            where={
+                "collectionId": {"in": list({c.collectionId for c in changes})},
+                "enabled": True,
+                "pausedReason": None,
+            },
+            include={"Collection": True},
+            order={"createdAt": "asc"},
+        )
+        by_collection: dict[str, list[CollectionRule]] = defaultdict(list)
+        for rule in listening:
+            by_collection[rule.collectionId].append(rule)
+        paused: set[str] = set()
+        claimed: list[tuple[RuleStart, CollectionRow, CollectionRule]] = []
+        for change in changes:
+            for rule in by_collection[change.collectionId]:
+                if rule.id in paused or not matches(rule, change):
+                    continue
+                found = await _claim(tx, rule, change, now, paused)
+                if found is not None:
+                    claimed.append((*found, rule))
+    # Read once committed: a link's other row is read outside the transaction.
+    return [
+        start.model_copy(update={"inputs": await _inputs(rule, row)})
+        for start, row, rule in claimed
+    ]
+
+
+async def rule_started(fire_id: str, run_id: str) -> None:
+    """Record the run on the fire and on the row's history."""
+    async with transaction() as tx:
+        fire = await CollectionRuleFire.prisma(tx).update(
+            where={"id": fire_id}, data={"status": "started", "runId": run_id}
+        )
+        if fire is None:
+            return
+        rule = await CollectionRule.prisma(tx).update(
+            where={"id": fire.ruleId},
+            data={"failedStarts": 0},
+            include={"Collection": True},
+        )
+        row = await CollectionRow.prisma(tx).find_first(
+            where={"id": fire.rowId, "userId": fire.userId}
+        )
+        if rule is None or rule.Collection is None or row is None:
+            return
+        workflow = await _workflow_name(tx, rule)
+        await history.rule_ran(
+            tx,
+            row,
+            rule.Collection,
+            rule_writer(rule.id),
+            RuleCause(rule_id=rule.id, depth=fire.depth),
+            RuleRan(
+                rule=rule.name,
+                workflow=workflow,
+                library_agent_id=rule.libraryAgentId,
+                run_id=run_id,
+            ),
+        )
+
+
+async def rule_start_failed(fire_id: str, reason: str) -> None:
+    """Record why the run didn't start; the fifth failure in a row pauses the rule."""
+    async with transaction() as tx:
+        fire = await CollectionRuleFire.prisma(tx).update(
+            where={"id": fire_id}, data={"status": "failed", "error": reason[:500]}
+        )
+        if fire is not None:
+            await _count_failure(tx, fire.ruleId, reason)
+
+
+def matches(rule: CollectionRule, change: CollectionRowChange) -> bool:
+    """Whether *change* is the event *rule* waits for; a rule never fires on a
+    change its own run made. A change too deep to fire is never flagged."""
+    if change.rowId is None or change.causeRuleId == rule.id:
+        return False
+    if rule.event == "row_added":
+        return change.kind == "created"
+    if change.kind not in ("changed", "accepted") or rule.Collection is None:
+        return False
+    field = FieldSet(stored_fields(rule.Collection.fields)).find(rule.field or "")
+    changed = _as_dict(change.changes).get(field.name) if field else None
+    if not isinstance(changed, dict):
+        return False
+    return rule.event == "field_changed" or _now_has(changed, rule.value)
+
+
+async def _claim(
+    tx: Any,
+    rule: CollectionRule,
+    change: CollectionRowChange,
+    now: datetime,
+    paused: set[str],
+) -> tuple[RuleStart, CollectionRow] | None:
+    reason = await _over_cap(tx, rule, now)
+    if reason is not None:
+        await rules.pause(tx, rule, reason)
+        paused.add(rule.id)
+        return None
+    row = await CollectionRow.prisma(tx).find_first(
+        where={"id": change.rowId, "userId": rule.userId}
+    )
+    if row is None:
+        return None
+    claimed = await query_raw_with_schema(
+        'INSERT INTO {schema_prefix}"CollectionRuleFire" ("id", "at", "ruleId", '
+        '"userId", "changeId", "rowId", "depth", "status") VALUES ($1, '
+        "($2::timestamptz AT TIME ZONE 'UTC'), $3, $4, $5, $6, $7, 'claimed') "
+        'ON CONFLICT ("changeId", "ruleId") DO NOTHING RETURNING "id"',
+        str(uuid.uuid4()),
+        now,
+        rule.id,
+        rule.userId,
+        change.id,
+        row.id,
+        change.depth + 1,
+        client=tx,
+    )
+    if not claimed:
+        return None
+    fire_id = claimed[0]["id"]
+    agent = await LibraryAgent.prisma(tx).find_first(
+        where={"id": rule.libraryAgentId, "userId": rule.userId, "isDeleted": False}
+    )
+    if agent is None:
+        await CollectionRuleFire.prisma(tx).update(
+            where={"id": fire_id}, data={"status": "failed", "error": GONE_WORKFLOW}
+        )
+        await _count_failure(tx, rule.id, GONE_WORKFLOW)
+        return None
+    start = RuleStart(
+        fire_id=fire_id,
+        rule_id=rule.id,
+        user_id=rule.userId,
+        graph_id=agent.agentGraphId,
+        graph_version=agent.agentGraphVersion,
+        inputs={},
+        credentials=_as_dict(rule.credentials),
+    )
+    return start, row
+
+
+async def _over_cap(tx: Any, rule: CollectionRule, now: datetime) -> str | None:
+    hour, day = now - timedelta(hours=1), now - timedelta(days=1)
+    fires = CollectionRuleFire.prisma(tx)
+    counted: dict[str, Any] = {"status": {"in": _COUNTED}}
+    this_hour = await fires.count(
+        where={**counted, "ruleId": rule.id, "at": {"gte": hour}}
+    )
+    if this_hour >= rule.hourlyCap:
+        return f"Ran {rule.hourlyCap} times in an hour, its limit"
+    today = await fires.count(where={**counted, "ruleId": rule.id, "at": {"gte": day}})
+    if today >= rule.dailyCap:
+        return f"Ran {rule.dailyCap} times in a day, its limit"
+    everyone = await fires.count(
+        where={**counted, "userId": rule.userId, "at": {"gte": hour}}
+    )
+    if everyone >= USER_HOURLY_RULE_RUNS:
+        return (
+            f"Your rules ran {USER_HOURLY_RULE_RUNS} times in an hour, the limit "
+            "across all of them"
+        )
+    return None
+
+
+async def _inputs(rule: CollectionRule, row: CollectionRow) -> dict[str, Any]:
+    assert rule.Collection is not None
+    fields = FieldSet(stored_fields(rule.Collection.fields))
+    mapping = {k: str(v) for k, v in _as_dict(rule.inputs).items()}
+    hops = await links.hop_values(
+        rule.userId, [row], fields, [s for s in mapping.values() if "." in s]
+    )
+    data = _as_dict(row.data)
+    values: dict[str, Any] = {}
+    for name, source in mapping.items():
+        if "." in source:
+            values[name] = hops.get(row.id, {}).get(source)
+            continue
+        field = fields.find(source)
+        values[name] = data.get(field.name) if field else None
+    return values
+
+
+async def _count_failure(tx: Any, rule_id: str, reason: str) -> None:
+    rule = await CollectionRule.prisma(tx).update(
+        where={"id": rule_id}, data={"failedStarts": {"increment": 1}}
+    )
+    if rule is not None and rule.failedStarts >= MAX_FAILED_STARTS:
+        await rules.pause(
+            tx, rule, f"Couldn't start {MAX_FAILED_STARTS} times in a row: {reason}"
+        )
+
+
+async def _workflow_name(tx: Any, rule: CollectionRule) -> str:
+    agent = await LibraryAgent.prisma(tx).find_first(
+        where={"id": rule.libraryAgentId, "userId": rule.userId},
+        include={"AgentGraph": True},
+    )
+    graph = agent.AgentGraph if agent else None
+    return (graph.name if graph else None) or GONE_WORKFLOW
+
+
+def _now_has(changed: dict[str, Any], value: Any) -> bool:
+    new, old = changed.get("new"), changed.get("old")
+    if isinstance(new, list):
+        was = old if isinstance(old, list) else []
+        return any(_same(v, value) for v in new) and not any(
+            _same(v, value) for v in was
+        )
+    return _same(new, value)
+
+
+def _same(a: Any, b: Any) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, str) and isinstance(b, str):
+        return a.strip().casefold() == b.strip().casefold()
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return float(a) == float(b)
+    return False
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    return dict(value) if isinstance(value, dict) else {}

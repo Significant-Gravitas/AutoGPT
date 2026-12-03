@@ -1,8 +1,9 @@
 import type { RowChange } from "@/app/api/__generated__/models/rowChange";
+import { Link } from "@/components/atoms/Link/Link";
 import { RelativeTime } from "@/components/atoms/RelativeTime/RelativeTime";
 import { Text } from "@/components/atoms/Text/Text";
 import type { TableColumn } from "../../CollectionTable/helpers";
-import { changeLines } from "../helpers";
+import { changeLines, changeSource } from "../helpers";
 
 interface Props {
   changes: RowChange[];
@@ -27,6 +28,7 @@ export function RowHistory({ changes, columns }: Props) {
               <Text variant="small" tone="secondary">
                 <RelativeTime date={change.at} />
               </Text>
+              <SourceLink change={change} />
             </li>
           ))}
         </ol>
@@ -37,4 +39,9 @@ export function RowHistory({ changes, columns }: Props) {
       )}
     </section>
   );
+}
+
+function SourceLink({ change }: { change: RowChange }) {
+  const source = changeSource(change);
+  return source ? <Link href={source.href}>{source.label}</Link> : null;
 }

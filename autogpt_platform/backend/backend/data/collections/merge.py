@@ -17,6 +17,8 @@ class HeldBy(BaseModel):
 
     writer: str
     at: datetime
+    run_id: str | None = None
+    session_id: str | None = None
 
 
 class RowState(BaseModel):
@@ -60,7 +62,7 @@ def automated_write(
         else:
             state.pending[name] = value
             if by is not None:
-                state.pending_from[name] = by.model_dump(mode="json")
+                state.pending_from[name] = by.model_dump(mode="json", exclude_none=True)
             held.append(name)
         changed = True
     state.manual = sorted(manual)

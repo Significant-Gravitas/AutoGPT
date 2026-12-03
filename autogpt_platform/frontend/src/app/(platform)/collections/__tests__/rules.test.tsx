@@ -1,0 +1,171 @@
+import { server } from "@/mocks/mock-server";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { expect, test, vi } from "vitest";
+import CollectionViewPage from "../[id]/page";
+
+vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/molecules/Toast/use-toast")
+  >()),
+  useToast: () => ({ toast: vi.fn(), dismiss: vi.fn() }),
+}));
+
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("next/navigation")>()),
+  useParams: () => ({ id: "deals" }),
+  usePathname: () => "/collections/deals",
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/services/feature-flags/use-get-flag")
+  >()),
+  useGetFlag: (flag: string) => flag === "collections",
+  useFlagStatus: (flag: string) => ({
+    enabled: flag === "collections",
+    ready: true,
+    answered: true,
+  }),
+}));
+
+const API = "/api/proxy/api/collections";
+const DEALS = {
+  id: "deals",
+  name: "Deals",
+  fields: [
+    { name: "deal", type: "text" },
+    { name: "stage", type: "select", options: ["Lead", "Closed won"] },
+  ],
+  key_field: "deal",
+  title_field: null,
+  revision: 2,
+  row_count: 0,
+  updated_at: "2026-11-21T12:00:00Z",
+};
+const RULE = {
+  collection_id: "deals",
+  library_agent_id: "lib-welcome",
+  workflow_name: "Send welcome pack",
+  inputs: { deal: "deal" },
+  hourly_cap: 60,
+  daily_cap: 500,
+  updated_at: "2026-11-21T12:00:00Z",
+};
+const WON = {
+  ...RULE,
+  id: "rule-won",
+  name: "Welcome new customers",
+  event: "field_set_to",
+  field: "stage",
+  value: "Closed won",
+  enabled: true,
+  paused_reason: null,
+  runs_last_hour: 3,
+};
+const ADDED = {
+  ...RULE,
+  id: "rule-added",
+  name: "Score new deals",
+  event: "row_added",
+  field: null,
+  value: null,
+  enabled: true,
+  paused_reason: "Ran 60 times in an hour, its limit",
+  runs_last_hour: 60,
+};
+
+interface Write {
+  method: string;
+  url: string;
+  body: unknown;
+}
+
+function serve(writes: Write[]) {
+  server.use(
+    http.get(`${API}/deals`, () =>
+      HttpResponse.json({
+        collection: DEALS,
+        limits: { collections: 50, rows: 5000, fields: 30, row_bytes: 8192 },
+      }),
+    ),
+    http.get(`${API}/deals/rows`, () =>
+      HttpResponse.json({ rows: [], total: 0 }),
+    ),
+    http.get(`${API}/deals/rules`, () => HttpResponse.json([WON, ADDED])),
+    http.patch(`${API}/deals/rules/:ruleID`, async ({ request }) => {
+      writes.push({
+        method: "PATCH",
+        url: request.url,
+        body: await request.json(),
+      });
+      return HttpResponse.json({ ...ADDED, paused_reason: null });
+    }),
+    http.delete(`${API}/deals/rules/:ruleID`, ({ request }) => {
+      writes.push({ method: "DELETE", url: request.url, body: null });
+      return new HttpResponse(null, { status: 204 });
+    }),
+  );
+}
+
+test("each rule says what runs it, how often it ran, and why it paused", async () => {
+  serve([]);
+  render(<CollectionViewPage />);
+
+  const rules = within(await screen.findByRole("region", { name: "Rules" }));
+  expect(
+    await rules.findByText(
+      "When stage changes to Closed won, run Send welcome pack",
+    ),
+  ).toBeDefined();
+  expect(
+    rules.getByText(
+      "Ran 3 times in the last hour · at most 60 an hour and 500 a day",
+    ),
+  ).toBeDefined();
+  expect(
+    rules.getByText("When a row is added, run Send welcome pack"),
+  ).toBeDefined();
+  expect(
+    rules.getByText(/^Paused: Ran 60 times in an hour, its limit\./),
+  ).toBeDefined();
+  expect(
+    rules
+      .getByRole("switch", { name: "Rule Welcome new customers" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
+  expect(
+    rules
+      .getByRole("switch", { name: "Rule Score new deals" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
+});
+
+test("switching a paused rule on unpauses it, and a rule can be deleted", async () => {
+  const writes: Write[] = [];
+  serve(writes);
+  render(<CollectionViewPage />);
+
+  const rules = within(await screen.findByRole("region", { name: "Rules" }));
+  await userEvent.click(
+    await rules.findByRole("switch", { name: "Rule Score new deals" }),
+  );
+  await waitFor(() => expect(writes).toHaveLength(1));
+  expect(writes[0].url).toContain("/collections/deals/rules/rule-added");
+  expect(writes[0].body).toEqual({ enabled: true });
+
+  await userEvent.click(
+    rules.getByRole("button", { name: "Delete rule Welcome new customers" }),
+  );
+  await waitFor(() => expect(writes).toHaveLength(2));
+  expect(writes[1]).toMatchObject({ method: "DELETE" });
+  expect(writes[1].url).toContain("/collections/deals/rules/rule-won");
+});

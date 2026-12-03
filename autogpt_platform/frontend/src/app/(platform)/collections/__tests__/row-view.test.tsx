@@ -84,8 +84,18 @@ const INV7 = {
 const LONG_MEMO = "Customs ".repeat(40);
 const HISTORY = [
   {
-    id: "h5",
-    at: "2026-11-21T14:07:00Z",
+    id: "h7",
+    at: "2026-11-21T14:09:00Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "otto",
+    kind: "changed",
+    changes: { memo: { old: LONG_MEMO, new: "Customs only" } },
+    session_id: "chat-1",
+  },
+  {
+    id: "h6",
+    at: "2026-11-21T14:08:00Z",
     row_id: "r1",
     row_title: "INV-7",
     writer: "user",
@@ -93,13 +103,30 @@ const HISTORY = [
     changes: { amount: { old: 340, new: 3600 } },
   },
   {
-    id: "h4",
-    at: "2026-11-21T14:06:00Z",
+    id: "h5",
+    at: "2026-11-21T14:07:00Z",
     row_id: "r1",
     row_title: "INV-7",
     writer: "workflow:g1",
     kind: "changed",
     changes: { memo: { old: null, new: LONG_MEMO } },
+    run_id: "run-3",
+    library_agent_id: "lib-sync",
+  },
+  {
+    id: "h4",
+    at: "2026-11-21T14:06:00Z",
+    row_id: "r1",
+    row_title: "INV-7",
+    writer: "rule:rule-1",
+    kind: "rule_ran",
+    changes: {},
+    ran: {
+      rule: "Chase overdue",
+      workflow: "Send a reminder",
+      library_agent_id: "lib-remind",
+      run_id: "run-9",
+    },
   },
   {
     id: "h3",
@@ -268,6 +295,20 @@ test("a row opens with every field, its held value and who changed what", async 
     panel.getByText("You kept your amount ($340) over $3,600"),
   ).toBeDefined();
   expect(panel.getByText("A workflow added INV-7")).toBeDefined();
+  expect(
+    panel.getByText("The rule \u201cChase overdue\u201d ran Send a reminder"),
+  ).toBeDefined();
+  expect(
+    panel
+      .getAllByRole("link", { name: "See the run" })
+      .map((link) => link.getAttribute("href")),
+  ).toEqual([
+    "/library/agents/lib-sync?activeTab=runs&activeItem=run-3",
+    "/library/agents/lib-remind?activeTab=runs&activeItem=run-9",
+  ]);
+  expect(
+    panel.getByRole("link", { name: "See the chat" }).getAttribute("href"),
+  ).toBe("/copilot?sessionId=chat-1");
   expect(
     panel.getByText(
       `A workflow changed memo from nothing to ${LONG_MEMO.slice(0, 200)}\u2026`,

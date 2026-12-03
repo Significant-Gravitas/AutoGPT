@@ -1,6 +1,7 @@
 import type { CollectionField } from "@/app/api/__generated__/models/collectionField";
 import type { CollectionInfo } from "@/app/api/__generated__/models/collectionInfo";
 import type { RowChange } from "@/app/api/__generated__/models/rowChange";
+import { sourceLink } from "../CollectionTable/components/HeldValue/helpers";
 import {
   cellText,
   rowText,
@@ -44,7 +45,18 @@ export function writerLabel(writer: string) {
   if (writer === "user") return "You";
   if (writer === "otto") return "Otto";
   if (writer.startsWith("expert:")) return "Your expert";
+  if (writer.startsWith("rule:")) return "A rule";
   return "A workflow";
+}
+
+/** The page of the run that made a change, or that a rule started. */
+/** The run a change came from, or the rule's run on a rule_ran record, or its chat. */
+export function changeSource(change: RowChange) {
+  return sourceLink({
+    run_id: change.ran?.run_id ?? change.run_id,
+    library_agent_id: change.ran?.library_agent_id ?? change.library_agent_id,
+    session_id: change.session_id,
+  });
 }
 
 /** One line per field a change touched, or one line for the whole row. */
@@ -52,6 +64,10 @@ export function changeLines(change: RowChange, columns: TableColumn[]) {
   const who = writerLabel(change.writer);
   if (change.kind === "deleted") return [`${who} deleted ${change.row_title}`];
   if (change.kind === "created") return [`${who} added ${change.row_title}`];
+  if (change.ran)
+    return [
+      `The rule \u201c${change.ran.rule}\u201d ran ${change.ran.workflow}`,
+    ];
   return Object.entries(change.changes ?? {}).map(([field, values]) => {
     const column = columns.find((c) => c.field === field);
     const was = shown(column, values.old);

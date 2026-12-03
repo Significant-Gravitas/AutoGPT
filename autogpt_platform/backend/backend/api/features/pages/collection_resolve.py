@@ -69,6 +69,7 @@ async def resolve_collection(
         "index": index,
         "collection_id": source.id,
         "collection_name": source.name,
+        "paused_rules": await source.paused_rules(user_id),
     }
     if isinstance(section, CollectionTableSection):
         return await _table(

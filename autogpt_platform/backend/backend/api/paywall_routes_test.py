@@ -237,6 +237,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/collections/{collection_id}/rows/{row_id}/history",
     "GET /api/collections/{collection_id}/rows/{row_id}/notes",
     "GET /api/collections/{collection_id}/rows/{row_id}/related",
+    "GET /api/collections/{collection_id}/rules",
     "GET /api/library/agents",
     "GET /api/library/agents/batch",
     "GET /api/library/agents/by-graph/{graph_id}",
@@ -300,6 +301,7 @@ OPEN_WHILE_PAYWALLED = {
     "DELETE /api/collections/{collection_id}",
     "DELETE /api/collections/{collection_id}/rows/{row_id}",
     "DELETE /api/collections/{collection_id}/rows/{row_id}/notes/{note_id}",
+    "DELETE /api/collections/{collection_id}/rules/{rule_id}",
     "DELETE /api/pages/{page_id}/sections/{index}",
     "DELETE /api/schedules/{schedule_id}",
     "POST /api/skill-learning/sources/{source_kind}/{source_ref}/exclude",
@@ -338,6 +340,9 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/collections/{collection_id}/rows/{row_id}/accept",
     "POST /api/collections/{collection_id}/rows/{row_id}/keep",
     "POST /api/collections/{collection_id}/rows/{row_id}/notes",
+    # Switching a rule off must work for a paywalled account; on, its runs
+    # meet the paywall when they start.
+    "PATCH /api/collections/{collection_id}/rules/{rule_id}",
     "POST /api/pages/{page_id}/restore",
     "PATCH /api/workspace/files/{file_id}",
     "POST /api/workspace/folders",

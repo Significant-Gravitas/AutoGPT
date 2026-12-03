@@ -69,6 +69,29 @@ export function keepLabel(held: Held) {
   return held.isShort ? `Keep ${held.mine}` : "Keep mine";
 }
 
+interface Source {
+  run_id?: string | null;
+  library_agent_id?: string | null;
+  session_id?: string | null;
+}
+
+/** Where a write came from: a workflow's run, or Otto's or an expert's chat. */
+export function sourceLink(source: Source) {
+  if (source.library_agent_id && source.run_id) {
+    return {
+      href: `/library/agents/${source.library_agent_id}?activeTab=runs&activeItem=${source.run_id}`,
+      label: "See the run",
+    };
+  }
+  if (source.session_id) {
+    return {
+      href: `/copilot?sessionId=${encodeURIComponent(source.session_id)}`,
+      label: "See the chat",
+    };
+  }
+  return null;
+}
+
 /** After a choice the marker is gone: focus goes to the field's own control. */
 export function focusControl(container: Element | null) {
   container

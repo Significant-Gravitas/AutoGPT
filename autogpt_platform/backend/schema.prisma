@@ -257,6 +257,8 @@ model User {
   CollectionRows        CollectionRow[]
   CollectionRowLinks    CollectionRowLink[]
   CollectionRowNotes    CollectionRowNote[]
+  CollectionRules       CollectionRule[]
+  CollectionRuleFires   CollectionRuleFire[]
   PendingHumanReviews   PendingHumanReview[]
   Workspace             UserWorkspace?
   PlatformCostLogs      PlatformCostLog[]
@@ -1549,9 +1551,12 @@ model Collection {
   titleField String?
   // Bumped on every schema change.
   revision Int     @default(1)
+  // Rules switched on and not paused; a write flags its changes for them only when above 0.
+  activeRules Int  @default(0)
 
   Rows    CollectionRow[]
   Changes CollectionRowChange[]
+  Rules   CollectionRule[]
 
   @@unique([userId, nameKey])
 }
@@ -1650,9 +1655,77 @@ model CollectionRowChange {
   // Field name to {"old": ..., "new": ...}.
   changes      Json           @default("{}")
   rowTitle     String
+  // The rule whose run made this change, and how many rule runs deep it is.
+  causeRuleId  String?
+  depth        Int            @default(0)
+  // Waiting for the rule dispatcher to match it against the collection's rules.
+  ruleCheck    Boolean        @default(false)
+  // The run that made the change; on a rule_ran record, the run the rule started.
+  runId        String?
+  // The chat that made the change, for Otto and experts.
+  sessionId    String?
+  meta         Json?
 
   @@index([rowId, at])
   @@index([collectionId, at])
+  @@index([ruleCheck, at])
+  @@index([runId])
+}
+
+// Runs a workflow from the owner's library when a row of the collection changes.
+model CollectionRule {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  collectionId String
+  Collection   Collection @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  userId       String
+  User         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name           String
+  // row_added, field_changed or field_set_to.
+  event          String
+  field          String?
+  value          Json?
+  libraryAgentId String
+  // Workflow input name -> the row's field, or link_field.field.
+  inputs         Json     @default("{}")
+  // Input name -> credentials meta, matched when the rule was set.
+  credentials    Json     @default("{}")
+  enabled        Boolean  @default(true)
+  pausedReason   String?
+  hourlyCap      Int      @default(60)
+  dailyCap       Int      @default(500)
+  failedStarts   Int      @default(0)
+
+  Fires CollectionRuleFire[]
+
+  @@unique([collectionId, name])
+  @@index([userId])
+}
+
+// One change matched to one rule, at most once; the run it started, or why not.
+model CollectionRuleFire {
+  id String   @id @default(uuid())
+  at DateTime @default(now())
+
+  ruleId     String
+  Rule       CollectionRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  userId     String
+  User       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Not a relation: a row keeps only its newest change records.
+  changeId   String
+  rowId      String
+  depth      Int
+  // claimed, started or failed.
+  status     String
+  runId      String?
+  error      String?
+
+  @@unique([changeId, ruleId])
+  @@index([ruleId, at])
+  @@index([userId, at])
 }
 
 model LibraryFolder {

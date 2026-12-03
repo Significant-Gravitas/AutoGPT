@@ -92,6 +92,8 @@ const KICKOFF = row(
         writer: "workflow:g1",
         writer_name: "Kickoff planner",
         at: new Date("2026-11-21T10:00:00Z"),
+        run_id: "run-4",
+        library_agent_id: "lib-planner",
       },
     },
     manual_fields: ["due"],
@@ -264,6 +266,11 @@ test("a newer value waits behind a dot, and keeping mine says so and returns foc
   expect(popover.textContent).toContain(
     "Kickoff planner wrote 2026-12-04 after you set 2026-12-03.",
   );
+  expect(
+    within(popover)
+      .getByRole("link", { name: "See the run" })
+      .getAttribute("href"),
+  ).toBe("/library/agents/lib-planner?activeTab=runs&activeItem=run-4");
   await userEvent.click(
     within(popover).getByRole("button", { name: "Keep 2026-12-03" }),
   );
@@ -472,5 +479,45 @@ test("a value waiting in a field the table hides marks the row's Open button", a
   ).toBeDefined();
   expect(
     screen.queryByRole("button", { name: /wrote a newer due/ }),
+  ).toBeNull();
+});
+
+test("a value Otto holds links the chat it came from", async () => {
+  serve([]);
+  const fromChat = {
+    ...KICKOFF,
+    pending_from: {
+      due: {
+        writer: "otto",
+        writer_name: "Otto",
+        at: new Date("2026-11-21T10:00:00Z"),
+        session_id: "chat-1",
+      },
+    },
+  };
+  render(
+    <CollectionTable
+      collectionID="col-1"
+      columns={COLUMNS}
+      rows={[fromChat]}
+      total={1}
+      waiting={1}
+      readOnly={false}
+    />,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", {
+      name: "Otto wrote a newer due of Book Oko Studio's kickoff",
+    }),
+  );
+  const popover = await screen.findByRole("dialog");
+  expect(
+    within(popover)
+      .getByRole("link", { name: "See the chat" })
+      .getAttribute("href"),
+  ).toBe("/copilot?sessionId=chat-1");
+  expect(
+    within(popover).queryByRole("link", { name: "See the run" }),
   ).toBeNull();
 });

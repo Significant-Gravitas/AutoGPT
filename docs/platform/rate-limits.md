@@ -110,6 +110,15 @@ Each schedule stores at most 1 MiB of inputs, measured as JSON (for a follow-up 
 - **Counted per:** account for the number of schedules; schedule for its size; account and its organization together for what they store.
 - **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`), `MAX_SCHEDULE_PAYLOAD_BYTES` (default `1048576`), `MAX_SCHEDULE_PAYLOAD_VALUES` (default `10000`) and `MAX_SCHEDULE_STORAGE_BYTES` (default `67108864`).
 
+### Collection rules
+
+A rule on a collection runs one of your workflows when a row changes. A collection takes up to 5 rules, and each rule starts at most 60 runs an hour and 500 a day; you can lower both for a rule, not raise them. All your rules together start at most 200 runs an hour. A rule that reaches a limit pauses itself and says why on the collection's page, and the changes it skipped are not run later. A rule whose run fails to start 5 times in a row pauses too. Switching it on again resumes it.
+
+A rule never runs on a change its own run made, and a chain of rules, each running on the change the last one's run made, stops three runs deep.
+
+- **Counted per:** rule over the last hour and the last 24 hours, and account over the last hour.
+- Not configurable.
+
 ### Generated workflow images
 
 The Platform generates a picture for each workflow you add to your library, sub-workflows included, and for a marketplace listing when you ask it to. It generates up to 25 a day.

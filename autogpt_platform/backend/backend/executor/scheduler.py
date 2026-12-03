@@ -149,6 +149,7 @@ from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH, normalize_schedule_n
 from backend.data.user import is_user_refused
 from backend.executor import schedule_events, schedule_skips
 from backend.executor import utils as execution_utils
+from backend.executor.collection_rules import RULE_DISPATCH_SECONDS, start_rule_runs
 from backend.executor.jobstore import (
     WRITE_TIMEOUT,
     ResilientSQLAlchemyJobStore,
@@ -2397,6 +2398,11 @@ def cleanup_oauth_tokens():
     run_async(_cleanup())
 
 
+def run_collection_rules():
+    """Start the runs collection rules claimed since the last pass."""
+    run_async(start_rule_runs())
+
+
 def cleanup_auth_ip_events():
     """Delete sign-up and sign-in IP records past their retention."""
 
@@ -3404,6 +3410,17 @@ class Scheduler(AppService):
                 replace_existing=True,
                 seconds=config.oauth_token_cleanup_interval_hours
                 * 3600,  # Convert hours to seconds
+                jobstore=Jobstores.EXECUTION.value,
+            )
+
+            # COLLECTION RULES — start the runs row changes fired.
+            system_jobs.add_job(
+                run_collection_rules,
+                id="run_collection_rules",
+                trigger="interval",
+                seconds=RULE_DISPATCH_SECONDS,
+                replace_existing=True,
+                max_instances=1,
                 jobstore=Jobstores.EXECUTION.value,
             )
 

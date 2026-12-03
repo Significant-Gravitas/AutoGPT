@@ -3,7 +3,8 @@
 A write that changes no value records nothing, so an hourly upsert of the same
 rows leaves the history as it was. A row keeps its newest ``MAX_CHANGES_PER_ROW``
 records; deleting it removes them and leaves one "deleted" record on the
-collection for ``DELETED_RECORD_DAYS``.
+collection for ``DELETED_RECORD_DAYS``. While the collection has a rule switched on, each
+record is flagged for the rule dispatcher, unless it is too many runs deep.
 """
 
 from datetime import UTC, datetime, timedelta
@@ -24,14 +25,19 @@ from .model import (
     FieldChange,
     FieldType,
     RowChange,
+    RuleRan,
     StoredChange,
     Writer,
 )
+from .rule_model import MAX_RULE_DEPTH, RuleCause
+from .writers import library_entries
 
 
-async def created(tx: Any, row: CollectionRow, collection: Collection) -> None:
+async def created(
+    tx: Any, row: CollectionRow, collection: Collection, cause: RuleCause
+) -> None:
     changes = await _diff(tx, {}, _data(row.data), collection)
-    await _record(tx, row, collection, row.writtenBy, "created", changes)
+    await _record(tx, row, collection, row.writtenBy, "created", changes, cause)
 
 
 async def saved(
@@ -39,6 +45,7 @@ async def saved(
     before: CollectionRow,
     after: CollectionRow,
     collection: Collection,
+    cause: RuleCause,
     *,
     accepted: bool = False,
     kept: bool = False,
@@ -52,19 +59,23 @@ async def saved(
         mine = {k: new.get(k) for k in declined}
         changes = await _diff(tx, mine, declined, collection)
         if changes:
-            await _record(tx, after, collection, after.writtenBy, "kept", changes)
+            await _record(
+                tx, after, collection, after.writtenBy, "kept", changes, cause
+            )
         return
     changed = await _diff(tx, old, new, collection)
     if changed:
         kind: ChangeKind = "accepted" if accepted else "changed"
-        await _record(tx, after, collection, after.writtenBy, kind, changed)
+        await _record(tx, after, collection, after.writtenBy, kind, changed, cause)
     if accepted:
         return
     was, held = _data(before.pending), _data(after.pending)
     newly = {k: v for k, v in held.items() if was.get(k) != v}
     held_changes = await _diff(tx, {k: new.get(k) for k in newly}, newly, collection)
     if held_changes:
-        await _record(tx, after, collection, after.writtenBy, "held", held_changes)
+        await _record(
+            tx, after, collection, after.writtenBy, "held", held_changes, cause
+        )
 
 
 async def links_cleared(
@@ -73,10 +84,30 @@ async def links_cleared(
     after: dict[str, Any],
     collection: Collection,
     writer: Writer,
+    cause: RuleCause,
 ) -> None:
     changes = await _diff(tx, _data(before.data), after, collection)
     if changes:
-        await _record(tx, before, collection, writer, "link_cleared", changes)
+        await _record(
+            tx,
+            before,
+            collection,
+            writer,
+            "link_cleared",
+            changes,
+            RuleCause(run_id=cause.run_id, session_id=cause.session_id),
+        )
+
+
+async def rule_ran(
+    tx: Any,
+    row: CollectionRow,
+    collection: Collection,
+    writer: Writer,
+    cause: RuleCause,
+    ran: RuleRan,
+) -> None:
+    await _record(tx, row, collection, writer, "rule_ran", {}, cause, ran=ran)
 
 
 async def deleted(
@@ -84,6 +115,7 @@ async def deleted(
     rows: list[CollectionRow],
     collections: dict[str, Collection],
     writer: Writer,
+    cause: RuleCause,
 ) -> None:
     """One record per deleted row, kept on its collection after the row is gone."""
     if not rows:
@@ -98,6 +130,8 @@ async def deleted(
                 "kind": "deleted",
                 "changes": SafeJson({}),
                 "rowTitle": titles.row_title(collections[row.collectionId], row),
+                "runId": cause.run_id,
+                "sessionId": cause.session_id,
             }
             for row in rows
             if row.collectionId in collections
@@ -113,7 +147,7 @@ async def row_history(
         order=[{"at": "desc"}, {"id": "desc"}],
         take=limit,
     )
-    return [_change(c) for c in found]
+    return await _with_runs(user_id, [_change(c) for c in found])
 
 
 async def activity(user_id: str, collection_id: str, limit: int) -> list[RowChange]:
@@ -132,7 +166,7 @@ async def activity(user_id: str, collection_id: str, limit: int) -> list[RowChan
         order=[{"at": "desc"}, {"id": "desc"}],
         take=limit,
     )
-    return [_change(c) for c in found]
+    return await _with_runs(user_id, [_change(c) for c in found])
 
 
 async def _record(
@@ -142,7 +176,11 @@ async def _record(
     writer: Writer,
     kind: ChangeKind,
     changes: dict[str, FieldChange],
+    cause: RuleCause,
+    *,
+    ran: RuleRan | None = None,
 ) -> None:
+    watched = collection.activeRules > 0 and cause.depth < MAX_RULE_DEPTH
     await CollectionRowChange.prisma(tx).create(
         data={
             "rowId": row.id,
@@ -154,6 +192,12 @@ async def _record(
                 {k: v.model_dump(exclude_none=True) for k, v in changes.items()}
             ),
             "rowTitle": titles.row_title(collection, row),
+            "causeRuleId": cause.rule_id,
+            "depth": cause.depth,
+            "ruleCheck": watched,
+            "runId": ran.run_id if ran else cause.run_id,
+            "sessionId": cause.session_id,
+            **({"meta": SafeJson(ran.model_dump())} if ran else {}),
         }
     )
     await execute_raw_with_schema(
@@ -220,8 +264,24 @@ def _change(record: CollectionRowChange) -> RowChange:
             "writer": record.writer,
             "kind": record.kind,
             "changes": record.changes if isinstance(record.changes, dict) else {},
+            "ran": record.meta if isinstance(record.meta, dict) else None,
+            "run_id": record.runId,
+            "session_id": record.sessionId,
         }
     )
+
+
+async def _with_runs(user_id: str, changes: list[RowChange]) -> list[RowChange]:
+    """Each change a workflow's run made, with the library entry that opens the run."""
+    entries = await library_entries(user_id, [c.run_id for c in changes if c.run_id])
+    return [
+        (
+            c.model_copy(update={"library_agent_id": entries.get(c.run_id)})
+            if c.run_id
+            else c
+        )
+        for c in changes
+    ]
 
 
 def _data(value: Any) -> dict[str, Any]:
