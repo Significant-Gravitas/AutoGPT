@@ -18,15 +18,18 @@ function makeItem(
 }
 
 describe("buildAutoPilotPrompt", () => {
-  it("asks about the run that failed when the card has its ID", () => {
-    const prompt = buildAutoPilotPrompt(
-      makeItem("error", { executionID: "failed-run" }),
-    );
-    expect(prompt).toContain("run failed-run");
-    expect(prompt).toContain("view_agent_output");
-    expect(prompt).toContain("show_execution_details=true");
-    expect(prompt).not.toContain("last run");
-  });
+  it.each(["error", "warning"] as const)(
+    "asks about the run on a %s card by ID",
+    (priority) => {
+      const prompt = buildAutoPilotPrompt(
+        makeItem(priority, { executionID: "failed-run" }),
+      );
+      expect(prompt).toContain("run failed-run");
+      expect(prompt).toContain("view_agent_output");
+      expect(prompt).toContain("show_execution_details=true");
+      expect(prompt).not.toContain("last run");
+    },
+  );
 
   it("asks to investigate logs for the workflow named by its ID", () => {
     const prompt = buildAutoPilotPrompt(makeItem("error"));

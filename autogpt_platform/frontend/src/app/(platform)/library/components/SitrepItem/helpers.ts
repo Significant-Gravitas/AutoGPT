@@ -6,11 +6,14 @@ export function buildAutoPilotPrompt(item: SitrepItemData): string {
   // assistant look everything else up through find_library_agent.
   const workflow = `my workflow with library workflow ID ${item.agentID}`;
   const idHint = ` Use find_library_agent with the exact agent_id ${item.agentID} to look it up.`;
+  if (
+    item.executionID &&
+    (item.priority === "error" || item.priority === "warning")
+  ) {
+    return `What went wrong in run ${item.executionID} of ${workflow}? Use view_agent_output with this execution_id and show_execution_details=true to investigate the error and tell me what to fix.${idHint}`;
+  }
   switch (item.priority) {
     case "error":
-      if (item.executionID) {
-        return `What went wrong in run ${item.executionID} of ${workflow}? Use view_agent_output with this execution_id and show_execution_details=true to investigate the failure and tell me what to fix.${idHint}`;
-      }
       return `What went wrong in the last run of ${workflow}? Check the logs and tell me what to fix.${idHint}`;
     case "running":
       return `Give me a status update on the current run of ${workflow}. What has it found so far?${idHint}`;
