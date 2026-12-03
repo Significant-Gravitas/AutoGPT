@@ -64,6 +64,9 @@ def _stub_block(
     block.name = name
     block.disabled = disabled
     block.direct_run_timeout_seconds = DEFAULT_DIRECT_RUN_TIMEOUT_SECONDS
+    block.disabled_message.return_value = (
+        f'The "{name}" step is switched off and can\'t run.'
+    )
 
     async def _execute(_data, **kwargs):
         if capture is not None:
@@ -317,7 +320,7 @@ def test_disabled_block_still_403(monkeypatch: pytest.MonkeyPatch):
     response = client.post(f"/blocks/{block.id}/execute", json={})
 
     assert response.status_code == 403
-    assert "disabled" in response.json()["detail"]
+    assert response.json()["detail"] == block.disabled_message()
 
 
 def test_registry_blocks_needing_a_workflow_are_refused(

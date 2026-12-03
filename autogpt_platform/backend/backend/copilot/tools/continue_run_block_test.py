@@ -6,6 +6,7 @@ import pytest
 from prisma.enums import ReviewStatus
 
 from backend.blocks._base import BlockType
+from backend.blocks.basic import StoreValueBlock
 from backend.copilot.context import _current_permissions
 from backend.copilot.permissions import CopilotPermissions
 from backend.integrations.providers import ProviderName
@@ -202,8 +203,7 @@ async def test_approved_review_of_a_since_disabled_block_does_not_run():
     mock_db = MagicMock()
     mock_db.get_reviews_by_node_exec_ids = AsyncMock(return_value={review_id: review})
     mock_db.delete_review_by_node_exec_id = AsyncMock(return_value=1)
-    block = MagicMock()
-    block.name = "Some Block"
+    block = StoreValueBlock()
     block.disabled = True
 
     with (
@@ -222,7 +222,7 @@ async def test_approved_review_of_a_since_disabled_block_does_not_run():
         )
 
     assert isinstance(response, ErrorResponse)
-    assert "disabled" in response.message
+    assert response.message == block.disabled_message()
     execute.assert_not_awaited()
     mock_db.delete_review_by_node_exec_id.assert_awaited_once_with(
         review_id, _TEST_USER_ID
