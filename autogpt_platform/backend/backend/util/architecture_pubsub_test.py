@@ -6,6 +6,7 @@ from backend.util.architecture_test import (
     BACKEND_ROOT,
     _is_test_file,
     _iter_backend_py_files,
+    _parsed,
 )
 
 # ---------------------------------------------------------------------------
@@ -33,7 +34,7 @@ def test_redis_pubsub_is_read_only_through_sharded_subscription():
         rel = py.relative_to(BACKEND_ROOT)
         if _is_test_file(rel) or rel.as_posix() == _WRAPPER:
             continue
-        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        tree = _parsed(py)
         offenders += [
             f"  backend/{rel.as_posix()}:{line} {what}"
             for line, what in _raw_pubsub_uses(tree)

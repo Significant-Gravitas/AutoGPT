@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -266,6 +267,10 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
     return out
 
 
+# A version as cua-driver writes one: 0.38.0, and 0.38 as well.
+_VERSION = re.compile(r"\d+(?:\.\d+)+")
+
+
 def _another_version(binary: Path, version: str) -> CheckResult:
     """What doctor says of a cua-driver that isn't the release the shim
     works with, however its version was asked."""
@@ -295,10 +300,17 @@ def _driver_by_its_version(binary: Path) -> list[CheckResult]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return [CheckResult("FAIL", "cua-driver", f"`{binary} --version` failed: {exc}", True)]
-    # It prints its name and then its version.
-    words = completed.stdout.split()
-    version = words[-1] if completed.returncode == 0 and words else ""
+        return [
+            CheckResult("FAIL", "cua-driver", f"`{binary} --version` failed: {exc}", blocking=True)
+        ]
+    # It prints its name and then its version, and a build may print more
+    # after that. The version is the first thing written as one (numbers
+    # with dots between them), whatever is around it: a `v`, brackets, a
+    # full stop. Only that one is held to the release the shim works with:
+    # one that a later part of the line happens to name is not the
+    # driver's.
+    written = _VERSION.search(completed.stdout) if completed.returncode == 0 else None
+    version = written.group() if written else ""
     if not same_minor(version):
         return [_another_version(binary, version)]
     return [
@@ -330,10 +342,17 @@ def _driver_doctor(binary: Path) -> list[CheckResult]:
         )
         report = json.loads(completed.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        return [CheckResult("FAIL", "cua-driver", f"`{binary} doctor` failed: {exc}", True)]
+        return [
+            CheckResult("FAIL", "cua-driver", f"`{binary} doctor` failed: {exc}", blocking=True)
+        ]
     if not isinstance(report, dict):
         return [
-            CheckResult("FAIL", "cua-driver", f"`{binary} doctor` printed no report object", True)
+            CheckResult(
+                "FAIL",
+                "cua-driver",
+                f"`{binary} doctor` printed no report object",
+                blocking=True,
+            )
         ]
     build = report.get("build")
     version = str(build.get("version") or "") if isinstance(build, dict) else ""

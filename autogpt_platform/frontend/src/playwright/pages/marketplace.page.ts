@@ -2,7 +2,7 @@ import { expect, Page } from "@playwright/test";
 import path from "path";
 import { BasePage } from "./base.page";
 import { getSelectors } from "../utils/selectors";
-import { showsWithin } from "../utils/waits";
+import { clickUntilOpen, showsWithin } from "../utils/waits";
 
 const DETERMINISTIC_MARKETPLACE_AGENT_SEARCH = "E2E Calculator Agent";
 
@@ -226,14 +226,11 @@ export class MarketplacePage extends BasePage {
     agentSlug: string;
   }> {
     await this.page.goto("/marketplace");
-    await this.page
-      .getByRole("button", {
-        name: "Publish your workflows",
-      })
-      .click();
-
     const publishAgentModal = this.page.getByTestId("publish-agent-modal");
-    await expect(publishAgentModal).toBeVisible();
+    await clickUntilOpen(
+      this.page.getByRole("button", { name: "Publish your workflows" }),
+      publishAgentModal,
+    );
     await expect(
       publishAgentModal.getByText(
         "Pick the saved workflow version you want to send to marketplace review.",
