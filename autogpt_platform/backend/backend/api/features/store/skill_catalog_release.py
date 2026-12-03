@@ -439,20 +439,9 @@ def resolve_catalog(into: Path) -> CatalogSource:
 def bundled_catalog() -> CatalogSource:
     """``autogpt_platform/catalog`` at the commit checked out, or marked
     ``bundled`` where there is no git checkout to ask (an image)."""
-    try:
-        head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=BUNDLED_CATALOG,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=True,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        head = ""
     return CatalogSource(
         repository=BUNDLED_REPOSITORY,
-        revision=head if _SHA_RE.fullmatch(head) else "bundled",
+        revision=_git_head(BUNDLED_CATALOG) or "bundled",
         root=BUNDLED_CATALOG,
     )
 
@@ -524,15 +513,24 @@ def resolve_ref(repo: str, ref: str, headers: dict[str, str]) -> str:
 
 
 def local_revision(root: Path) -> str:
-    """The checkout's HEAD when it is a git checkout, else a marker."""
-    head = root / ".git" / "HEAD"
+    """The commit checked out at *root*, a folder anywhere in a git checkout,
+    else a marker."""
+    return _git_head(root) or "local"
+
+
+def _git_head(path: Path) -> str | None:
     try:
-        ref = head.read_text(encoding="utf-8").strip()
-        if ref.startswith("ref: "):
-            return (root / ".git" / ref[5:]).read_text(encoding="utf-8").strip()
-        return ref
-    except OSError:
-        return "local"
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return head if _SHA_RE.fullmatch(head) else None
 
 
 def _extract_catalog_archive(archive: tarfile.TarFile, into: Path) -> None:
