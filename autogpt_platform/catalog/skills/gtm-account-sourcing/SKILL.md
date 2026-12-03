@@ -56,18 +56,21 @@ Run **Parallel Ask Many Decisions** once per account, with the account's
 name and website as the context and the ICP's fit signals and
 anti-signals as the questions:
 
-- yes/no (noul) for each signal: "Has more than one location", "Is
-  hiring for a sales role", "Sells to enterprise customers". Write the
-  true and false criteria when the line is fuzzy.
+- choice for each signal, with yes, no and unknown as the options and
+  the criteria for each: "Has more than one location", "Is hiring for a
+  sales role", "Sells to enterprise customers". Unknown is for evidence
+  that can't settle it: missing evidence is not a no, and a yes/no
+  (noul) probability can't tell the two apart.
 - choice for tiering: strategic, growth, watch, or unknown. Always give
   an unknown option.
 - score for overall fit, with the Best/Good/Bad rubric from the ICP memo
   as the levels, lowest first.
 
 Group questions about one account into one request; never mix two
-accounts in one. A yes/no answer is a probability, not a verdict: treat
-0.8 and above as yes, 0.2 and below as no, and everything between as
-UNKNOWN for a human look. A refused question is UNKNOWN, never a no.
+accounts in one. An answer is a probability, not a verdict: take the
+chosen option at 0.8 and above, and treat anything lower, and every
+unknown, as UNKNOWN for a human look. A refused question is UNKNOWN,
+never a no.
 Citations cover the whole request, not one answer, so quote them as the
 evidence for the row. For a single question, the **Parallel Yes No
 Decision**, **Parallel Choice Decision** and **Parallel Score Decision**
@@ -96,8 +99,10 @@ instead and say so.
 2. Wait: GET `https://api.zenrows.com/v1/crawls/<crawl_id>` until
    `status` is `completed`, `stopped` or `failed`. Results come in pages;
    pass `next_cursor` back as `cursor` until it is empty.
-3. Read: each result has a `content_url` for its markdown. Fetch the
-   pages the question needs, not all of them.
+3. Read: the start page is never in the results, so read it on its own
+   with **Firecrawl Scrape**; a crawl of a one-page site can finish with
+   no results at all. Each result has a `content_url` for its markdown.
+   Fetch the pages the question needs, not all of them.
 
 Only three crawls can run at once on an account; a 429 means wait for one
 to finish.

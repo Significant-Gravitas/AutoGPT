@@ -1914,11 +1914,11 @@
     },
     {
       "slug": "gtm-account-sourcing",
-      "tree_sha256": "820937436999f4e0944e54d0a61503ac8813741aca4c23a99d8ab30b560c3275",
+      "tree_sha256": "0c079fe875be98a085d040fe305831b11e43b4b95a92dcca495724c16c44153b",
       "files": [
         {
           "path": "SKILL.md",
-          "sha256": "428042653fa3b3e9b14a253882ec8c512e125d5b114d2e7a6547812dcae5e27f",
+          "sha256": "c1027d2bf870be2cb3299285e4a2bac32fdabef9b721a587d6f7a0aa15f37dc7",
           "executable": false
         }
       ]
