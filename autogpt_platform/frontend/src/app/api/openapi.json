@@ -27136,6 +27136,10 @@
               { "type": "null" }
             ],
             "title": "Nodes Failed"
+          },
+          "run_error": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Run Error"
           }
         },
         "type": "object",
