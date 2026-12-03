@@ -2148,6 +2148,11 @@ skills:
     source: anthropics/knowledge-work-plugins/productivity/skills/memory-management
     license: Apache-2.0
 
+  - slug: capy-coding-agent
+    categories: [development]
+    required_providers: [capy]
+    source: platform
+
   # Clip's skill, ported from an expert raised on the production platform.
 
   - slug: code-motion-ad-15s
