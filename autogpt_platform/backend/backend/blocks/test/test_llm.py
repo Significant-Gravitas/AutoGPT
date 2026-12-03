@@ -1399,7 +1399,7 @@ async def test_an_invalid_list_response_lists_each_distinct_failure_once():
     feedback = str(caught.value)
     assert feedback.count("Missing keys: ") == 1
     assert all(f"'{key}'" in feedback for key in expected_format)
-    assert feedback.count("Expected a dictionary") == 2
+    assert feedback.count("Expected an object") == 2
     assert "<class 'str'>" in feedback and "<class 'int'>" in feedback
 
 

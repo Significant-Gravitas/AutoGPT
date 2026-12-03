@@ -734,7 +734,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         def validate_response(items: list[Any]) -> str | None:
             # One line per distinct failure, however many items share it.
             failures = [
-                f"Expected a dictionary, but got {item_type}"
+                f"Expected an object, but got {item_type}"
                 for item_type in dict.fromkeys(
                     type(item) for item in items if not isinstance(item, dict)
                 )
