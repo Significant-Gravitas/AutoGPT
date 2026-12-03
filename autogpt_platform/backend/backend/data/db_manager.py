@@ -188,6 +188,12 @@ from backend.data.human_review import (
     reopen_review,
     update_review_processed_status,
 )
+from backend.data.mobile_push_device import (
+    delete_mobile_push_device,
+    delete_mobile_push_devices_by_token,
+    get_deliverable_mobile_push_devices,
+    register_mobile_push_device,
+)
 from backend.data.onboarding import increment_onboarding_runs
 from backend.data.org_credit import get_org_credits as _get_org_credits_raw
 from backend.data.org_credit import get_personal_org_owner
@@ -627,6 +633,10 @@ class DatabaseManager(AppService):
     cleanup_failed_push_subscriptions = _(
         cleanup_failed_subscriptions, name="cleanup_failed_push_subscriptions"
     )
+    register_mobile_push_device = _(register_mobile_push_device)
+    get_deliverable_mobile_push_devices = _(get_deliverable_mobile_push_devices)
+    delete_mobile_push_device = _(delete_mobile_push_device)
+    delete_mobile_push_devices_by_token = _(delete_mobile_push_devices_by_token)
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = _(reconcile_all_stripe_tiers)
@@ -1255,6 +1265,10 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     delete_push_subscription = d.delete_push_subscription
     increment_push_fail_count = d.increment_push_fail_count
     cleanup_failed_push_subscriptions = d.cleanup_failed_push_subscriptions
+    register_mobile_push_device = d.register_mobile_push_device
+    get_deliverable_mobile_push_devices = d.get_deliverable_mobile_push_devices
+    delete_mobile_push_device = d.delete_mobile_push_device
+    delete_mobile_push_devices_by_token = d.delete_mobile_push_devices_by_token
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = d.reconcile_all_stripe_tiers

@@ -1,0 +1,156 @@
+"""CRUD operations for phones registered for mobile push (MobilePushDevice)."""
+
+from datetime import datetime, timezone
+from typing import Literal
+
+from prisma.errors import RecordNotFoundError, UniqueViolationError
+from prisma.models import AuthSession, MobilePushDevice
+from pydantic import BaseModel
+
+from backend.data.db import transaction
+
+# Cap on phones per user, so one account cannot register unbounded tokens to
+# amplify outbound pushes. A person rarely has more than two or three.
+MAX_DEVICES_PER_USER = 10
+
+
+class MobilePushDeviceDTO(BaseModel):
+    """RPC-serializable projection of MobilePushDevice."""
+
+    id: str
+    user_id: str
+    expo_push_token: str
+    platform: Literal["ios", "android"]
+    show_previews: bool
+
+    @staticmethod
+    def from_db(model: MobilePushDevice) -> "MobilePushDeviceDTO":
+        # The column is a plain string; validation refuses any other value.
+        return MobilePushDeviceDTO.model_validate(
+            {
+                "id": model.id,
+                "user_id": model.userId,
+                "expo_push_token": model.expoPushToken,
+                "platform": model.platform,
+                "show_previews": model.showPreviews,
+            }
+        )
+
+
+async def register_mobile_push_device(
+    user_id: str,
+    auth_session_id: str,
+    expo_push_token: str,
+    platform: Literal["ios", "android"],
+    app_version: str | None,
+    show_previews: bool,
+) -> MobilePushDeviceDTO:
+    """Register a phone, or refresh it, for the session that is signed in on it.
+
+    Raises ``ValueError`` when the session is not this user's live, real
+    session (an admin impersonating the user must not receive their pushes),
+    or when a new phone would take the user past ``MAX_DEVICES_PER_USER``.
+    """
+    try:
+        return await _register(
+            user_id,
+            auth_session_id,
+            expo_push_token,
+            platform,
+            app_version,
+            show_previews,
+        )
+    except (UniqueViolationError, RecordNotFoundError):
+        # Prisma runs the upsert as a read then a write, and a concurrent
+        # register or delete changed the token's row in between. The
+        # transaction rolled back, so one more run sees the row as it is now.
+        return await _register(
+            user_id,
+            auth_session_id,
+            expo_push_token,
+            platform,
+            app_version,
+            show_previews,
+        )
+
+
+async def _register(
+    user_id: str,
+    auth_session_id: str,
+    expo_push_token: str,
+    platform: Literal["ios", "android"],
+    app_version: str | None,
+    show_previews: bool,
+) -> MobilePushDeviceDTO:
+    async with transaction() as tx:
+        session = await AuthSession.prisma(tx).find_unique(
+            where={"id": auth_session_id}
+        )
+        if (
+            session is None
+            or session.userId != user_id
+            or session.impersonatedBy is not None
+            or session.expiresAt <= datetime.now(timezone.utc)
+        ):
+            raise ValueError("This session cannot register a device")
+
+        devices = MobilePushDevice.prisma(tx)
+        current = await devices.find_unique(where={"expoPushToken": expo_push_token})
+        is_new_for_user = current is None or current.userId != user_id
+        if (
+            is_new_for_user
+            and await devices.count(where={"userId": user_id}) >= MAX_DEVICES_PER_USER
+        ):
+            raise ValueError(f"Device limit of {MAX_DEVICES_PER_USER} per user reached")
+
+        row = await devices.upsert(
+            where={"expoPushToken": expo_push_token},
+            data={
+                "create": {
+                    "userId": user_id,
+                    "authSessionId": auth_session_id,
+                    "expoPushToken": expo_push_token,
+                    "platform": platform,
+                    "appVersion": app_version,
+                    "showPreviews": show_previews,
+                },
+                "update": {
+                    "User": {"connect": {"id": user_id}},
+                    "AuthSession": {"connect": {"id": auth_session_id}},
+                    "platform": platform,
+                    "appVersion": app_version,
+                    "showPreviews": show_previews,
+                    "failCount": 0,
+                    "lastFailedAt": None,
+                },
+            },
+        )
+        return MobilePushDeviceDTO.from_db(row)
+
+
+async def get_deliverable_mobile_push_devices(
+    user_id: str,
+) -> list[MobilePushDeviceDTO]:
+    """The user's phones whose registering session has not expired."""
+    rows = await MobilePushDevice.prisma().find_many(
+        where={
+            "userId": user_id,
+            "AuthSession": {"is": {"expiresAt": {"gt": datetime.now(timezone.utc)}}},
+        }
+    )
+    return [MobilePushDeviceDTO.from_db(row) for row in rows]
+
+
+async def delete_mobile_push_device(user_id: str, expo_push_token: str) -> None:
+    await MobilePushDevice.prisma().delete_many(
+        where={"userId": user_id, "expoPushToken": expo_push_token}
+    )
+
+
+async def delete_mobile_push_devices_by_token(expo_push_tokens: list[str]) -> int:
+    """Delete the rows of tokens Expo reported as no longer registered."""
+    if not expo_push_tokens:
+        return 0
+    return await MobilePushDevice.prisma().delete_many(
+        where={"expoPushToken": {"in": expo_push_tokens}}
+    )
