@@ -310,11 +310,10 @@ export const useFlow = () => {
 
   useEffect(() => {
     return () => {
-      useNodeStore.getState().setNodes([]);
-      useNodeStore.getState().clearResolutionState();
-      useEdgeStore.getState().setEdges([]);
+      useNodeStore.setState(useNodeStore.getInitialState());
+      useEdgeStore.setState(useEdgeStore.getInitialState());
       useGraphStore.getState().reset();
-      useEdgeStore.getState().resetEdgeBeads();
+      useHistoryStore.getState().clear();
     };
   }, []);
 

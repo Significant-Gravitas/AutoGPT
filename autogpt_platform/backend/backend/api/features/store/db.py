@@ -25,6 +25,7 @@ from backend.data.notifications import NotificationEventModel, VerdictData
 from backend.data.profile import ensure_user_profile
 from backend.data.tenancy import require_role_where_resource_lives
 from backend.notifications.queue import queue_notification_async
+from backend.util.cron import normalize_recommended_schedule
 from backend.util.exceptions import (
     ConflictError,
     DatabaseError,
@@ -1742,7 +1743,9 @@ async def _approve_direct_submission(
         data={
             "name": submission.name,
             "description": submission.description,
-            "recommendedScheduleCron": submission.recommendedScheduleCron,
+            "recommendedScheduleCron": normalize_recommended_schedule(
+                submission.recommendedScheduleCron
+            ),
             "instructions": submission.instructions,
         },
     )
