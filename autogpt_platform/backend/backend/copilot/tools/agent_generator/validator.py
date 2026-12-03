@@ -98,8 +98,7 @@ class AgentValidator:
             # block to use instead while the agent can still be changed.
             if (block := get_block(str(block_id))) is not None and block.disabled:
                 self.add_error(
-                    f"Node '{node_id}' uses block_id '{block_id}', which is "
-                    f"switched off, so the workflow can't be saved with it. "
+                    f"Node '{node_id}' (block_id '{block_id}') can't be saved: "
                     f"{block.disabled_message()}"
                 )
                 valid = False
