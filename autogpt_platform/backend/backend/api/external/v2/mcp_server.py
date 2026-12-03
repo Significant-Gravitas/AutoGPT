@@ -228,10 +228,16 @@ def create_mcp_app(stack: AsyncExitStack) -> Starlette:
     PostHog when analytics is on; the analytics client closes with `stack`.
 
     Instrumented before the app is built: the SDK wraps the app factory to
-    follow a client across stateless requests.
+    follow a client across stateless requests. Analytics that fail to start
+    leave a server without them, rather than an endpoint answering 503.
     """
     server = create_mcp_server()
-    if analytics := instrument_analytics(server, current_user=_request_user_id):
+    try:
+        analytics = instrument_analytics(server, current_user=_request_user_id)
+    except Exception:
+        logger.exception("MCP analytics failed to start; serving without them")
+        server, analytics = create_mcp_server(), None
+    if analytics:
         stack.push_async_callback(analytics.close)
     return server.streamable_http_app()
 

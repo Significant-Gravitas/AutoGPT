@@ -22,7 +22,7 @@ from prisma.enums import APIKeyPermission
 from backend.api.external.middleware import VerifiedCredential
 from backend.api.external.v2 import mcp_analytics
 from backend.api.external.v2.mcp_analytics import (
-    CONTENT_PROPERTIES,
+    SENT_PROPERTIES,
     SOURCE,
     MCPAnalytics,
     for_user,
@@ -132,7 +132,7 @@ async def test_a_tool_call_is_sent_for_its_caller_without_what_it_carried(
     assert properties["$mcp_is_error"] is False
     assert properties["environment"]
     assert properties["source"] == SOURCE
-    assert not CONTENT_PROPERTIES & set(properties)
+    assert set(properties) <= SENT_PROPERTIES
     assert SECRET not in json.dumps(properties)
     assert "folder-1" not in json.dumps(properties)
 
@@ -243,6 +243,7 @@ def test_without_a_posthog_key_the_server_is_left_alone(
 
     assert instrument(server, current_user=lambda: USER) is None
     assert "call_tool" not in vars(server._tool_manager)
+    assert "streamable_http_app" not in vars(server)
 
 
 async def test_closing_queues_the_events_in_flight_before_stopping_the_client():
@@ -265,6 +266,8 @@ def test_an_event_is_sent_for_the_requests_user_not_the_sdks():
             "$mcp_tool_name": "delete_folder",
             "$mcp_parameters": {"folder_id": "folder-1"},
             "$process_person_profile": False,
+            # One a later SDK might add: not sent until it is listed.
+            "$mcp_future_property": SECRET,
         },
     }
 
@@ -300,8 +303,8 @@ def test_an_initialize_through_the_mount_is_sent_for_the_credentials_user(
 
     with TestClient(_host(MCPMount()), base_url="https://backend.agpt.co") as client:
         initialized = client.post("/mcp/", headers=headers, json=INITIALIZE)
-        if session := initialized.headers.get("mcp-session-id"):
-            headers["Mcp-Session-Id"] = session
+        assert "mcp-session-id" in initialized.headers
+        headers["Mcp-Session-Id"] = initialized.headers["mcp-session-id"]
         listed = client.post("/mcp/", headers=headers, json=LIST_TOOLS)
 
     assert initialized.status_code == 200, initialized.text
@@ -309,6 +312,33 @@ def test_an_initialize_through_the_mount_is_sent_for_the_credentials_user(
     assert "find_library_agent" in listed.text
     assert [user for user, _ in _sent(posthog, "$mcp_initialize")] == [USER]
     assert [user for user, _ in _sent(posthog, "$mcp_tools_list")] == [USER]
+
+
+def test_analytics_that_fail_to_start_leave_the_mcp_endpoint_up(
+    mocker: pytest_mock.MockerFixture,
+):
+    """The REST API keeps its MCP endpoint without analytics, rather than
+    answering 503, and the client built for them is stopped."""
+    client = mock.Mock()
+    mocker.patch.object(mcp_analytics, "new_posthog_client", return_value=client)
+    mocker.patch.object(
+        mcp_analytics, "instrument_server", side_effect=RuntimeError("no analytics")
+    )
+    mocker.patch(
+        "backend.api.external.v2.mcp_server.ExternalAPITokenVerifier.verify_token",
+        new_callable=mock.AsyncMock,
+        return_value=_token(APIKeyPermission.READ_LIBRARY),
+    )
+    headers = {
+        "Authorization": "Bearer agpt_test",
+        "Accept": "application/json, text/event-stream",
+    }
+
+    with TestClient(_host(MCPMount()), base_url="https://backend.agpt.co") as http:
+        response = http.post("/mcp/", headers=headers, json=INITIALIZE)
+
+    assert response.status_code == 200, response.text
+    client.shutdown.assert_called_once()
 
 
 INITIALIZE = {

@@ -6,9 +6,10 @@ called, whether it worked, how long it took and which client called it, for
 the platform user whose credential made the request (see "MCP server" in
 `docs/engineering/tracking-plan.md`).
 
-What a call carries never leaves: the arguments, the result and the error text
-are dropped before an event is sent, so a workflow's inputs and outputs and a
-file's contents stay out of PostHog. Nor does the SDK change anything a client
+What a call carries never leaves: an event is sent with the properties in
+`SENT_PROPERTIES` and nothing else, so the arguments, the result and the error
+text, and with them a workflow's inputs and outputs and a file's contents,
+stay out of PostHog. Nor does the SDK change anything a client
 sees: it adds no tool parameters (`context`, `llm_model`, `conversation_id`),
 which directory reviewers flag, and no text to a result.
 """
@@ -28,14 +29,37 @@ from backend.util.settings import Settings
 # The emitter, as the tracking plan's `source` base property names it.
 SOURCE = "mcp_server"
 
-# What a call sent or got back, and anything else a person wrote.
-CONTENT_PROPERTIES = frozenset(
+# The only properties an event is sent with: what was called, how it went and
+# which client called it (the tracking plan's "MCP server" table), and the
+# base properties. Everything else the SDK builds is dropped, so the
+# arguments (`$mcp_parameters`), the result (`$mcp_response`) and the error
+# text (`$mcp_error_message`) never leave, nor does a property a later SDK
+# adds until it is reviewed and listed here. `$process_person_profile` is
+# left out too: the SDK sets it false on an event it has no identity for,
+# and `for_user` sets the user instead.
+SENT_PROPERTIES = frozenset(
     {
-        "$mcp_parameters",
-        "$mcp_response",
-        "$mcp_error_message",
-        "$mcp_intent",
-        "$exception_list",
+        "$mcp_tool_name",
+        "$mcp_resource_name",
+        "$mcp_is_error",
+        "$mcp_error_type",
+        "$mcp_error_status",
+        "$mcp_duration_ms",
+        "$mcp_input_keys",
+        "$mcp_listed_tool_names",
+        "$mcp_client_name",
+        "$mcp_client_version",
+        "$mcp_client_user_agent",
+        "$mcp_vendor_client",
+        "$mcp_protocol_version",
+        "$mcp_server_name",
+        "$mcp_server_version",
+        "$mcp_server_build",
+        "$mcp_interface",
+        "$mcp_source",
+        "$session_id",
+        "environment",
+        "source",
     }
 )
 
@@ -73,23 +97,30 @@ def instrument(
     client = new_posthog_client()
     if client is None:
         return None
-    settings = Settings()
-    base_properties = {"environment": settings.config.app_env.value, "source": SOURCE}
-    handle = instrument_server(
-        server,
-        client,
-        MCPAnalyticsOptions(
-            context=False,
-            capture_model=False,
-            enable_conversation_id=False,
-            # Sentry has the errors, with the text this would carry.
-            enable_exception_autocapture=False,
-            # Not `identify`: see `for_user`.
-            before_send=lambda event: for_user(event, current_user()),
-            event_properties=lambda _request, _extra: base_properties,
-            server_build=settings.config.sentry_release.strip() or None,
-        ),
-    )
+    try:
+        settings = Settings()
+        base_properties = {
+            "environment": settings.config.app_env.value,
+            "source": SOURCE,
+        }
+        handle = instrument_server(
+            server,
+            client,
+            MCPAnalyticsOptions(
+                context=False,
+                capture_model=False,
+                enable_conversation_id=False,
+                # Sentry has the errors, with the text this would carry.
+                enable_exception_autocapture=False,
+                # Not `identify`: see `for_user`.
+                before_send=lambda event: for_user(event, current_user()),
+                event_properties=lambda _request, _extra: base_properties,
+                server_build=settings.config.sentry_release.strip() or None,
+            ),
+        )
+    except Exception:
+        client.shutdown()
+        raise
     return MCPAnalytics(handle, client)
 
 
@@ -111,6 +142,6 @@ def for_user(
     event["properties"] = {
         key: value
         for key, value in event.get("properties", {}).items()
-        if key not in CONTENT_PROPERTIES and key != "$process_person_profile"
+        if key in SENT_PROPERTIES
     }
     return event

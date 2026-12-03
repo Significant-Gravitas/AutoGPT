@@ -670,11 +670,15 @@ user, like every backend event. The event names are PostHog's own.
   key or OAuth access token) that made the request, read from that request,
   not from the SDK's per-session identity. A request with no user sends
   nothing.
-- **Content.** No event carries a tool's arguments, its result or an error
-  message: `$mcp_parameters`, `$mcp_response` and `$mcp_error_message` are
-  removed before an event is sent, and the SDK's exception events are off.
-  Its `context`, `llm_model` and `conversation_id` tool parameters are off,
-  so clients see the server's tools and results unchanged.
+- **Content.** An event is sent with the properties in the table below and
+  the base properties, and nothing else (`SENT_PROPERTIES`): everything else
+  the SDK builds is removed before sending, including a tool's arguments
+  (`$mcp_parameters`), its result (`$mcp_response`), error text
+  (`$mcp_error_message`), agent intent (`$mcp_intent`), exception frames
+  (`$exception_list`) and any property a later SDK adds until it is listed.
+  The SDK's exception events are off. Its `context`, `llm_model` and
+  `conversation_id` tool parameters are off, so clients see the server's
+  tools and results unchanged.
 - **Session.** The server is stateless, so the SDK mints a session at
   `initialize` and returns it in the `Mcp-Session-Id` header, and a client
   that sends it back keeps one `$session_id` across requests.
