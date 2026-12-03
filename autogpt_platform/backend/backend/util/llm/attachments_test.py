@@ -1,0 +1,347 @@
+import base64
+import io
+import os
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from PIL import Image
+
+from backend.data.execution import ExecutionContext
+from backend.data.llm_registry.llm_models import LLMModel
+from backend.util.file import MediaFileType
+from backend.util.llm import attachments
+from backend.util.llm.attachments import (
+    MAX_IMAGE_SIDE,
+    LLMAttachment,
+    check_model_accepts,
+    load_attachments,
+    to_attachment,
+    user_message,
+    without_file_data,
+)
+
+# A one-page PDF, as small as a valid one gets.
+PDF_BYTES = (
+    b"%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+    b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+    b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 10 10]>>endobj\n"
+    b"trailer<</Root 1 0 R>>\n%%EOF"
+)
+
+
+def image_bytes(
+    size: tuple[int, int], fmt: str = "PNG", mode: str = "RGB", **save: object
+) -> bytes:
+    out = io.BytesIO()
+    Image.new(mode, size, "red" if mode == "RGB" else (255, 0, 0, 128)).save(
+        out, format=fmt, **save
+    )
+    return out.getvalue()
+
+
+def decoded(attachment: LLMAttachment) -> Image.Image:
+    return Image.open(io.BytesIO(base64.b64decode(attachment.data_base64)))
+
+
+def data_uri(raw: bytes, mime: str) -> str:
+    return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+
+
+# ---- reading a file's bytes ----------------------------------------------
+
+
+def test_a_small_image_is_sent_as_it_is():
+    raw = image_bytes((64, 48))
+
+    attachment = to_attachment(raw, "cat.png")
+
+    assert attachment.kind == "image"
+    assert attachment.mime_type == "image/png"
+    assert base64.b64decode(attachment.data_base64) == raw
+    assert attachment.filename == "cat.png"
+
+
+@pytest.mark.parametrize(
+    "fmt, mime",
+    [("JPEG", "image/jpeg"), ("WEBP", "image/webp"), ("GIF", "image/gif")],
+)
+def test_each_image_format_keeps_its_type(fmt: str, mime: str):
+    attachment = to_attachment(image_bytes((20, 20), fmt), "x")
+
+    assert attachment.mime_type == mime
+
+
+def test_the_type_comes_from_the_bytes_not_the_name():
+    attachment = to_attachment(image_bytes((20, 20), "JPEG"), "photo.png")
+
+    assert attachment.mime_type == "image/jpeg"
+
+
+def test_a_large_photo_is_scaled_down_to_fit():
+    attachment = to_attachment(image_bytes((4000, 3000), "JPEG"), "big.jpg")
+
+    image = decoded(attachment)
+    assert image.size == (MAX_IMAGE_SIDE, 1500)
+    assert attachment.mime_type == "image/jpeg"
+
+
+def test_a_large_transparent_image_stays_png():
+    raw = image_bytes((3000, 1000), "PNG", mode="RGBA")
+
+    attachment = to_attachment(raw, "logo.png")
+
+    image = decoded(attachment)
+    assert attachment.mime_type == "image/png"
+    assert image.mode == "RGBA"
+    assert max(image.size) == MAX_IMAGE_SIDE
+
+
+def noise_png(side: int) -> bytes:
+    out = io.BytesIO()
+    Image.frombytes("RGB", (side, side), os.urandom(side * side * 3)).save(
+        out, format="PNG"
+    )
+    return out.getvalue()
+
+
+def test_an_image_over_the_byte_limit_is_recompressed(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(attachments, "MAX_IMAGE_BYTES", 150_000)
+    raw = noise_png(300)
+    assert len(raw) > 150_000
+
+    attachment = to_attachment(raw, "noise.png")
+
+    assert len(base64.b64decode(attachment.data_base64)) <= 150_000
+    assert attachment.mime_type == "image/jpeg"
+    assert decoded(attachment).size == (300, 300)
+
+
+def test_an_image_too_large_even_scaled_down_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(attachments, "MAX_IMAGE_BYTES", 1_000)
+
+    with pytest.raises(ValueError, match="too large to send"):
+        to_attachment(noise_png(100), "noise.png")
+
+
+def test_an_animated_gif_sends_its_first_frame():
+    frames = [Image.new("RGB", (30, 30), color) for color in ("red", "blue")]
+    out = io.BytesIO()
+    frames[0].save(out, format="GIF", save_all=True, append_images=frames[1:])
+
+    attachment = to_attachment(out.getvalue(), "loop.gif")
+
+    image = decoded(attachment)
+    assert not getattr(image, "is_animated", False)
+    red, _, blue = image.convert("RGB").getpixel((0, 0))  # type: ignore[misc]
+    assert red > 200 and blue < 50
+
+
+def test_a_pdf_is_sent_as_a_pdf_named_pdf():
+    attachment = to_attachment(PDF_BYTES, "file-1")
+
+    assert attachment.kind == "pdf"
+    assert attachment.mime_type == "application/pdf"
+    assert attachment.filename == "file-1.pdf"
+    assert base64.b64decode(attachment.data_base64) == PDF_BYTES
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"plain text, not a file", image_bytes((10, 10), "BMP"), b"\x89PNG\r\n\x1a\nbad"],
+)
+def test_other_files_are_refused_with_the_formats_to_use(raw: bytes):
+    with pytest.raises(ValueError, match="Send PNG, JPEG, GIF or WebP images"):
+        to_attachment(raw, "notes.txt")
+
+
+def test_an_image_with_too_many_pixels_is_refused(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+
+    with pytest.raises(ValueError, match="too many pixels"):
+        to_attachment(image_bytes((20, 20)), "huge.png")
+
+
+# ---- which models read which files ---------------------------------------
+
+
+def test_a_model_that_reads_no_files_is_refused_before_reading_them():
+    model = LLMModel.OPENAI_GPT_OSS_120B
+    assert not model.supports_image_input and not model.supports_pdf_input
+
+    with pytest.raises(ValueError, match="can't read files"):
+        check_model_accepts(model)
+
+
+def test_a_pdf_for_an_images_only_model_is_refused():
+    model = LLMModel.META_LLAMA_4_SCOUT
+    assert model.supports_image_input and not model.supports_pdf_input
+
+    check_model_accepts(model)
+    check_model_accepts(model, {"image"})
+    with pytest.raises(ValueError, match="can't read PDF files, only images"):
+        check_model_accepts(model, {"image", "pdf"})
+
+
+def test_claude_and_gpt_read_images_and_pdfs():
+    for model in (LLMModel.CLAUDE_4_6_SONNET, LLMModel.GPT5_4):
+        check_model_accepts(model, {"image", "pdf"})
+
+
+# ---- the message each provider gets --------------------------------------
+
+
+IMAGE = LLMAttachment(
+    kind="image", mime_type="image/png", data_base64="aW1n", filename="a.png"
+)
+PDF = LLMAttachment(
+    kind="pdf", mime_type="application/pdf", data_base64="cGRm", filename="b.pdf"
+)
+
+
+def test_anthropic_gets_the_files_ahead_of_the_text():
+    message = user_message("anthropic", "Describe them", [IMAGE, PDF])
+
+    assert message == {
+        "role": "user",
+        "content": [
+            {
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": "aW1n"},
+            },
+            {
+                "type": "document",
+                "source": {
+                    "type": "base64",
+                    "media_type": "application/pdf",
+                    "data": "cGRm",
+                },
+                "title": "b.pdf",
+            },
+            {"type": "text", "text": "Describe them"},
+        ],
+    }
+
+
+def test_openai_gets_responses_api_parts():
+    message = user_message("openai", "Describe them", [IMAGE, PDF])
+
+    assert message["content"] == [
+        {"type": "input_text", "text": "Describe them"},
+        {"type": "input_image", "image_url": "data:image/png;base64,aW1n"},
+        {
+            "type": "input_file",
+            "filename": "b.pdf",
+            "file_data": "data:application/pdf;base64,cGRm",
+        },
+    ]
+
+
+def test_openrouter_gets_chat_completions_parts():
+    message = user_message("open_router", "Describe them", [IMAGE, PDF])
+
+    assert message["content"] == [
+        {"type": "text", "text": "Describe them"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1n"}},
+        {
+            "type": "file",
+            "file": {
+                "filename": "b.pdf",
+                "file_data": "data:application/pdf;base64,cGRm",
+            },
+        },
+    ]
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "open_router"])
+def test_files_without_a_prompt_send_no_empty_text(provider: str):
+    message = user_message(provider, "", [IMAGE])
+
+    assert len(message["content"]) == 1
+    assert "text" not in message["content"][0]
+
+
+def test_ollama_gets_no_files():
+    with pytest.raises(ValueError, match="Ollama"):
+        user_message("ollama", "hi", [IMAGE])
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "openai", "open_router"])
+def test_the_shown_prompt_leaves_the_file_bytes_out(provider: str):
+    prompt = [
+        {"role": "system", "content": "Be brief."},
+        user_message(provider, "Describe them", [IMAGE, PDF]),
+    ]
+
+    shown = without_file_data(prompt)
+
+    assert "aW1n" not in str(shown) and "cGRm" not in str(shown)
+    assert "Describe them" in str(shown)
+    assert "[image omitted]" in str(shown) and "[PDF omitted]" in str(shown)
+    assert shown[0] is prompt[0]
+    # The prompt sent is left as it was.
+    assert "aW1n" in str(prompt)
+
+
+def test_the_shown_openai_prompt_keeps_responses_part_types():
+    shown = without_file_data([user_message("openai", "hi", [IMAGE])])
+
+    assert {part["type"] for part in shown[0]["content"]} == {"input_text"}
+
+
+# ---- loading the files a block was given ---------------------------------
+
+
+@pytest.fixture
+def context() -> ExecutionContext:
+    return ExecutionContext(user_id="user-1", graph_exec_id="exec-1")
+
+
+async def test_files_load_with_names_from_their_urls(context: ExecutionContext):
+    png = image_bytes((10, 10))
+    stored = AsyncMock(
+        side_effect=[data_uri(png, "image/png"), data_uri(PDF_BYTES, "x/y")]
+    )
+
+    with patch.object(attachments, "store_media_file", stored):
+        loaded = await load_attachments(
+            [
+                MediaFileType("https://example.com/pics/my%20cat.png?x=1"),
+                MediaFileType("data:application/pdf;base64,AAAA"),
+            ],
+            context,
+        )
+
+    assert [(a.kind, a.filename) for a in loaded] == [
+        ("image", "my cat.png"),
+        ("pdf", "file-2.pdf"),
+    ]
+    assert stored.await_args_list[0].kwargs["return_format"] == "for_external_api"
+
+
+async def test_too_many_files_are_refused_before_any_is_read(
+    context: ExecutionContext,
+):
+    stored = AsyncMock()
+
+    with patch.object(attachments, "store_media_file", stored):
+        with pytest.raises(ValueError, match="Too many files"):
+            await load_attachments(
+                [MediaFileType("data:,x")] * (attachments.MAX_FILES + 1), context
+            )
+
+    stored.assert_not_awaited()
+
+
+async def test_files_too_large_together_are_refused(
+    context: ExecutionContext, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(attachments, "MAX_TOTAL_FILE_BYTES", len(PDF_BYTES) + 10)
+    stored = AsyncMock(return_value=data_uri(PDF_BYTES, "application/pdf"))
+
+    with patch.object(attachments, "store_media_file", stored):
+        with pytest.raises(ValueError, match="too large to send together"):
+            await load_attachments([MediaFileType("a"), MediaFileType("b")], context)

@@ -48,6 +48,14 @@ from backend.data.model import (
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName, provider_key
 from backend.util import json
+from backend.util.file import MediaFileType
+from backend.util.llm.attachments import (
+    LLMAttachment,
+    check_model_accepts,
+    load_attachments,
+    user_message,
+    without_file_data,
+)
 
 # ``ToolCall`` and ``ToolContentBlock`` live in the shared
 # ``util.llm.conversions`` module so every LLM caller (block layer,
@@ -659,6 +667,16 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             description="The prompt to send to the language model.",
             placeholder="Enter your prompt here...",
         )
+        files: list[MediaFileType] = SchemaField(
+            title="Files",
+            default_factory=list,
+            description=(
+                "Images (PNG, JPEG, GIF, WebP) or PDF files the model reads "
+                "with the prompt. Only some models can read files, and some "
+                "read images but not PDF files."
+            ),
+            advanced=False,
+        )
         expected_format: dict[str, str] = SchemaField(
             description="Expected format of the response. If provided, the response will be validated against this format. "
             "The keys should be the expected fields in the response, and the values should be the description of the field.",
@@ -785,7 +803,8 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         Test mocks work only on class functions, this wraps the llm_call function
         so that it can be mocked withing the block testing framework.
         """
-        self.prompt = prompt
+        # The prompt output leaves the files' bytes out.
+        self.prompt = without_file_data(prompt)
         return await llm_call(
             credentials=credentials,
             llm_model=llm_model,
@@ -799,6 +818,17 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             on_abandoned=self.merge_stats,
             timeout_seconds=timeout_seconds,
         )
+
+    async def load_files(
+        self,
+        files: list[MediaFileType],
+        execution_context: "ExecutionContext | None",
+    ) -> list[LLMAttachment]:
+        """Read the files sent with the prompt (a method, so a test mock can
+        stand in for it)."""
+        if execution_context is None:
+            raise ValueError("Files can only be read while the block runs.")
+        return await load_attachments(files, execution_context)
 
     async def run(
         self,
@@ -835,7 +865,21 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             )
             prompt.append({"role": "system", "content": sys_prompt})
 
-        if input_data.prompt:
+        # A list input left with an empty entry in the builder sends "".
+        files = [file for file in input_data.files if file]
+        if files:
+            # Before reading the files: a model that reads none fails at once.
+            check_model_accepts(input_data.model)
+            attachments = await self.load_files(files, kwargs.get("execution_context"))
+            check_model_accepts(input_data.model, {a.kind for a in attachments})
+            prompt.append(
+                user_message(
+                    input_data.model.metadata.provider,
+                    input_data.prompt,
+                    attachments,
+                )
+            )
+        elif input_data.prompt:
             prompt.append({"role": "user", "content": input_data.prompt})
 
         def validate_response(parsed: object) -> str | None:
@@ -1313,6 +1357,16 @@ class AITextGeneratorBlock(AIBlockBase):
             title="LLM Model",
             default=DEFAULT_LLM_MODEL,
             description="The language model to use for answering the prompt.",
+            advanced=False,
+        )
+        files: list[MediaFileType] = SchemaField(
+            title="Files",
+            default_factory=list,
+            description=(
+                "Images (PNG, JPEG, GIF, WebP) or PDF files the model reads "
+                "with the prompt. Only some models can read files, and some "
+                "read images but not PDF files."
+            ),
             advanced=False,
         )
         credentials: AICredentials = AICredentialsField()

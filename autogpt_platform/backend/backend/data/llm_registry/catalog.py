@@ -101,6 +101,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="anthropic",
                 creator="anthropic",
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=64000,
                 price_tier=2,
                 # Anthropic list price $1/$5 per Mtok; cache read 0.1x input
@@ -127,6 +129,8 @@ def _build_catalog() -> CatalogPayload:
                 # flat-rate. Capping at 100K keeps prompt compression and
                 # the max_tokens budget inside the base price tier.
                 context_window=100000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=2,
                 supports_tools=True,
@@ -154,6 +158,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="anthropic",
                 creator="anthropic",
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=64000,
                 price_tier=3,
                 cost=CatalogModelCost(
@@ -170,6 +176,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="anthropic",
                 creator="anthropic",
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 cost=CatalogModelCost(
@@ -186,6 +194,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="anthropic",
                 creator="anthropic",
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 cost=CatalogModelCost(
@@ -206,6 +216,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="anthropic",
                 creator="anthropic",
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 # Same generation/tokenizer as 4.7 (CLAUDE_5_TOKENIZER_
@@ -233,6 +245,8 @@ def _build_catalog() -> CatalogPayload:
                 creator="anthropic",
                 # Keep the existing Anthropic compaction cap; native window is 1M.
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 supports_tools=True,
@@ -259,6 +273,8 @@ def _build_catalog() -> CatalogPayload:
                 creator="anthropic",
                 # Keep the existing Anthropic compaction cap; native window is 1M.
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 supports_tools=True,
@@ -285,6 +301,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="anthropic",
                 creator="anthropic",
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=64000,
                 price_tier=3,
                 # Anthropic retires it 2026-11-30; its listed replacement is
@@ -306,6 +324,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="anthropic",
                 creator="anthropic",
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=64000,
                 price_tier=3,
                 cost=CatalogModelCost(
@@ -330,6 +350,8 @@ def _build_catalog() -> CatalogPayload:
                 # soaked (the family tokenizes ~30% denser than 4.x, so
                 # estimate-based compaction targets need the margin).
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 supports_tools=True,
@@ -361,6 +383,8 @@ def _build_catalog() -> CatalogPayload:
                 # Same compaction-cap convention as the rest of the Claude
                 # 5 family: native window is 1M, capped at 200K here.
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 supports_tools=True,
@@ -392,6 +416,8 @@ def _build_catalog() -> CatalogPayload:
                 # Same compaction-cap convention as the rest of the Claude
                 # 5 family: native window is 1M, capped at 200K here.
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 supports_tools=True,
@@ -424,6 +450,8 @@ def _build_catalog() -> CatalogPayload:
                 # Same compaction-cap convention as the rest of the Claude
                 # 5 family: native window is 1M, capped at 200K here.
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 supports_tools=True,
@@ -621,6 +649,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="amazon",
                 context_window=300000,
+                supports_image_input=True,
                 max_output_tokens=5120,
                 price_tier=1,
                 cost=CatalogModelCost(run_credits=1),
@@ -641,6 +670,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="amazon",
                 context_window=300000,
+                supports_image_input=True,
                 max_output_tokens=5120,
                 price_tier=1,
                 cost=CatalogModelCost(run_credits=1),
@@ -735,6 +765,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="deepseek",
                 context_window=1048576,
+                supports_image_input=True,
                 max_output_tokens=384000,
                 price_tier=1,
                 # Live OpenRouter rate as of 2026-10-19: $0.0472/$0.12 per
@@ -806,6 +837,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65535,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -837,6 +870,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -851,6 +886,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=1,
                 supports_tools=True,
@@ -869,6 +906,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -883,6 +922,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=2,
                 cost=CatalogModelCost(
@@ -897,6 +938,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=2,
                 supports_tools=True,
@@ -915,6 +958,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=1,
                 supports_tools=True,
@@ -933,6 +978,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -947,6 +994,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=2,
                 supports_tools=True,
@@ -968,6 +1017,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=2,
                 supports_tools=True,
@@ -989,6 +1040,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=2,
                 supports_tools=True,
@@ -1010,6 +1063,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=65536,
                 price_tier=3,
                 supports_tools=True,
@@ -1031,6 +1086,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="google",
                 context_window=262144,
+                supports_image_input=True,
                 max_output_tokens=16384,
                 price_tier=1,
                 # Live OpenRouter rate as of 2026-10-17: $0.20/$0.40 per 1M,
@@ -1058,6 +1114,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="inclusionai",
                 context_window=131072,
+                supports_image_input=True,
                 max_output_tokens=32768,
                 price_tier=1,
                 supports_tools=True,
@@ -1080,6 +1137,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="meta",
                 context_window=1048576,
+                supports_image_input=True,
                 max_output_tokens=1000000,
                 price_tier=1,
                 # Live OpenRouter rate as of 2026-12-01: $0.35/$1.00 per 1M
@@ -1096,6 +1154,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="meta",
                 context_window=131072,
+                supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -1108,6 +1167,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="meta",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=1000000,
                 price_tier=1,
                 supports_tools=True,
@@ -1125,6 +1186,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="meta",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=1000000,
                 price_tier=1,
                 supports_tools=True,
@@ -1143,6 +1206,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="meta",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=943718,
                 price_tier=1,
                 supports_tools=True,
@@ -1163,6 +1228,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="meta",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=943718,
                 price_tier=3,
                 supports_tools=True,
@@ -1183,6 +1250,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="meta",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=943718,
                 price_tier=1,
                 supports_tools=True,
@@ -1214,6 +1283,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="mistral-ai",
                 context_window=256000,
+                supports_pdf_input=True,
                 price_tier=1,
                 cost=CatalogModelCost(
                     run_credits=1,
@@ -1227,6 +1297,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="mistral-ai",
                 context_window=262144,
+                supports_image_input=True,
                 max_output_tokens=209715,
                 price_tier=1,
                 supports_tools=True,
@@ -1246,6 +1317,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="mistral-ai",
                 context_window=262144,
+                supports_image_input=True,
                 max_output_tokens=209715,
                 price_tier=1,
                 supports_tools=True,
@@ -1265,6 +1337,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="mistral-ai",
                 context_window=131072,
+                supports_image_input=True,
                 max_output_tokens=104857,
                 price_tier=1,
                 supports_tools=True,
@@ -1284,6 +1357,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="mistral-ai",
                 context_window=262144,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 price_tier=2,
                 # Live OpenRouter rate as of 2026-09-25: $0.50/$1.50 per 1M
                 # (dropped from $2.00/$6.00; verified via check_openrouter_prices.py).
@@ -1299,6 +1374,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="mistral-ai",
                 context_window=524288,
+                supports_image_input=True,
                 max_output_tokens=262144,
                 price_tier=2,
                 # Live OpenRouter rate as of 2026-10-29: $0.70/$2.10 per 1M
@@ -1333,6 +1409,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="mistral-ai",
                 context_window=262144,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=209715,
                 price_tier=2,
                 supports_tools=True,
@@ -1352,6 +1430,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="mistral-ai",
                 context_window=131072,
+                supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
                 # Retired by Mistral 2026-07-31 in favour of Small 4.
@@ -1369,6 +1448,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="mistral-ai",
                 context_window=262144,
+                supports_image_input=True,
                 max_output_tokens=209715,
                 price_tier=1,
                 supports_tools=True,
@@ -1407,6 +1487,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="moonshot-ai",
                 context_window=262144,
+                supports_image_input=True,
                 max_output_tokens=262144,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -1421,6 +1502,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="moonshot-ai",
                 context_window=262144,
+                supports_image_input=True,
                 max_output_tokens=262144,
                 price_tier=2,
                 # Live OpenRouter rate as of 2026-10-19: $0.65/$3.41 per 1M.
@@ -1437,6 +1519,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="moonshot-ai",
                 context_window=1048576,
+                supports_image_input=True,
                 # OpenRouter publishes no completion cap for K3 (verified
                 # live: top_provider.max_completion_tokens = null) — None
                 # means "unknown/no published cap"; block runtime falls
@@ -1468,6 +1551,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="moonshot-ai",
                 context_window=1048576,
+                supports_image_input=True,
                 max_output_tokens=943718,
                 price_tier=3,
                 supports_tools=True,
@@ -1543,6 +1627,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="perplexity",
                 context_window=127000,
+                supports_image_input=True,
                 max_output_tokens=8000,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -1571,6 +1656,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="perplexity",
                 context_window=200000,
+                supports_image_input=True,
                 max_output_tokens=8000,
                 price_tier=2,
                 cost=CatalogModelCost(
@@ -1585,6 +1671,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="perplexity",
                 context_window=128000,
+                supports_image_input=True,
                 max_output_tokens=8000,
                 price_tier=2,
                 cost=CatalogModelCost(
@@ -1613,6 +1700,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="qwen",
                 context_window=262144,
+                supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=2,
                 cost=CatalogModelCost(
@@ -1627,6 +1715,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="qwen",
                 context_window=1000000,
+                supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
                 supports_tools=True,
@@ -1649,6 +1738,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="qwen",
                 context_window=1000000,
+                supports_image_input=True,
                 max_output_tokens=393216,
                 price_tier=2,
                 supports_tools=True,
@@ -1748,6 +1838,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="xai",
                 context_window=2000000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=100000,
                 price_tier=3,
                 cost=CatalogModelCost(
@@ -1762,6 +1854,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="xai",
                 context_window=500000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=450000,
                 price_tier=3,
                 supports_tools=True,
@@ -1780,6 +1874,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="xai",
                 context_window=2000000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=100000,
                 price_tier=3,
                 cost=CatalogModelCost(run_credits=5),
@@ -1810,6 +1906,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 context_window=1050000,
+                supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
                 # Live OpenRouter rate as of 2026-09-28: $0.435/$0.87 per 1M,
@@ -1830,6 +1927,7 @@ def _build_catalog() -> CatalogPayload:
                 supports_tools=True,
                 supports_json_output=True,
                 context_window=1048576,
+                supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
                 # Live OpenRouter rate as of 2026-09-28: $0.14/$0.28 per 1M,
@@ -1858,6 +1956,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="z.ai",
                 context_window=131072,
+                supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=1,
                 cost=CatalogModelCost(run_credits=1),
@@ -1908,6 +2007,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="z.ai",
                 context_window=202752,
+                supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=3,
                 cost=CatalogModelCost(run_credits=4),
@@ -1928,6 +2028,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="z.ai",
                 context_window=1048576,
+                supports_image_input=True,
                 max_output_tokens=131072,
                 price_tier=3,
                 cost=CatalogModelCost(
@@ -1944,6 +2045,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1047576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=32768,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -1958,6 +2061,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1047576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=32768,
                 price_tier=1,
                 # OpenAI list price $0.40/$1.60 per Mtok, cached input $0.10;
@@ -1978,6 +2083,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=128000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=16384,
                 price_tier=2,
                 cost=CatalogModelCost(
@@ -1996,6 +2103,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=128000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=16384,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -2008,6 +2117,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=1,
                 # OpenAI shuts it down 2026-12-11; listed replacement gpt-6.1-sol.
@@ -2051,6 +2162,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=1,
                 # OpenAI shuts it down 2026-12-11; listed replacement gpt-6.1-terra.
@@ -2069,6 +2182,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=1,
                 # OpenAI shuts it down 2026-12-11; listed replacement gpt-6-luna.
@@ -2085,6 +2200,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=2,
                 cost=CatalogModelCost(
@@ -2099,6 +2216,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 cost=CatalogModelCost(
@@ -2132,6 +2251,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=100000,
                 price_tier=3,
                 # OpenAI shuts it down 2026-12-11; listed replacement gpt-6.1-sol
@@ -2186,6 +2307,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $20/$75,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2210,6 +2333,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $4/$15,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2231,6 +2356,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $4/$15,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2255,6 +2382,8 @@ def _build_catalog() -> CatalogPayload:
                 # above 272K at $4/$15 and the catalog has no tiered
                 # billing, so a larger window would under-bill.
                 context_window=272000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 # $2/1M in, $10/1M out, $0.10/1M cache read -- live
                 # OpenRouter rate as of 2026-11-18, same list price as
@@ -2274,6 +2403,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $2/$7.50,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2298,6 +2429,8 @@ def _build_catalog() -> CatalogPayload:
                 # above 272K at $16/$60 and the catalog has no tiered
                 # billing, so a larger window would under-bill.
                 context_window=272000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 # $8/1M in, $40/1M out, $0.40/1M cache read -- live
                 # OpenRouter rate as of 2026-11-17. Cheaper successor to
@@ -2316,6 +2449,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $0.20/$0.75,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2339,6 +2474,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $10/$45,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2356,6 +2493,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $4/$18,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2374,6 +2513,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -2388,6 +2529,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $10/$45,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2405,6 +2548,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $60/$270,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2422,6 +2567,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $5/$22.50,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2439,6 +2586,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -2453,6 +2602,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=1,
                 cost=CatalogModelCost(
@@ -2467,6 +2618,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1050000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 # OpenAI bills prompts above 272K input tokens at $60/$270,
                 # above these credits, so the blocks stop there.
                 max_input_tokens=272000,
@@ -2503,6 +2656,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=2,
                 cost=CatalogModelCost(
@@ -2517,6 +2672,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 cost=CatalogModelCost(
@@ -2531,6 +2688,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
                 max_output_tokens=128000,
                 price_tier=2,
                 # Shut down by OpenAI 2026-07-23 (listed replacement gpt-5.6-sol).
@@ -2550,6 +2708,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=400000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=128000,
                 price_tier=3,
                 # OpenAI shuts it down 2026-12-11; listed replacement gpt-6.1-sol
@@ -2569,6 +2729,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=1047576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=32768,
                 price_tier=1,
                 # Shut down by OpenAI 2026-10-23 (listed replacement gpt-5.6-luna).
@@ -2588,6 +2750,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="openai",
                 creator="openai",
                 context_window=200000,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=100000,
                 price_tier=2,
                 # OpenAI shuts it down 2026-12-11; listed replacement gpt-6.1-sol.
@@ -2626,6 +2790,8 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="sakana",
                 context_window=1048576,
+                supports_image_input=True,
+                supports_pdf_input=True,
                 max_output_tokens=1048576,
                 price_tier=3,
                 supports_tools=True,
@@ -2687,6 +2853,7 @@ def _build_catalog() -> CatalogPayload:
                 provider="open_router",
                 creator="tencent",
                 context_window=1048576,
+                supports_image_input=True,
                 max_output_tokens=65536,
                 price_tier=2,
                 supports_tools=True,

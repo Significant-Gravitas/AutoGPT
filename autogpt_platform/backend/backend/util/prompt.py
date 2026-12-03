@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 import math
+import re
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -26,6 +29,18 @@ logger = logging.getLogger(__name__)
 # Message prefixes for important system messages that should be protected during compression
 MAIN_OBJECTIVE_PREFIX = "[Main Objective Prompt]: "
 _IMAGE_TOKEN_ESTIMATE = 4096
+
+# A PDF's input tokens per page: Anthropic and OpenAI read each page as its
+# text and an image of the page (Anthropic: 1,500-3,000 text tokens a page,
+# plus the image). A page count read from the file's bytes, not by parsing it.
+_PDF_PAGE_TOKEN_ESTIMATE = 3000
+_PDF_PAGE_OBJECT = re.compile(rb"/Type\s*/Page(?![a-zA-Z])")
+
+# Content part types that carry a file's bytes (images and PDFs), in the
+# Anthropic, OpenAI Responses and Chat Completions shapes. Compaction keeps
+# these parts whole: cutting the text of the parts would corrupt them.
+_IMAGE_PART_TYPES = frozenset({"image_url", "image", "input_image"})
+_PDF_PART_TYPES = frozenset({"document", "input_file", "file"})
 
 # Characters of a Responses API reasoning item's ``encrypted_content`` per
 # token OpenAI bills when the item is sent back as input. The blob is an
@@ -136,11 +151,44 @@ def _content_tokens(content: Any, enc) -> int:
             tokens += _content_tokens(item.get("content", ""), enc)
         elif item_type in ("text", "input_text", "output_text"):
             tokens += _tok_len(item.get("text") or item.get("content", ""), enc)
-        elif item_type in ("image_url", "image", "input_image"):
+        elif item_type in _IMAGE_PART_TYPES:
             tokens += _IMAGE_TOKEN_ESTIMATE
+        elif item_type in _PDF_PART_TYPES:
+            tokens += _pdf_part_tokens(item)
         elif "content" in item:
             tokens += _tok_len(item.get("content", ""), enc)
     return tokens
+
+
+def _pdf_part_tokens(item: dict) -> int:
+    """Estimated input tokens of a PDF content part, from its page count."""
+    file = item.get("file")
+    source = item.get("source")
+    data = (
+        item.get("file_data")
+        or (file.get("file_data") if isinstance(file, dict) else None)
+        or (source.get("data") if isinstance(source, dict) else None)
+    )
+    if not isinstance(data, str):
+        return _IMAGE_TOKEN_ESTIMATE
+    _, _, payload = data.rpartition(",")
+    try:
+        raw = base64.b64decode(payload)
+    except (binascii.Error, ValueError):
+        return _IMAGE_TOKEN_ESTIMATE
+    # Pages kept in compressed object streams don't show; count one at least.
+    pages = max(len(_PDF_PAGE_OBJECT.findall(raw)), 1)
+    return pages * _PDF_PAGE_TOKEN_ESTIMATE
+
+
+def _has_file_parts(msg: dict) -> bool:
+    """Whether the message carries an image or a PDF as a content part."""
+    content = msg.get("content")
+    return isinstance(content, list) and any(
+        isinstance(item, dict)
+        and item.get("type") in _IMAGE_PART_TYPES | _PDF_PART_TYPES
+        for item in content
+    )
 
 
 def _is_reasoning_item(msg: dict) -> bool:
@@ -967,7 +1015,7 @@ async def compress_context(
     # Always run this before truncation to ensure consistent token counting.
     for i, m in enumerate(msgs):
         if not isinstance(m.get("content"), str) and m.get("content") is not None:
-            if _is_tool_message(m):
+            if _is_tool_message(m) or _has_file_parts(m):
                 continue
             if i == 0 or i == len(msgs) - 1:
                 continue
@@ -1009,7 +1057,7 @@ async def compress_context(
                 _truncate_tool_message_content(m, enc, cap)
                 _recount(i)
                 continue
-            if _is_objective_message(m):
+            if _is_objective_message(m) or _has_file_parts(m):
                 continue
             content = m.get("content") or ""
             if _tok_len(content, enc) > cap:
@@ -1069,7 +1117,7 @@ async def compress_context(
     while over_budget() and cap >= floor_cap:
         for idx in (0, -1):
             msg = msgs[idx]
-            if msg is None:
+            if msg is None or _has_file_parts(msg):
                 continue
             if _is_tool_message(msg):
                 _truncate_tool_message_content(msg, enc, cap)

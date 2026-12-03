@@ -1263,3 +1263,83 @@ class TestClaude5FactorOnMessagePaths:
         )
         assert r5.was_compacted is True
         assert r5.original_token_count > target
+
+
+class TestFileParts:
+    """Images and PDFs a block sends with its prompt (OPEN-2502)."""
+
+    PDF_TWO_PAGES = (
+        "data:application/pdf;base64,"
+        + __import__("base64")
+        .b64encode(
+            b"%PDF-1.4\n1 0 obj<</Type /Pages/Count 2>>endobj\n"
+            b"2 0 obj<</Type /Page>>endobj\n3 0 obj<</Type/Page>>endobj\n%%EOF"
+        )
+        .decode()
+    )
+    IMAGE = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64," + "QUFB" * 5000},
+    }
+
+    @pytest.mark.parametrize(
+        "part",
+        [
+            {"type": "input_file", "filename": "a.pdf", "file_data": PDF_TWO_PAGES},
+            {"type": "file", "file": {"filename": "a.pdf", "file_data": PDF_TWO_PAGES}},
+            {
+                "type": "document",
+                "source": {
+                    "type": "base64",
+                    "media_type": "application/pdf",
+                    "data": PDF_TWO_PAGES.split(",", 1)[1],
+                },
+            },
+        ],
+    )
+    def test_a_pdf_counts_its_pages(self, part):
+        with_pdf = [{"role": "user", "content": [part]}]
+        empty = [{"role": "user", "content": []}]
+
+        added = estimate_token_count(with_pdf) - estimate_token_count(empty)
+
+        assert added == 2 * 3000
+
+    def test_a_pdf_whose_pages_dont_show_counts_one_page(self):
+        part = {"type": "input_file", "file_data": "data:application/pdf;base64,QUFB"}
+
+        added = estimate_token_count(
+            [{"role": "user", "content": [part]}]
+        ) - estimate_token_count([{"role": "user", "content": []}])
+
+        assert added == 3000
+
+    @pytest.mark.asyncio
+    async def test_compaction_keeps_file_parts_whole(self):
+        """A prompt over budget keeps the image message as parts, in the middle
+        of a retry conversation and at its end alike."""
+        image_message = {
+            "role": "user",
+            "content": [{"type": "text", "text": "What is it?"}, self.IMAGE],
+        }
+        messages = [
+            {"role": "system", "content": "Be brief."},
+            image_message,
+            {"role": "assistant", "content": "word " * 2000},
+            {"role": "user", "content": "Try again. " + "word " * 2000},
+        ]
+
+        result = await compress_context(
+            messages, target_tokens=7000, client=None, reserve=0
+        )
+
+        assert result.was_compacted
+        assert result.messages[1] == image_message
+
+        last = await compress_context(
+            [{"role": "system", "content": "word " * 3000}, image_message],
+            target_tokens=4500,
+            client=None,
+            reserve=0,
+        )
+        assert last.messages[-1] == image_message
