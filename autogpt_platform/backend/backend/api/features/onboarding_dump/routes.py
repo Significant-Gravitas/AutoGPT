@@ -363,14 +363,19 @@ async def get_onboarding_interview_details(
 
 
 def _with_wait_in_body(refusal: fastapi.HTTPException) -> fastapi.HTTPException:
-    """*refusal* with its message and its ``Retry-After`` wait in the body."""
+    """*refusal* with its message and its ``Retry-After`` wait in the body,
+    and its ``code`` when its detail names one."""
     retry_after = (refusal.headers or {}).get("Retry-After", "")
+    wait = int(retry_after) if retry_after.isdigit() else None
+    detail = refusal.detail
+    body: dict[str, object] = (
+        {"code": detail.get("code"), "message": detail.get("message")}
+        if isinstance(detail, dict)
+        else {"message": detail}
+    )
     return fastapi.HTTPException(
         status_code=refusal.status_code,
-        detail={
-            "message": refusal.detail,
-            "retry_after_seconds": int(retry_after) if retry_after.isdigit() else None,
-        },
+        detail={**body, "retry_after_seconds": wait},
         headers=refusal.headers,
     )
 
@@ -387,15 +392,19 @@ async def start_onboarding_voice_call(
     this one call within a minute. The browser joins the room and opens the
     socket at the same time, and sends the token as the socket's first
     message; a browser that cannot join the room ends the call (``/end``).
-    The call counts against the person's allowance once it is ready on the
-    relay.
+    What the call and its transcript cost is added to the account's voice
+    budget, and the relay ends the call when the budget runs out.
 
     404 while the interview or voice is off for the person, though a call
     under way can still be read, ended and finished; 409 once their
     interview is over, or while a call of theirs is live (``call_id`` names
-    it); 429 past their call allowance; 503 past the platform's voice budget
-    or live-call ceiling, or while voice cannot be served. A 429 or 503 carries its wait
-    in the body (``retry_after_seconds``) as well as in ``Retry-After``.
+    it); 429 past their start budget, or with the code
+    ``voice_budget_spent`` once their account's voice budget has too little
+    left for a call; 503 past the platform's voice budget or live-call
+    ceiling, or while voice cannot be served. A 429 or 503 carries its wait
+    in the body (``retry_after_seconds``) as well as in ``Retry-After``; the
+    spent voice budget has no wait, so its ``retry_after_seconds`` is null
+    and it sends no ``Retry-After``.
 
     ``start_over`` asks for the call to start a fresh interview in place of
     the one that is over and named by ``start_over_from``: instead of the

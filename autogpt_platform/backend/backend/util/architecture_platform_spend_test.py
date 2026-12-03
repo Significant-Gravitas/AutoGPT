@@ -29,7 +29,7 @@ _OUTSIDE_TURNS = "a platform feature's call outside any AutoPilot turn"
 _VOICE_INTERVIEW_BOUNDS = (
     "the voice interview's Gemini client, for its live session, scope labels "
     "and post-call transcript; bounded by the per-call spend and length caps, "
-    "the person's call allowance and the platform's daily voice budget"
+    "the account's voice budget and the platform's daily voice budget"
 )
 
 _PLATFORM_KEY_MODEL_CALLS = {

@@ -15,6 +15,7 @@ from google.genai import types
 from prisma.enums import BrainDumpInputMode
 from pytest_mock import MockerFixture
 
+from backend.api.features.onboarding_dump import rate_limit
 from backend.copilot.onboarding_interview_details import (
     DetailsRead,
     InterviewDetails,
@@ -676,6 +677,17 @@ async def test_each_transcribed_turn_is_on_the_calls_bill(rig: Rig):
     billed = [(row.model, row.meter, row.tokens) for row in rig.rows]
     assert billed.count((TRANSCRIBE_MODEL, "audio_in", 100)) == 2
     assert billed.count((TRANSCRIBE_MODEL, "text_out", 10)) == 2
+
+
+async def test_a_calls_transcript_is_added_to_the_accounts_voice_spend(rig: Rig):
+    pcm, marks = recording_of(answer(), answer())
+    call_id = await rig.call(pcm, marks)
+
+    await rig.run(rig.postcall(ScriptedTranscriber(SAID)), call_id, pcm=pcm)
+
+    billed = sum(row.usd for row in rig.rows)
+    assert billed > 0
+    assert await rate_limit.voice_spend_usd(rig.redis, USER) == pytest.approx(billed)
 
 
 async def test_a_near_silent_clip_is_an_empty_turn_and_the_job_completes(rig: Rig):

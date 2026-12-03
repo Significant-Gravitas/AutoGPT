@@ -13,7 +13,7 @@ from backend.voice_relay import locks
 from backend.voice_relay.conftest import (
     FakeMedia,
     FakeSocket,
-    counted_calls,
+    account_spend,
     livekit_edge,
     speech,
     until,
@@ -165,7 +165,7 @@ async def test_a_room_lost_while_the_model_connects_ends_the_call_before_it_goes
     assert ws.types() == ["ended"]
     assert ws.sent[0]["reason"] == "room_error"
     assert _calls("room_error") - before == 1
-    assert await counted_calls(redis) == []
+    assert await account_spend(redis) == 0
     # The model session that landed after the room was lost is closed.
     assert [opened.closed for opened in vendor.sessions] == [True]
     record = await locks.read_call(redis, session.call_id)

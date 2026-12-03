@@ -483,41 +483,45 @@ def paying_platform(mocker: MockerFixture, set_platform_payment, redis) -> Async
     )
 
 
-async def _counted(redis) -> list[str]:
-    return sorted(await redis.keys("onboarding:voice_interview:*"))
+def _spend_keys(redis):
+    return redis.keys("onboarding:voice_spend:*")
 
 
-async def test_a_start_reads_the_allowance_and_counts_nothing(paying_platform, redis):
-    """The relay counts a call once it is ready."""
-    for _ in range(rate_limit.VOICE_HOURLY_CALLS + 1):
+async def test_a_start_reads_the_voice_budget_and_counts_nothing(
+    paying_platform, redis
+):
+    """What a call spends is added by the relay's meter, never by the start."""
+    for _ in range(3):
         assert (await start()).status_code == 200
-    assert await _counted(redis) == []
-    # Counted whatever the plan: the tier is never asked.
+    assert await _spend_keys(redis) == []
+    # Read whatever the plan: the tier is never asked.
     paying_platform.assert_not_awaited()
 
 
-async def test_past_their_call_allowance_a_person_waits_with_the_wait_in_the_body(
+async def test_a_spent_voice_budget_refuses_with_its_code_and_no_wait(
     paying_platform, redis, test_user_id
 ):
-    for _ in range(rate_limit.VOICE_HOURLY_CALLS):
-        await rate_limit.count_voice_call(redis, test_user_id)
+    await rate_limit.add_voice_spend(redis, test_user_id, 0.45)
 
     response = await start()
 
     assert response.status_code == 429
-    wait = int(response.headers["Retry-After"])
-    assert 0 < wait <= 3600
-    assert response.json()["detail"]["retry_after_seconds"] == wait
+    assert "Retry-After" not in response.headers
+    assert response.json()["detail"] == {
+        "code": rate_limit.VOICE_BUDGET_SPENT,
+        "message": "You have used your voice time with Otto. Your progress is "
+        "saved; you can type instead.",
+        "retry_after_seconds": None,
+    }
     assert await locks.registered_rooms(redis) == {}
+    assert await _started(redis) == []
 
 
-async def test_with_no_relay_sweeping_the_rooms_a_person_past_their_allowance_is_told_to_retry_soon(
+async def test_with_no_relay_sweeping_the_rooms_a_spent_budget_is_told_to_retry_soon(
     paying_platform, redis, test_user_id
 ):
-    """No call could start for anyone, so the wait is the outage's, not the
-    hour's left on their allowance."""
-    for _ in range(rate_limit.VOICE_HOURLY_CALLS):
-        await rate_limit.count_voice_call(redis, test_user_id)
+    """No call could start for anyone, so the outage is answered first."""
+    await rate_limit.add_voice_spend(redis, test_user_id, 0.50)
     await redis.delete(locks.ROOMS_SWEPT_KEY)
 
     response = await start()
@@ -527,12 +531,10 @@ async def test_with_no_relay_sweeping_the_rooms_a_person_past_their_allowance_is
 
 
 @pytest.mark.parametrize("unavailable", ["no-livekit", "no-sweep"])
-async def test_a_start_voice_cannot_carry_leaves_the_allowance_untouched(
+async def test_a_start_voice_cannot_carry_leaves_the_voice_spend_untouched(
     paying_platform, monkeypatch, redis, test_user_id, unavailable
 ):
-    for _ in range(rate_limit.VOICE_HOURLY_CALLS - 1):
-        await rate_limit.count_voice_call(redis, test_user_id)
-    counted = {key: await redis.get(key) for key in await _counted(redis)}
+    await rate_limit.add_voice_spend(redis, test_user_id, 0.2)
     if unavailable == "no-livekit":
         monkeypatch.setattr(voice.settings.config, "livekit_url", "")
     else:
@@ -540,7 +542,7 @@ async def test_a_start_voice_cannot_carry_leaves_the_allowance_untouched(
 
     assert (await start()).status_code == 503
 
-    assert {key: await redis.get(key) for key in await _counted(redis)} == counted
+    assert await rate_limit.voice_spend_usd(redis, test_user_id) == 0.2
 
 
 class _MidHour(datetime):
@@ -567,9 +569,12 @@ async def test_a_start_past_the_persons_start_budget_waits_with_the_wait_in_the_
 
     assert response.status_code == 429
     assert response.headers["Retry-After"] == "1800"
-    assert response.json()["detail"]["retry_after_seconds"] == 1800
-    # Starts are counted apart from calls, which the relay counts at ready.
-    assert await _counted(redis) == []
+    assert response.json()["detail"] == {
+        "message": rate_limit._VOICE_INTERVIEW.starts_exhausted,
+        "retry_after_seconds": 1800,
+    }
+    # Starts spend nothing of the account's voice budget.
+    assert await _spend_keys(redis) == []
 
 
 async def test_a_start_refused_for_another_reason_counts_no_start(

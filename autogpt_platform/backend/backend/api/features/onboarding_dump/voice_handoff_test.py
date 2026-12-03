@@ -2385,12 +2385,16 @@ async def test_a_call_cut_off_or_hung_up_leaves_room_for_a_new_call(
     assert started.call_id != call_id
 
 
-async def test_a_call_after_a_hang_up_still_counts_against_the_persons_allowance(
+async def test_a_call_after_a_hang_up_still_spends_the_accounts_voice_budget(
     rig: Rig, voice_starts: None, mocker: MockerFixture, set_platform_payment
 ):
-    """Call again after a hang-up is a call like any other: the relay counts
-    it once it is ready, and a start past the person's allowance waits."""
+    """Call again after a hang-up is a call like any other: what it spends is
+    added to the account's voice budget, and once too little is left the
+    next start is refused."""
     mocker.patch.object(rate_limit.settings.config, "behave_as", BehaveAs.CLOUD)
+    mocker.patch.object(
+        rate_limit.settings.config, "voice_interview_user_budget_usd", 0.50
+    )
     set_platform_payment(True)
     mocker.patch.object(
         rate_limit, "get_redis_async", AsyncMock(return_value=rig.redis)
@@ -2400,20 +2404,19 @@ async def test_a_call_after_a_hang_up_still_counts_against_the_persons_allowance
         "get_user_subscription_tier",
         AsyncMock(return_value=SubscriptionTier.PRO),
     )
-    # The person's calls this hour, the one they hung up last, each counted
-    # once it was ready.
-    for _ in range(rate_limit.VOICE_HOURLY_CALLS - 1):
-        await rate_limit.count_voice_call(rig.redis, USER)
+    # What the call they hung up spent, with its transcript.
+    await rate_limit.add_voice_spend(rig.redis, USER, 0.25)
     hung_up = await rig.call(end_reason=HUNG_UP)
     await rig.hand_off(hung_up)
 
     again = await voice.start_voice_call(USER)
-    await locks.CallStore(rig.redis, call_id=again.call_id, user_id=USER).count_call()
+    await rate_limit.add_voice_spend(rig.redis, USER, 0.20)
 
     with pytest.raises(HTTPException) as refused:
         await voice.start_voice_call(USER)
     assert again.call_id != hung_up
     assert refused.value.status_code == 429
+    assert refused.value.detail["code"] == rate_limit.VOICE_BUDGET_SPENT
 
 
 # ---------- a later call that produced no take ----------

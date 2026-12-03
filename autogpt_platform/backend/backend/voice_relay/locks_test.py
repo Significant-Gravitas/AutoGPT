@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import pytest
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 
+from backend.api.features.onboarding_dump import rate_limit
 from backend.api.features.onboarding_dump.models import (
     MAX_TAKE_CORRECTIONS,
     ConfirmedProfile,
@@ -113,6 +114,33 @@ async def test_a_store_keeps_a_call_going_when_redis_is_down():
     await store.refresh_live(time.time())
     await store.release()
     assert await store.end_requested() is False
+
+
+async def test_a_store_reads_what_the_account_has_left(redis, counted):
+    store = locks.CallStore(redis, call_id="call-a", user_id=USER)
+    await rate_limit.add_voice_spend(redis, USER, 0.125)
+
+    assert await store.voice_budget_left() == pytest.approx(0.375)
+
+
+async def test_a_store_reads_no_budget_where_it_does_not_apply(redis):
+    store = locks.CallStore(redis, call_id="call-a", user_id=USER)
+    await rate_limit.add_voice_spend(redis, USER, 0.5)
+
+    assert await store.voice_budget_left() is None
+
+
+async def test_a_store_that_cannot_read_the_budget_logs_it_and_reads_none(
+    counted, caplog
+):
+    class DownRedis:
+        async def get(self, *args, **kwargs):
+            raise ConnectionError("redis is down")
+
+    store = locks.CallStore(DownRedis(), call_id="call-a", user_id=USER)  # type: ignore[arg-type]
+
+    assert await store.voice_budget_left() is None
+    assert "voice budget read failed" in caplog.text
 
 
 async def test_nothing_spent_today_reads_as_zero(redis):

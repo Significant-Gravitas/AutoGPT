@@ -58,17 +58,19 @@ async def redis():
 
 @pytest.fixture
 def counted(mocker, set_platform_payment) -> None:
-    """Calls count against the person's allowance: the platform takes payment
-    and runs as the cloud."""
+    """The account's voice budget applies: the platform takes payment and
+    runs as the cloud, with a budget of $0.50."""
     mocker.patch.object(rate_limit.settings.config, "behave_as", BehaveAs.CLOUD)
+    mocker.patch.object(
+        rate_limit.settings.config, "voice_interview_user_budget_usd", 0.50
+    )
     set_platform_payment(True)
 
 
-async def counted_calls(redis) -> list[int]:
-    """The person's calls counted against their allowance, today's and this
-    hour's."""
-    keys = sorted(await redis.keys("onboarding:voice_interview:*"))
-    return [int(await redis.get(key)) for key in keys]
+async def account_spend(redis) -> float:
+    """What every account has spent on voice calls, together."""
+    keys = await redis.keys("onboarding:voice_spend:*")
+    return sum([float(await redis.get(key)) for key in keys])
 
 
 def speech(seconds: float) -> list[bytes]:

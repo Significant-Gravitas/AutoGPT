@@ -12,6 +12,7 @@ from websockets.datastructures import Headers
 from websockets.exceptions import InvalidStatus
 from websockets.http11 import Response
 
+from backend.api.features.onboarding_dump import rate_limit
 from backend.copilot.onboarding_interview_details import (
     DetailsRead,
     InterviewDetails,
@@ -19,13 +20,19 @@ from backend.copilot.onboarding_interview_details import (
 )
 from backend.copilot.onboarding_interview_scope import ScopeLabel
 from backend.voice_relay import locks, tokens
-from backend.voice_relay.config import DETAILS_MODEL, IN_RATE, Caps, Timing
+from backend.voice_relay.config import (
+    DETAILS_MODEL,
+    IN_RATE,
+    SPEND_CAP_USD,
+    Caps,
+    Timing,
+)
 from backend.voice_relay.conftest import (
     FakeMedia,
     FakeSocket,
     ManualClock,
     MemoryRecordings,
-    counted_calls,
+    account_spend,
     livekit_edge,
     silence,
     speech,
@@ -1221,21 +1228,92 @@ async def test_a_call_ending_after_a_post_call_job_took_it_keeps_the_jobs_status
     assert json.loads(record["agent_turns"]) == 1
 
 
-# --- the person's allowance, and the reply's latency --------------------------
+# --- the account's voice budget, and the reply's latency ---------------------
 
 
-async def test_a_call_counts_against_the_persons_allowance_once_it_opens(
-    redis, counted
-):
-    vendor = FakeVendor([Reply(text="Hi", audio_s=0.4)], drop_sessions={1})
-    call = await open_call(redis, vendor)
-
-    assert await counted_calls(redis) == [1, 1]
-    # A model session that drops and is replaced is the same call.
-    await until(lambda: len(vendor.sessions) == 2)
+async def _hang_up(call) -> None:
     call.ws.send_json({"type": "hangup"})
     await call.ended()
-    assert await counted_calls(redis) == [1, 1]
+
+
+async def test_at_go_live_the_call_is_capped_at_what_the_account_has_left(
+    redis, counted
+):
+    await rate_limit.add_voice_spend(redis, USER, 0.30)
+
+    call = await open_call(redis, FakeVendor([Reply(text="Hi", audio_s=0.1)]))
+
+    assert call.session.meter.cap_usd == pytest.approx(0.20)
+    await _hang_up(call)
+
+
+async def test_with_more_left_than_one_call_may_spend_the_per_call_cap_holds(
+    redis, counted, mocker
+):
+    mocker.patch.object(
+        rate_limit.settings.config, "voice_interview_user_budget_usd", 5.0
+    )
+    await rate_limit.add_voice_spend(redis, USER, 1.0)
+
+    call = await open_call(redis, FakeVendor([Reply(text="Hi", audio_s=0.1)]))
+
+    assert call.session.meter.cap_usd == SPEND_CAP_USD
+    await _hang_up(call)
+
+
+async def test_where_the_voice_budget_does_not_apply_the_per_call_cap_holds(redis):
+    await rate_limit.add_voice_spend(redis, USER, 0.45)
+
+    call = await open_call(redis, FakeVendor([Reply(text="Hi", audio_s=0.1)]))
+
+    assert call.session.meter.cap_usd == SPEND_CAP_USD
+    await _hang_up(call)
+
+
+async def test_a_voice_budget_that_cannot_be_read_leaves_the_per_call_cap(
+    redis, counted, mocker, caplog
+):
+    mocker.patch.object(
+        locks,
+        "voice_budget_left",
+        side_effect=ConnectionError("redis is down"),
+    )
+
+    with caplog.at_level(logging.WARNING, logger=locks.logger.name):
+        call = await open_call(redis, FakeVendor([Reply(text="Hi", audio_s=0.1)]))
+
+    assert call.session.meter.cap_usd == SPEND_CAP_USD
+    assert "voice budget read failed" in caplog.text
+    await _hang_up(call)
+
+
+async def test_a_call_ends_at_the_spend_cap_once_the_accounts_total_reaches_its_budget(
+    redis, counted
+):
+    await rate_limit.add_voice_spend(redis, USER, 0.40)
+    # 10,000 audio tokens out at $12 per million is $0.12: under the per-call
+    # cap, past the $0.10 the account has left.
+    pricey = Usage(response_tokens=10_000, response_by_modality={"audio": 10_000})
+    vendor = FakeVendor([Reply(text="Hi", usage=pricey), Reply(text="Never heard")])
+
+    call = await open_call(redis, vendor)
+    ended = await call.ended()
+
+    assert ended["reason"] == "spend_cap"
+    assert call.session.meter.usd < SPEND_CAP_USD
+    assert await rate_limit.voice_spend_usd(redis, USER) >= 0.50
+
+
+async def test_what_a_call_spends_is_added_to_the_accounts_voice_spend(redis, counted):
+    vendor = FakeVendor([Reply(text="Hi", audio_s=0.4)], drop_sessions={1})
+    call = await open_call(redis, vendor)
+    # A model session that drops and is replaced is the same call.
+    await until(lambda: len(vendor.sessions) == 2)
+
+    await _hang_up(call)
+
+    assert call.session.meter.usd > 0
+    assert await account_spend(redis) == pytest.approx(call.session.meter.usd)
 
 
 async def test_a_call_whose_room_could_not_be_joined_costs_the_person_nothing(
@@ -1250,7 +1328,7 @@ async def test_a_call_whose_room_could_not_be_joined_costs_the_person_nothing(
     await asyncio.wait_for(session.run(), timeout=5)
 
     assert session.end_reason == "room_error"
-    assert await counted_calls(redis) == []
+    assert await account_spend(redis) == 0
 
 
 async def test_a_call_whose_model_never_connected_costs_the_person_nothing(
@@ -1267,7 +1345,7 @@ async def test_a_call_whose_model_never_connected_costs_the_person_nothing(
     await asyncio.wait_for(session.run(), timeout=5)
 
     assert session.end_reason == "vendor_error"
-    assert await counted_calls(redis) == []
+    assert await account_spend(redis) == 0
 
 
 def _replies() -> tuple[float, float]:

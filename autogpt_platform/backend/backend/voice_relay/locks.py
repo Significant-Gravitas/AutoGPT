@@ -35,9 +35,10 @@ production Redis cluster unchanged:
   written by each sweep of the registry that closed all it had to, and the
   REST API starts a call only while it is there (``room_reaper``).
 
-The person's call allowance is counted on its own keys
-(``onboarding_dump.rate_limit``): the REST API reads it, and the call counts
-itself once it is ready (:meth:`CallStore.count_call`).
+What each account has spent on voice calls is kept on a key of its own
+(``onboarding_dump.rate_limit``): every call's meter adds to it, the REST
+API reads it before a start, and a call reads what is left of the account's
+budget once it is ready (:meth:`CallStore.voice_budget_left`).
 """
 
 import json
@@ -58,7 +59,7 @@ from backend.api.features.onboarding_dump.models import (
     VoiceCallInterview,
     VoiceCallStatus,
 )
-from backend.api.features.onboarding_dump.rate_limit import count_voice_call
+from backend.api.features.onboarding_dump.rate_limit import voice_budget_left
 from backend.copilot.onboarding_interview_details import InterviewDetails
 from backend.data.redis_client import AsyncRedisClient
 from backend.data.redis_helpers import (
@@ -1124,10 +1125,13 @@ class CallStore:
             await self._bounded("end flag", end_requested(self.redis, self.call_id))
         )
 
-    async def count_call(self) -> None:
-        """Count the call against the person's call allowance, once its model
-        session has opened: the first moment it costs anything."""
-        await self._bounded("allowance", count_voice_call(self.redis, self.user_id))
+    async def voice_budget_left(self) -> float | None:
+        """What the person's account has left of its voice budget, or None
+        where the budget does not apply or could not be read in time (the
+        failure is logged)."""
+        return await self._bounded(
+            "voice budget read", voice_budget_left(self.redis, self.user_id)
+        )
 
     async def release(self) -> None:
         """Free the user's lock and stop counting the call as live. Idempotent."""

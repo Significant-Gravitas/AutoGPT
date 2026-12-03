@@ -32,10 +32,11 @@ socket carries the call's events, its captions and the resume ticket, and no
 audio. The call opens everything at once: the model session, which is sent
 nothing yet, the relay's join of the room, and the read of the person's first
 name. It is ready once those have landed, the person's microphone is in the
-room and their browser has taken Otto's track. Only then is it counted against
-the person's allowance and goes live, the browser hears ``ready``, and the
-model is sent the call's opening, so the first token paid for comes after the
-count. An opening the model session does not take, by failing or by not
+room and their browser has taken Otto's track. Only then is it capped at what
+the person's account has left of its voice budget and goes live, the browser
+hears ``ready``, and the model is sent the call's opening, so the first token
+paid for comes after the cap is set; with nothing left, it ends ``spend_cap``
+before it goes live. An opening the model session does not take, by failing or by not
 answering within ``VENDOR_SEND_TIMEOUT_S``, is that session dropped: it is
 replaced the usual way, and its replacement opens the call instead. A call
 that cannot get there ends before ``ready``, and the browser reads that as a
@@ -89,6 +90,7 @@ from backend.voice_relay.config import (
     OUT_RATE,
     RELAY_ROOM_GRACE_S,
     RESUME_GRACE_S,
+    SPEND_CAP_USD,
     TIMING,
     Caps,
     RoomCloseWhy,
@@ -650,12 +652,25 @@ class Session:
                 presence.cancel()
 
     async def _go_live(self, live: VendorSession) -> None:
-        """The call is ready: it is counted against the person's allowance and
-        goes live, the browser hears ``ready``, and then the model is sent the
-        call's opening, so the first token paid for comes after the count."""
-        self.t0 = self.clock()
+        """The call is ready: it is capped at what the person's account has
+        left of its voice budget and goes live, the browser hears ``ready``,
+        and then the model is sent the call's opening, so the first token paid
+        for comes after the cap is set. With nothing left (what an earlier
+        call spent landed after the start was admitted), it ends ``spend_cap``
+        before it goes live, and the model is sent nothing. A budget that
+        does not apply, or could not be read, leaves the per-call cap."""
+        ready_at = self.clock()
+        left = await self.store.voice_budget_left()
+        if self.ended.is_set():
+            # It ended while the budget was read: it never went live.
+            return
+        if left is not None:
+            if left <= 0:
+                self.end("spend_cap")
+                return
+            self.meter.cap_usd = min(SPEND_CAP_USD, left)
+        self.t0 = ready_at
         self.bucket_at = self.t0
-        await self.store.count_call()
         await self.store.advance(
             LIVE,
             moves_from=(None, CONNECTING),

@@ -187,7 +187,7 @@ OPEN_WHILE_PAYWALLED = {
     # bounds it.
     "GET /api/onboarding/brain-dump/interview/details",
     # The onboarding voice call starts before the plan step, so before anything
-    # is paid for. The person's own call allowance and the platform's daily
+    # is paid for. The account's own voice budget and the platform's daily
     # voice budget bound it.
     "POST /api/onboarding/brain-dump/interview/voice",
     # The person's own call after it starts, still before the plan step:

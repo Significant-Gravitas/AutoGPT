@@ -6,13 +6,16 @@ from unittest.mock import AsyncMock
 import pytest
 from prometheus_client import REGISTRY
 
+from backend.api.features.onboarding_dump import rate_limit
 from backend.copilot import token_tracking
+from backend.util.settings import BehaveAs
 from backend.voice_relay import locks, metering
 from backend.voice_relay.config import (
     IN_RATE,
     OUT_RATE,
     PRICES,
     PRICES_VALID_UNTIL,
+    SPEND_CAP_USD,
     TRANSCRIBE_MODEL,
     price_of,
 )
@@ -127,6 +130,76 @@ async def test_every_row_adds_to_the_platforms_daily_spend(redis):
     )
     key = locks.daily_spend_key(now)
     assert 0 < await redis.ttl(key) <= locks.DAILY_SPEND_TTL_S
+
+
+async def test_every_row_adds_to_the_accounts_voice_spend_too(redis):
+    meter = _meter(redis)
+    other = CallMeter(user_id="user-2", call_id="d" * 32, model=LIVE, redis=redis)
+    usage = Usage(prompt_tokens=10_000, prompt_by_modality={"audio": 10_000})
+
+    await meter.live_usage(usage, sent_samples=0, received_samples=0)
+    await meter.details_usage(tokens_in=1_000, tokens_out=100)
+    await meter.flush()
+
+    spent = await rate_limit.voice_spend_usd(redis, "user-1")
+    assert spent == pytest.approx(meter.usd)
+    assert spent == pytest.approx(await locks.daily_spend_usd(redis, datetime.now(UTC)))
+    assert await rate_limit.voice_spend_usd(redis, "user-2") == 0.0
+    assert other.usd == 0.0
+    key = rate_limit.voice_spend_key("user-1")
+    assert 0 < await redis.ttl(key) <= rate_limit.VOICE_SPEND_TTL_S
+
+
+async def test_the_accounts_spend_is_added_on_a_local_install_too(redis, monkeypatch):
+    """The write checks no tier or environment: only the reads decide where
+    the budget applies."""
+    monkeypatch.setattr(rate_limit.settings.config, "behave_as", BehaveAs.LOCAL)
+    meter = _meter(redis)
+
+    await meter.classifier_usage(tokens_in=1_000, tokens_out=100)
+    await meter.flush()
+
+    assert await rate_limit.voice_spend_usd(redis, "user-1") == pytest.approx(meter.usd)
+
+
+async def test_an_account_spend_write_that_fails_is_logged_and_never_raised(
+    monkeypatch, redis, caplog
+):
+    async def broken(*args, **kwargs) -> None:
+        raise ConnectionError("redis is down")
+
+    monkeypatch.setattr(metering, "add_voice_spend", broken)
+    meter = _meter(redis)
+
+    with caplog.at_level(logging.WARNING, logger=metering.logger.name):
+        await meter.classifier_usage(tokens_in=1_000, tokens_out=100)
+        await meter.flush()
+
+    assert meter.usd > 0
+    assert "account spend not counted" in caplog.text
+    # The day's spend is still counted.
+    assert await locks.daily_spend_usd(redis, datetime.now(UTC)) == pytest.approx(
+        meter.usd
+    )
+
+
+async def test_a_call_with_a_smaller_cap_is_over_it_sooner(redis):
+    meter = _meter(redis)
+    meter.cap_usd = 0.10
+    # 8,000 audio tokens out at $12 per million is $0.096.
+    await meter.live_usage(
+        Usage(response_tokens=8_000, response_by_modality={"audio": 8_000}),
+        sent_samples=0,
+        received_samples=0,
+    )
+    assert not meter.over_cap
+    await meter.live_usage(
+        Usage(response_tokens=1_000, response_by_modality={"audio": 1_000}),
+        sent_samples=0,
+        received_samples=0,
+    )
+    assert meter.over_cap
+    assert meter.usd < SPEND_CAP_USD
 
 
 async def test_a_call_is_over_its_cap_at_fifty_cents(redis):

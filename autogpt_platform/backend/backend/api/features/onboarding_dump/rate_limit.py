@@ -12,6 +12,7 @@ from prisma.enums import SubscriptionTier
 
 from backend.copilot.onboarding_interview import INTERVIEW_TURN_CAP
 from backend.data.redis_client import AsyncRedisClient, get_redis_async
+from backend.data.redis_helpers import as_str
 from backend.data.user import get_user_subscription_tier
 from backend.monitoring.instrumentation import (
     record_onboarding_voice_refusal,
@@ -38,13 +39,17 @@ REDIS_TIMEOUT_SECONDS = 0.25
 INTERVIEW_HOURLY_TURNS = INTERVIEW_TURN_CAP + 4
 INTERVIEW_DAILY_TURNS = 2 * INTERVIEW_TURN_CAP
 
-# Onboarding voice calls a person may make: a call and a retry in an hour,
-# three in a day. The relay caps each call, so these bound how many calls,
-# not how long any one runs. A call counts once the relay has it ready,
-# before the model is sent anything; the start route only reads this count,
-# and counts the start itself on the start budget (``_voice_start_budget``).
-VOICE_HOURLY_CALLS = 2
-VOICE_DAILY_CALLS = 3
+# What one account may spend on onboarding voice calls is a dollar budget
+# that never comes back with time (``VOICE_INTERVIEW_USER_BUDGET_USD``): every
+# call and its transcript add to the account's spend, kept on one key for a
+# year after its last addition. A call starts while at least
+# ``VOICE_MIN_CALL_USD`` of it is left, about an ordinary three-minute call,
+# so no call starts that could only run for seconds; the relay caps the call
+# at what is left. The start route reads the spend and counts nothing, and
+# counts the start itself on the start budget (``_voice_start_budget``).
+VOICE_MIN_CALL_USD = 0.10
+VOICE_SPEND_TTL_S = 365 * 86400
+VOICE_BUDGET_SPENT = "voice_budget_spent"
 
 # Both counters share a cluster slot. Rejection changes neither counter, and
 # admission checks/increments both atomically across API workers. A refusal
@@ -81,18 +86,6 @@ end
 return retry_after
 """
 
-# The admission's count alone, past any limit. KEYS as above; ARGV[1] and
-# ARGV[2]: the windows' TTLs.
-_COUNT = """
-if redis.call('INCR', KEYS[1]) == 1 then
-    redis.call('EXPIRE', KEYS[1], ARGV[1])
-end
-if redis.call('INCR', KEYS[2]) == 1 then
-    redis.call('EXPIRE', KEYS[2], ARGV[2])
-end
-return 0
-"""
-
 
 class _Budget(NamedTuple):
     scope: str
@@ -124,19 +117,29 @@ _INTERVIEW = _Budget(
     all_tiers=True,
 )
 
-_VOICE_INTERVIEW = _Budget(
+
+class _VoiceBudget(NamedTuple):
+    scope: str
+    route: str
+    unavailable: str
+    # The start budget's refusal: a wait, then another start.
+    starts_exhausted: str
+    # The account's voice budget's refusal: no wait brings it back.
+    spent: str
+    all_tiers: bool = True
+
+
+_VOICE_INTERVIEW = _VoiceBudget(
     scope="voice_interview",
-    hourly=VOICE_HOURLY_CALLS,
-    daily=VOICE_DAILY_CALLS,
     route="/api/onboarding/brain-dump/interview/voice",
     unavailable="Voice calls are temporarily unavailable. Your progress is saved; please retry shortly.",
-    exhausted="You have started several voice calls. Your progress is saved; you can type instead, or call again later.",
-    all_tiers=True,
+    starts_exhausted="You have started several voice calls. Your progress is saved; you can type instead, or call again later.",
+    spent="You have used your voice time with Otto. Your progress is saved; you can type instead.",
 )
 
 
-# The budgets whose refusals are counted by scope and window.
-_VOICE_SCOPES = frozenset({"voice_interview", "voice_start"})
+# The windowed budget whose refusals are counted as voice refusals, by window.
+_VOICE_START_SCOPE = "voice_start"
 
 
 async def enforce_personalization_budget(user_id: str) -> None:
@@ -163,16 +166,16 @@ async def check_interview_turn_budget(user_id: str) -> None:
 
 def _voice_start_budget() -> _Budget:
     """A person's starts of an onboarding voice call, counted apart from
-    their calls: each start opens a room and a token for it, whether or not
-    its call ever goes live (``VOICE_INTERVIEW_HOURLY_STARTS``,
+    what their calls spend: each start opens a room and a token for it,
+    whether or not its call ever goes live (``VOICE_INTERVIEW_HOURLY_STARTS``,
     ``VOICE_INTERVIEW_DAILY_STARTS``)."""
     return _Budget(
-        scope="voice_start",
+        scope=_VOICE_START_SCOPE,
         hourly=settings.config.voice_interview_hourly_starts,
         daily=settings.config.voice_interview_daily_starts,
         route=_VOICE_INTERVIEW.route,
         unavailable=_VOICE_INTERVIEW.unavailable,
-        exhausted=_VOICE_INTERVIEW.exhausted,
+        exhausted=_VOICE_INTERVIEW.starts_exhausted,
         all_tiers=True,
     )
 
@@ -182,34 +185,90 @@ async def enforce_voice_start_budget(user_id: str) -> None:
     start budget, on every tier where the platform takes payment: one past
     it is a 429 with Retry-After, and a budget that cannot be read is a 503.
     Counted when the start goes ahead, so a start refused for another reason
-    costs nothing; the call itself counts against the call allowance once the
-    relay has it ready (:func:`count_voice_call`)."""
+    costs nothing."""
     await _enforce(user_id, _voice_start_budget())
 
 
 async def enforce_voice_call_budget(user_id: str) -> None:
-    """Refuse an onboarding voice call past the person's call allowance, on
-    the interview turn budget's rules and its own counters, counting nothing:
-    the relay counts a call once it is ready (:func:`count_voice_call`), so a
-    start that never got that far costs the person nothing. On every
-    subscription tier where the platform takes payment, a call past it is a
-    429 with Retry-After, and an allowance that cannot be read is a 503."""
-    await _enforce(user_id, _VOICE_INTERVIEW, script=_CHECK)
+    """Refuse an onboarding voice call when the account has too little of its
+    voice budget left, counting nothing; what calls spend is added as they
+    spend it (:func:`add_voice_spend`). On every subscription tier where the
+    platform takes payment, a call that cannot start is a 429 with no
+    ``Retry-After``, as no wait brings the budget back; its detail carries
+    the code :data:`VOICE_BUDGET_SPENT`. A spend that cannot be read is a
+    503."""
+    try:
+        if not await _requires_budget(user_id, _VOICE_INTERVIEW):
+            return
+        spent = await asyncio.wait_for(
+            _read_voice_spend(user_id), timeout=REDIS_TIMEOUT_SECONDS
+        )
+    except Exception as exc:
+        logger.warning(f"Onboarding voice budget unavailable: {exc}")
+        raise HTTPException(
+            status_code=503,
+            detail=_VOICE_INTERVIEW.unavailable,
+            headers={"Retry-After": "30"},
+        ) from exc
 
-
-async def count_voice_call(redis: AsyncRedisClient, user_id: str) -> None:
-    """Count one call against *user_id*'s voice call allowance, where the
-    allowance applies: on the counters :func:`enforce_voice_call_budget`
-    reads, with *redis*, the caller's client."""
-    if not await _requires_budget(user_id, _VOICE_INTERVIEW):
+    if voice_budget_admits(_voice_left(spent)):
         return
-    hourly_key, daily_key, hourly_ttl, daily_ttl = _budget_windows(
-        user_id, datetime.now(UTC), _VOICE_INTERVIEW.scope
+    record_rate_limit_hit(_VOICE_INTERVIEW.route, user_id)
+    record_onboarding_voice_refusal(_VOICE_INTERVIEW.scope, "lifetime")
+    raise HTTPException(
+        status_code=429,
+        detail={"code": VOICE_BUDGET_SPENT, "message": _VOICE_INTERVIEW.spent},
     )
-    await cast(
-        Awaitable[int],
-        redis.eval(_COUNT, 2, hourly_key, daily_key, str(hourly_ttl), str(daily_ttl)),
-    )
+
+
+def voice_budget_admits(left: float) -> bool:
+    """Whether a call may start with *left* of the account's voice budget:
+    while enough is left for an ordinary call, or the whole budget when it is
+    smaller than that. A budget of 0 admits none."""
+    budget = settings.config.voice_interview_user_budget_usd
+    return left > 0 and left >= min(VOICE_MIN_CALL_USD, budget)
+
+
+async def voice_budget_left(redis: AsyncRedisClient, user_id: str) -> float | None:
+    """What *user_id*'s account has left of its voice budget, read with
+    *redis*, the caller's client; None where the budget does not apply."""
+    if not await _requires_budget(user_id, _VOICE_INTERVIEW):
+        return None
+    return _voice_left(await voice_spend_usd(redis, user_id))
+
+
+def voice_spend_key(user_id: str) -> str:
+    """The key holding what *user_id*'s account has spent on voice calls,
+    in a cluster slot of the person's own, as their other budget keys."""
+    identity = hashlib.sha256(user_id.encode()).hexdigest()
+    return f"onboarding:voice_spend:{{{identity}}}"
+
+
+async def add_voice_spend(redis: AsyncRedisClient, user_id: str, usd: float) -> None:
+    """Add *usd* to what *user_id*'s account has spent on voice calls, kept
+    for a year after its latest addition. Added everywhere; only the start
+    route and the relay's cap decide where the budget applies."""
+    key = voice_spend_key(user_id)
+    pipe = redis.pipeline(transaction=True)
+    pipe.incrbyfloat(key, usd)
+    pipe.expire(key, VOICE_SPEND_TTL_S)
+    await pipe.execute()
+
+
+async def voice_spend_usd(redis: AsyncRedisClient, user_id: str) -> float:
+    """What *user_id*'s account has spent on voice calls."""
+    raw = as_str(await redis.get(voice_spend_key(user_id)))
+    return float(raw) if raw else 0.0
+
+
+async def _read_voice_spend(user_id: str) -> float:
+    return await voice_spend_usd(await get_redis_async(), user_id)
+
+
+def _voice_left(spent: float) -> float:
+    # Rounded, so a spend of 0.40 out of 0.50 leaves 0.10, not a hair under.
+    left = settings.config.voice_interview_user_budget_usd - spent
+    return max(round(left, 6), 0.0)
 
 
 async def _enforce(user_id: str, budget: _Budget, *, script: str = _ADMIT) -> None:
@@ -229,7 +288,7 @@ async def _enforce(user_id: str, budget: _Budget, *, script: str = _ADMIT) -> No
 
     if retry_after:
         record_rate_limit_hit(budget.route, user_id)
-        if budget.scope in _VOICE_SCOPES:
+        if budget.scope == _VOICE_START_SCOPE:
             record_onboarding_voice_refusal(
                 budget.scope, "day" if retry_after < 0 else "hour"
             )
@@ -240,7 +299,7 @@ async def _enforce(user_id: str, budget: _Budget, *, script: str = _ADMIT) -> No
         )
 
 
-async def _requires_budget(user_id: str, budget: _Budget) -> bool:
+async def _requires_budget(user_id: str, budget: _Budget | _VoiceBudget) -> bool:
     if settings.config.behave_as == BehaveAs.LOCAL:
         return False
     if not budget.all_tiers:

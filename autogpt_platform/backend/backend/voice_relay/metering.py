@@ -6,7 +6,10 @@ turn the transcript job transcribes two more. Every row is one
 ``PlatformCostLog`` row through ``persist_and_record_usage`` on the
 platform's account: the user's plan windows are left alone, since the
 interview comes before any plan. Every row also adds to the platform's daily
-voice spend in Redis, which the start route checks, and to Prometheus.
+voice spend in Redis and to the account's own voice spend, both of which the
+start route checks, and to Prometheus. A call ends once what it spent reaches
+its cap (:attr:`CallMeter.cap_usd`): the per-call cap, or what the account
+had left of its voice budget when the call went live, whichever is smaller.
 
 The vendor bills some of a call without ever reporting it: the listening
 after its last usage report, or a session that dropped. That share is metered
@@ -21,6 +24,7 @@ from datetime import UTC, date, datetime
 from prometheus_client import Counter, Gauge, Histogram
 from pydantic import BaseModel, ConfigDict
 
+from backend.api.features.onboarding_dump.rate_limit import add_voice_spend
 from backend.copilot.token_tracking import persist_and_record_usage
 from backend.data.redis_client import AsyncRedisClient
 from backend.voice_relay.config import (
@@ -286,10 +290,13 @@ class CallMeter:
         model: str,
         redis: AsyncRedisClient | None,
         sink: CostSink | None = None,
+        cap_usd: float = SPEND_CAP_USD,
     ) -> None:
         self.user_id = user_id
         self.call_id = call_id
         self.model = model
+        # What this call may spend before it ends.
+        self.cap_usd = cap_usd
         self.usd = 0.0
         self.rows: list[Row] = []
         self._redis = redis
@@ -303,7 +310,7 @@ class CallMeter:
 
     @property
     def over_cap(self) -> bool:
-        return self.usd >= SPEND_CAP_USD
+        return self.usd >= self.cap_usd
 
     async def live_usage(
         self, usage: Usage, *, sent_samples: int, received_samples: int
@@ -375,7 +382,7 @@ class CallMeter:
         await self._record(rows)
 
     async def flush(self) -> None:
-        """Wait for the daily spend writes still in flight."""
+        """Wait for the spend writes still in flight."""
         if self._pending:
             await asyncio.wait(list(self._pending), timeout=REDIS_TIMEOUT_S * 2)
 
@@ -392,22 +399,24 @@ class CallMeter:
                 logger.exception(
                     f"Voice call {self.call_id}: a cost row was not logged"
                 )
+        if self._redis is None:
+            return
+        usd = sum(row.usd for row in rows)
         # Off the audio path: a slow Redis must not hold up the call.
-        task = asyncio.create_task(self._add_daily(sum(row.usd for row in rows)))
+        self._add_spend("daily", add_daily_spend(self._redis, usd, datetime.now(UTC)))
+        self._add_spend("account", add_voice_spend(self._redis, self.user_id, usd))
+
+    def _add_spend(self, what: str, write: Awaitable[None]) -> None:
+        task = asyncio.create_task(self._write_spend(what, write))
         self._pending.add(task)
         task.add_done_callback(self._pending.discard)
 
-    async def _add_daily(self, usd: float) -> None:
-        if self._redis is None:
-            return
+    async def _write_spend(self, what: str, write: Awaitable[None]) -> None:
         try:
-            await bounded(
-                add_daily_spend(self._redis, usd, datetime.now(UTC)),
-                timeout=REDIS_TIMEOUT_S,
-            )
+            await bounded(write, timeout=REDIS_TIMEOUT_S)
         except Exception:
             logger.warning(
-                f"Voice call {self.call_id}: daily spend not counted", exc_info=True
+                f"Voice call {self.call_id}: {what} spend not counted", exc_info=True
             )
 
     async def _log_row(self, row: Row) -> None:
