@@ -67,10 +67,11 @@ anti-signals as the questions:
   as the levels, lowest first.
 
 Group questions about one account into one request; never mix two
-accounts in one. An answer is a probability, not a verdict: take the
-chosen option at 0.8 and above, and treat anything lower, and every
-unknown, as UNKNOWN for a human look. A refused question is UNKNOWN,
-never a no.
+accounts in one. A choice answer gives each option a probability, not a
+verdict: take the chosen option at 0.8 and above, and treat anything
+lower, and every unknown, as UNKNOWN for a human look. A score is a
+position on its levels rather than a probability: record it as returned.
+A refused question is UNKNOWN, never a no.
 Citations cover the whole request, not one answer, so quote them as the
 evidence for the row. For a single question, the **Parallel Yes No
 Decision**, **Parallel Choice Decision** and **Parallel Score Decision**
@@ -100,9 +101,11 @@ instead and say so.
    `status` is `completed`, `stopped` or `failed`. Results come in pages;
    pass `next_cursor` back as `cursor` until it is empty.
 3. Read: the start page is never in the results, so read it on its own
-   with **Firecrawl Scrape**; a crawl of a one-page site can finish with
-   no results at all. Each result has a `content_url` for its markdown.
-   Fetch the pages the question needs, not all of them.
+   with **Firecrawl Scrape**, or without Firecrawl a plain GET with **Send
+   Web Request** (say so if the site blocks it); a crawl of a one-page
+   site can finish with no results at all. Each result has a
+   `content_url` for its markdown. Fetch the pages the question needs,
+   not all of them.
 
 Only three crawls can run at once on an account; a 429 means wait for one
 to finish.
