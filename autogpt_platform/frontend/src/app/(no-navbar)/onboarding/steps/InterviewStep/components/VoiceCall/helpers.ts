@@ -608,8 +608,13 @@ export function endedCopy(
 
 // --- Starting a call --------------------------------------------------------
 
+// What the start answers once the account's voice budget is spent, which no
+// wait brings back.
+const VOICE_BUDGET_SPENT = "voice_budget_spent";
+
 export type CallStartFailure =
   | { kind: "busy"; retryAfterSeconds: number | null }
+  | { kind: "spent" }
   | { kind: "unavailable"; retryAfterSeconds: number | null }
   // The call started, and its audio never connected.
   | { kind: "audio" }
@@ -619,6 +624,9 @@ export type CallStartFailure =
 
 export function callStartFailureOf(refusal: Refusal): CallStartFailure {
   const retryAfterSeconds = refusal.retryAfterSeconds;
+  if (refusal.status === 429 && refusal.code === VOICE_BUDGET_SPENT) {
+    return { kind: "spent" };
+  }
   if (refusal.status === 429) return { kind: "busy", retryAfterSeconds };
   if (refusal.status === 503) return { kind: "unavailable", retryAfterSeconds };
   return { kind: "failed" };
@@ -626,6 +634,7 @@ export function callStartFailureOf(refusal: Refusal): CallStartFailure {
 
 export function callStartFailureCopy(failure: CallStartFailure) {
   if (failure.kind === "busy") return callWaitCopy(failure.retryAfterSeconds);
+  if (failure.kind === "spent") return CALLS_SPENT_COPY;
   if (failure.kind === "unavailable") {
     const wait = failure.retryAfterSeconds
       ? describeWait(failure.retryAfterSeconds)
@@ -640,6 +649,9 @@ export function callStartFailureCopy(failure: CallStartFailure) {
   }
   return "We couldn't start the call. Try again, or type instead.";
 }
+
+const CALLS_SPENT_COPY =
+  "You've used your voice time with Otto. Typing works right now.";
 
 // The person's calls are spent for now: when they come back, and that
 // typing is open meanwhile.

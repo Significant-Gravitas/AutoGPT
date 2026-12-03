@@ -524,6 +524,7 @@ describe("the call's copy", () => {
           status: 429,
           retryAfterSeconds: 3_600,
           heldBy: null,
+          code: null,
         }),
       ),
     ).toBe("You can call Otto again in an hour. Typing works right now.");
@@ -536,6 +537,7 @@ describe("the call's copy", () => {
           status: 503,
           retryAfterSeconds: 30,
           heldBy: null,
+          code: null,
         }),
       ),
     ).toBe(
@@ -560,15 +562,48 @@ describe("the call's copy", () => {
           status: null,
           retryAfterSeconds: null,
           heldBy: null,
+          code: null,
         }),
       ),
     ).toBe("We couldn't start the call. Try again, or type instead.");
+    expect(callStartFailureCopy({ kind: "spent" })).toBe(
+      "You've used your voice time with Otto. Typing works right now.",
+    );
     expect(callStartFailureCopy({ kind: "audio" })).toBe(
       "We couldn't connect the call's audio. Try again, or type instead.",
     );
     expect(callStartFailureCopy({ kind: "unsupported" })).toBe(
       "This browser can't make calls. You can type instead, or call from another browser.",
     );
+  });
+});
+
+describe("a call refused at the account's voice budget", () => {
+  it("is spent, with no wait, only for a 429 that names the code", () => {
+    expect(
+      callStartFailureOf({
+        status: 429,
+        retryAfterSeconds: null,
+        heldBy: null,
+        code: "voice_budget_spent",
+      }),
+    ).toEqual({ kind: "spent" });
+    expect(
+      callStartFailureOf({
+        status: 429,
+        retryAfterSeconds: 600,
+        heldBy: null,
+        code: null,
+      }),
+    ).toEqual({ kind: "busy", retryAfterSeconds: 600 });
+    expect(
+      callStartFailureOf({
+        status: 503,
+        retryAfterSeconds: 30,
+        heldBy: null,
+        code: "voice_budget_spent",
+      }),
+    ).toEqual({ kind: "unavailable", retryAfterSeconds: 30 });
   });
 });
 

@@ -23,7 +23,7 @@ export function CallChoice({
   onTalk,
   onTypeInstead,
 }: Props) {
-  const { waitLabel, prefersTyping, waitMessage, error } =
+  const { canCall, waitLabel, prefersTyping, waitMessage, error } =
     useCallChoice(failure);
   return (
     <div className="flex w-full flex-col items-center gap-5">
@@ -33,15 +33,17 @@ export function CallChoice({
       </Text>
       {check ?? (
         <div className="flex flex-wrap items-center justify-center gap-3">
-          <Button
-            variant={prefersTyping ? "secondary" : "primary"}
-            size="large"
-            leadingIcon={Call02Icon}
-            disabled={waitLabel !== null}
-            onClick={onTalk}
-          >
-            {waitLabel ?? "Talk to Otto"}
-          </Button>
+          {canCall && (
+            <Button
+              variant={prefersTyping ? "secondary" : "primary"}
+              size="large"
+              leadingIcon={Call02Icon}
+              disabled={waitLabel !== null}
+              onClick={onTalk}
+            >
+              {waitLabel ?? "Talk to Otto"}
+            </Button>
+          )}
           <Button
             variant={prefersTyping ? "primary" : "secondary"}
             size="large"

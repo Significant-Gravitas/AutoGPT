@@ -538,6 +538,18 @@ function handlers() {
   ];
 }
 
+// The start's refusal once the account's voice budget is spent: no wait.
+const VOICE_BUDGET_SPENT = {
+  detail: {
+    code: "voice_budget_spent",
+    message:
+      "You have used your voice time with Otto. Your progress is saved; you can type instead.",
+    retry_after_seconds: null,
+  },
+};
+const VOICE_TIME_USED =
+  "You've used your voice time with Otto. Typing works right now.";
+
 // The call's start answers this once, ahead of the usual start.
 function refuseCallStartOnce(answer: Answer) {
   server.use(
@@ -951,6 +963,32 @@ describe("onboarding interview by voice: opening", () => {
     expect((talk as HTMLButtonElement).disabled).toBe(false);
     expect(talk.className).toContain("bg-action");
     expect(screen.queryByText(/Typing works right now/)).toBeNull();
+  });
+
+  it("says the voice time is used, leads with typing, and offers no call or countdown once the account's voice budget is spent", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    refuseCallStartOnce({ status: 429, body: VOICE_BUDGET_SPENT });
+
+    render(<OnboardingPage />);
+    await talkToOtto();
+
+    const spent = await screen.findByText(VOICE_TIME_USED);
+    expect(spent.getAttribute("role")).toBe("status");
+    expect(spent.className).toContain("text-foreground-secondary");
+    expect(spent.className).not.toContain("text-error");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Type instead" }).className,
+    ).toContain("bg-action");
+    expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Call in/ })).toBeNull();
+    expect(screen.queryByText(/You can call Otto again/)).toBeNull();
+
+    // No wait runs out: it stays that way.
+    await passTime(2 * 3600 * 1000);
+    expect(screen.getByText(VOICE_TIME_USED)).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
+    expect(mints).toBe(1);
   });
 
   it("leads with typing but keeps the call open when the wait is not said", async () => {
@@ -2086,6 +2124,26 @@ describe("onboarding interview by voice: how a call ends", () => {
     await relaySocketAfter(socket);
     expect(mints).toBe(2);
     expect(finishes).toEqual([]);
+  });
+
+  it("after a call that ended, Call again with the voice budget spent says so and offers typing alone", async () => {
+    callStates[CALL_ID] = [callRecord({ end_reason: "user_hangup" })];
+    render(<OnboardingPage />);
+    const socket = await liveCall();
+    endCall(socket, "user_hangup");
+    refuseCallStartOnce({ status: 429, body: VOICE_BUDGET_SPENT });
+
+    await userEvent
+      .setup()
+      .click(await screen.findByRole("button", { name: "Call again" }));
+
+    expect(await screen.findByText(VOICE_TIME_USED)).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Type instead" }).className,
+    ).toContain("bg-action");
+    expect(screen.queryByRole("button", { name: "Talk to Otto" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Call in/ })).toBeNull();
+    expect(mints).toBe(2);
   });
 
   it.each([
