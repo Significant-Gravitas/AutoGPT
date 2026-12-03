@@ -32,18 +32,21 @@ export const graphsEquivalent = (
       metadata: v.metadata,
     })),
     links: sortLinks(saved.links ?? []).map((v) => ({
+      sink_id: v.sink_id,
       sink_name: v.sink_name,
+      source_id: v.source_id,
       source_name: v.source_name,
     })),
   };
 
-  // Normalize current graph - exclude IDs
   const _current = {
     name: current.name,
     description: current.description,
     nodes: sortNodes(current.nodes ?? []).map(({ id: _, ...rest }) => rest),
     links: sortLinks(current.links ?? []).map((v) => ({
+      sink_id: v.sink_id,
       sink_name: v.sink_name,
+      source_id: v.source_id,
       source_name: v.source_name,
     })),
   };
