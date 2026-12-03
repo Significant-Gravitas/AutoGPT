@@ -20,5 +20,11 @@
     "typescript": "5.9.3",
     "vitest": "4.1.12",
     "wrangler": "4.168.0"
+  },
+  "pnpm": {
+    "//ws": "SECURITY PIN (dev-only): miniflare, under wrangler and @cloudflare/vitest-plugin, pins ws 8.21.0, which GHSA-37g9-w4hg-h9qr affects. 8.23.0 is the first fixed 8.x release.",
+    "overrides": {
+      "ws": "8.23.0"
+    }
   }
 }
