@@ -43,8 +43,10 @@ you want in plain language in the query and Exa finds it.
 Ask for text or highlights in the contents so the place or episode
 details come back. The fields arrive in the result text, not in fixed
 columns, so read the first results before you shape the table, and note
-any field that never appears. Exa search costs well under a cent per
-query; say the count of searches before a run over a large territory.
+any field that never appears. At Exa's list price a search costs under a
+cent for ten results, and each result past ten adds a tenth of a cent,
+so a 100-result search is about ten cents. Say the count of searches and
+the rough cost before a run over a large territory.
 
 ## Qualify: Parallel Decisions
 
