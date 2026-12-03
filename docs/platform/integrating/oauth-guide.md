@@ -434,8 +434,12 @@ Content-Type: application/json
 | `invalid_client` | Client ID not found or inactive | Verify client ID is correct |
 | `invalid_redirect_uri` | Redirect URI not registered | Register URI with platform admin. The user sees an error and is not redirected, so no callback arrives |
 | `invalid_scope` | Requested scope not allowed | Check allowed scopes for your app |
-| `invalid_grant` | Code expired or already used | Authorization codes are single-use |
+| `invalid_grant` | Code expired or already used, or a refresh token expired or revoked | Authorization codes are single-use. On a refused refresh, sign the user in again |
+| `unauthorized_client` | The app isn't registered for that grant type | Use a grant the app was registered for |
+| `invalid_request` | The client authenticated both with HTTP Basic and in the body | Send the credentials one way |
 | `access_denied` | User denied authorization | Handle gracefully in your UI |
+
+The token endpoint answers a refused request with these codes as OAuth 2.0 specifies (RFC 6749 §5.2): a JSON body with `error` and `error_description`, plus `detail`, which repeats the description as the platform's other errors do. An `invalid_client` is a 401; if your app sent its credentials with HTTP Basic, the response also carries a `WWW-Authenticate: Basic` challenge.
 
 ### HTTP Status Codes
 
