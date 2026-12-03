@@ -105,8 +105,8 @@ instead and say so.
    Web Request** (say so if the site blocks it); a crawl of a one-page
    site can finish with no results at all. A result whose
    `content_status` is `fetched` has a `content_url` for its markdown;
-   list one that `failed` as unread. Fetch the pages the question needs,
-   not all of them.
+   list any other (`pending` or `failed`) as unread. Fetch the pages the
+   question needs, not all of them.
 
 Only three crawls can run at once on an account; a 429 means wait for one
 to finish.
