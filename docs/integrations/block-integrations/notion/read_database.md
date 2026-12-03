@@ -1,7 +1,16 @@
+---
+description: Query a Notion database with optional filtering and sorting, returning structured entries.
+layout:
+  description:
+    visible: false
+---
+
 # Notion Read Database
 <!-- MANUAL: file_description -->
 Blocks for querying and reading data from Notion databases.
 <!-- END MANUAL -->
+
+[Notion on AutoGPT](https://agpt.co/integrations/notion/)
 
 ## Notion Read Database
 

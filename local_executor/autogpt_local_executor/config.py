@@ -400,9 +400,15 @@ def _non_directory_ancestor(path: Path) -> Path | None:
 def load_config(
     config_path: Path | None = None,
     overrides: dict[str, Any] | None = None,
+    *,
+    environment: bool = True,
 ) -> ShimConfig:
     """Layered config load: defaults → TOML file → env (via pydantic-settings)
     → caller overrides (dict, typically from CLI args).
+
+    Without `environment`, this process's environment is left out: for
+    working out what another start of the shim, made somewhere else, comes
+    to whatever this process happens to have set.
     """
     overrides = dict(overrides or {})
     file_overrides: dict[str, Any] = {}
@@ -450,9 +456,23 @@ def load_config(
                 file_overrides[key] = Path(file_overrides[key])
     # ShimConfig(**kwargs) ranks every kwarg above the environment, so the
     # environment is read here and layered over the file explicitly.
+    if not environment:
+        return _WithoutTheEnvironment(**{**file_overrides, **overrides})
     from_env = environment_settings()
     merged = {**file_overrides, **from_env, **overrides}
     return ShimConfig(**merged)
+
+
+class _WithoutTheEnvironment(ShimConfig):
+    """The settings as they are given, with nothing taken from this
+    process's environment: ShimConfig itself reads the AUTOGPT_SHIM_*
+    variables for every setting it is not handed."""
+
+    @classmethod
+    def settings_customise_sources(  # type: ignore[override]
+        cls, settings_cls: Any, init_settings: Any, **_the_other_sources: Any
+    ) -> tuple[Any, ...]:
+        return (init_settings,)
 
 
 def environment_variable(field: str) -> str:
