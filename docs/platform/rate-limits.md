@@ -310,6 +310,19 @@ On an install that lets MCP clients [register themselves to sign in](integrating
 - **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header.
 - A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. Neither limit is configurable.
 
+### MCP clients identified by a metadata document
+
+On an install that accepts clients identified by a [Client ID Metadata Document](integrating/oauth-guide.md) (`OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true`; off by default, and not on AutoGPT Cloud), a client ID this server hasn't seen before is fetched from the client's site and stored, and those are limited:
+
+| Limit                   | Counted per       |
+| ----------------------- | ----------------- |
+| 10 new clients an hour  | signed-in user    |
+| 500 new clients an hour | everyone together |
+
+- Each hour starts on the clock hour. A new client ID counts whether or not its document can be used, so one that fails counts too. Fetching a stored client's document again, once its copy is stale, doesn't count.
+- The count happens when the consent page or the setup wizard opens, or when the user authorizes. When it can't be made, because Redis is unavailable, the new client is refused with `503`.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header. Neither limit is configurable.
+
 ## Not on this page
 
 - Limits of other services that blocks and Otto use, such as an AI provider's own rate limits. Their errors are passed on as they come.

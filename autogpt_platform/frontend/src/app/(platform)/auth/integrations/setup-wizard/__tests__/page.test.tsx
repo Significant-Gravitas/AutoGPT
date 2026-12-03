@@ -143,6 +143,37 @@ describe("IntegrationSetupWizardPage", () => {
     },
   );
 
+  test.each([
+    { redirect: "http://localhost:3118/callback", warns: true },
+    { redirect: "https://claude.ai/oauth/callback", warns: false },
+  ])(
+    "warns that any program here could claim a verified client sending the user to $redirect: $warns",
+    async ({ redirect, warns }) => {
+      openWith({
+        providers: btoa(JSON.stringify([{ provider: "github" }])),
+        redirect_uri: redirect,
+      });
+      server.use(
+        getGetOauthGetOauthAppInfoMockHandler200({
+          name: "Claude Code",
+          scopes: ["IDENTITY"],
+          self_registered: true,
+          client_host: "claude.ai",
+          verified: true,
+        }),
+      );
+
+      render(<IntegrationSetupWizardPage />);
+
+      await screen.findByRole("button", { name: "Cancel" });
+      const notice = screen.queryByRole("alert");
+      expect(notice !== null).toBe(warns);
+      expect(notice?.textContent ?? "").toContain(
+        warns ? "Any program on this computer" : "",
+      );
+    },
+  );
+
   test("encodes the client id in the app-info request", async () => {
     let requested: URL | undefined;
     openWith({ client_id: "client?1" });

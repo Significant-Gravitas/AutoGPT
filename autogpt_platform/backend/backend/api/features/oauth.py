@@ -191,7 +191,8 @@ class OAuthApplicationPublicInfo(BaseModel):
 
 
 @router.get(
-    "/app/{client_id}",
+    # A client ID can be a URL, whose slashes arrive decoded.
+    "/app/{client_id:path}",
     responses={
         400: {"description": "redirect_uri is not registered for the application"},
         404: {"description": "Application not found or disabled"},
@@ -223,7 +224,7 @@ async def get_oauth_app_info(
     - scopes: List of scopes the application is allowed to request
     """
     try:
-        app = await _find_app(client_id)
+        app = await _find_app(client_id, user_id)
     except ClientMetadataError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -256,11 +257,11 @@ async def get_oauth_app_info(
     )
 
 
-async def _find_app(client_id: str) -> Optional[OAuthApplicationInfo]:
+async def _find_app(client_id: str, user_id: str) -> Optional[OAuthApplicationInfo]:
     """The app a client ID names, through its metadata document when the ID
-    is one's URL."""
+    is one's URL, for the signed-in user."""
     if is_metadata_document_client_id(client_id):
-        return await find_metadata_document_client(client_id)
+        return await find_metadata_document_client(client_id, user_id)
     return await get_oauth_application(client_id)
 
 
@@ -313,10 +314,10 @@ class DenyAuthorizeRequest(BaseModel):
 
 
 async def _get_valid_authorization_app(
-    client_id: str, redirect_uri: str
+    client_id: str, redirect_uri: str, user_id: str
 ) -> OAuthApplicationInfo:
     try:
-        app = await _find_app(client_id)
+        app = await _find_app(client_id, user_id)
     except ClientMetadataError as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -374,7 +375,7 @@ async def authorize(
     # a URI no registered, active client vouches for.
     try:
         app = await _get_valid_authorization_app(
-            request.client_id, request.redirect_uri
+            request.client_id, request.redirect_uri, user_id
         )
     except HTTPException:
         raise
@@ -457,7 +458,7 @@ async def authorize(
                 request.redirect_uri,
                 request.state,
                 "unauthorized_client",
-                refusal.capitalize(),
+                refusal[:1].upper() + refusal[1:],
             )
         if app.owner_id is None and (
             outside := {s.value for s in requested_scopes} - set(mcp_scopes())
@@ -533,9 +534,9 @@ async def authorize(
 )
 async def deny_authorization(
     request: DenyAuthorizeRequest = Body(),
-    _user_id: str = Security(get_user_id),
+    user_id: str = Security(get_user_id),
 ) -> AuthorizeResponse:
-    await _get_valid_authorization_app(request.client_id, request.redirect_uri)
+    await _get_valid_authorization_app(request.client_id, request.redirect_uri, user_id)
     return _error_redirect_url(
         request.redirect_uri,
         request.state,
@@ -726,7 +727,8 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
     # Blocking a host cuts off the apps that send users there, and a client
     # identified by a document on it: no new access tokens, so the ones they
     # hold run out within the hour.
-    if any(redirect_host_blocked(uri) for uri in [*app.redirect_uris, app.client_id]):
+    document = [app.client_id] if client_host(app) else []
+    if any(redirect_host_blocked(uri) for uri in [*app.redirect_uris, *document]):
         raise _TokenError(
             status.HTTP_400_BAD_REQUEST,
             "unauthorized_client",

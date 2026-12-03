@@ -18,6 +18,7 @@ import re
 from typing import Optional
 from urllib.parse import urlsplit
 
+from fastapi import HTTPException, status
 from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field, ValidationError
 
@@ -33,6 +34,7 @@ from backend.api.features.oauth_registration import (
     SUPPORTED_GRANT_TYPES,
     registration_enabled,
 )
+from backend.api.utils.rate_limit import RateLimiter
 from backend.data.auth.oauth import (
     OAuthApplicationInfo,
     get_oauth_application,
@@ -61,9 +63,19 @@ MIN_CACHE_SECONDS = 300
 MAX_CACHE_SECONDS = 86_400
 REDIS_TIMEOUT_SECONDS = 2
 
+# Per user, then across everyone: a client ID no row has yet costs a fetch from
+# its host and can leave a row behind, as a registration does.
+_per_user_limiter = RateLimiter("oauth:cimd:user", max_requests=10, window_seconds=3600)
+_overall_limiter = RateLimiter("oauth:cimd", max_requests=500, window_seconds=3600)
+
 
 class ClientMetadataError(ValueError):
     """A client ID's metadata document can't be fetched or used."""
+
+
+class DocumentUnreachable(ClientMetadataError):
+    """The document's host didn't answer, or failed, so a stored copy may
+    stand in."""
 
 
 class ClientMetadataDocument(BaseModel):
@@ -137,12 +149,13 @@ def open_client_refusal(app: OAuthApplicationInfo) -> Optional[str]:
 
 
 async def find_metadata_document_client(
-    client_id: str,
+    client_id: str, user_id: str
 ) -> Optional[OAuthApplicationInfo]:
     """The app a URL client ID names: the one registered under it if there is
     one, else the client its metadata document describes, fetched again once
-    the copy in use is stale. Raises ClientMetadataError when the document
-    can't be fetched or used."""
+    the copy in use is stale. A client ID no row has yet counts against the
+    signed-in user. Raises ClientMetadataError when the document can't be
+    fetched or used."""
     app = await get_oauth_application(client_id)
     if not metadata_documents_enabled() or (app and app.owner_id is not None):
         return app
@@ -150,7 +163,18 @@ async def find_metadata_document_client(
         raise ClientMetadataError("the client's host is blocked")
     if app and await _still_fresh(client_id):
         return app
-    document, max_age = await _fetch(client_id)
+    if not app:
+        await _count_new_client(user_id)
+    try:
+        document, max_age = await _fetch(client_id)
+    except DocumentUnreachable as e:
+        if not app:
+            raise
+        # The copy in use stands in while the host is down, for a while, so
+        # each sign-in doesn't wait on the host again.
+        logger.warning(f"Using the stored metadata document of {client_id}: {e}")
+        await _mark_fresh(client_id, MIN_CACHE_SECONDS)
+        return app
     if problem := _document_problem(document, client_id):
         raise ClientMetadataError(problem)
     app = await save_metadata_document_client(
@@ -163,6 +187,19 @@ async def find_metadata_document_client(
     await _mark_fresh(client_id, max_age)
     logger.info(f"OAuth client {client_id} identified by its metadata document")
     return app
+
+
+async def _count_new_client(user_id: str) -> None:
+    """Count a client ID no row has yet. As with registration, one that can't
+    be counted is refused; past a limit, the limiter answers 429."""
+    if (
+        await _per_user_limiter.check(user_id) is None
+        or await _overall_limiter.check("all") is None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="New clients can't be accepted right now. Try again shortly.",
+        )
 
 
 async def _fetch(client_id: str) -> tuple[ClientMetadataDocument, int]:
@@ -183,10 +220,19 @@ async def _fetch(client_id: str) -> tuple[ClientMetadataDocument, int]:
             timeout=FETCH_TIMEOUT_SECONDS,
             headers={"Accept": "application/json"},
         )
-    except Exception as e:
+    except ValueError as e:
+        # Refused before or while reading: a private address, or too large.
         raise ClientMetadataError(
             "the client's metadata document couldn't be fetched"
         ) from e
+    except Exception as e:
+        raise DocumentUnreachable(
+            "the client's metadata document couldn't be reached"
+        ) from e
+    if response.status >= 500:
+        raise DocumentUnreachable(
+            f"the client's metadata document answered HTTP {response.status}"
+        )
     if response.status != 200:
         raise ClientMetadataError(
             f"the client's metadata document answered HTTP {response.status}"

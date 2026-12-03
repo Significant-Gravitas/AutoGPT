@@ -19,7 +19,9 @@ import { useSearchParams } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import { CircleIcon, Tick02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { LocalAppNotice } from "../../authorize/components/LocalAppNotice";
 import { UnreviewedAppNotice } from "../../authorize/components/UnreviewedAppNotice";
+import { staysOnThisDevice } from "../../authorize/helpers";
 
 /**
  * Provider configuration for the setup wizard.
@@ -260,6 +262,9 @@ export default function IntegrationSetupWizardPage() {
 
           {appInfo.self_registered && !appInfo.verified && (
             <UnreviewedAppNotice redirectURI={redirectURI!} />
+          )}
+          {appInfo.verified && staysOnThisDevice(redirectURI!) && (
+            <LocalAppNotice appName={appInfo.name} redirectURI={redirectURI!} />
           )}
 
           {/* Provider credentials list */}

@@ -140,7 +140,9 @@ async def test_an_mcp_client_registers_itself_and_signs_in(
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_an_mcp_client_signs_in_with_a_metadata_document(
-    mcp_user: str, monkeypatch: pytest.MonkeyPatch
+    mcp_user: str,
+    monkeypatch: pytest.MonkeyPatch,
+    fresh_metadata_document_limits: None,
 ):
     """Given a metadata URL, the SDK's client uses it as its client ID once the
     server advertises support, with registration off. The server fetches the

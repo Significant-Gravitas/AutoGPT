@@ -1,8 +1,11 @@
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, patch
+from urllib.parse import quote
 
+import httpx
 import pytest
-from fastapi import HTTPException
+from autogpt_libs.auth import get_user_id
+from fastapi import FastAPI, HTTPException
 from prisma.enums import APIKeyPermission
 
 from backend.api.features import (
@@ -119,10 +122,44 @@ async def test_a_client_identified_by_a_metadata_document_is_shown_by_its_host(
             client_id, redirect_uri=REGISTERED, user_id="user"
         )
 
-    find.assert_awaited_once_with(client_id)
+    find.assert_awaited_once_with(client_id, "user")
     assert info.client_host == host
     assert info.verified is verified
     assert info.self_registered
+
+
+@pytest.mark.asyncio
+async def test_the_consent_page_can_look_up_a_client_whose_id_is_a_url(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A metadata document's URL is the client ID, and its slashes reach the
+    route decoded, as the platform's proxy sends them."""
+    client_id = "https://agents.example/oauth/client.json"
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_client_id_metadata_documents",
+        True,
+    )
+    app = (await _app_info_app(None, REGISTERED)).model_copy(
+        update={"client_id": client_id}
+    )
+    find = AsyncMock(return_value=app)
+    api = FastAPI()
+    api.include_router(oauth.router, prefix="/api/oauth")
+    api.dependency_overrides[get_user_id] = lambda: "user"
+
+    with patch.object(oauth, "find_metadata_document_client", find):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=api), base_url="http://test"
+        ) as client:
+            response = await client.get(
+                f"/api/oauth/app/{quote(client_id, safe='')}",
+                params={"redirect_uri": REGISTERED},
+            )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["client_host"] == "agents.example"
+    find.assert_awaited_once_with(client_id, "user")
 
 
 @pytest.mark.asyncio

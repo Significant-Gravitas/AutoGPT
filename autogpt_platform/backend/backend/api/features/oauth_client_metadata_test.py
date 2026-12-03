@@ -9,6 +9,7 @@ from typing import Any, Optional
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from prisma.enums import APIKeyPermission
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
@@ -20,6 +21,7 @@ from backend.api.features import (
 from backend.api.features.oauth_client_metadata import (
     ClientMetadataDocument,
     ClientMetadataError,
+    DocumentUnreachable,
     find_metadata_document_client,
     is_metadata_document_client_id,
     is_verified_client_host,
@@ -28,6 +30,7 @@ from backend.api.features.oauth_client_metadata import (
 from backend.data.auth.oauth import OAuthApplicationInfo
 
 CLIENT_ID = "https://agents.example/oauth/client.json"
+USER = "user-1"
 CALLBACK = "https://agents.example/oauth/callback"
 
 
@@ -103,7 +106,7 @@ async def test_no_document_is_fetched_while_the_setting_is_off(
     stored = _app(owner_id=None)
     fetch = _patch_lookup(monkeypatch, enabled=False, stored=stored)
 
-    assert await find_metadata_document_client(CLIENT_ID) is stored
+    assert await find_metadata_document_client(CLIENT_ID, USER) is stored
     fetch.assert_not_awaited()
 
 
@@ -115,7 +118,7 @@ async def test_an_app_registered_under_the_url_comes_first(
     owned = _app(owner_id="owner")
     fetch = _patch_lookup(monkeypatch, enabled=True, stored=owned)
 
-    assert await find_metadata_document_client(CLIENT_ID) is owned
+    assert await find_metadata_document_client(CLIENT_ID, USER) is owned
     fetch.assert_not_awaited()
 
 
@@ -131,7 +134,7 @@ async def test_a_blocked_host_is_refused_without_fetching(
     )
 
     with pytest.raises(ClientMetadataError):
-        await find_metadata_document_client(CLIENT_ID)
+        await find_metadata_document_client(CLIENT_ID, USER)
     fetch.assert_not_awaited()
 
 
@@ -142,7 +145,7 @@ async def test_a_recent_copy_is_used_without_fetching(
     stored = _app(owner_id=None)
     fetch = _patch_lookup(monkeypatch, enabled=True, stored=stored, fresh=True)
 
-    assert await find_metadata_document_client(CLIENT_ID) is stored
+    assert await find_metadata_document_client(CLIENT_ID, USER) is stored
     fetch.assert_not_awaited()
 
 
@@ -162,7 +165,7 @@ async def test_the_document_is_fetched_and_the_client_stored(
     monkeypatch.setattr(oauth_client_metadata, "save_metadata_document_client", save)
     monkeypatch.setattr(oauth_client_metadata, "_mark_fresh", mark)
 
-    await find_metadata_document_client(CLIENT_ID)
+    await find_metadata_document_client(CLIENT_ID, USER)
 
     fetch.assert_awaited_once_with(CLIENT_ID)
     saved = save.await_args.kwargs if save.await_args else {}
@@ -187,8 +190,104 @@ async def test_a_document_outside_the_policy_stores_nothing(
     monkeypatch.setattr(oauth_client_metadata, "save_metadata_document_client", save)
 
     with pytest.raises(ClientMetadataError):
-        await find_metadata_document_client(CLIENT_ID)
+        await find_metadata_document_client(CLIENT_ID, USER)
     save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [False, True])
+async def test_only_a_client_id_no_row_has_yet_counts_against_the_user(
+    monkeypatch: pytest.MonkeyPatch, stored: bool
+):
+    """A new client ID costs a fetch and can leave a row behind, as a
+    registration does. Fetching a stored one again waits on its age."""
+    _patch_lookup(
+        monkeypatch,
+        enabled=True,
+        stored=_app(owner_id=None) if stored else None,
+        fetched=(_document(), 600),
+    )
+    count = AsyncMock()
+    monkeypatch.setattr(oauth_client_metadata, "_count_new_client", count)
+    monkeypatch.setattr(
+        oauth_client_metadata, "save_metadata_document_client", AsyncMock()
+    )
+    monkeypatch.setattr(oauth_client_metadata, "_mark_fresh", AsyncMock())
+
+    await find_metadata_document_client(CLIENT_ID, USER)
+
+    assert count.await_args_list == ([] if stored else [((USER,),)])
+
+
+@pytest.mark.asyncio
+async def test_a_new_client_counts_against_the_user_and_everyone(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    per_user = SimpleNamespace(check=AsyncMock(return_value=object()))
+    overall = SimpleNamespace(check=AsyncMock(return_value=object()))
+    monkeypatch.setattr(oauth_client_metadata, "_per_user_limiter", per_user)
+    monkeypatch.setattr(oauth_client_metadata, "_overall_limiter", overall)
+
+    await oauth_client_metadata._count_new_client(USER)
+
+    per_user.check.assert_awaited_once_with(USER)
+    overall.check.assert_awaited_once_with("all")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uncounted", ["_per_user_limiter", "_overall_limiter"])
+async def test_a_new_client_that_cant_be_counted_is_refused(
+    monkeypatch: pytest.MonkeyPatch, uncounted: str
+):
+    """The limiter lets a request through when Redis fails, and here each one
+    costs a fetch and can leave a row behind."""
+    for name in ("_per_user_limiter", "_overall_limiter"):
+        state = None if name == uncounted else object()
+        limiter = SimpleNamespace(check=AsyncMock(return_value=state))
+        monkeypatch.setattr(oauth_client_metadata, name, limiter)
+
+    with pytest.raises(HTTPException) as error:
+        await oauth_client_metadata._count_new_client(USER)
+
+    assert error.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_a_stored_document_stands_in_while_its_host_is_down(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A brief outage at the client's host doesn't stop its users signing in,
+    and sign-ins don't wait on the host again for a while."""
+    stored = _app(owner_id=None)
+    fetch = _patch_lookup(monkeypatch, enabled=True, stored=stored)
+    fetch.side_effect = DocumentUnreachable("the host timed out")
+    mark = AsyncMock()
+    monkeypatch.setattr(oauth_client_metadata, "_mark_fresh", mark)
+
+    assert await find_metadata_document_client(CLIENT_ID, USER) is stored
+    mark.assert_awaited_once_with(CLIENT_ID, oauth_client_metadata.MIN_CACHE_SECONDS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stored, failure",
+    [
+        (False, DocumentUnreachable("the host timed out")),
+        (True, ClientMetadataError("the document answered HTTP 404")),
+    ],
+)
+async def test_any_other_failed_fetch_is_refused(
+    monkeypatch: pytest.MonkeyPatch, stored: bool, failure: ClientMetadataError
+):
+    """With no stored copy nothing can stand in, and a host that refuses has
+    withdrawn the document or changed it."""
+    fetch = _patch_lookup(
+        monkeypatch, enabled=True, stored=_app(owner_id=None) if stored else None
+    )
+    fetch.side_effect = failure
+
+    with pytest.raises(ClientMetadataError):
+        await find_metadata_document_client(CLIENT_ID, USER)
 
 
 @pytest.mark.asyncio
@@ -199,8 +298,39 @@ async def test_a_document_outside_the_policy_stores_nothing(
 async def test_a_document_on_a_private_address_is_never_fetched(client_id: str):
     """The URL comes from whoever starts a sign-in, so this server must not
     reach its own network for them."""
-    with pytest.raises(ClientMetadataError):
+    with pytest.raises(ClientMetadataError) as error:
         await oauth_client_metadata._fetch(client_id)
+
+    # Refused by the address check, not by a connection that failed.
+    assert "blocked or private IP address" in str(error.value.__cause__)
+    assert not isinstance(error.value, DocumentUnreachable)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status, failure, unreachable",
+    [
+        (503, None, True),
+        (200, TimeoutError(), True),
+        (404, None, False),
+        (200, ValueError("the document is larger than 10000 bytes"), False),
+    ],
+)
+async def test_only_a_host_that_failed_to_answer_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    failure: Optional[Exception],
+    unreachable: bool,
+):
+    """A timeout or a server error may pass; a refusal, or an answer this
+    server won't read, means the document can't be used."""
+    fake = _FakeRequests(_response(status, b"{}"), failure=failure)
+    monkeypatch.setattr(oauth_client_metadata, "Requests", fake)
+
+    with pytest.raises(ClientMetadataError) as error:
+        await oauth_client_metadata._fetch(CLIENT_ID)
+
+    assert isinstance(error.value, DocumentUnreachable) is unreachable
 
 
 @pytest.mark.asyncio
@@ -356,6 +486,7 @@ def _patch_lookup(
     )
     fetch = AsyncMock(return_value=fetched)
     monkeypatch.setattr(oauth_client_metadata, "_fetch", fetch)
+    monkeypatch.setattr(oauth_client_metadata, "_count_new_client", AsyncMock())
     return fetch
 
 
@@ -368,8 +499,11 @@ def _response(
 class _FakeRequests:
     """Stands in for the SSRF-checked client: records how it was made and used."""
 
-    def __init__(self, response: SimpleNamespace) -> None:
+    def __init__(
+        self, response: SimpleNamespace, failure: Optional[Exception] = None
+    ) -> None:
         self.response = response
+        self.failure = failure
         self.built: dict[str, Any] = {}
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
@@ -379,4 +513,6 @@ class _FakeRequests:
 
     async def get(self, url: str, **kwargs: Any) -> SimpleNamespace:
         self.calls.append((url, kwargs))
+        if self.failure:
+            raise self.failure
         return self.response

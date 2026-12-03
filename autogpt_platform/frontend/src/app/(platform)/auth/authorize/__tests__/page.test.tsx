@@ -272,25 +272,39 @@ describe("AuthorizePage", () => {
     },
   );
 
-  test("warns that any program here could claim a verified client signing in through this computer", async () => {
-    openWith("http://localhost:3118/callback");
-    server.use(
-      getGetOauthGetOauthAppInfoMockHandler200({
-        name: "Claude Code",
-        scopes: ["IDENTITY"],
-        self_registered: true,
-        client_host: "claude.ai",
-        verified: true,
-      }),
-    );
+  test.each([
+    {
+      redirect: "http://localhost:3118/callback",
+      warning: "Any program on this computer",
+      named: "localhost:3118",
+    },
+    {
+      redirect: "claude://oauth/callback",
+      warning: "Any app on this device",
+      named: "claude://",
+    },
+  ])(
+    "warns that any program here could claim a verified client signing in through $named",
+    async ({ redirect, warning, named }) => {
+      openWith(redirect);
+      server.use(
+        getGetOauthGetOauthAppInfoMockHandler200({
+          name: "Claude Code",
+          scopes: ["IDENTITY"],
+          self_registered: true,
+          client_host: "claude.ai",
+          verified: true,
+        }),
+      );
 
-    render(<AuthorizePage />);
+      render(<AuthorizePage />);
 
-    const notice = await screen.findByRole("alert");
-    expect(notice.textContent).toContain("Any program on this computer");
-    expect(notice.textContent).toContain("localhost:3118");
-    expect(notice.textContent).not.toContain("hasn't reviewed");
-  });
+      const notice = await screen.findByRole("alert");
+      expect(notice.textContent).toContain(warning);
+      expect(notice.textContent).toContain(named);
+      expect(notice.textContent).not.toContain("hasn't reviewed");
+    },
+  );
 
   test("shows no warning for an app AutoGPT registered", async () => {
     openWith(REGISTERED);

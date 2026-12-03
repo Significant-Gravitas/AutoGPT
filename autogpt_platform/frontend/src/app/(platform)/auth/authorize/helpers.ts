@@ -13,3 +13,9 @@ export function destinationOf(redirectURI: string) {
     return { kind: "website", label: redirectURI };
   }
 }
+
+// Any program on the device can listen on a loopback port or take an app's
+// link, so a verified name proves nothing about who gets the user back.
+export function staysOnThisDevice(redirectURI: string) {
+  return destinationOf(redirectURI).kind !== "website";
+}

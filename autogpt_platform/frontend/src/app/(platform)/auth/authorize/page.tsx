@@ -20,7 +20,7 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { ClientIdentity } from "./components/ClientIdentity";
 import { LocalAppNotice } from "./components/LocalAppNotice";
 import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
-import { destinationOf } from "./helpers";
+import { staysOnThisDevice } from "./helpers";
 
 export default function AuthorizePage() {
   const searchParams = useSearchParams();
@@ -264,13 +264,9 @@ export default function AuthorizePage() {
           {appInfo.self_registered && !appInfo.verified && (
             <UnreviewedAppNotice redirectURI={redirectURI!} />
           )}
-          {appInfo.verified &&
-            destinationOf(redirectURI!).kind === "computer" && (
-              <LocalAppNotice
-                appName={appInfo.name}
-                redirectURI={redirectURI!}
-              />
-            )}
+          {appInfo.verified && staysOnThisDevice(redirectURI!) && (
+            <LocalAppNotice appName={appInfo.name} redirectURI={redirectURI!} />
+          )}
 
           {/* Permissions */}
           <div>
