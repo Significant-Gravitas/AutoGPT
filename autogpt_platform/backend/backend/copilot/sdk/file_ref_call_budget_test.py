@@ -47,12 +47,16 @@ async def test_text_arguments_share_one_expansion_budget(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_bare_references_share_one_size_budget(monkeypatch):
+@pytest.mark.parametrize(
+    "content", [b"0123456789", "\u00e9".encode() * 5], ids=["ascii", "multibyte"]
+)
+async def test_bare_references_share_one_size_budget(monkeypatch, content):
+    # Ten bytes each way; the multibyte file is five characters.
     monkeypatch.setattr(file_ref, "_MAX_TOTAL_BARE_REF_SIZE", 15, raising=False)
     schema = {"properties": {"files": {"type": "array", "items": {"type": "string"}}}}
 
     with (
-        patch(_READ, AsyncMock(return_value=b"0123456789")),
+        patch(_READ, AsyncMock(return_value=content)),
         pytest.raises(FileRefExpansionError, match="too large in total"),
     ):
         await expand_file_refs_in_args(
