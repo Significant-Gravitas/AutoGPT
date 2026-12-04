@@ -316,6 +316,75 @@ def test_hubspot_effect_map_names_exactly_the_published_tools():
     assert mcp_tool_effect("https://mcp.hubspot.com", "manage_onboarding") is None
 
 
+# Every tool https://logbrew.co/mcp listed on 2026-12-04. Revoking a project key
+# breaks whatever still sends with it, and removing sample data deletes it, so
+# both are mapped as irreversible.
+LOGBREW_READ_TOOLS = [
+    "actions_investigate",
+    "actions_list",
+    "analytics_funnel",
+    "analytics_lifecycle",
+    "analytics_overview",
+    "analytics_paths",
+    "analytics_properties",
+    "analytics_retention",
+    "analytics_segments_compare",
+    "issues_activity",
+    "issues_investigate",
+    "issues_list",
+    "issues_owners",
+    "issues_ownership",
+    "issues_similar_events",
+    "logs_investigate",
+    "logs_list",
+    "metrics_investigate",
+    "metrics_list",
+    "metrics_series",
+    "projects_list",
+    "projects_sample_data",
+    "releases_investigate",
+    "releases_list",
+    "spans_investigate",
+    "summary_volume",
+    "traces_investigate",
+    "traces_list",
+]
+LOGBREW_CHANGE_TOOLS = [
+    "issues_archive",
+    "issues_assign",
+    "issues_reopen",
+    "issues_resolve",
+    "issues_set_priority",
+    "issues_unassign",
+    "projects_create",
+    "projects_keys_create",
+    "projects_sample_data_load",
+    "projects_test_event_send",
+]
+LOGBREW_IRREVERSIBLE_TOOLS = [
+    "projects_keys_revoke",
+    "projects_sample_data_remove",
+]
+
+
+def test_logbrew_catalog_entry_uses_hosted_oauth():
+    entry = get_mcp_catalog_entry_for_url("https://logbrew.co/mcp")
+
+    assert entry is not None
+    assert entry.name == "mcp_logbrew"
+    assert entry.mcp_server.icon_id == "logbrew"
+    assert entry.mcp_server.connection_mode == "hosted"
+    assert entry.mcp_server.auth_methods == ["oauth"]
+    assert entry.mcp_server.oauth_scopes == ["read", "write"]
+
+
+def test_logbrew_effect_map_names_exactly_the_published_tools():
+    effects = get_mcp_effect_maps()["mcp_logbrew"]
+    assert sorted(effects.read) == LOGBREW_READ_TOOLS
+    assert sorted(effects.external) == LOGBREW_CHANGE_TOOLS
+    assert sorted(effects.irreversible) == LOGBREW_IRREVERSIBLE_TOOLS
+
+
 def test_no_catalogued_server_is_limited_to_read_access():
     for entry in get_mcp_catalog():
         server = entry.mcp_server

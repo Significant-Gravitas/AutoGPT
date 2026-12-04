@@ -893,6 +893,25 @@
     }
   },
   {
+    "name": "mcp_logbrew",
+    "display_name": "LogBrew",
+    "description": "Investigate production errors with their stack traces, logs, traces, and releases, read product analytics, and triage issues.",
+    "mcp_server": {
+      "server_url": "https://logbrew.co/mcp",
+      "documentation_url": "https://docs.logbrew.co/guides/mcp",
+      "setup_instructions": "Sign in to LogBrew and choose the projects to share. Approve the write scope only if AutoPilot should resolve, assign, or archive issues or create projects and keys; without it, the connection can only read.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "oauth_scopes": [
+        "read",
+        "write"
+      ],
+      "icon_id": "logbrew"
+    }
+  },
+  {
     "name": "mcp_miro",
     "display_name": "Miro",
     "description": "Read board content and turn plans into diagrams, documents, and board items.",
