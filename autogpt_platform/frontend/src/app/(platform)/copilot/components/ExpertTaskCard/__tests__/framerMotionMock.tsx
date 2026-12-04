@@ -27,10 +27,16 @@ function makeMotion(tag: string) {
   });
 }
 
+const motion = { div: makeMotion("div"), span: makeMotion("span") };
+
 export const framerMotionMock = {
   AnimatePresence: ({ children }: { children: React.ReactNode }) => (
     <>{children}</>
   ),
+  // The chat's thinking line swaps its words with these.
+  LazyMotion: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  domAnimation: {},
+  m: motion,
   useReducedMotion: () => reducedMotion.value,
-  motion: { div: makeMotion("div"), span: makeMotion("span") },
+  motion,
 };

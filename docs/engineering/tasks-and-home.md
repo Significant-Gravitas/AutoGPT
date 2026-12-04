@@ -224,8 +224,10 @@ chat never shows tasks.
 - **Live while a turn runs.** The newest open task takes the latest turn's
   to-do list (read from the turn's whole reply, even when a follow-up split
   it on screen), ticks forward only, the rule the keeper applies after the
-  turn. The ticks stay after the turn ends, until the record changes or 25
-  seconds pass, so no step goes back while the keeper writes. An open task
+  turn. The ticks a turn ends with stay, through the next turn too (a
+  queued follow-up starts it at once), until the record changes or 25
+  seconds pass, so no step goes back while the keeper writes; a later list
+  only moves them on. An open task
   shows Working while the chat runs, except one that waits for the person's
   OK: nothing goes on without it, so it stays their call. The chat reads its
   tasks again when a turn ends and every 2 seconds for 25 seconds after
@@ -237,8 +239,9 @@ chat never shows tasks.
   path, with "always allow" and "let Otto judge"), named for the task, with
   its Expert asking and buttons that name the action ("Send it", "Don't
   send any"). The chat's queue below leaves out only the cards a shown task
-  card asks for, waits for the task list before it shows any, and does not
-  read a card that moved into a task card as answered. When the chat has
+  card asks for, waits for the task list before it shows any (also when
+  the tasks flag answers after the cards have shown), and does not read a
+  card that moved into a task card as answered. When the chat has
   gone on below an asking card, its end says so and offers "Go to the
   task".
 - **A later update quotes the start.** The server does not mark an
