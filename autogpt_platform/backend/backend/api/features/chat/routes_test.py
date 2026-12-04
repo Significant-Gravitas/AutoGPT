@@ -661,7 +661,7 @@ async def test_stream_chat_pins_turn_and_files_to_persisted_session_scope(
     mocks.session.team_id = "team-a"
     resolve_files = mocker.patch.object(
         chat_routes,
-        "resolve_workspace_files",
+        "resolve_attachments_for_http",
         new_callable=AsyncMock,
         return_value=[],
     )
@@ -686,13 +686,18 @@ async def test_stream_chat_pins_turn_and_files_to_persisted_session_scope(
         ),
         user_id=TEST_USER_ID,
         ctx=ctx,
+        http_request=fastapi.Request(
+            {"type": "http", "method": "POST", "path": "/", "headers": []}
+        ),
     )
 
     resolve_files.assert_awaited_once_with(
         TEST_USER_ID,
         [file_id],
-        "org-1",
-        "team-a",
+        session_id="sess-1",
+        expert_id=None,
+        organization_id="org-1",
+        team_id="team-a",
     )
     assert mocks.enqueue.await_args.kwargs["organization_id"] == "org-1"
     assert mocks.enqueue.await_args.kwargs["team_id"] == "team-a"
@@ -2522,7 +2527,7 @@ def test_list_chat_transports_self_hosted_deployment_stays_default_with_codex(
 
 
 @pytest.mark.parametrize(
-    ("context", "scope", "view_action", "create_action", "execute_action"),
+    ("context", "detail"),
     [
         (
             RequestContext(
@@ -2536,10 +2541,7 @@ def test_list_chat_transports_self_hosted_deployment_stays_default_with_codex(
                 is_team_billing_manager=False,
                 seat_status="ACTIVE",
             ),
-            "org",
-            "VIEW_RESOURCES",
-            "CREATE_RESOURCES",
-            "EXECUTE_RESOURCES",
+            "Your role in this organization doesn't allow this.",
         ),
         (
             RequestContext(
@@ -2553,41 +2555,26 @@ def test_list_chat_transports_self_hosted_deployment_stays_default_with_codex(
                 is_team_billing_manager=True,
                 seat_status="ACTIVE",
             ),
-            "workspace",
-            "VIEW_AGENTS",
-            "CREATE_AGENTS",
-            "EXECUTE_AGENTS",
+            "Your role in this workspace doesn't allow this.",
         ),
     ],
 )
 def test_billing_only_roles_cannot_use_copilot_resources(
-    context: RequestContext,
-    scope: str,
-    view_action: str,
-    create_action: str,
-    execute_action: str,
+    context: RequestContext, detail: str
 ) -> None:
+    """Listing, starting and running chats each need the resource permission
+    a billing-only role lacks, in the org home and in a workspace alike."""
     app.dependency_overrides[get_request_context] = lambda: context
 
-    list_response = client.get("/sessions")
-    create_response = client.post("/sessions")
-    execute_response = client.post(
-        "/sessions/sess-1/stream",
-        json={"message": "create a folder"},
-    )
+    responses = [
+        client.get("/sessions"),
+        client.post("/sessions"),
+        client.post("/sessions/sess-1/stream", json={"message": "create a folder"}),
+    ]
 
-    assert list_response.status_code == 403
-    assert list_response.json()["detail"] == (
-        f"Missing {scope} permission: {view_action}"
-    )
-    assert create_response.status_code == 403
-    assert create_response.json()["detail"] == (
-        f"Missing {scope} permission: {create_action}"
-    )
-    assert execute_response.status_code == 403
-    assert execute_response.json()["detail"] == (
-        f"Missing {scope} permission: {execute_action}"
-    )
+    assert [(r.status_code, r.json()["detail"]) for r in responses] == [
+        (403, detail)
+    ] * 3
 
 
 # ─── the default connection for new chats ──────────────────────────────
@@ -4773,10 +4760,11 @@ def _make_session_info(
     source_platform: str | None = None,
     is_pinned: bool = False,
     expert_id: str | None = None,
-    organization_id: str | None = None,
-    team_id: str | None = None,
+    organization_id: str | None = "test-org",
+    team_id: str | None = "test-team",
 ):
-    """Build a minimal ChatSessionInfo-like mock."""
+    """Build a minimal ChatSessionInfo-like mock, by default in the org and
+    team of the request context ``mock_jwt_user`` gives every test."""
     from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
 
     return ChatSessionInfo(
@@ -6139,6 +6127,7 @@ def test_resume_session_stream_no_subscriber_queue(
         session_id="sess-1",
         user_id=TEST_USER_ID,
         last_message_id="0-0",
+        shared=False,
     )
 
 
@@ -6726,7 +6715,8 @@ def test_advanced_tier_is_refused_without_the_entitlement(
 
     assert response.status_code == 403
     assert response.json()["detail"] == "advanced_tier_not_entitled"
-    validate.assert_awaited_once_with("sess-1", TEST_USER_ID)
+    validate.assert_awaited_once()
+    assert validate.await_args.args[:2] == ("sess-1", TEST_USER_ID)
 
 
 def test_advanced_tier_is_refused_when_entitlement_cannot_be_resolved(
@@ -6762,7 +6752,8 @@ def test_advanced_tier_is_refused_when_entitlement_cannot_be_resolved(
     assert detail == "advanced_tier_unavailable"
     # The underlying failure is not handed to the client.
     assert "billing down" not in str(detail)
-    validate.assert_awaited_once_with("sess-1", TEST_USER_ID)
+    validate.assert_awaited_once()
+    assert validate.await_args.args[:2] == ("sess-1", TEST_USER_ID)
 
 
 def test_advanced_tier_is_not_applied_to_microsoft_365_copilot(

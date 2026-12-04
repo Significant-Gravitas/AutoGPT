@@ -3545,7 +3545,10 @@ async def resume_session_stream(
     session = await _validate_and_get_session(
         session_id, user_id, ctx, participants=True
     )
-    _refuse_archived_session(session)
+    # The stream of a chat a reset removed is still in Redis until it
+    # expires; it must not replay what the chat page no longer shows.
+    if session.archived_at is not None:
+        raise await chat_removed_error(session)
     shared = session.is_multiplayer
     if turn is not None:
         async with _live_chat_session_action(
