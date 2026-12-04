@@ -101,7 +101,7 @@ async def _create_workflow_schedule_locked(
     worse than no run, and the missing fields are named on the setup card.
     """
     try:
-        graph = await _load_workflow_graph(user_id, graph_id, graph_version)
+        graph = await _load_workflow_graph(user_id, expert_id, graph_id, graph_version)
         input_credentials: dict[str, CredentialsMetaInput] = {}
         if graph is not None:
             if missing := unsatisfied_required_inputs(graph):
@@ -170,13 +170,24 @@ def unsatisfied_required_inputs(graph: "GraphModel") -> list[str]:
 
 
 async def _load_workflow_graph(
-    user_id: str, graph_id: str, graph_version: int
+    user_id: str, expert_id: str, graph_id: str, graph_version: int
 ) -> "GraphModel | None":
     # Imported here: graph loading pulls in the executor, which imports this
     # package at module load.
     from backend.data.graph import get_graph
 
-    return await get_graph(graph_id, graph_version, user_id, include_subgraphs=True)
+    # The expert's workflows are in the library of the organization it works
+    # in, which a read outside that organization doesn't find.
+    organization_id, _team_id = await expert_data().resolve_private_expert_tenancy(
+        user_id, expert_id
+    )
+    return await get_graph(
+        graph_id,
+        graph_version,
+        user_id,
+        include_subgraphs=True,
+        organization_id=organization_id,
+    )
 
 
 async def _resolve_workflow_credentials(
