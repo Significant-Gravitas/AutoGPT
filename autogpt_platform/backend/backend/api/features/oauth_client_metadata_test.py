@@ -138,8 +138,18 @@ async def test_a_new_client_counts_against_the_user_and_everyone(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "client_id, verified",
+    [
+        (VERIFIED_CLIENT_ID, True),
+        ("https://api.claude.ai/oauth/client.json", True),
+        # Names that only look like a verified host.
+        ("https://claude.ai.attacker.example/oauth/client.json", False),
+        ("https://notclaude.ai/oauth/client.json", False),
+    ],
+)
 async def test_a_new_client_on_a_verified_host_counts_only_against_its_user(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, client_id: str, verified: bool
 ):
     """Only that host can publish a document there, so the shared limit isn't
     needed to bound the rows its clients leave, and accounts working together
@@ -154,10 +164,10 @@ async def test_a_new_client_on_a_verified_host_counts_only_against_its_user(
     monkeypatch.setattr(oauth_client_metadata, "_per_user_limiter", per_user)
     monkeypatch.setattr(oauth_client_metadata, "_overall_limiter", overall)
 
-    await oauth_client_metadata._count_new_client(USER, VERIFIED_CLIENT_ID)
+    await oauth_client_metadata._count_new_client(USER, client_id)
 
     per_user.check.assert_awaited_once_with(USER)
-    overall.check.assert_not_awaited()
+    assert overall.check.await_args_list == ([] if verified else [(("all",),)])
 
 
 @pytest.mark.asyncio
