@@ -1,0 +1,23 @@
+# Computer use's driver (MIT), at the version the computer-use extra pins
+# and docs/CUA_DRIVER.md reviews. driver.txt pins its wheels, by hash:
+#
+#     uv pip compile packaging/standalone/driver.in \
+#         --universal --python-version 3.12 --generate-hashes \
+#         --output-file packaging/standalone/driver.txt
+#
+# (run in local_executor/). It is kept apart from requirements.in because
+# it is fetched apart: the build unpacks the wheel into a folder of its own
+# and copies only the driver's programs into the download
+# (scripts/build_standalone.py, add_driver). The rest of the wheel is a
+# library for Python programs that load the driver into their own process,
+# which the shim never does, and is as large as the programs again. And on
+# Linux the driver needs a newer C library (glibc 2.31) than the rest of
+# the build does (2.28), so its wheel is picked for that one.
+#
+# The wheel ships no licence file. The text is in
+# notices/cua-driver-<version>/, from the driver's source at that release:
+# LICENSE.md at the top of trycua/cua, and
+# libs/cua-driver/rust/THIRD_PARTY_NOTICES.md. A new version needs both
+# looked at again; tests/test_release_workflow.py holds the folder's name
+# to this pin.
+cua-driver==0.38.0

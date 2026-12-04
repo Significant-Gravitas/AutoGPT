@@ -212,7 +212,9 @@ def may_hire(session: ChatSession) -> bool:
 @cached(ttl_seconds=ROSTER_CACHE_TTL_S, maxsize=1024)
 async def _hireable_roster(user_id: str) -> list[ExpertTemplate]:
     db = experts_db()
-    return await db.with_bundled_skills(await db.list_templates(), user_id)
+    return await db.with_bundled_skills(
+        await db.list_templates(user_id=user_id), user_id
+    )
 
 
 async def _no_roster() -> list[ExpertTemplate]:

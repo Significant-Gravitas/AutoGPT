@@ -351,7 +351,7 @@ def render_expert_computer_block() -> str:
     except Exception as e:
         logger.warning(f"Failed to resolve E2B config for expert context: {e}")
         return ""
-    return f"<expert_computer>\nYou have your own cloud computer. It is suspended, not deleted, when idle, so what you install stays.\n- {WORKSPACE_PATH}: your durable home for notes, configs, scripts and tools.\n- {SHARED_PATH}: the user's shared folder, when mounted. Put deliverables there so the user sees them. Trust the tool output on whether it is mounted; if not, say where the file really is.\n- Files the user uploaded or saved are in workspace storage, on neither path: find them with list_workspace_files(include_all_sessions=true).\n- start_desktop turns your screen on for browser or GUI work. Launch apps with bash_exec in the background with DISPLAY={DISPLAY} and their output redirected (app > /dev/null 2>&1 &), or they are killed at the timeout. browser_* tools run elsewhere and never appear on it.\n- The user sees the desktop too. Never ask them to sign into personal accounts on it; use their connected integrations.\n</expert_computer>\n\n"
+    return f"<expert_computer>\nYou have your own cloud computer. It is suspended, not deleted, when idle, so what you install stays.\n- {WORKSPACE_PATH}: your durable home for notes, configs, scripts and tools.\n- {SHARED_PATH}: the user's shared folder, when mounted. Put deliverables there so the user sees them. Trust the tool output on whether it is mounted; if not, say where the file really is.\n- Files the user uploaded or saved are in workspace storage, on neither path: find them with list_workspace_files(include_all_sessions=true).\n- start_desktop turns your screen on for browser or GUI work. Then drive its Chrome with desktop_browser: actions on refs from its snapshot, which the user watches. Launch other apps with bash_exec in the background with DISPLAY={DISPLAY} and their output redirected (app > /dev/null 2>&1 &), or they are killed at the timeout. browser_* tools run elsewhere and never appear on it.\n- The user sees the desktop too. Never ask them to sign into personal accounts on it; use their connected integrations.\n</expert_computer>\n\n"
 
 
 async def _team_context(
@@ -381,7 +381,7 @@ async def _team_context(
         not any(e.id != exclude_expert_id for e in experts)
         and exclude_expert_id is None
     ):
-        hiring_roster = await experts_db().list_templates()
+        hiring_roster = await experts_db().list_templates(user_id=user_id)
     return render_team_context(
         experts,
         exclude_expert_id=exclude_expert_id,

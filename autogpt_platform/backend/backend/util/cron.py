@@ -1,10 +1,13 @@
 """Limits every user-supplied cron meets before it reaches APScheduler, and the
 day-of-week renumbering it needs to fire on the days Unix cron means."""
 
+import logging
 from collections.abc import Callable
 from datetime import datetime, timedelta, tzinfo
 
 from apscheduler.triggers.cron import CronTrigger
+
+logger = logging.getLogger(__name__)
 
 MAX_CRON_LENGTH = 200
 # The rarest cron that fires at all (Feb 29 on one weekday) can go 40 years between runs.
@@ -25,6 +28,16 @@ def validate_cron(cron: str, timezone: str | tzinfo) -> CronTrigger:
     )
     check_cron_fires(trigger, cron)
     return trigger
+
+
+def normalize_recommended_schedule(cron: str | None) -> str | None:
+    if cron:
+        try:
+            validate_cron(cron, "UTC")
+        except ValueError as error:
+            logger.warning("Ignoring invalid recommended schedule: %s", error)
+            return None
+    return cron
 
 
 def check_cron_length(cron: str) -> None:

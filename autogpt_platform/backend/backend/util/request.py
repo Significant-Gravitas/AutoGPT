@@ -46,7 +46,12 @@ class HTTPServerError(Exception):
         self.body = body
 
 
-# Default User-Agent for all requests
+class UnresolvableHostError(ValueError):
+    """A host with no address: its lookup failed or found none. A caller can
+    tell this from a refusal, as a host that's down rather than one that's
+    blocked."""
+
+
 class ResponseTooLargeError(ValueError):
     """The response body is over the caller's size limit."""
 
@@ -55,6 +60,7 @@ class ResponseTooLargeError(ValueError):
         self.limit = limit
 
 
+# Default User-Agent for all requests
 DEFAULT_USER_AGENT = "AutoGPT-Platform/1.0 (https://github.com/Significant-Gravitas/AutoGPT; info@agpt.co) aiohttp"
 
 # A response is read in chunks and dropped once it passes the limit, so a
@@ -373,7 +379,9 @@ async def _resolve_host(hostname: str) -> list[str]:
     try:
         infos = await loop.getaddrinfo(hostname, None)
     except socket.gaierror:
-        raise ValueError(f"Unable to resolve IP address for hostname {hostname}")
+        raise UnresolvableHostError(
+            f"Unable to resolve IP address for hostname {hostname}"
+        )
 
     # AF_INET/AF_INET6 sockaddrs start with the address string; anything else is not
     # an IP we could validate or connect to.
@@ -383,7 +391,7 @@ async def _resolve_host(hostname: str) -> list[str]:
     ip_addresses = ipv4 + ipv6
 
     if not ip_addresses:
-        raise ValueError(f"No IP addresses found for {hostname}")
+        raise UnresolvableHostError(f"No IP addresses found for {hostname}")
     return ip_addresses
 
 

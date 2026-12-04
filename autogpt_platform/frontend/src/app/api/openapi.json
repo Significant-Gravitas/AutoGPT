@@ -13417,6 +13417,256 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/oauth/admin/apps": {
+      "get": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "List OAuth apps",
+        "description": "Every OAuth app, newest first. Admin-only.",
+        "operationId": "getV2List oauth apps",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000000,
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 200 },
+                { "type": "null" }
+              ],
+              "description": "Matches name, client ID or description.",
+              "title": "Search"
+            },
+            "description": "Matches name, client ID or description."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AdminOAuthAppList" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Register OAuth app",
+        "description": "Register an app owned by the calling admin. The response is the only\nplace a confidential app's secret appears. 409 for a taken client ID.\nAdmin-only.",
+        "operationId": "postV2Register oauth app",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateOAuthAppRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegisteredOAuthApp" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": { "description": "The client ID is already taken" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/admin/apps/{app_id}": {
+      "delete": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Delete OAuth app",
+        "description": "Delete an app, with every code and token issued to it. Admin-only.",
+        "operationId": "deleteV2Delete oauth app",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "App Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "No app with this ID" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Update OAuth app",
+        "description": "Change an app's name, description, redirect URIs, scopes or whether it\nis on. Admin-only.",
+        "operationId": "patchV2Update oauth app",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "App Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UpdateOAuthAppRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AdminOAuthApp" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "No app with this ID" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/admin/local-executor": {
+      "get": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Check Local PC executor OAuth app",
+        "description": "Whether this deployment can sign a computer in, and if not, why.\nChanges nothing. Admin-only.",
+        "operationId": "getV2Check local pc executor oauth app",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegistrationCheck" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      },
+      "post": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Register Local PC executor OAuth app",
+        "description": "Register the executor's app, owned by the calling admin, unless it is\nalready there; an existing row is never changed. Admin-only.",
+        "operationId": "postV2Register local pc executor oauth app",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalExecutorRegistration"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/oauth/admin/mcp": {
+      "get": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Check MCP sign-in",
+        "description": "Whether an MCP client can sign in to this deployment's MCP server with\nOAuth, and through which apps. Changes nothing. Admin-only.",
+        "operationId": "getV2Check mcp sign-in",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MCPSignInCheck" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/oauth/app/{client_id}": {
       "get": {
         "tags": ["oauth"],
@@ -13764,6 +14014,59 @@
         }
       }
     },
+    "/api/oauth/register": {
+      "post": {
+        "tags": ["oauth"],
+        "summary": "Register Client",
+        "description": "Register a public OAuth client (RFC 7591), as MCP clients do to sign in.",
+        "operationId": "postOauthRegisterClient",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientRegistrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientRegistrationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientRegistrationError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Dynamic client registration is not enabled"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "429": { "description": "Too many registrations" },
+          "503": { "description": "Registrations can't be counted right now" }
+        }
+      }
+    },
     "/api/oauth/revoke": {
       "post": {
         "tags": ["oauth"],
@@ -13806,7 +14109,7 @@
       "post": {
         "tags": ["oauth"],
         "summary": "Token",
-        "description": "OAuth 2.0 Token Endpoint\n\nExchanges authorization code or refresh token for access token.\n\nGrant Types:\n1. authorization_code: Exchange authorization code for tokens\n   - Required: grant_type, code, redirect_uri, client_id, code_verifier\n   - client_secret is required only for confidential clients\n\n2. refresh_token: Exchange refresh token for new access token\n   - Required: grant_type, refresh_token, client_id\n   - client_secret is required only for confidential clients\n\nReturns:\n- access_token: Bearer token for API access (1 hour TTL)\n- token_type: \"Bearer\"\n- expires_in: Seconds until access token expires\n- refresh_token: Token for refreshing access (30 days TTL)\n- scopes: List of scopes",
+        "description": "OAuth 2.0 Token Endpoint\n\nExchanges authorization code or refresh token for access token.\n\nTakes a form-encoded body, as RFC 6749 specifies, or a JSON body. The client\nauthenticates with `client_id` and `client_secret` in the body, or with HTTP\nBasic.\n\nGrant Types:\n1. authorization_code: Exchange authorization code for tokens\n   - Required: grant_type, code, redirect_uri, code_verifier, and client_id\n     unless the client authenticates with HTTP Basic\n   - client_secret is required only for confidential clients\n\n2. refresh_token: Exchange refresh token for new access token\n   - Required: grant_type, refresh_token, and client_id unless the client\n     authenticates with HTTP Basic\n   - client_secret is required only for confidential clients\n\nReturns:\n- access_token: Bearer token for API access (1 hour TTL)\n- token_type: \"Bearer\"\n- expires_in: Seconds until access token expires\n- refresh_token: Token for refreshing access (30 days TTL)\n- scope: The granted scopes, space-separated\n- scopes: The same scopes, as a list\n\nA refused request gets an RFC 6749 §5.2 error: `error` (`invalid_client`,\n`invalid_grant`, `unauthorized_client` or `invalid_request`) and\n`error_description`, with `detail` repeating the description. A client\nthat authenticated with HTTP Basic is refused with a `Basic` challenge.",
         "operationId": "postOauthToken",
         "requestBody": {
           "content": {
@@ -13830,7 +14133,11 @@
                         "title": "Redirect Uri",
                         "description": "Redirect URI (must match authorization request)"
                       },
-                      "client_id": { "type": "string", "title": "Client Id" },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
                       "client_secret": {
                         "type": "string",
                         "title": "Client Secret",
@@ -13848,7 +14155,6 @@
                       "grant_type",
                       "code",
                       "redirect_uri",
-                      "client_id",
                       "code_verifier"
                     ],
                     "title": "TokenRequestByCode"
@@ -13864,7 +14170,11 @@
                         "type": "string",
                         "title": "Refresh Token"
                       },
-                      "client_id": { "type": "string", "title": "Client Id" },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
                       "client_secret": {
                         "type": "string",
                         "title": "Client Secret",
@@ -13872,7 +14182,7 @@
                       }
                     },
                     "type": "object",
-                    "required": ["grant_type", "refresh_token", "client_id"],
+                    "required": ["grant_type", "refresh_token"],
                     "title": "TokenRequestByRefreshToken"
                   }
                 ],
@@ -13899,7 +14209,11 @@
                         "title": "Redirect Uri",
                         "description": "Redirect URI (must match authorization request)"
                       },
-                      "client_id": { "type": "string", "title": "Client Id" },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
                       "client_secret": {
                         "type": "string",
                         "title": "Client Secret",
@@ -13917,7 +14231,6 @@
                       "grant_type",
                       "code",
                       "redirect_uri",
-                      "client_id",
                       "code_verifier"
                     ],
                     "title": "TokenRequestByCode"
@@ -13933,7 +14246,11 @@
                         "type": "string",
                         "title": "Refresh Token"
                       },
-                      "client_id": { "type": "string", "title": "Client Id" },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
                       "client_secret": {
                         "type": "string",
                         "title": "Client Secret",
@@ -13941,7 +14258,7 @@
                       }
                     },
                     "type": "object",
-                    "required": ["grant_type", "refresh_token", "client_id"],
+                    "required": ["grant_type", "refresh_token"],
                     "title": "TokenRequestByRefreshToken"
                   }
                 ],
@@ -16225,6 +16542,68 @@
         }
       }
     },
+    "/api/push/devices": {
+      "delete": {
+        "tags": ["push"],
+        "summary": "Stop push notifications to a phone",
+        "operationId": "deletePushStop push notifications to a phone",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobilePushDeviceRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      },
+      "post": {
+        "tags": ["push"],
+        "summary": "Register the signed-in phone for push notifications",
+        "operationId": "postPushRegister the signed-in phone for push notifications",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobilePushDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/push/subscribe": {
       "post": {
         "tags": ["push"],
@@ -18333,6 +18712,9 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Submission or dependency changed during review"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -19734,7 +20116,7 @@
       "get": {
         "tags": ["v2", "store", "private"],
         "summary": "Read private submission media",
-        "description": "Serve a user's private media to them, to members of an organization they\nshare, and to admins. Anyone else gets a 404, as if it did not exist.",
+        "description": "Serve a user's private media to them, to admins, and to members of an\norganization whose own submission shows this file. Anyone else gets a 404,\nas if it did not exist.",
         "operationId": "getV2Read private submission media",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -21426,6 +21808,82 @@
         "required": ["new_balance", "transaction_key"],
         "title": "AddUserCreditsResponse"
       },
+      "AdminOAuthApp": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "description": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Description"
+          },
+          "client_id": { "type": "string", "title": "Client Id" },
+          "redirect_uris": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Redirect Uris"
+          },
+          "grant_types": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Grant Types"
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "is_active": { "type": "boolean", "title": "Is Active" },
+          "is_public": { "type": "boolean", "title": "Is Public" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "owner_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Id"
+          },
+          "owner_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Email"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "client_id",
+          "redirect_uris",
+          "grant_types",
+          "scopes",
+          "is_active",
+          "is_public",
+          "created_at",
+          "updated_at",
+          "owner_id",
+          "owner_email"
+        ],
+        "title": "AdminOAuthApp"
+      },
+      "AdminOAuthAppList": {
+        "properties": {
+          "apps": {
+            "items": { "$ref": "#/components/schemas/AdminOAuthApp" },
+            "type": "array",
+            "title": "Apps"
+          },
+          "pagination": { "$ref": "#/components/schemas/Pagination" }
+        },
+        "type": "object",
+        "required": ["apps", "pagination"],
+        "title": "AdminOAuthAppList"
+      },
       "AgentDetails": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -22010,6 +22468,7 @@
           "scopes": {
             "items": { "type": "string" },
             "type": "array",
+            "maxItems": 26,
             "title": "Scopes",
             "description": "List of scopes"
           },
@@ -23640,6 +24099,116 @@
         "title": "ClarifyingQuestion",
         "description": "A question that needs user clarification."
       },
+      "ClientRegistrationError": {
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": ["invalid_redirect_uri", "invalid_client_metadata"],
+            "title": "Error"
+          },
+          "error_description": {
+            "type": "string",
+            "title": "Error Description"
+          }
+        },
+        "type": "object",
+        "required": ["error", "error_description"],
+        "title": "ClientRegistrationError",
+        "description": "RFC 7591 §3.2.2."
+      },
+      "ClientRegistrationRequest": {
+        "properties": {
+          "redirect_uris": {
+            "items": { "type": "string", "maxLength": 2048 },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Redirect Uris"
+          },
+          "token_endpoint_auth_method": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Token Endpoint Auth Method",
+            "default": "none"
+          },
+          "grant_types": {
+            "items": { "type": "string", "maxLength": 100 },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Grant Types",
+            "default": ["authorization_code", "refresh_token"]
+          },
+          "response_types": {
+            "items": { "type": "string", "maxLength": 100 },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Response Types",
+            "default": ["code"]
+          },
+          "client_name": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Client Name"
+          },
+          "scope": {
+            "anyOf": [
+              { "type": "string", "maxLength": 2000 },
+              { "type": "null" }
+            ],
+            "title": "Scope",
+            "description": "Space-separated; every MCP server permission if omitted"
+          }
+        },
+        "type": "object",
+        "required": ["redirect_uris"],
+        "title": "ClientRegistrationRequest",
+        "description": "The client metadata a client registers with (RFC 7591 §2).\n\nMembers this server doesn't use, such as `logo_uri`, are ignored."
+      },
+      "ClientRegistrationResponse": {
+        "properties": {
+          "client_id": { "type": "string", "title": "Client Id" },
+          "client_id_issued_at": {
+            "type": "integer",
+            "title": "Client Id Issued At"
+          },
+          "client_name": { "type": "string", "title": "Client Name" },
+          "redirect_uris": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Redirect Uris"
+          },
+          "grant_types": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Grant Types"
+          },
+          "response_types": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Response Types",
+            "default": ["code"]
+          },
+          "token_endpoint_auth_method": {
+            "type": "string",
+            "const": "none",
+            "title": "Token Endpoint Auth Method",
+            "default": "none"
+          },
+          "scope": { "type": "string", "title": "Scope" }
+        },
+        "type": "object",
+        "required": [
+          "client_id",
+          "client_id_issued_at",
+          "client_name",
+          "redirect_uris",
+          "grant_types",
+          "scope"
+        ],
+        "title": "ClientRegistrationResponse",
+        "description": "The client as registered (RFC 7591 §3.2.1). It has no secret."
+      },
       "CloudExecutionTargetRequest": {
         "properties": {
           "kind": {
@@ -24584,18 +25153,25 @@
       },
       "CreateAPIKeyRequest": {
         "properties": {
-          "name": { "type": "string", "title": "Name" },
+          "name": { "type": "string", "maxLength": 100, "title": "Name" },
           "permissions": {
             "items": { "$ref": "#/components/schemas/APIKeyPermission" },
             "type": "array",
+            "maxItems": 26,
             "title": "Permissions"
           },
           "description": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 2000 },
+              { "type": "null" }
+            ],
             "title": "Description"
           },
           "team_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
             "title": "Team Id"
           }
         },
@@ -24691,6 +25267,60 @@
         "type": "object",
         "required": ["email"],
         "title": "CreateInvitationRequest"
+      },
+      "CreateOAuthAppRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              { "type": "string", "maxLength": 1000, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Description"
+          },
+          "redirect_uris": {
+            "items": { "type": "string", "maxLength": 2048, "minLength": 1 },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Redirect Uris"
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "maxItems": 26,
+            "minItems": 1,
+            "title": "Scopes"
+          },
+          "is_public": {
+            "type": "boolean",
+            "title": "Is Public",
+            "description": "A public client (a desktop or mobile app) gets no secret.",
+            "default": false
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9._~-]+$"
+              },
+              { "type": "null" }
+            ],
+            "title": "Client Id",
+            "description": "Generated when absent."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["name", "redirect_uris", "scopes"],
+        "title": "CreateOAuthAppRequest"
       },
       "CreateOrgRequest": {
         "properties": {
@@ -25614,7 +26244,7 @@
         "properties": {
           "client_id": {
             "type": "string",
-            "maxLength": 100,
+            "maxLength": 2048,
             "title": "Client Id",
             "description": "Client identifier"
           },
@@ -27114,6 +27744,10 @@
               { "type": "null" }
             ],
             "title": "Nodes Failed"
+          },
+          "run_error": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Run Error"
           }
         },
         "type": "object",
@@ -27367,6 +28001,15 @@
             "title": "Protected Soul Rules"
           },
           "is_template": { "type": "boolean", "title": "Is Template" },
+          "is_draft": {
+            "type": "boolean",
+            "title": "Is Draft",
+            "default": false
+          },
+          "access_flag": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Access Flag"
+          },
           "source_template_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Source Template Id"
@@ -28160,6 +28803,15 @@
             "title": "Protected Soul Rules"
           },
           "is_template": { "type": "boolean", "title": "Is Template" },
+          "is_draft": {
+            "type": "boolean",
+            "title": "Is Draft",
+            "default": false
+          },
+          "access_flag": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Access Flag"
+          },
           "source_template_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Source Template Id"
@@ -31879,6 +32531,43 @@
         ],
         "title": "LocalExecutionTargetRequest"
       },
+      "LocalExecutorRegistration": {
+        "properties": {
+          "client_id": { "type": "string", "title": "Client Id" },
+          "registered": {
+            "type": "boolean",
+            "title": "Registered",
+            "description": "Whether the deployment holds a row at all."
+          },
+          "problems": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Problems",
+            "description": "What stops `autogpt-shim auth`; empty when it can sign in."
+          },
+          "must_reregister": {
+            "type": "boolean",
+            "title": "Must Reregister",
+            "description": "A problem no edit can correct: delete the app, register it again.",
+            "default": false
+          },
+          "notes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Notes",
+            "description": "What differs from the definition without stopping sign-in."
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["created", "existing"],
+            "title": "Outcome",
+            "description": "Whether this call registered the app or found it already there."
+          }
+        },
+        "type": "object",
+        "required": ["client_id", "registered", "outcome"],
+        "title": "LocalExecutorRegistration"
+      },
       "LoginResponse": {
         "properties": {
           "login_url": { "type": "string", "title": "Login Url" },
@@ -32044,6 +32733,68 @@
         "type": "object",
         "required": ["label", "url"],
         "title": "MCPServerURLPreset"
+      },
+      "MCPSignInApp": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "client_id": { "type": "string", "title": "Client Id" }
+        },
+        "type": "object",
+        "required": ["id", "name", "client_id"],
+        "title": "MCPSignInApp",
+        "description": "A registered app an MCP client can sign in through."
+      },
+      "MCPSignInCheck": {
+        "properties": {
+          "server_url": {
+            "type": "string",
+            "title": "Server Url",
+            "description": "Where this deployment tells MCP clients its server is."
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "title": "Scopes",
+            "description": "What a client asks for: every permission a tool can need."
+          },
+          "self_registration": {
+            "type": "boolean",
+            "title": "Self Registration",
+            "description": "Whether a client may register itself and sign in with no client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
+          },
+          "metadata_documents": {
+            "type": "boolean",
+            "title": "Metadata Documents",
+            "description": "Whether a client may sign in with a Client ID Metadata Document, as Claude, ChatGPT and Claude Code do (OAUTH_CLIENT_ID_METADATA_DOCUMENTS)."
+          },
+          "apps": {
+            "items": { "$ref": "#/components/schemas/MCPSignInApp" },
+            "type": "array",
+            "title": "Apps",
+            "description": "Apps a client can sign in through, newest first."
+          },
+          "problems": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Problems",
+            "description": "What stops an MCP client signing in; empty when it can."
+          },
+          "notes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Notes",
+            "description": "The app nearest to usable, and what stops it, when none is."
+          }
+        },
+        "type": "object",
+        "required": [
+          "server_url",
+          "scopes",
+          "self_registration",
+          "metadata_documents"
+        ],
+        "title": "MCPSignInCheck"
       },
       "MCPStoreTokenRequest": {
         "properties": {
@@ -32772,6 +33523,49 @@
         "required": ["tenant_id", "account_id", "account_type"],
         "title": "MicrosoftIdentity"
       },
+      "MobilePushDeviceRemoveRequest": {
+        "properties": {
+          "expo_push_token": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^Expo(nent)?PushToken\\[[A-Za-z0-9_-]{10,200}\\]$",
+            "title": "Expo Push Token"
+          }
+        },
+        "type": "object",
+        "required": ["expo_push_token"],
+        "title": "MobilePushDeviceRemoveRequest"
+      },
+      "MobilePushDeviceRequest": {
+        "properties": {
+          "expo_push_token": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^Expo(nent)?PushToken\\[[A-Za-z0-9_-]{10,200}\\]$",
+            "title": "Expo Push Token"
+          },
+          "platform": {
+            "type": "string",
+            "enum": ["ios", "android"],
+            "title": "Platform"
+          },
+          "app_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "App Version"
+          },
+          "show_previews": {
+            "type": "boolean",
+            "title": "Show Previews",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": ["expo_push_token", "platform"],
+        "title": "MobilePushDeviceRequest"
+      },
       "ModelInfo": {
         "properties": {
           "value": { "type": "string", "title": "Value" },
@@ -33318,7 +34112,11 @@
             "type": "array",
             "title": "Scopes"
           },
-          "owner_id": { "type": "string", "title": "Owner Id" },
+          "owner_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Id",
+            "description": "None for a client that registered itself"
+          },
           "is_active": { "type": "boolean", "title": "Is Active" },
           "is_public": {
             "type": "boolean",
@@ -33367,10 +34165,26 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Scopes"
+          },
+          "self_registered": {
+            "type": "boolean",
+            "title": "Self Registered",
+            "description": "The application registered or described itself; nobody has reviewed it"
+          },
+          "client_host": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Client Host",
+            "description": "The host of a client identified by a metadata document, whose URL is its client ID"
+          },
+          "verified": {
+            "type": "boolean",
+            "title": "Verified",
+            "description": "client_host is one the instance lists as verified",
+            "default": false
           }
         },
         "type": "object",
-        "required": ["name", "scopes"],
+        "required": ["name", "scopes", "self_registered"],
         "title": "OAuthApplicationPublicInfo",
         "description": "Public information about an OAuth application (for consent screen)"
       },
@@ -36012,6 +36826,107 @@
         ],
         "title": "RefundRequest"
       },
+      "RegisteredOAuthApp": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "description": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Description"
+          },
+          "client_id": { "type": "string", "title": "Client Id" },
+          "redirect_uris": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Redirect Uris"
+          },
+          "grant_types": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Grant Types"
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "is_active": { "type": "boolean", "title": "Is Active" },
+          "is_public": { "type": "boolean", "title": "Is Public" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "owner_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Id"
+          },
+          "owner_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Email"
+          },
+          "client_secret": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Client Secret",
+            "description": "Shown this once; null for a public client, which has none."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "client_id",
+          "redirect_uris",
+          "grant_types",
+          "scopes",
+          "is_active",
+          "is_public",
+          "created_at",
+          "updated_at",
+          "owner_id",
+          "owner_email",
+          "client_secret"
+        ],
+        "title": "RegisteredOAuthApp"
+      },
+      "RegistrationCheck": {
+        "properties": {
+          "client_id": { "type": "string", "title": "Client Id" },
+          "registered": {
+            "type": "boolean",
+            "title": "Registered",
+            "description": "Whether the deployment holds a row at all."
+          },
+          "problems": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Problems",
+            "description": "What stops `autogpt-shim auth`; empty when it can sign in."
+          },
+          "must_reregister": {
+            "type": "boolean",
+            "title": "Must Reregister",
+            "description": "A problem no edit can correct: delete the app, register it again.",
+            "default": false
+          },
+          "notes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Notes",
+            "description": "What differs from the definition without stopping sign-in."
+          }
+        },
+        "type": "object",
+        "required": ["client_id", "registered"],
+        "title": "RegistrationCheck",
+        "description": "How a deployment's row for the executor's app compares with the one\ndefined here."
+      },
       "RelatedAccount": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -36249,6 +37164,7 @@
           "browser_navigate",
           "browser_act",
           "browser_screenshot",
+          "desktop_browser",
           "bash_exec",
           "desktop_stream",
           "web_fetch",
@@ -36591,7 +37507,10 @@
             "title": "Credentials"
           },
           "timezone": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
             "title": "Timezone",
             "description": "User's timezone for scheduling (e.g., 'America/New_York'). If not provided, will use user's saved timezone or UTC."
           },
@@ -36863,7 +37782,10 @@
             "title": "Credentials"
           },
           "timezone": {
-            "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 100, "minLength": 1 },
+              { "type": "null" }
+            ],
             "title": "Timezone",
             "description": "Timezone to evaluate the cron in (e.g., 'America/New_York'). If not provided, the schedule keeps its current timezone."
           }
@@ -40408,11 +41330,21 @@
             "format": "date-time",
             "title": "Access Token Expires At"
           },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In",
+            "description": "Seconds until the access token expires"
+          },
           "refresh_token": { "type": "string", "title": "Refresh Token" },
           "refresh_token_expires_at": {
             "type": "string",
             "format": "date-time",
             "title": "Refresh Token Expires At"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "description": "The granted scopes, space-separated"
           },
           "scopes": {
             "items": { "type": "string" },
@@ -40424,8 +41356,10 @@
         "required": [
           "access_token",
           "access_token_expires_at",
+          "expires_in",
           "refresh_token",
           "refresh_token_expires_at",
+          "scope",
           "scopes"
         ],
         "title": "TokenResponse",
@@ -40968,6 +41902,42 @@
         "type": "object",
         "title": "UpdateMemberRequest"
       },
+      "UpdateOAuthAppRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              { "type": "string", "maxLength": 1000, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Description"
+          },
+          "redirect_uris": {
+            "items": { "type": "string", "maxLength": 2048, "minLength": 1 },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Redirect Uris"
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "maxItems": 26,
+            "minItems": 1,
+            "title": "Scopes"
+          },
+          "is_active": { "type": "boolean", "title": "Is Active" }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UpdateOAuthAppRequest",
+        "description": "Only the fields sent change; `description: null` clears it."
+      },
       "UpdateOrgRequest": {
         "properties": {
           "name": {
@@ -41012,6 +41982,7 @@
           "permissions": {
             "items": { "$ref": "#/components/schemas/APIKeyPermission" },
             "type": "array",
+            "maxItems": 26,
             "title": "Permissions"
           }
         },

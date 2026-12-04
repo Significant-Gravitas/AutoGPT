@@ -166,6 +166,7 @@ from backend.monitoring import (
 from backend.monitoring.instrumentation import SCHEDULER_JOBS
 from backend.monitoring.no_plan_activity_monitor import report_no_plan_api_activity
 from backend.notifications.alert_causes import ScheduleSkippedAlertRef
+from backend.notifications.push.expo_sender import check_receipts
 from backend.util import product_analytics, tracing
 from backend.util.clients import (
     get_database_manager_async_client,
@@ -209,6 +210,7 @@ from backend.util.system_jobs import (
     every,
     lend_event_loop,
 )
+from backend.util.timezone_utils import check_timezone_length
 
 if TYPE_CHECKING:
     from backend.copilot.dream.nightly_batch import NightlyBatchResult
@@ -2412,6 +2414,11 @@ def cleanup_failed_push_subscriptions():
     run_async(_cleanup())
 
 
+def check_expo_push_receipts():
+    """Remove phones whose Expo delivery receipts say they are gone."""
+    run_async(check_receipts())
+
+
 def cleanup_platform_link_tokens():
     """Delete PlatformLinkToken rows expired beyond the retention window."""
 
@@ -2935,6 +2942,7 @@ def _build_trigger(
 ) -> Union[CronTrigger, DateTrigger]:
     if (cron is None) == (run_at is None):
         raise ValueError("Exactly one of `cron` or `run_at` must be provided")
+    check_timezone_length(user_timezone)
     try:
         if cron is not None:
             return validate_cron(cron, user_timezone)
@@ -5631,6 +5639,12 @@ def scheduler_system_jobs(config: Config) -> list[SystemJob]:
             id="cleanup_failed_push_subscriptions",
             func=cleanup_failed_push_subscriptions,
             trigger=every(hours=config.push_subscription_cleanup_interval_hours),
+        ),
+        SystemJob(
+            id="check_expo_push_receipts",
+            func=check_expo_push_receipts,
+            trigger=every(minutes=15),
+            max_instances=1,
         ),
         SystemJob(
             id="cleanup_platform_link_tokens",
