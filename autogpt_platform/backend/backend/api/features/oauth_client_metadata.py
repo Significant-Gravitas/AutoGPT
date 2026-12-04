@@ -1,4 +1,4 @@
-"""Client ID Metadata Documents (CIMD), off unless the instance enables it.
+"""Client ID Metadata Documents (CIMD), on unless the instance turns them off.
 
 An MCP client with no prior relationship to this server can use an https URL
 as its client ID. The JSON document at that URL names the client and lists its
@@ -48,12 +48,7 @@ from backend.data.auth.oauth import (
 )
 from backend.util.request import Requests, UnresolvableHostError
 from backend.util.settings import Settings
-from backend.util.text_limits import (
-    MAX_LONG_NAME_LENGTH,
-    MAX_URL_LENGTH,
-    NameText,
-    URLText,
-)
+from backend.util.text_limits import MAX_URL_LENGTH, NameText, URLText
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -85,7 +80,9 @@ class ClientMetadataDocument(BaseModel):
     """The members of a Client ID Metadata Document this server uses."""
 
     client_id: URLText
-    client_name: Optional[str] = Field(default=None, max_length=MAX_LONG_NAME_LENGTH)
+    # Any length: one too long to show gives way to the host, and the
+    # document's size limit bounds it.
+    client_name: Optional[str] = None
     redirect_uris: list[URLText] = Field(
         min_length=1, max_length=MAX_DOCUMENT_REDIRECT_URIS
     )
@@ -303,8 +300,9 @@ def _document_problem(
     for uri in document.redirect_uris:
         if reason := redirect_problem(uri):
             return f"{uri} can't be a redirect URI: {reason}"
-    # The document's own host is the site a name it claims must be on.
-    if claimed := unbacked_claim(document.client_name or "", [client_id]):
+    # The document's own host is the site a name it claims must be on. Only
+    # a name the consent page shows can claim anything.
+    if claimed := unbacked_claim(_shown_name(document) or "", [client_id]):
         return (
             f"its client_name claims to be {claimed}, but it isn't on {claimed}'s site"
         )
@@ -313,10 +311,12 @@ def _document_problem(
 
 def _name(document: ClientMetadataDocument, client_id: str) -> str:
     """The client's name, or its host when the name is missing or too long."""
+    return _shown_name(document) or _host_of(client_id) or client_id
+
+
+def _shown_name(document: ClientMetadataDocument) -> Optional[str]:
     name = (document.client_name or "").strip()
-    if 0 < len(name) <= MAX_CLIENT_NAME_LENGTH:
-        return name
-    return _host_of(client_id) or client_id
+    return name if 0 < len(name) <= MAX_CLIENT_NAME_LENGTH else None
 
 
 def _host_of(client_id: str) -> Optional[str]:

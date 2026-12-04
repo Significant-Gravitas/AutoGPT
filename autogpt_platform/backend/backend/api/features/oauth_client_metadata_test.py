@@ -97,6 +97,15 @@ def test_a_document_outside_the_policy_is_refused(members: dict[str, Any]):
     assert problem is not None
 
 
+def test_a_name_too_long_to_show_gives_way_to_the_host():
+    """The consent page shows the host instead, so the name claims nothing and
+    the document is still used."""
+    document = metadata_document(client_name="Claude " + "x" * 600)
+
+    assert oauth_client_metadata._document_problem(document, CLIENT_ID) is None
+    assert oauth_client_metadata._name(document, CLIENT_ID) == "agents.example"
+
+
 def test_a_name_on_its_own_site_is_accepted():
     claude = "https://claude.ai/oauth/claude-code-client-metadata"
     document = metadata_document(
