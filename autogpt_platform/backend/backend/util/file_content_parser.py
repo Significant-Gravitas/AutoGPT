@@ -136,10 +136,11 @@ def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) 
     """Parse *content* according to *fmt* and return a native Python value.
 
     When *strict* is ``False`` (default), returns the original *content*
-    unchanged if *fmt* is not recognised or parsing fails for any reason.
-    This mode **never raises**.
+    unchanged if *fmt* is not recognised or a parse error occurs.
+    Memory errors and process-control exceptions propagate in either mode.
 
     When *strict* is ``True``, parsing errors are propagated to the caller.
+    A parser recursion error is reported as a ``ValueError``.
     Unrecognised formats or type mismatches (e.g. text for a binary format)
     still return *content* unchanged without raising.
     """
@@ -166,11 +167,16 @@ def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) 
             content = content.decode("utf-8", errors="replace")
         return parser(content)
 
-    except PARSE_EXCEPTIONS:
+    except RecursionError as exc:
         if strict:
+            raise ValueError(f"{fmt} content is nested too deeply to parse") from exc
+    except PARSE_EXCEPTIONS as exc:
+        # PyArrow's memory error is also an ArrowException.
+        if strict or isinstance(exc, MemoryError):
             raise
-        logger.debug("Structured parsing failed for format=%s, falling back", fmt)
-        return content
+
+    logger.debug("Structured parsing failed for format=%s, falling back", fmt)
+    return content
 
 
 # ---------------------------------------------------------------------------
