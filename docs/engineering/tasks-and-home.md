@@ -155,8 +155,8 @@ Levels 2 and 3 never cost level 1's write:
 Whenever level 1 moves a task (its status, its steps or what it waits on),
 it writes the plain standing line (`words.fallback_standing`: the step in
 progress, or "Waiting on you: ..."), and a closed task keeps none, so no
-line from before the change outlives it. Level 3 may write its own line over
-it.
+line from before the change outlives it. No other level writes a standing
+line.
 
 An expert reset cancels the open tasks of the chats it archives
 (`reset._cancel_tasks`, best effort, tasks on only); the keeper also cancels a
@@ -243,13 +243,13 @@ stubbed, and the same set can be run against the real service by hand.
 
 `backend/copilot/tasks/level3.py` makes at most one call per task per run,
 only when words are needed: a title when the task starts (never for a
-starter task, whose title the person picked), a standing line after a turn
-that changed the task (also what the keeper reads about it next turn), a
-result line when it finishes, and, when Jev leaned "finished" without being
-sure, whether the turn did finish it (yes, no or cannot tell). It reads the
-same packet as level 2, through `copilot/inference` on the aux tier
-(`InferenceKind` `task_keeper`), after the user's allowance is checked. Its
-spend is billed as background work on the chat (weekly budget only).
+starter task, whose title the person picked), a result line when it
+finishes, and, when Jev leaned "finished" without being sure, whether the
+turn did finish it (yes, no or cannot tell). A run that needs none of these,
+such as one on an open task that already has its title, makes no call. It
+reads the same packet as level 2, through `copilot/inference` on the aux
+tier (`InferenceKind` `task_keeper`), after the user's allowance is checked.
+Its spend is billed as background work on the chat (weekly budget only).
 
 An answer that came back too long, empty, on more than one line, marked up,
 holding a web or mail address or a control character, or off the copy rules
@@ -258,28 +258,27 @@ is "www.", four numbers with dots between, or any dotted name whose last part
 is letters, unless that part is a file name ending on `words.FILE_EXTENSIONS`
 ("plan.pdf" stays). None of those endings is a top-level domain, which a test
 checks against the public suffix list, so "refunds.zip", "notes.md" and a
-name written with full-width dots are refused. The title stays the first
-to-do item or the customer's ask, the standing line is the step in progress
-(or "Waiting on you: ..."), and the result line is "Finished" with the names
-of the files the task saved. A model that cannot be asked (switch off, no
-platform key, allowance spent, an error or a timeout) changes nothing: level
-1's plain standing line stands. With no platform key the level is off and
-reads nothing, not even the allowance.
+name written with full-width dots are refused. An ideographic full stop
+(`。` or `｡`) counts as a dot when the characters on both sides are ASCII
+letters, digits or hyphens, as a browser reads "refunds-desk。com"; between
+other characters, as in Japanese or Chinese prose, it is an ordinary full
+stop. The title stays the first to-do item or the customer's ask, and the
+result line is "Finished" with the names of the files the task saved. A
+model that cannot be asked (switch off, no platform key, allowance spent, an
+error or a timeout) changes nothing. With no platform key the level is off
+and reads nothing, not even the allowance.
 
 Nothing on a card rests on the Expert saying it is done. The words never set
 a status: a settled "finished" closes the task only when the saved facts
-allow it, as Jev's does; "finished" is only asked when Jev was unsure; a
-result line is only written for a task the facts closed; and an open task
-takes the model's standing line only when it says what is being done now or
-waited on (`words.standing_line`: it opens with a word ending in -ing, such as
-"Drafting the venue emails" or "Waiting on your OK to send") and reports
-nothing as done: no past participle ("booked", "sent"), no "is", "has" or
-"'s", and none of "ready", "all set", "nothing left" and the like. Any other
-line ("Flights booked" and "Sent 2 of 3 emails" alike, and any line not in
-English) gives way to the fallback; the steps on the record still show what
-is done. With this level off nothing is written beyond level 1, which writes
-the plain standing line itself, and a card worded from the record alone uses
-the same fallbacks (`fallback_standing`, `fallback_result`).
+allow it, as Jev's does; "finished" is only asked when Jev was unsure; and a
+result line is only kept for a task that closed. The model never writes the
+standing line of an open task: no word list can tell every rewording of "it
+is done" ("Following up after booking your flights", "Sending: 3 of 3 out")
+from a line about the work in progress, so that line is always level 1's,
+worded from the record (the step in progress, or "Waiting on you: ..."). The
+steps on the record show what is done. With this level off nothing is
+written beyond level 1, and a card worded from the record alone uses the
+same fallbacks (`fallback_standing`, `fallback_result`).
 
 Settings: `CHAT_TASK_KEEPER_LLM_ENABLED` (default on) and
 `CHAT_TASK_KEEPER_LLM_TIMEOUT_S` (6 seconds, plus a second outside). The

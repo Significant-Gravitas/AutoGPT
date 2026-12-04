@@ -14,7 +14,6 @@ from backend.copilot.tasks.words import (
     fallback_result,
     fallback_standing,
     fallback_title,
-    standing_line,
 )
 from backend.data.expert_task_models import ExpertTaskFile, ExpertTaskResult
 
@@ -100,10 +99,24 @@ def test_a_line_with_a_control_format_or_broken_character_is_refused(line):
         "Go to 192.168.0.1 to reset",
         "Visit refunds\uff0ecom today",
         "Visit \uff52\uff45\uff46\uff55\uff4e\uff44\uff53.com today",
+        "Visit refunds-desk\u3002com today",
+        "Visit refunds-desk\uff61com today",
     ],
 )
 def test_a_line_with_a_web_or_mail_address_is_refused(line):
     assert card_line(line, 60) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "送信しました。次は確認します",
+        "送信しました\uff61次は確認します",
+        "Sent 3。次は確認します",
+    ],
+)
+def test_an_ideographic_full_stop_in_prose_is_not_an_address(line):
+    assert card_line(line, 60) == line
 
 
 @pytest.mark.parametrize(
@@ -124,55 +137,6 @@ def test_a_plain_line_is_kept_on_one_line():
     assert card_line("  Drafts ready,  sending next ", 40) == (
         "Drafts ready, sending next"
     )
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "Drafting the venue emails",
-        "Waiting on your OK to send 3 emails",
-        "Comparing hotels near the venue for March 3 to 5",
-        "Sending the last two emails",
-    ],
-)
-def test_a_standing_line_says_what_is_being_done_or_waited_on(line):
-    assert standing_line(line) == line
-
-
-@pytest.mark.parametrize(
-    "line",
-    [
-        "All done, the task is complete",
-        "Everything is finished",
-        "All three venue emails sent",
-        "Done: flights booked",
-        "Emails sent to all three venues",
-        "Your flights are booked",
-        "Flights booked",
-        "Request delivered",
-        "Nothing left to do",
-        "Nothing more to do",
-        "Flights booked, all set",
-        "Your trip is ready",
-        "Venues have the emails now",
-        "Sent 2 of 3 emails, waiting on the last",
-        "Booking is in place",
-        "Booking's fine",
-        "Waiting on nothing, flights booked",
-        "Wrapping up, everything sent",
-        "Finishing up, all set",
-        "Checking out: the hotel is paid",
-        "Waiting on you, the emails went out",
-        "Waiting on you, flights \uff42\uff4f\uff4f\uff4b\uff45\uff44",
-    ],
-)
-def test_a_standing_line_that_reports_anything_done_is_refused(line):
-    assert standing_line(line) is None
-
-
-def test_a_standing_line_keeps_the_card_rules():
-    assert standing_line("Sending the emails to www.example.com") is None
-    assert standing_line("The agent is sending them") is None
 
 
 def test_the_fallbacks_drop_control_characters_a_text_column_refuses():

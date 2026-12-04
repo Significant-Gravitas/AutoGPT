@@ -17,15 +17,15 @@ from backend.copilot.tasks.keeper_fixtures import (
 from backend.data.expert_task_models import ExpertTaskChanges
 
 
-def test_a_line_the_levels_wrote_replaces_the_one_level_1_cleared():
+def test_a_title_the_levels_wrote_joins_level_1_s_write_as_it_is():
     cleared = ExpertTaskChanges(status=ExpertTaskStatus.WORKING, clear={"standing"})
 
     changes, _ = levels.LevelsResult(
-        decision=make_decision(), standing="Sending the venue emails"
+        decision=make_decision(), title="Venue emails"
     ).amend(cleared, [])
 
-    assert changes.standing == "Sending the venue emails"
-    assert changes.clear == frozenset()
+    assert changes.title == "Venue emails"
+    assert (changes.standing, changes.clear) == (None, frozenset({"standing"}))
     assert ExpertTaskChanges.model_validate(changes.model_dump()) == changes
 
 
@@ -33,13 +33,13 @@ def test_a_line_the_levels_wrote_replaces_the_one_level_1_cleared():
 async def test_level_3_asks_only_when_its_wait_fits_the_time_left(
     small_model, left, called
 ):
-    small_model.return_value = words_reply(standing="Sending the venue emails")
+    small_model.return_value = words_reply(title="Venue emails")
     deadline = asyncio.get_running_loop().time() + left
 
-    result = await run_levels_on(deadline=deadline)
+    result = await run_levels_on(task=make_task(last_turn_at=None), deadline=deadline)
 
     assert small_model.called is called
-    assert result.standing == ("Sending the venue emails" if called else None)
+    assert result.title == ("Venue emails" if called else None)
 
 
 async def test_a_level_still_running_at_the_deadline_is_cut_off(jev, mocker):

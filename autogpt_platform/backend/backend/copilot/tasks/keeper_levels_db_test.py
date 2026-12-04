@@ -14,7 +14,6 @@ import pytest_asyncio
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from prisma.models import ChatMessage as PrismaChatMessage
 
-from backend.copilot.inference.context import InferenceError
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks import facts, keeper, level3, levels
 from backend.copilot.tasks.chat_rows_fixtures import (
@@ -27,7 +26,13 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     user_row,
 )
 from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
-from backend.copilot.tasks.keeper_fixtures import choice, jev_result, words_reply
+from backend.copilot.tasks.keeper_fixtures import (
+    DONE_CLAIMS,
+    choice,
+    jev_result,
+    words_reply,
+)
+from backend.copilot.tasks.words import fallback_standing
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
 from backend.data.expert_task_models import ExpertTaskChanges
@@ -146,10 +151,10 @@ async def test_words_that_break_the_write_are_dropped_not_level_1(
         level3,
         "apply",
         side_effect=lambda task, facts, decision, *_a, **_k: broken(
-            decision=decision, title="Trip\x00plan", standing="Stuck\x00here"
+            decision=decision, title="Trip\x00plan"
         ),
     )
-    small_model.return_value = words_reply(standing="Stuck on the start")
+    small_model.return_value = words_reply(title="Trip plan")
     chat_id, ids = await _three_open_tasks(user_id)
 
     await keep_tasks_after_turn(_turn(user_id, chat_id, outcome="failed"))
@@ -217,7 +222,7 @@ async def test_a_lost_write_asks_no_model_again(
     async def reply(*_args, **_kwargs):
         if small_model.await_count == 1:
             await _bump(chat_id, user_id, **other)
-        return words_reply(title="Trip plan", standing="Finding flights")
+        return words_reply(title="Trip plan")
 
     small_model.side_effect = reply
 
@@ -229,29 +234,28 @@ async def test_a_lost_write_asks_no_model_again(
     assert task.last_sequence == 2
 
 
-async def test_a_turn_the_model_cannot_word_keeps_no_old_standing_line(
-    user_id, small_model
+@pytest.mark.parametrize("claim", DONE_CLAIMS)
+async def test_an_open_task_s_record_never_carries_the_model_s_words_on_it(
+    user_id, small_model, claim
 ):
     chat_id = await new_chat(user_id)
     await _save(chat_id, _plan_rows())
-    small_model.return_value = words_reply(title="Trip", standing="Finding flights")
+    small_model.return_value = words_reply(title="Trip plan", standing=claim)
     await keep_tasks_after_turn(_turn(user_id, chat_id))
-    small_model.side_effect = InferenceError("LLM call failed", code="call_failed")
-
-    await _save(
-        chat_id,
-        [
-            *todo_call(
-                3, "b", ("Find flights", "completed"), ("Book hotel", "in_progress")
-            ),
-            assistant_row(5, "Flights found; booking the hotel."),
-        ],
+    small_model.return_value = words_reply(title=claim, standing=claim, result=claim)
+    moved = todo_call(
+        3, "b", ("Find flights", "completed"), ("Book hotel", "in_progress")
     )
+
+    await _save(chat_id, [*moved, assistant_row(5, claim)])
     await keep_tasks_after_turn(_turn(user_id, chat_id, turn_id="turn-2"))
 
     [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
-    assert [s.state for s in task.steps] == ["done", "doing"]
-    assert task.standing == "Book hotel"
+    events = await expert_tasks.list_task_events(task.id, user_id)
+    assert (task.title, task.standing) == ("Trip plan", "Book hotel")
+    assert task.standing == fallback_standing(task.steps, task.status, None)
+    assert claim not in str([task.model_dump(), [e.data for e in events]])
+    assert small_model.await_count == 1
 
 
 async def test_an_answered_approval_takes_the_waiting_line_off_the_card(
@@ -276,7 +280,7 @@ async def test_an_answered_approval_takes_the_waiting_line_off_the_card(
         ],
     )
     waiting_cards.append("review-1")
-    small_model.return_value = words_reply(title="Venue emails", standing="Your OK")
+    small_model.return_value = words_reply(title="Venue emails")
     await keep_tasks_after_turn(_turn(user_id, chat_id))
     waiting_cards.clear()
     small_model.side_effect = TimeoutError()

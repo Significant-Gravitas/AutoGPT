@@ -6,7 +6,8 @@ to-do item, else what the customer asked, trimmed. The standing line falls
 back to the step in progress (or what the task waits on), and the result
 line to "Finished" and the files it saved. These read the record only, so a
 card can be worded from them when nothing was written. A line a model writes
-is used only when it passes ``card_line`` (a standing line, ``standing_line``).
+(a title or a finished task's result line) is used only when it passes
+``card_line``; an open task's standing line is always the fallback.
 """
 
 import re
@@ -39,26 +40,14 @@ _ADDRESS = re.compile(
     rf"(?!(?:{'|'.join(FILE_EXTENSIONS)})\b)[^\W\d_]{{2,63}}\b(?!\.\w)",
     re.IGNORECASE,
 )
+# An ideographic full stop between two characters of an ASCII host name, which
+# a browser reads as a dot ("refunds-desk。com"); one in CJK prose is not.
+# NFKC has already made the halfwidth and fullwidth stops into this one or ".".
+_HOST_STOP = re.compile(r"(?<=[A-Za-z0-9-])\u3002(?=[A-Za-z0-9-])")
 # Characters a card never shows: controls, invisible format marks (such as a
 # right-to-left override) and halves of a broken pair, which a text column
 # refuses.
 _UNSHOWN = frozenset({"Cc", "Cf", "Cs"})
-# The standing line of an open task says what is being done now or waited on:
-# it opens with a word ending in -ing ("Drafting", "Waiting"), not a noun such
-# as "Nothing" or "Booking's", and reports nothing as done or settled.
-_IN_PROGRESS = re.compile(
-    r"^(?!(?:any|every|no|some)?thing\b)[^\W\d_]{2,}ing\b(?!['’]s\b)",
-    re.IGNORECASE,
-)
-_REPORTS_DONE = re.compile(
-    r"\b[^\W\d_]+ed\b|['’](?:s|re|ve|d)\b"
-    r"|\b(?:is|are|was|were|has|have|had|been|done|did|complete|ready|sent|"
-    r"paid|made|built|written|bought|sold|got|gotten|gave|given|took|taken|put|"
-    r"found|kept|left|told|won|spent|brought|shown|chosen|went|gone|came|"
-    r"nothing|none|nobody|no (?:more|one)|all (?:set|good)|in place|"
-    r"good to go)\b",
-    re.IGNORECASE,
-)
 
 
 def fallback_title(steps: Sequence[ExpertTaskStep], ask: str) -> str:
@@ -106,19 +95,6 @@ def card_line(text: str, max_chars: int) -> str | None:
     return None if _off_rules(line) else line
 
 
-def standing_line(text: str) -> str | None:
-    """*text* as an open task's standing line: a card line on what is being
-    done now or waited on, reporting nothing as done; None otherwise, so
-    nothing on an open card repeats a claim that the work is done."""
-    line = card_line(text, STANDING_MAX_CHARS)
-    if line is None:
-        return None
-    plain = _plain(line)
-    if not _IN_PROGRESS.match(plain) or _REPORTS_DONE.search(plain):
-        return None
-    return line
-
-
 def _off_rules(line: str) -> bool:
     """Whether *line* is off the copy rules, marked up or holds an address."""
     plain = _plain(line)
@@ -126,9 +102,10 @@ def _off_rules(line: str) -> bool:
 
 
 def _plain(line: str) -> str:
-    """*line* with full-width letters, digits and dots read as plain ones,
-    as a browser reads them in an address."""
-    return unicodedata.normalize("NFKC", line)
+    """*line* with full-width letters, digits and dots, and an ideographic
+    full stop inside an ASCII host name, read as plain ones, as a browser
+    reads them in an address."""
+    return _HOST_STOP.sub(".", unicodedata.normalize("NFKC", line))
 
 
 def trim_words(text: str, limit: int) -> str:

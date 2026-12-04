@@ -189,7 +189,7 @@ def _set_lines(
 ) -> None:
     """What the task waits on, and, when the task moved (its status, steps or
     what it waits on), the plain standing line, so no older line outlives the
-    change. Level 3 may write its own line over it; a closed task has none."""
+    change. No other level writes one; a closed task has none."""
     if decision.waiting_on != facts.waiting_on:
         if decision.waiting_on:
             fields["waiting_on"] = decision.waiting_on

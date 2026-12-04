@@ -167,11 +167,24 @@ AUX_ROUTE = RouteDecision(
 USAGE = InferenceUsage(
     model="aux-model", input_tokens=900, output_tokens=40, payer="platform_allowance"
 )
+# Lines that repeat a claim of being done in words a phrase filter lets
+# through; none may reach an open task's record.
+DONE_CLAIMS = (
+    "Following up after booking your flights",
+    "Waiting for replies to the three venue emails",
+    "Finishing up with all three emails out",
+    "Sending: 3 of 3 out",
+    "Awaiting your next request",
+    "Finalizing: all three emails out",
+    "Booking confirmation number ABC123",
+)
 
 
 def words_reply(**words: str) -> StructuredCompletion[KeeperWords]:
-    """The small model's answer, as ``structured_complete`` returns it."""
-    return StructuredCompletion[KeeperWords](value=KeeperWords(**words), usage=USAGE)
+    """The small model's answer, as ``structured_complete`` parses it: a
+    field the answer has and ``KeeperWords`` does not is dropped."""
+    value = KeeperWords.model_validate(words)
+    return StructuredCompletion[KeeperWords](value=value, usage=USAGE)
 
 
 def emails_sent_read() -> ChatRead:

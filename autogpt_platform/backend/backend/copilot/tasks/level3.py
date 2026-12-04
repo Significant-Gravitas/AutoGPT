@@ -1,21 +1,21 @@
 """Level 3 of the keeper: a small model writes a task's words.
 
 Only when words are needed, in one call per task on its packet: the title
-when the task starts, the standing line after a turn that changed it, the
+when the task starts (never a starter task's, which the person picked), the
 result line when it finishes, and, when Jev leaned "finished" without being
-sure, whether it did finish ("cannot tell" allowed). The call goes through
-``copilot/inference`` on the cheap aux tier, after the user's allowance is
-checked, and is billed as background work on the chat.
+sure, whether it did finish ("cannot tell" allowed). With none of these
+needed, no call is made. The call goes through ``copilot/inference`` on the
+cheap aux tier, after the user's allowance is checked, and is billed as
+background work on the chat.
 
 A reply that is too long, empty or off-format gives way to the fallbacks in
 ``words.py``. A model that cannot be asked (the switch off, no platform key,
 found before anything is read, the allowance spent, an error or a timeout)
-changes nothing: the plain lines level 1 wrote stand. The words never set
-a status: a settled "finished" closes the task only when the saved facts
-allow it, as Jev's does, and an open task's standing line is the model's
-only when it says what is being done now or waited on and reports nothing as
-done (``words.standing_line``), else the fallback, so nothing on a card rests
-on the Expert saying it is done.
+changes nothing. The words never set a status: a settled "finished" closes
+the task only when the saved facts allow it, as Jev's does. The model never
+writes an open task's standing line: that is always level 1's plain line from
+the record (``words.fallback_standing``), so nothing on a card rests on the
+Expert saying it is done.
 """
 
 import asyncio
@@ -43,16 +43,12 @@ from backend.copilot.tasks.level2 import finish_refusal
 from backend.copilot.tasks.packet import TaskPacket
 from backend.copilot.tasks.words import (
     RESULT_MAX_CHARS,
-    STANDING_MAX_CHARS,
     TITLE_MAX_CHARS,
     card_line,
     fallback_result,
-    fallback_standing,
-    standing_line,
 )
 from backend.copilot.trial_cost_context import trial_cost_context
 from backend.data.expert_task_models import (
-    OPEN_STATUSES,
     ExpertTask,
     ExpertTaskEventDraft,
     ExpertTaskResult,
@@ -77,15 +73,10 @@ SYSTEM_PROMPT = (
     "- Plain words on one line: no markdown, quotes, emoji or links.\n"
     "- Call the work a task and the helper the Expert.\n"
     "- Fill only the fields asked for and leave the others empty.\n"
-    'Reply with JSON: {"title": "", "standing": "", "result": "", '
-    '"finished": ""}'
+    'Reply with JSON: {"title": "", "result": "", "finished": ""}'
 )
 _ASKS = {
     "title": "- title: a name for the task, 2 to 6 words, no full stop.",
-    "standing": "- standing: one line on what the Expert is doing now or what "
-    "the task waits on, starting with a word ending in -ing, such as "
-    '"Drafting the venue emails" or "Waiting on your OK to send". Never say '
-    f"what is already done. Under {STANDING_MAX_CHARS} characters.",
     "result": "- result: one line on what the finished task produced, under "
     f"{RESULT_MAX_CHARS} characters, only what the actions show.",
     "finished": "- finished: did this turn finish the task? yes, no or "
@@ -98,26 +89,23 @@ class KeeperWords(BaseModel):
     """The model's answer; a field not asked for is left empty."""
 
     title: str = ""
-    standing: str = ""
     result: str = ""
     finished: str = ""
 
 
 class WordsNeeded(BaseModel):
     title: bool = False
-    standing: bool = False
     result: bool = False
     settle: bool = False
 
     @property
     def any(self) -> bool:
-        return self.title or self.standing or self.result or self.settle
+        return self.title or self.result or self.settle
 
 
 class Level3Outcome(BaseModel):
     decision: Level1Decision
     title: str | None = None
-    standing: str | None = None
     events: list[ExpertTaskEventDraft] = []
 
 
@@ -130,12 +118,11 @@ def enabled() -> bool:
 def words_needed(
     task: ExpertTask, facts: TaskFacts, decision: Level1Decision, *, settle: bool
 ) -> WordsNeeded:
-    """Which words this turn calls for, given *decision* so far."""
+    """Which words this turn calls for, given *decision* so far; never an
+    open task's standing line."""
     starting = task.last_turn_at is None
-    changed = starting or settle or _changed(facts, decision)
     return WordsNeeded(
         title=starting and task.origin != ExpertTaskOrigin.STARTER,
-        standing=changed and decision.status in OPEN_STATUSES,
         result=settle or (decision.status == S.DONE and facts.status != S.DONE),
         settle=settle,
     )
@@ -192,7 +179,6 @@ def apply(
     return Level3Outcome(
         decision=decision,
         title=title if title != task.title else None,
-        standing=_standing(decision, words) if needed.standing else None,
         events=events,
     )
 
@@ -285,20 +271,3 @@ def _settle(
 def _title(words: KeeperWords) -> str | None:
     """The model's title without its full stops; None when nothing is left."""
     return card_line(words.title.strip().rstrip("."), TITLE_MAX_CHARS)
-
-
-def _standing(decision: Level1Decision, words: KeeperWords) -> str | None:
-    if decision.status not in OPEN_STATUSES:
-        return None
-    return standing_line(words.standing) or fallback_standing(
-        decision.steps, decision.status, decision.waiting_on
-    )
-
-
-def _changed(facts: TaskFacts, decision: Level1Decision) -> bool:
-    return (
-        decision.status != facts.status
-        or decision.steps != facts.steps
-        or decision.waiting_on != facts.waiting_on
-        or decision.result != facts.result
-    )

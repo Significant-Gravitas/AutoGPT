@@ -14,7 +14,8 @@ longer fits before it is not started, and a level still running at the
 deadline is cut off, leaving level 1's decision as it was.
 
 ``LevelsResult.amend`` adds what the levels decided to level 1's write: the
-title and standing line, their events, and the level that set the status.
+title, their events, and the level that set the status. The standing line is
+level 1's alone.
 """
 
 import asyncio
@@ -81,17 +82,14 @@ class LevelsResult(BaseModel):
 
     decision: Level1Decision
     title: str | None = None
-    standing: str | None = None
     events: list[ExpertTaskEventDraft] = []
 
     def amend(
         self, changes: ExpertTaskChanges, events: list[ExpertTaskEventDraft]
     ) -> tuple[ExpertTaskChanges, list[ExpertTaskEventDraft]]:
         """Level 1's write (``task_changes``) with the levels' part added."""
-        words = {"title": self.title, "standing": self.standing}
-        given = {key: value for key, value in words.items() if value is not None}
-        cleared = frozenset(changes.clear - given.keys())
-        changes = changes.model_copy(update=given | {"clear": cleared})
+        if self.title is not None:
+            changes = changes.model_copy(update={"title": self.title})
         level = _LEVEL_OF_REASON.get(self.decision.reason)
         if level is not None:
             events = [_by_level(event, level) for event in events]
@@ -231,7 +229,6 @@ async def _with_words(
     return LevelsResult(
         decision=outcome.decision,
         title=outcome.title,
-        standing=outcome.standing,
         events=[*checked.events, *outcome.events],
     )
 

@@ -35,7 +35,7 @@ async def test_the_model_settles_what_jev_was_unsure_of(
 ):
     jev.return_value = jev_result({"turn": choice("finished", 0.5)})
     small_model.return_value = words_reply(
-        standing="Emails sent", result="Emailed all three venues", finished=answer
+        result="Emailed all three venues", finished=answer
     )
     task = make_task(steps=SENDING, last_sequence=1, last_turn_at=BASE_TIME)
 
@@ -55,10 +55,10 @@ async def test_without_an_unsure_jev_finished_is_never_asked(small_model):
     """The model saying "finished" unasked, with a result line, changes no
     status and writes no result."""
     small_model.return_value = words_reply(
-        standing="Emails sent", result="All sent", finished="yes"
+        title="Venue emails", result="All sent", finished="yes"
     )
 
-    result = await run_levels_on()
+    result = await run_levels_on(task=make_task(last_turn_at=None))
 
     assert result.decision is not None
     assert (result.decision.status, result.decision.result) == (S.WORKING, None)
@@ -69,13 +69,13 @@ async def test_without_an_unsure_jev_finished_is_never_asked(small_model):
 
 def test_a_settled_finish_is_refused_while_an_approval_is_open():
     decision = make_decision(status=S.NEEDS_YOU, waiting_on="Your OK on 1 action")
-    needed = level3.WordsNeeded(standing=True, settle=True)
+    needed = level3.WordsNeeded(settle=True)
 
     outcome = level3.apply(
         make_task(),
         make_facts(waiting_approvals=1),
         decision,
-        level3.KeeperWords(standing="Waiting", finished="yes"),
+        level3.KeeperWords(finished="yes"),
         needed,
         turn_id="t",
     )
