@@ -50,6 +50,9 @@ def _account(get_all_creds: AsyncMock, experts: MagicMock) -> Iterator[None]:
 
 def _experts(seeded: AsyncMock, allowed: list[str] | None = None) -> MagicMock:
     experts = MagicMock()
+    # The expert is saved in the account's own workspace, whose credentials
+    # its reads are scoped to.
+    experts.resolve_private_expert_tenancy = AsyncMock(return_value=(None, None))
     experts.seeded_expert_credential_ids = seeded
     experts.expert_allowed_credential_ids = AsyncMock(return_value=allowed or [])
     return experts
