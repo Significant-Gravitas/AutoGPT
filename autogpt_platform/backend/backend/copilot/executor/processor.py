@@ -443,20 +443,33 @@ async def _refuse_turn(
 
 
 async def _keep_tasks_after(
-    entry: CoPilotExecutionEntry, ended: TurnEnd, log: CoPilotLogMetadata
+    entry: CoPilotExecutionEntry,
+    log: CoPilotLogMetadata,
+    *,
+    started_at: datetime,
+    outcome: str,
+    error_message: str | None,
+    error_code: str | None,
+    paused: bool,
 ) -> None:
-    """Hand the task keeper how the turn ended, to run after the turn has left
-    this executor (``after_turn``). *ended* carries the processor's side of it;
-    the entry adds the rest. Never raises."""
+    """Hand the task keeper how the turn ended, to run once the turn has left
+    this executor (``after_turn``). Never raises: the keeper never fails a
+    turn, and an anonymous turn has no tasks to keep."""
     if not entry.user_id:
         return
     try:
-        turn_end = TurnEnd(
-            **ended.model_dump(exclude_unset=True),
-            user_id=entry.user_id,
-            session_id=entry.session_id,
-            turn_id=entry.turn_id,
-            scheduled=entry.scheduled is not None,
+        turn_end = TurnEnd.model_validate(
+            {
+                "user_id": entry.user_id,
+                "session_id": entry.session_id,
+                "turn_id": entry.turn_id,
+                "started_at": started_at,
+                "outcome": outcome,
+                "error_message": error_message,
+                "error_code": error_code,
+                "paused": paused,
+                "scheduled": entry.scheduled is not None,
+            }
         )
         await after_turn.run_after_turn(
             entry.turn_id, lambda: keep_tasks_after_turn(turn_end)
@@ -1271,14 +1284,12 @@ class CoPilotProcessor:
                     await deferred.finish(
                         _keep_tasks_after(
                             entry,
-                            TurnEnd.model_construct(
-                                started_at=started_at,
-                                outcome=turn.outcome,
-                                error_message=error_msg,
-                                error_code=error_code,
-                                paused=paused,
-                            ),
                             log,
+                            started_at=started_at,
+                            outcome=turn.outcome,
+                            error_message=error_msg,
+                            error_code=error_code,
+                            paused=paused,
                         )
                     )
                     try:
