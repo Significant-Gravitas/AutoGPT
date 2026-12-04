@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "release_key": "catalogue-supply-chain-script-fixes-2026-12-03",
+  "release_key": "catalogue-zara-account-sourcing-2026-11-04",
   "provenance": {
     "catalogue_repository": "Significant-Gravitas/skills-catalog",
     "baseline_revision": "c0237abc5a3503b1bb62d3422704132176305847",
@@ -10,7 +10,7 @@
       "snapshot_sha256": "2eb38fd457c1706499df20f9146d86f7985a2ecb44cb2197ede799db7c4903ac"
     }
   },
-  "catalog_sha256": "58646d36baca1fbef2ee1d528b93e6b63ab1d87ac44d7c21575c6bf4421e2e8c",
+  "catalog_sha256": "4b13ebcec3539917385c6b2839ec7d442266d97c43b522cd3ea3dc0790831935",
   "packages": [
     {
       "slug": "account-health-and-qbrs",
@@ -1908,6 +1908,17 @@
         {
           "path": "SKILL.md",
           "sha256": "4ab9a214fbb9e9f2e35cb73f594aea30bfb4e9ca5e2db644f76b49adc63efde8",
+          "executable": false
+        }
+      ]
+    },
+    {
+      "slug": "gtm-account-sourcing",
+      "tree_sha256": "34c1a8d8d00e2864c8794612ff27bb4c8e71ef2cc2728a204b69c8faf15870d6",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sha256": "606d1bd94420291c4b11af027f67a597918d6c6fe0d7a93d437f3893d497ee41",
           "executable": false
         }
       ]
@@ -6704,11 +6715,12 @@
     },
     {
       "key": "zara",
-      "sha256": "c71fc9c78b0f1b72481d4080afdc2e6a887be3e488245285edf74dbc6131d706",
+      "sha256": "28fe36e2e89fd4fc9e125868ac486805fe9027f145c4c524d0fd372c6c6b1f35",
       "skills": [
         "zara-getting-started",
         "positioning-and-messaging",
         "icp-and-segmentation",
+        "gtm-account-sourcing",
         "commercial-launch-strategy",
         "competitive-intelligence",
         "gtm-performance-diagnostics",
