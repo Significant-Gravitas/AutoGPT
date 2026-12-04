@@ -106,6 +106,9 @@ const hiredMaria: Expert = {
   id: "expert-maria",
   is_template: false,
   source_template_id: "template-maria",
+  // Hired into the person's organization, at its home, not a team.
+  organization_id: "org-1",
+  team_id: null,
 };
 
 const mariaWithSamples: Expert = {
@@ -194,7 +197,8 @@ describe("Marketplace expert page", () => {
 
     expect(await screen.findByText("Maria joined your team")).toBeDefined();
     expect(mockRouterPush).toHaveBeenCalledWith(
-      `/copilot?expertId=${hiredMaria.id}&kickoff=1`,
+      // The first chat opens in the organization the expert was hired into.
+      `/copilot?expertId=${hiredMaria.id}&organizationId=org-1&teamId=__org_home__&kickoff=1`,
     );
   });
 
