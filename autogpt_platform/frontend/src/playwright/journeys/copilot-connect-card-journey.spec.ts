@@ -17,6 +17,7 @@ import {
 import {
   chatStreamCount,
   expectChatSettled,
+  FOLLOW_UP_REFUSED_AS_TURN_ENDS,
   finishedChatStreams,
   recordChatStreams,
 } from "./copilot-chat";
@@ -57,6 +58,8 @@ const TWO_TURN_TEST_TIMEOUT = 150_000;
 const REDO_CHECK_TIMEOUT = 5_000;
 
 test.describe("copilot connect card journey", () => {
+  // Each test sends a message as the card's turn ends, which the queue can refuse.
+  test.use({ expectedResponses: [FOLLOW_UP_REFUSED_AS_TURN_ENDS] });
   test.beforeAll(requireScriptedModel);
 
   test("Otto asks for an API key on one connect card, the user adds it there, and the chat carries on by itself and runs the step once with that key", async ({
