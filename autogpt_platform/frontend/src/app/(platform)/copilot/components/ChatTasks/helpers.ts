@@ -1,0 +1,176 @@
+import type { ExpertTaskResult as ApiResult } from "@/app/api/__generated__/models/expertTaskResult";
+import type { ExpertTaskStep as ApiStep } from "@/app/api/__generated__/models/expertTaskStep";
+import type { TaskExpert } from "@/app/api/__generated__/models/taskExpert";
+import type { TaskView } from "@/app/api/__generated__/models/taskView";
+import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
+import type { ExpertIdentityMap } from "../../useExpertMap";
+import type {
+  ExpertTaskDecision,
+  ExpertTaskNextStep,
+  ExpertTaskPerson,
+  ExpertTaskResult,
+  ExpertTaskStatus,
+  ExpertTaskStep,
+  ExpertTaskStepState,
+} from "../ExpertTaskCard/helpers";
+import type { TodoItem } from "../TaskProgressBar/helpers";
+
+// Shown for an Expert whose details did not load: never Otto's name.
+const UNKNOWN_TEAMMATE = "Your teammate";
+
+const PROGRESS: Record<ExpertTaskStepState, number> = {
+  todo: 0,
+  doing: 1,
+  failed: 1,
+  done: 2,
+};
+
+const TODO_STATES: Record<TodoItem["status"], ExpertTaskStepState> = {
+  pending: "todo",
+  in_progress: "doing",
+  completed: "done",
+};
+
+/** Closed for good: done, or cancelled (an archived chat reads as one). */
+export function isClosedTask(view: TaskView) {
+  return (
+    view.status === "DONE" ||
+    view.status === "CANCELLED" ||
+    view.live_status === "CANCELLED"
+  );
+}
+
+/** What the card shows. While the chat runs a turn an open task is
+ *  Working, as the server says once it reads the chat. */
+export function cardStatus(
+  view: TaskView,
+  chatRunning: boolean,
+): ExpertTaskStatus {
+  if (view.status === "CANCELLED" || view.live_status === "CANCELLED")
+    return "cancelled";
+  if (view.status === "DONE") return "done";
+  if (chatRunning || view.live_status === "WORKING") return "working";
+  if (view.status === "NEEDS_YOU") return "needs_you";
+  if (view.status === "SCHEDULED") return "scheduled";
+  if (view.status === "STUCK") return "stuck";
+  return "working";
+}
+
+/** Who has the task, with the roster's name, face and title when it has
+ *  them; null is Otto. */
+export function personOf(
+  expert: TaskExpert | null | undefined,
+  roster: ExpertIdentityMap,
+): ExpertTaskPerson | null {
+  if (!expert) return null;
+  const known = roster.get(expert.id);
+  const role = known
+    ? known.jobTitle || getExpertRoleLabel(known.role ?? "")
+    : getExpertRoleLabel(expert.role);
+  return {
+    id: expert.id,
+    name: known?.name || expert.name || UNKNOWN_TEAMMATE,
+    role,
+    avatarUrl: known?.avatarUrl ?? expert.avatar_url ?? null,
+    color: known?.color ?? null,
+  };
+}
+
+export function recordSteps(steps: ApiStep[] | undefined): ExpertTaskStep[] {
+  return (steps ?? []).map((step) => ({
+    name: step.name,
+    state: step.state ?? "todo",
+  }));
+}
+
+function ahead(
+  before: ExpertTaskStep | undefined,
+  latest: ExpertTaskStepState,
+): ExpertTaskStepState {
+  if (!before) return latest;
+  if (PROGRESS[latest] > PROGRESS[before.state]) return latest;
+  if (PROGRESS[latest] === PROGRESS[before.state] && latest !== "todo")
+    return latest;
+  return before.state;
+}
+
+/** The running turn's to-do ticks over the saved steps, forward only: the
+ *  newest list's names in its order, each keeping the saved tick when that
+ *  one is further along. The keeper applies the same rule after the turn,
+ *  so the card does not jump when the record catches up. */
+export function overlayLiveSteps(
+  saved: ExpertTaskStep[],
+  live: TodoItem[] | null,
+): ExpertTaskStep[] {
+  if (!live || live.length === 0) return saved;
+  const unmatched = [...saved];
+  return live
+    .filter((item) => item.content.trim())
+    .map((item) => {
+      const name = item.content.trim();
+      const index = unmatched.findIndex((step) => step.name === name);
+      const before = index >= 0 ? unmatched.splice(index, 1)[0] : undefined;
+      return { name, state: ahead(before, TODO_STATES[item.status]) };
+    });
+}
+
+/** Where things stand: the step being worked on while the chat runs, what
+ *  it waits on while it needs the customer, else the keeper's line. */
+export function currentLine(
+  view: TaskView,
+  status: ExpertTaskStatus,
+  live: TodoItem[] | null,
+) {
+  if (status === "working" && live) {
+    const active = live.find((item) => item.status === "in_progress");
+    if (active) return active.activeForm || active.content;
+  }
+  if (status === "needs_you") return view.waiting_on || view.standing || null;
+  return view.standing || null;
+}
+
+/** "8 sent, 2 not sent": what came of the customer's answers, if any. */
+export function decisionOf(
+  result: ApiResult | null | undefined,
+): ExpertTaskDecision | null {
+  if (!result) return null;
+  const decision = {
+    sent: result.sent ?? 0,
+    notSent: result.not_sent ?? 0,
+    failed: result.failed ?? 0,
+    unconfirmed: result.unconfirmed ?? 0,
+  };
+  return Object.values(decision).some((count) => count > 0) ? decision : null;
+}
+
+export function resultOf(
+  result: ApiResult | null | undefined,
+): ExpertTaskResult | null {
+  const summary = result?.summary?.trim() ?? "";
+  const files = result?.files ?? [];
+  if (!summary && files.length === 0) return null;
+  return { summary: summary || "Finished", files };
+}
+
+export function nextStepOf(view: TaskView): ExpertTaskNextStep | null {
+  const step = view.next_step;
+  if (!step) return null;
+  return { ask: step.ask, button: step.button, state: step.state };
+}
+
+/** The Expert's chat, opened at the task's card. */
+export function taskChatHref(view: TaskView) {
+  return `/copilot?sessionId=${encodeURIComponent(view.session_id)}#${taskCardId(view.id)}`;
+}
+
+export function taskCardId(taskId: string) {
+  return `task-${taskId}`;
+}
+
+export function sameInstant(
+  a: Date | string | null | undefined,
+  b: Date | string | null | undefined,
+) {
+  if (!a || !b) return false;
+  return new Date(a).getTime() === new Date(b).getTime();
+}

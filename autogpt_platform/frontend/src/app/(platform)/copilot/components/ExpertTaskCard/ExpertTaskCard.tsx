@@ -14,6 +14,7 @@ import { TaskStatus } from "./components/TaskStatus/TaskStatus";
 import type {
   ExpertTaskCancelReason,
   ExpertTaskDecision,
+  ExpertTaskMove,
   ExpertTaskNextStep,
   ExpertTaskPerson,
   ExpertTaskResult,
@@ -39,12 +40,19 @@ export interface ExpertTaskCardProps {
   nextStep?: ExpertTaskNextStep | null;
   stuckReason?: string | null;
   cancelReason?: ExpertTaskCancelReason;
+  /** Who has it now, once it was given to someone else. */
+  movedTo?: ExpertTaskMove | null;
+  /** When a scheduled task runs next, e.g. "Dec 8, 9:00 AM". */
+  nextRun?: string | null;
   /** Who else the task can go to; empty hides "Give it to someone else". */
   teammates?: ExpertTaskPerson[];
   defaultStepsOpen?: boolean;
   isRetrying?: boolean;
   isAnsweringNextStep?: boolean;
+  isTracking?: boolean;
   onRetry?: () => void;
+  /** Track the chat again, after tracking stopped. */
+  onTrack?: () => void;
   onAcceptNextStep?: () => void;
   onDeclineNextStep?: () => void;
   onOpenFile?: (fileId: string) => void;
@@ -69,11 +77,15 @@ export function ExpertTaskCard({
   nextStep,
   stuckReason,
   cancelReason,
+  movedTo,
+  nextRun,
   teammates = [],
   defaultStepsOpen,
   isRetrying,
   isAnsweringNextStep,
+  isTracking,
   onRetry,
+  onTrack,
   onAcceptNextStep,
   onDeclineNextStep,
   onOpenFile,
@@ -127,6 +139,10 @@ export function ExpertTaskCard({
         stuckReason={stuckReason}
         isRetrying={isRetrying}
         onRetry={onRetry}
+        nextRun={nextRun}
+        movedTo={movedTo}
+        onTrack={onTrack}
+        isTracking={isTracking}
       />
       {card.liveLine ? (
         <LiveLine

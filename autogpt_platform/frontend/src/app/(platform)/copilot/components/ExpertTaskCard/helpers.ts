@@ -4,6 +4,7 @@ export type ExpertTaskStatus =
   | "asked"
   | "working"
   | "needs_you"
+  | "scheduled"
   | "done"
   | "stuck"
   | "cancelled";
@@ -59,7 +60,14 @@ export interface ExpertTaskNextStep {
   state?: "offered" | "accepted" | "declined";
 }
 
-export type ExpertTaskCancelReason = "untracked" | "cancelled";
+export type ExpertTaskCancelReason = "untracked" | "reassigned" | "cancelled";
+
+/** Where a task went when it was given to someone else. */
+export interface ExpertTaskMove {
+  name: string;
+  /** Their chat, where the task runs now. */
+  chatHref: string;
+}
 
 export const TRACK_STAGES = ["Asked", "Working", "Your call", "Done"] as const;
 
@@ -91,15 +99,31 @@ export function statusLabel(
   const index = trackIndex(status);
   if (index !== null) return TRACK_STAGES[index];
   if (status === "stuck") return "Stuck";
-  return cancelReason === "untracked" ? "Stopped tracking" : "Cancelled";
+  if (status === "scheduled") return "Scheduled";
+  if (cancelReason === "untracked") return "Stopped tracking";
+  if (cancelReason === "reassigned") return "Given to someone else";
+  return "Cancelled";
+}
+
+/** "Given to Sam" once it is known who has it now. */
+export function cancelledLabel(
+  reason: ExpertTaskCancelReason,
+  movedTo?: ExpertTaskMove | null,
+) {
+  if (reason === "reassigned" && movedTo) return `Given to ${movedTo.name}`;
+  return statusLabel("cancelled", reason);
 }
 
 export function statusText(
   status: ExpertTaskStatus,
   cancelReason?: ExpertTaskCancelReason,
+  movedTo?: ExpertTaskMove | null,
 ) {
   const index = trackIndex(status);
-  const label = statusLabel(status, cancelReason);
+  const label =
+    status === "cancelled"
+      ? cancelledLabel(cancelReason ?? "cancelled", movedTo)
+      : statusLabel(status, cancelReason);
   if (index === null) return `Status: ${label}`;
   return `Status: ${label}, step ${index + 1} of ${TRACK_STAGES.length}`;
 }

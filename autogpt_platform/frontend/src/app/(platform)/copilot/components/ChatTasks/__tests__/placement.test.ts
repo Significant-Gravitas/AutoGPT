@@ -1,0 +1,138 @@
+import { describe, expect, test } from "vitest";
+import { placeTasks } from "../placement";
+import {
+  OTTO_SESSION,
+  SAM,
+  SESSION,
+  assistantRow,
+  handoffRow,
+  taskView,
+  userRow,
+  wakeRow,
+} from "./fixtures";
+
+const ROWS = [
+  userRow(0, "What's a good subject line length?"),
+  assistantRow(1, "Six to nine words."),
+  userRow(2, "Can you follow up on the quotes nobody answered?"),
+  assistantRow(3, "I need one thing from you to keep going."),
+  wakeRow(4),
+  assistantRow(5, "All 10 are sent."),
+];
+
+function place(overrides = {}) {
+  return placeTasks({
+    rows: ROWS,
+    sessionId: SESSION,
+    tasks: [],
+    pointers: [],
+    hasMore: false,
+    ...overrides,
+  });
+}
+
+describe("placeTasks", () => {
+  test("a task's card follows the reply to the message that started it", () => {
+    const task = taskView({ start_sequence: 2 });
+    const placement = place({ tasks: [task] });
+    expect(placement.after.get(`${SESSION}-seq-3`)).toEqual([
+      { view: task, kind: "task" },
+    ]);
+    expect(placement.trailing).toEqual([]);
+  });
+
+  test("before the reply comes, the card follows the message itself", () => {
+    const task = taskView({ start_sequence: 2 });
+    const placement = place({ rows: ROWS.slice(0, 3), tasks: [task] });
+    expect(placement.after.get(`${SESSION}-seq-2`)).toHaveLength(1);
+  });
+
+  test("a start older than the loaded messages waits until they load", () => {
+    const task = taskView({ start_sequence: 0 });
+    const placement = place({ rows: ROWS.slice(2), tasks: [task], hasMore: true });
+    expect(placement.after.size).toBe(0);
+    expect(placement.trailing).toEqual([]);
+    expect(placement.shown.has(task.id)).toBe(false);
+  });
+
+  test("a task with no start message goes where the chat was when it began", () => {
+    const task = taskView({
+      start_sequence: null,
+      start_message_id: null,
+      created_at: new Date("2026-12-04T09:05:00Z"),
+    });
+    const turnStats = new Map([
+      [`${SESSION}-seq-2`, { createdAt: "2026-12-04T09:00:00Z" }],
+      [`${SESSION}-seq-3`, { createdAt: "2026-12-04T09:01:00Z" }],
+      [`${SESSION}-seq-5`, { createdAt: "2026-12-04T09:10:00Z" }],
+    ]);
+    const placement = place({ tasks: [task], turnStats });
+    expect(placement.after.get(`${SESSION}-seq-3`)).toHaveLength(1);
+  });
+
+  test("a task started by the person's saved row id is found by that id", () => {
+    const task = taskView({ start_sequence: null, start_message_id: "db-row-2" });
+    const turnStats = new Map([[`${SESSION}-seq-2`, { rawMessageId: "db-row-2" }]]);
+    const placement = place({ tasks: [task], turnStats });
+    expect(placement.after.get(`${SESSION}-seq-3`)).toHaveLength(1);
+  });
+
+  test("a pointer follows the reply that handed the work over", () => {
+    const pointer = taskView({ id: "task-p", session_id: "chat-child" });
+    const rows = [
+      { ...userRow(0, "Can someone follow up?"), id: `${OTTO_SESSION}-seq-0` },
+      handoffRow(1, "chat-child"),
+    ];
+    const placement = placeTasks({
+      rows,
+      sessionId: OTTO_SESSION,
+      tasks: [],
+      pointers: [pointer],
+      hasMore: false,
+    });
+    expect(placement.after.get(`${OTTO_SESSION}-seq-1`)).toEqual([
+      { view: pointer, kind: "pointer" },
+    ]);
+  });
+
+  test("a task given to someone else shows the new owner's pointer in its place", () => {
+    const moved = new Date("2026-12-04T10:00:00Z");
+    const old = taskView({
+      status: "CANCELLED",
+      live_status: "CANCELLED",
+      start_sequence: 2,
+      finished_at: moved,
+    });
+    const pointer = taskView({
+      id: "task-2",
+      expert: SAM,
+      session_id: "chat-sam",
+      from_session_id: SESSION,
+      created_at: moved,
+    });
+    const placement = place({ tasks: [old], pointers: [pointer] });
+    expect(placement.after.get(`${SESSION}-seq-3`)).toEqual([
+      { view: pointer, kind: "pointer" },
+    ]);
+    expect(placement.shown.has(old.id)).toBe(false);
+  });
+
+  test("a pointer moved twice shows only its newest owner", () => {
+    const first = new Date("2026-12-04T10:00:00Z");
+    const second = new Date("2026-12-04T11:00:00Z");
+    const pointers = [
+      taskView({ id: "p1", session_id: "chat-child", status: "CANCELLED", finished_at: first }),
+      taskView({ id: "p2", session_id: "chat-b", status: "CANCELLED", created_at: first, finished_at: second }),
+      taskView({ id: "p3", session_id: "chat-c", created_at: second }),
+    ];
+    const rows = [handoffRow(1, "chat-child")];
+    const placement = placeTasks({
+      rows,
+      sessionId: OTTO_SESSION,
+      tasks: [],
+      pointers,
+      hasMore: false,
+    });
+    expect(placement.after.get(`${OTTO_SESSION}-seq-1`)?.map((c) => c.view.id)).toEqual(["p3"]);
+  });
+});
