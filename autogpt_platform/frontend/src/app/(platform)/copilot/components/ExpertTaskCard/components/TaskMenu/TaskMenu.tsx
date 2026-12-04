@@ -1,6 +1,5 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Icon } from "@/components/atoms/Icon/Icon";
-import { Text } from "@/components/atoms/Text/Text";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -11,8 +10,8 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
-import { ExpertAvatar } from "../../../ChatMessagesContainer/components/ExpertAvatar/ExpertAvatar";
 import type { ExpertTaskPerson } from "../../helpers";
+import { TeammateItems } from "../TeammateItems/TeammateItems";
 
 interface Props {
   teammates: ExpertTaskPerson[];
@@ -59,34 +58,7 @@ function TeammateSubmenu({ teammates, onReassign }: SubmenuProps) {
     <DropdownMenuSub>
       <DropdownMenuSubTrigger>Give it to someone else</DropdownMenuSubTrigger>
       <DropdownMenuSubContent className="min-w-60">
-        {teammates.map((person) => (
-          <DropdownMenuItem
-            key={person.id}
-            onSelect={() => onReassign(person.id)}
-            aria-label={`Give it to ${person.name}, ${person.role}`}
-            className="gap-2.5 py-2"
-          >
-            <ExpertAvatar
-              name={person.name}
-              avatarUrl={person.avatarUrl}
-              color={person.color}
-              size="sm"
-            />
-            <span className="flex min-w-0 flex-col">
-              <Text
-                as="span"
-                variant="body"
-                tone="primary"
-                className="truncate"
-              >
-                {person.name}
-              </Text>
-              <Text as="span" variant="small" tone="muted" className="truncate">
-                {person.role}
-              </Text>
-            </span>
-          </DropdownMenuItem>
-        ))}
+        <TeammateItems teammates={teammates} onReassign={onReassign} />
       </DropdownMenuSubContent>
     </DropdownMenuSub>
   );

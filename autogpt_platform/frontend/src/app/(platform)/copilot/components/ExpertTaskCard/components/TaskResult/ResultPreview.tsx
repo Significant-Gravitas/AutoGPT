@@ -52,7 +52,7 @@ export function ResultPreview({ preview }: Props) {
         </tbody>
       </table>
       {preview.more ? (
-        <Text variant="small" tone="muted" className="pt-1 pb-1.5">
+        <Text variant="small" tone="muted" className="mt-1 mb-1.5">
           {preview.more}
         </Text>
       ) : null}

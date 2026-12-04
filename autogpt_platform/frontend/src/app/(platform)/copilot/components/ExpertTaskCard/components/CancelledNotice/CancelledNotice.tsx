@@ -6,9 +6,15 @@ import { statusLabel, type ExpertTaskCancelReason } from "../../helpers";
 interface Props {
   reason: ExpertTaskCancelReason;
   expertName: string;
+  /** Explain where replies go; off outside the Expert's own chat. */
+  withNote?: boolean;
 }
 
-export function CancelledNotice({ reason, expertName }: Props) {
+export function CancelledNotice({
+  reason,
+  expertName,
+  withNote = true,
+}: Props) {
   const untracked = reason === "untracked";
   return (
     <div
@@ -25,7 +31,7 @@ export function CancelledNotice({ reason, expertName }: Props) {
           {statusLabel("cancelled", reason)}
         </Text>
       </div>
-      {untracked ? (
+      {untracked && withNote ? (
         <Text variant="body" tone="muted">
           {expertName} will answer here in the chat and nothing shows on Home.
         </Text>

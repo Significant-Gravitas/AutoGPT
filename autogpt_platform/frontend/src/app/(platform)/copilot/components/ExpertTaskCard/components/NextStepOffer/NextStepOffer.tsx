@@ -42,7 +42,7 @@ export function NextStepOffer({
           variant="body-md"
           weight="medium"
           tone="primary"
-          className="min-w-0 flex-1 pt-0.5 break-words"
+          className="mt-0.5 min-w-0 flex-1 break-words"
         >
           {nextStep.ask}
         </Text>

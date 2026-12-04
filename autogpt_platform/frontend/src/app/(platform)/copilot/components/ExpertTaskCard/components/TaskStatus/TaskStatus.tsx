@@ -15,6 +15,8 @@ interface Props {
   stuckReason?: string | null;
   isRetrying?: boolean;
   onRetry?: () => void;
+  /** Inside another chat's pointer card: no "answers here" note. */
+  elsewhere?: boolean;
 }
 
 /** The track for Asked to Done, or Stuck and Cancelled in their own words.
@@ -26,6 +28,7 @@ export function TaskStatus({
   stuckReason,
   isRetrying,
   onRetry,
+  elsewhere = false,
 }: Props) {
   return (
     <div className="flex flex-col gap-3">
@@ -41,7 +44,11 @@ export function TaskStatus({
         />
       ) : null}
       {status === "cancelled" ? (
-        <CancelledNotice reason={cancelReason} expertName={expertName} />
+        <CancelledNotice
+          reason={cancelReason}
+          expertName={expertName}
+          withNote={!elsewhere}
+        />
       ) : null}
     </div>
   );
