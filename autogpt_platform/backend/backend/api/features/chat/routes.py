@@ -2788,11 +2788,11 @@ async def stream_chat_post(
         f"user={user_id}, message_len={len(request.message)}",
         extra={"json_fields": log_meta},
     )
-    session = await _validate_and_get_writable_session(
-        session_id, user_id, ctx, participants=True
-    )
+    # Started beside the session check. That check refuses a chat outside the
+    # request's organization, so the organization these reads warm is the
+    # chat's whenever the turn goes ahead.
     paywall_reads = asyncio.create_task(
-        _read_paywall_state(user_id, session.organization_id),
+        _read_paywall_state(user_id, ctx.org_id),
         name=f"chat-paywall-reads-{session_id[:12]}",
     )
     turn_in_flight_read = (
@@ -2808,6 +2808,9 @@ async def stream_chat_post(
         else (paywall_reads,)
     )
     try:
+        session = await _validate_and_get_writable_session(
+            session_id, user_id, ctx, participants=True
+        )
         message = request.message
         if request.is_user_message:
             # The same input normalisation as the engines' own, applied before
@@ -3670,9 +3673,8 @@ def _resume_response(
                     "first_chunk_type": first_chunk_type,
                 },
             )
-            if not cursor:
-                async with _live_chat_session_delivery(session, user_id):
-                    yield "data: [DONE]\n\n"
+            async with _live_chat_session_delivery(session, user_id):
+                yield "data: [DONE]\n\n"
 
     return StreamingResponse(
         event_generator(),
