@@ -46,7 +46,10 @@ from backend.api.features.graph_executions.review.service import process_reviews
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
 from backend.api.features.store.categories import StoreCategory
-from backend.api.features.store.skill_catalog_checkout import catalog_checkout
+from backend.api.features.store.skill_catalog_checkout import (
+    catalog_checkout,
+    catalog_overridden,
+)
 from backend.api.features.store.skill_catalog_release import CatalogError, load_catalog
 from backend.api.model import CreateGraph
 from backend.blocks.io import AgentInputBlock
@@ -258,13 +261,15 @@ def _load_catalog_roster() -> tuple[Path, tuple[seed.RosterEntry, ...]] | str:
     """The shipped roster from the skills catalog, loaded once.
 
     Returns the catalog root and its entries, or why it could not be read, so
-    a run pointed at a catalog it cannot read skips the roster tests rather
-    than erroring.
+    a run pointed at another catalog it cannot read skips the roster tests.
+    The bundled catalog failing to load raises.
     """
     try:
         root = catalog_checkout().root
         return root, tuple(load_roster(root))
     except (RosterError, CatalogError, OSError, httpx.HTTPError) as exc:
+        if not catalog_overridden():
+            raise
         return f"skills catalog roster unavailable: {exc}"
 
 
