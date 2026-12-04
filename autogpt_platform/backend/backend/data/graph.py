@@ -1110,8 +1110,7 @@ class GraphModel(Graph, GraphMeta):
 
             if block.disabled:
                 raise BlockDisabledError(
-                    f"Block {node.block_id} is disabled and cannot be used in workflows",
-                    block_id=node.block_id,
+                    block.disabled_message(), block_id=node.block_id
                 )
 
             node_input_mask = (

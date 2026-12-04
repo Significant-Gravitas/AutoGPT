@@ -68,7 +68,7 @@ import {
   noteSignUp,
 } from "./sign-in-code-emails";
 import { signInCode } from "./sign-in-code-plugin";
-import { JWKS_ALG } from "./service-token";
+import { SIGNING_KEY_OPTIONS } from "./signing-keys";
 import {
   isSignupAllowed,
   readSignupGateConfig,
@@ -567,11 +567,8 @@ export const auth = betterAuth({
       schema: {
         jwks: { modelName: "UserAuthJwks" },
       },
-      jwks: {
-        // Shared with mintServiceToken — whichever signs first creates the
-        // JWKS keypair, so the two must never disagree.
-        keyPairConfig: { alg: JWKS_ALG },
-      },
+      // Shared with mintServiceToken, so the two never disagree on the key.
+      ...SIGNING_KEY_OPTIONS,
       jwt: {
         issuer: baseURL,
         // The Python backend validates `aud == "authenticated"` — the same

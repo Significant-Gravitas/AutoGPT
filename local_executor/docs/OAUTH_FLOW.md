@@ -63,11 +63,43 @@ and the next one is tried.
 
 ### Operator setup (per-environment)
 
-Each platform deployment registers the app once via the existing
-`oauth-tool` CLI inside the backend container. The registration, the sign-in
-and the refresh all need the platform's public-client support, which a
-deployment has from #13050 on (see
-[Public-client support](#public-client-support-a-platform-prerequisite)):
+Each platform deployment registers the app once, in its own database. The
+registration, the sign-in and the refresh all need the platform's
+public-client support, which a deployment has from #13050 on (see
+[Public-client support](#public-client-support-a-platform-prerequisite)).
+
+**From the admin area.** An administrator opens **Admin › OAuth Apps**
+(`/admin/oauth-apps`). The **Local PC sign-in** card at the top says whether
+a computer can sign in to this deployment. When the app isn't registered, the
+card's **Register the Local PC app** button registers it, owned by that
+administrator's account, from the one definition in the platform
+(`backend/api/features/local_executor/oauth_app.py`): the well-known client
+ID, a public client, the `CONNECT_LOCAL_EXECUTOR` scope and all twelve
+callback URIs. On a self-hosted instance, make your account an administrator
+first (`autogpt-admin promote you@example.com`, see the platform's getting
+started guide).
+
+The app belongs to the account that registers it, so register it from an
+account that will stay. That account can't be erased while other accounts
+are signed in through the app: the erasure stops and asks for the app to be
+moved to another owner first, which today is a change to
+`OAuthApplication.ownerId` in the database. With nobody else signed in, the
+app is deleted with the account, and the card says **Not registered** again.
+
+The card also reports a registration that can't work (turned off, registered
+as a confidential client, a missing scope, grant type or callback port) and
+notes what differs without stopping sign-in (an extra scope, or a callback
+that is not on the computer signing in). Registering never changes a row that
+is already there. An app that is turned off, or lacks a scope or a callback
+port, is corrected from its row in the list on the same page. One registered
+as a confidential client, or without a grant type, can't be: neither is
+changed after registration, so delete that app in the list (which signs out
+every computer connected through it) and register it again from the card.
+The card says which of the two applies. Preview deployments get the same
+registration from their seed.
+
+**Without the admin area.** The `oauth-tool` CLI inside the backend
+container prints SQL for the same row:
 
 ```bash
 poetry run oauth-tool generate-app \
@@ -87,8 +119,15 @@ http://localhost:41909/callback,http://localhost:41910/callback" \
 
 The command prints SQL containing the well-known public client ID and an
 `isPublic=true` marker. Replace `YOUR_USER_ID_HERE`, execute it once per
-environment, and keep every callback URI in the registration. Self-hosters
-that choose another ID configure it with `AUTOGPT_SHIM_OAUTH_CLIENT_ID`.
+environment, and keep every callback URI in the registration. The SQL names
+no schema: where the tables are not in the connection's default schema
+(AutoGPT's are in `platform`), set the search path first or qualify
+`"OAuthApplication"` and `"APIKeyPermission"`.
+
+Self-hosters that choose another ID configure it on both sides: the executor
+with `AUTOGPT_SHIM_OAUTH_CLIENT_ID`, and the platform with
+`CHAT_LOCAL_PC_EXECUTOR_OAUTH_CLIENT_ID`, which is also the ID the admin card
+checks and registers.
 
 ### Public-client support (a platform prerequisite)
 
