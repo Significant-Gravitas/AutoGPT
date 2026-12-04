@@ -553,7 +553,13 @@ async def test_a_subscribe_is_confirmed_while_the_client_is_not_reading(
         cluster.spublish(channel, payload.decode())
 
     try:
-        await cm.subscribe_graph_execs(user_id=user_id, graph_id=graph_id, websocket=ws)
+        await cm.subscribe_graph_execs(
+            user_id=user_id,
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=ws,
+        )
         publish(runs, "first")
         async with asyncio.timeout(_HANG_SECONDS):
             await waited_on.wait()
@@ -581,6 +587,14 @@ async def test_a_client_too_far_behind_is_closed_so_it_resyncs(monkeypatch) -> N
     monkeypatch.setattr("backend.api.ws_outbox.MAX_QUEUED_EVENTS", 5)
     user_id = f"user-conn-int-7-{uuid4().hex[:8]}"
     graph_id = f"graph-{uuid4().hex[:8]}"
+
+    async def _fake_meta(*, user_id: str, execution_id: str):
+        return _meta(user_id, graph_id, execution_id)
+
+    monkeypatch.setattr(
+        "backend.api.conn_manager.execution_db",
+        lambda: MagicMock(get_graph_execution_meta=_fake_meta),
+    )
     cm = ConnectionManager()
     ws: AsyncMock = AsyncMock(spec=WebSocket)
     reading, waited_on, sent = _client_not_reading(ws)
@@ -595,7 +609,13 @@ async def test_a_client_too_far_behind_is_closed_so_it_resyncs(monkeypatch) -> N
         cluster.spublish(runs, payload.decode())
 
     try:
-        await cm.subscribe_graph_execs(user_id=user_id, graph_id=graph_id, websocket=ws)
+        await cm.subscribe_graph_execs(
+            user_id=user_id,
+            graph_id=graph_id,
+            organization_id=None,
+            team_id=None,
+            websocket=ws,
+        )
         publish("m0")
         async with asyncio.timeout(_HANG_SECONDS):
             await waited_on.wait()

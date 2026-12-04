@@ -380,6 +380,10 @@ async def test_a_socket_cancelled_at_shutdown_still_stops_counting(
     ]
 
 
+# A graph's runs outside any organization or team: the scope is always named.
+_PERSONAL_GRAPH_RUNS = {"graph_id": "g-1", "organization_id": None, "team_id": None}
+
+
 async def _reply_to(
     request: str, mock_websocket: AsyncMock, mock_manager: AsyncMock, mocker
 ) -> WSRequestFailed:
@@ -421,7 +425,7 @@ async def test_a_failed_subscribe_is_answered_with_itself_and_whether_to_send_it
     """#16922: the error names the subscription and says whether sending it
     again can succeed, so the client retries what may and drops what can't."""
     mock_manager.subscribe_graph_execs.side_effect = failure
-    request = {"method": "subscribe_graph_executions", "data": {"graph_id": "g-1"}}
+    request = {"method": "subscribe_graph_executions", "data": _PERSONAL_GRAPH_RUNS}
 
     reply = await _reply_to(json.dumps(request), mock_websocket, mock_manager, mocker)
 
@@ -446,7 +450,7 @@ async def test_a_socket_reports_each_kind_of_retryable_failure_once_as_an_error(
     )
     mocker.patch("backend.api.ws_api.is_user_banned", new=AsyncMock(return_value=False))
     request = json.dumps(
-        {"method": "subscribe_graph_executions", "data": {"graph_id": "g-1"}}
+        {"method": "subscribe_graph_executions", "data": _PERSONAL_GRAPH_RUNS}
     )
     mock_websocket.receive_text.side_effect = [request] * 3 + [WebSocketDisconnect()]
     mock_manager.subscribe_graph_execs.side_effect = [
@@ -471,7 +475,10 @@ async def test_a_socket_reports_each_kind_of_retryable_failure_once_as_an_error(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "data",
-    [{"graph_id": "g" * (api_model.WS_ID_MAX_LENGTH + 1)}, None],
+    [
+        {**_PERSONAL_GRAPH_RUNS, "graph_id": "g" * (api_model.WS_ID_MAX_LENGTH + 1)},
+        None,
+    ],
     ids=["invalid", "missing"],
 )
 async def test_a_subscribe_with_bad_data_is_not_worth_sending_again(
