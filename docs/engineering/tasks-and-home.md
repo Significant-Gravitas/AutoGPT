@@ -160,13 +160,17 @@ email the limit drops is not sent later, and its tasks stay on Home.
   `needs_you` event, or its creation. Level 1 logs `needs_you` when a task
   starts needing the person and again each time it is asked something new:
   an approval parked this run (also one parked in the turn that answered
-  another, though the count is the same), a question asked this run (also
-  right after the person answered the last one), a question an approval hid
-  until now, or a sign-in, a pause or a result it cannot confirm in words
-  that differ from the ask before. So a new ask has its own quiet period
-  and lookback, and a skip on Home covers only the ask it saw. Fewer
-  approvals left to answer asks nothing new and logs nothing; nor does a
-  seen mark or any other write.
+  another, though the count is the same; the event saves the cards' review
+  ids), a question or a credential request asked in a run the person wrote
+  in (also right after they answered the last one; a question card answer
+  counts), a question an approval hid until now, or a sign-in, a pause or a
+  result it cannot confirm in words that differ from the ask before. So a
+  new ask has its own quiet period and lookback, and a skip on Home covers
+  only the ask it saw. Fewer approvals left to answer asks nothing new and
+  logs nothing; nor does a seen mark or any other write. Nor does a question
+  asked again in a turn the person did not start (a schedule, a subtask's
+  follow-up): the open question is cleared on any user-role turn, so only a
+  message the person wrote shows that they answered it.
 - **Per account.** An account is due once its newest candidate entered its
   state `TASK_EMAIL_QUIET_SECS` (10 minutes) ago, or its oldest one has waited
   `TASK_EMAIL_MAX_WAIT_SECS` (30 minutes) past that; every candidate of the
@@ -176,13 +180,17 @@ email the limit drops is not sent later, and its tasks stay on Home.
 - **Once per state.** A task is told about once each time it enters a state
   (a new status, or a new ask as above): an `email_sent` event after that
   entry means it was told. So a new ask is told even in the same words, and
-  an ask that only shrinks is not told again. The state is the status plus
-  what the task waits on, or plus the result's summary, fingerprinted in the
-  query (`backend/data/expert_task_emails.py`). Before the email is queued
-  the tasks are locked and read again, and an `email_sent` event is written
-  only for a state that is still the task's current one and still due; the
-  email is built from what that read returns. A failed publish loses that
-  email rather than risk a second one.
+  an ask that only shrinks is not told again. Nor is one that grew and
+  shrank back before the email was due: when the latest ask was opened for
+  approval cards, no card an ask since the task's latest email was opened
+  for still waits, and the task is back in the state that email told, it is
+  told already. The state is the status plus what the task waits on, or
+  plus the result's summary, fingerprinted in the query
+  (`backend/data/expert_task_emails.py`). Before the email is queued the
+  tasks are locked and read again, and an `email_sent` event is written only
+  for a state that is still the task's current one and still due; the email
+  is built from what that read returns. A failed publish loses that email
+  rather than risk a second one.
 - **What it says.** Tasks that need the person first, then results, oldest
   first within each; at most `TASK_EMAIL_MAX_TASKS` (5) are listed and the rest
   counted. With one task the button opens its chat at its card; with several,

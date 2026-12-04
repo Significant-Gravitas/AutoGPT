@@ -20,7 +20,7 @@ from backend.copilot.model import ChatMessage
 from backend.copilot.tasks.signals import (
     APPROVAL_TYPE,
     FILE_WRITTEN_TYPE,
-    QUESTION_TYPE,
+    QUESTION_TYPES,
     SIGN_IN_TYPES,
     ToolCall,
     is_typed_by_customer,
@@ -70,6 +70,7 @@ class RowFacts(BaseModel):
     """Review ids of the approval cards parked in these rows."""
     files: list[ExpertTaskFile] = Field(default_factory=list)
     question_asked: bool = False
+    """A question asked anew in these rows (see ``_question_asked``)."""
     sign_in_needed: bool = False
     pause: str | None = None
     """The pause marker's words, when the turn paused."""
@@ -85,6 +86,8 @@ class TaskFacts(BaseModel):
     waiting_approvals: int
     new_approvals: int = 0
     """Of the waiting approvals, those parked in this run's rows."""
+    new_review_ids: list[str] = Field(default_factory=list)
+    """Their review ids, which the ask they open is saved with."""
     scheduled: bool
     status: ExpertTaskStatus
     steps: list[ExpertTaskStep]
@@ -114,6 +117,7 @@ async def gather_facts(
         question_open=read.question_open,
         waiting_approvals=len(waiting),
         new_approvals=len(waiting.intersection(rows.parked)),
+        new_review_ids=sorted(waiting.intersection(rows.parked)),
         scheduled=await still_scheduled(task.user_id, links),
         status=task.status,
         steps=task.steps,
@@ -135,9 +139,7 @@ def row_facts(rows: Sequence[ChatMessage], *, after_sequence: int) -> RowFacts:
         held=[answer for row in new if (answer := _held_answer(row)) is not None],
         parked=_parked(calls),
         files=_files(calls),
-        question_asked=any(
-            call.result_type == QUESTION_TYPE and call.went_through for call in calls
-        ),
+        question_asked=_question_asked(new, calls),
         sign_in_needed=_sign_in_needed(new, calls),
         pause=pauses[-1].summary if pauses else None,
     )
@@ -200,6 +202,17 @@ def _files(calls: Sequence[ToolCall]) -> list[ExpertTaskFile]:
                 id=file_id, name=str(result.get("name") or file_id)
             )
     return list(files.values())
+
+
+def _question_asked(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> bool:
+    """A question (or a credential request, which leaves one open) asked in
+    rows the person wrote in, so the one before was answered. Asked again in
+    a turn they did not start (a schedule, a subtask's follow-up), it is the
+    same ask: the open question is cleared on any user-role turn."""
+    asked = any(
+        call.result_type in QUESTION_TYPES and call.went_through for call in calls
+    )
+    return asked and any(is_typed_by_customer(row) for row in rows)
 
 
 def _sign_in_needed(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> bool:

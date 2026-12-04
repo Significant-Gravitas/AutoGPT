@@ -10,10 +10,12 @@ starts needing the person and again each time it is asked something new (an
 approval parked, a question asked, another kind of ask), so a new ask has its
 own date and its own quiet period, lookback, skip and email. A change that
 asks nothing new (fewer approvals left), a seen mark or any other write does
-not move it, and is not told again. The state key is status plus what the
-task waits on, or plus the result's summary, as a fingerprint worked out in
-the query: the email is recorded only for the state its worker read, if that
-is still the task's current one.
+not move it, and is not told again; nor is an ask for approval cards that
+are all answered by the time it is due, when the task is back in the state
+its latest email told (``_TOLD_BEFORE``). The state key is status plus what
+the task waits on, or plus the result's summary, as a fingerprint worked out
+in the query: the email is recorded only for the state its worker read, if
+that is still the task's current one.
 
 An account is due when its newest candidate entered its state a quiet period
 ago, or its oldest one has waited past the quiet period plus the longest wait:
@@ -43,6 +45,30 @@ _AT = "::timestamptz AT TIME ZONE 'UTC'"
 _STATE_KEY = """md5(t.status::text || ':' || CASE WHEN t.status = 'NEEDS_YOU'
     THEN coalesce(t."waitingOn", '') ELSE coalesce(t.result->>'summary', '') END)"""
 
+# More approval cards, then fewer, before the email was due: the latest ask
+# was opened for cards (level 1 saves their review ids on ``needs_you``), no
+# card an ask since the task's latest email was opened for still waits, and
+# the task is back in the state that email told. Nothing new to tell.
+_TOLD_BEFORE = f"""coalesce((
+  SELECT {_STATE_KEY} = sent.data->>'state_key'
+    AND jsonb_typeof(latest.data->'review_ids') = 'array'
+    AND latest.data->'review_ids' <> '[]'::jsonb
+    AND NOT EXISTS (
+      SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" ask
+      CROSS JOIN LATERAL jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(ask.data->'review_ids') = 'array'
+        THEN ask.data->'review_ids' ELSE '[]'::jsonb END) AS card(review_id)
+      JOIN {{schema_prefix}}"PendingHumanReview" r
+        ON r."nodeExecId" = card.review_id
+      WHERE ask."taskId" = t.id AND ask.kind = 'needs_you' AND ask.seq > sent.seq
+        AND r."userId" = t."userId" AND r.status = 'WAITING')
+  FROM {{schema_prefix}}"ExpertTaskEvent" sent
+  JOIN {{schema_prefix}}"ExpertTaskEvent" latest
+    ON latest."taskId" = t.id AND latest.seq = entry.seq
+  WHERE sent."taskId" = t.id AND sent.kind = '{EMAIL_SENT}'
+  ORDER BY sent.seq DESC LIMIT 1
+), false)"""
+
 # $1 entered_after. The updatedAt bound only narrows the read through the
 # (status, updatedAt) index: entering a state is a write, so it is never later.
 _CANDIDATES = f"""
@@ -69,7 +95,8 @@ WHERE t.status IN ('NEEDS_YOU', 'DONE')
   AND NOT EXISTS (
     SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" e
     WHERE e."taskId" = t.id AND e.kind = '{EMAIL_SENT}' AND e.seq > entry.seq
-  )"""
+  )
+  AND NOT {_TOLD_BEFORE}"""
 
 # $2 quiet_before, $3 waited_before, over one account's candidates.
 _ACCOUNT_DUE = f"max(entered_at) <= ($2{_AT}) OR min(entered_at) <= ($3{_AT})"
