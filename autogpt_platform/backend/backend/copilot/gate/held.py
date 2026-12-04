@@ -51,6 +51,7 @@ from backend.copilot.limit_tracking import track_turn_cap
 from backend.copilot.model import CHAT_STATUS_RUNNING, ChatSession
 from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.response_model import StreamStatus, StreamToolOutputAvailable
+from backend.copilot.tasks.wake_line import wake_task_title
 from backend.copilot.tool_image import HeldImage, ToolImage, parse_held_image
 from backend.copilot.tree import TreeRefusal, TurnEnvelope
 from backend.copilot.trial_cost_context import TrialCostContext, restore_cost_context
@@ -458,7 +459,12 @@ async def wake(
         if info.metadata.pending_question is not None:
             logger.info(f"Held calls in {session_id} wait for its open question")
             return True
-        message = _wake_message(waiting)
+        message = _wake_message(
+            waiting,
+            await wake_task_title(
+                user_id, session_id, [(c.review_id, c.tool_call_id) for c in calls]
+            ),
+        )
         refusal_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{wake_id}:refused"))
         latest = max(calls, key=lambda c: c.held_at)
         envelope = latest.envelope
@@ -547,12 +553,17 @@ async def wake(
     return True
 
 
-def _wake_message(waiting: int) -> str:
-    """The wake row, which tells the model how many of its cards are unanswered."""
-    if not waiting:
-        return WAKE_MESSAGE
-    more = "1 more still waits" if waiting == 1 else f"{waiting} more still wait"
-    return f"{WAKE_MESSAGE} {more} for my answer."
+def _wake_message(waiting: int, task_title: str | None = None) -> str:
+    """The wake row, which tells the model how many of its cards are unanswered
+    and, while tasks are on, which task the answers belong to."""
+    line = WAKE_MESSAGE
+    if waiting:
+        more = "1 more still waits" if waiting == 1 else f"{waiting} more still wait"
+        line = f"{WAKE_MESSAGE} {more} for my answer."
+    if task_title is None:
+        return line
+    return f'Answers came in for the task "{task_title}". {line}'
+
 
 
 async def _waiting(user_id: str, session_id: str) -> int:
