@@ -67,6 +67,20 @@ async def pending_client(
         "backend.copilot.briefing.scheduling.ensure_morning_briefing_scheduled",
         AsyncMock(),
     )
+
+    # Queueing re-checks live, against the membership tables, that the sender
+    # may still run things in the chat's workspace; that access holds here.
+    @asynccontextmanager
+    async def access_held(*_args: Any, **_kwargs: Any) -> AsyncIterator[bool]:
+        yield True
+
+    monkeypatch.setattr(
+        "backend.copilot.pending_message_helpers.live_resource_lease", access_held
+    )
+    monkeypatch.setattr(
+        "backend.copilot.pending_message_helpers.require_exact_chat_session_scope",
+        AsyncMock(),
+    )
     redis = await get_redis_async()
     await redis.hset(get_session_meta_key(session_id), mapping={"status": "running"})
     await redis.expire(get_session_meta_key(session_id), 120)

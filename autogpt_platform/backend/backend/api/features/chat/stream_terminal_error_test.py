@@ -1,13 +1,16 @@
 import asyncio
-from unittest.mock import AsyncMock
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock
 
 import orjson
 import pytest
 from fakeredis.aioredis import FakeRedis
 from redis.exceptions import RedisError
 
+from backend.api.features.chat import routes
 from backend.api.features.chat.routes import _resume_response
 from backend.copilot import stream_registry as registry
+from backend.copilot.model import ChatSessionInfo
 from backend.copilot.response_model import (
     StreamError,
     StreamFinish,
@@ -16,8 +19,25 @@ from backend.copilot.response_model import (
 )
 
 
+@pytest.fixture(autouse=True)
+def reader_keeps_access(mocker):
+    """The stream re-checks, before it starts and around each frame it sends,
+    that the reader may still see the chat; that reads the database, and the
+    reader's access holds throughout here."""
+
+    @asynccontextmanager
+    async def delivered(*_args, **_kwargs):
+        yield
+
+    mocker.patch.object(
+        routes, "_chat_session_scope_is_live", AsyncMock(return_value=True)
+    )
+    mocker.patch.object(routes, "_live_chat_session_delivery", delivered)
+
+
 async def wire(queue, cursor):
-    response = _resume_response("s", queue, cursor=cursor)
+    session = MagicMock(spec=ChatSessionInfo, session_id="s")
+    response = _resume_response("s", queue, session, "user-1", cursor=cursor)
     return "".join([part async for part in response.body_iterator])
 
 

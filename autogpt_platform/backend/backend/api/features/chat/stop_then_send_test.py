@@ -8,6 +8,7 @@ database are stubbed at their boundaries.
 import asyncio
 import time
 import uuid
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -83,7 +84,7 @@ async def test_a_message_sent_while_a_stop_settles_runs_as_the_next_turn(
         session_id,
         PendingMessage(content="from another chat", metadata={"from_session_id": "x"}),
     )
-    world = _stub_boundaries(mocker)
+    world = _stub_boundaries(mocker, test_user_id)
 
     async def executor_confirms_the_stop() -> None:
         await world.send_reached_gate.wait()
@@ -131,7 +132,7 @@ async def test_a_message_sent_while_a_stop_settles_waits_for_the_executor_to_let
     await stream_registry.create_session(
         session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
     )
-    world = _stub_boundaries(mocker)
+    world = _stub_boundaries(mocker, test_user_id)
     # Only the turn's end and the executor letting go may move this test on.
     mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_TIMEOUT_SECONDS", 60)
     mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 60)
@@ -194,7 +195,7 @@ async def test_a_send_waiting_out_a_stop_answers_503_when_redis_fails(
     await stream_registry.create_session(
         session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
     )
-    world = _stub_boundaries(mocker)
+    world = _stub_boundaries(mocker, test_user_id)
     await stop_follow_ups(session_id)
     await stream_registry.mark_session_completed(
         session_id,
@@ -223,7 +224,7 @@ async def test_a_send_that_loses_the_slot_with_no_stop_gets_its_409_at_once(
     await stream_registry.create_session(
         session_id, test_user_id, "chat_stream", "chat", turn_id=ended_turn
     )
-    world = _stub_boundaries(mocker)
+    world = _stub_boundaries(mocker, test_user_id)
     await stream_registry.mark_session_completed(
         session_id,
         error_message=stream_registry.CANCELLED_MESSAGE,
@@ -251,7 +252,7 @@ async def test_a_stop_holds_a_send_no_longer_than_its_own_deadline(
     await stream_registry.create_session(
         session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
     )
-    _stub_boundaries(mocker)
+    _stub_boundaries(mocker, test_user_id)
     await stream_registry.mark_session_completed(
         session_id,
         error_message=stream_registry.CANCELLED_MESSAGE,
@@ -283,7 +284,7 @@ async def test_a_message_that_loses_the_next_turn_to_another_send_follows_that_t
     await stream_registry.create_session(
         session_id, test_user_id, "chat_stream", "chat", turn_id=stopped_turn
     )
-    world = _stub_boundaries(mocker)
+    world = _stub_boundaries(mocker, test_user_id)
     world.rival = "from the other tab"
 
     async def executor_confirms_the_stop() -> None:
@@ -321,8 +322,12 @@ async def test_a_message_that_loses_the_next_turn_to_another_send_follows_that_t
 
 @pytest.mark.parametrize("last_look_closed", [False, True])
 async def test_the_turn_after_a_stopped_one_takes_follow_ups(
-    session_id: str, test_user_id: str, last_look_closed: bool
+    mocker: pytest_mock.MockerFixture,
+    session_id: str,
+    test_user_id: str,
+    last_look_closed: bool,
 ) -> None:
+    _hold_live_access(mocker)
     stopped_turn = f"stopped-{uuid.uuid4().hex}"
     await stream_registry.create_session(
         session_id, test_user_id, "", "", turn_id=stopped_turn
@@ -331,13 +336,23 @@ async def test_the_turn_after_a_stopped_one_takes_follow_ups(
         await _last_look(session_id, stopped_turn)
     await stop_follow_ups(session_id)
     refused = await queue_user_message(
-        session_id=session_id, message="too late", require_turn_in_flight=True
+        session_id=session_id,
+        user_id=test_user_id,
+        organization_id=None,
+        team_id=None,
+        message="too late",
+        require_turn_in_flight=True,
     )
     await stream_registry.create_session(
         session_id, test_user_id, "", "", turn_id=f"next-{uuid.uuid4().hex}"
     )
     queued = await queue_user_message(
-        session_id=session_id, message="for the next turn", require_turn_in_flight=True
+        session_id=session_id,
+        user_id=test_user_id,
+        organization_id=None,
+        team_id=None,
+        message="for the next turn",
+        require_turn_in_flight=True,
     )
 
     assert refused.turn_in_flight is False
@@ -357,7 +372,7 @@ async def test_a_send_after_a_stop_that_never_reached_the_executor_queues_once_t
         "chat",
         turn_id=f"running-{uuid.uuid4().hex}",
     )
-    world = _stub_boundaries(mocker)
+    world = _stub_boundaries(mocker, test_user_id)
     mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 60)
     mocker.patch.object(
         chat_routes,
@@ -408,7 +423,7 @@ async def test_a_send_after_a_failed_stop_to_a_turn_that_closed_its_queue_is_not
         session_id, test_user_id, "chat_stream", "chat", turn_id=running_turn
     )
     await _last_look(session_id, running_turn)
-    world = _stub_boundaries(mocker)
+    world = _stub_boundaries(mocker, test_user_id)
     mocker.patch.object(pending_message_helpers, "STOP_HOLD_SECONDS", 0.5)
     mocker.patch.object(
         chat_routes,
@@ -434,7 +449,7 @@ async def test_a_cancel_that_fails_after_reaching_the_executor_keeps_the_queue_c
     await stream_registry.create_session(
         session_id, test_user_id, "", "", turn_id=f"stopped-{uuid.uuid4().hex}"
     )
-    _stub_boundaries(mocker)
+    _stub_boundaries(mocker, test_user_id)
     mocker.patch.object(
         stream_registry,
         "get_session",
@@ -445,6 +460,9 @@ async def test_a_cancel_that_fails_after_reaching_the_executor_keeps_the_queue_c
         assert (await client.post(f"/sessions/{session_id}/cancel")).status_code == 500
     refused = await queue_user_message(
         session_id=session_id,
+        user_id=test_user_id,
+        organization_id=None,
+        team_id=None,
         message="into the dying turn",
         require_turn_in_flight=True,
     )
@@ -459,7 +477,7 @@ async def test_a_stop_step_that_failed_reports_its_discards_as_unknown(
         session_id, test_user_id, "", "", turn_id=f"stopped-{uuid.uuid4().hex}"
     )
     await _break_the_buffer(session_id)
-    _stub_boundaries(mocker)
+    _stub_boundaries(mocker, test_user_id)
     mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_TIMEOUT_SECONDS", 0.05)
 
     async with _client() as client:
@@ -476,7 +494,7 @@ async def test_a_stop_step_that_failed_leaves_no_hold_on_a_turn_whose_cancel_fai
         session_id, test_user_id, "", "", turn_id=f"running-{uuid.uuid4().hex}"
     )
     await _break_the_buffer(session_id)
-    _stub_boundaries(mocker)
+    _stub_boundaries(mocker, test_user_id)
     mocker.patch.object(
         chat_routes,
         "enqueue_cancel_task",
@@ -488,6 +506,9 @@ async def test_a_stop_step_that_failed_leaves_no_hold_on_a_turn_whose_cancel_fai
     await clear_pending_messages_unsafe(session_id)
     queued = await queue_user_message(
         session_id=session_id,
+        user_id=test_user_id,
+        organization_id=None,
+        team_id=None,
         message="still for this turn",
         require_turn_in_flight=True,
     )
@@ -585,9 +606,18 @@ class _World:
         )
 
 
-def _stub_boundaries(mocker: pytest_mock.MockerFixture) -> _World:
+def _stub_boundaries(mocker: pytest_mock.MockerFixture, user_id: str) -> _World:
     world = _World()
-    session = MagicMock(organization_id=None, team_id=None, expert_id=None)
+    _hold_live_access(mocker)
+    # The caller's own chat, with nobody else in it: a stop acts on the turn
+    # of the chat's creator, who is the caller here.
+    session = MagicMock(
+        organization_id=None,
+        team_id=None,
+        expert_id=None,
+        user_id=user_id,
+        is_multiplayer=False,
+    )
     session.metadata.llm_auth_provider = "platform"
     session.metadata.llm_credential_id = None
 
@@ -660,3 +690,28 @@ def _stub_boundaries(mocker: pytest_mock.MockerFixture) -> _World:
     mocker.patch.object(stream_registry, "publish_chunk", new=AsyncMock())
     mocker.patch.object(stream_registry._notification_bus, "publish", new=AsyncMock())
     return world
+
+
+class _HeldLease:
+    """A live lease on the chat's workspace that stays held."""
+
+    async def validate(self) -> None:
+        return None
+
+
+def _hold_live_access(mocker: pytest_mock.MockerFixture) -> None:
+    """The routes and the follow-up buffer re-check live, against the
+    membership tables, that the caller may still act in the chat's
+    workspace; that access holds throughout here."""
+
+    @asynccontextmanager
+    async def held(*_args, **_kwargs):
+        yield _HeldLease()
+
+    for module in (chat_routes, pending_message_helpers):
+        mocker.patch.object(module, "live_resource_lease", held)
+        mocker.patch.object(module, "require_exact_chat_session_scope", new=AsyncMock())
+    mocker.patch.object(
+        chat_routes, "has_live_resource_access", new=AsyncMock(return_value=True)
+    )
+    mocker.patch("backend.api.live_auth.live_resource_permission_barrier", held)
