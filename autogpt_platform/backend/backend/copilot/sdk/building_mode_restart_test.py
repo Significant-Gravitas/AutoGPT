@@ -350,7 +350,7 @@ class TestApplyBuildingModeRestart:
             )
 
         identity.assert_awaited_once_with(
-            "user-1", "expert-1", organization_id=None, team_id=None
+            "user-1", "expert-1", organization_id=None, team_id=None, tasks_on=False
         )
         assert not _graphiti_ingest_allowed(
             expert_identity_validated=False,

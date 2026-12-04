@@ -20,12 +20,37 @@ BLOCK = '<expert_task>\nTask: "Send the March invoices"\n</expert_task>\n\n'
 
 def _stream_sources() -> dict[str, str]:
     from backend.copilot.baseline.service import stream_chat_completion_baseline
-    from backend.copilot.sdk.service import stream_chat_completion_sdk
+    from backend.copilot.sdk.service import (
+        _apply_building_mode_restart,
+        stream_chat_completion_sdk,
+    )
 
     return {
         "baseline": inspect.getsource(stream_chat_completion_baseline),
         "sdk": inspect.getsource(stream_chat_completion_sdk),
+        "sdk restart": inspect.getsource(_apply_building_mode_restart),
     }
+
+
+@pytest.mark.parametrize("engine", ["baseline", "sdk", "sdk restart"])
+def test_every_identity_the_engines_build_knows_whether_tasks_are_on(
+    engine: str,
+) -> None:
+    """With tasks on, the Expert's standing work offers a finished task's
+    repeat through ``offer_next_step``; a prompt built without the flag would
+    give it the older way too."""
+    tree = ast.parse(textwrap.dedent(_stream_sources()[engine]))
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func) == "build_expert_identity_suffix"
+    ]
+    assert calls
+    for call in calls:
+        assert [ast.unparse(k.value) for k in call.keywords if k.arg == "tasks_on"] == [
+            "tasks_on"
+        ]
 
 
 @pytest.mark.parametrize("engine", ["baseline", "sdk"])

@@ -2,6 +2,7 @@
 the real Postgres)."""
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
@@ -63,23 +64,43 @@ async def test_the_step_is_stored_on_the_chats_open_task(user_id):
     assert "next_step_offered" in [event.kind for event in events]
 
 
-async def test_a_task_that_just_finished_takes_the_step(user_id):
-    chat_id = await new_chat(user_id)
+async def _finished(user_id: str, chat_id: str, ago: timedelta) -> str:
     task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
     await expert_tasks.update_expert_task(
         task.id,
         user_id,
         expected_version=task.version,
-        changes=ExpertTaskChanges(status=ExpertTaskStatus.DONE),
+        changes=ExpertTaskChanges(
+            status=ExpertTaskStatus.DONE, finished_at=datetime.now(UTC) - ago
+        ),
         events=[],
     )
+    return task.id
+
+
+async def test_a_task_that_just_finished_takes_the_step(user_id):
+    chat_id = await new_chat(user_id)
+    task_id = await _finished(user_id, chat_id, timedelta(minutes=5))
 
     result = await _offer(user_id, chat_id, cron=None)
 
     assert isinstance(result, NextStepOfferedResponse)
-    stored = await expert_tasks.get_expert_task(task.id, user_id)
+    stored = await expert_tasks.get_expert_task(task_id, user_id)
     assert stored is not None and stored.next_step is not None
     assert stored.next_step.cron is None
+
+
+async def test_a_task_that_finished_long_ago_takes_no_step(user_id):
+    """Days later, a step would land on an old card and replace the one it
+    offered then; the Expert is told there is no task instead."""
+    chat_id = await new_chat(user_id)
+    task_id = await _finished(user_id, chat_id, timedelta(days=2))
+
+    result = await _offer(user_id, chat_id)
+
+    assert isinstance(result, ErrorResponse)
+    stored = await expert_tasks.get_expert_task(task_id, user_id)
+    assert stored is not None and stored.next_step is None
 
 
 async def test_a_chat_with_no_task_offers_nothing(user_id):

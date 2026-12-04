@@ -170,7 +170,10 @@ turn). A card parked in a later turn never joins an older group.
 - **Two answers at once.** An answer is written only while its card still
   waits, so when the chat and Home answer the same card together exactly one
   lands. The same answer twice reads as one; a different one is refused, and
-  the page that lost shows "Answered elsewhere".
+  the page that lost shows "Answered elsewhere". A request answering several
+  cards lands whole or not at all: if another answer took one of its cards
+  first, none of its answers land, its other cards still wait, and the page
+  can send them again.
 
 ## What the expert sees
 
@@ -190,10 +193,13 @@ turn). A card parked in a later turn never joins an older group.
   person comes back; when a task finishes, call `offer_next_step` instead of
   ending the reply with an offer. Otto's chats also get: hand ongoing work to
   an expert with `handoff_to_expert`, and answer "what is the team doing" with
-  `list_team_tasks`. With tasks off the prompt is unchanged.
+  `list_team_tasks`. An expert's `<standing_work>` block says the same: a
+  finished task's repeat is offered with `offer_next_step` (its schedule in
+  `cron`), never also set up with `schedule_routine`. With tasks off the
+  prompt is unchanged.
 - **Two tools, declared only while tasks are on.** `offer_next_step(ask,
   button, title, prompt, cron?)` stores the one next step on the chat's open
-  task (or the one that just finished), version-checked, with a
+  task (or the one that finished within the last hour), version-checked, with a
   `next_step_offered` event; a step the person already answered is not
   replaced. `list_team_tasks()` lists every open task and those finished in
   the last week, with whose each is, from the task records only; it is Otto's,

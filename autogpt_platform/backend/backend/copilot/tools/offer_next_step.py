@@ -7,6 +7,7 @@ for the user; the engines declare this tool only then.
 """
 
 import logging
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from prisma.enums import ExpertTaskStatus
@@ -29,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 # Field -> the most characters it may hold.
 _LIMITS = {"ask": 200, "button": 40, "title": 80, "prompt": 4_000}
+# How long after a task finishes it still takes a next step.
+_JUST_FINISHED = timedelta(hours=1)
 
 
 class OfferNextStepTool(BaseTool):
@@ -146,13 +149,22 @@ def _next_step(args: dict[str, Any]) -> tuple[ExpertTaskNextStep | None, str]:
 
 
 async def _task_for(user_id: str, session_id: str) -> ExpertTask | None:
-    """The chat's newest open task, else the one that finished last."""
+    """The chat's newest open task, else the one that finished last, if it
+    finished within the hour: a step days later would land on an old card
+    and replace the step that card offered then."""
     tasks = await expert_tasks_db().list_chat_tasks(session_id, user_id)
     open_tasks = [task for task in tasks if task.is_open]
     if open_tasks:
         return open_tasks[-1]
-    finished = [task for task in tasks if task.status == ExpertTaskStatus.DONE]
-    return max(finished, key=lambda task: task.updated_at, default=None)
+    since = datetime.now(UTC) - _JUST_FINISHED
+    finished = [
+        task
+        for task in tasks
+        if task.status == ExpertTaskStatus.DONE
+        and task.finished_at is not None
+        and task.finished_at >= since
+    ]
+    return max(finished, key=lambda task: task.finished_at or since, default=None)
 
 
 async def _store(task: ExpertTask, step: ExpertTaskNextStep) -> bool:

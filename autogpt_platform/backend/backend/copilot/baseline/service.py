@@ -2062,11 +2062,14 @@ async def stream_chat_completion_baseline(
         )
         return
 
+    # Off (and the prompt and tools as they were) unless tasks are on.
+    tasks_on = await tasks_enabled(user_id)
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+        tasks_on=tasks_on,
     )
 
     # The session row is the tenancy anchor; the turn entry's org/team only
@@ -2339,8 +2342,6 @@ async def stream_chat_completion_baseline(
             interactive=not is_unattended_turn(),
         )
         experts_enabled = bool(user_id)
-        # Off (and the prompt and tools as they were) unless tasks are on.
-        tasks_on = await tasks_enabled(user_id)
         delegation_supplement = get_delegation_supplement() if experts_enabled else ""
         oversight_supplement = get_expert_oversight_supplement(
             experts_enabled=experts_enabled, expert_id=session.expert_id

@@ -112,7 +112,7 @@ async def test_expert_identity_failure_precedes_baseline_turn_mutation() -> None
             pass
 
     identity_mock.assert_awaited_once_with(
-        "user-1", "expert-1", organization_id=None, team_id=None
+        "user-1", "expert-1", organization_id=None, team_id=None, tasks_on=False
     )
     assert session.messages == []
 
@@ -3523,7 +3523,7 @@ class _StopAfterExpertsGate(Exception):
 
 async def _run_baseline_until_experts_gate(
     *, user_id: str | None, tasks_on: bool = False
-) -> tuple[MagicMock, MagicMock]:
+) -> tuple[MagicMock, MagicMock, AsyncMock]:
     """Capture expert authorization before the generator can make a provider call."""
     session = ChatSession.new("owner-1", dry_run=False)
     session.title = "already titled"  # skip the async title-generation task
@@ -3540,7 +3540,7 @@ async def _run_baseline_until_experts_gate(
         patch(
             "backend.copilot.baseline.service.build_expert_identity_suffix",
             new=AsyncMock(return_value=""),
-        ),
+        ) as identity_mock,
         patch(
             "backend.copilot.baseline.service.drain_pending_safe",
             new=AsyncMock(return_value=[]),
@@ -3583,7 +3583,7 @@ async def _run_baseline_until_experts_gate(
         ):
             pass
 
-    return oversight_mock, task_mock
+    return oversight_mock, task_mock, identity_mock
 
 
 class _StopAtAttachments(Exception):
@@ -3674,16 +3674,17 @@ class TestBaselineExpertsAuthorization:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("user_id,expected", [(None, False), ("user-1", True)])
     async def test_expert_tools_require_authentication(self, user_id, expected):
-        oversight, _ = await _run_baseline_until_experts_gate(user_id=user_id)
+        oversight, _, _ = await _run_baseline_until_experts_gate(user_id=user_id)
         oversight.assert_called_once_with(experts_enabled=expected, expert_id=None)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("tasks_on", [False, True])
     async def test_task_rules_are_asked_for_only_while_tasks_are_on(self, tasks_on):
-        _, task_rules = await _run_baseline_until_experts_gate(
+        _, task_rules, identity = await _run_baseline_until_experts_gate(
             user_id="user-1", tasks_on=tasks_on
         )
         task_rules.assert_called_once_with(tasks_on, otto=True)
+        assert identity.await_args.kwargs["tasks_on"] is tasks_on
 
 
 class TestBaselineToolExecutorForwardsDisabledGroups:

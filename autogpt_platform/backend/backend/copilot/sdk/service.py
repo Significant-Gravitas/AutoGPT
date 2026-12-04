@@ -2008,6 +2008,7 @@ async def _apply_building_mode_restart(
     log_prefix: str,
     provider_supplement: str = "",
     task_supplement: str = "",
+    tasks_on: bool = False,
 ) -> StreamStatus:
     """Reconfigure *state* to relaunch the attempt with the guide in the
     system prompt, returning the status event to yield.
@@ -2041,6 +2042,7 @@ async def _apply_building_mode_restart(
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+        tasks_on=tasks_on,
     )
     # Same supplement order as the main assembly. The delegation and
     # chat-reading tools stay registered across a restart (registration happens
@@ -5343,11 +5345,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
     # Type narrowing: session is guaranteed ChatSession after the check above
     session = cast(ChatSession, session)
 
+    # Off (and the prompt and tools as they were) unless tasks are on.
+    tasks_on = await tasks_enabled(user_id)
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+        tasks_on=tasks_on,
     )
     expert_identity_validated = True
 
@@ -5789,8 +5794,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             interactive=not is_unattended_turn(),
         )
         experts_enabled = bool(user_id)
-        # Off (and the prompt and tools as they were) unless tasks are on.
-        tasks_on = await tasks_enabled(user_id)
         delegation_supplement = get_delegation_supplement() if experts_enabled else ""
         oversight_supplement = get_expert_oversight_supplement(
             experts_enabled=experts_enabled, expert_id=session.expert_id
@@ -6875,6 +6878,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     graphiti_supplement=graphiti_supplement,
                     auto_mode_supplement=auto_mode_supplement,
                     task_supplement=task_supplement,
+                    tasks_on=tasks_on,
                     use_e2b=use_e2b,
                     session_id=session_id,
                     message_id=message_id,
