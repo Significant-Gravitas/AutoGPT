@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Literal
 
+from prisma import Prisma
 from prisma.errors import RecordNotFoundError, UniqueViolationError
 from prisma.models import AuthSession, MobilePushDevice
 from prisma.types import AuthSessionWhereInput
@@ -86,46 +87,13 @@ async def _register(
     app_version: str | None,
     show_previews: bool,
 ) -> MobilePushDeviceDTO:
+    # The lock, purge, count and upsert share one transaction, so the cap
+    # holds against parallel registrations.
     async with transaction() as tx:
-        session = await AuthSession.prisma(tx).find_unique(
-            where={"id": auth_session_id}
-        )
-        if (
-            session is None
-            or session.userId != user_id
-            or session.impersonatedBy is not None
-            or session.expiresAt <= datetime.now(timezone.utc)
-        ):
-            raise ValueError("This session cannot register a device")
-
-        # Registrations for one account queue here until this transaction
-        # ends, so parallel requests cannot each count below the cap and all
-        # insert. execute_raw, not query_raw: pg_advisory_xact_lock returns
-        # void, which Prisma cannot deserialize as a result column.
-        await tx.execute_raw(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            f"mobile-push-device:{user_id}",
-        )
-
-        devices = MobilePushDevice.prisma(tx)
-        # A phone whose session ended can never receive again, so it gives up
-        # its place before the cap is counted.
-        await devices.delete_many(
-            where={
-                "userId": user_id,
-                "AuthSession": {"is_not": _deliverable_session()},
-            }
-        )
-        current = await devices.find_unique(where={"expoPushToken": expo_push_token})
-        previous_owner = current.userId if current else None
-        is_new_for_user = previous_owner != user_id
-        if (
-            is_new_for_user
-            and await devices.count(where={"userId": user_id}) >= MAX_DEVICES_PER_USER
-        ):
-            raise ValueError(f"Device limit of {MAX_DEVICES_PER_USER} per user reached")
-
-        row = await devices.upsert(
+        await _check_session(tx, user_id, auth_session_id)
+        await _lock_user_devices(tx, user_id)
+        previous_owner = await _make_room(tx, user_id, expo_push_token)
+        row = await MobilePushDevice.prisma(tx).upsert(
             where={"expoPushToken": expo_push_token},
             data={
                 "create": {
@@ -152,6 +120,48 @@ async def _register(
             f"Push device {row.id} moved from user {previous_owner} to user {user_id}"
         )
     return MobilePushDeviceDTO.from_db(row)
+
+
+async def _check_session(tx: Prisma, user_id: str, auth_session_id: str) -> None:
+    """Refuse a session that is not this user's own live, real session."""
+    session = await AuthSession.prisma(tx).find_unique(where={"id": auth_session_id})
+    if (
+        session is None
+        or session.userId != user_id
+        or session.impersonatedBy is not None
+        or session.expiresAt <= datetime.now(timezone.utc)
+    ):
+        raise ValueError("This session cannot register a device")
+
+
+async def _lock_user_devices(tx: Prisma, user_id: str) -> None:
+    """Registrations for one account queue here until the transaction ends,
+    so parallel requests cannot each count below the cap and all insert."""
+    # execute_raw, not query_raw: pg_advisory_xact_lock returns void, which
+    # Prisma cannot deserialize as a result column.
+    await tx.execute_raw(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        f"mobile-push-device:{user_id}",
+    )
+
+
+async def _make_room(tx: Prisma, user_id: str, expo_push_token: str) -> str | None:
+    """Drop the user's phones whose session ended, then refuse a phone new to
+    the user past the cap. Returns the token's current owner, if any."""
+    # A phone whose session ended can never receive again, so it gives up its
+    # place before the cap is counted.
+    devices = MobilePushDevice.prisma(tx)
+    await devices.delete_many(
+        where={"userId": user_id, "AuthSession": {"is_not": _deliverable_session()}}
+    )
+    current = await devices.find_unique(where={"expoPushToken": expo_push_token})
+    previous_owner = current.userId if current else None
+    if (
+        previous_owner != user_id
+        and await devices.count(where={"userId": user_id}) >= MAX_DEVICES_PER_USER
+    ):
+        raise ValueError(f"Device limit of {MAX_DEVICES_PER_USER} per user reached")
+    return previous_owner
 
 
 async def get_deliverable_mobile_push_devices(

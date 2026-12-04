@@ -21,3 +21,35 @@ class PushMessage(BaseModel):
     collapse_id: str | None = None
     badge: int | None = None
     time_sensitive: bool = False
+
+
+class ExpoErrorDetails(BaseModel):
+    error: str | None = None
+
+
+class ExpoResult(BaseModel):
+    """A push ticket or a delivery receipt; Expo gives both this shape."""
+
+    status: Literal["ok", "error"]
+    # Tickets only: the id to ask for the receipt by.
+    id: str | None = None
+    details: ExpoErrorDetails | None = None
+
+    @property
+    def error(self) -> str | None:
+        if self.status != "error":
+            return None
+        return (self.details.error if self.details else None) or "unknown"
+
+
+class ExpoTickets(BaseModel):
+    """Expo's answer to a send: one ticket per message, in order."""
+
+    data: list[ExpoResult]
+
+
+class ExpoReceipts(BaseModel):
+    """Expo's answer to a receipt check, keyed by ticket id. Receipts Expo has
+    not written yet are left out."""
+
+    data: dict[str, ExpoResult]

@@ -5,13 +5,14 @@ import logging
 import time
 from asyncio import sleep
 from datetime import timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 import httpx
+from pydantic import BaseModel, ValidationError
 
 from backend.data.mobile_push_device import MobilePushDeviceDTO
 from backend.data.redis_client import get_redis_async
-from backend.notifications.push.models import PushMessage
+from backend.notifications.push.models import ExpoReceipts, ExpoTickets, PushMessage
 from backend.util.clients import get_database_manager_async_client
 from backend.util.settings import Settings
 
@@ -34,6 +35,8 @@ HTTP_TIMEOUT_SECONDS = 10.0
 # Waits before the second and third attempt after a 429 or 5xx.
 RETRY_WAITS = (1, 4)
 DEVICE_NOT_REGISTERED = "DeviceNotRegistered"
+
+Answer = TypeVar("Answer", bound=BaseModel)
 
 
 async def send_to_user(user_id: str, message: PushMessage) -> int:
@@ -136,7 +139,9 @@ async def _send(user_id: str, message: PushMessage, access_token: str) -> int:
         for start in range(0, len(devices), SEND_CHUNK):
             chunk = devices[start : start + SEND_CHUNK]
             payload = [to_expo_message(message, device, user_id) for device in chunk]
-            answer = await _post(client, EXPO_SEND_URL, payload, access_token)
+            answer = await _post(
+                client, EXPO_SEND_URL, payload, access_token, ExpoTickets
+            )
             if answer is None:
                 continue
             _read_tickets(answer, chunk, accepted, dead_tokens)
@@ -148,28 +153,25 @@ async def _send(user_id: str, message: PushMessage, access_token: str) -> int:
 
 
 def _read_tickets(
-    answer: dict[str, Any],
+    answer: ExpoTickets,
     devices: list[MobilePushDeviceDTO],
     accepted: dict[str, str],
     dead_tokens: list[str],
 ) -> None:
     """Sort Expo's tickets, which come in the order the messages went, into
     accepted ticket ids (to their token) and tokens Expo says are gone."""
-    tickets = answer.get("data")
-    if not isinstance(tickets, list) or len(tickets) != len(devices):
+    if len(answer.data) != len(devices):
         logger.warning("Expo push answered without one ticket per message")
         return
-    for ticket, device in zip(tickets, devices):
+    for ticket, device in zip(answer.data, devices):
         token = device.expo_push_token
-        if ticket.get("status") == "ok" and ticket.get("id"):
-            accepted[ticket["id"]] = token
-        elif _error_of(ticket) == DEVICE_NOT_REGISTERED:
+        if ticket.status == "ok" and ticket.id:
+            accepted[ticket.id] = token
+        elif ticket.error == DEVICE_NOT_REGISTERED:
             logger.info(f"Expo push token gone, removing device {device.id}")
             dead_tokens.append(token)
         else:
-            logger.warning(
-                f"Expo refused push to device {device.id}: {_error_of(ticket)}"
-            )
+            logger.warning(f"Expo refused push to device {device.id}: {ticket.error}")
 
 
 async def _remember_tickets(accepted: dict[str, str]) -> None:
@@ -193,39 +195,37 @@ async def _check_chunk(
     phone is gone, or None when Expo did not answer."""
     members_by_ticket = {member.partition("|")[0]: member for member in members}
     answer = await _post(
-        client, EXPO_RECEIPTS_URL, {"ids": list(members_by_ticket)}, access_token
+        client,
+        EXPO_RECEIPTS_URL,
+        {"ids": list(members_by_ticket)},
+        access_token,
+        ExpoReceipts,
     )
     if answer is None:
         return None
-    receipts = answer.get("data")
-    if not isinstance(receipts, dict):
-        logger.warning("Expo receipts answered without a data object")
-        return None
     answered: list[str] = []
     dead_tokens: list[str] = []
-    for ticket_id, receipt in receipts.items():
+    for ticket_id, receipt in answer.data.items():
         member = members_by_ticket.get(ticket_id)
         if member is None:
             continue
         answered.append(member)
-        if _error_of(receipt) == DEVICE_NOT_REGISTERED:
+        if receipt.error == DEVICE_NOT_REGISTERED:
             dead_tokens.append(member.partition("|")[2])
     return answered, dead_tokens
 
 
-def _error_of(ticket_or_receipt: dict[str, Any]) -> str | None:
-    if ticket_or_receipt.get("status") != "error":
-        return None
-    details = ticket_or_receipt.get("details") or {}
-    return details.get("error") or "unknown"
-
-
 async def _post(
-    client: httpx.AsyncClient, url: str, payload: object, access_token: str
-) -> dict[str, Any] | None:
+    client: httpx.AsyncClient,
+    url: str,
+    payload: object,
+    access_token: str,
+    answer_type: type[Answer],
+) -> Answer | None:
     """POST to Expo, retrying a 429 or 5xx after each wait in RETRY_WAITS.
 
-    Returns the decoded answer, or None when Expo never accepted the request.
+    Returns the answer read as `answer_type`, or None when Expo never accepted
+    the request or answered in another shape.
     Logs only statuses and error types: the token and the text stay out.
     """
     headers = {
@@ -246,9 +246,8 @@ async def _post(
             logger.warning(f"Expo request refused with status {response.status_code}")
             return None
         try:
-            answer = response.json()
-        except ValueError:
-            logger.warning("Expo answered with a body that is not JSON")
+            return answer_type.model_validate_json(response.content)
+        except ValidationError:
+            logger.warning(f"Expo answered {url} in a shape we don't read")
             return None
-        return answer if isinstance(answer, dict) else None
     return None
