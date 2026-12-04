@@ -1,7 +1,5 @@
 """Who may answer an approval card posted in a linked chat channel."""
 
-import pytest
-
 from backend.platform_linking.cards import PostedCard, may_answer
 from backend.platform_linking.models import Platform
 

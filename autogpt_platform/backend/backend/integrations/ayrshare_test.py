@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+import logging
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.integrations import ayrshare
 from backend.integrations.ayrshare import AyrshareClient, SocialPlatform
 
 
@@ -89,14 +91,6 @@ async def test_create_post_strips_profile_key_without_mutating_base_headers(
     call = requests.post.await_args
     assert call.kwargs["headers"]["Profile-Key"] == "profile-key"
     assert "Profile-Key" not in client.headers
-
-
-import logging
-from unittest.mock import MagicMock
-
-import pytest
-
-from backend.integrations import ayrshare
 
 
 @pytest.mark.asyncio

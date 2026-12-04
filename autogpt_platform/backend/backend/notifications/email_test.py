@@ -3,8 +3,18 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from prisma.enums import NotificationType
 
+from backend.notifications import email as delivery
 from backend.notifications.email import EmailSender
+from backend.notifications.notifications import (
+    NotificationManager,
+    NotificationManagerClient,
+)
+from backend.notifications.renderer import RenderedEmail, build_urls
+from backend.util.service import get_service_client
 
 
 def _sender(response: MagicMock) -> tuple[EmailSender, AsyncMock]:
@@ -71,12 +81,13 @@ async def test_http_failure_is_a_delivery_failure() -> None:
 
 
 @pytest.mark.asyncio
-async def test_unconfigured_postmark_never_reports_success() -> None:
+async def test_unconfigured_postmark_skips_the_notification() -> None:
+    # Production refuses to start without Postmark; any other install runs
+    # without email, so a notification is skipped rather than retried and failed.
     sender, post = _sender(_response())
     sender.server_token = None
 
-    with pytest.raises(RuntimeError, match="not configured"):
-        await sender._send("to", "tag", "from", "subject", "html", "text", None)
+    await sender._send("to", "tag", "from", "subject", "html", "text", None)
 
     post.assert_not_awaited()
 
@@ -107,22 +118,7 @@ async def test_in_flight_send_observes_cancellation() -> None:
     assert cancelled.is_set()
 
 
-"""The Postmark envelope preserves sender, stream and unsubscribe semantics."""
-
-from unittest.mock import MagicMock
-
-import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from prisma.enums import NotificationType
-
-from backend.notifications import email as delivery
-from backend.notifications.notifications import (
-    NotificationManager,
-    NotificationManagerClient,
-)
-from backend.notifications.renderer import RenderedEmail, build_urls
-from backend.util.service import get_service_client
+# The Postmark envelope preserves sender, stream and unsubscribe semantics.
 
 
 def _api_sender() -> tuple[delivery.EmailSender, AsyncMock]:
