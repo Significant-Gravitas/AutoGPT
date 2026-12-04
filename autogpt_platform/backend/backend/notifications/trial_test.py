@@ -11,6 +11,7 @@ from backend.data.notifications import NotificationResult
 from backend.data.stripe_invoice_payments import PaymentFailure
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import AcceptedTrialOffer
+from backend.notifications import payment_failure_analytics
 from backend.notifications import trial as notices
 from backend.notifications.renderer import EmailUrls, render
 
@@ -404,7 +405,14 @@ async def test_only_conversion_invoice_triggers_trial_confirmation(
 
 
 @pytest.mark.asyncio
-async def test_failed_conversion_charge_hands_its_invoice_to_the_notice(trial):
+@pytest.mark.parametrize("converted", [False, True])
+async def test_failed_conversion_charge_hands_its_invoice_to_the_notice(
+    trial, converted
+):
+    """Once the trial has converted, a failed charge is a paid plan's renewal.
+    It is left to the renewal email and its own event, renewal_failed."""
+    if converted:
+        trial = trial.model_copy(update={"converted_at": datetime.now(UTC)})
     subscription = {
         "id": "sub_1",
         "customer": "cus_1",
@@ -435,10 +443,13 @@ async def test_failed_conversion_charge_hands_its_invoice_to_the_notice(trial):
         ),
         patch.object(notices, "notify_trial", AsyncMock()) as notify,
     ):
-        assert await notices.on_trial_invoice(invoice, paid=False)
-    notify.assert_awaited_once_with(
-        subscription, "payment_failed", failed_invoice=invoice
-    )
+        assert await notices.on_trial_invoice(invoice, paid=False) is not converted
+    if converted:
+        notify.assert_not_awaited()
+    else:
+        notify.assert_awaited_once_with(
+            subscription, "payment_failed", failed_invoice=invoice
+        )
 
 
 _TRIAL_PROPERTIES = (
@@ -507,9 +518,9 @@ async def test_payment_failed_event_says_why_the_charge_failed(
             "queue_notification_async",
             AsyncMock(return_value=NotificationResult(success=True)),
         ),
-        patch.object(notices, "payment_failure", read_failure),
+        patch.object(payment_failure_analytics, "payment_failure", read_failure),
         patch.object(notices, "_track_billing_event") as track,
-        caplog.at_level("WARNING", logger=notices.logger.name),
+        caplog.at_level("WARNING", logger=payment_failure_analytics.logger.name),
     ):
         assert await notices.notify_trial(raw, "payment_failed", failed_invoice=invoice)
     read_failure.assert_awaited_once_with(invoice)
