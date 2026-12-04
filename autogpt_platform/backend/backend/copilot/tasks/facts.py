@@ -16,13 +16,13 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.copilot.model import ChatMessage
+from backend.copilot.tasks.rows import ToolCall, tool_calls
 from backend.copilot.tasks.signals import (
+    FILE_TOOL,
     FILE_WRITTEN_TYPE,
     SIGN_IN_TYPES,
-    ToolCall,
     is_typed_by_customer,
     latest_todo,
-    tool_calls,
 )
 from backend.copilot.tasks.start import ChatRead
 from backend.copilot.turn_pause import pause_of
@@ -54,6 +54,8 @@ class HeldAnswer(BaseModel):
     """approved | rejected | expired | closed | unknown"""
     succeeded: bool | None = None
     """Whether an approved call worked; None on rows written before it existed."""
+    sequence: int = 0
+    """The result row's place in the chat."""
 
 
 class RowFacts(BaseModel):
@@ -65,6 +67,8 @@ class RowFacts(BaseModel):
     held: list[HeldAnswer] = Field(default_factory=list)
     files: list[ExpertTaskFile] = Field(default_factory=list)
     sign_in_needed: bool = False
+    customer_wrote_at: int | None = None
+    """The sequence of the newest row the customer typed, if any."""
     pause: str | None = None
     """The pause marker's words, when the turn paused."""
 
@@ -77,7 +81,8 @@ class TaskFacts(BaseModel):
     archived: bool
     question_open: bool
     waiting_approvals: int
-    scheduled: bool
+    scheduled: bool | None
+    """None when the check failed: unsure, so it neither sets nor ends it."""
     status: ExpertTaskStatus
     steps: list[ExpertTaskStep]
     result: ExpertTaskResult | None
@@ -103,7 +108,7 @@ async def gather_facts(
         archived=read.session.archived_at is not None,
         question_open=read.question_open,
         waiting_approvals=len(approvals & waiting_review_ids),
-        scheduled=await still_scheduled(task.user_id, links),
+        scheduled=await still_scheduled(task.user_id, task.expert_id, links),
         status=task.status,
         steps=task.steps,
         result=task.result,
@@ -124,20 +129,25 @@ def row_facts(rows: Sequence[ChatMessage], *, after_sequence: int) -> RowFacts:
         held=[answer for row in new if (answer := _held_answer(row)) is not None],
         files=_files(calls),
         sign_in_needed=_sign_in_needed(new, calls),
+        customer_wrote_at=max(
+            (row.sequence or 0 for row in new if is_typed_by_customer(row)),
+            default=None,
+        ),
         pause=pauses[-1].summary if pauses else None,
     )
 
 
-async def still_scheduled(user_id: str, links: Sequence[ExpertTaskLink]) -> bool:
+async def still_scheduled(
+    user_id: str, expert_id: str | None, links: Sequence[ExpertTaskLink]
+) -> bool | None:
     """Whether a linked routine is switched on or a linked follow-up is still
-    to run. A check that fails says yes: a task is never closed by a guess."""
-    routines = [link.ref_id for link in links if link.kind == "routine"]
+    to run, for the task of *user_id* and *expert_id*. None when the check
+    fails: unsure, so the task is neither scheduled nor finished on a guess."""
+    routines = [link for link in links if link.kind == "routine"]
     followups = {link.ref_id for link in links if link.kind == "followup"}
     try:
-        for routine_id in routines:
-            routine = await experts_db().get_routine(routine_id)
-            if routine is not None and routine.enabled:
-                return True
+        if routines and await _routine_on(user_id, expert_id, routines):
+            return True
         if not followups:
             return False
         jobs = await get_scheduler_client().get_execution_schedules(
@@ -145,8 +155,8 @@ async def still_scheduled(user_id: str, links: Sequence[ExpertTaskLink]) -> bool
         )
         return any(job.id in followups for job in jobs)
     except Exception:
-        logger.warning("Could not tell whether a task is still scheduled; yes")
-        return True
+        logger.warning("Could not tell whether a task is still scheduled")
+        return None
 
 
 def _held_answer(row: ChatMessage) -> HeldAnswer | None:
@@ -162,6 +172,7 @@ def _held_answer(row: ChatMessage) -> HeldAnswer | None:
         tool_name=str(held.get("tool_name") or ""),
         outcome=held["outcome"],
         succeeded=succeeded if isinstance(succeeded, bool) else None,
+        sequence=row.sequence or 0,
     )
 
 
@@ -170,7 +181,7 @@ def _files(calls: Sequence[ToolCall]) -> list[ExpertTaskFile]:
     for call in calls:
         result = call.result or {}
         file_id = result.get("file_id")
-        if call.result_type == FILE_WRITTEN_TYPE and isinstance(file_id, str):
+        if call.answered(FILE_TOOL, FILE_WRITTEN_TYPE) and isinstance(file_id, str):
             files[file_id] = ExpertTaskFile(
                 id=file_id, name=str(result.get("name") or file_id)
             )
@@ -185,3 +196,21 @@ def _sign_in_needed(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> b
     return not any(
         (row.sequence or 0) > max(asked) and is_typed_by_customer(row) for row in rows
     )
+
+
+async def _routine_on(
+    user_id: str, expert_id: str | None, links: Sequence[ExpertTaskLink]
+) -> bool:
+    """Whether a linked routine is switched on, read through the user's own
+    routines: the id came from a chat row, so it is never read by id alone."""
+    by_owner: dict[str | None, set[str]] = {}
+    for link in links:
+        owner = link.data.get("expert_id", expert_id)
+        by_owner.setdefault(owner if isinstance(owner, str) else None, set()).add(
+            link.ref_id
+        )
+    for owner, routine_ids in by_owner.items():
+        owned = await experts_db().list_routines(user_id, owner)
+        if any(r.enabled and r.id in routine_ids for r in owned):
+            return True
+    return False

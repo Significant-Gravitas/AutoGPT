@@ -5,11 +5,14 @@ Rules, first match wins (DESIGN section 4):
 1. the chat was archived (expert reset) -> CANCELLED;
 2. an approval of the task waits, a question is open, or a sign-in is asked
    for -> NEEDS_YOU;
-3. an approved action "may have run" -> NEEDS_YOU, never DONE by a guess;
+3. an approved action "may have run" and the customer has not written in
+   the chat since (``result.to_check``, kept across runs) -> NEEDS_YOU,
+   never DONE by a guess;
 4. the turn failed (not a Stop), or an approved action failed -> STUCK, and
    the step in progress is marked failed;
 5. the turn paused for budget -> NEEDS_YOU, naming the pause;
-6. a linked routine or follow-up is still set to run -> SCHEDULED;
+6. a linked routine or follow-up is still set to run -> SCHEDULED (when
+   that check fails, a SCHEDULED task stays so and no other task finishes);
 7. every step done and nothing open or scheduled -> DONE;
 8. otherwise WORKING ("is it finished?" is level 2's to answer).
 
@@ -84,7 +87,8 @@ def derive(facts: TaskFacts) -> Level1Decision | None:
         if rows.latest_todo is not None
         else list(facts.steps)
     )
-    status, reason, waiting_on = _status(facts, steps)
+    result = _result(facts.result, rows)
+    status, reason, waiting_on = _status(facts, steps, result)
     if status == S.STUCK:
         steps = [
             (
@@ -99,7 +103,7 @@ def derive(facts: TaskFacts) -> Level1Decision | None:
         reason=reason,
         waiting_on=waiting_on,
         steps=steps,
-        result=_result(facts.result, rows),
+        result=result,
         answered=rows.held,
     )
 
@@ -156,11 +160,10 @@ def link_states(decision: Level1Decision) -> list[LinkState]:
 
 
 def _status(
-    facts: TaskFacts, steps: Sequence[ExpertTaskStep]
+    facts: TaskFacts, steps: Sequence[ExpertTaskStep], result: ExpertTaskResult | None
 ) -> tuple[ExpertTaskStatus, str, str | None]:
-    held = facts.rows.held
-    unconfirmed = sum(a.outcome == "unknown" for a in held)
-    failed = any(_link_state(a) == "failed" for a in held)
+    to_check = result.to_check if result is not None else 0
+    failed = any(_link_state(a) == "failed" for a in facts.rows.held)
     if facts.waiting_approvals:
         n = facts.waiting_approvals
         return S.NEEDS_YOU, "approval", f"Your OK on {n} action{'s' * (n != 1)}"
@@ -168,14 +171,16 @@ def _status(
         return S.NEEDS_YOU, "question", QUESTION
     if facts.rows.sign_in_needed:
         return S.NEEDS_YOU, "sign_in", SIGN_IN
-    if unconfirmed:
-        return S.NEEDS_YOU, "unconfirmed", f"Can't confirm {unconfirmed}. Please check."
+    if to_check:
+        return S.NEEDS_YOU, "unconfirmed", f"Can't confirm {to_check}. Please check."
     if facts.outcome == "failed" or failed:
         return S.STUCK, "failed", None
     if facts.paused:
         return S.NEEDS_YOU, "paused", facts.rows.pause or PAUSED
-    if facts.scheduled:
+    if facts.scheduled or (facts.scheduled is None and facts.status == S.SCHEDULED):
         return S.SCHEDULED, "scheduled", None
+    if facts.scheduled is None:
+        return S.WORKING, "schedule_unknown", None
     if steps and all(step.state == "done" for step in steps):
         return S.DONE, "all_steps_done", None
     return S.WORKING, "working", None
@@ -211,9 +216,14 @@ def _status_events(
 
 
 def _result(before: ExpertTaskResult | None, rows: RowFacts) -> ExpertTaskResult | None:
-    if not rows.held and not rows.files:
+    wrote = rows.customer_wrote_at
+    checked = wrote is not None and before is not None and before.to_check > 0
+    if not rows.held and not rows.files and not checked:
         return before
     result = (before or ExpertTaskResult()).model_copy(deep=True)
+    if wrote is not None:
+        # They wrote after it: they know, and the task no longer waits on it.
+        result.to_check = 0
     for answer in rows.held:
         state = _link_state(answer)
         if state == "approved":
@@ -224,6 +234,7 @@ def _result(before: ExpertTaskResult | None, rows: RowFacts) -> ExpertTaskResult
             result.not_sent += 1
         elif state == "unknown":
             result.unconfirmed += 1
+            result.to_check += wrote is None or answer.sequence > wrote
     known = {file.id for file in result.files}
     result.files += [file for file in rows.files if file.id not in known]
     return result

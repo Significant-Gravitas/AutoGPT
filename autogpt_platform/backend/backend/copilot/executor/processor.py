@@ -464,6 +464,9 @@ async def _keep_tasks_after(
                 "session_id": entry.session_id,
                 "turn_id": entry.turn_id,
                 "started_at": started_at,
+                # The turn's rows are all saved by now; later ones are the
+                # next turn's, which its own keeper run reads.
+                "ended_at": datetime.now(UTC),
                 "outcome": outcome,
                 "error_message": error_message,
                 "error_code": error_code,

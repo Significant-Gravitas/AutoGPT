@@ -16,7 +16,6 @@ The fifth, a starter task or a tracked chat, is an explicit call
 (``starter.py``), not a row.
 """
 
-import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -27,6 +26,7 @@ from backend.copilot.expert_kickoff import is_expert_kickoff_message
 from backend.copilot.hidden_rows import is_hidden_from_model
 from backend.copilot.model import ChatMessage
 from backend.copilot.service import strip_injected_context_for_display
+from backend.copilot.tasks.rows import ToolCall, tool_calls
 from backend.data.expert_task_models import (
     ExpertTaskLinkDraft,
     ExpertTaskStep,
@@ -36,6 +36,9 @@ from backend.data.expert_task_models import (
 TODO_TOOL = "TodoWrite"
 HANDOFF_TOOL = "handoff_to_expert"
 DELEGATE_TOOL = "delegate_to_expert"
+ROUTINE_TOOL = "schedule_routine"
+FOLLOWUP_TOOL = "schedule_followup"
+FILE_TOOL = "write_workspace_file"
 APPROVAL_TYPE = "approval_required"
 QUESTION_TYPE = "agent_builder_clarification_needed"
 SIGN_IN_TYPES = frozenset({"need_login", "setup_requirements"})
@@ -56,36 +59,9 @@ _PROGRESS: dict[ExpertTaskStepState, int] = {
 # User rows the platform writes (gate/held.py ``is_answer_row``): an answered
 # approval's wake and its results, and a background task's follow-up.
 _ANSWER_KEYS = ("held_calls_answered", "held_call")
-# A delegation whose child chat holds no work now did not hand anything over.
-_DELEGATION_DROPPED = frozenset({"error", "cancelled"})
-
-
-class ToolCall(BaseModel):
-    """One tool call from an assistant row, with its saved answer."""
-
-    call_id: str
-    name: str
-    args: dict[str, Any] = Field(default_factory=dict)
-    sequence: int
-    answer: str | None = None
-    """The tool row's text; None when no answer was saved."""
-    result: dict[str, Any] | None = None
-    """The answer parsed as a JSON object, when it is one."""
-
-    @property
-    def result_type(self) -> str:
-        kind = (self.result or {}).get("type")
-        return kind if isinstance(kind, str) else ""
-
-    @property
-    def went_through(self) -> bool:
-        """An answer was saved and it is not an error."""
-        if self.answer is None:
-            return False
-        if self.result is None:
-            return "<tool_use_error>" not in self.answer
-        kind = self.result_type
-        return kind != "error" and not kind.endswith("_error")
+# A delegation whose work goes on after this turn; one that came back done,
+# failed or cancelled in the same turn handed nothing over.
+_DELEGATION_CONTINUES = frozenset({"running", "queued", "unconfirmed"})
 
 
 class TaskSignal(BaseModel):
@@ -110,22 +86,6 @@ def detect_signals(
         signal
         for call in tool_calls(rows)
         if call.went_through and (signal := _signal_of(call, question_open)) is not None
-    ]
-
-
-def tool_calls(rows: Sequence[ChatMessage]) -> list[ToolCall]:
-    """The tool calls made in *rows*, each with its answer when it was saved."""
-    answers = {
-        row.tool_call_id: row.content or ""
-        for row in rows
-        if row.role == "tool" and row.tool_call_id
-    }
-    return [
-        _tool_call(raw, row.sequence or 0, answers)
-        for row in rows
-        if row.role == "assistant" and row.tool_calls
-        for raw in row.tool_calls
-        if raw.get("id")
     ]
 
 
@@ -213,7 +173,7 @@ def _signal_of(call: ToolCall, question_open: bool) -> TaskSignal | None:
         return _handoff_signal(call)
     kind = call.result_type
     result = call.result or {}
-    scheduled = _schedule_link(kind, result)
+    scheduled = _schedule_link(call)
     if scheduled is not None:
         return _signal(ExpertTaskOrigin.SCHEDULE, call, scheduled)
     approval = _approval_link(call, kind, result)
@@ -249,19 +209,28 @@ def _handoff_signal(call: ToolCall) -> TaskSignal | None:
         if status != "transferred":
             return None
         return TaskSignal(**base, child_session_id=child)
-    if status in _DELEGATION_DROPPED:
+    if status not in _DELEGATION_CONTINUES:
         return None
     return TaskSignal(**base, link=ExpertTaskLinkDraft(kind="child_chat", ref_id=child))
 
 
-def _schedule_link(kind: str, result: Mapping[str, Any]) -> ExpertTaskLinkDraft | None:
-    if kind == "routine":
+def _schedule_link(call: ToolCall) -> ExpertTaskLinkDraft | None:
+    result = call.result or {}
+    if call.answered(ROUTINE_TOOL, "routine"):
         routine = result.get("routine")
         if isinstance(routine, Mapping) and routine.get("enabled") is True:
             routine_id = routine.get("id")
+            expert_id = result.get("expert_id")
             if isinstance(routine_id, str) and routine_id:
-                return ExpertTaskLinkDraft(kind="routine", ref_id=routine_id)
-    if kind == "schedule_created":
+                return ExpertTaskLinkDraft(
+                    kind="routine",
+                    ref_id=routine_id,
+                    # Whose routine: the keeper reads it back through its owner.
+                    data={
+                        "expert_id": expert_id if isinstance(expert_id, str) else None
+                    },
+                )
+    if call.answered(FOLLOWUP_TOOL, "schedule_created"):
         schedule_id = result.get("schedule_id")
         if isinstance(schedule_id, str) and schedule_id:
             return ExpertTaskLinkDraft(kind="followup", ref_id=schedule_id)
@@ -287,35 +256,6 @@ def _approval_link(
         state="waiting",
         data={"tool": tool, "headline": headline},
     )
-
-
-def _tool_call(
-    raw: Mapping[str, Any], sequence: int, answers: Mapping[str, str]
-) -> ToolCall:
-    call_id = str(raw["id"])
-    function = raw.get("function")
-    source = function if isinstance(function, Mapping) else raw
-    answer = answers.get(call_id)
-    return ToolCall(
-        call_id=call_id,
-        name=str(source.get("name") or "").strip(),
-        args=_json_object(source.get("arguments", source.get("input"))) or {},
-        sequence=sequence,
-        answer=answer,
-        result=_json_object(answer),
-    )
-
-
-def _json_object(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, Mapping):
-        return dict(value)
-    if not isinstance(value, str) or not value.lstrip().startswith("{"):
-        return None
-    try:
-        parsed = json.loads(value)
-    except ValueError:
-        return None
-    return parsed if isinstance(parsed, dict) else None
 
 
 def _ahead(

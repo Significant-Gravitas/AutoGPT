@@ -21,13 +21,16 @@ def _steps(*pairs: tuple[str, str]) -> list[ExpertTaskStep]:
     return [ExpertTaskStep.model_validate({"name": n, "state": s}) for n, s in pairs]
 
 
-def _held(outcome: str, succeeded: bool | None = None, n: int = 1) -> HeldAnswer:
+def _held(
+    outcome: str, succeeded: bool | None = None, n: int = 1, sequence: int = 0
+) -> HeldAnswer:
     return HeldAnswer(
         review_id=f"review-{n}",
         tool_call_id=f"call-{n}",
         tool_name="send_email",
         outcome=outcome,
         succeeded=succeeded,
+        sequence=sequence,
     )
 
 
@@ -95,6 +98,22 @@ TABLE = {
         "Can't confirm 1. Please check.",
     ),
     "no steps": ({"steps": []}, S.WORKING, None),
+    "schedule unknown, was scheduled": (
+        {"scheduled": None, "status": S.SCHEDULED, "steps": ALL_DONE},
+        S.SCHEDULED,
+        None,
+    ),
+    "schedule unknown": ({"scheduled": None, "steps": ALL_DONE}, S.WORKING, None),
+    "may have run in an earlier turn": (
+        {"steps": ALL_DONE, "result": ExpertTaskResult(unconfirmed=1, to_check=1)},
+        S.NEEDS_YOU,
+        "Can't confirm 1. Please check.",
+    ),
+    "checked in an earlier turn": (
+        {"steps": ALL_DONE, "result": ExpertTaskResult(unconfirmed=1)},
+        S.DONE,
+        None,
+    ),
     "the to-do list ticks the rest": (
         {"rows": {"latest_todo": ALL_DONE}},
         S.DONE,
@@ -317,3 +336,65 @@ def test_answers_and_step_moves_are_logged():
     assert "answered" in kinds and "step_changed" in kinds
     [answered] = [e for e in events if e.kind == "answered"]
     assert answered.data == {"outcome": "rejected", "tool": "send_email"}
+
+
+def test_what_may_have_run_behind_an_approval_shows_once_that_is_answered():
+    """Turn 2 parks one action that may have run while another waits for an
+    OK; turn 3 answers that OK and ticks every step. Never DONE by a guess."""
+    first = derive(_facts(waiting_approvals=1, rows={"held": [_held("unknown", n=1)]}))
+    assert first is not None
+    assert (first.status, first.waiting_on) == (S.NEEDS_YOU, "Your OK on 1 action")
+
+    second = derive(
+        _facts(
+            status=first.status,
+            waiting_on=first.waiting_on,
+            steps=first.steps,
+            result=first.result,
+            rows={
+                "held": [_held("approved", succeeded=True, n=2)],
+                "latest_todo": ALL_DONE,
+            },
+        )
+    )
+
+    assert second is not None
+    assert (second.status, second.waiting_on) == (
+        S.NEEDS_YOU,
+        "Can't confirm 1. Please check.",
+    )
+    assert second.result is not None
+    assert (second.result.sent, second.result.unconfirmed) == (1, 1)
+
+
+def test_the_customer_writing_in_the_chat_lets_the_task_finish():
+    facts = _facts(
+        status=S.NEEDS_YOU,
+        waiting_on="Can't confirm 1. Please check.",
+        steps=ALL_DONE,
+        result=ExpertTaskResult(unconfirmed=1, to_check=1),
+        rows={"customer_wrote_at": 7},
+    )
+
+    decision = derive(facts)
+
+    assert decision is not None and decision.status == S.DONE
+    assert decision.result == ExpertTaskResult(unconfirmed=1, to_check=0)
+
+
+@pytest.mark.parametrize("wrote_at, to_check", [(None, 1), (4, 1), (6, 0)])
+def test_only_what_may_have_run_since_the_customer_last_wrote_waits_on_them(
+    wrote_at, to_check
+):
+    decision = derive(
+        _facts(
+            rows={
+                "held": [_held("unknown", sequence=5)],
+                "customer_wrote_at": wrote_at,
+            }
+        )
+    )
+
+    assert decision is not None and decision.result is not None
+    assert (decision.result.unconfirmed, decision.result.to_check) == (1, to_check)
+    assert (decision.status == S.NEEDS_YOU) is bool(to_check)

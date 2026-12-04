@@ -69,6 +69,9 @@ class ExpertTaskResult(BaseModel):
     not_sent: int = 0
     failed: int = 0
     unconfirmed: int = 0
+    to_check: int = 0
+    """Of ``unconfirmed``, those since the customer last wrote in the chat:
+    the task waits on them to check until they do."""
 
 
 class ExpertTaskNextStep(BaseModel):

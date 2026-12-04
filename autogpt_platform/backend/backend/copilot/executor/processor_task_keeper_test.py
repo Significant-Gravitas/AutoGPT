@@ -131,6 +131,8 @@ async def test_the_keeper_gets_the_turns_end_after_it_is_marked_done():
         turn_end.paused,
         turn_end.scheduled,
     ) == ("user-1", "sess-1", "turn-1", "completed", False, False)
+    # Marked done first, so every row of the turn is saved by its end.
+    assert turn_end.started_at <= turn_end.ended_at
 
 
 @pytest.mark.asyncio

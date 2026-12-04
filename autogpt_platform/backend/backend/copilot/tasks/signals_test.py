@@ -12,6 +12,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     tool_row,
     user_row,
 )
+from backend.copilot.tasks.rows import tool_calls
 from backend.copilot.tasks.signals import (
     ask_text,
     detect_signals,
@@ -19,7 +20,6 @@ from backend.copilot.tasks.signals import (
     latest_todo,
     merge_steps,
     start_message,
-    tool_calls,
 )
 from backend.data.expert_task_models import ExpertTaskStep
 
@@ -91,7 +91,11 @@ def test_a_routine_switched_on_starts_a_scheduled_task_linked_to_it():
         tool_row(
             2,
             "call-r",
-            {"type": "routine", "routine": {"id": "routine-1", "enabled": True}},
+            {
+                "type": "routine",
+                "expert_id": "expert-1",
+                "routine": {"id": "routine-1", "enabled": True},
+            },
         ),
     ]
 
@@ -100,6 +104,30 @@ def test_a_routine_switched_on_starts_a_scheduled_task_linked_to_it():
     assert signal.origin == ExpertTaskOrigin.SCHEDULE
     assert signal.link is not None
     assert (signal.link.kind, signal.link.ref_id) == ("routine", "routine-1")
+    assert signal.link.data == {"expert_id": "expert-1"}
+
+
+@pytest.mark.parametrize(
+    "tool, answer",
+    [
+        (
+            "bash_exec",
+            {"type": "routine", "routine": {"id": "someone-elses", "enabled": True}},
+        ),
+        ("web_fetch", {"type": "schedule_created", "schedule_id": "job-9"}),
+        (
+            "list_routines",
+            {"type": "routine", "routine": {"id": "routine-1", "enabled": True}},
+        ),
+        ("schedule_routine", {"type": "schedule_created", "schedule_id": "job-9"}),
+    ],
+)
+def test_only_the_scheduling_tools_start_a_scheduled_task(tool, answer):
+    """Any tool can print JSON of that shape; only the tool that schedules
+    proves something was scheduled."""
+    rows = [call_row(1, "call-x", tool, {}), tool_row(2, "call-x", answer)]
+
+    assert detect_signals(rows, question_open=False) == []
 
 
 def test_a_routine_switched_off_starts_nothing():
@@ -252,6 +280,35 @@ def test_a_delegation_keeps_the_task_here_linked_to_the_child_chat():
     assert signal.child_session_id is None
     assert signal.link is not None
     assert (signal.link.kind, signal.link.ref_id) == ("child_chat", "c-2")
+
+
+@pytest.mark.parametrize("status", ["completed", "error", "cancelled"])
+def test_a_delegation_with_no_work_left_starts_nothing(status):
+    """A quick question a teammate answered in the same turn is not a task."""
+    rows = [
+        call_row(1, "call-d", "delegate_to_expert", {"prompt": "Which venue?"}),
+        tool_row(
+            2,
+            "call-d",
+            {"type": "mcp_tool_output", "status": status, "sub_session_id": "c-2"},
+        ),
+    ]
+
+    assert detect_signals(rows, question_open=False) == []
+
+
+@pytest.mark.parametrize("status", ["running", "queued", "unconfirmed"])
+def test_a_delegation_still_working_starts_a_task(status):
+    rows = [
+        call_row(1, "call-d", "delegate_to_expert", {"prompt": "Check the numbers"}),
+        tool_row(
+            2,
+            "call-d",
+            {"type": "mcp_tool_output", "status": status, "sub_session_id": "c-2"},
+        ),
+    ]
+
+    assert len(detect_signals(rows, question_open=False)) == 1
 
 
 def test_a_plain_chat_starts_nothing():

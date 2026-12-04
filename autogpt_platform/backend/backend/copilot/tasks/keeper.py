@@ -5,8 +5,10 @@ Runs once per executor turn, after the turn has left the executor
 chat's saved rows, never writes one, and never starts a turn, so the chat
 cannot change or compact because of it. Each run:
 
-1. reads the rows after the chat's reading point (at most ``_MAX_ROWS``; with
-   no task yet, only rows from this turn may start one);
+1. reads the rows after the chat's reading point up to the end of its own
+   turn (at most ``_MAX_ROWS``; a later turn's rows are left to that turn's
+   run). With no task yet only this turn's rows may start one, so it reads a
+   short tail and pages back only to where the turn started;
 2. starts a task, or ties a signal to the open one (``start.py``);
 3. for each open task: level 1 (saved facts), then the level 2 and 3 seams,
    then one write with a version check. A write that loses re-reads once; if
@@ -24,6 +26,7 @@ from datetime import UTC, datetime
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
+from backend.copilot.model import ChatMessage, ChatSessionInfo
 from backend.copilot.tasks.facts import TaskFacts, TurnOutcome, gather_facts
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.tasks.level1 import (
@@ -41,6 +44,8 @@ config = ChatConfig()
 
 # One run reads at most this many rows, newest first past the reading point.
 _MAX_ROWS = 300
+# With no task, a run reads the chat's end this many rows at a time.
+_TAIL_ROWS = 40
 
 
 class TurnEnd(BaseModel):
@@ -50,6 +55,8 @@ class TurnEnd(BaseModel):
     session_id: str
     turn_id: str
     started_at: datetime
+    ended_at: datetime
+    """When the turn ended: rows saved later belong to a newer turn."""
     outcome: TurnOutcome
     error_message: str | None = None
     error_code: str | None = None
@@ -78,29 +85,23 @@ async def keep_tasks_after_turn(turn: TurnEnd) -> None:
 async def read_chat(
     turn: TurnEnd, *, watermark: int, has_task: bool
 ) -> ChatRead | None:
-    """The rows this run reads: those after *watermark* when the chat has a
-    task, else the chat's end, of which only this turn's rows are new.
-    None when the chat is gone or not the user's."""
-    after = watermark + 1 if has_task else 0
-    page = await chat_db().get_chat_messages_paginated(
-        turn.session_id, limit=_MAX_ROWS, user_id=turn.user_id, after_sequence=after
-    )
-    if page is None:
+    """The rows this run reads, up to *turn*'s end: those after *watermark*
+    when the chat has a task, else this turn's. None when the chat is gone or
+    not the user's."""
+    saved = await (_rows_after(turn, watermark) if has_task else _turn_rows(turn))
+    if saved is None:
         return None
-    rows = page.messages
+    session, all_rows = saved
+    rows = [row for row in all_rows if _at_or_before(row, turn.ended_at)]
     last = max((row.sequence or 0 for row in rows), default=watermark)
-    fresh_from = after
+    fresh_from = watermark + 1
     if not has_task:
         fresh_from = next(
-            (
-                row.sequence or 0
-                for row in rows
-                if row.created_at is None or row.created_at >= turn.started_at
-            ),
+            (row.sequence or 0 for row in rows if _at_or_after(row, turn.started_at)),
             last + 1,
         )
     return ChatRead(
-        session=page.session, rows=rows, fresh_from=fresh_from, last_sequence=last
+        session=session, rows=rows, fresh_from=fresh_from, last_sequence=last
     )
 
 
@@ -111,34 +112,7 @@ async def keep_task(
     lost write re-read it and try once more, unless a newer run read further."""
     db = expert_tasks_db()
     for _ in range(2):
-        facts = await gather_facts(
-            read,
-            task,
-            outcome=turn.outcome,
-            paused=turn.paused,
-            waiting_review_ids=waiting_review_ids,
-        )
-        decision = await _with_words(
-            task, facts, await _with_jev(task, facts, derive(facts))
-        )
-        if decision is None:
-            return
-        changes, events = task_changes(
-            facts,
-            decision,
-            turn_id=turn.turn_id,
-            last_sequence=max(read.last_sequence, task.last_sequence),
-            now=datetime.now(UTC),
-        )
-        written = await db.update_expert_task(
-            task.id,
-            task.user_id,
-            expected_version=task.version,
-            changes=changes,
-            events=events,
-        )
-        if written is not None:
-            await _set_link_states(written, decision)
+        if await _decide_and_write(turn, read, task, waiting_review_ids):
             return
         fresher = await db.get_expert_task(task.id, task.user_id)
         if fresher is None or not fresher.is_open:
@@ -168,6 +142,90 @@ async def _keep(turn: TurnEnd) -> None:
     waiting_ids = {review.node_exec_id for review in waiting}
     for task in open_tasks:
         await keep_task(turn, read, task, waiting_review_ids=waiting_ids)
+
+
+async def _decide_and_write(
+    turn: TurnEnd, read: ChatRead, task: ExpertTask, waiting_review_ids: set[str]
+) -> bool:
+    """One decision and one version-checked write. False only when another
+    run wrote the task first."""
+    facts = await gather_facts(
+        read,
+        task,
+        outcome=turn.outcome,
+        paused=turn.paused,
+        waiting_review_ids=waiting_review_ids,
+    )
+    decision = await _with_words(
+        task, facts, await _with_jev(task, facts, derive(facts))
+    )
+    if decision is None:
+        return True
+    changes, events = task_changes(
+        facts,
+        decision,
+        turn_id=turn.turn_id,
+        last_sequence=max(read.last_sequence, task.last_sequence),
+        now=datetime.now(UTC),
+    )
+    written = await expert_tasks_db().update_expert_task(
+        task.id,
+        task.user_id,
+        expected_version=task.version,
+        changes=changes,
+        events=events,
+    )
+    if written is None:
+        return False
+    await _set_link_states(written, decision)
+    return True
+
+
+async def _rows_after(
+    turn: TurnEnd, watermark: int
+) -> tuple[ChatSessionInfo, list[ChatMessage]] | None:
+    page = await chat_db().get_chat_messages_paginated(
+        turn.session_id,
+        limit=_MAX_ROWS,
+        user_id=turn.user_id,
+        after_sequence=watermark + 1,
+    )
+    return None if page is None else (page.session, page.messages)
+
+
+async def _turn_rows(turn: TurnEnd) -> tuple[ChatSessionInfo, list[ChatMessage]] | None:
+    """The chat's end back to where *turn* started: a short tail, then older
+    pages only while the oldest row read is still from this turn on."""
+    rows: list[ChatMessage] = []
+    before: int | None = None
+    while True:
+        page = await chat_db().get_chat_messages_paginated(
+            turn.session_id,
+            limit=min(_TAIL_ROWS, _MAX_ROWS - len(rows)),
+            user_id=turn.user_id,
+            after_sequence=0,
+            before_sequence=before,
+        )
+        if page is None:
+            return None
+        rows = page.messages + rows
+        oldest = page.messages[0] if page.messages else None
+        if (
+            oldest is None
+            or not page.has_more
+            or len(rows) >= _MAX_ROWS
+            or not _at_or_after(oldest, turn.started_at)
+        ):
+            return page.session, rows
+        before = oldest.sequence or 0
+
+
+def _at_or_before(row: ChatMessage, moment: datetime) -> bool:
+    return row.created_at is None or row.created_at <= moment
+
+
+def _at_or_after(row: ChatMessage, moment: datetime) -> bool:
+    return row.created_at is None or row.created_at >= moment
 
 
 async def _with_jev(

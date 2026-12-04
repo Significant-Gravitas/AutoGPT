@@ -111,7 +111,7 @@ _SIGNALS = {
                 "call-d",
                 {
                     "type": "mcp_tool_output",
-                    "status": "completed",
+                    "status": "running",
                     "sub_session_id": "c-1",
                 },
             ),

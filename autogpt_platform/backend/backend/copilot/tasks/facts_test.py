@@ -1,0 +1,163 @@
+"""The facts level 1 reads: what the new rows say, and whether a linked
+routine or follow-up is still set to run (stores mocked)."""
+
+from datetime import UTC, datetime
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from backend.copilot.tasks import facts
+from backend.copilot.tasks.chat_rows_fixtures import (
+    assistant_row,
+    call_row,
+    held_result,
+    tool_row,
+    user_row,
+)
+from backend.copilot.tasks.facts import row_facts, still_scheduled
+from backend.data.expert_task_models import (
+    ExpertTaskFile,
+    ExpertTaskLink,
+    ExpertTaskLinkKind,
+)
+
+NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+
+
+def _link(kind: ExpertTaskLinkKind, ref_id: str, **data: Any) -> ExpertTaskLink:
+    return ExpertTaskLink(
+        id=f"link-{ref_id}",
+        task_id="task-1",
+        kind=kind,
+        ref_id=ref_id,
+        tool_call_id="",
+        state=None,
+        data=data,
+        created_at=NOW,
+        updated_at=NOW,
+    )
+
+
+@pytest.fixture
+def routines(mocker):
+    """The user's routines by owner (None = the account's own)."""
+    owned: dict[str | None, list[MagicMock]] = {}
+    experts = MagicMock()
+    experts.list_routines = AsyncMock(
+        side_effect=lambda _user, owner: owned.get(owner, [])
+    )
+    mocker.patch.object(facts, "experts_db", return_value=experts)
+    return owned, experts
+
+
+@pytest.fixture
+def schedules(mocker):
+    jobs: list[MagicMock] = []
+    scheduler = MagicMock()
+    scheduler.get_execution_schedules = AsyncMock(side_effect=lambda **_: jobs)
+    mocker.patch.object(facts, "get_scheduler_client", return_value=scheduler)
+    return jobs, scheduler
+
+
+def _routine(routine_id: str, enabled: bool) -> MagicMock:
+    return MagicMock(id=routine_id, enabled=enabled)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_a_routine_counts_while_its_owner_has_it_switched_on(routines, enabled):
+    owned, experts = routines
+    owned["expert-1"] = [_routine("routine-1", enabled)]
+
+    scheduled = await still_scheduled(
+        "user-1", None, [_link("routine", "routine-1", expert_id="expert-1")]
+    )
+
+    assert scheduled is enabled
+    experts.list_routines.assert_awaited_once_with("user-1", "expert-1")
+
+
+@pytest.mark.asyncio
+async def test_a_routine_the_user_does_not_own_never_counts(routines):
+    """The routine id came from a chat row: it is only read through the
+    user's own routines, never by id alone."""
+    owned, experts = routines
+    owned["expert-1"] = [_routine("mine", True)]
+
+    scheduled = await still_scheduled(
+        "user-1", "expert-1", [_link("routine", "someone-elses")]
+    )
+
+    assert scheduled is False
+    experts.get_routine.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_link_that_names_no_owner_reads_the_tasks_expert(routines):
+    owned, experts = routines
+    owned["expert-2"] = [_routine("routine-1", True)]
+
+    assert await still_scheduled("u", "expert-2", [_link("routine", "routine-1")])
+    experts.list_routines.assert_awaited_once_with("u", "expert-2")
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_counts_while_its_schedule_is_there(routines, schedules):
+    jobs, _ = schedules
+    jobs.append(MagicMock(id="job-7"))
+
+    assert await still_scheduled("u", None, [_link("followup", "job-7")]) is True
+    assert await still_scheduled("u", None, [_link("followup", "job-8")]) is False
+
+
+@pytest.mark.asyncio
+async def test_no_link_is_not_scheduled_without_reading_anything(routines, schedules):
+    _, experts = routines
+    _, scheduler = schedules
+
+    assert await still_scheduled("u", None, []) is False
+    experts.list_routines.assert_not_called()
+    scheduler.get_execution_schedules.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["routine", "followup"])
+async def test_a_check_that_fails_is_unsure(
+    routines, schedules, failing: ExpertTaskLinkKind
+):
+    _, experts = routines
+    _, scheduler = schedules
+    experts.list_routines.side_effect = RuntimeError("down")
+    scheduler.get_execution_schedules.side_effect = RuntimeError("down")
+
+    assert await still_scheduled("u", None, [_link(failing, "x")]) is None
+
+
+def test_the_rows_say_when_the_customer_last_wrote_and_where_each_answer_is():
+    rows = [
+        user_row(1, "Send it"),
+        held_result(2, review_id="r", tool_call_id="c", outcome="unknown"),
+        user_row(3, "I checked, it went"),
+        assistant_row(4, "Thanks."),
+    ]
+
+    found = row_facts(rows, after_sequence=0)
+
+    assert found.customer_wrote_at == 3
+    assert [(a.outcome, a.sequence) for a in found.held] == [("unknown", 2)]
+    assert row_facts(rows[3:], after_sequence=0).customer_wrote_at is None
+
+
+def test_only_the_file_tool_attaches_a_file():
+    written = {"type": "workspace_file_written", "file_id": "f-1", "name": "a.csv"}
+    rows = [
+        call_row(1, "w", "write_workspace_file", {}),
+        tool_row(2, "w", written),
+        call_row(3, "b", "bash_exec", {}),
+        tool_row(4, "b", written | {"file_id": "someone-elses"}),
+    ]
+
+    assert row_facts(rows, after_sequence=0).files == [
+        ExpertTaskFile(id="f-1", name="a.csv")
+    ]
