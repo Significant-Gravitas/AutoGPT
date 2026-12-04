@@ -8,11 +8,15 @@ from backend.data.redis_client import AsyncRedisClient, get_redis_async
 async def delete_skills_cache(user_id: str) -> int:
     owner = str(UUID(user_id))
     redis = await get_redis_async()
+    # Each organization of the account has its own keys (`:<org>` after the
+    # owner); keys written before organizations have none.
     patterns = (
         (f"copilot:skills_index:*:{owner}", 3),
-        (f"copilot:skills_index:*:{owner}:expert:*", 3),
+        (f"copilot:skills_index:*:{owner}:*", 3),
         (f"copilot:skills_heal_backoff:{owner}:expert:*", 2),
+        (f"copilot:skills_heal_backoff:v2:{owner}:*", 3),
         (f"copilot:skills_update_backoff:{owner}:*", 2),
+        (f"copilot:skills_update_backoff:v2:{owner}:*", 3),
     )
     deleted = 0
     for pattern, owner_field in patterns:

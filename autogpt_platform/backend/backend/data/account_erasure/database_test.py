@@ -10,6 +10,8 @@ from uuid import uuid4
 import pytest
 
 from backend.copilot.tools.skills import (
+    SKILLS_HEAL_BACKOFF_KEY,
+    SKILLS_UPDATE_BACKOFF_KEY,
     ParsedSkill,
     _claim_skills_cache,
     _skills_cache_key,
@@ -171,22 +173,39 @@ async def test_erasure_removes_only_its_skill_metadata_and_rebuild_claims(
     monkeypatch.setattr(
         database, "delete_skills_cache", skills_cache.delete_skills_cache
     )
+    org = "org-of-the-account"
     owned = [
         _skills_cache_key(user_id),
         _skills_cache_key(user_id, "already-deleted-expert"),
         _skills_cache_key(user_id, "rebuilding"),
+        _skills_cache_key(user_id, organization_id=org),
+        _skills_cache_key(user_id, "already-deleted-expert", organization_id=org),
         f"copilot:skills_index:v2:{user_id}",
+        f"copilot:skills_index:v3:{user_id}",
         f"copilot:skills_heal_backoff:{user_id}:expert:already-deleted-expert",
+        SKILLS_HEAL_BACKOFF_KEY.format(
+            user_id=user_id, organization_id=org, expert_id="already-deleted-expert"
+        ),
         f"copilot:skills_update_backoff:{user_id}:autopilot",
         f"copilot:skills_update_backoff:{user_id}:already-deleted-expert",
+        SKILLS_UPDATE_BACKOFF_KEY.format(
+            user_id=user_id, organization_id=org, owner="autopilot"
+        ),
     ]
     preserved = [
         _skills_cache_key(other_id),
         _skills_cache_key(other_id, "already-deleted-expert"),
         _skills_cache_key(other_id, user_id),
+        _skills_cache_key(other_id, organization_id=user_id),
         _skills_cache_key(user_id + "-other"),
         f"copilot:skills_heal_backoff:{other_id}:expert:already-deleted-expert",
+        SKILLS_HEAL_BACKOFF_KEY.format(
+            user_id=other_id, organization_id=org, expert_id=user_id
+        ),
         f"copilot:skills_update_backoff:{other_id}:autopilot",
+        SKILLS_UPDATE_BACKOFF_KEY.format(
+            user_id=other_id, organization_id=user_id, owner="autopilot"
+        ),
         f"unrelated:{user_id}",
     ]
     try:
