@@ -9,7 +9,9 @@ behind.
 
 With tasks on for the person, a chat approval an open task holds is left out:
 Otto's task email tells them about it, so the chat alert would be a second
-email for the same thing.
+email for the same thing. The keeper links an approval to its task after the
+alert was raised, so ``sync_chat_review_alert`` re-derives a chat's alert
+afterwards without ever raising it anew.
 """
 
 import logging
@@ -42,14 +44,8 @@ async def sync_awaiting_review(
     scope = f"chat {chat_session_id}" if chat_session_id else f"agent {graph_id}"
     try:
         if chat_session_id:
-            where: PendingHumanReviewWhereInput = {
-                "OR": [
-                    {"chatSessionId": chat_session_id},
-                    # Rows an older deploy wrote in the synthetic-graph shape.
-                    {"graphExecId": f"{COPILOT_SESSION_PREFIX}{chat_session_id}"},
-                ]
-            }
-            cause_key = f"awaiting_review:chat:{chat_session_id}"
+            where = _chat_reviews(chat_session_id)
+            cause_key = _chat_cause_key(chat_session_id)
             # The alert an older deploy raised for this chat, keyed as an agent.
             await alerts_db.resolve_alert_condition(
                 user_id, f"awaiting_review:{COPILOT_SESSION_PREFIX}{chat_session_id}"
@@ -59,33 +55,24 @@ async def sync_awaiting_review(
             cause_key = f"awaiting_review:{graph_id}"
         else:
             return
-        where["userId"] = user_id
-        where["status"] = ReviewStatus.WAITING
-        waiting = await PendingHumanReview.prisma().find_many(
-            where=where,
-            order={"createdAt": "asc"},
-        )
+        waiting = await _waiting(user_id, where)
         if chat_session_id:
             waiting = await _without_task_approvals(user_id, waiting)
         if not waiting:
             await alerts_db.resolve_alert_condition(user_id, cause_key)
             return
 
-        oldest = waiting[0].createdAt
         if chat_session_id:
-            agent = AUTOPILOT_NAME
-            cta_path = f"/copilot?sessionId={quote(chat_session_id)}"
+            cause = _chat_cause(chat_session_id, waiting)
         else:
             assert graph_id
             metadata = await get_graph_metadata(graph_id=graph_id)
-            agent = metadata.name if metadata else f"Workflow {graph_id[:8]}"
-            cta_path = f"/library/agents/{graph_id}/reviews"
-        cause = AwaitingReviewCause(
-            cta_path=cta_path,
-            agent=agent,
-            count=len(waiting),
-            since_label=f"{oldest.day} {oldest.strftime('%b %Y')}, {oldest.strftime('%H:%M')} UTC",
-        )
+            cause = AwaitingReviewCause(
+                cta_path=f"/library/agents/{graph_id}/reviews",
+                agent=metadata.name if metadata else f"Workflow {graph_id[:8]}",
+                count=len(waiting),
+                since_label=_since_label(waiting),
+            )
         await alerts_db.raise_alert_condition(
             user_id=user_id,
             cause=AlertCause.AWAITING_REVIEW,
@@ -100,9 +87,71 @@ async def sync_awaiting_review(
 
 
 async def sync_chat_review_alert(user_id: str, session_id: str) -> None:
-    """Re-derive one chat's awaiting-review alert; for the alert engine, which
-    reaches it over the DatabaseManager."""
-    await sync_awaiting_review(user_id, chat_session_id=session_id)
+    """Bring one chat's alert in line with the approvals no open task holds,
+    without raising it anew: resolved when none is left, its count refreshed
+    otherwise, its status and send time untouched either way, so it never
+    emails again because of this. Nothing when the chat has no live alert.
+
+    For the task keeper right after it links approvals to a task, and for the
+    alert engine and the Briefing right before they tell the person. Never
+    raises."""
+    cause_key = _chat_cause_key(session_id)
+    try:
+        waiting = await _without_task_approvals(
+            user_id, await _waiting(user_id, _chat_reviews(session_id))
+        )
+        if not waiting:
+            await alerts_db.resolve_alert_condition(user_id, cause_key)
+            return
+        await alerts_db.refresh_alert_condition_data(
+            user_id, cause_key, _chat_cause(session_id, waiting).model_dump(mode="json")
+        )
+    except Exception:
+        logger.warning(
+            f"Could not re-derive the review alert for user {user_id} chat "
+            f"{session_id}",
+            exc_info=True,
+        )
+
+
+def _chat_reviews(session_id: str) -> PendingHumanReviewWhereInput:
+    return {
+        "OR": [
+            {"chatSessionId": session_id},
+            # Rows an older deploy wrote in the synthetic-graph shape.
+            {"graphExecId": f"{COPILOT_SESSION_PREFIX}{session_id}"},
+        ]
+    }
+
+
+def _chat_cause_key(session_id: str) -> str:
+    return f"awaiting_review:chat:{session_id}"
+
+
+async def _waiting(
+    user_id: str, where: PendingHumanReviewWhereInput
+) -> list[PendingHumanReview]:
+    where["userId"] = user_id
+    where["status"] = ReviewStatus.WAITING
+    return await PendingHumanReview.prisma().find_many(
+        where=where, order={"createdAt": "asc"}
+    )
+
+
+def _chat_cause(
+    session_id: str, waiting: list[PendingHumanReview]
+) -> AwaitingReviewCause:
+    return AwaitingReviewCause(
+        cta_path=f"/copilot?sessionId={quote(session_id)}",
+        agent=AUTOPILOT_NAME,
+        count=len(waiting),
+        since_label=_since_label(waiting),
+    )
+
+
+def _since_label(waiting: list[PendingHumanReview]) -> str:
+    oldest = waiting[0].createdAt
+    return f"{oldest.day} {oldest.strftime('%b %Y')}, {oldest.strftime('%H:%M')} UTC"
 
 
 async def _without_task_approvals(

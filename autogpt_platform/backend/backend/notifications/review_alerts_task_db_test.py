@@ -4,6 +4,7 @@ tasks off the alert is what it always was. Against the real Postgres, with the
 approval links written here as the keeper will write them."""
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -132,3 +133,65 @@ async def test_with_tasks_off_the_alert_is_unchanged_and_no_task_is_read(user_id
     assert alert is not None and alert.status == AlertConditionStatus.PENDING
     assert dict(alert.data)["count"] == 1
     reads.assert_not_called()
+
+
+async def _sent_alert(user_id: str, chat: str, days_ago: int) -> None:
+    """The chat's alert as the engine leaves it once emailed, *days_ago*."""
+    await AlertCondition.prisma().update(
+        where={
+            "userId_causeKey": {
+                "userId": user_id,
+                "causeKey": f"awaiting_review:chat:{chat}",
+            }
+        },
+        data={
+            "status": AlertConditionStatus.SENT,
+            "sentAt": datetime.now(UTC) - timedelta(days=days_ago),
+        },
+    )
+
+
+async def test_the_keepers_sync_resolves_an_alert_whose_approvals_a_task_holds(
+    user_id,
+):
+    chat = await new_chat(user_id)
+    review = await _waiting_review(user_id, chat, "call-1")
+    with _tasks(on=True):
+        await review_alerts.sync_awaiting_review(user_id, chat_session_id=chat)
+    await _sent_alert(user_id, chat, days_ago=2)
+
+    await _task_holding(user_id, chat, review, "call-1", ExpertTaskStatus.NEEDS_YOU)
+    with _tasks(on=True):
+        await review_alerts.sync_chat_review_alert(user_id, chat)
+
+    alert = await _alert(user_id, chat)
+    assert alert is not None and alert.status == AlertConditionStatus.RESOLVED
+
+
+async def test_the_keepers_sync_refreshes_the_count_without_raising_anew(user_id):
+    """An alert emailed two days ago and still partly waiting is not raised
+    again (that would email it again): only its count changes."""
+    chat = await new_chat(user_id)
+    held = await _waiting_review(user_id, chat, "call-1")
+    await _waiting_review(user_id, chat, "call-2")
+    with _tasks(on=True):
+        await review_alerts.sync_awaiting_review(user_id, chat_session_id=chat)
+    await _sent_alert(user_id, chat, days_ago=2)
+
+    await _task_holding(user_id, chat, held, "call-1", ExpertTaskStatus.NEEDS_YOU)
+    with _tasks(on=True):
+        await review_alerts.sync_chat_review_alert(user_id, chat)
+
+    alert = await _alert(user_id, chat)
+    assert alert is not None and alert.status == AlertConditionStatus.SENT
+    assert dict(alert.data)["count"] == 1
+
+
+async def test_the_keepers_sync_raises_nothing_for_a_chat_with_no_alert(user_id):
+    chat = await new_chat(user_id)
+    await _waiting_review(user_id, chat, "call-1")
+
+    with _tasks(on=True):
+        await review_alerts.sync_chat_review_alert(user_id, chat)
+
+    assert await _alert(user_id, chat) is None

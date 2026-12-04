@@ -30,7 +30,7 @@ from backend.notifications.alert_causes import (
     parse_cause,
     parse_schedule_skipped_key,
 )
-from backend.notifications.task_review_alerts import without_task_held_reviews
+from backend.notifications.task_review_alerts import rederive_task_held_reviews
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.logging import TruncatedLogger
 from backend.util.settings import Settings
@@ -111,9 +111,10 @@ async def build_alert_email(user_id: str, alerts_enabled: bool) -> BuiltAlert | 
     if not pending:
         return None
     # An approval a task now holds is the task email's to tell.
-    pending = await without_task_held_reviews(user_id, pending)
-    if not pending:
-        return None
+    if await rederive_task_held_reviews(user_id, pending):
+        pending = await _db().get_pending_alert_conditions(user_id)
+        if not pending:
+            return None
 
     if not alerts_enabled:
         await _db().mark_alert_conditions_deferred([row.id for row in pending])

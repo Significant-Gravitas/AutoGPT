@@ -1,5 +1,6 @@
-"""Right before an alert email, a chat review alert is re-derived for an
-account with tasks on, so an approval its task now holds is not emailed twice."""
+"""Right before an alert email or a Briefing, a chat review alert is
+re-derived for an account with tasks on, so an approval its task now holds is
+not told about twice."""
 
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -30,11 +31,8 @@ WORKFLOW_REVIEW = _row(AlertCause.AWAITING_REVIEW, "awaiting_review:graph-1")
 AUTH = _row(AlertCause.AUTH_EXPIRED, "auth_expired:gmail")
 
 
-def _patched(tasks_on: bool, reread: list[AlertConditionDTO]):
-    db = MagicMock(
-        sync_chat_review_alert=AsyncMock(),
-        get_pending_alert_conditions=AsyncMock(return_value=reread),
-    )
+def _patched(tasks_on: bool):
+    db = MagicMock(sync_chat_review_alert=AsyncMock())
     switch = AsyncMock(return_value=tasks_on)
     return (
         db,
@@ -47,41 +45,40 @@ def _patched(tasks_on: bool, reread: list[AlertConditionDTO]):
 
 
 @pytest.mark.asyncio
-async def test_with_tasks_on_chat_review_alerts_are_rederived_and_reread():
-    db, _, client, switch = _patched(tasks_on=True, reread=[AUTH])
+async def test_with_tasks_on_each_chat_review_alert_is_rederived():
+    db, _, client, switch = _patched(tasks_on=True)
 
     with client, switch:
-        kept = await task_review_alerts.without_task_held_reviews(
+        rederived = await task_review_alerts.rederive_task_held_reviews(
             "u1", [CHAT_REVIEW, AUTH]
         )
 
+    assert rederived is True
     db.sync_chat_review_alert.assert_awaited_once_with("u1", "s1")
-    assert kept == [AUTH]
 
 
 @pytest.mark.asyncio
-async def test_with_tasks_off_the_alerts_go_out_as_they_were():
-    db, _, client, switch = _patched(tasks_on=False, reread=[])
+async def test_with_tasks_off_nothing_is_rederived():
+    db, _, client, switch = _patched(tasks_on=False)
 
     with client, switch:
-        kept = await task_review_alerts.without_task_held_reviews(
+        rederived = await task_review_alerts.rederive_task_held_reviews(
             "u1", [CHAT_REVIEW, AUTH]
         )
 
-    assert kept == [CHAT_REVIEW, AUTH]
+    assert rederived is False
     db.sync_chat_review_alert.assert_not_awaited()
-    db.get_pending_alert_conditions.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_without_a_chat_review_alert_the_switch_is_not_even_read():
-    db, switch_mock, client, switch = _patched(tasks_on=True, reread=[])
+    db, switch_mock, client, switch = _patched(tasks_on=True)
 
     with client, switch:
-        kept = await task_review_alerts.without_task_held_reviews(
+        rederived = await task_review_alerts.rederive_task_held_reviews(
             "u1", [WORKFLOW_REVIEW, AUTH]
         )
 
-    assert kept == [WORKFLOW_REVIEW, AUTH]
+    assert rederived is False
     switch_mock.assert_not_awaited()
     db.sync_chat_review_alert.assert_not_awaited()

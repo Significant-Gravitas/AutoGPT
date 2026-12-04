@@ -331,15 +331,16 @@ async def test_an_alert_whose_approvals_a_task_now_holds_is_not_emailed():
     pending alerts again once each chat's review alert is re-derived."""
     pending = [_condition(AlertCause.AUTH_EXPIRED, AUTH)]
     client = make_db_client(
-        get_pending_alert_conditions=AsyncMock(return_value=pending)
+        get_pending_alert_conditions=AsyncMock(side_effect=[pending, []])
     )
     with patch("backend.notifications.alerts._db", return_value=client), patch(
-        "backend.notifications.alerts.without_task_held_reviews",
-        AsyncMock(return_value=[]),
+        "backend.notifications.alerts.rederive_task_held_reviews",
+        AsyncMock(return_value=True),
     ) as rederive:
         assert await build_alert_email(USER, alerts_enabled=True) is None
 
     rederive.assert_awaited_once_with(USER, pending)
+    assert client.get_pending_alert_conditions.await_count == 2
 
 
 @pytest.mark.asyncio
