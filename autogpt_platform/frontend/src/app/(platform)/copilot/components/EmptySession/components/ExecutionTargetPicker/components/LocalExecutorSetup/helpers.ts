@@ -23,7 +23,7 @@ export function isComputerSystem(value: string): value is ComputerSystem {
   return COMPUTER_SYSTEMS.some((system) => system === value);
 }
 
-// The card opens on the steps for the computer it is read on. A phone or a
+// The card opens on the tab for the computer it is read on. A phone or a
 // tablet is not the computer to connect, and says nothing about which is.
 export function computerSystemFrom(userAgent: string): ComputerSystem {
   if (/Android|iPhone|iPad|iPod/i.test(userAgent)) return "windows";
@@ -49,13 +49,12 @@ function windowsSettingsCommand(lines: string[]) {
 
 // A script piped to a shell is only as sound as the connection it came over,
 // and the executor refuses to sign in over plain HTTP to another computer.
-function installCommandsFrom(frontendOrigin: string) {
+function installCommandsFrom(frontendOrigin: string, connect: string) {
   const page = new URL(frontendOrigin);
   if (page.protocol !== "https:" && !LOOPBACK_HOSTS.includes(page.hostname)) {
     return null;
   }
   const script = new URL("/local-pc/install.sh", page).toString();
-  const powerShellScript = new URL("/local-pc/install.ps1", page).toString();
   // -L follows a redirect to plain HTTP too, unless curl is held to HTTPS.
   // Over plain HTTP from this computer it can't be, so it follows none:
   // --max-redirs 0 fails at a redirect, where leaving -L out would pipe the
@@ -64,12 +63,10 @@ function installCommandsFrom(frontendOrigin: string) {
     page.protocol === "https:"
       ? "curl --proto '=https' --tlsv1.2 -fsSL"
       : "curl -fsSL --max-redirs 0";
-  // Windows PowerShell follows a redirect to plain HTTP, and irm has no way
-  // to hold it to HTTPS: the deployment serves the script itself, so none is
-  // followed.
+  // `sh -s --` hands what follows to the script, which installs and then
+  // connects: signs in, starts, and sets itself to start at login.
   return {
-    unix: `${curl} ${shellArgument(script)} | sh`,
-    powerShell: `irm -MaximumRedirection 0 ${shellArgument(powerShellScript)} | iex`,
+    unix: `${curl} ${shellArgument(script)} | sh -s -- ${connect}`,
   };
 }
 
@@ -85,28 +82,31 @@ export function localExecutorDeployment(
   backend.hash = "";
   const platformURL = backend.toString().replace(/\/$/, "");
   const oauthURL = new URL("/auth", frontendOrigin).toString();
-
-  // The executor binds stored credentials to both URLs, so `start` must name
-  // the same deployment `auth` signed in to, or it finds no credentials.
-  const deploymentArguments = `--platform-url ${shellArgument(platformURL)} --platform-oauth-url ${shellArgument(oauthURL)}`;
-  const settings = [
-    `platform_url = ${JSON.stringify(platformURL)}`,
-    `platform_oauth_url = ${JSON.stringify(oauthURL)}`,
-  ];
+  // With no address named, AutoGPT on a computer connects to the hosted one:
+  // only there does the app find this deployment by itself, and the command
+  // need not name it.
+  const isWhereTheAppConnects =
+    platformURL === HOSTED_PLATFORM_URL && oauthURL === HOSTED_OAUTH_URL;
 
   return {
     platformURL,
-    // The app a person downloads is given no arguments: it finds this
-    // AutoGPT by itself only where this is the one it connects to anyway.
-    isWhereTheAppConnects:
-      platformURL === HOSTED_PLATFORM_URL && oauthURL === HOSTED_OAUTH_URL,
-    windowsSettingsCommand: windowsSettingsCommand(settings),
-    installCommands: installCommandsFrom(frontendOrigin),
-    authCommand: `autogpt-shim ${deploymentArguments} auth`,
-    startCommand: `autogpt-shim ${deploymentArguments} start`,
-    config: settings.join("\n"),
+    isWhereTheAppConnects,
+    windowsSettingsCommand: windowsSettingsCommand([
+      `platform_url = ${JSON.stringify(platformURL)}`,
+      `platform_oauth_url = ${JSON.stringify(oauthURL)}`,
+    ]),
+    installCommands: installCommandsFrom(
+      frontendOrigin,
+      isWhereTheAppConnects
+        ? "connect"
+        : `connect --platform-url ${shellArgument(platformURL)} --platform-oauth-url ${shellArgument(oauthURL)}`,
+    ),
   };
 }
+
+export type LocalExecutorDeployment = ReturnType<
+  typeof localExecutorDeployment
+>;
 
 export async function fetchWindowsApp(signal: AbortSignal) {
   const response = await fetch(WINDOWS_APP_STATUS_PATH, { signal });
