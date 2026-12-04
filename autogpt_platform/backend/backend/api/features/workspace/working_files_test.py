@@ -20,6 +20,7 @@ from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.workspace.routes import list_workspace_files
 from backend.blocks.airtable.bases import AirtableListBasesBlock
 from backend.blocks.airtable.schema import AirtableCreateTableBlock
+from backend.copilot.db import create_chat_session
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.agent_json_input import write_agent_json_to_workspace
 from backend.copilot.tools.base import _persist_and_summarize, _record_activity
@@ -45,7 +46,7 @@ async def test_files_and_home_show_the_deliverables_not_the_working_files(
     server: SpinTestServer,
 ):
     user_id = await _user()
-    session = make_session(user_id)
+    session = await _stored_session(user_id)
     started = datetime.now(UTC) - timedelta(minutes=1)
 
     # Otto's working files, each by the code that writes it.
@@ -114,7 +115,10 @@ async def test_files_and_home_show_the_deliverables_not_the_working_files(
     )
 
     # Home: the sticker and the Airtable actions, named as a person reads them.
-    events = await _get_work_events(user_id=user_id, since=started)
+    # The user's own Home, the only one their activity log shows on.
+    events = await _get_work_events(
+        user_id=user_id, since=started, personal_workspace=True
+    )
     work = compose_recent_work(
         now=datetime.now(UTC),
         executions=[],
@@ -193,6 +197,17 @@ async def _user() -> str:
         }
     )
     return user.id
+
+
+async def _stored_session(user_id: str):
+    """Otto's chat in the user's own workspace, their personal organization's
+    default team, stored: the workspace reads a session's scope from its row."""
+    org_id, team_id = await get_user_default_team(user_id)
+    session = make_session(user_id, organization_id=org_id, team_id=team_id)
+    await create_chat_session(
+        session.session_id, user_id, organization_id=org_id, team_id=team_id
+    )
+    return session
 
 
 async def _write(user_id: str, session, **kwargs) -> None:

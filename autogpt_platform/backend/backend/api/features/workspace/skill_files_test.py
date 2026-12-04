@@ -9,15 +9,18 @@ the Files page calls.
 
 import uuid
 from pathlib import Path
-from unittest.mock import patch
 
 import prisma
 import pytest
+from autogpt_libs.auth.models import RequestContext
 
+from backend.api.features.orgs.db import get_user_default_team
+from backend.api.features.search.content_handlers import WorkspaceFileHandler
 from backend.api.features.workspace.routes import (
     get_storage_usage,
     list_workspace_files,
 )
+from backend.copilot.db import create_chat_session
 from backend.copilot.tools._test_data import make_session
 from backend.copilot.tools.workspace_files import WriteWorkspaceFileTool
 from backend.data.user import get_or_create_user
@@ -42,49 +45,54 @@ async def test_files_lists_the_deliverable_not_the_skills_hiring_installed(
     server: SpinTestServer,
 ):
     user_id = await _user()
+    org_id, team_id = await get_user_default_team(user_id)
     workspace = await get_or_create_workspace(user_id)
-    manager = WorkspaceManager(user_id, workspace.id)
+    # The user's own workspace: their personal organization's default team.
+    manager = WorkspaceManager(
+        user_id, workspace.id, organization_id=org_id, team_id=team_id
+    )
     folder = f"/experts/{uuid.uuid4()}/skills/copywriting"
 
-    with patch(
-        "backend.api.features.workspace.embeddings.schedule_workspace_file_embedding"
-    ) as indexed:
-        # The package hiring installs for the expert, as one change.
-        await manager.write_skill_package(
-            root=SkillPackageFile(
-                path=f"{folder}/SKILL.md",
-                content=_SKILL_MD,
-                mime_type="text/markdown",
-                metadata={"kind": "copilot_skill", "skill_origin": "marketplace"},
+    # The package hiring installs for the expert, as one change.
+    await manager.write_skill_package(
+        root=SkillPackageFile(
+            path=f"{folder}/SKILL.md",
+            content=_SKILL_MD,
+            mime_type="text/markdown",
+            metadata={"kind": "copilot_skill", "skill_origin": "marketplace"},
+        ),
+        files=[
+            SkillPackageFile(path=f"{folder}/LICENSE", content=_LICENSE),
+            SkillPackageFile(
+                path=f"{folder}/references/sendgrid.md", content=_SENDGRID
             ),
-            files=[
-                SkillPackageFile(path=f"{folder}/LICENSE", content=_LICENSE),
-                SkillPackageFile(
-                    path=f"{folder}/references/sendgrid.md", content=_SENDGRID
-                ),
-            ],
-            removed_paths=[],
-        )
-        # One of the account's own skills, saved a file at a time.
-        await manager.write_file(
-            _OWN_SKILL, "SKILL.md", path="/skills/launch-notes/SKILL.md"
-        )
-        # What the expert made for the user.
-        session = make_session(user_id)
-        await WriteWorkspaceFileTool()._execute(
-            user_id=user_id,
-            session=session,
-            filename="dewleaf-launch-brief.md",
-            content=_BRIEF,
-        )
+        ],
+        removed_paths=[],
+    )
+    # One of the account's own skills, saved a file at a time.
+    await manager.write_file(
+        _OWN_SKILL, "SKILL.md", path="/skills/launch-notes/SKILL.md"
+    )
+    # What the expert made for the user, in a chat stored in that workspace.
+    session = make_session(user_id, organization_id=org_id, team_id=team_id)
+    await create_chat_session(
+        session.session_id, user_id, organization_id=org_id, team_id=team_id
+    )
+    await WriteWorkspaceFileTool()._execute(
+        user_id=user_id,
+        session=session,
+        filename="dewleaf-launch-brief.md",
+        content=_BRIEF,
+    )
 
     # Files: the deliverable, and nothing the skills registry wrote.
     assert [f.name for f in await _list_files(user_id)] == ["dewleaf-launch-brief.md"]
     assert [f.name for f in await _list_files(user_id, origin="generated")] == [
         "dewleaf-launch-brief.md"
     ]
-    # Global search finds the deliverable only.
-    assert [call.kwargs["name"] for call in indexed.call_args_list] == [
+    # Global search indexes the deliverable only: its backfill skips the rest.
+    pending = await WorkspaceFileHandler().get_missing_items(batch_size=10_000)
+    assert [i.metadata["name"] for i in pending if i.user_id == user_id] == [
         "dewleaf-launch-brief.md"
     ]
 
@@ -104,7 +112,7 @@ async def test_files_lists_the_deliverable_not_the_skills_hiring_installed(
 
     # Storage: the skills' bytes are named apart from the user's files.
     skills_bytes = len(_SKILL_MD) + len(_LICENSE) + len(_SENDGRID) + len(_OWN_SKILL)
-    usage = await get_storage_usage(user_id=user_id)
+    usage = await get_storage_usage(ctx=await _ctx(user_id))
     assert usage.file_count == 1
     assert usage.internal_bytes == skills_bytes
     assert usage.used_bytes == skills_bytes + len(_BRIEF)
@@ -194,8 +202,25 @@ async def _list_files(user_id: str, **filters):
         include_internal=False,
     )
     params.update(filters)
-    response = await list_workspace_files(user_id=user_id, **params)
+    response = await list_workspace_files(ctx=await _ctx(user_id), **params)
     return response.files
+
+
+async def _ctx(user_id: str) -> RequestContext:
+    """As the Files page calls the routes: in the user's own workspace."""
+    org_id, team_id = await get_user_default_team(user_id)
+    assert org_id is not None
+    return RequestContext(
+        user_id=user_id,
+        org_id=org_id,
+        team_id=team_id,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
 
 
 async def _run_backfill(workspace_id: str) -> None:

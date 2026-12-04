@@ -10,6 +10,7 @@ import aiohttp
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth.models import RequestContext
 from multidict import CIMultiDict, CIMultiDictProxy
 from prisma.errors import UniqueViolationError
 from yarl import URL
@@ -592,7 +593,7 @@ class _FilesOverSkills(_FakeWorkspaceManager):
         await super().delete_file(file_id)
         return found is not None
 
-    async def rename(self, file_id, workspace_id, name):
+    async def rename(self, file_id, workspace_id, name, **_scope):
         file = await self.get_file_info(file_id)
         assert file is not None
         path = posixpath.join(posixpath.dirname(file.path), name)
@@ -602,6 +603,29 @@ class _FilesOverSkills(_FakeWorkspaceManager):
 
 
 _EXPERT_SKILL = "/experts/expert-1/skills/brief/SKILL.md"
+
+
+def _personal_ctx(user_id: str = "u-1") -> RequestContext:
+    """The owner acting in their personal scope, which the routes take whole."""
+    return RequestContext(
+        user_id=user_id,
+        org_id=None,
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
+def _reads_file(mocker, file: WorkspaceFile | None) -> None:
+    """The routes read the file through their scoped WorkspaceManager first."""
+    mocker.patch(
+        f"{_ROUTES}.WorkspaceManager",
+        return_value=MagicMock(get_file_info=AsyncMock(return_value=file)),
+    )
 
 
 def _files_page_over_skills():
@@ -624,7 +648,7 @@ async def test_deleting_a_skill_file_reaches_the_owners_cached_skill_index():
         patch(f"{_ROUTES}.WorkspaceManager", return_value=files),
     ):
         assert [s.name for s in await list_user_skills("u-1", "expert-1")] == ["brief"]
-        await delete_workspace_file(user_id="u-1", file_id=f"id-{_EXPERT_SKILL}")
+        await delete_workspace_file(ctx=_personal_ctx(), file_id=f"id-{_EXPERT_SKILL}")
 
         assert await list_user_skills("u-1", "expert-1") == []
 
@@ -650,7 +674,9 @@ async def test_a_deleted_skill_file_leaves_the_index_when_cleanup_fails(error):
         with patch.object(files, "delete_file", delete_then_fail), pytest.raises(
             type(error)
         ):
-            await delete_workspace_file(user_id="u-1", file_id=f"id-{_EXPERT_SKILL}")
+            await delete_workspace_file(
+                ctx=_personal_ctx(), file_id=f"id-{_EXPERT_SKILL}"
+            )
 
         assert _EXPERT_SKILL not in files.files
         assert await list_user_skills("u-1", "expert-1") == []
@@ -665,15 +691,12 @@ async def test_renaming_a_skill_file_reaches_the_owners_cached_skill_index():
         patch(
             f"{_ROUTES}.get_workspace", new=AsyncMock(return_value=_make_workspace())
         ),
-        patch(
-            f"{_ROUTES}.get_workspace_file",
-            AsyncMock(return_value=_make_file(path=_EXPERT_SKILL)),
-        ),
+        patch(f"{_ROUTES}.WorkspaceManager", return_value=files),
         patch(f"{_ROUTES}.rename_workspace_file", new=files.rename),
     ):
         assert [s.name for s in await list_user_skills("u-1", "expert-1")] == ["brief"]
         await rename_workspace_file_route(
-            user_id="u-1",
+            ctx=_personal_ctx(),
             file_id=f"id-{_EXPERT_SKILL}",
             payload=RenameFileRequest(name="notes.md"),
         )
@@ -1449,10 +1472,7 @@ def test_download_file_sends_a_local_file_in_full(mocker, tmp_path):
         "backend.api.features.workspace.routes.get_workspace",
         return_value=_make_workspace(),
     )
-    mocker.patch(
-        "backend.api.features.workspace.routes.get_workspace_file",
-        return_value=_make_file(storage_path="local://ws-001/file-001/a.bin"),
-    )
+    _reads_file(mocker, _make_file(storage_path="local://ws-001/file-001/a.bin"))
     mocker.patch(
         "backend.api.features.workspace.routes.get_workspace_storage",
         return_value=LocalWorkspaceStorage(str(tmp_path)),
@@ -1681,9 +1701,7 @@ def _unique_violation() -> UniqueViolationError:
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
 @patch("backend.api.features.workspace.routes.get_workspace")
 def test_rename_file_success(mock_get_workspace, mock_rename, mock_expert_ids, mocker):
-    mocker.patch(
-        f"{_ROUTES}.get_workspace_file", new=AsyncMock(return_value=_make_file())
-    )
+    _reads_file(mocker, _make_file())
     mock_get_workspace.return_value = _make_workspace()
     mock_rename.return_value = _make_file(
         id="f1", name="plan.md", path="/sessions/sess-a/plan.md"
@@ -1704,7 +1722,7 @@ def test_rename_file_success(mock_get_workspace, mock_rename, mock_expert_ids, m
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
 @patch("backend.api.features.workspace.routes.get_workspace")
 def test_rename_file_not_found(mock_get_workspace, mock_rename, mocker):
-    mocker.patch(f"{_ROUTES}.get_workspace_file", new=AsyncMock(return_value=None))
+    _reads_file(mocker, None)
     mock_get_workspace.return_value = _make_workspace()
     mock_rename.return_value = None
 
@@ -1716,9 +1734,7 @@ def test_rename_file_not_found(mock_get_workspace, mock_rename, mocker):
 @patch("backend.api.features.workspace.routes.rename_workspace_file")
 @patch("backend.api.features.workspace.routes.get_workspace")
 def test_rename_file_conflict(mock_get_workspace, mock_rename, mocker):
-    mocker.patch(
-        f"{_ROUTES}.get_workspace_file", new=AsyncMock(return_value=_make_file())
-    )
+    _reads_file(mocker, _make_file())
     mock_get_workspace.return_value = _make_workspace()
     mock_rename.side_effect = _unique_violation()
 
@@ -1741,9 +1757,7 @@ def test_rename_file_rejects_bad_names(mock_get_workspace, mock_rename, name):
 def test_rename_file_reports_skill_capacity_conflict(
     mock_get_workspace, mock_rename, mocker
 ):
-    mocker.patch(
-        f"{_ROUTES}.get_workspace_file", new=AsyncMock(return_value=_make_file())
-    )
+    _reads_file(mocker, _make_file())
     mock_get_workspace.return_value = _make_workspace()
     mock_rename.side_effect = SkillLimitError("Skill limit reached (150 saved skills).")
     response = client.patch("/files/f1", json={"name": "SKILL.md"})
