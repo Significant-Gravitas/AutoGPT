@@ -67,6 +67,8 @@
   "delete_content_embedding": "delete_content_embedding",
   "delete_expired_ip_events": "delete_expired_ip_events",
   "delete_folder": "delete_folder",
+  "delete_mobile_push_device": "delete_mobile_push_device",
+  "delete_mobile_push_devices_by_token": "delete_mobile_push_devices_by_token",
   "delete_old_dream_passes": "delete_old_dream_passes",
   "delete_preset_with_webhook_cleanup": "delete_preset_with_webhook_cleanup",
   "delete_push_subscription": "delete_push_subscription",
@@ -98,6 +100,7 @@
   "get_active_versions": "get_active_versions",
   "get_agent": "get_agent",
   "get_agent_period_stats": "get_agent_period_stats",
+  "get_alert_condition": "get_alert_condition",
   "get_auth_user_flag_fields": "get_auth_user_flag_fields",
   "get_autopilot_mode": "get_autopilot_mode",
   "get_available_graph": "get_available_graph",
@@ -120,6 +123,7 @@
   "get_content_embedding": "get_content_embedding",
   "get_copied_graph_ids": "get_copied_graph_ids",
   "get_credits": "get_credits",
+  "get_deliverable_mobile_push_devices": "get_deliverable_mobile_push_devices",
   "get_dream_pass": "get_dream_pass",
   "get_dream_pass_for_user": "get_dream_pass_for_user",
   "get_execution_kv_data": "get_execution_kv_data",
@@ -288,6 +292,7 @@
   "record_subscription_trial_cost": "record_subscription_trial_cost",
   "record_use_event": "record_use_event",
   "refresh_server_link_name": "refresh_server_link_name",
+  "register_mobile_push_device": "register_mobile_push_device",
   "release_abandoned_background_turn": "release_abandoned_background_turn",
   "release_deleted_background_turn": "release_deleted_background_turn",
   "release_review_claim": "release_review_claim",
@@ -1004,6 +1009,19 @@
    ],
    "returns": "None"
   },
+  "delete_mobile_push_device": {
+   "params": [
+    "user_id: str",
+    "expo_push_token: str"
+   ],
+   "returns": "None"
+  },
+  "delete_mobile_push_devices_by_token": {
+   "params": [
+    "dead: list[backend.data.mobile_push_device.DeadPushToken]"
+   ],
+   "returns": "int"
+  },
   "delete_old_dream_passes": {
    "params": [
     "created_before: datetime.datetime",
@@ -1257,6 +1275,13 @@
    ],
    "returns": "list[backend.data.briefing_data.AgentPeriodStats]"
   },
+  "get_alert_condition": {
+   "params": [
+    "user_id: str",
+    "cause_key: str"
+   ],
+   "returns": "backend.data.alerts.AlertConditionDTO | None"
+  },
   "get_auth_user_flag_fields": {
    "params": [
     "user_id: str"
@@ -1410,6 +1435,12 @@
     "user_id: str"
    ],
    "returns": "int"
+  },
+  "get_deliverable_mobile_push_devices": {
+   "params": [
+    "user_id: str"
+   ],
+   "returns": "list[backend.data.mobile_push_device.MobilePushDeviceDTO]"
   },
   "get_dream_pass": {
    "params": [
@@ -2759,6 +2790,17 @@
    ],
    "returns": "None"
   },
+  "register_mobile_push_device": {
+   "params": [
+    "user_id: str",
+    "auth_session_id: str",
+    "expo_push_token: str",
+    "platform: Literal['ios', 'android']",
+    "app_version: str | None",
+    "show_previews: bool"
+   ],
+   "returns": "backend.data.mobile_push_device.MobilePushDeviceDTO"
+  },
   "release_abandoned_background_turn": {
    "params": [
     "task: backend.copilot.background_task.BackgroundTask",
@@ -3523,6 +3565,7 @@
   "create_activity_event": "create_activity_event",
   "create_briefing": "create_briefing",
   "get_accuracy_trends_and_alerts": "get_accuracy_trends_and_alerts",
+  "get_alert_condition": "get_alert_condition",
   "get_block_error_stats": "get_block_error_stats",
   "get_blocks_needing_optimization": "get_blocks_needing_optimization",
   "get_briefing_for_date": "get_briefing_for_date",
