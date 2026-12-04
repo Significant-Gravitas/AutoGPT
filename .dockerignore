@@ -10,6 +10,9 @@
 # Platform - Backend
 !autogpt_platform/backend/
 
+# Platform - Skills catalog (marketplace skills and the expert roster)
+!autogpt_platform/catalog/
+
 # Platform - Frontend
 !autogpt_platform/frontend/
 
