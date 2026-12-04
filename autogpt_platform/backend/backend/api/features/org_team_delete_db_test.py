@@ -24,9 +24,11 @@ from backend.util.test import SpinTestServer
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_deleted_private_teams_agents_and_runs_stay_with_their_authors(
+async def test_a_deleted_private_teams_agents_and_runs_stay_in_it(
     people: tuple[str, str, str],
 ):
+    """They keep their team, so the delete widens them to no one, their
+    author included: a team's rows are reached only through the team."""
     author, teammate, outsider = people
     org = await orgs_db.create_org("Team Delete", f"td-{uuid.uuid4().hex[:12]}", author)
     for user_id in (teammate, outsider):
@@ -40,6 +42,17 @@ async def test_a_deleted_private_teams_agents_and_runs_stay_with_their_authors(
         author,
         organization_id=org.id,
         team_id=team.id,
+    )
+    # A run is only created for a workflow in its author's library.
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": author,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "isCreatedByUser": True,
+            "organizationId": org.id,
+            "teamId": team.id,
+        }
     )
     run = await create_graph_execution(
         graph_id=graph.id,
@@ -58,7 +71,7 @@ async def test_a_deleted_private_teams_agents_and_runs_stay_with_their_authors(
 
     assert await _sees(outsider, org.id, graph.id, run.id) == (False, False)
     assert await _team_id_of(graph.id) == team.id
-    assert await _sees(author, org.id, graph.id, run.id) == (True, True)
+    assert await _sees(author, org.id, graph.id, run.id) == (False, False)
     # Shared through membership only, which the delete ends.
     assert await _sees(teammate, org.id, graph.id, run.id) == (False, False)
     # A membership written while the delete ran (a racing join) grants nothing.
