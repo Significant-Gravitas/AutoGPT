@@ -122,9 +122,9 @@ on the platform side, the session SHOULD be torn down with code 4426).
     "screen_resolution": [2560, 1440],   // main display's logical size; null without computer_use
     "capabilities": [
       "directory_browse",          // control WS only
-      "shell",                     // optional: explicit local --enable-shell opt-in
+      "shell",                     // unless turned off on the computer (--disable-shell)
       "files",                     // always present
-      "computer_use"               // optional: cua-driver installed and started
+      "computer_use"               // unless turned off (--disable-computer-use); cua-driver installed and started
     ],
     "allowed_root": null,        // control WS; canonical root on a data WS
     "computer_use_driver": {"name": "cua-driver", "version": "0.38.0", "runtime": "direct"},
@@ -524,9 +524,10 @@ reject the HELLO with `UNSUPPORTED_ARCH`.
 
 ### Shell Execution
 
-The shim disables this capability by default. It is advertised and accepted
-only after the local user starts the daemon with `--enable-shell` (or the
-equivalent config setting). Both `command` and direct `argv` execution run with
+The shim has this capability on unless the local user turns it off
+(`start --disable-shell`, `enable_shell = false` in the config, or the
+Windows app's menu). Turned off, it is not advertised, and a request for it
+is refused. Both `command` and direct `argv` execution run with
 the shim user's normal OS permissions. `allowed_root` constrains `FILE_*`
 operations and the subprocess working directory; it does not sandbox what the
 process can access.

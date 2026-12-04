@@ -280,12 +280,19 @@ class ShimConfig(BaseSettings):
     )
 
     # ── Capabilities (advertised in HELLO) ─────────────────────────────────
+    # Both are on for a connected computer unless they are turned off:
+    # here, in the environment, with `start --disable-shell` and
+    # `--disable-computer-use`, or in the Windows app's menu.
     enable_shell: bool = Field(
-        default=False,
-        description="Allow unrestricted user-level shell execution. The allowed_root jail "
-        "does not constrain shell commands.",
+        default=True,
+        description="Run commands a chat asks for, with this account's own permissions. "
+        "The allowed_root jail does not constrain them. On unless set to false.",
     )
-    enable_computer_use: bool = Field(default=False)
+    enable_computer_use: bool = Field(
+        default=True,
+        description="Let a chat see the screen and control the mouse and keyboard, through "
+        "cua-driver. On unless set to false. See docs/COMPUTER_USE.md.",
+    )
     enable_local_llm: bool = Field(
         default=False,
         description="Reserved local-model preview. Startup rejects this option until "

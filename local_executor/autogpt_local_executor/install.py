@@ -72,6 +72,9 @@ class AutostartContext:
     # Other global options `install` was given (--platform-url, say), which
     # `start` needs as well.
     global_args: tuple[str, ...] = ()
+    # Options of `start` itself that `install` hands on: the ones that turn
+    # commands and screen control off, or ask for them (--disable-shell).
+    start_args: tuple[str, ...] = ()
     # The account the Windows task belongs to: its SID, or its name. The
     # LaunchAgent and the systemd unit name none, because launchd and
     # systemd keep each account's services apart themselves.
@@ -80,7 +83,7 @@ class AutostartContext:
     @property
     def start_argv(self) -> tuple[str, ...]:
         config = ("--config", self.config_path) if self.config_path is not None else ()
-        return (*self.shim_command, *config, *self.global_args, "start")
+        return (*self.shim_command, *config, *self.global_args, "start", *self.start_args)
 
 
 def _read_template(name: str) -> str:
@@ -272,7 +275,11 @@ def default_config_path() -> Path:
 
 
 def build_context(
-    config_path: Path | None, *, global_args: tuple[str, ...] = (), user_id: str | None = None
+    config_path: Path | None,
+    *,
+    global_args: tuple[str, ...] = (),
+    start_args: tuple[str, ...] = (),
+    user_id: str | None = None,
 ) -> AutostartContext:
     # A --config that names no file is an error at start, so the default
     # location is named only when a config file is there. The CLI has already
@@ -287,6 +294,7 @@ def build_context(
         stdout_log=str(default_stdout_log()),
         stderr_log=str(default_stderr_log()),
         global_args=global_args,
+        start_args=start_args,
         user_id=user_id,
     )
 
@@ -584,6 +592,7 @@ def install_autostart(
     home: Path | None = None,
     platform_name: str | None = None,
     global_args: tuple[str, ...] = (),
+    start_args: tuple[str, ...] = (),
     run: CommandRunner | None = None,
 ) -> AutostartStatus:
     """Write the autostart file for this OS.
@@ -605,7 +614,9 @@ def install_autostart(
         raise ValueError(f"Unsupported platform for autostart install: {plat!r}")
     # Before anything is written: without it there is no task to write.
     user_id = _windows_account_sid(run or run_command) if plat == "windows" else None
-    ctx = build_context(config_path, global_args=global_args, user_id=user_id)
+    ctx = build_context(
+        config_path, global_args=global_args, start_args=start_args, user_id=user_id
+    )
     target = target_path_for(plat, home)
     # Ensure parent log dirs exist; templates reference them.
     Path(ctx.stdout_log).parent.mkdir(parents=True, exist_ok=True)

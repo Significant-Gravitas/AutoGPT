@@ -847,3 +847,57 @@ def test_the_service_starts_with_the_options_install_was_given(tmp_path: Path, m
         "https://platform.example.com",
         "start",
     )
+
+
+def test_the_service_starts_without_what_install_was_told_to_turn_off(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Commands and screen control are on unless something turns them off,
+    and the options that do are `start`'s own: they go after it, where the
+    ones that pick the platform go before."""
+    monkeypatch.setattr(install_mod, "resolve_shim_command", lambda: ("/usr/bin/autogpt-shim",))
+    monkeypatch.setattr(install_mod, "default_config_path", lambda: tmp_path / "none.toml")
+    off = ("--disable-shell", "--disable-computer-use")
+
+    ctx = install_mod.build_context(
+        None, global_args=("--platform-url", "https://platform.example.com"), start_args=off
+    )
+
+    assert ctx.start_argv == (
+        "/usr/bin/autogpt-shim",
+        "--platform-url",
+        "https://platform.example.com",
+        "start",
+        *off,
+    )
+    # With none given, the command is as it always was.
+    assert install_mod.build_context(None).start_argv == ("/usr/bin/autogpt-shim", "start")
+
+
+def test_each_services_entry_carries_the_options_after_start(
+    ctx: install_mod.AutostartContext,
+) -> None:
+    from dataclasses import replace
+
+    from autogpt_local_executor import cli
+
+    off = ("--disable-shell", "--disable-computer-use")
+    ctx = replace(ctx, start_args=off)
+
+    plist = install_mod.render_template("launchd.plist.template", ctx)
+    assert plistlib.loads(plist.encode("utf-8"))["ProgramArguments"][-3:] == ["start", *off]
+
+    unit = install_mod.render_template("systemd.service.template", ctx)
+    [exec_start] = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+    assert exec_start.endswith(" start --disable-shell --disable-computer-use")
+
+    task = install_mod.render_template("taskscheduler.xml.template", ctx)
+    [line] = [line for line in task.splitlines() if "<Arguments>" in line]
+    # The supervisor's own option stays last, after `start`'s.
+    assert line.strip().endswith(
+        "start --disable-shell --disable-computer-use --supervise</Arguments>"
+    )
+
+    # And `start` reads them as what turns the two off.
+    args = cli._build_parser().parse_args(list(ctx.start_argv[1:]))
+    assert cli._switches_given(args) == {"enable_shell": False, "enable_computer_use": False}

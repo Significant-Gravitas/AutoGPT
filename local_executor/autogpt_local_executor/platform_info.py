@@ -83,9 +83,10 @@ def detect_capabilities(
 ) -> list[str]:
     """Return the list of capabilities to advertise in HELLO.
 
-    Defaults gate optional capabilities behind config flags so a shim never
-    advertises something the user didn't opt in to. `driver_found` is
-    can_do_computer_use's.
+    The caller says which are on: the daemon, from its settings, which
+    have the shell and computer use on unless a person turned one off
+    (config.ShimConfig). Nothing is advertised that this call wasn't told
+    is on. `driver_found` is can_do_computer_use's.
     """
     caps: list[str] = []
     if enable_shell:

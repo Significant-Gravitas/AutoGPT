@@ -818,7 +818,7 @@ class CommandHandler:
             return make_error(
                 msg.id,
                 ErrorCode.CAPABILITY_NOT_GRANTED,
-                "Shell execution is disabled. Restart the shim with --enable-shell to opt in.",
+                "Commands are turned off on this computer.",
             )
         if not self._command_rate.allow():
             await self._audit(
@@ -2155,6 +2155,9 @@ class ComputerUseHandler:
         # driver (share_with): a chat's later sessions use the same driver,
         # which refuses the labels it ended until it restarts.
         self._label_renewals: dict[str, int] = {}
+        # Whether the last look for the driver that HELLO waited for
+        # outlasted its wait (driver_found_for_hello).
+        self.driver_look_stalled = False
 
     @property
     def shares_a_driver(self) -> bool:
@@ -2194,14 +2197,14 @@ class ComputerUseHandler:
         if that has come since (kept for driver.LATE_ANSWER_SECONDS)."""
         wait = self._hello_wait
         timeout = DRIVER_LOOKUP_SECONDS if wait is None else min(DRIVER_LOOKUP_SECONDS, wait)
+        self.driver_look_stalled = False
         try:
             async with asyncio.timeout(timeout):
                 return await self.driver.find_binary() is not None
         except TimeoutError:
-            logger.warning(
-                "Not advertising computer_use: looking for cua-driver took longer than %g s",
-                timeout,
-            )
+            # HELLO's caller says why computer use is left out: the look
+            # outlasted the wait, which is not a driver that isn't there.
+            self.driver_look_stalled = True
             return False
 
     @property
@@ -2353,7 +2356,7 @@ class ComputerUseHandler:
             return make_error(
                 msg.id,
                 ErrorCode.CAPABILITY_NOT_GRANTED,
-                "Computer use is not enabled on this shim.",
+                "Computer use is turned off on this computer.",
             )
         if isinstance(msg, ComputerToolsRequestMessage):
             return await self._tools(msg)

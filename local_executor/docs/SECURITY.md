@@ -2,7 +2,74 @@
 
 The executor is experimental software running as your OS user. Its safeguards
 limit accepted requests; they do not isolate agent work from that user account.
-Use a dedicated workspace and enable only the capabilities you need.
+Use a dedicated workspace and turn off the capabilities you don't need.
+
+## What a connected computer allows
+
+**A connected computer lets AutoGPT chats run commands with your own
+permissions, and see and control the screen.** Both are on from the moment
+the computer is connected, on every OS, for the Windows app and for
+`autogpt-shim start` alike. Nothing on the computer asks first: not when it
+is connected, and not when a chat first uses either. (The platform grants
+screen control to a chat by rules of its own and asks for consent in the
+chat, and the shim refuses a request for a capability its session was not
+granted. That gate is the platform's, and it is the platform that keeps
+it.)
+
+- **Commands.** A chat can run any command, as shell text or as a program
+  with arguments, as your OS user. Commands are not kept to the folder the
+  chat was given: one can read, change or delete any file you can, start
+  any program you can, and reach the network. There is no allow list, no
+  deny list and no confirmation on this computer.
+- **Screen control (computer use).** A chat can see what is on the screen,
+  windows it didn't open included, and operate any app with the mouse and
+  the keyboard, with the access you have in that app: a browser where you
+  are signed in, a terminal, a file manager. What it sees goes to the
+  platform and the model. A few calls wait for your approval in the chat
+  ([COMPUTER_USE.md](COMPUTER_USE.md#files-on-the-disk)); looking at the
+  screen, clicking and typing do not.
+- **Files.** A chat reads and writes files in the folder chosen for it,
+  and nowhere else through the file operations. This is the one of the
+  three that is kept to a folder.
+
+Whoever can direct a chat that reaches this computer can do these things:
+you, anyone who has your AutoGPT account, and anything a chat reads that
+talks the model into it (a web page, a file, a command's output). Treat
+connecting a computer as giving that much of it away, and do not connect
+one whose contents you could not afford to lose or to have read.
+
+### Turning each off
+
+Each of these turns one off without the other:
+
+| | Commands | Screen control |
+|---|---|---|
+| Config file | `enable_shell = false` | `enable_computer_use = false` |
+| Environment | `AUTOGPT_SHIM_ENABLE_SHELL=false` | `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=false` |
+| `autogpt-shim start`, and `install` for the service | `--disable-shell` | `--disable-computer-use` |
+| The Windows app's menu | **Commands** | **Computer use** |
+
+Turned off, the shim does not offer the capability to the platform, and
+refuses a request for it that arrives all the same: the platform cannot
+turn on what this computer turned off. **Pause** (in the menu, or
+`autogpt-shim pause`) closes the connection altogether, files included,
+until it is resumed.
+
+The command line outranks the environment, which outranks the config
+file, and where an option that turns one off is given together with the
+one that asks for it, off wins. An autostart service gets the options
+`install` was given, and what the shell `install` ran in set for these
+two, written into its command: it never sees that shell's environment,
+and would otherwise run with both on.
+
+They were off unless asked for until 2026-12 (`--enable-shell`,
+`--enable-computer-use`, and a question in the Windows app's menu). They
+are on now because off was a setting nobody had been shown: a person who
+had installed the app and connected their computer asked what was on the
+screen and was told no. An install made before the change gets both when it is updated,
+with nothing asked, unless it had turned one off: the Windows app keeps a
+choice a person made in its menu, and a config file or a variable that
+names a setting still decides it.
 
 ---
 
@@ -12,14 +79,14 @@ Use a dedicated workspace and enable only the capabilities you need.
 
 | Threat | Severity | Mitigation |
 |--------|----------|------------|
-| Prompt injection causing arbitrary command execution | Critical | Shell disabled by default; explicit local opt-in; command audit log |
+| Prompt injection causing arbitrary command execution | Critical | None by default: commands are on for a connected computer. Turning commands off on the computer (`--disable-shell`, `enable_shell = false`, the Windows app's menu); command audit log |
 | Shim token stolen → attacker controls machine | Critical | OS keychain storage; platform ownership/client checks; OAuth uses the dedicated `CONNECT_LOCAL_EXECUTOR` scope |
 | Path traversal outside allowed_root | High | Shim enforces path jail; platform validates paths before sending |
-| Platform compromise → misuse of paired machines | High | Locally disabled capabilities remain disabled; no per-operation local confirmation is implemented |
+| Platform compromise → misuse of paired machines | High | A capability turned off on the computer stays off; commands and screen control are on unless turned off, and no per-operation local confirmation is implemented |
 | Man-in-the-middle on WebSocket | High | TLS required except explicit loopback development URLs; certificate verification, no pinning |
 | Runaway agent loops (infinite commands) | Medium | Machine-wide rate and concurrency limits |
 | Accidental file deletion/overwrite | Medium | Selected-root restriction only; no recycle bin, backup, or rollback |
-| Screen capture leaking sensitive info | High | Local computer-use opt-in plus platform grant; no sensitive-region masking |
+| Screen capture leaking sensitive info | High | None by default: screen control is on for a connected computer, subject to the platform's grant for the chat. Turning it off on the computer (`--disable-computer-use`, `enable_computer_use = false`, the Windows app's menu); no sensitive-region masking |
 
 ### What We Are NOT Protecting Against
 
@@ -29,7 +96,8 @@ Use a dedicated workspace and enable only the capabilities you need.
 - Concurrent local processes replacing files or ancestors after path validation.
 - Same-user code accessing the account's credentials or executor configuration.
 - Elevated operations — the shim does not drop privileges. Do not run it as root
-  or an administrator; enabled shell/computer access can request elevation.
+  or an administrator; commands and screen control, which are on unless turned
+  off, can request elevation.
 
 ---
 
@@ -38,10 +106,11 @@ Use a dedicated workspace and enable only the capabilities you need.
 ### Layer 1: OAuth and Local Capability Gates
 The public shim client receives only the `CONNECT_LOCAL_EXECUTOR` OAuth permission,
 which grants this connection and nothing else.
-Individual local capabilities are a separate, shim-enforced boundary: shell,
-computer use and clipboard access are only advertised when their local
-configuration gates are enabled and their runtime dependencies are
-available. Local models and hardware aren't built, and are never advertised:
+Individual local capabilities are a separate, shim-enforced boundary. Shell
+and computer use are advertised unless their local settings turn them off
+(`enable_shell`, `enable_computer_use`), computer use only where its driver
+and a desktop are there; clipboard access is advertised only when its
+setting turns it on. Local models and hardware aren't built, and are never advertised:
 turning local models on fails startup, and `enable_hardware` has no effect
 yet. Recording remains a design preview, is never advertised, and causes
 startup to fail closed if enabled. The platform's grant cannot turn on a
@@ -69,11 +138,12 @@ must use the prescribed algorithm. Violation → `PATH_OUTSIDE_ALLOWED_ROOT`
 error, no execution. Complete destinations are checked even when the file or
 its parent directories do not exist yet.
 
-**This jail is not a shell sandbox.** When the user explicitly enables shell
-execution, both shell strings and direct `argv` processes run with the shim
-user's normal OS permissions. Validating the subprocess working directory does
-not stop a command from reading, writing, executing, or making network requests
-outside `allowed_root`. Treat `--enable-shell` as user-account-level access.
+**This jail is not a shell sandbox.** Shell execution is on unless the user
+turns it off, and both shell strings and direct `argv` processes run with the
+shim user's normal OS permissions. Validating the subprocess working directory
+does not stop a command from reading, writing, executing, or making network
+requests outside `allowed_root`. A connected computer with commands on gives
+user-account-level access.
 Filtering inherited environment variables and storing tokens in keyring do
 not isolate credentials from arbitrary code running as that same user.
 Computer use can operate applications, browsers, and terminals outside the
@@ -188,16 +258,16 @@ normal network access. OS isolation and destination approval are future work.
 |-----------|---------|----------|
 | Read files in allowed_root | ✅ | — |
 | Write files in allowed_root | ✅ | — |
-| Execute shell commands | ❌ | `start --enable-shell` (unrestricted user-level access) |
+| Execute shell commands | ✅ unrestricted user-level access | `start --disable-shell`, `enable_shell = false`, or **Commands** in the Windows app's menu turns it off |
 | Access files outside allowed_root | ❌ | Expand allowed_root (explicit) |
-| Take screenshots | ❌ | Local `enable_computer_use` configuration plus platform capability grant |
-| Inject mouse/keyboard | ❌ | Local `enable_computer_use` configuration plus platform capability grant |
-| Launch programs with arguments | ❌ | Part of computer use (same configuration and grant). Like `--enable-shell`, this is user-account-level access: a launched program, or a terminal driven by keyboard input, runs whatever it is given. A launch with a command line, a program's path, extra arguments, links or an inspector port waits for the person's approval in the chat, unless the chat runs Unsupervised or the person set a standing rule on an earlier approval card ("from now on"), which approves later launches of that kind whatever their arguments. A launch by an app's name alone needs no approval and starts only an installed app: on Linux, where cua-driver would run a name as a command line or open a file of that name, the shim sends it the matched app's own launch command instead, and no name ([CUA_DRIVER.md](CUA_DRIVER.md#residual-risk)). The computer-use handler audits each launch it takes with its arguments kept whole, as a command's record keeps its command line, so an `audit export` holds them too ([AUDIT_LOG.md](AUDIT_LOG.md#reading-and-exporting)); best effort (a launch goes ahead if its record can't be written). |
-| Open an address in the driver's browser | ❌ | Part of computer use (same configuration and grant). Web addresses only: `browser_navigate` takes an `http://` or `https://` address, or `about:blank`. A `file:` address, which would load a file from outside the shared folders for `get_browser_state` to read back, the browser's own pages and every other scheme are refused before the call runs, and the refusal is recorded. A file or another kind of link is opened with `launch_app`'s `urls`, which waits for the person's approval. A script (`run_script`), which runs only with the person's approval, calls the driver's browser tools where the shim can't see the address; there cua-driver's own rule applies, which takes no `file:` address either ([CUA_DRIVER.md](CUA_DRIVER.md#enforcement)). |
+| Take screenshots | ✅ where the platform grants the chat computer use | `start --disable-computer-use`, `enable_computer_use = false`, or **Computer use** in the Windows app's menu turns it off |
+| Inject mouse/keyboard | ✅ where the platform grants the chat computer use | The same setting as screenshots |
+| Launch programs with arguments | ✅ with computer use | Part of computer use (same setting and grant). Like commands, this is user-account-level access: a launched program, or a terminal driven by keyboard input, runs whatever it is given. A launch with a command line, a program's path, extra arguments, links or an inspector port waits for the person's approval in the chat, unless the chat runs Unsupervised or the person set a standing rule on an earlier approval card ("from now on"), which approves later launches of that kind whatever their arguments. A launch by an app's name alone needs no approval and starts only an installed app: on Linux, where cua-driver would run a name as a command line or open a file of that name, the shim sends it the matched app's own launch command instead, and no name ([CUA_DRIVER.md](CUA_DRIVER.md#residual-risk)). The computer-use handler audits each launch it takes with its arguments kept whole, as a command's record keeps its command line, so an `audit export` holds them too ([AUDIT_LOG.md](AUDIT_LOG.md#reading-and-exporting)); best effort (a launch goes ahead if its record can't be written). |
+| Open an address in the driver's browser | ✅ with computer use | Part of computer use (same setting and grant). Web addresses only: `browser_navigate` takes an `http://` or `https://` address, or `about:blank`. A `file:` address, which would load a file from outside the shared folders for `get_browser_state` to read back, the browser's own pages and every other scheme are refused before the call runs, and the refusal is recorded. A file or another kind of link is opened with `launch_app`'s `urls`, which waits for the person's approval. A script (`run_script`), which runs only with the person's approval, calls the driver's browser tools where the shim can't see the address; there cua-driver's own rule applies, which takes no `file:` address either ([CUA_DRIVER.md](CUA_DRIVER.md#enforcement)). |
 | Access serial/USB/GPIO | ❌ | Operation dispatch is not implemented |
 | Run elevated operations | Uses executor user's privileges | No privilege-dropping or elevation sandbox |
 | Background tasks when user absent | Available while daemon is running | No separate background-work permission |
-| Access the internet via commands | ❌ (shell is off) | Shell commands may use the network after `--enable-shell` |
+| Access the internet via commands | ✅ | Shell commands use the host's network access; `--disable-shell` turns commands off |
 
 ### What identifies this computer to the platform
 
@@ -232,7 +302,8 @@ its own folder
 ([CROSS_PLATFORM.md](CROSS_PLATFORM.md#the-daemons-state-on-this-computer)).
 It holds the daemon's process ID and a random name the daemon makes up
 for each run of itself, whether the computer is signed in, connected or
-paused, since when and why not, whether computer use is on, and whether
+paused, since when and why not, whether computer use and commands are on,
+why computer use is not working where it is on and can't, and whether
 a chat's request is being handled. It holds no token, no
 folder or file name, nothing a chat said or did, and no ID the platform
 knows the computer or the account by. The file and its folder are made
@@ -244,12 +315,13 @@ A program that runs as the same account can write the `paused`, `stop` and
 Such a program can already end the daemon's process. None of the files can
 turn a capability on.
 
-The tray program keeps its own setting for computer use beside them
-(`tray.json`), and starts the daemon with `--enable-computer-use` when it
-is on. That file is trusted as the config file is: a program that can
-write it can turn computer use on for the tray program's next start,
-without the question the menu asks, as it could by writing
-`enable_computer_use` into `config.toml`.
+The tray program keeps its own settings for computer use and commands
+beside them (`tray.json`): which of the two a person turned off in the
+menu. It starts the daemon with `--disable-computer-use` or
+`--disable-shell` for one that is off. That file is trusted as the config
+file is: a program that can write it can turn back on, for the tray
+program's next start, what a person turned off in the menu, as it could
+by writing `enable_computer_use` or `enable_shell` into `config.toml`.
 
 ---
 
@@ -430,9 +502,11 @@ If you believe your shim was compromised:
 
 ## Known Limitations of v0 (MVP)
 
-- No command allow/deny lists yet (after opt-in, shell commands have the shim
-  user's normal access and are not confined to `allowed_root`)
-- No local confirmation prompts yet
+- No command allow/deny lists yet (shell commands, which are on unless turned
+  off, have the shim user's normal access and are not confined to
+  `allowed_root`)
+- No local confirmation prompts yet: nothing on the computer asks before a
+  command runs or before the screen is seen or controlled
 - No network isolation
 - No separate read-only file capability, recycle-bin deletion, or write rollback
 - No protection against concurrent same-user path replacement

@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from enum import StrEnum
 
-from .. import local_state
+from .. import local_state, what_is_on
 from ..local_state import CONNECTED, STOPPED, State
 
 NAME = "AutoGPT"
@@ -35,6 +35,11 @@ LISTED_AS = "AutoGPT Local PC"
 # the computer (local_state.ask_to_stop_if_idle). What it wrote of a chat's
 # last request is held to the same time here, to tell when to ask (idle).
 HELD_SECONDS = 5 * 60.0
+# The menu's two switches for what a connected computer lets AutoGPT do
+# besides work with files: see the screen and control the mouse and
+# keyboard, and run commands. Both are on unless a person turned one off.
+COMPUTER_USE = "Computer use"
+COMMANDS = "Commands"
 
 
 class Icon(StrEnum):
@@ -55,6 +60,7 @@ class Action(StrEnum):
     RESUME = "resume"
     CONNECT = "connect"
     COMPUTER_USE = "computer-use"
+    COMMANDS = "commands"
     OPEN_LOGS = "open-logs"
     START_AT_LOGIN = "start-at-login"
     UPDATE = "update"
@@ -96,14 +102,19 @@ class Facts:
     paused: bool
     # Whether this computer is signed in; None while that isn't known.
     signed_in: bool | None
-    # The program's own setting, which it starts the daemon with.
+    # The program's own setting, which it starts the daemon with: on
+    # unless a person turned it off in the menu.
     computer_use: bool
     # None where this OS's tray can't set it.
     start_at_login: bool | None
     doing: Doing | None = None
-    # Computer use is on in this computer's own settings (a config file,
-    # the environment), which a daemon reads whatever it is started with.
-    computer_use_required: bool = False
+    # What this computer's own settings (a config file, the environment)
+    # say of computer use, on or off, which the menu then can't change:
+    # it is changed where it was set. None where they say nothing.
+    computer_use_fixed: bool | None = None
+    # The same two for commands.
+    commands: bool = True
+    commands_fixed: bool | None = None
     # A newer version that is fetched and waits to be put in place, where
     # the app keeps itself up to date (updates.py): its number.
     update: str | None = None
@@ -128,11 +139,13 @@ def view(facts: Facts) -> View:
     update = (Entry(UPDATE_READY, Action.UPDATE, enabled=free),) if facts.update else ()
     menu = (
         Entry(said, enabled=False),
+        *_not_working(facts),
         *update,
         Entry(),
         _sign_in_or_out(facts, free),
         _pause_or_resume(facts, free),
         _computer_use(facts, free),
+        _commands(facts, free),
         Entry("Open logs", Action.OPEN_LOGS),
         Entry(
             "Start at login",
@@ -265,18 +278,43 @@ UPDATE_OTHER_TEXT = (
 )
 
 
-def welcome(*, signed_in: bool, starts_at_login: bool, could_not: bool = False) -> Asked:
+@dataclass(frozen=True)
+class Allowed:
+    """What a connected computer lets AutoGPT do besides work with files,
+    for the first start's dialog: whether each of the two is on, and
+    whether the menu can change it (not where the computer's own settings
+    fix it)."""
+
+    computer_use: bool = True
+    commands: bool = True
+    computer_use_in_menu: bool = True
+    commands_in_menu: bool = True
+
+
+def welcome(
+    *,
+    signed_in: bool,
+    starts_at_login: bool,
+    could_not: bool = False,
+    allowed: Allowed = Allowed(),
+) -> Asked:
     """The first start's dialog: that the app is here, where its icon is
-    and what it is called in the Start menu, that it now starts at login
-    (when that was turned on) and where to turn it off, and the sign-in,
-    which the first button starts.
+    and what it is called in the Start menu, what it lets AutoGPT do on
+    this computer and where each is turned off, that it now starts at
+    login (when that was turned on) and where to turn it off, and the
+    sign-in, which the first button starts.
+
+    What it lets AutoGPT do is on from the start (`allowed`), so a person
+    is told at the start, in the words `autogpt-shim start` has for a
+    terminal (what_is_on). The menu's entries are named only where
+    choosing them changes something.
 
     `could_not` where the first start tried to turn start at login on and
     couldn't: the dialog says so in the same place, and where to try
     again. Left out, the dialog said nothing of starting at login, and a
     person took the app for one that does, as an app Setup installed is
     expected to. In this one dialog, and in no second one."""
-    said = [f"{WELCOME_ICON} {WELCOME_START_MENU}"]
+    said = [f"{WELCOME_ICON} {WELCOME_START_MENU}", _what_it_can_do(allowed)]
     if starts_at_login:
         said.append(WELCOME_AT_LOGIN)
     elif could_not:
@@ -284,6 +322,29 @@ def welcome(*, signed_in: bool, starts_at_login: bool, could_not: bool = False) 
     said.append(WELCOME_SIGNED_IN if signed_in else WELCOME_SIGN_IN)
     buttons = (OK,) if signed_in else (SIGN_IN_NOW, NOT_NOW)
     return Asked(NAME, WELCOME_HEADING, "\n\n".join(said), buttons)
+
+
+def _what_it_can_do(allowed: Allowed) -> str:
+    """What AutoGPT can do on this computer, and the menu's entries that
+    turn screen control and commands off or on."""
+    said = what_is_on.can_do(computer_use=allowed.computer_use, commands=allowed.commands)
+    screen = (what_is_on.SCREEN_CONTROL, COMPUTER_USE, allowed.computer_use)
+    commands = (what_is_on.COMMANDS, COMMANDS, allowed.commands)
+    switches = [
+        switch
+        for switch, in_menu in (
+            (screen, allowed.computer_use_in_menu),
+            (commands, allowed.commands_in_menu),
+        )
+        if in_menu
+    ]
+    if not switches:
+        return said
+    turn = what_is_on.to_turn(
+        [name for name, _entry, _on in switches], [on for _name, _entry, on in switches]
+    )
+    entries = " or ".join(entry for _name, entry, _on in switches)
+    return f"{said} {turn}, choose its icon, then {entries}."
 
 
 def _headline(facts: Facts) -> tuple[Icon, str]:
@@ -336,26 +397,72 @@ def _sign_in_or_out(facts: Facts, free: bool) -> Entry:
 
 
 def _computer_use(facts: Facts, free: bool) -> Entry:
-    """The switch shows what a daemon runs with, and can be chosen only
-    where choosing it changes that."""
+    state = facts.state
+    return _switch(
+        Entry(COMPUTER_USE, Action.COMPUTER_USE),
+        facts,
+        free,
+        setting=facts.computer_use,
+        fixed=facts.computer_use_fixed,
+        runs_with=state.computer_use if state is not None else False,
+    )
+
+
+def _commands(facts: Facts, free: bool) -> Entry:
+    state = facts.state
+    return _switch(
+        Entry(COMMANDS, Action.COMMANDS),
+        facts,
+        free,
+        setting=facts.commands,
+        fixed=facts.commands_fixed,
+        runs_with=state.commands if state is not None else False,
+    )
+
+
+def _switch(
+    entry: Entry, facts: Facts, free: bool, *, setting: bool, fixed: bool | None, runs_with: bool
+) -> Entry:
+    """A switch shows what a daemon runs with, and can be chosen only
+    where choosing it changes that.
+
+    `setting` is the program's own, which it starts its daemon with.
+    `fixed` is what the computer's own settings say, if they say: a daemon
+    reads those for itself, so the entry shows them, ticked or not, and
+    can't be chosen. `runs_with` is what the daemon that runs says of
+    itself."""
     state = facts.state
     running = state is not None and state.live
-    if state is not None and running and not facts.keeping:
+    if running and not facts.keeping:
         # A daemon something else started (at a terminal, say) has the
         # connection, with the setting it was started with: the program's
         # own setting is for the daemon it starts, and changes nothing here.
-        return Entry("Computer use", Action.COMPUTER_USE, enabled=False, checked=state.computer_use)
-    # On in the computer's own settings, which the menu can't turn off:
-    # as the program read them, or as a daemon shows that runs with it
-    # while the program's setting is off.
-    seen = state is not None and running and state.computer_use and not facts.computer_use
-    forced = facts.computer_use_required or seen
-    return Entry(
-        "Computer use",
-        Action.COMPUTER_USE,
-        enabled=free and not forced,
-        checked=facts.computer_use or forced,
+        return replace(entry, enabled=False, checked=runs_with)
+    if fixed is not None:
+        return replace(entry, enabled=False, checked=fixed)
+    if running and runs_with != setting:
+        # The program's own daemon runs with the other: as the computer's
+        # own settings have it since the program read them, or for the
+        # moment it takes to start the daemon again after a choice. The
+        # entry shows what runs, and is not chosen meanwhile.
+        return replace(entry, enabled=False, checked=runs_with)
+    return replace(entry, enabled=free, checked=setting)
+
+
+def _not_working(facts: Facts) -> tuple[Entry, ...]:
+    """A line under the state for computer use that is on and can't work
+    on this computer, in the daemon's words for why (and what to do): the
+    computer is connected all the same, and the switch stays ticked, so
+    nothing else would say it."""
+    state = facts.state
+    if state is None or not state.live or not state.computer_use:
+        return ()
+    if state.computer_use_problem is None:
+        return ()
+    why = local_state.NO_COMPUTER_USE.get(
+        state.computer_use_problem, local_state.NO_COMPUTER_USE["not_starting"]
     )
+    return (Entry(why, enabled=False),)
 
 
 def _pause_or_resume(facts: Facts, free: bool) -> Entry:
@@ -372,10 +479,13 @@ def _pause_or_resume(facts: Facts, free: bool) -> Entry:
 
 
 __all__ = [
+    "COMMANDS",
+    "COMPUTER_USE",
     "HELD_SECONDS",
     "LISTED_AS",
     "NAME",
     "Action",
+    "Allowed",
     "Asked",
     "Doing",
     "Entry",

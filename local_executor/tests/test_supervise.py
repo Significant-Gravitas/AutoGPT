@@ -489,6 +489,20 @@ def test_the_daemon_is_started_without_the_option_however_it_was_written() -> No
         assert not cli._build_parser().parse_args(command[3:]).supervise
 
 
+def test_the_daemon_is_started_with_the_options_that_turn_commands_and_computer_use_off() -> None:
+    """The Windows task runs the supervisor, which starts the daemon: what
+    `install` wrote into the task to turn one off has to reach the daemon,
+    or a service set up without commands would run them."""
+    off = ["--disable-shell", "--disable-computer-use"]
+
+    command = supervise.daemon_command(["--config", "c.toml", "start", *off, "--supervise"])
+
+    assert command[3:] == ["--config", "c.toml", "start", *off]
+    args = cli._build_parser().parse_args(command[3:])
+    assert cli._switches_given(args) == {"enable_shell": False, "enable_computer_use": False}
+    assert not args.supervise
+
+
 def test_an_argument_that_is_no_beginning_of_the_option_is_kept() -> None:
     kept = ["--config", "supervise.toml", "start", "--superb", "-s", "--", "--supervisor"]
 

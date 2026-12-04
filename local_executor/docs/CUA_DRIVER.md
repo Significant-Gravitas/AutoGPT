@@ -549,12 +549,19 @@ already made stays made. See [AUDIT_LOG.md](AUDIT_LOG.md).
 
 ## Permissions and preflight
 
-With computer use on, the daemon checks before it connects that a usable
-cua-driver is installed. If not, the failure is permanent: the shim exits 78,
-which the systemd unit doesn't restart, and under the LaunchAgent it exits 0
-so launchd doesn't restart it either. Once the driver is installed, restart
-the service (`launchctl kickstart -k gui/$(id -u)/co.agpt.shim`, or
-`systemctl --user restart autogpt-shim`). The look for the driver gets 5
+Computer use is on unless a person turned it off, so the daemon checks
+before it connects that a usable cua-driver is installed. If not, it
+connects without computer use, for files and commands, and says why: in
+its log (`Going on without computer use, for files and commands: ...`, with
+how to add the driver), and in its state on this computer, which
+`autogpt-shim status` and the tray program show
+([COMPUTER_USE.md](COMPUTER_USE.md#when-it-cant-work)). It used to exit 78
+for good there, when only a computer that had asked for computer use got
+that far; now that would keep every computer without a driver from
+connecting at all. Once the driver is installed, restart the service
+(`launchctl kickstart -k gui/$(id -u)/co.agpt.shim`, or
+`systemctl --user restart autogpt-shim`): the daemon also looks again each
+time it connects. The look for the driver gets 5
 seconds (a chat's session, 2): a folder on PATH, or one Python imports from,
 on a mount that isn't answering holds it, and the shim wouldn't connect at
 all, file and shell work included. Past that the session connects without
@@ -574,10 +581,12 @@ folders, not a dead one) never started a driver that was there: each
 request gave up on its own look and the next began another.
 
 On macOS the check before connecting then starts the driver, where one of
-another release fails the same way, and asks
+another release is said the same way, and asks
 `check_permissions` for Accessibility and Screen Recording without
-prompting; if either is missing it exits 78 and launchd starts it again
-later, as before. Each chat's session checks again when it starts,
+prompting; if either is missing, or the driver doesn't answer, the daemon
+connects without computer use and says which, as above, and HELLO leaves
+computer use out until a check has passed. Each chat's session checks
+again when it starts,
 through the same driver. The platform gives a new chat's session a few
 seconds to connect, so the check, its run as well as its start, ends
 within two of them: if another chat's call holds the driver that long, or

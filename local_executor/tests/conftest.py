@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from autogpt_local_executor import install
+from autogpt_local_executor import doctor, handlers, install
 from autogpt_local_executor.computer_use import concealed
 from autogpt_local_executor.config import ShimConfig, environment_variable
 
@@ -49,6 +49,33 @@ def _away_from_the_shells_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = {environment_variable(field).upper() for field in ShimConfig.model_fields}
     for name in [name for name in os.environ if name.upper() in settings]:
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _away_from_an_installed_cua_driver(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep every test's daemon and doctor from the cua-driver installed
+    beside the tests: CI installs the computer-use extra, and a computer
+    may have one on PATH. Computer use is on unless something turns it off,
+    so a daemon a test builds with nothing set looks for the driver, and
+    one that finds it starts it: the real one, on the machine that runs
+    the tests, for each of hundreds of tests that mean nothing of it (on
+    macOS to ask it for the permissions as well).
+
+    A config that names no driver (`cua_driver_path`) finds none here, as
+    on a computer without one. A test that names one gets it, as does one
+    that makes its own bridge or patches the look itself
+    (driver.find_driver_binary), which this leaves alone."""
+    nowhere = str(tmp_path_factory.mktemp("no-driver") / "cua-driver")
+    bridge = handlers.CuaDriverBridge
+
+    def a_bridge(*, binary: object = None, **more: object) -> object:
+        return bridge(binary=binary or nowhere, **more)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(handlers, "CuaDriverBridge", a_bridge)
+    look = doctor.find_driver_binary
+    monkeypatch.setattr(doctor, "find_driver_binary", lambda named=None: look(named or nowhere))
 
 
 @pytest.fixture(autouse=True)

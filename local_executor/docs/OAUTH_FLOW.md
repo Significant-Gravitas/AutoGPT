@@ -385,5 +385,6 @@ External API tools, and API keys cannot carry it. The WebSocket handshake
 requires that scope in addition to an active access token and session
 ownership. A token without the scope is refused with HTTP 403, and the shim
 asks for `autogpt-shim auth` to be run again. Individual executor capabilities
-remain opt-in through shim configuration, HELLO capability advertisement,
+are decided apart from the scope: by shim configuration (shell and computer
+use are on unless turned off there), HELLO capability advertisement,
 platform feature flags, and the per-session computer-use consent gate.

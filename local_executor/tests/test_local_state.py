@@ -397,6 +397,8 @@ def test_the_file_holds_only_what_is_listed(tmp_path: Path) -> None:
         "why",
         "signed_in",
         "computer_use",
+        "commands",
+        "computer_use_problem",
         "busy",
         "last_work_at",
     }
@@ -2913,7 +2915,8 @@ def _run(
 def test_status_says_whether_the_computer_is_connected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    config = _config(tmp_path, enable_computer_use=True)
+    # Nothing set: a connected computer has computer use and commands on.
+    config = _config(tmp_path)
     where = local_state.folder(config)
 
     assert "This computer: Not running." in _run(monkeypatch, capsys, config, "status")
@@ -2928,11 +2931,112 @@ def test_status_says_whether_the_computer_is_connected(
         said = _run(monkeypatch, capsys, config, "status")
         assert "This computer: A chat is using this computer." in said
         assert "Signed in: yes" in said and "Computer use: on" in said
+        assert "Commands: on" in said
     finally:
         state.close("signed_out")
 
     said = _run(monkeypatch, capsys, config, "status")
     assert "This computer: Not signed in." in said
+
+
+@pytest.mark.parametrize(
+    ("off", "says"),
+    [
+        ({"enable_computer_use": False}, ["  Computer use: off", "  Commands: on"]),
+        ({"enable_shell": False}, ["  Computer use: on", "  Commands: off"]),
+        (
+            {"enable_computer_use": False, "enable_shell": False},
+            ["  Computer use: off", "  Commands: off"],
+        ),
+    ],
+)
+def test_status_says_which_of_the_two_is_turned_off(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    off: dict[str, bool],
+    says: list[str],
+) -> None:
+    config = _config(tmp_path, **off)
+    state = DaemonState.open(config)
+    try:
+        state.set(CONNECTED, signed_in=True)
+        state._put(state._payload())
+        said = _run(monkeypatch, capsys, config, "status").splitlines()
+    finally:
+        state.close("stopped")
+
+    assert [line for line in said if line.startswith(("  Computer use", "  Commands"))] == says
+
+
+@pytest.mark.parametrize("problem", sorted(local_state.NO_COMPUTER_USE))
+def test_status_says_why_computer_use_that_is_on_is_not_working(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    problem: str,
+) -> None:
+    """The computer is connected, for files and commands: `status` says
+    so, and says of computer use why it isn't working and what to do."""
+    config = _config(tmp_path)
+    state = DaemonState.open(config)
+    try:
+        state.set(CONNECTED, signed_in=True)
+        state.computer_use_works(problem)
+        state._put(state._payload())
+        said = _run(monkeypatch, capsys, config, "status")
+        assert f"  {local_state.NO_COMPUTER_USE[problem]}\n" in said
+        assert "Computer use: on" not in said and "Commands: on" in said
+        assert "This computer: Connected since" in said
+
+        # And nothing of it once it works.
+        state.computer_use_works()
+        state._put(state._payload())
+        assert "Computer use: on" in _run(monkeypatch, capsys, config, "status")
+    finally:
+        state.close("stopped")
+
+
+def test_what_a_daemon_says_of_the_two_is_read_back(tmp_path: Path) -> None:
+    state = DaemonState(tmp_path, computer_use=True, commands=False)
+    state.set(CONNECTED, signed_in=True)
+    state.computer_use_works("missing")
+    state._put(state._payload())
+
+    read = local_state.read(tmp_path)
+    assert read is not None
+    assert (read.computer_use, read.commands, read.computer_use_problem) == (True, False, "missing")
+
+    # Said once: saying the same again is no change to write.
+    state._changed = False
+    state.computer_use_works("missing")
+    assert state._changed is False
+    state.computer_use_works()
+    assert state._changed is True
+
+
+def test_a_state_from_before_commands_were_said_reads_as_off(tmp_path: Path) -> None:
+    """A daemon of an earlier version ran commands only where it was asked
+    to, and said nothing of them: its state is not taken to say they are
+    on."""
+    state = DaemonState(tmp_path)
+    state.set(CONNECTED, signed_in=True)
+    held = json.loads(state._payload())
+    del held["commands"], held["computer_use_problem"]
+    (tmp_path / "status.json").write_bytes(json.dumps(held).encode("utf-8"))
+
+    read = local_state.read(tmp_path)
+    assert read is not None and read.commands is False and read.computer_use_problem is None
+
+
+def test_no_reason_computer_use_is_not_working_names_a_part_of_the_program() -> None:
+    for said in local_state.NO_COMPUTER_USE.values():
+        assert said.startswith("Computer use is not working: ")
+        assert not [
+            part
+            for part in ("shim", "daemon", "executor", "driver", "token")
+            if part in said.lower()
+        ]
 
 
 def test_pause_and_resume_are_commands(

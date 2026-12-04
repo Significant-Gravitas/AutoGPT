@@ -1,10 +1,12 @@
 # ⚠️ EXPERIMENTAL — AutoGPT Local PC Executor
 
-> **DANGER: experimental software that can read and write local files and,
-> when explicitly enabled, execute unrestricted user-level shell commands on
-> instruction from a cloud LLM.** Do not run on any machine you care about.
-> Do not run as root. `--allowed-root` protects `FILE_*` operations only; it
-> does not sandbox the shell.
+> **DANGER: experimental software that, on instruction from a cloud LLM,
+> reads and writes local files, executes unrestricted user-level shell
+> commands, and sees and controls the screen.** Commands and screen control
+> are on for a connected computer unless you turn them off
+> ([how](#turning-commands-and-screen-control-off)). Do not run on any
+> machine you care about. Do not run as root. `--allowed-root` protects
+> `FILE_*` operations only; it does not sandbox the shell.
 
 > This package lives in the [AutoGPT repository](https://github.com/Significant-Gravitas/AutoGPT/tree/dev/local_executor),
 > next to the platform it connects to. It was developed in
@@ -18,9 +20,13 @@ A daemon you install on your local machine that connects it to the [AutoGPT host
 
 Once connected, AutoGPT can:
 - Read and write files on your filesystem (jailed to the folder selected for that chat)
-- *(Optional, disabled by default)* Execute shell commands as your user
-  (per-OS shell selection — bash/zsh/pwsh/cmd)
-- *(Optional)* Operate apps on this computer through [cua-driver](https://github.com/trycua/cua): read windows, click, type, fill forms, in the background where it can
+- Execute shell commands as your user (per-OS shell selection —
+  bash/zsh/pwsh/cmd), with your own permissions, outside that folder too
+- See the screen and operate apps on this computer through [cua-driver](https://github.com/trycua/cua): read windows, click, type, fill forms, in the background where it can
+
+Commands and screen control are on from the moment a computer is
+connected. Each can be turned off, and neither is needed for the other or
+for files: see [Turning commands and screen control off](#turning-commands-and-screen-control-off).
 - Hardware access (serial, USB, GPIO) is a design, not a feature yet: see [HARDWARE.md](docs/HARDWARE.md).
 - Local-model routing is disabled scaffolding; it is not a supported chat mode.
 
@@ -140,10 +146,14 @@ to hold a download to (`Get-FileHash AutoGPTLocalPC-win-x64-Setup.exe`).
 
 The app is the [tray program](#in-the-tray-windows): an icon by the clock,
 which Windows may keep behind the arrow there. The first time it starts,
-one dialog says so, and what the Start menu calls the app, **Start at
-login** is turned on (the dialog says where to turn it off), and **Sign
-in** opens the browser, as the menu's entry does. Later starts show
-nothing. `autogpt-shim.exe` is in the same folder
+one dialog says so, and what the Start menu calls the app. It says what
+AutoGPT can do on this computer once it is connected (see the screen and
+control the mouse and keyboard, work with files in the folders you choose,
+run commands) and that the menu's **Computer use** and **Commands** turn
+the first and the last off. **Start at login** is turned on (the dialog
+says where to turn it off), and **Sign in** opens the browser, as the
+menu's entry does. Later starts show nothing. `autogpt-shim.exe` is in
+the same folder
 as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
 terminal. It is the same build as the `.zip` the command installs, and
 the two share one sign-in and one connection: use one or the other.
@@ -161,8 +171,9 @@ chat is using the computer. Where it can't go in just then, the app says
 why. Putting it in place stops the connection,
 swaps the app's folder and starts the app again, in a few seconds: this
 computer is still signed in, still paused if it was, and still starts at
-login. A version that was fetched when the app quit goes in at the next
-start. The app never goes back to an older version.
+login, with computer use and commands on or off as you left them. A
+version that was fetched when the app quit goes in at the next start. The
+app never goes back to an older version.
 
 Two things hold an update back:
 
@@ -239,7 +250,8 @@ where each sign-in is kept when it started. (With no network no answer
 comes, and AutoGPT goes on accepting that sign-in until it runs out:
 choose **Sign out** in the menu first to be sure.) It also clears what
 the app kept for itself, such as whether it was paused and whether
-computer use was on, for each address it was started for. What an
+computer use and commands were turned off, for each address it was
+started for. What an
 `autogpt-shim` that runs from somewhere else keeps for another address
 (its pause, say) is not the app's, and stays.
 
@@ -290,8 +302,9 @@ run the command. An update that is refused changes nothing.
 ### Computer use and the other extras
 
 Computer use needs nothing more installed: cua-driver comes inside every
-download. It stays off until you turn it on
-([COMPUTER_USE.md](docs/COMPUTER_USE.md#turning-it-on)).
+download. It is on from the start
+([COMPUTER_USE.md](docs/COMPUTER_USE.md#turning-it-on) says what it needs,
+and how to turn it off).
 
 The package's other extras (`hardware`, `local-llm`) are not in the
 download. They need an install made with pipx, below, with the extra's
@@ -475,8 +488,9 @@ autogpt-shim status
 autogpt-shim pause
 autogpt-shim resume
 
-# High-risk capabilities are explicit start-command opt-ins:
-autogpt-shim start --enable-shell
+# Commands and screen control are on. To start without one or both:
+autogpt-shim start --disable-shell
+autogpt-shim start --disable-computer-use
 
 # Compatibility only: connect directly to one pre-existing copilot session.
 # In this legacy mode --allowed-root remains the one session's file jail.
@@ -488,6 +502,50 @@ autogpt-shim \
 # refuses this flag with EX_CONFIG because capture + interpretation aren't yet
 # safe to expose end to end.
 ```
+
+### Turning commands and screen control off
+
+A connected computer runs the commands a chat asks for, with your own
+permissions and not kept to the folders the chat was given, and lets a
+chat see the screen and control the mouse and keyboard. Both are on unless
+you turn them off. `autogpt-shim start` says so when it starts:
+
+```text
+While Otto is working for you, AutoGPT can see the screen and control the mouse and keyboard, work with files in the folders you choose, and run commands on this computer.
+Commands and screen control are not kept to those folders: they act with your own permissions. To turn screen control or commands off, start with --disable-computer-use or --disable-shell.
+```
+
+Each of these turns one off and leaves the other, and files, as they are:
+
+| | Commands | Screen control (computer use) |
+|---|---|---|
+| Config file | `enable_shell = false` | `enable_computer_use = false` |
+| Environment | `AUTOGPT_SHIM_ENABLE_SHELL=false` | `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=false` |
+| `start`, and `install` for the service | `--disable-shell` | `--disable-computer-use` |
+| The Windows app's menu | **Commands** | **Computer use** |
+
+The command line outranks the environment, which outranks the config
+file. `--enable-shell` and `--enable-computer-use` are still accepted, so
+a command or a service written when both were off unless asked for still
+starts; they ask for what a computer has anyway, and matter only over a
+config file or a variable that turns one off. Where both options are
+given for one of them, the one that turns it off wins.
+
+`autogpt-shim install` writes the options it was given into the service's
+command. It does the same for `AUTOGPT_SHIM_ENABLE_SHELL` and
+`AUTOGPT_SHIM_ENABLE_COMPUTER_USE` where the shell it runs in sets them,
+since the service never sees that shell's environment: a computer whose
+shell turns commands off does not get a service that runs them.
+`autogpt-shim status` says which are on.
+
+Screen control needs a desktop, and a driver that every download brings.
+Where it can't work (a server with no desktop, an install without the
+driver, a Mac that has not granted the permissions), the computer connects
+all the same, for files and commands, and `status` says why
+([COMPUTER_USE.md](docs/COMPUTER_USE.md#when-it-cant-work)).
+
+[SECURITY.md](docs/SECURITY.md#what-a-connected-computer-allows) says what
+each of the two lets a chat do.
 
 ### In the tray (Windows)
 
@@ -517,16 +575,29 @@ says a setting keeps it from starting. Use `autogpt-shim start` for that.
 | Red disc with a white centre | A chat is using this computer: one of its requests is being handled, or was in the last ten seconds. |
 
 The menu has **Sign in** or **Sign out** (the browser opens, as for
-`autogpt-shim auth`), **Pause** or **Resume**, **Computer use** (asks
-before it is turned on, and starts the connection again with it),
-**Open logs**, **Start at login** and **Quit**. Quit stops the connection
-the tray program started, too, and whatever a chat still had running. An
-app that was opened on this computer for you stays open. The shell stays a
-command-line setting: the menu has no entry for it. Where computer use is
-on in the config file or the environment, its entry is ticked and can't be
-turned off from the menu. Where Setup installed the program, the menu also
-has **An update is ready: install now** while a newer version waits to be
-put in place.
+`autogpt-shim auth`), **Pause** or **Resume**, **Computer use**,
+**Commands**, **Open logs**, **Start at login** and **Quit**. Quit stops
+the connection the tray program started, too, and whatever a chat still
+had running. An app that was opened on this computer for you stays open.
+Where Setup installed the program, the menu also has **An update is
+ready: install now** while a newer version waits to be put in place.
+
+**Computer use** and **Commands** are ticked from the start: a connected
+computer lets a chat see the screen and control the mouse and keyboard,
+and run commands. Choosing one turns it off and starts the connection
+again without it; choosing it again turns it back on. Neither asks
+anything, and the choice is kept across restarts and updates. Where the
+config file or the environment sets one (`enable_computer_use`,
+`enable_shell`), its entry shows what they say, ticked or not, and is
+greyed: it is changed where it was set. Where computer use is on and
+can't work on this computer, a line under the menu's first says so, and
+why.
+
+The first window the app shows after Setup says the same before anything
+is connected: "While Otto is working for you, AutoGPT can see the screen
+and control the mouse and keyboard, work with files in the folders you
+choose, and run commands on this computer. To turn screen control or
+commands off, choose its icon, then Computer use or Commands."
 
 The tray program runs `autogpt-shim start` itself, with no window, and
 starts it again when it exits to be started again. So it is the tray
@@ -541,9 +612,9 @@ program or the autostart service, never both:
   for a platform of your own) is not this program's to replace, and stays.
 - While a daemon you started another way has the connection (a terminal's
   `autogpt-shim start`), the tray program starts none: it shows that
-  daemon's state, and its Pause works on it. Computer use shows what that
-  daemon runs with and can't be changed from the menu, and Quit leaves it
-  running: stop it where you started it.
+  daemon's state, and its Pause works on it. Computer use and Commands
+  show what that daemon runs with and can't be changed from the menu, and
+  Quit leaves it running: stop it where you started it.
 - A second `autogpt-tray.exe` does nothing and exits: one runs for an
   account. `autogpt-tray.exe --quit` asks the one that runs to quit.
 

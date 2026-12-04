@@ -64,19 +64,19 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # end before it starts the sign-in a person chose there.
 FIRST_WORD_SECONDS = 10.0
 
-# What turning computer use on allows, in docs/COMPUTER_USE.md's words.
-COMPUTER_USE_TITLE = "Turn on computer use?"
-COMPUTER_USE_TEXT = (
-    "With computer use, Otto operates apps on this computer: it reads windows, clicks, "
-    "types, fills forms, runs menus and drives Chromium pages. It works mostly in the "
-    "background, so the window you are using keeps focus.\n\n"
-    "Turn it on for this computer?"
-)
 SIGN_IN_FAILED = "The sign-in didn't finish. Choose Sign in to try again."
+# Said of the menu's switch that was chosen, by its name there.
 SETTING_NOT_SAVED = (
-    "The computer use setting couldn't be saved. It is as you set it now, and may be as it "
+    "The {} setting couldn't be saved. It is as you set it now, and may be as it "
     "was before the next time AutoGPT starts."
 )
+# The menu's two switches: the name each has in the program's own settings
+# file (tray.json), the option that starts the daemon without it, and its
+# entry in the menu.
+_SWITCHES = {
+    Action.COMPUTER_USE: ("computer_use", "--disable-computer-use", model.COMPUTER_USE),
+    Action.COMMANDS: ("commands", "--disable-shell", model.COMMANDS),
+}
 SIGN_OUT_FAILED = "Couldn't sign out. Check the connection to AutoGPT, then try again."
 # Said where an update a person chose in the menu did not go in: the menu
 # goes back to offering it, and would say nothing of why.
@@ -492,7 +492,8 @@ class Tray:
         clock: Callable[[], float] = time.time,
         updates: Updates | None = None,
         first_start: bool = False,
-        computer_use_required: bool = False,
+        computer_use_fixed: bool | None = None,
+        commands_fixed: bool | None = None,
     ) -> None:
         self.shell = shell
         # How the program keeps itself up to date, where Setup installed it.
@@ -516,13 +517,18 @@ class Tray:
         self._remove_service = remove_service
         self._service_arguments = service_arguments
         self._clock = clock
-        # The program's own setting, kept beside the daemon's state: the
-        # daemon is started with computer use when it is on.
-        self._with_computer_use = _saved(where).get("computer_use") is True
-        # On in the settings the daemon reads for itself (a config file, the
-        # environment): leaving the option out when starting it turns
-        # nothing off, so the menu doesn't offer to.
-        self._computer_use_required = computer_use_required
+        # The program's own settings, kept beside the daemon's state:
+        # computer use and commands are on unless a person turned one off
+        # in the menu, and the daemon is started without the ones that are
+        # off (_daemon_command).
+        saved = _saved(where)
+        self._on = {
+            action: saved.get(name) is not False for action, (name, *_rest) in _SWITCHES.items()
+        }
+        # What the settings the daemon reads for itself (a config file, the
+        # environment) say of each, on or off: the menu then can't change
+        # it, and the daemon is left to read them.
+        self._fixed = {Action.COMPUTER_USE: computer_use_fixed, Action.COMMANDS: commands_fixed}
         # Signed out from the menu: the daemon's last word predates that.
         self._signed_out = False
         self._doing: Doing | None = Doing.STARTING
@@ -538,8 +544,30 @@ class Tray:
         self.keeper = Keeper(self._daemon_command, where, logs, popen=popen, shell=shell)
 
     def _daemon_command(self) -> list[str]:
-        setting = ["--enable-computer-use"] if self._with_computer_use else []
-        return supervise.daemon_command([*self._arguments, "start", *setting])
+        """`start`, without what a person turned off in the menu. Nothing
+        is said of one the computer's own settings fix: the daemon reads
+        those, and an option here would overrule them."""
+        off = [
+            option
+            for action, (_name, option, _entry) in _SWITCHES.items()
+            if not self._on[action] and self._fixed[action] is None
+        ]
+        return supervise.daemon_command([*self._arguments, "start", *off])
+
+    def _allowed(self) -> model.Allowed:
+        """What the daemon this program starts lets AutoGPT do, for the
+        first start's dialog."""
+
+        def on(action: Action) -> bool:
+            fixed = self._fixed[action]
+            return self._on[action] if fixed is None else fixed
+
+        return model.Allowed(
+            computer_use=on(Action.COMPUTER_USE),
+            commands=on(Action.COMMANDS),
+            computer_use_in_menu=self._fixed[Action.COMPUTER_USE] is None,
+            commands_in_menu=self._fixed[Action.COMMANDS] is None,
+        )
 
     def begin(self) -> None:
         self._say(None, False)
@@ -581,6 +609,7 @@ class Tray:
                 signed_in=bool(self.facts().signed_in),
                 starts_at_login=bool(self.shell.start_at_login()),
                 could_not=not_at_login is not None,
+                allowed=self._allowed(),
             )
             self._asking = asked
             try:
@@ -722,11 +751,13 @@ class Tray:
             keeping=self.keeper.keeping,
             paused=local_state.is_paused(self.where),
             signed_in=signed_in,
-            computer_use=self._with_computer_use,
+            computer_use=self._on[Action.COMPUTER_USE],
             start_at_login=self.shell.start_at_login(),
             doing=self._doing,
             update=ready.version if updates is not None and (ready := updates.ready) else None,
-            computer_use_required=self._computer_use_required,
+            computer_use_fixed=self._fixed[Action.COMPUTER_USE],
+            commands=self._on[Action.COMMANDS],
+            commands_fixed=self._fixed[Action.COMMANDS],
             dialog_up=self._dialogs_up > 0,
         )
 
@@ -798,10 +829,10 @@ class Tray:
             # start, which is what the person is then asked, and whether
             # they were asked about cutting a chat's work off at all.
             stops_other = agreed = False
-            if action is Action.COMPUTER_USE and not self._with_computer_use:
-                # Asked once, before it is turned on, and not when it is turned off.
-                question = (COMPUTER_USE_TITLE, COMPUTER_USE_TEXT)
-            elif action is Action.UPDATE:
+            # A switch asks nothing, off or on: both are on from the start,
+            # which the first start's dialog says, and a person who turned
+            # one off and chooses it again knows what it is.
+            if action is Action.UPDATE:
                 facts = self.facts()
                 if model.other_connection(facts):
                     # A connection the program didn't start would be
@@ -821,7 +852,8 @@ class Tray:
                 Action.PAUSE: self._pause,
                 Action.RESUME: self._resume,
                 Action.CONNECT: self.keeper.start,
-                Action.COMPUTER_USE: self._switch_computer_use,
+                Action.COMPUTER_USE: functools.partial(self._switch, Action.COMPUTER_USE),
+                Action.COMMANDS: functools.partial(self._switch, Action.COMMANDS),
                 Action.START_AT_LOGIN: self._switch_start_at_login,
             }
             # Not where something else was chosen while the question stood.
@@ -910,25 +942,32 @@ class Tray:
         local_state.resume(self.where)
         self.keeper.start()
 
-    def _switch_computer_use(self) -> None:
-        """The daemon takes the setting when it starts, so it is started
-        again with it."""
-        self._with_computer_use = not self._with_computer_use
-        settings = json.dumps({"computer_use": self._with_computer_use}).encode("utf-8")
+    def _switch(self, action: Action) -> None:
+        """Turn computer use or commands off, or on again. The daemon
+        takes the setting when it starts, so it is started again with it.
+
+        Not one the computer's own settings fix: the menu greys it, and a
+        choice that got here all the same changes nothing."""
+        if self._fixed[action] is not None:
+            return
+        self._on[action] = not self._on[action]
+        # Both, each time: the file is replaced whole.
+        kept = {name: self._on[switch] for switch, (name, *_rest) in _SWITCHES.items()}
+        entry = _SWITCHES[action][2].lower()
         saved = True
         try:
-            local_state.write_file(self.where / "tray.json", settings)
+            local_state.write_file(self.where / "tray.json", json.dumps(kept).encode("utf-8"))
         except OSError as exc:
-            logger.warning("The computer use setting could not be saved: %s", exc)
+            logger.warning("The %s setting could not be saved: %s", entry, exc)
             saved = False
         if self.keeper.keeping:
             self.keeper.stop()
             self.keeper.start()
         if not saved:
             # Said once the daemon runs as chosen, and not before: turned
-            # off, computer use must be off now, whatever was kept, and a
-            # dialog waits for its button.
-            self._show(SETTING_NOT_SAVED)
+            # off, it must be off now, whatever was kept, and a dialog
+            # waits for its button.
+            self._show(SETTING_NOT_SAVED.format(entry))
 
     def _update(self, stops_other: bool = False, agreed: bool = False) -> None:
         """Put the version that is ready in place, as a person chose in the
@@ -1145,6 +1184,14 @@ def _saved(where: Path) -> dict[str, Any]:
     return saved if isinstance(saved, dict) else {}
 
 
+def _fixed(config: Any, setting: str) -> bool | None:
+    """What the config file or the environment says of `setting`, or None
+    where neither names it. The tray program gives the settings it loads
+    nothing of its own for these two, so one that was set at all was set
+    there, and a daemon the program starts reads the same."""
+    return getattr(config, setting) if setting in config.model_fields_set else None
+
+
 def _set_large_logs_aside(logs: Path) -> None:
     """Keep the daemon's logs from growing for good: one past LOG_BYTES
     becomes `<name>.1`, in place of the one before it."""
@@ -1250,7 +1297,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         logs=logs,
         updates=keeps_up_to_date,
         first_start=first_start,
-        computer_use_required=config.enable_computer_use,
+        computer_use_fixed=_fixed(config, "enable_computer_use"),
+        commands_fixed=_fixed(config, "enable_shell"),
     )
     try:
         tray.begin()

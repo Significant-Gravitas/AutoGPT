@@ -1130,7 +1130,9 @@ def state_of(
         "since": now - 600,
         "why": why,
         "signed_in": True,
-        "computer_use": False,
+        "computer_use": True,
+        "commands": True,
+        "computer_use_problem": None,
         "last_work_at": None,
     }
     if answered is not None:
@@ -1827,6 +1829,25 @@ def check_first_start(app: App, version: str) -> None:
         expect(
             dialog.get("buttons") == ["Sign in", "Not now"],
             f"with the buttons Sign in and Not now ({dialog.get('buttons')})",
+        )
+        # Screen control and commands are on once the computer is
+        # connected, with nothing asked: the one window says so, and where
+        # each is turned off, and the menu has both ticked.
+        expect(
+            "AutoGPT can see the screen and control the mouse and keyboard, work with files "
+            "in the folders you choose, and run commands on this computer."
+            in str(dialog.get("text"))
+            and "then Computer use or Commands." in str(dialog.get("text")),
+            "and what AutoGPT can do on this computer, and where to turn it off",
+        )
+        switches = {
+            row.get("label"): row.get("checked")
+            for row in said.get("menu", [])
+            if row.get("label") in ("Computer use", "Commands")
+        }
+        expect(
+            switches == {"Computer use": True, "Commands": True},
+            f"and the menu has computer use and commands ticked ({switches})",
         )
         wanted = subprocess.list2cmdline([str(app.tray), *app.platform])
         expect(

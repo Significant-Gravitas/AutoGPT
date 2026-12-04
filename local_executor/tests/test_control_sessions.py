@@ -1166,7 +1166,7 @@ async def test_a_hello_without_computer_use_for_another_reason_isnt_said_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
     """A HELLO that left computer use out for another reason (the person
-    didn't turn it on; a driver missing, with the display there) would leave
+    turned it off; a driver missing, with the display there) would leave
     it out again: no new HELLO, every ten seconds, for it."""
     from autogpt_local_executor import platform_info
 
