@@ -1,0 +1,140 @@
+"""The keeper's optional levels, run on each open task after level 1.
+
+``keeper.py`` calls two things here: ``focus_task`` once per run (which open
+task level 2 judges), and ``run_levels`` per task, between level 1's
+decision and the one write. Level 2 (``level2.py``, Jev) may tick steps or
+close the task; level 3 (``level3.py``, a small model) writes the words.
+Each has its own switch and needs its own key or model; with either off,
+unavailable, slow or unsure, its part changes nothing, and with both off
+the keeper is exactly level 1.
+
+``LevelsResult.amend`` adds what the levels decided to level 1's write: the
+title and standing line, their events, and the level that set the status.
+"""
+
+import functools
+import logging
+from collections.abc import Sequence
+
+from pydantic import BaseModel
+
+from backend.copilot.config import ChatConfig
+from backend.copilot.tasks import level2
+from backend.copilot.tasks.facts import TaskFacts
+from backend.copilot.tasks.level1 import Level1Decision
+from backend.copilot.tasks.packet import PacketLimits, build_packet, build_turn
+from backend.copilot.tasks.start import ChatRead
+from backend.data.expert_task_models import (
+    OPEN_STATUSES,
+    ExpertTask,
+    ExpertTaskChanges,
+    ExpertTaskEventDraft,
+)
+
+logger = logging.getLogger(__name__)
+config = ChatConfig()
+
+# The level that sets a status for each reason it gives.
+_LEVEL_OF_REASON = {"jev_finished": 2, "jev_steps_done": 2}
+
+
+class LevelsResult(BaseModel):
+    """Level 1's decision as levels 2 and 3 left it, and what they add."""
+
+    decision: Level1Decision | None
+    title: str | None = None
+    standing: str | None = None
+    events: list[ExpertTaskEventDraft] = []
+
+    def amend(
+        self, changes: ExpertTaskChanges, events: list[ExpertTaskEventDraft]
+    ) -> tuple[ExpertTaskChanges, list[ExpertTaskEventDraft]]:
+        """Level 1's write (``task_changes``) with the levels' part added."""
+        words = {"title": self.title, "standing": self.standing}
+        changes = changes.model_copy(
+            update={key: value for key, value in words.items() if value is not None}
+        )
+        level = _LEVEL_OF_REASON.get(self.decision.reason) if self.decision else None
+        if level is not None:
+            events = [_by_level(event, level) for event in events]
+        return changes, [*events, *self.events]
+
+
+async def focus_task(read: ChatRead, open_tasks: Sequence[ExpertTask]) -> str | None:
+    """The open task level 2 judges this run: the only one, or the one Jev is
+    sure the turn was about. None for none, or with level 2 off."""
+    _log_settings()
+    if not open_tasks or not level2.enabled():
+        return None
+    if len(open_tasks) == 1:
+        return open_tasks[0].id
+    turn = build_turn(
+        read.rows,
+        after_sequence=min(task.last_sequence for task in open_tasks),
+        limits=PacketLimits.from_config(config),
+    )
+    return await level2.pick_task({task.id: task.title for task in open_tasks}, turn)
+
+
+async def run_levels(
+    *,
+    turn_id: str | None,
+    read: ChatRead,
+    task: ExpertTask,
+    facts: TaskFacts,
+    decision: Level1Decision | None,
+    focus: str | None,
+) -> LevelsResult:
+    """Levels 2 and 3 on *task*, after level 1 made *decision* (None: nothing
+    new happened, so nothing runs)."""
+    if decision is None or decision.status not in OPEN_STATUSES:
+        return LevelsResult(decision=decision)
+    if focus != task.id or not level2.enabled():
+        return LevelsResult(decision=decision)
+    packet = build_packet(_as_decided(task, decision), read.rows, _limits())
+    answers = await level2.check_task(packet)
+    if answers is None:
+        return LevelsResult(decision=decision)
+    outcome = level2.apply(decision, facts, answers, turn_id=turn_id)
+    return LevelsResult(decision=outcome.decision, events=outcome.events)
+
+
+def _as_decided(task: ExpertTask, decision: Level1Decision) -> ExpertTask:
+    """*task* as level 1 left it, for its packet."""
+    return task.model_copy(
+        update={
+            "status": decision.status,
+            "steps": decision.steps,
+            "waiting_on": decision.waiting_on,
+        }
+    )
+
+
+def _limits() -> PacketLimits:
+    return PacketLimits.from_config(config)
+
+
+def _by_level(event: ExpertTaskEventDraft, level: int) -> ExpertTaskEventDraft:
+    """Level 1's summary of the decision, credited to the level that made it."""
+    if event.kind == "keeper_decision" and event.level == 1:
+        return event.model_copy(update={"level": level})
+    return event
+
+
+@functools.cache
+def _log_settings() -> None:
+    """The keeper's settings, once per process, at its first run."""
+    jev = "on" if level2.enabled() else "off"
+    logger.info(
+        f"Task keeper settings: Jev {jev} "
+        f"(switch {config.task_keeper_jev_enabled}, "
+        f"timeout {config.task_keeper_jev_timeout_s}s, "
+        f"floor {config.task_keeper_jev_min_probability}), "
+        f"small model {config.task_keeper_llm_enabled}, "
+        f"packet {config.task_keeper_packet_max_bytes} bytes, "
+        f"step window {config.task_keeper_step_window}, "
+        f"messages {config.task_keeper_message_count} "
+        f"of {config.task_keeper_message_max_chars} chars, "
+        f"actions of {config.task_keeper_action_max_chars} chars, "
+        f"run timeout {config.task_keeper_timeout_s}s"
+    )

@@ -6,6 +6,8 @@ from typing import Any
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 
 from backend.copilot.tasks.chat_rows_fixtures import BASE_TIME
+from backend.copilot.tasks.facts import RowFacts, TaskFacts
+from backend.copilot.tasks.level1 import Level1Decision
 from backend.data.expert_task_models import ExpertTask, ExpertTaskStep
 
 
@@ -56,3 +58,32 @@ def make_task(**changes: Any) -> ExpertTask:
         "updated_at": created,
     }
     return ExpertTask.model_validate(base | changes)
+
+
+def make_facts(**changes: Any) -> TaskFacts:
+    """Facts for a working task whose turn completed with something new."""
+    rows = changes.pop("rows", {})
+    base: dict[str, Any] = {
+        "outcome": "completed",
+        "paused": False,
+        "archived": False,
+        "question_open": False,
+        "waiting_approvals": 0,
+        "scheduled": False,
+        "status": ExpertTaskStatus.WORKING,
+        "steps": steps(("Find the venues", "doing"), ("Email them", "todo")),
+        "result": None,
+        "waiting_on": None,
+        "rows": RowFacts(fresh=True, **rows),
+    }
+    return TaskFacts.model_validate(base | changes)
+
+
+def make_decision(**changes: Any) -> Level1Decision:
+    """Level 1's answer for a working task with two steps."""
+    base: dict[str, Any] = {
+        "status": ExpertTaskStatus.WORKING,
+        "reason": "working",
+        "steps": steps(("Find the venues", "doing"), ("Email them", "todo")),
+    }
+    return Level1Decision.model_validate(base | changes)

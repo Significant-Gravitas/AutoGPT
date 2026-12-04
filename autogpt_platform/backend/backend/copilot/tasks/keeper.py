@@ -8,9 +8,9 @@ cannot change or compact because of it. Each run:
 1. reads the rows after the chat's reading point (at most ``_MAX_ROWS``; with
    no task yet, only rows from this turn may start one);
 2. starts a task, or ties a signal to the open one (``start.py``);
-3. for each open task: level 1 (saved facts), then the level 2 and 3 seams,
-   then one write with a version check. A write that loses re-reads once; if
-   a newer run has read further, its state stands.
+3. for each open task: level 1 (saved facts), then levels 2 and 3
+   (``levels.py``), then one write with a version check. A write that
+   loses re-reads once; if a newer run has read further, its state stands.
 
 It never raises and never blocks a turn: tasks off returns before any task
 query, anything that fails is logged, and the whole run gives up at
@@ -24,7 +24,7 @@ from datetime import UTC, datetime
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
-from backend.copilot.tasks.facts import TaskFacts, TurnOutcome, gather_facts
+from backend.copilot.tasks.facts import TurnOutcome, gather_facts
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.tasks.level1 import (
     Level1Decision,
@@ -32,6 +32,7 @@ from backend.copilot.tasks.level1 import (
     link_states,
     task_changes,
 )
+from backend.copilot.tasks.levels import focus_task, run_levels
 from backend.copilot.tasks.start import ChatRead, open_chat_tasks
 from backend.data.db_accessors import chat_db, expert_tasks_db, review_db
 from backend.data.expert_task_models import ExpertTask
@@ -105,7 +106,12 @@ async def read_chat(
 
 
 async def keep_task(
-    turn: TurnEnd, read: ChatRead, task: ExpertTask, *, waiting_review_ids: set[str]
+    turn: TurnEnd,
+    read: ChatRead,
+    task: ExpertTask,
+    *,
+    waiting_review_ids: set[str],
+    focus: str | None = None,
 ) -> None:
     """Decide *task* from the facts and write it once, version-checked; on a
     lost write re-read it and try once more, unless a newer run read further."""
@@ -118,17 +124,26 @@ async def keep_task(
             paused=turn.paused,
             waiting_review_ids=waiting_review_ids,
         )
-        decision = await _with_words(
-            task, facts, await _with_jev(task, facts, derive(facts))
+        # Levels 2 and 3 (``levels.py``); with both off this is level 1 alone.
+        levels = await run_levels(
+            turn_id=turn.turn_id,
+            read=read,
+            task=task,
+            facts=facts,
+            decision=derive(facts),
+            focus=focus,
         )
+        decision = levels.decision
         if decision is None:
             return
-        changes, events = task_changes(
-            facts,
-            decision,
-            turn_id=turn.turn_id,
-            last_sequence=max(read.last_sequence, task.last_sequence),
-            now=datetime.now(UTC),
+        changes, events = levels.amend(
+            *task_changes(
+                facts,
+                decision,
+                turn_id=turn.turn_id,
+                last_sequence=max(read.last_sequence, task.last_sequence),
+                now=datetime.now(UTC),
+            )
         )
         written = await db.update_expert_task(
             task.id,
@@ -166,24 +181,11 @@ async def _keep(turn: TurnEnd) -> None:
         turn.session_id, turn.user_id
     )
     waiting_ids = {review.node_exec_id for review in waiting}
+    focus = await focus_task(read, open_tasks)
     for task in open_tasks:
-        await keep_task(turn, read, task, waiting_review_ids=waiting_ids)
-
-
-async def _with_jev(
-    task: ExpertTask, facts: TaskFacts, decision: Level1Decision | None
-) -> Level1Decision | None:
-    """Level 2 seam (Jev's typed answers: did the turn finish the task, which
-    window steps are done). Not built yet, so it changes nothing."""
-    return decision
-
-
-async def _with_words(
-    task: ExpertTask, facts: TaskFacts, decision: Level1Decision | None
-) -> Level1Decision | None:
-    """Level 3 seam (a small model's title, standing line and result
-    summary). Not built yet, so it changes nothing."""
-    return decision
+        await keep_task(
+            turn, read, task, waiting_review_ids=waiting_ids, focus=focus
+        )
 
 
 async def _set_link_states(task: ExpertTask, decision: Level1Decision) -> None:
