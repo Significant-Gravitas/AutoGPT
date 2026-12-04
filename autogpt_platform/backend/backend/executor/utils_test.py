@@ -359,19 +359,29 @@ def test_merge_execution_input():
     assert result["mixed"].attr[0]["key"] == "value3"
 
 
-def test_validate_exec_applies_linked_pin_after_all_defaults():
+@pytest.mark.parametrize(
+    "linked_pin,conflicting_default,expected",
+    [
+        ("input_#_a", "input_#_a_$_0", {"a": 42}),
+        ("input_#_a", "input_#_a_#_b", {"a": 42}),
+        ("input_#_a_#_b", "input_#_a", {"a": {"b": 42}}),
+    ],
+)
+def test_validate_exec_applies_linked_pin_after_all_defaults(
+    linked_pin, conflicting_default, expected
+):
     link = Link(
-        source_id="source", source_name="output", sink_id="sink", sink_name="input_#_a"
+        source_id="source", source_name="output", sink_id="sink", sink_name=linked_pin
     )
     node = Node(
         id=link.sink_id,
         block_id=StoreValueBlock().id,
-        input_default={"input_#_a": 0, "input_#_a_$_0": 2},
+        input_default={linked_pin: 0, conflicting_default: 2},
         input_links=[link],
     )
     data, message = validate_exec(node, {link.sink_name: 42})
     assert data is not None, message
-    assert data["input"] == {"a": 42}
+    assert data["input"] == expected
 
 
 @pytest.mark.asyncio

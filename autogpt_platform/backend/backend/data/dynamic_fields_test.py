@@ -187,11 +187,17 @@ def test_last_pin_sets_the_container_kind_in_every_order(prefix: str):
             assert result == [None, 3]
 
 
-def test_last_pin_sets_the_terminal_value_or_list():
-    pins = [("v_#_a", "text"), ("v_#_a_$_0", "item")]
+@pytest.mark.parametrize(
+    "nested_pin,terminal,nested_result",
+    [("v_#_a_$_0", "text", [2]), ("v_#_a_#_b", 1, {"b": 2})],
+)
+def test_last_pin_sets_the_terminal_or_nested_value(
+    nested_pin, terminal, nested_result
+):
+    pins = [("v_#_a", terminal), (nested_pin, 2)]
     for order in permutations(pins):
         result = merge_execution_input(dict(order))["v"]
-        assert result == {"a": "text" if order[-1] == pins[0] else ["item"]}
+        assert result == {"a": terminal if order[-1] == pins[0] else nested_result}
 
 
 @pytest.mark.parametrize(
