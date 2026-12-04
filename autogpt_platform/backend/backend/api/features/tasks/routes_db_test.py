@@ -1,0 +1,235 @@
+"""The tasks API against the real database: the switch, whose tasks a caller
+reaches, skip, the empty feed and a busy one."""
+
+import time
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from fastapi.routing import APIRoute
+from prisma.enums import ExpertTaskStatus
+from prisma.models import ChatSession, ExpertTask, PendingHumanReview
+
+from backend.api.features.home.models import HomeDashboardResponse
+from backend.api.features.home.routes import get_home_dashboard
+from backend.api.rest_api import app
+from backend.data import expert_task_reads, expert_tasks
+from backend.data.expert_task_fixtures import new_chat, new_expert, task_draft
+from backend.data.expert_task_models import ExpertTaskLinkDraft
+from backend.util.json import SafeJson
+
+from . import sources
+from .models import HomeFeed
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+_TASK_ROUTES = (
+    ("get", "/api/tasks/{id}", None),
+    ("post", "/api/tasks/{id}/skip", None),
+    ("post", "/api/tasks/{id}/seen", None),
+    ("post", "/api/tasks/{id}/stop-tracking", None),
+    ("post", "/api/tasks/{id}/reassign", {"expert_id": "someone"}),
+    ("post", "/api/tasks/{id}/next-step", {"accept": True}),
+)
+
+
+async def _task(user_id: str, status=ExpertTaskStatus.STUCK, **fields) -> str:
+    chat = await new_chat(user_id, fields.pop("expert_id", None))
+    task = await expert_tasks.create_expert_task(task_draft(user_id, chat, **fields))
+    await ExpertTask.prisma().update(where={"id": task.id}, data={"status": status})
+    return task.id
+
+
+async def _call(client, method: str, path: str, body=None):
+    if method == "get":
+        return await client.get(path)
+    return await client.post(path, json=body or {})
+
+
+async def test_with_tasks_off_every_route_is_missing_and_reads_no_task(
+    user_id, client_for, tasks_off, mocker
+):
+    task_id = await _task(user_id)
+    chat = await new_chat(user_id)
+    touched = [
+        mocker.patch.object(expert_tasks, name, side_effect=AssertionError(name))
+        for name in ("get_expert_task", "list_expert_tasks", "list_chat_tasks")
+    ]
+    calls = [
+        ("get", "/api/tasks/home", None),
+        ("get", f"/api/tasks/chat/{chat}", None),
+        ("post", "/api/tasks/track", {"session_id": chat}),
+        *((m, p.format(id=task_id), b) for m, p, b in _TASK_ROUTES),
+    ]
+    async with client_for(user_id) as client:
+        for method, path, body in calls:
+            response = await _call(client, method, path, body)
+            assert response.status_code == 404, path
+    assert tasks_off.await_count == len(calls)
+    assert not any(mock.called for mock in touched)
+
+
+async def test_home_keeps_its_own_route_and_shape():
+    """The tasks feed is a route of its own: /api/home is today's dashboard."""
+    by_path = {
+        (route.path, method): route
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods
+    }
+    assert by_path[("/api/home", "GET")].endpoint is get_home_dashboard
+    assert by_path[("/api/home", "GET")].response_model is HomeDashboardResponse
+    assert by_path[("/api/tasks/home", "GET")].response_model is HomeFeed
+
+
+async def test_another_users_task_or_chat_reads_as_missing(
+    user_id, other_user_id, client_for, tasks_on
+):
+    theirs = await _task(other_user_id, ExpertTaskStatus.DONE)
+    their_chat = await new_chat(other_user_id)
+    async with client_for(user_id) as client:
+        for method, path, body in _TASK_ROUTES:
+            response = await _call(client, method, path.format(id=theirs), body)
+            assert response.status_code == 404, path
+        for method, path, body in (
+            ("get", f"/api/tasks/chat/{their_chat}", None),
+            ("post", "/api/tasks/track", {"session_id": their_chat}),
+        ):
+            assert (await _call(client, method, path, body)).status_code == 404
+        feed = (await client.get("/api/tasks/home")).json()
+    assert feed["cards"] == [] and feed["finished"] == []
+    untouched = await expert_tasks.get_expert_task(theirs, other_user_id)
+    assert untouched is not None and untouched.seen_at is None
+
+
+async def test_reassign_to_another_users_expert_is_refused(
+    user_id, other_user_id, client_for, tasks_on
+):
+    mine = await _task(user_id)
+    their_expert = await new_expert(other_user_id)
+    async with client_for(user_id) as client:
+        response = await client.post(
+            f"/api/tasks/{mine}/reassign", json={"expert_id": their_expert}
+        )
+    assert response.status_code == 404
+    task = await expert_tasks.get_expert_task(mine, user_id)
+    assert task is not None and task.status == ExpertTaskStatus.STUCK
+
+
+async def test_skip_sends_the_card_to_the_back_and_keeps_it(
+    user_id, client_for, tasks_on
+):
+    older = await _task(user_id)
+    newer = await _task(user_id)
+    await ExpertTask.prisma().update(
+        where={"id": older},
+        data={"updatedAt": datetime.now(UTC) - timedelta(days=1)},
+    )
+    async with client_for(user_id) as client:
+        before = (await client.get("/api/tasks/home")).json()
+        skipped = await client.post(f"/api/tasks/{older}/skip")
+        after = (await client.get("/api/tasks/home")).json()
+
+    assert [card["task"]["id"] for card in before["cards"]] == [older, newer]
+    assert skipped.status_code == 200 and skipped.json()["skipped"] is True
+    assert [card["task"]["id"] for card in after["cards"]] == [newer, older]
+    assert after["cards"][-1]["skipped"] is True
+    assert after["summary"]["needs_you"] == 2
+    task = await expert_tasks.get_expert_task(older, user_id)
+    assert task is not None and task.status == ExpertTaskStatus.STUCK
+    events = await expert_tasks.list_task_events(older, user_id)
+    assert [event.kind for event in events][-1] == "skipped"
+
+
+async def test_an_empty_feed_is_quick_and_offers_an_idea(user_id, client_for, tasks_on):
+    async with client_for(user_id) as client:
+        started = time.monotonic()
+        response = await client.get("/api/tasks/home")
+        took = time.monotonic() - started
+
+    feed = response.json()
+    assert response.status_code == 200
+    assert feed["cards"] == [] and feed["scheduled"] == [] and feed["finished"] == []
+    assert feed["idea"] is not None and feed["idea"]["ask"].startswith("Want me to")
+    assert feed["finished_this_week"] == 0
+    assert [row["state"] for row in feed["team"]] == ["ready"]
+    assert took < 10
+
+
+async def test_fifty_open_items_come_back_with_a_fixed_number_of_reads(
+    user_id, client_for, tasks_on, mocker
+):
+    expert = await new_expert(user_id)
+    chat = await new_chat(user_id, expert)
+    ids = []
+    for n in range(50):
+        task = await expert_tasks.create_expert_task(
+            task_draft(user_id, chat, origin_ref=f"call-{n}", expert_id=expert)
+        )
+        ids.append(task.id)
+    await ExpertTask.prisma().update_many(
+        where={"id": {"in": ids}}, data={"status": ExpertTaskStatus.NEEDS_YOU}
+    )
+    for n, task_id in enumerate(ids):
+        await _park(user_id, chat, task_id, f"review-{n}")
+    spies = [
+        mocker.spy(expert_task_reads, name)
+        for name in ("list_links_for_tasks", "get_task_chats")
+    ] + [mocker.spy(sources.review_db, "get_reviews_by_node_exec_ids")]
+    per_task = [
+        mocker.spy(expert_tasks, name) for name in ("get_expert_task", "list_task_links")
+    ]
+
+    async with client_for(user_id) as client:
+        response = await client.get("/api/tasks/home")
+
+    feed = response.json()
+    assert response.status_code == 200
+    assert len(feed["cards"]) == 50
+    assert all(len(card["approvals"]) == 1 for card in feed["cards"])
+    assert [spy.call_count for spy in spies] == [1, 1, 1]
+    assert not any(spy.called for spy in per_task)
+    max_row = next(row for row in feed["team"] if row["expert"])
+    assert max_row["needs_you"] == 50 == feed["summary"]["needs_you"]
+
+
+async def _park(user_id: str, chat: str, task_id: str, review_id: str) -> None:
+    await PendingHumanReview.prisma().create(
+        data={
+            "nodeExecId": review_id,
+            "userId": user_id,
+            "chatSessionId": chat,
+            "payload": SafeJson(
+                {
+                    "tool": "send_email",
+                    "tool_call_id": f"call-{review_id}",
+                    "headline": {"ask": "Send an email", "object": review_id},
+                }
+            ),
+        }
+    )
+    await expert_tasks.link_task(
+        task_id,
+        user_id,
+        ExpertTaskLinkDraft(
+            kind="approval",
+            ref_id=review_id,
+            tool_call_id=f"call-{review_id}",
+            state="waiting",
+            data={"subject_key": "email", "turn": review_id},
+        ),
+    )
+
+
+async def test_a_running_chat_shows_working_not_a_card(user_id, client_for, tasks_on):
+    task_id = await _task(user_id, ExpertTaskStatus.NEEDS_YOU)
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    await ChatSession.prisma().update(
+        where={"id": task.session_id}, data={"chatStatus": "running"}
+    )
+    async with client_for(user_id) as client:
+        feed = (await client.get("/api/tasks/home")).json()
+        detail = (await client.get(f"/api/tasks/{task_id}")).json()
+    assert feed["cards"] == [] and feed["summary"]["working"] == 1
+    assert detail["status"] == "NEEDS_YOU" and detail["live_status"] == "WORKING"
+    assert [event["kind"] for event in detail["events"]] == ["created"]
