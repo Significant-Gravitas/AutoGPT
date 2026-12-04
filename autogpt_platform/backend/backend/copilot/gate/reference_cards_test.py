@@ -237,6 +237,9 @@ def _experts() -> MagicMock:
     experts.get_expert = AsyncMock(return_value=hired)
     hired.bio, hired.is_archived = None, False
     hired.avatar_url, hired.color = None, "#0ea5e9"
+    # Hired into the chat's workspace, the only one a hand-off reaches.
+    hired.organization_id, hired.team_id = None, None
+    experts.resolve_private_expert_tenancy = AsyncMock(return_value=(None, None))
     routine = ExpertRoutine(
         id="rt-close",
         expert_id="exp-ada",
