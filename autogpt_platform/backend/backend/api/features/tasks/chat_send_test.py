@@ -1,0 +1,100 @@
+"""A step sent to a chat goes the way a typed message does: a turn when the
+chat is free, the running turn's next message when it is not, the turn queue
+at the running cap."""
+
+from unittest.mock import AsyncMock
+
+import pytest
+from autogpt_libs.auth.models import RequestContext
+from fastapi import HTTPException
+
+from backend.copilot.active_turns import ConcurrentTurnLimitError
+from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
+from backend.copilot.pending_message_helpers import QueuePendingMessageResponse
+
+from . import chat_send
+
+CTX = RequestContext(
+    user_id="u1",
+    org_id="org",
+    team_id=None,
+    is_org_owner=True,
+    is_org_admin=True,
+    is_org_billing_manager=False,
+    is_team_admin=True,
+    is_team_billing_manager=False,
+    seat_status="ACTIVE",
+)
+
+
+@pytest.fixture
+def chat(mocker):
+    session = ChatSessionInfo.model_validate(
+        {
+            "session_id": "s1",
+            "user_id": "u1",
+            "usage": [],
+            "started_at": "2026-12-04T09:00:00Z",
+            "updated_at": "2026-12-04T09:00:00Z",
+            "metadata": ChatSessionMetadata(),
+        }
+    )
+    mocker.patch.object(
+        chat_send, "_validate_and_get_writable_session", return_value=session
+    )
+    mocker.patch.object(chat_send, "enforce_payment_paywall", new=AsyncMock())
+    mocker.patch.object(chat_send, "enforce_platform_allowance", new=AsyncMock())
+    return session
+
+
+async def _send() -> None:
+    await chat_send.send_to_chat(
+        user_id="u1", session_id="s1", message="Go on", message_id="m1", ctx=CTX
+    )
+
+
+async def test_a_free_chat_starts_a_turn(chat, mocker):
+    schedule = mocker.patch.object(
+        chat_send, "schedule_chat_turn", new=AsyncMock(return_value="turn-1")
+    )
+    queue = mocker.patch.object(chat_send, "queue_user_message", new=AsyncMock())
+    await _send()
+    assert schedule.await_args.kwargs["message_id"] == "m1"
+    assert schedule.await_args.kwargs["require_fresh_slot"] is True
+    queue.assert_not_awaited()
+
+
+@pytest.mark.parametrize("in_flight, refused", [(True, False), (False, True)])
+async def test_a_busy_chat_takes_it_as_the_next_message(chat, mocker, in_flight, refused):
+    mocker.patch.object(
+        chat_send, "schedule_chat_turn", new=AsyncMock(return_value=None)
+    )
+    queue = mocker.patch.object(
+        chat_send,
+        "queue_user_message",
+        new=AsyncMock(
+            return_value=QueuePendingMessageResponse(
+                buffer_length=1, max_buffer_length=10, turn_in_flight=in_flight
+            )
+        ),
+    )
+    if refused:
+        with pytest.raises(HTTPException) as caught:
+            await _send()
+        assert caught.value.status_code == 409
+    else:
+        await _send()
+    assert queue.await_args.kwargs["require_turn_in_flight"] is True
+
+
+async def test_at_the_running_cap_it_waits_in_the_turn_queue(chat, mocker):
+    mocker.patch.object(
+        chat_send,
+        "schedule_chat_turn",
+        new=AsyncMock(side_effect=ConcurrentTurnLimitError(cap=5, used=5)),
+    )
+    enqueue = mocker.patch.object(
+        chat_send.turn_queue, "try_enqueue_turn", new=AsyncMock()
+    )
+    await _send()
+    assert enqueue.await_args.kwargs["message"] == "Go on"
