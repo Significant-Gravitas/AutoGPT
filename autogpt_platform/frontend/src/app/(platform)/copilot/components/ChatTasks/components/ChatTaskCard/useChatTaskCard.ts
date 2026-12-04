@@ -2,54 +2,40 @@ import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { useState } from "react";
 import { useCopilotUIStore } from "../../../../store";
 import { defaultWorkspaceFileUrl } from "../../../ChatMessagesContainer/helpers";
-import { formatWhen } from "../../../ToolChain/resultHelpers";
 import { useChatTasks } from "../../ChatTasksContext";
-import {
-  cardStatus,
-  currentLine,
-  decisionOf,
-  nextStepOf,
-  overlayLiveSteps,
-  personOf,
-  recordSteps,
-  resultOf,
-  teammatesFor,
-} from "../../helpers";
+import { canTrackAgain, cardFacts } from "../../cardFacts";
+import { cardStatus, personOf, teammatesFor } from "../../helpers";
 import { useCancelInfo } from "../../useCancelInfo";
 import { useTaskActions } from "../../useTaskActions";
+import { useTaskResultActions } from "../../useTaskResultActions";
 
 /** The card's props, from the task record and what is true right now: the
- *  running turn's ticks, whether the chat runs, who else is on the team. */
+ *  latest turn's ticks, whether the chat runs, who else is on the team. */
 export function useChatTaskCard(view: TaskView) {
   const tasks = useChatTasks();
   const actions = useTaskActions();
+  const results = useTaskResultActions();
   const openArtifact = useCopilotUIStore((state) => state.openArtifact);
-  const [stopped, setStopped] = useState(false);
+  // Said until the log is read; the log has the last word.
+  const [stoppedHere, setStoppedHere] = useState(false);
   const chatRunning = tasks?.chatRunning ?? false;
   const roster = tasks?.roster ?? new Map();
   const status = cardStatus(view, chatRunning);
   const live = tasks?.live?.taskId === view.id ? tasks.live.todos : null;
-  const person = personOf(view.expert, roster);
-  const cancel = useCancelInfo(
-    view,
-    status === "cancelled" && !stopped,
-    roster,
-  );
+  const enabled = status === "cancelled";
+  const cancel = useCancelInfo({ view, enabled, roster, stoppedHere });
 
-  function handleStopTracking() {
-    setStopped(true);
-    actions.stopTracking(view);
+  async function handleStopTracking() {
+    if (await actions.stopTracking(view)) setStoppedHere(true);
   }
 
   function handleReassign(expertId: string) {
     const name = tasks?.team.find((member) => member.id === expertId)?.name;
-    actions.reassignTask(view, expertId, name ?? "them");
+    void actions.reassignTask(view, expertId, name ?? "them");
   }
 
   function handleOpenFile(fileId: string) {
-    const file = view.result?.files?.find(
-      (candidate) => candidate.id === fileId,
-    );
+    const file = view.result?.files?.find((item) => item.id === fileId);
     openArtifact({
       id: fileId,
       title: file?.name ?? "File",
@@ -59,42 +45,26 @@ export function useChatTaskCard(view: TaskView) {
     });
   }
 
-  const hasOpenTask = (tasks?.tasks ?? []).some(
-    (task) => task.status !== "DONE" && task.status !== "CANCELLED",
-  );
-  const cancelReason = stopped ? "untracked" : cancel.reason;
-
+  const untracked = cancel.known && cancel.reason === "untracked";
   return {
-    person,
+    ...cardFacts(view, status, live),
+    person: personOf(view.expert, roster),
     status,
-    steps: overlayLiveSteps(recordSteps(view.steps), live),
-    line: currentLine(view, status, live),
-    decided: decisionOf(view.result),
-    result: resultOf(view.result),
-    nextStep: nextStepOf(view),
-    stuckReason: view.waiting_on || view.standing || null,
-    cancelReason,
-    movedTo: stopped ? null : cancel.movedTo,
-    nextRun: view.next_run_at
-      ? formatWhen(new Date(view.next_run_at).toISOString())
-      : null,
-    teammates: teammatesFor(tasks?.team ?? [], view.expert?.id),
-    hasAsk:
-      status === "needs_you" &&
-      (view.approvals ?? []).some((approval) => approval.waiting),
-    isAnsweringNextStep: actions.isAnsweringNextStep,
+    cancelReason: cancel.reason,
+    movedTo: cancel.movedTo,
+    teammates: teammatesFor(tasks?.team ?? [], view),
+    isAnsweringNextStep: results.isAnsweringNextStep,
     isTracking: actions.isTracking,
-    onRetry: chatRunning ? undefined : actions.retry,
-    onAcceptNextStep: () => actions.answerNextStep(view, true),
-    onDeclineNextStep: () => actions.answerNextStep(view, false),
+    onRetry: chatRunning ? undefined : results.retry,
+    onAcceptNextStep: () => void results.answerNextStep(view, true),
+    onDeclineNextStep: () => void results.answerNextStep(view, false),
     onOpenFile: handleOpenFile,
     onReassign: handleReassign,
-    onStopTracking: handleStopTracking,
-    unseenResult: status === "done" && !view.seen,
-    onSeen: () => actions.markSeen(view),
+    onStopTracking: () => void handleStopTracking(),
+    onSeen: () => results.markSeen(view),
     onTrack:
-      cancelReason === "untracked" && !hasOpenTask
-        ? actions.trackChat
+      untracked && canTrackAgain(tasks?.tasks)
+        ? () => void actions.trackChat(view.session_id, view.id)
         : undefined,
   };
 }

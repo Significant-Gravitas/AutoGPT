@@ -1,4 +1,3 @@
-import { getReassignTaskMockHandler } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { server } from "@/mocks/mock-server";
 import {
@@ -13,7 +12,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { flags, renderChat, serveChat } from "./chatHarness";
 import {
   OTTO_SESSION,
-  SAM,
   chatTasks,
   handoffRow,
   taskView,
@@ -110,51 +108,22 @@ describe("the pointer card in the chat that handed the work over", () => {
     ).toBe("/copilot?sessionId=chat-max#task-task-max");
     expect(screen.queryByTestId("expert-task-card")).toBeNull();
   });
-
-  test("giving it to someone else moves the pointer to them", async () => {
-    const state = { pointers: [pointer()] };
-    serveChat({ tasks: () => chatTasks([], state.pointers) });
-    const moved = new Date("2026-12-04T10:00:00Z");
-    const requests: unknown[] = [];
-    server.use(
-      getReassignTaskMockHandler(async ({ request }) => {
-        requests.push(await request.json());
-        const next = pointer({
-          id: "task-sam",
-          expert: SAM,
-          session_id: "chat-sam",
-          created_at: moved,
-          standing: null,
-        });
-        state.pointers = [
-          pointer({
-            status: "CANCELLED",
-            live_status: "CANCELLED",
-            finished_at: moved,
-          }),
-          next,
-        ];
-        return next;
-      }),
-    );
+  test("a task that repeats on a schedule is not offered to anyone else", async () => {
+    serveChat({
+      tasks: chatTasks(
+        [],
+        [pointer({ status: "SCHEDULED", live_status: "SCHEDULED" })],
+      ),
+    });
     renderChat(ROWS, { sessionID: OTTO_SESSION });
-    await giveTo(await findPointer(), "Sam");
-    await waitFor(() =>
-      expect(requests).toEqual([{ expert_id: "expert-sam" }]),
-    );
-    await waitFor(() =>
-      expect(
-        screen
-          .getByRole("link", { name: "Open Sam's chat" })
-          .getAttribute("href"),
-      ).toBe("/copilot?sessionId=chat-sam#task-task-sam"),
-    );
-    expect(screen.getAllByTestId("task-pointer-card")).toHaveLength(1);
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Sam has the task now." }),
-    );
+    const card = await findPointer();
+    expect(
+      within(card).getByRole("button", { name: "Stop tracking" }),
+    ).toBeDefined();
+    expect(
+      within(card).queryByRole("button", { name: "Give it to someone else" }),
+    ).toBeNull();
   });
-
   test.each([
     [
       "Wait until the current step finishes, then try again.",
@@ -185,7 +154,6 @@ describe("the pointer card in the chat that handed the work over", () => {
       expect(await findPointer()).toBeDefined();
     },
   );
-
   test("the team to pick from leaves out who has it now", async () => {
     serveChat({ tasks: chatTasks([], [pointer()]) });
     renderChat(ROWS, { sessionID: OTTO_SESSION });

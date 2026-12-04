@@ -1,7 +1,14 @@
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import type { Query } from "@tanstack/react-query";
 
 const TRY_AGAIN = "Something went wrong on our side. Try again in a moment.";
+
+interface Failure {
+  title: string;
+  description: string;
+}
 
 function busy(owner: string) {
   return `${owner} is in the middle of a step. Try again when it's done.`;
@@ -9,6 +16,25 @@ function busy(owner: string) {
 
 function repeats(owner: string) {
   return `It repeats on a schedule, so it stays with ${owner}.`;
+}
+
+/** Runs a task action and says in plain words when it could not be done.
+ *  Its answer, or null when it failed. */
+export async function attempt<T>(
+  action: () => Promise<T>,
+  failure: (error: unknown) => Failure,
+): Promise<T | null> {
+  try {
+    return await action();
+  } catch (error) {
+    toast({ ...failure(error), variant: "destructive" });
+    return null;
+  }
+}
+
+/** Every task read: each chat's list, a task's log and Home's feed. */
+export function isTaskQuery(query: Query) {
+  return String(query.queryKey[0]).startsWith("/api/tasks/");
 }
 
 /** Why a task could not be given to someone else, in plain words. The

@@ -182,14 +182,16 @@ export function sameInstant(
   return new Date(a).getTime() === new Date(b).getTime();
 }
 
-/** Hired Experts other than the one who has the task. Otto cannot take a
- *  task over: a task only moves to an Expert's own chat. */
+/** Hired Experts the task can go to: anyone but who has it. Otto cannot
+ *  take a task over, as a task only moves to an Expert's own chat, and a
+ *  task that repeats on a schedule stays with its Expert. */
 export function teammatesFor(
   team: ExpertIdentity[],
-  ownerId: string | null | undefined,
+  view: TaskView,
 ): ExpertTaskPerson[] {
+  if (view.status === "SCHEDULED" || view.origin === "SCHEDULE") return [];
   return team
-    .filter((member) => member.id !== ownerId)
+    .filter((member) => member.id !== view.expert?.id)
     .map((member) => ({
       id: member.id,
       name: member.name,
