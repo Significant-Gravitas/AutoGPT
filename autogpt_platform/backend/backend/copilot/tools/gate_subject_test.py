@@ -8,7 +8,7 @@ import json
 import os
 import shlex
 import subprocess
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -79,6 +79,12 @@ _EMAIL = {
     "body": "hi",
     "config": {"smtp_server": "smtp.example.com", "smtp_port": 587},
 }
+
+
+@asynccontextmanager
+async def _no_integration_env(*_args, **_kwargs):
+    """No connected account's token is leased into the command."""
+    yield {}
 
 
 def _session(mode: AutopilotMode = "auto") -> ChatSession:
@@ -1278,7 +1284,7 @@ async def test_a_heredoc_write_is_judged_by_neither_gate_as_the_models_words(
         patch(f"{_GATE}.reads.judge_content", judge),
         patch(f"{_GATE}.supervise", asks),
         patch(f"{_BASH}.selected_credentials", AsyncMock(return_value={})),
-        patch(f"{_BASH}.get_integration_env_vars", AsyncMock(return_value={})),
+        patch(f"{_BASH}.leased_integration_env_vars", _no_integration_env),
         patch(f"{_BASH}.get_github_user_git_identity", AsyncMock(return_value=None)),
     ):
         result = await BashExecTool().execute(
