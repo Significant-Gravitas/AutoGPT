@@ -523,16 +523,16 @@ async def test_move_agents_message_uses_moved_names_only(move_agents_tool, sessi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "external_caller, organization_id", [(False, None), (True, "org-1")]
-)
+@pytest.mark.parametrize("external_caller", [False, True])
 async def test_move_agents_keeps_an_external_call_in_its_organization(
-    move_agents_tool, session, external_caller, organization_id
+    move_agents_tool, session, external_caller
 ):
-    """A graph ID can name the graph's entries in several organizations; an
-    External API call may only move the ones in its own."""
+    """A graph ID can name the graph's entries in several organizations; a
+    chat, and an External API call alike, moves only the ones in its own
+    organization and team."""
     session.external_caller = external_caller
     session.organization_id = "org-1"
+    session.team_id = "team-1"
     with patch("backend.copilot.tools.manage_folders.library_db") as mock_lib:
         move = mock_lib.return_value.bulk_move_agents_to_folder = AsyncMock(
             return_value=[_make_library_agent(id="a1", name="Agent Alpha")]
@@ -548,5 +548,6 @@ async def test_move_agents_keeps_an_external_call_in_its_organization(
         agent_ids=["graph-1"],
         folder_id="folder-1",
         user_id=_TEST_USER_ID,
-        organization_id=organization_id,
+        organization_id="org-1",
+        team_id_restriction="team-1",
     )

@@ -710,7 +710,10 @@ def copilot_executor_db(mocker):
         mocker.patch(f"prisma.models.{model}.prisma", return_value=disconnected)
 
     db_manager = MagicMock()
-    db_manager.get_library_agent = AsyncMock(return_value=MagicMock(graph_id="graph-1"))
+    # The library entry is in the chat's workspace.
+    db_manager.get_library_agent = AsyncMock(
+        return_value=MagicMock(graph_id="graph-1", organization_id=None, team_id=None)
+    )
     db_manager.active_expert_ids = AsyncMock(return_value={"expert-live"})
     mocker.patch(
         "backend.util.clients.get_database_manager_async_client",
@@ -732,11 +735,19 @@ async def test_list_schedules_resolves_the_library_agent_without_prisma(
         )
 
     assert isinstance(result, ScheduleListResponse)
+    # Both read in the chat's organization and team.
     copilot_executor_db.get_library_agent.assert_awaited_once_with(
-        id="lib-agent-1", user_id=_USER
+        id="lib-agent-1",
+        user_id=_USER,
+        organization_id=session.organization_id,
+        team_id_restriction=session.team_id,
     )
     scheduler.get_execution_schedules.assert_awaited_once_with(
-        graph_id="graph-1", user_id=_USER, include_paused=True
+        graph_id="graph-1",
+        user_id=_USER,
+        organization_id=session.organization_id,
+        team_ids=[],
+        include_paused=True,
     )
 
 

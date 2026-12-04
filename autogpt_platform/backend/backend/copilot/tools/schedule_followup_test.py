@@ -505,13 +505,19 @@ async def test_schedule_created_is_attributed_to_the_scheduling_chat(
     mock_client = AsyncMock()
     mock_client.add_copilot_turn_schedule = AsyncMock(return_value=_info())
     tracked = MagicMock()
+    # The target chat is in the scheduling chat's workspace.
+    target_chat = MagicMock(
+        expert_id=None,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
+    )
 
     with (
         patch(f"{_TOOL_PATH}.user_db", return_value=mock_user_db()),
         patch(f"{_TOOL_PATH}.get_scheduler_client", return_value=mock_client),
         patch(
             f"{_TOOL_PATH}.get_chat_session",
-            new=AsyncMock(return_value=MagicMock(expert_id=None)),
+            new=AsyncMock(return_value=target_chat),
         ),
         patch(f"{_TOOL_PATH}.track_chat_outcome", new=tracked),
     ):
