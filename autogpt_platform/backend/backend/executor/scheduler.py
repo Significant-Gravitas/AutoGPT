@@ -30,6 +30,7 @@ from apscheduler.jobstores.memory import MemoryJobStore
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.cron.expressions import RangeExpression
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.util import ZoneInfo, obj_to_ref
@@ -2858,6 +2859,20 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
         )
 
 
+def _stored_expression(expression: object) -> str:
+    """Render one cron expression so that a trigger rebuilt from it fires the same.
+
+    APScheduler prints the range 0-0/5 as 0/5, which reads back as "every 5 from 0".
+    """
+    if (
+        isinstance(expression, RangeExpression)
+        and expression.step
+        and expression.last == expression.first
+    ):
+        return f"{expression.first}-{expression.last}/{expression.step}"
+    return str(expression)
+
+
 class StoredCronTrigger(BaseModel):
     fields: dict[str, str]
     start_date: datetime | None
@@ -2866,7 +2881,10 @@ class StoredCronTrigger(BaseModel):
     @classmethod
     def from_trigger(cls, trigger: CronTrigger) -> "StoredCronTrigger":
         return cls(
-            fields={field.name: str(field) for field in trigger.fields},
+            fields={
+                field.name: ",".join(map(_stored_expression, field.expressions))
+                for field in trigger.fields
+            },
             start_date=trigger.start_date,
             end_date=trigger.end_date,
         )

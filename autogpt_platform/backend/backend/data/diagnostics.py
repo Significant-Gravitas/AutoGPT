@@ -472,6 +472,23 @@ async def get_schedule_health_metrics() -> ScheduleHealthMetrics:
     )
 
 
+def _stored_next_run(
+    record: "GraphScheduleDiagnostics", trigger: CronTrigger, start: datetime
+) -> datetime | None:
+    """The scheduler's queued next run in the trigger's timezone, if it is still ahead.
+
+    The scheduler computed it when the previous run finished, so it can differ from a
+    fresh calculation around a clock change.
+    """
+    try:
+        queued = datetime.fromisoformat(record.schedule.next_run_time)
+    except ValueError:
+        return None
+    if queued.tzinfo is None or queued.astimezone(timezone.utc) <= start:
+        return None
+    return queued.astimezone(trigger.timezone)
+
+
 def _count_scheduled_runs(
     record: "GraphScheduleDiagnostics",
     start_time: datetime,
@@ -495,17 +512,27 @@ def _count_scheduled_runs(
             start_date=stored.start_date,
             end_date=end,
         )
-        now = start_time.astimezone(timezone.utc) + timedelta(microseconds=1)
-        previous_run = None
+        start = start_time.astimezone(timezone.utc)
+        next_run = _stored_next_run(record, trigger, start)
+        if next_run is None:
+            next_run = trigger.get_next_fire_time(
+                None, start + timedelta(microseconds=1)
+            )
+        counted = None
         for _ in range(2000):  # One run per minute for 24 hours is 1440.
-            next_run = trigger.get_next_fire_time(previous_run, now)
             if next_run is None:
                 break
-            day_count += 1
-            if next_run.astimezone(timezone.utc) <= hour_end:
-                hour_count += 1
-            previous_run = next_run
-            now = next_run
+            fire = next_run.astimezone(timezone.utc)
+            if fire > end:
+                break
+            # A local time skipped by a clock change can map to the same instant as
+            # the next one. The scheduler runs that instant once.
+            if fire > start and (counted is None or fire > counted):
+                day_count += 1
+                if fire <= hour_end:
+                    hour_count += 1
+                counted = fire
+            next_run = trigger.get_next_fire_time(next_run, next_run)
     except (ValueError, ZoneInfoNotFoundError) as e:
         logger.warning(
             f"Failed to calculate runs for cron {record.schedule.cron!r}: {e}"

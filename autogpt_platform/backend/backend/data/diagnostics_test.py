@@ -564,6 +564,91 @@ def test_calculate_total_runs_matches_scheduler(
     )
 
 
+@pytest.mark.parametrize(
+    ("cron", "expected"),
+    [
+        pytest.param("0-0/5 * * * *", 24, id="zero-width-minute-range-with-step"),
+        pytest.param("0 0-0/2 * * *", 1, id="zero-width-hour-range-with-step"),
+    ],
+)
+def test_calculate_total_runs_keeps_zero_width_stepped_ranges(cron: str, expected: int):
+    # APScheduler prints 0-0/5 as 0/5, which reads back as "every 5 minutes".
+    start_time = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    end_time = start_time + timedelta(hours=24)
+    trigger = CronTrigger.from_crontab(cron, timezone="UTC")
+    record = _record_with_trigger(_schedule("schedule", cron, "UTC"), trigger)
+
+    assert _count_scheduled_runs(record, start_time, end_time, end_time) == (
+        expected,
+        expected,
+    )
+
+
+@pytest.mark.parametrize(
+    ("cron", "zone", "start", "next_run_time", "expected"),
+    [
+        pytest.param(
+            "30 2 * * *",
+            "America/New_York",
+            "2026-03-08T07:05:00Z",
+            "2026-03-08T02:30:00-05:00",
+            (1, 2),
+            id="spring-forward-run-queued-the-day-before",
+        ),
+        pytest.param(
+            "30 2,3 * * *",
+            "America/New_York",
+            "2026-03-08T06:05:00Z",
+            "",
+            (0, 1),
+            id="spring-forward-skipped-hour-runs-once",
+        ),
+        pytest.param(
+            "30 2,3 * * *",
+            "America/New_York",
+            "2026-03-08T06:05:00Z",
+            "2026-03-08T02:30:00-05:00",
+            (0, 1),
+            id="spring-forward-skipped-hour-runs-once-from-stored-run",
+        ),
+        pytest.param(
+            "30 1 * * *",
+            "America/New_York",
+            "2026-11-01T04:59:00Z",
+            "2026-11-01T01:30:00-04:00",
+            (1, 2),
+            id="fall-back-repeated-hour-runs-twice-from-stored-run",
+        ),
+        pytest.param(
+            "0 9 * * *",
+            "UTC",
+            "2026-06-01T00:00:00Z",
+            "2026-05-31T09:00:00+00:00",
+            (0, 1),
+            id="stored-run-already-past-is-recomputed",
+        ),
+    ],
+)
+def test_calculate_total_runs_follows_the_scheduler_across_dst(
+    cron: str, zone: str, start: str, next_run_time: str, expected: tuple[int, int]
+):
+    trigger = CronTrigger.from_crontab(cron, timezone=zone)
+    record = _record_with_trigger(
+        _schedule("schedule", cron, zone, next_run_time), trigger
+    )
+    start_time = datetime.fromisoformat(start)
+
+    assert (
+        _count_scheduled_runs(
+            record,
+            start_time,
+            start_time + timedelta(hours=1),
+            start_time + timedelta(hours=24),
+        )
+        == expected
+    )
+
+
 def test_calculate_total_runs_empty():
     """Test with no schedules."""
     now = datetime(2026, 4, 17, 0, 0, 0, tzinfo=timezone.utc)
