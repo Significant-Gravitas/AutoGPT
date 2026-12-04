@@ -9,14 +9,19 @@ import { reviewIdOf } from "./approvalCard";
 import { toExpertView } from "./expertHelpers";
 import {
   ANSWER_FAILED,
+  isReviewConflict,
+  nextStepFailure,
   partsAnsweredElsewhere,
   retryFailure,
-  statusOf,
 } from "./answerHelpers";
+import { viewIdOf } from "./helpers";
 
 interface Args {
-  /** Marks a card answered from this page, so its leaving says nothing. */
-  answeredHere: (card: HomeTaskCard) => void;
+  /** The page's record of answers sent from here (see useStickyCards). */
+  sticky: {
+    markSending: (id: string, isSending: boolean) => void;
+    markAnsweredHere: (id: string) => void;
+  };
   /** Reads the feed again now and resolves to it. */
   reread: () => Promise<HomeFeed | null>;
   /** Reads the feed again shortly, once a burst of answers settles. */
@@ -26,11 +31,24 @@ interface Args {
 /** What the answers on Home send, and what each outcome says. A conflict
  *  reads the feed again before deciding: the card gone means it was
  *  answered elsewhere; still there, what is left of it stays to answer. */
-export function useFeedAnswers({ answeredHere, reread, refreshSoon }: Args) {
+export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
   const { processReviews } = useProcessReviews();
 
-  function landed(card: HomeTaskCard, text?: string): HomeTaskAnswerOutcome {
-    answeredHere(card);
+  // While an answer is on its way its card stays put, whatever a feed read
+  // says meanwhile; once it settles, the card goes only if it was answered.
+  async function sending(
+    card: HomeTaskCard,
+    send: () => Promise<HomeTaskAnswerOutcome>,
+  ) {
+    const id = viewIdOf(card);
+    sticky.markSending(id, true);
+    const outcome = await send();
+    if (outcome.kind === "failed") sticky.markSending(id, false);
+    else sticky.markAnsweredHere(id);
+    return outcome;
+  }
+
+  function landed(text?: string): HomeTaskAnswerOutcome {
     refreshSoon();
     return { kind: "done", text };
   }
@@ -39,19 +57,17 @@ export function useFeedAnswers({ answeredHere, reread, refreshSoon }: Args) {
     card: HomeTaskCard,
   ): Promise<HomeTaskAnswerOutcome> {
     const feed = await reread();
-    const still = feed?.cards?.find((item) => item.id === card.id);
-    if (!still) {
-      answeredHere(card);
-      return { kind: "elsewhere" };
-    }
+    const id = viewIdOf(card);
+    const still = feed?.cards?.find((item) => viewIdOf(item) === id);
+    if (!still) return { kind: "elsewhere" };
     return { kind: "failed", message: partsAnsweredElsewhere(card, still) };
   }
 
-  async function answerApprovals(
+  function answerApprovals(
     card: HomeTaskCard,
     approvedIds: string[],
     declinedIds: string[],
-  ): Promise<HomeTaskAnswerOutcome> {
+  ) {
     const parts = new Map(
       (card.approvals ?? []).map((part) => [part.review_id, part]),
     );
@@ -63,49 +79,51 @@ export function useFeedAnswers({ answeredHere, reread, refreshSoon }: Args) {
     const reviews = [...parts.values()].flatMap((part) =>
       part.review ? [part.review] : [],
     );
-    try {
-      await processReviews(
-        [...answer(approvedIds, true), ...answer(declinedIds, false)],
-        reviews,
-        { surface: "home" },
-      );
-      return landed(card);
-    } catch (error) {
-      const status = statusOf(error);
-      if (status === 404 || status === 409) return afterConflict(card);
-      return { kind: "failed", message: ANSWER_FAILED };
-    }
+    return sending(card, async () => {
+      try {
+        await processReviews(
+          [...answer(approvedIds, true), ...answer(declinedIds, false)],
+          reviews,
+          { surface: "home" },
+        );
+        return landed();
+      } catch (error) {
+        if (isReviewConflict(error)) return afterConflict(card);
+        return { kind: "failed", message: ANSWER_FAILED };
+      }
+    });
   }
 
-  async function answerStep(
-    card: HomeTaskCard,
-    accept: boolean,
-  ): Promise<HomeTaskAnswerOutcome> {
+  function answerStep(card: HomeTaskCard, accept: boolean) {
     const name = toExpertView(card.expert).name;
-    try {
-      const response = await answerNextStep(card.task.id, { accept });
-      if (!accept) return landed(card);
-      const repeats = Boolean(okData(response)?.routine_id);
-      return landed(
-        card,
-        repeats ? `${name} will do this on a schedule now.` : undefined,
-      );
-    } catch (error) {
-      if (statusOf(error) === 409) return afterConflict(card);
-      return { kind: "failed", message: ANSWER_FAILED };
-    }
+    return sending(card, async () => {
+      try {
+        const response = await answerNextStep(card.task.id, { accept });
+        if (!accept) return landed();
+        const repeats = Boolean(okData(response)?.routine_id);
+        return landed(
+          repeats ? `${name} will do this on a schedule now.` : undefined,
+        );
+      } catch (error) {
+        const failure = nextStepFailure(error, name);
+        if (failure.answered) return afterConflict(card);
+        return { kind: "failed", message: failure.message };
+      }
+    });
   }
 
-  async function retry(card: HomeTaskCard): Promise<HomeTaskAnswerOutcome> {
+  function retry(card: HomeTaskCard) {
     const name = toExpertView(card.expert).name;
-    try {
-      await postV2ContinueSession(card.task.session_id, null);
-      return landed(card);
-    } catch (error) {
-      const failure = retryFailure(error, name);
-      if (failure.busy) return landed(card, failure.message);
-      return { kind: "failed", message: failure.message };
-    }
+    return sending(card, async () => {
+      try {
+        await postV2ContinueSession(card.task.session_id, null);
+        return landed();
+      } catch (error) {
+        const failure = retryFailure(error, name);
+        if (failure.busy) return landed(failure.message);
+        return { kind: "failed", message: failure.message };
+      }
+    });
   }
 
   return { answerApprovals, answerStep, retry };

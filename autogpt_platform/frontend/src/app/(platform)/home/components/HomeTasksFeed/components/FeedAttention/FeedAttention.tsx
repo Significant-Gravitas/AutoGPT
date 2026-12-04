@@ -1,22 +1,26 @@
 import { useId } from "react";
+import { getGetHomeFeedQueryKey } from "@/app/api/__generated__/endpoints/tasks/tasks";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { Text } from "@/components/atoms/Text/Text";
-import { AttentionRow } from "../../NeedsYou/components/AttentionRow";
-import { HeldCall } from "../../NeedsYou/components/HeldCall";
-import { HeldReviewDialog } from "../../NeedsYou/components/HeldReviewDialog";
-import { isHeldCall } from "../../NeedsYou/helpers";
-import { useNeedsYou } from "../../NeedsYou/useNeedsYou";
+import { AttentionRow } from "../../../NeedsYou/components/AttentionRow";
+import { HeldCall } from "../../../NeedsYou/components/HeldCall";
+import { HeldReviewDialog } from "../../../NeedsYou/components/HeldReviewDialog";
+import { isHeldCall } from "../../../NeedsYou/helpers";
+import { useNeedsYou } from "../../../NeedsYou/useNeedsYou";
 
 interface Props {
   items: HomeAttentionItem[];
+  /** A task card sits above: these rows are what "also" needs you. */
+  hasCardAbove: boolean;
 }
 
 /** What else needs the customer that no card asks (a workflow's approval,
- *  a paused Expert, credits), as the old Home's rows, under the card. */
-export function FeedAttention({ items }: Props) {
+ *  a paused Expert, credits), as the old Home's rows, under the card. A
+ *  decision here reads the Home feed again, so the row it answered goes. */
+export function FeedAttention({ items, hasCardAbove }: Props) {
   const headingId = useId();
   const { visibleRows, pendingCount, pendingIDs, decide, held, carousel } =
-    useNeedsYou({ items });
+    useNeedsYou({ items, refreshKey: getGetHomeFeedQueryKey() });
   if (!visibleRows.length) return null;
 
   return (
@@ -26,7 +30,7 @@ export function FeedAttention({ items }: Props) {
     >
       <div className="flex items-baseline gap-2.5 border-b border-separator px-5 py-3">
         <Text id={headingId} as="h2" variant="h5" tone="primary">
-          Also needs you
+          {hasCardAbove ? "Also needs you" : "Needs you"}
         </Text>
         <Text as="span" variant="body-sm" tone="muted" tabular>
           {pendingCount}

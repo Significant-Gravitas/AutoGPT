@@ -2,6 +2,7 @@ import { useId } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { HomeTaskStarterView } from "../../types";
+import { type AutoFocus, useFocusOnMount } from "../../useFocusOnMount";
 import { CardShell } from "../CardShell/CardShell";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
@@ -12,6 +13,8 @@ interface Props {
   starter: HomeTaskStarterView;
   isStarting?: boolean;
   canStart?: boolean;
+  /** Set when the person picked this starter from the list. */
+  autoFocus?: AutoFocus;
   onStart: (starter: HomeTaskStarterView) => void;
 }
 
@@ -20,9 +23,11 @@ export function StarterCard({
   starter,
   isStarting = false,
   canStart = true,
+  autoFocus = null,
   onStart,
 }: Props) {
   const headingId = useId();
+  useFocusOnMount(headingId, autoFocus);
   const plan = (
     <StepsPane
       plan
@@ -42,6 +47,7 @@ export function StarterCard({
           />
           <Text
             id={headingId}
+            tabIndex={-1}
             as="h2"
             variant="h4"
             leading="snug"

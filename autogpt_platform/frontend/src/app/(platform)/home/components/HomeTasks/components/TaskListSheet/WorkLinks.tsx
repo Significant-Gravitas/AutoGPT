@@ -4,8 +4,9 @@ import { finishedLabel, plural } from "../../helpers";
 interface Props {
   finished: number;
   scheduled: number;
-  onOpenFinished: () => void;
-  onOpenScheduled: () => void;
+  /** Each is handed the button pressed, so focus can go back to it. */
+  onOpenFinished: (from: HTMLElement) => void;
+  onOpenScheduled: (from: HTMLElement) => void;
 }
 
 /** Finished work and repeating tasks, each one click from Home:
@@ -24,7 +25,7 @@ export function WorkLinks({
           variant="ghost"
           size="small"
           tone="quiet"
-          onClick={onOpenFinished}
+          onClick={(event) => onOpenFinished(event.currentTarget)}
         >
           {finishedLabel(finished)}
         </Button>
@@ -34,7 +35,7 @@ export function WorkLinks({
           variant="ghost"
           size="small"
           tone="quiet"
-          onClick={onOpenScheduled}
+          onClick={(event) => onOpenScheduled(event.currentTarget)}
         >
           {plural(scheduled, "always-on task", "always-on tasks")}
         </Button>

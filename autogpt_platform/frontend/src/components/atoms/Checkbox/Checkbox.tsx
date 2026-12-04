@@ -14,10 +14,12 @@ const TONES = {
 } as const;
 
 // `large`: a list a person ticks through with a finger, such as the parts of
-// a grouped approval.
+// a grouped approval. Its focus ring stands off the box, so it shows on a
+// ticked box's dark fill too.
 const SIZES = {
   default: "h-4 w-4",
-  large: "size-4.5",
+  large:
+    "size-4.5 focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
 } as const;
 
 interface Props

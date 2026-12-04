@@ -8,8 +8,7 @@ import { CardShell } from "../CardShell/CardShell";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
 import { useApprovalTicks } from "../GroupedApprovals/useApprovalTicks";
-import { useCardAnswer } from "../../useCardAnswer";
-import { useFocusOnMount } from "../../useFocusOnMount";
+import { type AutoFocus, useFocusOnMount } from "../../useFocusOnMount";
 import { FileRow } from "./FileRow";
 import { NextStepOffer } from "./NextStepOffer";
 
@@ -17,24 +16,26 @@ interface Props {
   card: HomeTaskCardView;
   handlers: HomeTaskCardHandlers;
   isSkipped?: boolean;
-  canSkip?: boolean;
   stepDots?: ReactNode;
-  autoFocus?: boolean;
+  autoFocus?: AutoFocus;
 }
 
-/** A new result: what came back, its files, and the one next step. */
+/** A new result: what came back, its files, and the one next step. It
+ *  needs no answer, so it has no "Skip for now": the stepper moves on. */
 export function ResultCard({
   card,
   handlers,
   isSkipped = false,
-  canSkip = false,
   stepDots,
-  autoFocus = false,
+  autoFocus = null,
 }: Props) {
   const headingId = useId();
   useFocusOnMount(headingId, autoFocus);
-  const ticks = useApprovalTicks(null);
-  const answer = useCardAnswer();
+  const ticks = useApprovalTicks(null, {
+    unticked: [],
+    onChange: (ids) => handlers.setUnticked(card, ids),
+  });
+  const { busyKey, error } = handlers.stateOf(card);
   const result = card.result;
 
   const main = (
@@ -78,19 +79,14 @@ export function ResultCard({
         <NextStepOffer
           ask={result.nextStep.ask}
           button={result.nextStep.button}
-          busyKey={answer.busyKey}
-          error={answer.error}
-          onAnswer={(accept) =>
-            void answer.run(accept ? "accept" : "decline", () =>
-              handlers.answerNextStep(card, accept),
-            )
-          }
+          busyKey={busyKey}
+          error={error}
+          onAnswer={(accept) => handlers.answerNextStep(card, accept)}
         />
       ) : null}
       <QuietLinks
-        disabled={answer.isBusy}
+        disabled={busyKey !== null}
         onOpenInChat={() => handlers.openInChat(card)}
-        onSkip={canSkip ? () => handlers.skip(card) : undefined}
       />
     </>
   );
@@ -98,7 +94,7 @@ export function ResultCard({
   return (
     <CardShell
       labelledBy={headingId}
-      isBusy={answer.isBusy}
+      isBusy={busyKey !== null}
       main={main}
       work={hasWorkPane(card) ? <AskWork card={card} ticks={ticks} /> : null}
     />

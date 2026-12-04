@@ -10,8 +10,9 @@ interface Props extends HomeTasksCallbacks {
   view: HomeTasksView | null;
   status?: "loading" | "error" | "ready";
   onRetry?: () => void;
-  /** Rows no card asks (the old Home's rows), drawn under the card. */
-  attention?: ReactNode;
+  /** Rows no card asks (the old Home's rows), drawn under the card; told
+   *  whether a task card sits above them. */
+  attention?: (hasCardAbove: boolean) => ReactNode;
 }
 
 /** Home under the message box: one card at a time, the team, finished work.

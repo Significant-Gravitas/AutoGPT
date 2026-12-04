@@ -11,7 +11,9 @@ interface Props {
   onStart: (starter: HomeTaskStarterView) => void;
 }
 
-/** First visit: one starter in the card, the others as a list under it. */
+/** First visit: one starter in the card, the others as a list under it.
+ *  A pick takes the row it was picked from out of the list, so focus goes
+ *  to the picked starter's heading in the card. */
 export function StarterSection({
   starters,
   startingId = null,
@@ -26,7 +28,9 @@ export function StarterSection({
     <div className="mb-4">
       <div className="rounded-3xl shadow-lift">
         <StarterCard
+          key={lead.id}
           starter={lead}
+          autoFocus={pickedId === lead.id ? "always" : null}
           isStarting={startingId === lead.id}
           canStart={canStart && !startingId}
           onStart={onStart}

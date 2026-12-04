@@ -1,8 +1,10 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
+import { CardError } from "../../CardError/CardError";
 
 interface ActionButton {
   key: string;
+  id: string;
   label: string;
   isPrimary: boolean;
   isBusy: boolean;
@@ -27,6 +29,7 @@ export function AskActions({ buttons, reason, reasonId, error }: Props) {
         {buttons.map((button) => (
           <Button
             key={button.key}
+            id={button.id}
             variant={button.isPrimary ? "primary" : "secondary"}
             disabled={button.disabled}
             loading={button.isBusy}
@@ -44,19 +47,6 @@ export function AskActions({ buttons, reason, reasonId, error }: Props) {
         </Text>
       ) : null}
       <CardError message={error ?? null} />
-    </div>
-  );
-}
-
-/** Said where the buttons are, so it is read where the answer was given. */
-export function CardError({ message }: { message: string | null }) {
-  return (
-    <div role="alert" className="empty:hidden">
-      {message ? (
-        <Text variant="body-sm" tone="error" align="center">
-          {message}
-        </Text>
-      ) : null}
     </div>
   );
 }

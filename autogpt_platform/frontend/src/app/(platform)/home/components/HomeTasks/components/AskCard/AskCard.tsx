@@ -11,7 +11,7 @@ import { AskWork } from "./components/AskWork";
 import { ChoiceList } from "./components/ChoiceList";
 import { QuietLinks } from "./components/QuietLinks";
 import { hasWorkPane, opensChat } from "./helpers";
-import { useFocusOnMount } from "../../useFocusOnMount";
+import { type AutoFocus, useFocusOnMount } from "../../useFocusOnMount";
 import { useAskCard } from "./useAskCard";
 
 interface Props {
@@ -23,7 +23,7 @@ interface Props {
   stepDots?: ReactNode;
   /** `compact` is the form inside an Expert's sheet: no work pane, no shell. */
   variant?: "hero" | "compact";
-  autoFocus?: boolean;
+  autoFocus?: AutoFocus;
 }
 
 /** One decision with everything needed to make it. */
@@ -34,7 +34,7 @@ export function AskCard({
   canSkip = false,
   stepDots,
   variant = "hero",
-  autoFocus = false,
+  autoFocus = null,
 }: Props) {
   const { headingId, reasonId, ticks, buttons, reason, error, isBusy } =
     useAskCard(card, handlers);
@@ -78,6 +78,7 @@ export function AskCard({
       {card.choices ? (
         <ChoiceList
           choices={card.choices}
+          disabled={isBusy}
           onChoose={(choice) => handlers.answerQuestion(card, choice)}
         />
       ) : null}

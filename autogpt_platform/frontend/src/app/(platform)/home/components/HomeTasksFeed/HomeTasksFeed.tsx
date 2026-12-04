@@ -2,7 +2,7 @@
 
 import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
 import { HomeTasks } from "../HomeTasks/HomeTasks";
-import { FeedAttention } from "./components/FeedAttention";
+import { FeedAttention } from "./components/FeedAttention/FeedAttention";
 import { useHomeTasksFeed } from "./useHomeTasksFeed";
 
 interface Props {
@@ -20,7 +20,9 @@ export function HomeTasksFeed(props: Props) {
       view={view}
       status={status}
       onRetry={retry}
-      attention={<FeedAttention items={attention} />}
+      attention={(hasCardAbove) => (
+        <FeedAttention items={attention} hasCardAbove={hasCardAbove} />
+      )}
       {...callbacks}
     />
   );

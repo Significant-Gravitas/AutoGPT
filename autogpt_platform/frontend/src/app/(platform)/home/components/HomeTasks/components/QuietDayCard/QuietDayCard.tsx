@@ -2,6 +2,7 @@ import { useId } from "react";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { HomeTaskIdeaView } from "../../types";
+import { type AutoFocus, useFocusOnMount } from "../../useFocusOnMount";
 import { CardShell } from "../CardShell/CardShell";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
 import { WhyNowPill } from "../WhyNowPill/WhyNowPill";
@@ -12,6 +13,9 @@ interface Props {
   canStart?: boolean;
   /** False when this is the only idea: no other is one click away. */
   hasAnother?: boolean;
+  /** Set after "Another idea", whose button leaves with the old idea:
+   *  focus goes to the new ask, so it is read out. */
+  autoFocus?: AutoFocus;
   onStart: (idea: HomeTaskIdeaView) => void;
   onAnother: () => void;
 }
@@ -22,10 +26,12 @@ export function QuietDayCard({
   isStarting = false,
   canStart = true,
   hasAnother = true,
+  autoFocus = null,
   onStart,
   onAnother,
 }: Props) {
   const headingId = useId();
+  useFocusOnMount(headingId, autoFocus);
   return (
     <CardShell
       labelledBy={headingId}
@@ -35,6 +41,7 @@ export function QuietDayCard({
           <ExpertByline expert={idea.expert} />
           <Text
             id={headingId}
+            tabIndex={-1}
             as="h2"
             variant="h4"
             leading="snug"

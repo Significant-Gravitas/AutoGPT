@@ -25,6 +25,8 @@ interface Props {
   handlers: HomeTaskCardHandlers;
   onClose: () => void;
   onMessage: () => void;
+  /** Where focus goes once the sheet has closed. */
+  onCloseAutoFocus: (event: Event) => void;
 }
 
 /** One teammate's tasks: what needs you, new results, what is scheduled. */
@@ -35,6 +37,7 @@ export function ExpertSheet({
   handlers,
   onClose,
   onMessage,
+  onCloseAutoFocus,
 }: Props) {
   const expert = member?.expert;
   const asks = cards.filter((card) => card.kind !== "result");
@@ -46,6 +49,7 @@ export function ExpertSheet({
     <Sheet open={Boolean(member)} onOpenChange={(open) => !open && onClose()}>
       <SheetContent
         side={sheet.side}
+        onCloseAutoFocus={onCloseAutoFocus}
         className={
           sheet.isPhone
             ? "flex max-h-[85dvh] w-full flex-col"

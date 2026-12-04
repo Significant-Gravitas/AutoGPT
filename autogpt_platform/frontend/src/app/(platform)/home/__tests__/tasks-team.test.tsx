@@ -137,7 +137,28 @@ describe("Your team", () => {
     await user.click(
       within(sheet).getByRole("button", { name: "Message Jules" }),
     );
-    expect(onMessageExpert).toHaveBeenCalledWith("expert-jules");
+    await waitFor(() =>
+      expect(onMessageExpert).toHaveBeenCalledWith("expert-jules"),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  test("closing a sheet gives focus back to what opened it", async () => {
+    serveFeeds(morning);
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    await screen.findByRole("region", { name: "Your team" });
+    const jules = within(teamRow()).getByRole("button", {
+      name: /^Jules: Next tomorrow/,
+    });
+    jules.focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("dialog", { name: /Jules/ });
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(jules));
   });
 
   test("hints at more teammates when the row runs past a phone's edge", async () => {
@@ -245,7 +266,26 @@ describe("A quiet day", () => {
     ).toBeDefined();
     expect(within(sheet).getByText("Yesterday")).toBeDefined();
     await user.click(within(sheet).getByRole("button", { name: /Berlin/ }));
-    expect(push).toHaveBeenCalledWith("/copilot?sessionId=chat-t-done");
+    expect(push).toHaveBeenCalledWith(
+      "/copilot?sessionId=chat-t-done#task-t-done",
+    );
+  });
+
+  test("closing finished work gives focus back to its link", async () => {
+    serveFeeds(quiet);
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    const link = await screen.findByRole("button", {
+      name: "1 task finished this week",
+    });
+    link.focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("dialog", { name: "Finished this week" });
+    await user.keyboard("{Escape}");
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(link));
   });
 });
 

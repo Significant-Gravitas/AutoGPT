@@ -5,11 +5,11 @@ import {
 } from "@/app/api/__generated__/endpoints/tasks/tasks";
 import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
-import { getChatHref } from "@/app/(platform)/copilot/components/SuggestedTasks/helpers";
+import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
 import type { HomeTasksCallbacks } from "../HomeTasks/types";
 import { RETRY_ACTION } from "./cardHelpers";
-import { feedIdeas, ideaAsTask } from "./helpers";
+import { feedIdeas, ideaAsTask, taskChatHref } from "./helpers";
 import { useFeedAnswers } from "./useFeedAnswers";
 import type { useStickyCards } from "./useStickyCards";
 
@@ -35,16 +35,13 @@ export function useFeedCallbacks({
   reread,
   onAnotherIdea,
   onMessageExpert,
-}: Args): HomeTasksCallbacks {
+}: Args) {
   const router = useRouter();
-  const answers = useFeedAnswers({
-    answeredHere: (card) => sticky.markAnsweredHere(card.id),
-    reread,
-    refreshSoon,
-  });
+  const answers = useFeedAnswers({ sticky, reread, refreshSoon });
 
-  function openChat(sessionId: string) {
-    router.push(getChatHref(sessionId));
+  // The task's chat, opened at the task's card.
+  function openChat(task: TaskView) {
+    router.push(taskChatHref(task));
   }
 
   // Starts a suggested task the way the suggestions list does: to its
@@ -74,19 +71,21 @@ export function useFeedCallbacks({
     },
     onCardShown(view) {
       const card = cards.get(view.id);
-      if (card?.kind !== "result" || sticky.wasSeenHere(card.id)) return;
-      sticky.markSeenHere(card.id);
+      if (card?.kind !== "result" || sticky.wasSeenHere(view.id)) return;
+      sticky.markSeenHere(view.id);
       void markTaskSeen(card.task.id).catch(() => undefined);
     },
     onSkip(id) {
       const card = cards.get(id);
+      if (!card) return;
       // The card is at the back here at once; a skip the server missed only
       // means it is back in its place on the next visit.
-      if (card) void skipTask(card.task.id).catch(() => undefined);
+      sticky.markSkippedHere(id);
+      void skipTask(card.task.id).catch(() => undefined);
     },
     onOpenInChat(view) {
       const card = cards.get(view.id);
-      if (card) openChat(card.task.session_id);
+      if (card) openChat(card.task);
     },
     onOpenFile(_, fileId) {
       window.open(
@@ -101,11 +100,11 @@ export function useFeedCallbacks({
     onMessageExpert,
     onOpenFinishedTask(task) {
       const done = feed?.finished?.find((item) => item.id === task.id);
-      if (done) openChat(done.session_id);
+      if (done) openChat(done);
     },
     onOpenScheduledTask(task) {
       const repeat = feed?.scheduled?.find((item) => item.id === task.id);
-      if (repeat) openChat(repeat.session_id);
+      if (repeat) openChat(repeat);
     },
-  };
+  } satisfies HomeTasksCallbacks;
 }

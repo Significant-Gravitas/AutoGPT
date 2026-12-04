@@ -2,6 +2,7 @@ import { focusManager } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { server } from "@/mocks/mock-server";
 import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
 import { renderTasksFeed } from "./renderTasksFeed";
@@ -64,6 +65,17 @@ const busy = homeFeed({
     member(null, "ready"),
   ],
 });
+
+const credits: HomeAttentionItem = {
+  id: "credits",
+  kind: "credits",
+  priority: "high",
+  title: "You're out of credits",
+  description: "Top up to keep your team working.",
+  why_it_matters: "Nothing runs without credits.",
+  primary_action: { label: "Top up", href: "/settings/billing" },
+  created_at: hoursAgo(1),
+};
 
 function card(name: string) {
   return screen.findByRole("article", { name });
@@ -137,6 +149,45 @@ describe("Home's tasks, one card at a time", () => {
     focusManager.setFocused(undefined);
   });
 
+  test("Open in chat opens the task's chat at its card", async () => {
+    serveFeeds(busy);
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    const first = await card("OK to send this email?");
+    await user.click(
+      within(first).getByRole("button", { name: "Open in chat" }),
+    );
+    expect(push).toHaveBeenCalledWith(
+      "/copilot?sessionId=chat-t-emails#task-t-emails",
+    );
+  });
+
+  test("reads the feed again every minute", async () => {
+    vi.useFakeTimers({
+      toFake: [
+        "Date",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+      ],
+      now: NOW,
+    });
+    const feeds = serveFeeds(busy);
+    renderTasksFeed();
+    await vi.waitFor(() => expect(feeds).toHaveLength(1));
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(59_000);
+    });
+    expect(feeds).toHaveLength(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(feeds).toHaveLength(2);
+  });
+
   test("a question opens its chat; a setup card connects in the chat", async () => {
     serveFeeds(homeFeed({ cards: busyCards.slice(1) }));
     const user = userEvent.setup();
@@ -146,7 +197,9 @@ describe("Home's tasks, one card at a time", () => {
     await user.click(
       within(question).getByRole("button", { name: "Answer in the chat" }),
     );
-    expect(push).toHaveBeenCalledWith("/copilot?sessionId=chat-t-refund");
+    expect(push).toHaveBeenCalledWith(
+      "/copilot?sessionId=chat-t-refund#task-t-refund",
+    );
     expect(
       within(question).queryByRole("button", { name: "Open in chat" }),
     ).toBeNull();
@@ -257,26 +310,25 @@ describe("Home's tasks while loading, empty or failing", () => {
   test("shows what else needs you under the card, as the old Home's rows", async () => {
     serveFeeds(
       homeFeed({
-        attention: [
-          {
-            id: "credits",
-            kind: "credits",
-            priority: "high",
-            title: "You're out of credits",
-            description: "Top up to keep your team working.",
-            why_it_matters: "Nothing runs without credits.",
-            primary_action: { label: "Top up", href: "/settings/billing" },
-            created_at: hoursAgo(1),
-          },
-        ],
+        attention: [credits],
       }),
+    );
+    renderTasksFeed();
+
+    const rows = await screen.findByRole("region", { name: "Needs you" });
+    expect(within(rows).getByText("You're out of credits")).toBeDefined();
+    expect(
+      screen.getByRole("heading", { name: "1 thing needs you" }),
+    ).toBeDefined();
+  });
+
+  test("under a task card, the rows are what also needs you", async () => {
+    serveFeeds(
+      homeFeed({ cards: busyCards.slice(0, 1), attention: [credits] }),
     );
     renderTasksFeed();
 
     const rows = await screen.findByRole("region", { name: "Also needs you" });
     expect(within(rows).getByText("You're out of credits")).toBeDefined();
-    expect(
-      screen.getByRole("heading", { name: "1 thing needs you" }),
-    ).toBeDefined();
   });
 });

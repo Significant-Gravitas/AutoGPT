@@ -4,6 +4,7 @@ import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { TeamMemberState } from "@/app/api/__generated__/models/teamMemberState";
+import { getChatHref } from "@/app/(platform)/copilot/components/SuggestedTasks/helpers";
 import { ANSWERED_ELSEWHERE, expertKey } from "../HomeTasks/helpers";
 import type {
   HomeFinishedTaskView,
@@ -22,6 +23,8 @@ interface ViewOptions {
   /** When the feed was read: every "since" and "next" is said against it. */
   now: Date;
   cards: FeedCard[];
+  /** Cards the person skipped on this page, by their id there. */
+  skippedHere: string[];
   ideaIndex: number;
   startingId: string | null;
   canStart: boolean;
@@ -30,13 +33,15 @@ interface ViewOptions {
 /** The feed as Home's cards draw it. No API type goes past this file. */
 export function toHomeTasksView(
   feed: HomeFeed,
-  { now, cards, ideaIndex, startingId, canStart }: ViewOptions,
+  { now, cards, skippedHere, ideaIndex, startingId, canStart }: ViewOptions,
 ): HomeTasksView {
   const ideas = feedIdeas(feed).map(toIdeaView);
   const firstVisit = isFirstVisit(feed) && ideas.length > 0;
+  const skippedSibling = skippedSiblings(cards, skippedHere);
   const views = cards.map(({ card, answeredElsewhere }) => ({
     ...toCardView(card, now),
     id: viewIdOf(card),
+    skipped: Boolean(card.skipped) && !skippedSibling.has(viewIdOf(card)),
     answered: answeredElsewhere ? ANSWERED_ELSEWHERE : null,
   }));
   return {
@@ -60,6 +65,31 @@ export function toHomeTasksView(
     startingId,
     canStart,
   };
+}
+
+/** The server skips a whole task, so every card of a skipped task comes
+ *  back marked skipped. One skipped here marks only itself: its siblings
+ *  that were not skipped here keep their place. */
+function skippedSiblings(cards: FeedCard[], skippedHere: string[]) {
+  const skipped = new Set(skippedHere);
+  const tasks = new Set(
+    cards
+      .filter(({ card }) => skipped.has(viewIdOf(card)))
+      .map(({ card }) => card.task.id),
+  );
+  return new Set(
+    cards
+      .map(({ card }) => card)
+      .filter((card) => tasks.has(card.task.id))
+      .map(viewIdOf)
+      .filter((id) => !skipped.has(id)),
+  );
+}
+
+/** The task's chat, opened at the task's card (the chat reads
+ *  `#task-<id>`, as its own task links do). */
+export function taskChatHref(task: TaskView) {
+  return `${getChatHref(task.session_id)}#task-${task.id}`;
 }
 
 /** A card's id on the page. An ask that comes back later (a new question,

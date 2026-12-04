@@ -229,32 +229,39 @@ export interface HomeTasksCallbacks {
   onAcceptStarter: (starter: HomeTaskStarterView) => void;
 }
 
-/** Resolves once an answer settles: null when it landed, else what to say
- *  on the card, which stays. */
-export type HomeTaskCardAnswer = Promise<string | null>;
+/** What the page holds for a card while the person works on it, so none
+ *  of it is lost when the card leaves the front and comes back, or is
+ *  answered from an Expert's sheet. */
+export interface HomeTaskCardState {
+  /** The button whose answer is on its way, if one is. */
+  busyKey: string | null;
+  /** Why the last answer from this card did not land; the card stays. */
+  error: string | null;
+  /** Parts of a grouped approval the person unticked. */
+  unticked: string[];
+}
 
 /** What a card can do, bound by HomeTasks to the callbacks and its own
- *  answered and skipped state. */
+ *  answered and skipped state. An answer sent while one is on its way
+ *  from the same card is dropped. */
 export interface HomeTaskCardHandlers {
+  stateOf: (card: HomeTaskCardView) => HomeTaskCardState;
+  setUnticked: (card: HomeTaskCardView, ids: string[]) => void;
   answerApprovals: (
     card: HomeTaskCardView,
+    key: string,
     approvedIds: string[],
     declinedIds: string[],
     confirmation: string,
-  ) => HomeTaskCardAnswer;
-  answerQuestion: (
-    card: HomeTaskCardView,
-    choice: HomeTaskChoice,
-  ) => HomeTaskCardAnswer;
+  ) => void;
+  answerQuestion: (card: HomeTaskCardView, choice: HomeTaskChoice) => void;
   runAction: (
     card: HomeTaskCardView,
+    key: string,
     actionId: string,
     confirmation?: string,
-  ) => HomeTaskCardAnswer;
-  answerNextStep: (
-    card: HomeTaskCardView,
-    accept: boolean,
-  ) => HomeTaskCardAnswer;
+  ) => void;
+  answerNextStep: (card: HomeTaskCardView, accept: boolean) => void;
   openFile: (card: HomeTaskCardView, fileId: string) => void;
   openInChat: (card: HomeTaskCardView) => void;
   skip: (card: HomeTaskCardView) => void;

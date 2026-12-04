@@ -17,13 +17,14 @@ const CELL_ITEM_CLASS =
 
 interface Props {
   team: HomeTeamMemberView[];
-  onOpenMember: (expert: HomeTaskExpertView) => void;
+  /** Handed the cell pressed, so focus can go back to it. */
+  onOpenMember: (expert: HomeTaskExpertView, from: HTMLElement) => void;
 }
 
 /** "Your team": everyone's face with one state line, needs-you first. */
 export function TeamRow({ team, onOpenMember }: Props) {
   const headingId = useId();
-  const scroll = useTeamScroll(team.length);
+  const { ref: listRef, hasMore } = useTeamScroll(team.length);
   return (
     <section aria-labelledby={headingId} className="mt-7">
       <div className="flex items-baseline gap-2.5 px-0.5">
@@ -36,14 +37,14 @@ export function TeamRow({ team, onOpenMember }: Props) {
       </div>
       <div className="relative -mx-2 mt-1">
         <ul
-          ref={scroll.ref}
+          ref={listRef}
           className="flex snap-x gap-0.5 overflow-x-auto pb-1 @min-[580px]:flex-wrap @min-[580px]:overflow-visible"
         >
           {sortTeam(team).map((member) => (
             <li key={expertKey(member.expert)} className={CELL_ITEM_CLASS}>
               <TeamMemberButton
                 member={member}
-                onOpen={() => onOpenMember(member.expert)}
+                onOpen={(from) => onOpenMember(member.expert, from)}
               />
             </li>
           ))}
@@ -68,7 +69,7 @@ export function TeamRow({ team, onOpenMember }: Props) {
             </li>
           ) : null}
         </ul>
-        {scroll.hasMore ? (
+        {hasMore ? (
           <div
             aria-hidden
             data-testid="team-more"

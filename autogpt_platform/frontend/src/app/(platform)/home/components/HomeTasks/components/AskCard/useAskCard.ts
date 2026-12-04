@@ -1,10 +1,9 @@
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
 import type {
   HomeTaskAction,
   HomeTaskCardHandlers,
   HomeTaskCardView,
 } from "../../types";
-import { useCardAnswer } from "../../useCardAnswer";
 import { noneTickedReason } from "../GroupedApprovals/helpers";
 import { useApprovalTicks } from "../GroupedApprovals/useApprovalTicks";
 import {
@@ -19,16 +18,34 @@ export function useAskCard(
 ) {
   const headingId = useId();
   const reasonId = useId();
-  const ticks = useApprovalTicks(card.approvals ?? null);
-  const answer = useCardAnswer();
+  const { busyKey, error, unticked } = handlers.stateOf(card);
+  const isBusy = busyKey !== null;
+  const ticks = useApprovalTicks(card.approvals ?? null, {
+    unticked,
+    onChange: (ids) => handlers.setUnticked(card, ids),
+    disabled: isBusy,
+  });
   const ticked = ticks.tickedIds.length;
   const noneTicked = Boolean(card.approvals) && ticked === 0;
+  const pressed = useRef<string | null>(null);
+  const buttonId = (key: string) => `${headingId}-${key}`;
 
-  function send(action: HomeTaskAction) {
+  // A busy button can't hold focus, so a browser drops it to the page.
+  // When the answer did not land, the button pressed takes it back.
+  useEffect(() => {
+    const key = pressed.current;
+    if (!error || busyKey || !key) return;
+    const held = document.activeElement;
+    if (held && held !== document.body) return;
+    document.getElementById(`${headingId}-${key}`)?.focus();
+  }, [error, busyKey, headingId]);
+
+  function send(key: string, action: HomeTaskAction) {
     const confirmation = getActionConfirmation(card, action, ticked);
     if (action.kind === "approve") {
       return handlers.answerApprovals(
         card,
+        key,
         ticks.tickedIds,
         ticks.declinedIds,
         confirmation,
@@ -36,23 +53,25 @@ export function useAskCard(
     }
     if (action.kind === "decline") {
       const all = card.approvals?.parts.map((part) => part.id) ?? [];
-      return handlers.answerApprovals(card, [], all, confirmation);
+      return handlers.answerApprovals(card, key, [], all, confirmation);
     }
     if (action.kind === "open_chat") return handlers.openInChat(card);
-    return handlers.runAction(card, action.id, confirmation);
+    return handlers.runAction(card, key, action.id, confirmation);
   }
 
   const buttons = getCardActions(card).map((action, index) => {
     const key = `${action.kind}-${index}`;
     return {
       key,
+      id: buttonId(key),
       label: getActionLabel(card, action, ticked),
       isPrimary: index === 0,
-      isBusy: answer.busyKey === key,
-      disabled:
-        (action.kind === "approve" && noneTicked) ||
-        (answer.isBusy && answer.busyKey !== key),
-      onClick: () => void answer.run(key, () => send(action)),
+      isBusy: busyKey === key,
+      disabled: (action.kind === "approve" && noneTicked) || isBusy,
+      onClick: () => {
+        pressed.current = key;
+        send(key, action);
+      },
     };
   });
 
@@ -61,8 +80,8 @@ export function useAskCard(
     reasonId,
     ticks,
     buttons,
-    isBusy: answer.isBusy,
-    error: answer.error,
+    isBusy,
+    error,
     reason:
       noneTicked && card.approvals ? noneTickedReason(card.approvals) : null,
   };

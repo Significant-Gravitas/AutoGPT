@@ -29,6 +29,7 @@ export function GroupedApprovals({ cardId, group, ticks }: Props) {
             part={part}
             isSelected={selected?.id === part.id}
             isTicked={ticks.isTicked(part.id)}
+            disabled={ticks.disabled}
             onTick={(ticked) => ticks.setTicked(part.id, ticked)}
             onPick={() => ticks.select(part.id)}
           />
@@ -49,6 +50,7 @@ interface RowProps {
   part: HomeTaskApprovalPart;
   isSelected: boolean;
   isTicked: boolean;
+  disabled: boolean;
   onTick: (ticked: boolean) => void;
   onPick: () => void;
 }
@@ -58,6 +60,7 @@ function PartRow({
   part,
   isSelected,
   isTicked,
+  disabled,
   onTick,
   onPick,
 }: RowProps) {
@@ -73,6 +76,7 @@ function PartRow({
         id={tickId}
         size="large"
         checked={isTicked}
+        disabled={disabled}
         onCheckedChange={(value) => onTick(value === true)}
         aria-label={`Include ${part.title}`}
       />

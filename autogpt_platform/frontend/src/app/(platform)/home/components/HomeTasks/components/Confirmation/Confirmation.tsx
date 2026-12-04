@@ -3,13 +3,15 @@ import { Tick02Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { duration, ease } from "@/components/styles/motion";
+import type { ConfirmationView } from "../../useConfirmation";
 
 interface Props {
-  text: string | null;
+  confirmation: ConfirmationView | null;
 }
 
-/** A short line that says what just happened: "8 emails sent." */
-export function Confirmation({ text }: Props) {
+/** A short line that says what just happened: "8 emails sent." The same
+ *  words twice are drawn, and said, twice. */
+export function Confirmation({ confirmation }: Props) {
   return (
     <div
       role="status"
@@ -17,9 +19,9 @@ export function Confirmation({ text }: Props) {
       className="pointer-events-none fixed inset-x-0 bottom-6 z-floating flex justify-center px-4"
     >
       <AnimatePresence>
-        {text ? (
+        {confirmation ? (
           <motion.div
-            key={text}
+            key={confirmation.id}
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -33,7 +35,7 @@ export function Confirmation({ text }: Props) {
               aria-hidden
             />
             <Text as="span" variant="body" tone="inverse">
-              {text}
+              {confirmation.text}
             </Text>
           </motion.div>
         ) : null}

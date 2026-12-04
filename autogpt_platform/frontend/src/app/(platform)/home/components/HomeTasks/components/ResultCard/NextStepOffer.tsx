@@ -1,6 +1,6 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { CardError } from "../AskCard/components/AskActions";
+import { CardError } from "../CardError/CardError";
 
 interface Props {
   ask: string;

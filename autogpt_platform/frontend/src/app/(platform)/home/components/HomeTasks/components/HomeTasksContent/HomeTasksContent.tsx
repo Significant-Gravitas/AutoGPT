@@ -1,4 +1,4 @@
-import { type ReactNode, useId } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { Text } from "@/components/atoms/Text/Text";
 import { getHeading } from "../../helpers";
 import { liveTeam } from "../../teamHelpers";
@@ -21,8 +21,9 @@ import { TeamRow } from "../TeamRow/TeamRow";
 interface Props {
   view: HomeTasksView;
   callbacks: HomeTasksCallbacks;
-  /** What else needs the customer, under the card. */
-  attention?: ReactNode;
+  /** What else needs the customer, under the card; told whether a task
+   *  card sits above it. */
+  attention?: (hasCardAbove: boolean) => ReactNode;
 }
 
 export function HomeTasksContent({ view, callbacks, attention }: Props) {
@@ -30,8 +31,9 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
   const queue = useCardQueue(view.cards, callbacks);
   const team = liveTeam(view.team, queue.open);
   const sheets = useHomeSheets({ ...view, team }, queue.open, callbacks);
+  const [isNewIdea, setIsNewIdea] = useState(false);
   const heading = getHeading(view, queue.open);
-  useFocusOnMount(headingId, queue.focusId === FOCUS_HEADING);
+  useFocusOnMount(headingId, queue.focusFor(FOCUS_HEADING));
   const current = queue.current;
   const showStarter = !current && Boolean(view.starter?.starters.length);
   const stepProps = {
@@ -39,8 +41,14 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
     currentId: current?.id ?? "",
     doneCount: queue.doneCount,
     isSkipped: queue.isSkipped,
-    onSelect: queue.select,
+    onSelect: (id: string) => queue.select(id),
+    onPick: (id: string) => queue.select(id, { focusCard: true }),
   };
+
+  function anotherIdea() {
+    setIsNewIdea(true);
+    callbacks.onAnotherIdea();
+  }
 
   return (
     <div>
@@ -65,7 +73,7 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
         </div>
         {current ? <CardStepper {...stepProps} /> : null}
       </header>
-      <Confirmation text={queue.confirmation} />
+      <Confirmation confirmation={queue.confirmation} />
       {current ? (
         <CardStack
           cardKey={current.id}
@@ -78,7 +86,7 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
             isSkipped={queue.isSkipped(current)}
             canSkip={queue.open.length > 1}
             stepDots={<StepDots {...stepProps} />}
-            autoFocus={queue.focusId === current.id}
+            autoFocus={queue.focusFor(current.id)}
           />
         </CardStack>
       ) : showStarter && view.starter ? (
@@ -91,16 +99,18 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
       ) : view.idea ? (
         <div className="mb-4 rounded-3xl @min-[580px]:max-w-[35rem]">
           <QuietDayCard
+            key={view.idea.id}
             idea={view.idea}
             isStarting={view.startingId === view.idea.id}
             canStart={view.canStart ?? true}
             hasAnother={view.hasAnotherIdea ?? true}
+            autoFocus={isNewIdea ? "if-lost" : null}
             onStart={callbacks.onStartIdea}
-            onAnother={callbacks.onAnotherIdea}
+            onAnother={anotherIdea}
           />
         </div>
       ) : null}
-      {attention}
+      {attention?.(Boolean(current))}
       <TeamRow team={team} onOpenMember={sheets.openMember} />
       {showStarter ? null : (
         <WorkLinks
@@ -114,13 +124,15 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
         member={sheets.member}
         cards={sheets.memberCards}
         scheduled={sheets.memberScheduled}
-        handlers={queue.handlers}
+        handlers={queue.sheetHandlers}
         onClose={sheets.closeMember}
         onMessage={sheets.messageMember}
+        onCloseAutoFocus={sheets.giveFocusBack}
       />
       <TaskListSheet
         isOpen={sheets.isFinishedOpen}
         onOpenChange={sheets.setIsFinishedOpen}
+        onCloseAutoFocus={sheets.giveFocusBack}
         title="Finished this week"
         description="Tasks your team finished this week"
         empty="Nothing finished this week yet."
@@ -130,6 +142,7 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
       <TaskListSheet
         isOpen={sheets.isScheduledOpen}
         onOpenChange={sheets.setIsScheduledOpen}
+        onCloseAutoFocus={sheets.giveFocusBack}
         title="Always on"
         description="Repeating tasks, with when each runs next"
         note="Repeating tasks. One row each, however often they run."

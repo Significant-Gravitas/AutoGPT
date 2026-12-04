@@ -1,9 +1,21 @@
 import { useState } from "react";
 import type { HomeTaskApprovalGroup } from "../../types";
 
+interface Args {
+  /** The parts the person unticked, held by the page for this card, so
+   *  the card in front and its copy in an Expert's sheet agree, and
+   *  nothing resets when the card leaves the front and comes back. */
+  unticked: string[];
+  onChange: (unticked: string[]) => void;
+  /** An answer is on its way: the ticks wait for it. */
+  disabled?: boolean;
+}
+
 /** Every part starts ticked; unticking leaves it out of the answer. */
-export function useApprovalTicks(group: HomeTaskApprovalGroup | null) {
-  const [unticked, setUnticked] = useState<string[]>([]);
+export function useApprovalTicks(
+  group: HomeTaskApprovalGroup | null,
+  { unticked, onChange, disabled = false }: Args,
+) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const parts = group?.parts ?? [];
 
@@ -17,11 +29,8 @@ export function useApprovalTicks(group: HomeTaskApprovalGroup | null) {
     parts.find((part) => part.id === selectedId) ?? parts[0] ?? null;
 
   function setTicked(id: string, ticked: boolean) {
-    setUnticked((current) =>
-      ticked
-        ? current.filter((value) => value !== id)
-        : [...current.filter((value) => value !== id), id],
-    );
+    const rest = unticked.filter((value) => value !== id);
+    onChange(ticked ? rest : [...rest, id]);
   }
 
   function isTicked(id: string) {
@@ -35,6 +44,7 @@ export function useApprovalTicks(group: HomeTaskApprovalGroup | null) {
     select: setSelectedId,
     setTicked,
     isTicked,
+    disabled,
   };
 }
 

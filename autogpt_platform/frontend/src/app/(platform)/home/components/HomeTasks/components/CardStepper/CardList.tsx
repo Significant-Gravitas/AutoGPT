@@ -4,7 +4,7 @@ import {
   PopoverTrigger,
 } from "@/components/molecules/Popover/Popover";
 import { Text } from "@/components/atoms/Text/Text";
-import { useState, type ReactElement } from "react";
+import { useRef, useState, type ReactElement } from "react";
 import type { HomeTaskCardView } from "../../types";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertFace } from "../ExpertByline/ExpertByline";
@@ -29,11 +29,21 @@ export function CardList({
   onSelect,
 }: Props) {
   const [isOpen, setIsOpen] = useState(false);
+  const picked = useRef(false);
   const total = doneCount + open.length;
 
   function pick(id: string) {
+    picked.current = true;
     onSelect(id);
     setIsOpen(false);
+  }
+
+  // After a pick, focus goes to the picked card, not back to the trigger
+  // (on a phone the trigger leaves with the card it sat on).
+  function onCloseAutoFocus(event: Event) {
+    if (!picked.current) return;
+    picked.current = false;
+    event.preventDefault();
   }
 
   return (
@@ -41,6 +51,7 @@ export function CardList({
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <PopoverContent
         variant="menu"
+        onCloseAutoFocus={onCloseAutoFocus}
         align="end"
         className="w-80 max-w-[calc(100vw-2rem)]"
       >

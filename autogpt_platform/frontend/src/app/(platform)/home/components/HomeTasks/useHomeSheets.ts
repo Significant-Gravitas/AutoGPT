@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { expertKey } from "./helpers";
 import type {
   HomeTaskCardView,
@@ -7,7 +7,9 @@ import type {
   HomeTasksView,
 } from "./types";
 
-/** The Expert sheet, the finished-work sheet and the scheduled sheet. */
+/** The Expert sheet, the finished-work sheet and the scheduled sheet. They
+ *  open from state, not from a trigger, so each one remembers what opened
+ *  it and gives focus back to it on close. */
 export function useHomeSheets(
   view: HomeTasksView,
   open: HomeTaskCardView[],
@@ -16,20 +18,53 @@ export function useHomeSheets(
   const [memberKey, setMemberKey] = useState<string | null>(null);
   const [isFinishedOpen, setIsFinishedOpen] = useState(false);
   const [isScheduledOpen, setIsScheduledOpen] = useState(false);
+  const opener = useRef<HTMLElement | null>(null);
+  // "Message Max" closes the sheet first: the composer it focuses sits
+  // behind the sheet, so it is addressed once the sheet has gone.
+  const messageOnClose = useRef<{ expertId: string | null } | null>(null);
 
   const member =
     view.team.find((item) => expertKey(item.expert) === memberKey) ?? null;
   const ofMember = <T extends { expert: HomeTaskExpertView }>(items: T[]) =>
     items.filter((item) => expertKey(item.expert) === memberKey);
 
-  function openMember(expert: HomeTaskExpertView) {
+  function remember(from: HTMLElement | null | undefined) {
+    opener.current = from ?? null;
+  }
+
+  function openMember(expert: HomeTaskExpertView, from?: HTMLElement | null) {
+    remember(from);
     setMemberKey(expertKey(expert));
     callbacks.onOpenExpert?.(expert.id);
   }
 
-  function openFinished() {
+  function openFinished(from?: HTMLElement | null) {
+    remember(from);
     setIsFinishedOpen(true);
     callbacks.onOpenFinished?.();
+  }
+
+  function openScheduled(from?: HTMLElement | null) {
+    remember(from);
+    setIsScheduledOpen(true);
+  }
+
+  function messageMember() {
+    if (!member) return;
+    messageOnClose.current = { expertId: member.expert.id };
+    setMemberKey(null);
+  }
+
+  /** For a sheet's `onCloseAutoFocus`: Radix has no trigger to go back to. */
+  function giveFocusBack(event: Event) {
+    event.preventDefault();
+    const message = messageOnClose.current;
+    messageOnClose.current = null;
+    if (message && callbacks.onMessageExpert) {
+      callbacks.onMessageExpert(message.expertId);
+      return;
+    }
+    if (opener.current?.isConnected) opener.current.focus();
   }
 
   return {
@@ -38,13 +73,13 @@ export function useHomeSheets(
     memberScheduled: ofMember(view.scheduled),
     openMember,
     closeMember: () => setMemberKey(null),
-    messageMember: () =>
-      member && callbacks.onMessageExpert?.(member.expert.id),
+    messageMember,
     isFinishedOpen,
     setIsFinishedOpen,
     openFinished,
     isScheduledOpen,
     setIsScheduledOpen,
-    openScheduled: () => setIsScheduledOpen(true),
+    openScheduled,
+    giveFocusBack,
   };
 }

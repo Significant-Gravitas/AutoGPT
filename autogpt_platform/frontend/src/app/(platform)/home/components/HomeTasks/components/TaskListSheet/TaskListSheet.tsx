@@ -29,6 +29,8 @@ interface Props<T extends Row> {
   empty: string;
   rows: T[];
   onOpenRow?: (row: T) => void;
+  /** Where focus goes once the sheet has closed. */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 
 /** A list of tasks one click from Home: finished work, or what runs on a
@@ -42,12 +44,14 @@ export function TaskListSheet<T extends Row>({
   note,
   rows,
   onOpenRow,
+  onCloseAutoFocus,
 }: Props<T>) {
   const sheet = useSheetSide();
   return (
     <Sheet open={isOpen} onOpenChange={onOpenChange}>
       <SheetContent
         side={sheet.side}
+        onCloseAutoFocus={onCloseAutoFocus}
         className={
           sheet.isPhone
             ? "flex max-h-[85dvh] w-full flex-col"

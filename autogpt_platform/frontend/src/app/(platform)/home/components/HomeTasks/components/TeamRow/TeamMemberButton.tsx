@@ -6,7 +6,7 @@ import { ExpertFace } from "../ExpertByline/ExpertByline";
 
 interface Props {
   member: HomeTeamMemberView;
-  onOpen: () => void;
+  onOpen: (from: HTMLElement) => void;
 }
 
 export const TEAM_CELL_CLASS =
@@ -20,7 +20,7 @@ export function TeamMemberButton({ member, onOpen }: Props) {
   return (
     <button
       type="button"
-      onClick={onOpen}
+      onClick={(event) => onOpen(event.currentTarget)}
       aria-label={`${member.expert.name}: ${line}`}
       className={TEAM_CELL_CLASS}
     >

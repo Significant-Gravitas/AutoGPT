@@ -1,0 +1,217 @@
+import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { render } from "@/tests/integrations/test-utils";
+import { HomeTasks } from "../HomeTasks";
+import { newResults } from "../__fixtures__/edges";
+import {
+  busyDay,
+  firstVisit,
+  IDEAS,
+  lotsWaiting,
+  quietDay,
+} from "../__fixtures__/moments";
+import { renderHomeTasks } from "./renderHomeTasks";
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function front() {
+  return screen.getByRole("article");
+}
+
+function teamCell(name: RegExp) {
+  return within(screen.getByRole("region", { name: "Your team" })).getByRole(
+    "button",
+    { name },
+  );
+}
+
+describe("What the person did on a card stays with it", () => {
+  test("unticked parts stay unticked after stepping to another card and back", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    const card = front();
+    await user.click(
+      within(card).getByRole("checkbox", { name: /^Include Tom/ }),
+    );
+    await user.click(
+      within(card).getByRole("checkbox", { name: /^Include Aiko/ }),
+    );
+    expect(
+      within(card).getByRole("button", { name: "Send 8 of 10" }),
+    ).toBeDefined();
+
+    await user.click(
+      screen.getByRole("button", { name: "Card 2 of 5: Refund" }),
+    );
+    await screen.findByRole("heading", {
+      name: "OK to refund Brightline Studio $240?",
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Card 1 of 5: 10 emails" }),
+    );
+
+    const back = await screen.findByRole("article", {
+      name: "OK to send these 10 quote follow-ups?",
+    });
+    expect(
+      within(back).getByRole("button", { name: "Send 8 of 10" }),
+    ).toBeDefined();
+    expect(
+      (
+        within(back).getByRole("checkbox", {
+          name: /^Include Tom/,
+        }) as HTMLElement
+      ).getAttribute("aria-checked"),
+    ).toBe("false");
+  });
+
+  test("an Expert's sheet shows the same ticks as the card in front", async () => {
+    const user = userEvent.setup();
+    const { callbacks } = renderHomeTasks(lotsWaiting);
+
+    await user.click(
+      within(front()).getByRole("checkbox", { name: /^Include Tom/ }),
+    );
+    await user.click(teamCell(/^Max:/));
+    const sheet = await screen.findByRole("dialog", { name: /Max/ });
+    await user.click(
+      within(sheet).getByRole("button", { name: "Send 9 of 10" }),
+    );
+
+    const [, approved, declined] = callbacks.onAnswerApprovals.mock.calls[0];
+    expect(approved).toHaveLength(9);
+    expect(declined).toHaveLength(1);
+  });
+
+  test("answering a card in an Expert's sheet leaves the card in front where it was", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    await user.click(teamCell(/^Frankie:/));
+    const sheet = await screen.findByRole("dialog", { name: /Frankie/ });
+    await user.click(
+      within(sheet).getByRole("button", { name: "Refund $240" }),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    expect(screen.getByText("1 done")).toBeDefined();
+    const inFront = within(
+      screen.getByRole("group", { name: "Cards" }),
+    ).getByRole("button", { current: "step" });
+    expect(inFront.getAttribute("aria-label")).toMatch(/: 10 emails$/);
+  });
+});
+
+describe("Cards that need no answer, and answers Home can't give", () => {
+  test("a result offers no Skip for now", () => {
+    renderHomeTasks(newResults);
+
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
+  });
+
+  test("a question with choices stays when nothing here can answer it", async () => {
+    const user = userEvent.setup();
+    const onAnswerApprovals = vi.fn();
+    render(
+      <HomeTasks
+        view={{ ...busyDay, cards: [busyDay.cards[2]] }}
+        onAnswerApprovals={onAnswerApprovals}
+        onSkip={vi.fn()}
+        onOpenInChat={vi.fn()}
+        onStartIdea={vi.fn()}
+        onAnotherIdea={vi.fn()}
+        onAcceptStarter={vi.fn()}
+      />,
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: "Three things to do before the holidays",
+      }),
+    );
+
+    expect(
+      screen.getByRole("article", {
+        name: "Which headline should the December newsletter go out with?",
+      }),
+    ).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "You're clear" })).toBeNull();
+  });
+});
+
+describe("Focus follows the person's step", () => {
+  test("picking a card from the phone's list puts focus on that card", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    await user.click(
+      screen.getByRole("button", { name: "Card 1 of 5. See all" }),
+    );
+    const list = await screen.findByRole("dialog");
+    await user.click(
+      within(list).getByRole("button", { name: "Card 2 of 5: Refund" }),
+    );
+
+    const heading = await screen.findByRole("heading", {
+      name: "OK to refund Brightline Studio $240?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
+  test("picking a starter from the list puts focus on it in the card", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(firstVisit);
+
+    await user.click(
+      screen.getByRole("button", { name: /Draft your December newsletter/ }),
+    );
+
+    const heading = await screen.findByRole("heading", {
+      name: "Want me to draft your December newsletter?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
+  test("Another idea puts focus on the new idea, so it is read out", async () => {
+    const user = userEvent.setup();
+    const { callbacks, rerender } = renderHomeTasks(quietDay);
+
+    await user.click(screen.getByRole("button", { name: "Another idea" }));
+    rerender(
+      <HomeTasks view={{ ...quietDay, idea: IDEAS[1] }} {...callbacks} />,
+    );
+
+    const heading = await screen.findByRole("heading", {
+      name: "Want me to follow up with last week's quote requests?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+});
+
+describe("The confirmation after an answer", () => {
+  test("a second skip is said again and stays its own four seconds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    renderHomeTasks(lotsWaiting);
+    const said = "Moved to the back. It still needs you.";
+
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    const first = screen.getByText(said);
+    await act(async () => {
+      vi.advanceTimersByTime(2_500);
+    });
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(screen.getAllByText(said).some((line) => line !== first)).toBe(true);
+
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(screen.getAllByText(said).length).toBeGreaterThan(0);
+  });
+});

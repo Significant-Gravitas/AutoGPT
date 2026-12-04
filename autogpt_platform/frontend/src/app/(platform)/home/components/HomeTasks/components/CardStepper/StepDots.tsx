@@ -10,7 +10,8 @@ interface Props {
   currentId: string;
   doneCount: number;
   isSkipped: (card: HomeTaskCardView) => boolean;
-  onSelect: (id: string) => void;
+  /** A pick from the list of every card; focus goes to the card. */
+  onPick: (id: string) => void;
 }
 
 /** The stepper on a phone: dots in the card's top row that open the list. */
@@ -19,7 +20,7 @@ export function StepDots({
   currentId,
   doneCount,
   isSkipped,
-  onSelect,
+  onPick,
 }: Props) {
   const total = doneCount + open.length;
   if (total < 2 || !open.length) return null;
@@ -31,7 +32,7 @@ export function StepDots({
       currentId={currentId}
       doneCount={doneCount}
       isSkipped={isSkipped}
-      onSelect={onSelect}
+      onSelect={onPick}
       trigger={
         <button
           type="button"
