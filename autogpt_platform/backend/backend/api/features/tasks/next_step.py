@@ -114,6 +114,7 @@ async def _repeat(
     )
     # The routine is on: the yes took effect, so the claim stays and a second
     # click never sets up a second routine.
+    next_task = None
     try:
         next_task = await expert_tasks.create_expert_task(
             _next_draft(
@@ -127,7 +128,6 @@ async def _repeat(
         )
     except Exception:
         logger.exception(f"Task {task.id[:8]}: the repeat's task was not saved")
-        next_task = None
     return NextStepResult(task=task, next_task=next_task, routine_id=routine_id)
 
 
