@@ -273,7 +273,7 @@ async def test_a_payload_over_4096_bytes_is_not_possible():
     assert len(json.dumps(expo_message).encode()) < 4096
 
 
-async def test_receipts_remove_dead_tokens_and_forget_checked_tickets(
+async def test_receipts_remove_dead_tokens_and_keep_unanswered_tickets(
     access_token, db, redis, expo
 ):
     now = time.time()
@@ -318,5 +318,32 @@ async def test_receipts_remove_dead_tokens_and_forget_checked_tickets(
         ["ExponentPushToken[dead]"]
     )
     assert await redis.zrange(expo_sender.TICKETS_KEY, 0, -1) == [
-        "fresh-ticket|ExponentPushToken[fresh]"
+        "pending-ticket|ExponentPushToken[pending]",
+        "fresh-ticket|ExponentPushToken[fresh]",
     ]
+
+
+async def test_a_failed_delete_keeps_the_dead_ticket_for_the_next_run(
+    access_token, db, redis, expo
+):
+    member = "dead-ticket|ExponentPushToken[dead]"
+    await redis.zadd(expo_sender.TICKETS_KEY, {member: time.time() - 30 * 60})
+    db.delete_mobile_push_devices_by_token.side_effect = RuntimeError("db down")
+    expo(
+        lambda _: httpx.Response(
+            200,
+            json={
+                "data": {
+                    "dead-ticket": {
+                        "status": "error",
+                        "details": {"error": "DeviceNotRegistered"},
+                    }
+                }
+            },
+        )
+    )
+
+    with pytest.raises(RuntimeError):
+        await expo_sender.check_receipts()
+
+    assert await redis.zrange(expo_sender.TICKETS_KEY, 0, -1) == [member]

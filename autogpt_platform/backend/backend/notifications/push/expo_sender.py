@@ -97,21 +97,27 @@ async def check_receipts() -> int:
             TICKETS_KEY, "-inf", now - RECEIPT_DELAY.total_seconds()
         )
     ]
-    dead_tokens: set[str] = set()
+    removed = 0
+    db = get_database_manager_async_client()
     async with _new_client() as client:
         for start in range(0, len(members), RECEIPT_CHUNK):
             chunk = members[start : start + RECEIPT_CHUNK]
-            dead = await _check_chunk(client, chunk, access_token)
-            if dead is None:
+            checked = await _check_chunk(client, chunk, access_token)
+            if checked is None:
                 # Kept for the next run, until RECEIPT_MAX_AGE drops them.
                 continue
-            dead_tokens.update(dead)
-            await redis.zrem(TICKETS_KEY, *chunk)
-    if not dead_tokens:
-        return 0
-    db = get_database_manager_async_client()
-    removed = await db.delete_mobile_push_devices_by_token(sorted(dead_tokens))
-    logger.info(f"Expo receipts: removed {removed} unregistered phones")
+            answered, dead_tokens = checked
+            if dead_tokens:
+                removed += await db.delete_mobile_push_devices_by_token(
+                    sorted(set(dead_tokens))
+                )
+            # Only after the phones are gone: a failed delete leaves the
+            # tickets for the next run. Receipts Expo has not written yet stay
+            # too, until RECEIPT_MAX_AGE drops them.
+            if answered:
+                await redis.zrem(TICKETS_KEY, *answered)
+    if removed:
+        logger.info(f"Expo receipts: removed {removed} unregistered phones")
     return removed
 
 
@@ -182,33 +188,29 @@ async def _remember_tickets(accepted: dict[str, str]) -> None:
 
 async def _check_chunk(
     client: httpx.AsyncClient, members: list[str], access_token: str
-) -> list[str] | None:
-    """The tokens whose receipt says the phone is gone, or None when Expo
-    did not answer."""
-    tokens_by_ticket = {
-        ticket_id: token
-        for ticket_id, _, token in (member.partition("|") for member in members)
-    }
+) -> tuple[list[str], list[str]] | None:
+    """The members Expo answered for and the tokens whose receipt says the
+    phone is gone, or None when Expo did not answer."""
+    members_by_ticket = {member.partition("|")[0]: member for member in members}
     answer = await _post(
-        client, EXPO_RECEIPTS_URL, {"ids": list(tokens_by_ticket)}, access_token
+        client, EXPO_RECEIPTS_URL, {"ids": list(members_by_ticket)}, access_token
     )
     if answer is None:
         return None
-    return _dead_tokens_in_receipts(answer, tokens_by_ticket)
-
-
-def _dead_tokens_in_receipts(
-    answer: dict[str, Any], tokens_by_ticket: dict[str, str]
-) -> list[str]:
     receipts = answer.get("data")
     if not isinstance(receipts, dict):
         logger.warning("Expo receipts answered without a data object")
-        return []
-    return [
-        tokens_by_ticket[ticket_id]
-        for ticket_id, receipt in receipts.items()
-        if ticket_id in tokens_by_ticket and _error_of(receipt) == DEVICE_NOT_REGISTERED
-    ]
+        return None
+    answered: list[str] = []
+    dead_tokens: list[str] = []
+    for ticket_id, receipt in receipts.items():
+        member = members_by_ticket.get(ticket_id)
+        if member is None:
+            continue
+        answered.append(member)
+        if _error_of(receipt) == DEVICE_NOT_REGISTERED:
+            dead_tokens.append(member.partition("|")[2])
+    return answered, dead_tokens
 
 
 def _error_of(ticket_or_receipt: dict[str, Any]) -> str | None:
