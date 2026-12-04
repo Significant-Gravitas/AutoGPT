@@ -10,6 +10,7 @@ from backend.copilot.model import ChatMessage, ChatSessionInfo
 from backend.copilot.tasks import keeper
 from backend.copilot.tasks.chat_rows_fixtures import (
     BASE_TIME,
+    TURN_ENDED,
     assistant_row,
     call_row,
     held_result,
@@ -166,6 +167,7 @@ async def test_a_2000_message_chat_builds_its_packet_from_a_bounded_read():
         session_id="chat-1",
         turn_id="turn-1",
         started_at=BASE_TIME,
+        ended_at=TURN_ENDED,
         outcome="completed",
     )
     with pytest.MonkeyPatch.context() as patch:

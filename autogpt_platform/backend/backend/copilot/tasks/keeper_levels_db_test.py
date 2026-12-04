@@ -18,6 +18,7 @@ from backend.copilot.model import ChatMessage
 from backend.copilot.tasks import facts, keeper, level3, levels
 from backend.copilot.tasks.chat_rows_fixtures import (
     BASE_TIME,
+    TURN_ENDED,
     assistant_row,
     call_row,
     held_result,
@@ -90,6 +91,7 @@ def _turn(user_id: str, chat_id: str, **changes: Any) -> TurnEnd:
         "session_id": chat_id,
         "turn_id": "turn-1",
         "started_at": BASE_TIME,
+        "ended_at": TURN_ENDED,
         "outcome": "completed",
     }
     return TurnEnd.model_validate(base | changes)

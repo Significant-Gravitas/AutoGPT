@@ -13,6 +13,8 @@ from typing import Any
 from backend.copilot.model import ChatMessage
 
 BASE_TIME = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
+# A turn's end after every row these fixtures save: the keeper reads them all.
+TURN_ENDED = BASE_TIME + timedelta(days=1)
 
 
 def at(sequence: int) -> datetime:

@@ -11,8 +11,9 @@ cannot change or compact because of it. Each run:
    short tail and pages back only to where the turn started;
 2. starts a task, or ties a signal to the open one (``start.py``);
 3. for each open task: level 1 (saved facts), then levels 2 and 3
-   (``levels.py``), then one write with a version check. A write that
-   loses re-reads once; if a newer run has read further, its state stands.
+   (``levels.py``), then one write with a version check
+   (``keeper_write.py``). A write that loses re-reads once; if a newer run
+   has read further, its state stands.
 
 It never raises and never blocks a turn: tasks off returns before any task
 query, anything that fails is logged, and the whole run gives up at
@@ -27,7 +28,7 @@ next; and the second try after a lost write asks no level again.
 
 import asyncio
 import logging
-from datetime import UTC, datetime
+from datetime import datetime
 
 from pydantic import BaseModel
 
@@ -36,12 +37,12 @@ from backend.copilot.model import ChatMessage, ChatSessionInfo
 from backend.copilot.tasks.approvals import park_context
 from backend.copilot.tasks.facts import TaskFacts, TurnOutcome, gather_facts
 from backend.copilot.tasks.gating import tasks_enabled
-from backend.copilot.tasks.level1 import (
-    Level1Decision,
-    derive,
-    link_states,
-    task_changes,
+from backend.copilot.tasks.keeper_write import (
+    Attempt,
+    set_link_states,
+    write_attempt,
 )
+from backend.copilot.tasks.level1 import derive
 from backend.copilot.tasks.levels import (
     LevelsResult,
     LevelsRun,
@@ -59,21 +60,6 @@ config = ChatConfig()
 _MAX_ROWS = 300
 # With no task, a run reads the chat's end this many rows at a time.
 _TAIL_ROWS = 40
-# The task's fields levels 2 and 3 read: a lost write to a task whose other
-# writer changed none of them keeps the levels' first answer.
-_READ_BY_LEVELS = frozenset(
-    {
-        "title",
-        "status",
-        "steps",
-        "standing",
-        "waiting_on",
-        "result",
-        "origin",
-        "last_sequence",
-        "last_turn_at",
-    }
-)
 
 
 class TurnEnd(BaseModel):
@@ -92,15 +78,6 @@ class TurnEnd(BaseModel):
     """The turn stopped on purpose at a budget or step limit."""
     scheduled: bool = False
     """A schedule fired the turn."""
-
-
-class _Attempt(BaseModel):
-    """One try at a task's write: the task as read, level 1's decision and
-    what the levels made of it."""
-
-    task: ExpertTask
-    level1: Level1Decision
-    levels: LevelsResult
 
 
 async def keep_tasks_after_turn(turn: TurnEnd) -> None:
@@ -155,7 +132,7 @@ async def keep_task(
     lost write re-read it and try once more, unless a newer run read further.
     The second try asks no level again: it keeps the first answer when the
     task changed in nothing the levels read, else writes level 1 alone."""
-    earlier: _Attempt | None = None
+    earlier: Attempt | None = None
     for _ in range(2):
         facts = await gather_facts(
             run.read,
@@ -167,9 +144,9 @@ async def keep_task(
         attempt = await _decide(run, task, facts, earlier)
         if attempt is None:
             return
-        written = await _write(turn, run.read, task, facts, attempt)
+        written = await write_attempt(turn.turn_id, run.read, facts, attempt)
         if written is not None:
-            await _set_link_states(written, attempt.level1)
+            await set_link_states(written, attempt.level1)
             return
         fresher = await expert_tasks_db().get_expert_task(task.id, task.user_id)
         if fresher is None or not fresher.is_open:
@@ -215,8 +192,8 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
 
 
 async def _decide(
-    run: LevelsRun, task: ExpertTask, facts: TaskFacts, earlier: _Attempt | None
-) -> _Attempt | None:
+    run: LevelsRun, task: ExpertTask, facts: TaskFacts, earlier: Attempt | None
+) -> Attempt | None:
     """Level 1's decision on *task* and the levels' part; None when nothing
     new happened. After a lost write (*earlier*), no level is asked again."""
     level1 = derive(facts)
@@ -224,11 +201,11 @@ async def _decide(
         return None
     if earlier is None:
         levels = await run_levels(run, task, facts, level1)
-    elif earlier.level1 == level1 and _same_for_levels(earlier.task, task):
+    elif earlier.still_holds(level1, task):
         levels = earlier.levels
     else:
         levels = LevelsResult(decision=level1)
-    return _Attempt(task=task, level1=level1, levels=levels)
+    return Attempt(task=task, level1=level1, levels=levels)
 
 
 async def _rows_after(
@@ -284,63 +261,3 @@ def _at_or_before(row: ChatMessage, moment: datetime) -> bool:
 
 def _at_or_after(row: ChatMessage, moment: datetime) -> bool:
     return row.created_at is None or row.created_at >= moment
-
-
-async def _write(
-    turn: TurnEnd, read: ChatRead, task: ExpertTask, facts: TaskFacts, attempt: _Attempt
-) -> ExpertTask | None:
-    """*attempt* written; None when another writer got there first. A write
-    that fails with the levels' part is made again with level 1's alone, so
-    nothing they added can cost level 1's write."""
-    alone = LevelsResult(decision=attempt.level1)
-    try:
-        return await _write_levels(turn, read, task, facts, attempt.levels)
-    except Exception:
-        if attempt.levels == alone:
-            raise
-        logger.exception(f"Task {task.id[:8]}: the levels' write failed; level 1's")
-    return await _write_levels(turn, read, task, facts, alone)
-
-
-async def _write_levels(
-    turn: TurnEnd,
-    read: ChatRead,
-    task: ExpertTask,
-    facts: TaskFacts,
-    levels: LevelsResult,
-) -> ExpertTask | None:
-    changes, events = task_changes(
-        facts,
-        levels.decision,
-        turn_id=turn.turn_id,
-        last_sequence=max(read.last_sequence, task.last_sequence),
-        now=datetime.now(UTC),
-    )
-    changes, events = levels.amend(changes, events)
-    return await expert_tasks_db().update_expert_task(
-        task.id,
-        task.user_id,
-        expected_version=task.version,
-        changes=changes,
-        events=events,
-    )
-
-
-def _same_for_levels(before: ExpertTask, after: ExpertTask) -> bool:
-    """Whether *after* reads the same as *before* to levels 2 and 3."""
-    return all(
-        getattr(before, field) == getattr(after, field) for field in _READ_BY_LEVELS
-    )
-
-
-async def _set_link_states(task: ExpertTask, decision: Level1Decision) -> None:
-    db = expert_tasks_db()
-    for link in link_states(decision):
-        await db.update_task_link_state(
-            task.id,
-            task.user_id,
-            kind="approval",
-            ref_id=link.review_id,
-            tool_call_id=link.tool_call_id,
-            state=link.state,
-        )
