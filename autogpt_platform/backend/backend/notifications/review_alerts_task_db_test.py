@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from prisma.enums import AlertConditionStatus, ExpertTaskStatus
+from prisma.enums import AlertCause, AlertConditionStatus, ExpertTaskStatus
 from prisma.models import AlertCondition, ChatMessage, ChatSession, PendingHumanReview
 
 from backend.data import alerts as alerts_data
@@ -19,6 +19,7 @@ from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
 from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskLinkDraft
 from backend.notifications import alerts, review_alerts, task_review_alerts
+from backend.notifications.alert_causes import AuthExpiredCause
 from backend.notifications.alerts import BuiltAlert
 from backend.util.json import SafeJson
 
@@ -412,3 +413,42 @@ async def test_a_card_the_keeper_read_past_without_a_task_is_told(
     await _card_waiting(user_id, chat, "call-1", minutes=11)
 
     assert (await _flush(user_id) is not None) is told
+
+
+async def _condition_raised(user_id: str, n: int) -> str:
+    """A condition of another cause, raised now."""
+    row = await alerts_data.raise_alert_condition(
+        user_id=user_id,
+        cause=AlertCause.AUTH_EXPIRED,
+        cause_key=f"auth_expired:account-{n}",
+        data=AuthExpiredCause(
+            cta_path="/integrations/gmail/reconnect",
+            agent=f"Workflow {n}",
+            provider="Gmail",
+            expired_at_label="9:14",
+            runs_skipped=1,
+            next_try_label="16:00",
+        ).model_dump(mode="json"),
+    )
+    return row.id
+
+
+async def test_conditions_raised_while_a_chat_alert_is_held_go_out_together(
+    user_id,
+):
+    """The held alert keeps the account due on every pass, but conditions
+    raised meanwhile wait out their own debounce and go out in one email,
+    rather than one email each until the daily limit."""
+    chat = await new_chat(user_id)
+    await _card_waiting(user_id, chat, "call-1", minutes=12)
+    raised = [await _condition_raised(user_id, n) for n in range(3)]
+
+    for _ in raised:
+        assert await _flush(user_id) is None
+
+    await AlertCondition.prisma().update_many(
+        where={"id": {"in": raised}},
+        data={"createdAt": datetime.now(UTC) - timedelta(minutes=11)},
+    )
+    built = await _flush(user_id)
+    assert built is not None and sorted(built.condition_ids) == sorted(raised)

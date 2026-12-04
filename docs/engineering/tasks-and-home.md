@@ -198,7 +198,10 @@ email the limit drops is not sent later, and its tasks stay on Home.
   another chat and has no task of its own (the chat that asked keeps the
   task), or in a row the keeper has already read past
   (`chat_task_watermark`). Those cards are told after the usual debounce, as
-  with tasks off. The keeper should call the
+  with tasks off. A held alert keeps the account due on every pass of the
+  alert engine, so the rest of the account's conditions go out only once one
+  of them has sat out the debounce itself, and still go out together. The
+  keeper should call the
   same function, through the DatabaseManager (`sync_chat_review_alert`), at
   the end of `keeper._keep` once a turn's approvals are linked. With tasks off
   the alert is as it was.

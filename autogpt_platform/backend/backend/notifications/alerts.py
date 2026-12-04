@@ -112,7 +112,10 @@ async def build_alert_email(user_id: str, alerts_enabled: bool) -> BuiltAlert | 
         return None
     # An approval a task holds, or may soon hold, is the task email's to tell.
     pending = await without_task_held_reviews(
-        user_id, pending, lambda: _db().get_pending_alert_conditions(user_id)
+        user_id,
+        pending,
+        lambda: _db().get_pending_alert_conditions(user_id),
+        matured_before=datetime.now(tz=timezone.utc) - ALERT_DEBOUNCE,
     )
     if not pending:
         return None
