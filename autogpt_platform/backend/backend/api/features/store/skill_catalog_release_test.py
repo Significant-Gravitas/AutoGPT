@@ -12,8 +12,26 @@ from backend.api.features.store.skill_catalog_fixture import (
     skill_md,
     write_catalog,
 )
-from backend.api.features.store.skill_catalog_release import CatalogError, load_release
+from backend.api.features.store.skill_catalog_release import (
+    BUNDLED_CATALOG,
+    CatalogError,
+    load_release,
+    resolve_catalog,
+)
 from backend.data.skill_package import package_tree_sha256
+
+
+def test_with_nothing_configured_the_bundled_catalog_is_published(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+):
+    for name in ("SKILLS_CATALOG_PATH", "SKILLS_CATALOG_REPO", "SKILLS_CATALOG_REF"):
+        monkeypatch.delenv(name, raising=False)
+
+    source = resolve_catalog(tmp_path)
+
+    assert source.root == BUNDLED_CATALOG
+    release = load_release(source.root)
+    assert release.packages and release.experts
 
 
 def test_a_release_loads_its_packages_experts_and_retirements(tmp_path: Path):

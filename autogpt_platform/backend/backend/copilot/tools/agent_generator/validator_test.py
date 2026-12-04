@@ -2,6 +2,7 @@
 
 import pytest
 
+from backend.blocks.ayrshare.post_to_x import PostToXBlock
 from backend.blocks.data_manipulation import CreateListBlock
 from backend.blocks.io import AgentInputBlock, AgentOutputBlock
 
@@ -112,6 +113,19 @@ class TestValidateBlockExistence:
 
         assert v.validate_block_existence(agent, []) is False
         assert "missing a 'block_id'" in v.errors[0]
+
+    def test_switched_off_block_fails_and_names_its_replacement(self):
+        # The generator's block list holds switched-off blocks too, but saving
+        # refuses them, so it must hear which block to use instead.
+        x_block_id = PostToXBlock().id
+        v = AgentValidator()
+        node = _make_node(node_id="n1", block_id=x_block_id)
+        agent = _make_agent(nodes=[node])
+
+        assert v.validate_block_existence(agent, [_make_block(x_block_id)]) is False
+        assert len(v.errors) == 1
+        assert "switched off" in v.errors[0]
+        assert '"Twitter Post Tweet"' in v.errors[0]
 
 
 # ============================================================================
