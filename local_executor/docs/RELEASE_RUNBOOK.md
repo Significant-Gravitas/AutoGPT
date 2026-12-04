@@ -129,8 +129,8 @@ after the other:
   (`scripts/attach_release_downloads.py`). It changes nothing else of the
   release: not its title, its notes, or whether it is the latest.
 - `install from the release (<runner>)` — on Linux, macOS and Windows,
-  runs the setup card's command with the release named
-  (`AUTOGPT_SHIM_INSTALL_RELEASE`). The scripts download the build from
+  runs the install script (`install.sh`, or `install.ps1` on Windows)
+  with the release named (`AUTOGPT_SHIM_INSTALL_RELEASE`). The scripts download the build from
   GitHub, check it and install it; then `autogpt-shim --version` and
   `autogpt-shim doctor` are run from the install, and it is removed. This
   is where the download from GitHub is proved: a pull request has no
@@ -147,9 +147,33 @@ pull request already ran.
 
 ### How the downloads reach people
 
-The platform's Local PC setup card gives one command, which runs
-`install.sh` or `install.ps1` from
-`autogpt_platform/frontend/public/local-pc/`. Each script:
+The platform's Local PC setup card has a tab for each kind of computer.
+
+Its Windows tab is a link to the newest release's
+`AutoGPTLocalPC-win-x64-Setup.exe` ([The Windows app](#the-windows-app)).
+The card asks its own deployment whether that release has the file
+(`GET /api/local-pc/windows-app`), and the deployment asks GitHub with two
+`HEAD` requests, following no redirect, so the file itself is never
+fetched: `releases/latest/download/AutoGPTLocalPC-win-x64-Setup.exe`
+answers with the newest release's own address for the file, and that
+address answers 404 while the file is not there. The answer is one of:
+
+- **available**, with the release's own address, which the card links to;
+- **not yet**, in the minutes before a release's downloads arrive: the
+  card says so in the button's place and looks again each minute;
+- **unknown**, where GitHub could not be asked: the card links to the
+  `releases/latest/download/` address, which GitHub sends on to the file.
+
+Only an address of the shape
+`<releases>/download/<tag>/AutoGPTLocalPC-win-x64-Setup.exe` is followed
+or handed to a browser. A fork that makes its own releases changes one
+line (`LOCAL_PC_RELEASES` in
+`autogpt_platform/frontend/src/app/api/local-pc/windows-app/helpers.ts`).
+
+Its macOS and Linux tabs give one command, which runs `install.sh` from
+`autogpt_platform/frontend/public/local-pc/`. `install.ps1` beside it does
+the same for PowerShell: the card does not show it, and the
+[README](../README.md#install-alpha) does. Each script:
 
 1. downloads `autogpt-shim-SHA256SUMS` from the newest release
    (`releases/latest/download/`), or from the release
@@ -162,7 +186,7 @@ The platform's Local PC setup card gives one command, which runs
 The scripts carry no version and no checksum of their own, so nothing in
 the platform has to change for a release to reach people. A fork that
 makes its own releases changes one line in each script (`SHIM_RELEASES`,
-`$ShimReleases`).
+`$ShimReleases`), as it does for the Windows tab's link.
 
 ### In the minutes before the downloads arrive
 
