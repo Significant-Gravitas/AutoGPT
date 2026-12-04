@@ -8,7 +8,7 @@ the frontend suite.
 
 import json
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from claude_agent_sdk import (
@@ -418,12 +418,8 @@ def _discovered_tools() -> str:
 
 async def _digested(output: str, tool_call_id: str) -> str:
     """The large-output preview the tool hands the model, persisted nowhere."""
-    workspaces = MagicMock(
-        get_or_create_workspace=AsyncMock(return_value=MagicMock(id="ws"))
-    )
-    with (
-        patch.object(base, "workspace_db", return_value=workspaces),
-        patch.object(base, "WorkspaceManager", return_value=AsyncMock()),
+    with patch.object(
+        base, "get_workspace_manager", AsyncMock(return_value=AsyncMock())
     ):
         return await base._persist_and_summarize(
             output, "drift-user", "drift-session", tool_call_id, digest=True

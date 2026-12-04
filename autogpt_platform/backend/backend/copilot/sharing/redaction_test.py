@@ -11,7 +11,7 @@ import json
 import re
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -179,11 +179,9 @@ def _large_result(items: int) -> dict[str, Any]:
 
 async def _stored_preview(output: dict[str, Any], *, digest: bool) -> str:
     """What copilot/tools/base.py stores for a result too large to keep inline."""
-    db = AsyncMock()
-    db.get_or_create_workspace = AsyncMock(return_value=MagicMock(id="ws-1"))
-    with (
-        patch("backend.copilot.tools.base.workspace_db", return_value=db),
-        patch("backend.copilot.tools.base.WorkspaceManager", return_value=AsyncMock()),
+    with patch(
+        "backend.copilot.tools.base.get_workspace_manager",
+        AsyncMock(return_value=AsyncMock()),
     ):
         return await _persist_and_summarize(
             json.dumps(output), "user-1", "session-1", "call-1", digest
