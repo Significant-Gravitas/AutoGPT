@@ -63,15 +63,16 @@ export function useLibraryFleetSummary(
   const activeTeamID = useOrgTeamStore((s) => s.activeTeamID);
   const isTenantReady = useOrgTeamStore((s) => s.isLoaded);
   const isBillingEnabled = useIsBillingEnabled();
+  const executionsQueryKey = getTeamScopedQueryKey(
+    getGetV1ListAllExecutionsQueryKey(),
+    activeOrgID,
+    activeTeamID,
+  );
 
   const { data: executions, isSuccess } = useGetV1ListAllExecutions({
     query: {
       enabled: isTenantReady,
-      queryKey: getTeamScopedQueryKey(
-        getGetV1ListAllExecutionsQueryKey(),
-        activeOrgID,
-        activeTeamID,
-      ),
+      queryKey: executionsQueryKey,
       select: okData,
     },
     request: getTenantRequestInit(activeOrgID, activeTeamID, isTenantReady),
@@ -115,8 +116,8 @@ export function useLibraryFleetSummary(
     enabled: graphScopes.length > 0,
     throttleMs: EXECUTION_REFETCH_THROTTLE_MS,
     onExecutionUpdate: refetchExecutions,
-    onReconnect: () =>
-      refetchAfterReconnect(queryClient, getGetV1ListAllExecutionsQueryKey()),
+    // The same key Activity refetches with, so the two share one request.
+    onReconnect: () => refetchAfterReconnect(queryClient, executionsQueryKey),
   });
 
   return useMemo(() => {
