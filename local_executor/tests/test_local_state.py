@@ -21,7 +21,7 @@ import websockets
 from websockets.frames import Close
 
 import autogpt_local_executor.daemon as daemon_module
-from autogpt_local_executor import cli, local_state
+from autogpt_local_executor import auth, cli, handlers, local_state
 from autogpt_local_executor.audit import AuditWriter
 from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.daemon import (
@@ -387,9 +387,10 @@ def test_the_file_holds_only_what_is_listed(tmp_path: Path) -> None:
     state.work_ended()
     state._put(state._payload())
 
-    assert set(_written(tmp_path)) == {
+    listed = {
         "v",
         "pid",
+        "run",
         "written_at",
         "phase",
         "since",
@@ -399,6 +400,20 @@ def test_the_file_holds_only_what_is_listed(tmp_path: Path) -> None:
         "busy",
         "last_work_at",
     }
+    assert set(_written(tmp_path)) == listed
+    # A name of its own for this run of the daemon, and nothing that names
+    # the computer, the account or the sign-in.
+    assert _written(tmp_path)["run"] == state.run != DaemonState(tmp_path).run
+    assert len(state.run) == 16 and set(state.run) <= set("0123456789abcdef")
+
+    # A last word holds the same, and the ask the daemon stopped for only
+    # where it stopped for one.
+    state.close("stopped")
+    assert set(_written(tmp_path)) == listed
+    yes = DaemonState(tmp_path)
+    yes.accept(local_state.IdleStop(quiet=300.0, by=0.0, id="the-ask"))
+    yes.close("stopped")
+    assert set(_written(tmp_path)) == listed | {"answered"}
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a file there keeps its folder's ACL")
@@ -2070,6 +2085,50 @@ async def test_starts_last_word_says_why_it_stopped(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("its_last_word_is_written", [True, False])
+async def test_a_start_that_stopped_for_an_ask_says_yes_by_what_it_ends_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, its_last_word_is_written: bool
+) -> None:
+    """The daemon's yes to an ask to stop if nothing is using the computer
+    was in its last word alone, which a folder that stalls or a full disk
+    keeps from being written: its asker then had a daemon that had stopped
+    and no word of why. `start` ends with a code of its own for it, whether
+    or not the word was written, and with 0 for any other stop."""
+    from autogpt_local_executor import supervise
+
+    class SaysYes(_Ends):
+        def __init__(self, **given: Any) -> None:
+            self.state = given["local_state"]
+
+        async def run(self) -> None:
+            self.state.accept(local_state.IdleStop(quiet=300.0, by=time.time() + 10, id="an-ask"))
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(daemon_module, "ShimDaemon", SaysYes)
+    monkeypatch.setattr("autogpt_local_executor.auth.KeychainTokenStore", lambda _config: object())
+    config = _config(tmp_path)
+    if not its_last_word_is_written:
+        write = local_state.write_file
+
+        def a_folder_that_takes_no_last_word(path: Path, data: bytes) -> None:
+            if path.name == "status.json" and b'"stopped"' in data:
+                raise OSError(28, "No space left on device")
+            write(path, data)
+
+        monkeypatch.setattr(local_state, "write_file", a_folder_that_takes_no_last_word)
+
+    assert await cli._cmd_start(config) == supervise.IDLE_STOP
+
+    last = local_state.read(local_state.folder(config))
+    assert last is not None
+    if its_last_word_is_written:
+        assert (last.phase, last.why, last.answered) == (STOPPED, local_state.IDLE, "an-ask")
+    else:
+        assert last.phase != STOPPED
+    assert supervise.IDLE_STOP not in supervise.STOP_CODES
+
+
+@pytest.mark.asyncio
 async def test_a_start_that_crashes_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2137,6 +2196,701 @@ async def test_a_chats_request_is_the_computer_in_use(
         assert machine.daemon._chat_work is None
     finally:
         await machine.daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+# ── A stop that is asked for only if nothing is using the computer ───────────
+
+
+QUIET = 300.0
+
+
+def _a_chat(tmp_path: Path, session_id: str = "session-1") -> RootBinding:
+    return RootBinding(
+        session_id=session_id,
+        allowed_root=tmp_path,
+        fingerprint="0" * 64,
+        revision=1,
+        root_grant="grant",
+    )
+
+
+def _a_request(request: str) -> str:
+    return dump_message(
+        DirectoryListRequestMessage(id=request, ts=now_ts(), payload=DirectoryListRequestPayload())
+    )
+
+
+class _Takes:
+    """A connection that keeps what is sent on it."""
+
+    def __init__(self) -> None:
+        self.sent: list[Any] = []
+
+    async def send(self, raw: str) -> None:
+        self.sent.append(parse_message(raw))
+
+    async def close(self, **_how: Any) -> None:
+        return None
+
+
+RUN = "0123456789abcdef"
+
+
+def test_a_stop_if_idle_is_taken_once_by_the_run_of_the_process_it_names(tmp_path: Path) -> None:
+    clock = _Clock()
+    ask = local_state.ask_to_stop_if_idle(tmp_path, 4321, RUN, QUIET, clock=clock)
+
+    assert (ask.quiet, ask.by) == (QUIET, clock.now + local_state.ANSWER_SECONDS)
+    assert ask.id and ask.id != local_state.ask_to_stop_if_idle(tmp_path, 4321, RUN, QUIET).id
+    ask = local_state.ask_to_stop_if_idle(tmp_path, 4321, RUN, QUIET, clock=clock)
+    # Asked of another process: not this one's to take.
+    assert local_state.stop_if_idle_asked(tmp_path, 4322, RUN) is None
+    assert (tmp_path / "stop-if-idle").exists()
+    assert local_state.stop_if_idle_asked(tmp_path, 4321, RUN) == ask
+    assert local_state.stop_if_idle_asked(tmp_path, 4321, RUN) is None
+    assert not (tmp_path / "stop-if-idle").exists()
+    if sys.platform != "win32":
+        local_state.ask_to_stop_if_idle(tmp_path, 4321, RUN, QUIET)
+        assert (tmp_path / "stop-if-idle").stat().st_mode & 0o077 == 0
+
+
+def test_a_stop_if_idle_is_not_taken_by_a_later_process_with_the_same_number(
+    tmp_path: Path,
+) -> None:
+    """Windows gives a process's number out again. An ask that named the
+    number alone, left in the folder by a program that went away, was the
+    next daemon's to take if it happened to get that number: it stopped
+    with nobody waiting to take its place. An ask names the run as well,
+    by a name the daemon made up when it started."""
+    earlier, later = DaemonState(tmp_path), DaemonState(tmp_path)
+    assert earlier._pid == later._pid and earlier.run != later.run
+    ask = local_state.ask_to_stop_if_idle(tmp_path, earlier._pid, earlier.run, QUIET)
+
+    assert later._look(None).if_idle is None
+    assert (tmp_path / "stop-if-idle").exists(), "left for the one it names"
+    assert earlier._look(None).if_idle == ask
+    assert not (tmp_path / "stop-if-idle").exists()
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        b"",
+        b"4321",
+        b"[4321, 300, 1]",
+        b'{"pid": 4321}',
+        # As it was before an ask named a run and had a name of its own.
+        b'{"pid": 4321, "quiet": 300, "by": 1}',
+        b'{"pid": 4321, "run": "0123456789abcdef", "quiet": 300, "by": 1}',
+        b'{"pid": 4321, "quiet": 300, "by": 1, "id": "an-ask"}',
+        b'{"pid": 4321, "run": "0123456789abcdef", "quiet": 300, "by": 1, "id": ""}',
+        b'{"pid": 4321, "run": "0123456789abcdef", "quiet": 300, "by": 1, "id": 7}',
+        b'{"pid": 4321, "run": "0123456789abcdef", "quiet": "long", "by": 1, "id": "an-ask"}',
+        b'{"pid": 4321, "run": "0123456789abcdef", "quiet": -1, "by": 1, "id": "an-ask"}',
+        b'{"pid": 4321, "run": "0123456789abcdef", "quiet": NaN, "by": 1, "id": "an-ask"}',
+        b'{"pid": "it", "run": "0123456789abcdef", "quiet": 300, "by": 1, "id": "an-ask"}',
+        b'{"pid": 4321, "run": "another-run", "quiet": 300, "by": 1, "id": "an-ask"}',
+    ],
+)
+def test_a_file_that_is_no_such_ask_asks_nothing(tmp_path: Path, held: bytes) -> None:
+    (tmp_path / "stop-if-idle").write_bytes(held)
+    ask = local_state.IdleStop(quiet=QUIET, by=1.0, id="its-own")
+
+    assert not local_state.withdraw_stop_if_idle(tmp_path, ask), "not this asker's to take back"
+    assert (tmp_path / "stop-if-idle").read_bytes() == held
+    assert local_state.stop_if_idle_asked(tmp_path, 4321, RUN) is None
+
+
+def test_a_no_is_the_answer_to_the_ask_it_was_given_for(tmp_path: Path) -> None:
+    clock = _Clock()
+    state = DaemonState(tmp_path, clock=clock)
+    first = local_state.ask_to_stop_if_idle(tmp_path, os.getpid(), state.run, QUIET, clock=clock)
+    assert not local_state.declined(tmp_path, first)
+
+    state.decline(first)
+    give_up = time.monotonic() + 30
+    while not local_state.declined(tmp_path, first):
+        assert time.monotonic() < give_up, "the no was never written"
+        time.sleep(0.01)
+
+    # The next ask is not answered by the no to the one before it: not when
+    # that no is still there, and it is taken away as the next is asked.
+    later = local_state.IdleStop(quiet=QUIET, by=first.by, id="asked-in-the-same-instant")
+    assert not local_state.declined(tmp_path, later)
+    clock.now += 60
+    second = local_state.ask_to_stop_if_idle(tmp_path, os.getpid(), state.run, QUIET, clock=clock)
+    assert not local_state.declined(tmp_path, second)
+    assert not (tmp_path / "not-idle").exists()
+    # And an ask stands only for as long as its asker waits.
+    assert state.stands(second)
+    clock.now += local_state.ANSWER_SECONDS + 0.5
+    assert not state.stands(second)
+
+
+def test_an_asker_takes_back_its_own_ask_and_no_other(tmp_path: Path) -> None:
+    """When it stops waiting, whatever it was told: an ask left in the
+    folder outlives the wait for it. But not the ask that is there in its
+    place, which is a later one's to take back."""
+    state = DaemonState(tmp_path)
+    first = local_state.ask_to_stop_if_idle(tmp_path, os.getpid(), state.run, QUIET)
+    second = local_state.ask_to_stop_if_idle(tmp_path, os.getpid(), state.run, QUIET)
+
+    assert not local_state.withdraw_stop_if_idle(tmp_path, first)
+    assert (tmp_path / "stop-if-idle").exists()
+    assert local_state.withdraw_stop_if_idle(tmp_path, second)
+    assert not (tmp_path / "stop-if-idle").exists()
+    assert local_state.stop_if_idle_asked(tmp_path, os.getpid(), state.run) is None
+    # One the daemon took is no longer there to take back.
+    assert not local_state.withdraw_stop_if_idle(tmp_path, second)
+
+
+def test_an_ask_a_reader_has_open_for_an_instant_is_still_taken_back(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows refuses to delete a file another process has open, which
+    the daemon has for the instant its look takes. Given up at the first
+    refusal, the ask stayed in the folder after the wait for it."""
+    ask = local_state.ask_to_stop_if_idle(tmp_path, os.getpid(), RUN, QUIET)
+    unlink, refused = Path.unlink, []
+
+    def open_elsewhere(path: Path, *given: Any, **more: Any) -> None:
+        if path.name == "stop-if-idle" and len(refused) < 2:
+            refused.append(path)
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        unlink(path, *given, **more)
+
+    monkeypatch.setattr(Path, "unlink", open_elsewhere)
+
+    assert local_state.withdraw_stop_if_idle(tmp_path, ask)
+    assert len(refused) == 2 and not (tmp_path / "stop-if-idle").exists()
+
+
+def test_a_yes_is_the_daemons_last_word_and_names_the_ask(tmp_path: Path) -> None:
+    """Only that: a daemon that stopped for anything else has not said
+    that nothing is using the computer, however cleanly it ended."""
+    state = DaemonState(tmp_path)
+    ask = local_state.ask_to_stop_if_idle(tmp_path, os.getpid(), state.run, QUIET)
+    assert local_state.stopped_for(tmp_path, os.getpid()) is None, "it has no last word yet"
+
+    state.accept(ask)
+    state._put(state._payload())
+    assert local_state.stopped_for(tmp_path, os.getpid()) is None, "nor before it has stopped"
+
+    state.close("stopped")
+
+    last = local_state.read(tmp_path)
+    assert last is not None and (last.phase, last.why, last.live) == (STOPPED, "idle", False)
+    assert last.answered == ask.id and last.run == state.run
+    assert local_state.stopped_for(tmp_path, os.getpid()) == ask.id
+    assert local_state.stopped_for(tmp_path, os.getpid() + 1) is None, "another process's word"
+    assert (
+        local_state.describe(last) == "Stopped when asked to, while this computer was not in use."
+    )
+
+
+@pytest.mark.parametrize("why", ["stopped", "revoked", "replaced", "signed_out", "crashed"])
+def test_a_daemon_that_ended_for_another_reason_has_not_said_yes(tmp_path: Path, why: str) -> None:
+    state = DaemonState(tmp_path)
+    local_state.ask_to_stop_if_idle(tmp_path, os.getpid(), state.run, QUIET)
+
+    state.close(why)
+
+    last = local_state.read(tmp_path)
+    assert last is not None and (last.phase, last.why, last.answered) == (STOPPED, why, None)
+    assert local_state.stopped_for(tmp_path, os.getpid()) is None
+
+
+@pytest.mark.parametrize("why", ["waiting", "setting", "crashed", "refused"])
+def test_a_daemon_that_said_yes_and_then_failed_on_its_way_out_says_the_failure(
+    tmp_path: Path, why: str
+) -> None:
+    state = DaemonState(tmp_path)
+    state.accept(local_state.ask_to_stop_if_idle(tmp_path, os.getpid(), state.run, QUIET))
+
+    state.close(why)
+
+    last = local_state.read(tmp_path)
+    assert last is not None and (last.why, last.answered) == (why, None)
+    assert local_state.stopped_for(tmp_path, os.getpid()) is None
+
+
+def test_a_daemon_that_starts_takes_away_every_ask_it_finds(tmp_path: Path) -> None:
+    """None can be for it: an ask names a run, and this one's name is new.
+    One for an earlier process is taken away whatever number it names,
+    this process's own among them: a program that went away while it
+    waited left it for a process that may have had this number."""
+    config = _config(tmp_path)
+    where = local_state.folder(config)
+    for pid in (os.getpid() + 1, os.getpid()):
+        local_state.ask_to_stop_if_idle(where, pid, RUN, QUIET)
+        local_state.write_file(where / "not-idle", b"an-earlier-ask")
+
+        state = DaemonState.open(config)
+        try:
+            assert not (where / "stop-if-idle").exists() and not (where / "not-idle").exists()
+        finally:
+            state.close("stopped")
+
+    (where / "stop-if-idle").write_bytes(b"not an ask")
+    DaemonState.open(config).close("stopped")
+    assert not (where / "stop-if-idle").exists()
+
+
+@pytest.mark.asyncio
+async def test_an_ask_left_for_an_earlier_process_with_the_same_number_stops_no_daemon(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A daemon was asked, and ended before it came to the ask; its asker
+    went away without taking the ask back. The next daemon has the same
+    process number, and nothing is using this computer. It is not stopped:
+    nobody waits to put anything in its place."""
+    config = _config(tmp_path)
+    where = local_state.folder(config)
+    earlier = DaemonState.open(config)
+    left = local_state.ask_to_stop_if_idle(where, os.getpid(), earlier.run, QUIET)
+    earlier.close("crashed")
+    assert (where / "stop-if-idle").exists()
+
+    machine = _Machine(tmp_path, monkeypatch)
+    assert not (where / "stop-if-idle").exists(), "taken away as the daemon started"
+    # And had it been written a moment later, with the daemon running.
+    local_state.write_file(
+        where / "stop-if-idle",
+        json.dumps(
+            {
+                "pid": os.getpid(),
+                "run": earlier.run,
+                "quiet": left.quiet,
+                "by": left.by,
+                "id": left.id,
+            }
+        ).encode("ascii"),
+    )
+    daemon = machine.daemon
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    try:
+        for _tick in range(3):
+            await daemon._do_as_asked(machine.state, await machine.state.tick())
+
+        assert not run.cancelling() and not daemon._stopping_idle and not daemon._ending
+        assert (where / "stop-if-idle").exists() and not (where / "not-idle").exists()
+    finally:
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        machine.state.close("stopped")
+    assert local_state.stopped_for(where, os.getpid()) is None
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_that_nothing_is_using_stops_when_asked_to_if_idle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As it does for a stop: `start` handles the cancel as SIGTERM's."""
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    machine.start()
+    try:
+        await platform.connected(1)
+        await machine.says(CONNECTED)
+
+        # Asked of another process, or of another run of this one: not
+        # this daemon's to take.
+        for pid, run in ((os.getpid() + 1, machine.state.run), (os.getpid(), RUN)):
+            local_state.ask_to_stop_if_idle(machine.where, pid, run, QUIET)
+            for _tick in range(20):
+                await asyncio.sleep(0.01)
+            assert machine.task is not None and not machine.task.done()
+            assert (machine.where / "stop-if-idle").exists()
+
+        ask = local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, QUIET)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(machine.task, timeout=30)
+        assert not (machine.where / "stop-if-idle").exists()
+        assert not local_state.declined(machine.where, ask)
+        # Not said before it has stopped: its asker goes by a daemon that ended.
+        assert local_state.stopped_for(machine.where, os.getpid()) is None
+    finally:
+        await machine.stop()
+
+    # Its yes, in so many words: why it stopped, and for which ask.
+    last = local_state.read(machine.where)
+    assert last is not None and (last.phase, last.why, last.answered) == (STOPPED, "idle", ask.id)
+    assert local_state.stopped_for(machine.where, os.getpid()) == ask.id
+
+
+@pytest.mark.asyncio
+async def test_a_daemon_with_a_request_under_way_says_no_and_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request is not cut off: it is served to its end, on a
+    connection that stays open."""
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    served: list[str] = []
+    under_way, let_end = asyncio.Event(), asyncio.Event()
+
+    async def handle(msg: Any, **_more: Any) -> Any:
+        under_way.set()
+        await let_end.wait()
+        served.append(msg.id)
+        return make_ack(msg.id)
+
+    monkeypatch.setattr(machine.daemon, "_handle", handle)
+    machine.start()
+    try:
+        socket = await platform.connected(1)
+        await machine.says(CONNECTED)
+        await machine.daemon._on_frame(socket, _a_request("a-folder-listing"))
+        await asyncio.wait_for(under_way.wait(), timeout=30)
+
+        ask = local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, QUIET)
+        await _until(lambda: local_state.declined(machine.where, ask), "the daemon said no")
+
+        assert not (machine.where / "stop-if-idle").exists()
+        assert machine.task is not None and not machine.task.done()
+        assert not machine.daemon._stopping_idle and not socket.closed.is_set()
+        let_end.set()
+        await _until(lambda: served == ["a-folder-listing"], "the request was served")
+    finally:
+        let_end.set()
+        await machine.stop()
+
+    # Stopped afterwards, for something else: that is no yes to the ask.
+    last = local_state.read(machine.where)
+    assert last is not None and (last.phase, last.why, last.answered) == (STOPPED, "stopped", None)
+    assert local_state.stopped_for(machine.where, os.getpid()) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whose", ["the machine's own", "a chat's"])
+async def test_a_request_that_ended_a_moment_ago_holds_the_stop_for_the_quiet_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, whose: str
+) -> None:
+    """A chat's work is many requests with the model's thinking between
+    them. The time is the daemon's own count, from the end of the last
+    request, whichever connection it came on."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    async def handle(msg: Any, **_more: Any) -> Any:
+        return make_ack(msg.id)
+
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    try:
+        assert daemon._quiet_for(QUIET), "no request yet"
+        await daemon._start_child_session(_a_chat(tmp_path))
+        serves = daemon._child_sessions["session-1"].daemon if whose == "a chat's" else daemon
+        serves._semaphore = asyncio.Semaphore(1)
+        monkeypatch.setattr(serves, "_handle", handle)
+        await serves._dispatch(
+            _Takes(), FileStatMessage(id="stat", ts=now_ts(), payload=FileStatPayload(path="a"))
+        )
+
+        ended = daemon._last_request_ended
+        assert ended is not None and 0 <= time.monotonic() - ended < 60
+
+        # As if it had ended a minute short of the quiet time ago.
+        daemon._last_request_ended = ended - (QUIET - 60)
+        first = local_state.ask_to_stop_if_idle(
+            machine.where, os.getpid(), machine.state.run, QUIET
+        )
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        await _until(lambda: local_state.declined(machine.where, first), "the daemon said no")
+        assert not run.cancelling() and not daemon._stopping_idle
+
+        # And the whole of it ago.
+        daemon._last_request_ended = ended - QUIET
+        local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, QUIET)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        assert run.cancelling() and daemon._stopping_idle and daemon._ending
+    finally:
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        await daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_arrives_as_the_daemon_decides_to_stop_is_refused_not_cut_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stop takes a while to reach the chats: the machine's session
+    closes first. A request that came in between was started, and then
+    cut off when the stop got to it. From the step that decides, the
+    machine's connection and every chat's refuse what arrives, unserved."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    served: list[str] = []
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    async def handle(msg: Any, **_more: Any) -> Any:
+        served.append(msg.id)
+        return make_ack(msg.id)
+
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    try:
+        await daemon._start_child_session(_a_chat(tmp_path))
+        open_chat = daemon._child_sessions["session-1"]
+        chat = open_chat.daemon
+        for session in (daemon, chat):
+            session._semaphore = asyncio.Semaphore(4)
+            monkeypatch.setattr(session, "_handle", handle)
+        ask = local_state.IdleStop(quiet=QUIET, by=time.time() + 60, id="an-ask")
+
+        await daemon._do_as_asked(machine.state, Asked(paused=False, stop=False, if_idle=ask))
+
+        # In that same step, before anything of the stop has run: the chat
+        # is still open, and neither connection takes a request.
+        assert run.cancelling() and not open_chat.task.cancelling()
+        its_connection, the_machines = _Takes(), _Takes()
+        await chat._on_frame(its_connection, _a_request("as-it-decided"))
+        await daemon._on_frame(the_machines, _a_request("on-the-machines"))
+        await chat._cancel_dispatch_tasks()
+        await daemon._cancel_dispatch_tasks()
+
+        assert served == []
+        for connection, request in (
+            (its_connection, "as-it-decided"),
+            (the_machines, "on-the-machines"),
+        ):
+            [refused] = connection.sent
+            assert isinstance(refused, ErrorMessage) and refused.id == request
+            assert refused.payload.code == ErrorCode.SHIM_OVERLOADED
+            assert refused.payload.details == {"reason": "stopping"}
+        assert not local_state.declined(machine.where, ask)
+    finally:
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        await daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_request_that_arrived_just_before_the_decision_holds_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Taken in, and its work not begun yet: it counts as under way."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    served: list[str] = []
+
+    async def handle(msg: Any, **_more: Any) -> Any:
+        served.append(msg.id)
+        return make_ack(msg.id)
+
+    monkeypatch.setattr(daemon, "_handle", handle)
+    daemon._semaphore = asyncio.Semaphore(4)
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    connection = _Takes()
+    try:
+        await daemon._on_frame(connection, _a_request("just-before"))
+        assert served == [], "its task has not run yet"
+        ask = local_state.IdleStop(quiet=0.0, by=time.time() + 60, id="an-ask")
+
+        await daemon._do_as_asked(machine.state, Asked(paused=False, stop=False, if_idle=ask))
+
+        assert not run.cancelling() and not daemon._stopping_idle
+        await _until(lambda: served == ["just-before"], "the request was served")
+        await _until(lambda: local_state.declined(machine.where, ask), "the daemon said no")
+    finally:
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        await daemon._cancel_dispatch_tasks()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_an_ask_the_daemon_comes_to_too_late_neither_stops_it_nor_is_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its asker has stopped waiting, and would start nothing in the
+    daemon's place: the computer would stay unconnected."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    try:
+        late = local_state.IdleStop(quiet=QUIET, by=time.time() - 1, id="an-ask")
+
+        await daemon._do_as_asked(machine.state, Asked(paused=False, stop=False, if_idle=late))
+        await asyncio.sleep(0.05)
+
+        assert not run.cancelling() and not daemon._stopping_idle and not daemon._ending
+        assert not (machine.where / "not-idle").exists()
+    finally:
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        machine.state.close("stopped")
+    # Stopped for something else afterwards: no yes to an ask it never took up.
+    assert local_state.stopped_for(machine.where, os.getpid()) is None
+
+
+@pytest.mark.asyncio
+async def test_chats_that_a_pause_is_still_closing_hold_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    assert daemon._quiet_for(QUIET)
+
+    daemon._paused_chats_ending = asyncio.get_running_loop().create_future()
+    assert not daemon._quiet_for(QUIET)
+
+    daemon._paused_chats_ending.set_result(None)
+    assert daemon._quiet_for(QUIET)
+    machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whose", ["the machine's own", "a chat's"])
+async def test_a_request_its_session_let_go_of_holds_the_stop_until_it_has_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, whose: str
+) -> None:
+    """A change held up in a thread can't be stopped. A session that
+    closes waits a while for it and then lets go of it, and a chat that has
+    ended is no longer among the chats: it is still changing this computer,
+    and the quiet time counts from its end."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    held_up, under_way = threading.Event(), asyncio.Event()
+    served: list[str] = []
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    async def handle(msg: Any, **_more: Any) -> Any:
+        under_way.set()
+        await handlers._read_in_a_thread(held_up.wait, 30)
+        served.append(msg.id)
+        return make_ack(msg.id)
+
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    monkeypatch.setattr(daemon_module, "DISPATCH_DRAIN_SECONDS", 0.05)
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    try:
+        await daemon._start_child_session(_a_chat(tmp_path))
+        serves = daemon._child_sessions["session-1"].daemon if whose == "a chat's" else daemon
+        serves._semaphore = asyncio.Semaphore(1)
+        monkeypatch.setattr(serves, "_handle", handle)
+        await serves._on_frame(_Takes(), _a_request("held-up"))
+        await asyncio.wait_for(under_way.wait(), timeout=30)
+
+        # Its session closes, waits for it, and lets go of it. A chat that
+        # has ended is no longer among the machine's.
+        await serves._cancel_dispatch_tasks()
+        await daemon._stop_child_session("session-1")
+        assert not daemon._has_work() and not serves._has_work()
+        assert not daemon._child_sessions and served == []
+
+        ask = local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, 0.0)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        await _until(lambda: local_state.declined(machine.where, ask), "the daemon said no")
+        assert not run.cancelling() and not daemon._stopping_idle
+
+        held_up.set()
+        await _until(lambda: not daemon._requests_not_ended, "the request ended")
+        # From its end: the quiet time is counted from there, as for any other.
+        ended = daemon._last_request_ended
+        assert ended is not None and 0 <= time.monotonic() - ended < 60
+        assert not daemon._quiet_for(QUIET) and daemon._quiet_for(0.0)
+    finally:
+        held_up.set()
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        await daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+async def test_a_refreshed_sign_in_that_is_not_stored_yet_holds_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The keychain could not take the pair a refresh returned, so it is
+    in this process alone, and the keychain's refresh token is used up: a
+    daemon that stopped now would have to be signed in again. It says no,
+    stores the pair on a later try, and can say yes to the next ask."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    try:
+        monkeypatch.setattr(daemon.token_store, "unsaved_refresh", object(), raising=False)
+        ask = local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, 0.0)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        await _until(lambda: local_state.declined(machine.where, ask), "the daemon said no")
+        assert not run.cancelling() and not daemon._stopping_idle
+
+        # Stored.
+        monkeypatch.setattr(daemon.token_store, "unsaved_refresh", None, raising=False)
+        local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, 0.0)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        assert run.cancelling() and daemon._stopping_idle
+    finally:
+        run.cancel()
+        await asyncio.gather(run, return_exceptions=True)
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("whose", ["the machine's own", "a chat's"])
+async def test_a_refresh_of_the_sign_in_that_is_under_way_holds_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, whose: str
+) -> None:
+    """The refresh token has been sent and the answer hasn't come: the
+    platform may have replaced it already, and nothing holds the new pair
+    yet, this process included. A daemon that stopped now would end the
+    task that waits for the answer, and would have to be signed in again.
+    It says no, and yes to an ask that comes once the refresh has ended."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    sent, answered = asyncio.Event(), asyncio.Event()
+
+    class _Exchanging:
+        def __init__(self, *_whose: object) -> None:
+            pass
+
+        async def refresh_token(self) -> None:
+            sent.set()
+            await answered.wait()
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    monkeypatch.setattr(auth, "OAuthFlow", _Exchanging)
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    refreshing: asyncio.Future[str | None] | None = None
+    try:
+        await daemon._start_child_session(_a_chat(tmp_path))
+        refreshes = daemon._child_sessions["session-1"].daemon if whose == "a chat's" else daemon
+        refreshing = asyncio.ensure_future(
+            refreshes._get_access_token(refresh_on_fail=True, rejected_token=SIGNED_IN_WITH)
+        )
+        await asyncio.wait_for(sent.wait(), timeout=30)
+        # Nothing else of the daemon's says so: no request, and no pair yet.
+        assert not daemon._has_work() and not daemon._holding_unsaved_tokens()
+
+        ask = local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, 0.0)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        await _until(lambda: local_state.declined(machine.where, ask), "the daemon said no")
+        assert not run.cancelling() and not daemon._stopping_idle
+
+        answered.set()
+        assert await asyncio.wait_for(refreshing, timeout=30) == SIGNED_IN_WITH
+        local_state.ask_to_stop_if_idle(machine.where, os.getpid(), machine.state.run, 0.0)
+        await daemon._do_as_asked(machine.state, await machine.state.tick())
+        assert run.cancelling() and daemon._stopping_idle
+    finally:
+        answered.set()
+        run.cancel()
+        await asyncio.gather(run, *([refreshing] if refreshing else []), return_exceptions=True)
+        await daemon._shutdown_children()
         machine.state.close("stopped")
 
 
