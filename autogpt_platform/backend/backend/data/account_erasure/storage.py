@@ -18,7 +18,7 @@ from urllib.parse import unquote
 
 from gcloud.aio import storage as async_storage
 
-from backend.api.features.store.local_media import media_root
+from backend.api.features.store.local_media import media_root, private_media_root
 from backend.data.account_erasure.models import SAFE_ID, StepReport, StepStatus, Subject
 from backend.data.db import query_raw_with_schema
 from backend.util.data import get_data_path
@@ -66,7 +66,11 @@ async def delete_files(subject: Subject, *, dry_run: bool) -> StepReport:
     # Workspace files are on disk whenever the private bucket is unset
     # (`workspace_storage.py`), even with a public media bucket configured.
     if not Settings().config.resolved_private_user_data_bucket:
-        kept_files = {media_root() / path for path in kept}
+        kept_files = {
+            root / path
+            for root in (media_root(), private_media_root())
+            for path in kept
+        }
         # Off the event loop: a long sweep would starve the lease's heartbeat.
         counts["local_files"] = await asyncio.to_thread(
             _sweep_local, _local_dirs(subject), kept_files, dry_run
@@ -196,7 +200,10 @@ def _local_dirs(subject: Subject) -> list[Path]:
     """The same data on a self-hosted stack, which keeps it on disk."""
     configured = Settings().config.workspace_storage_dir
     workspaces = Path(configured) if configured else get_data_path() / "workspaces"
-    dirs = [media_root() / "users" / subject.user_id]
+    dirs = [
+        root / "users" / subject.user_id
+        for root in (media_root(), private_media_root())
+    ]
     if subject.workspace_id:
         dirs.append(workspaces / subject.workspace_id)
     if _TRANSCRIPT_ID.fullmatch(subject.user_id):

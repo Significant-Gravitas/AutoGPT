@@ -210,13 +210,14 @@ async def test_upload_media_missing_credentials(local_storage_settings, tmp_path
 
     result = await store_media.upload_media("test-user", test_file)
 
-    assert result.startswith("/api/store/media/test-user/images/")
+    assert result.startswith("/api/store/submissions/media/test-user/images/")
     assert result.endswith(".jpeg")
 
-    stored = tmp_path / "store-media" / "users" / "test-user" / "images"
+    stored = tmp_path / "store-media" / "private" / "users" / "test-user" / "images"
     files = list(stored.iterdir())
     assert len(files) == 1
     assert files[0].read_bytes() == test_data
+    assert not (tmp_path / "store-media" / "users").exists()
 
 
 async def test_local_storage_keeps_general_limit_with_only_public_bucket(
@@ -233,7 +234,7 @@ async def test_local_storage_keeps_general_limit_with_only_public_bucket(
 
     result = await store_media.upload_media("test-user", test_file)
 
-    assert result.startswith("/api/store/media/test-user/images/")
+    assert result.startswith("/api/store/submissions/media/test-user/images/")
 
 
 @pytest.mark.parametrize("filename", ["agent_graph-1.jpeg", "agent_graph-1.jpg"])
@@ -252,9 +253,17 @@ async def test_check_media_exists_without_gcs(
         "test-user", test_file, use_file_name=True
     )
     stored_filename = "agent_graph-1.jpeg"
-    assert uploaded == f"/api/store/media/test-user/images/{stored_filename}"
     assert (
-        tmp_path / "store-media" / "users" / "test-user" / "images" / stored_filename
+        uploaded == f"/api/store/submissions/media/test-user/images/{stored_filename}"
+    )
+    assert (
+        tmp_path
+        / "store-media"
+        / "private"
+        / "users"
+        / "test-user"
+        / "images"
+        / stored_filename
     ).is_file()
 
     found = await store_media.check_media_exists("test-user", filename)
@@ -447,10 +456,7 @@ async def test_expert_avatar_upload_works_without_moderation(
     if local:
         mock_settings.config.media_gcs_bucket_name = ""
     local_upload = mocker.patch.object(
-        local_media,
-        "store_media",
-        new_callable=AsyncMock,
-        return_value="/api/store/media/owner/images/avatar.png",
+        local_media, "store_media", new_callable=AsyncMock
     )
     scan = mocker.patch.object(store_media, "scan_content_safe", new_callable=AsyncMock)
     content = b"\x89PNG\r\n\x1a\nimage"

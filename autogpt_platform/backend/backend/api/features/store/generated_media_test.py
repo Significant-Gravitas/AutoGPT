@@ -217,7 +217,7 @@ async def test_generated_thumbnail_upload_and_reuse(
     expected_url = (
         f"https://storage.googleapis.com/{bucket}/{expected_path}"
         if bucket
-        else "/api/store/media/test-user/images/agent_graph-1.jpeg"
+        else "/api/store/submissions/media/test-user/images/agent_graph-1.jpeg"
     )
     for _ in range(2):
         if caller == "marketplace":
@@ -249,7 +249,7 @@ async def test_generated_thumbnail_upload_and_reuse(
         assert content_type == "image/jpeg"
     else:
         uploaded = local_media.get_media_path(
-            "test-user", "images", "agent_graph-1.jpeg"
+            "test-user", "images", "agent_graph-1.jpeg", private=True
         ).read_bytes()
     scanner.assert_awaited_once_with(uploaded, filename="agent_graph-1.jpeg")
     with Image.open(io.BytesIO(uploaded)) as thumbnail:

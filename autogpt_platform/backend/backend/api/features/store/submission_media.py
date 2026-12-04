@@ -80,7 +80,9 @@ async def metadata(
 ) -> Mapping[str, object]:
     bucket_name = Settings().config.resolved_private_user_data_bucket
     if not bucket_name:
-        return await local_media.media_metadata(user_id, media_type, filename)
+        return await local_media.media_metadata(
+            user_id, media_type, filename, private=True
+        )
 
     storage_path = object_path(user_id, media_type, filename)
     try:
@@ -101,7 +103,7 @@ async def stream(
     bucket_name = Settings().config.resolved_private_user_data_bucket
     if not bucket_name:
         async for chunk in local_media.stream_media(
-            user_id, media_type, filename, byte_range
+            user_id, media_type, filename, byte_range, private=True
         ):
             yield chunk
         return

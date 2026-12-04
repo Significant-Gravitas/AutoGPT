@@ -71,6 +71,7 @@ def test_uploaded_generated_and_managed_avatars_are_preserved():
     for url in (
         "https://cdn.example/avatar.png",
         "/api/store/media/user/images/custom.png",
+        "/api/store/submissions/media/user/images/custom.png",
         "/avatars/mine.svg",
         "/autogpt-characters/v1.1/expert-mina/neutral/128.webp",
         "/autogpt-characters/v2.1/expert-jules/neutral/128.webp",
