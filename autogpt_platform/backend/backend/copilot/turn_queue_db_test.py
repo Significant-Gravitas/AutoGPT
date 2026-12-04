@@ -183,6 +183,8 @@ async def _promote_after(
             user_id=user_id,
             inflight_cap=15,
             session_id=waiting.session_id,
+            organization_id=waiting.organization_id,
+            team_id=waiting.team_id,
             message=message,
             message_metadata=message_metadata,
             envelope=envelope,
