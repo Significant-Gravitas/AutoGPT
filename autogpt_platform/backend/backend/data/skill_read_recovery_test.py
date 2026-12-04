@@ -15,7 +15,7 @@ from backend.copilot.tools.skills import (
 )
 from backend.data import skill_publication as publication
 from backend.data import skill_versions as versions
-from backend.data.skill_learning_test import _cleanup, _create_user
+from backend.data.skill_learning_test import _cleanup, _create_user, _owner_key
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -45,11 +45,12 @@ async def test_read_repairs_owner_write_with_learning_disabled_and_respects_use_
 
     monkeypatch.setattr(skills, "save_to_workdir", materialize)
     try:
+        owner = await _owner_key(user)
         await skills.store_user_skill(
             user, name=name, description="Recover", body="Old body"
         )
         session = ChatSession.new(user, dry_run=False)
-        head = await versions.get_head(user, "personal", name)
+        head = await versions.get_head(user, owner, name)
         content = render_skill_markdown(
             ParsedSkill(name=name, description="Recover", body="Restored body")
         )
@@ -63,9 +64,7 @@ async def test_read_repairs_owner_write_with_learning_disabled_and_respects_use_
         )
         version = committed.version
         assert (
-            await publication.get_pending_publication_for_skill(
-                "foreign", "personal", name
-            )
+            await publication.get_pending_publication_for_skill("foreign", owner, name)
             is None
         )
         assert (
@@ -88,15 +87,15 @@ async def test_read_repairs_owner_write_with_learning_disabled_and_respects_use_
             assert (
                 await versions.get_version(user, version.id)
             ).state == "pending_write"
-        await versions.update_head_policy(user, "personal", name, use_paused=True)
+        await versions.update_head_policy(user, owner, name, use_paused=True)
         assert (
-            await publication.get_pending_publication_for_skill(user, "personal", name)
+            await publication.get_pending_publication_for_skill(user, owner, name)
             is None
         )
         paused = await skills.ReadSkillTool()._execute(user, session, name=name)
         assert isinstance(paused, ErrorResponse) and paused.error == "skill_use_paused"
         assert (await versions.get_version(user, version.id)).state == "pending_write"
-        await versions.update_head_policy(user, "personal", name, use_paused=False)
+        await versions.update_head_policy(user, owner, name, use_paused=False)
         loaded = await skills.ReadSkillTool()._execute(user, session, name=name)
         assert isinstance(loaded, ReadSkillResponse), loaded
         assert loaded.version_id == version.id, loaded

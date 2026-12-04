@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 
 from backend.data import skill_learning as learning
-from backend.data.skill_learning_test import _cleanup, _create_user, _source
+from backend.data.skill_learning_test import _cleanup, _create_user, _owner_key, _source
 from backend.util.test import SpinTestServer
 
 
@@ -12,16 +12,15 @@ async def test_attempted_sources_yield_to_pending_work(server: SpinTestServer):
     user = str(uuid4())
     await _create_user(user)
     try:
+        owner = await _owner_key(user)
         sources = [await _source(user) for _ in range(9)]
-        first = await learning.list_pending_sources(user, owner_key="personal", limit=8)
+        first = await learning.list_pending_sources(user, owner_key=owner, limit=8)
         assert {s.id for s in first} == {s.id for s in sources[:8]}
         for source in first:
             assert await learning.mark_source_attempted(
                 user, source.id, source.revision
             )
-        next_page = await learning.list_pending_sources(
-            user, owner_key="personal", limit=8
-        )
+        next_page = await learning.list_pending_sources(user, owner_key=owner, limit=8)
         assert next_page[0].id == sources[-1].id
         for source in sources:
             current = await learning.require_owned_source(user, source.id)

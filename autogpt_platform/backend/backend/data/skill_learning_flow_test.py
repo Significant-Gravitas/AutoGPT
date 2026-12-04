@@ -45,6 +45,7 @@ from backend.data import skill_learning as learning
 from backend.data import skill_publication as publication
 from backend.data import skill_reviews as reviews
 from backend.data import skill_versions as versions
+from backend.data.skill_learning_test import _owner_key, _personal_tenancy
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 from backend.util.workspace import WorkspaceManager
@@ -148,10 +149,14 @@ async def test_learn_load_update_restore_against_real_storage(server: SpinTestSe
     user, expert = str(uuid4()), str(uuid4())
     await User.prisma().create(data={"id": user, "email": f"{user}@example.invalid"})
     try:
+        organization_id, team_id = await _personal_tenancy(user)
+        expert_owner = await _owner_key(user, expert)
         await db.prisma.expert.create(
             data={
                 "id": expert,
                 "ownerUserId": user,
+                "organizationId": organization_id,
+                "teamId": team_id,
                 "name": "CSV Expert",
                 "role": "Data",
                 "identity": "Validate CSV inputs.",
@@ -196,7 +201,7 @@ async def test_learn_load_update_restore_against_real_storage(server: SpinTestSe
             )
             first = await nightly.run_skill_learning_pass(user)
             assert first.applied == 1, first.model_dump()
-            head = await versions.get_head(user, expert, "csv-import-checks")
+            head = await versions.get_head(user, expert_owner, "csv-import-checks")
             assert head is not None and head.current_version == 1
             v1_id = head.current_version_id
 
@@ -224,7 +229,7 @@ async def test_learn_load_update_restore_against_real_storage(server: SpinTestSe
             assert second.applied == 1 and second.dispositions == {
                 "applied": 1
             }, second.model_dump()
-            head = await versions.get_head(user, expert, "csv-import-checks")
+            head = await versions.get_head(user, expert_owner, "csv-import-checks")
             assert head.current_version == 2
             loaded2 = await ReadSkillTool()._execute(
                 user, session, name="csv-import-checks"
@@ -248,7 +253,7 @@ async def test_learn_load_update_restore_against_real_storage(server: SpinTestSe
             assert loaded3.version == 3 and loaded3.origin == "restored"
             assert "Reject duplicate column names" not in loaded3.body
             all_versions = await versions.list_versions(
-                user, expert, "csv-import-checks"
+                user, expert_owner, "csv-import-checks"
             )
             assert [v.version for v in all_versions] == [3, 2, 1]
             assert all(v.state == "ready" for v in all_versions)
@@ -257,7 +262,7 @@ async def test_learn_load_update_restore_against_real_storage(server: SpinTestSe
             )  # inherited provenance
             assert all_versions[0].restored_from_version_id == v1_id
             assert (
-                await versions.get_head(user, expert, "csv-import-checks")
+                await versions.get_head(user, expert_owner, "csv-import-checks")
             ).auto_improve is False
             assert reviewer.await_count == 2
             assert await publication.list_pending_publications(user) == []
@@ -311,6 +316,7 @@ async def test_delayed_writers_never_overwrite_a_newer_version(server: SpinTestS
     name = "concurrent-sample-checks"
     await User.prisma().create(data={"id": user, "email": f"{user}@example.invalid"})
     try:
+        owner = await _owner_key(user)
         with patch("backend.util.workspace.scan_content_safe", AsyncMock()):
             await store_user_skill(
                 user,
@@ -318,7 +324,7 @@ async def test_delayed_writers_never_overwrite_a_newer_version(server: SpinTestS
                 description="Check sample inputs",
                 body="## Steps\n1. Check the sample input.\n",
             )
-            head = await versions.get_head(user, "personal", name)
+            head = await versions.get_head(user, owner, name)
             assert head is not None and head.current_version == 1
             rendered = render_skill_markdown(
                 ParsedSkill(
@@ -348,12 +354,12 @@ async def test_delayed_writers_never_overwrite_a_newer_version(server: SpinTestS
                 version_origin="edited",
                 actor_user_id=user,
             )
-            human_head = await versions.get_head(user, "personal", name)
+            human_head = await versions.get_head(user, owner, name)
             assert human_head is not None and human_head.current_version == 3
 
             late = await publish.write_committed_version(user, pending.version, None)
             assert late.status == "conflict", late.reason
-            after = await versions.get_head(user, "personal", name)
+            after = await versions.get_head(user, owner, name)
             assert after is not None
             assert after.current_version_id == human_head.current_version_id
             text = await read_user_skill_markdown(user, name)
@@ -372,7 +378,7 @@ async def test_delayed_writers_never_overwrite_a_newer_version(server: SpinTestS
                 version_origin="edited",
                 actor_user_id=user,
             )
-            fourth = await versions.get_head(user, "personal", name)
+            fourth = await versions.get_head(user, owner, name)
             assert fourth is not None and fourth.current_version == 4
             stale_edit = await apply_owner_edit(
                 user_id=user,
@@ -388,7 +394,7 @@ async def test_delayed_writers_never_overwrite_a_newer_version(server: SpinTestS
             assert stale_edit.status == "conflict", stale_edit.reason
             text = await read_user_skill_markdown(user, name)
             assert text is not None and "FOURTH version" in text
-            unchanged = await versions.get_head(user, "personal", name)
+            unchanged = await versions.get_head(user, owner, name)
             assert unchanged is not None
             assert unchanged.current_version_id == fourth.current_version_id
 

@@ -22,6 +22,7 @@ from backend.copilot.tools import skills
 from backend.copilot.tools.skills import ReadSkillResponse, ReadSkillTool
 from backend.data import db, skill_publication, skill_versions
 from backend.data.skill_learning_flow_test import _persist_turn
+from backend.data.skill_learning_test import _personal_tenancy
 
 SCRIPT = """import csv, sys
 with open(sys.argv[1], newline='', encoding='utf-8') as source:
@@ -91,10 +92,13 @@ async def test_nightly_package_can_run_update_and_restore(
 ):
     user, expert = str(uuid4()), str(uuid4())
     await db.prisma.user.create(data={"id": user, "email": f"{user}@example.invalid"})
+    organization_id, team_id = await _personal_tenancy(user)
     await db.prisma.expert.create(
         data={
             "id": expert,
             "ownerUserId": user,
+            "organizationId": organization_id,
+            "teamId": team_id,
             "name": "CSV",
             "role": "Data",
             "identity": "Validate CSV inputs",

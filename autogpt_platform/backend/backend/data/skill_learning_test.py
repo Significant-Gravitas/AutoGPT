@@ -14,8 +14,9 @@ from uuid import uuid4
 
 import pytest
 from prisma.errors import UniqueViolationError
-from prisma.models import User
+from prisma.models import Expert, User
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.data import skill_learning as learning
 from backend.data import skill_publication as publication
 from backend.data import skill_reviews as reviews
@@ -36,6 +37,21 @@ async def _create_user(user_id: str) -> None:
         )
     except UniqueViolationError:
         pass
+
+
+async def _personal_tenancy(user_id: str) -> tuple[str, str]:
+    """The user's personal org and its default team, where their own skills
+    and private experts live."""
+    organization_id, team_id = await get_user_default_team(user_id)
+    assert organization_id is not None and team_id is not None
+    return organization_id, team_id
+
+
+async def _owner_key(user_id: str, expert_id: str | None = None) -> str:
+    """The owner key of the user's skills, or of a private expert saved in
+    their personal org (docs/engineering/orgs-experts-skills-contract.md)."""
+    organization_id, _ = await _personal_tenancy(user_id)
+    return f"org:{organization_id}:{expert_id or 'personal'}"
 
 
 async def _cleanup(*user_ids: str) -> None:
@@ -71,7 +87,7 @@ async def test_pending_sources_are_not_starved_by_completed_rows(
         fresh = await _source(user)
         pending = await learning.list_pending_sources(user, limit=2)
         assert [s.id for s in pending] == [fresh.id]
-        assert await learning.list_pending_owner_keys(user) == ["personal"]
+        assert await learning.list_pending_owner_keys(user) == [await _owner_key(user)]
     finally:
         await _cleanup(user)
 
@@ -150,9 +166,23 @@ async def test_epoch_bumps_are_atomic_and_scope_changes_are_not_reowned(
             eligibility="eligible",
         )
         assert approved is not None and approved.epoch == 2
+        # Another owner scope the user can reach: a private expert of theirs.
+        other_expert = str(uuid4())
+        organization_id, team_id = await _personal_tenancy(user)
+        await Expert.prisma().create(
+            data={
+                "id": other_expert,
+                "ownerUserId": user,
+                "organizationId": organization_id,
+                "teamId": team_id,
+                "name": "Other Expert",
+                "role": "Data",
+                "identity": "Another owner scope.",
+            }
+        )
         moved = await learning.upsert_source_revision(
             user,
-            expert_id="expert-other",
+            expert_id=other_expert,
             source_kind=KIND,
             source_id=source.source_id,
             revision="2",
@@ -160,7 +190,7 @@ async def test_epoch_bumps_are_atomic_and_scope_changes_are_not_reowned(
             outcome_signals=[],
         )
         assert moved.eligibility == "inaccessible"
-        assert moved.owner_key == "personal" and moved.epoch == 3
+        assert moved.owner_key == await _owner_key(user) and moved.epoch == 3
         assert moved.revision == canonical_revision("1")
     finally:
         await _cleanup(user)
@@ -200,10 +230,11 @@ async def test_another_user_cannot_mutate_known_ids(server: SpinTestServer):
         reloaded = await reviews.get_review(owner, mine.id)
         assert reloaded is not None and reloaded.run_id == "owner-run"
         head = await versions.ensure_head(owner, None, "probe-skill")
-        assert await versions.get_head(intruder, "personal", "probe-skill") is None
+        assert head.owner_key == await _owner_key(owner)
+        assert await versions.get_head(intruder, head.owner_key, "probe-skill") is None
         assert (
             await versions.update_head_policy(
-                intruder, "personal", "probe-skill", use_paused=True
+                intruder, head.owner_key, "probe-skill", use_paused=True
             )
         ) is None
         draft = VersionDraft(
@@ -216,7 +247,7 @@ async def test_another_user_cannot_mutate_known_ids(server: SpinTestServer):
         )
         assert not stolen.committed
         assert (
-            await versions.get_head(owner, "personal", "probe-skill")
+            await versions.get_head(owner, head.owner_key, "probe-skill")
         ).current_version == 0
     finally:
         await _cleanup(owner, intruder)
@@ -257,7 +288,8 @@ async def test_publication_commit_is_transactional_and_recoverable(
             expected_current_version=0,
         )
         assert not lost.committed
-        assert len(await versions.list_versions(user, "personal", "probe-skill")) == 1
+        owner = await _owner_key(user)
+        assert len(await versions.list_versions(user, owner, "probe-skill")) == 1
         pending = await publication.list_pending_publications(user)
         assert [v.id for v in pending] == [first.version.id]
         await publication.complete_publication(
