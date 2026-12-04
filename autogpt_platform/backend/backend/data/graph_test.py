@@ -804,12 +804,23 @@ def test_picked_files_of_a_removed_block_are_still_found():
     pickers, so any value embedding a `_credentials_id` counts as a picked
     file: exports strip it and a save keeps it only for its owner.
     """
-    node = Node(
-        id="gone",
-        block_id="00000000-0000-0000-0000-0000000dead00",
-        input_default={"file": _picked_file("cred-1"), "note": "plain"},
+    # Built as a stored graph is loaded: a save refuses a block that is gone.
+    graph = GraphModel(
+        id="test-graph",
+        name="Test",
+        description="Test",
+        user_id="test-user",
+        created_at=datetime.now(timezone.utc),
+        nodes=[
+            NodeModel(
+                id="gone",
+                block_id="00000000-0000-0000-0000-0000000dead00",
+                input_default={"file": _picked_file("cred-1"), "note": "plain"},
+                graph_id="test-graph",
+                graph_version=1,
+            )
+        ],
     )
-    graph = _graph_of(node)
 
     stripped = graph.nodes[0].stripped_for_export()
     cleared = graph.clear_auto_credentials(keep_ids={"own-cred"})
@@ -817,6 +828,31 @@ def test_picked_files_of_a_removed_block_are_still_found():
     assert stripped.input_default == {"file": None, "note": "plain"}
     assert [(n.id, field_name) for n, field_name, _ in cleared] == [("gone", "file")]
     assert graph.nodes[0].input_default == {"file": None, "note": "plain"}
+
+
+@pytest.mark.parametrize("in_sub_graph", [False, True])
+def test_a_save_naming_a_missing_block_is_refused_before_its_nodes_are_read(
+    in_sub_graph: bool, caplog: pytest.LogCaptureFixture
+):
+    missing = Node(id="missing", block_id="00000000-0000-0000-0000-0000000dead00")
+
+    with pytest.raises(ValueError, match="Invalid block .* for node #missing"):
+        if in_sub_graph:
+            _graph_of(sub_graph_nodes=[missing])
+        else:
+            _graph_of(missing)
+
+    assert "does not exist for Node" not in caplog.text
+
+
+def test_nodes_read_one_shared_block_and_run_their_own():
+    first, second = (
+        Node(id=node_id, block_id=StoreValueBlock().id) for node_id in ("a", "b")
+    )
+
+    assert first.block is second.block
+    assert first.new_block() is not first.block
+    assert first.new_block() is not first.new_block()
 
 
 def _sub_agent_node(user_id: str) -> Node:
@@ -1635,6 +1671,46 @@ def test_mcp_credential_combine_same_server():
         f"Expected 1 credential entry for 2 MCP blocks with same server, "
         f"got {len(combined)}: {list(combined.keys())}"
     )
+
+
+def test_mcp_credential_combine_collects_server_urls_without_pairwise_comparison():
+    """Combining many blocks on one MCP host must not compare each server URL
+    with every URL collected before it."""
+    from backend.data.model import CredentialsFieldInfo, CredentialsType
+    from backend.integrations.providers import ProviderName
+
+    comparisons = 0
+
+    class CountingURL(str):
+        def __eq__(self, other: object) -> bool:
+            nonlocal comparisons
+            comparisons += 1
+            return str.__eq__(self, other)
+
+        __hash__ = str.__hash__
+
+    oauth2_types: frozenset[CredentialsType] = frozenset(["oauth2"])
+    url_count = 2_000
+    fields = [
+        (
+            CredentialsFieldInfo(
+                credentials_provider=frozenset([ProviderName.MCP]),
+                credentials_types=oauth2_types,
+                credentials_scopes=None,
+                discriminator="server_url",
+                discriminator_values={CountingURL(f"https://mcp.example.com/{i}")},
+            ),
+            (f"node-{i}", "credentials"),
+        )
+        for i in range(url_count)
+    ]
+
+    combined = CredentialsFieldInfo.combine(*fields)
+
+    ((info, keys),) = combined.values()
+    assert len(info.discriminator_values) == url_count
+    assert len(keys) == url_count
+    assert comparisons < url_count
 
 
 def test_mcp_credential_combine_no_discriminator_values():
@@ -4203,6 +4279,21 @@ def test_autopilot_codex_credentials_slot_is_not_required():
     graph = _graph_with([_node("n1", AUTOPILOT_BLOCK_ID, {"prompt": "hi"})])
 
     assert _slots(graph) == {"codex_oauth2_credentials": ({"codex"}, {"oauth2"}, False)}
+
+
+# Some saved MCP Tool steps carry `credentials_optional`; others don't.
+@pytest.mark.parametrize(
+    "metadata", [{}, {"credentials_optional": True}], ids=["unmarked", "marked"]
+)
+def test_a_run_need_not_name_an_mcp_tool_steps_credential(metadata: dict):
+    """Its server often needs none, and the step says when it does, so a run
+    form must not wait for a credential that may not exist."""
+    node = _node("n1", MCPToolBlock().id, {"server_url": "https://mcp.example/mcp"})
+    node.metadata = metadata
+
+    slots = _slots(_graph_with([node]))
+
+    assert [required for _, _, required in slots.values()] == [False]
 
 
 def test_codex_transport_node_merges_with_autopilot_codex_slot():

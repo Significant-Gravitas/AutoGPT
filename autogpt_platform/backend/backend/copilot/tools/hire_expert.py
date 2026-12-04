@@ -113,7 +113,7 @@ class HireExpertTool(BaseTool):
         if isinstance(handoff, str):
             return ErrorResponse(message=handoff, session_id=session_id)
 
-        template = await _find_template(template_id.strip())
+        template, held = await _find_template(template_id.strip(), user_id)
         if template is None:
             return ErrorResponse(
                 message=(
@@ -122,7 +122,9 @@ class HireExpertTool(BaseTool):
                 ),
                 session_id=session_id,
             )
-        if error := await capacity_error(user_id, session_id, "hire"):
+        # Re-hiring an expert the user holds takes no new slot, and the hire's
+        # transaction exempts it the same way.
+        if not held and (error := await capacity_error(user_id, session_id, "hire")):
             return error
 
         preview = _preview(template, params.name)
@@ -168,9 +170,16 @@ def _preview(template: Expert, name: str) -> ExpertChangePreview:
     )
 
 
-async def _find_template(template_id: str) -> Expert | None:
-    templates = await experts_db().list_templates()
-    return next((t for t in templates if t.id == template_id), None)
+async def _find_template(template_id: str, user_id: str) -> tuple[Expert | None, bool]:
+    """The template to hire, and whether the user already holds an active
+    hire of it. A held one is found even when their roster hides it:
+    re-hiring it starts its failed setup again."""
+    db = experts_db()
+    held = await db.get_held_template(template_id, user_id)
+    if held is not None:
+        return held, True
+    templates = await db.list_templates(user_id=user_id)
+    return next((t for t in templates if t.id == template_id), None), False
 
 
 def _validation_detail(error: ValidationError) -> str:

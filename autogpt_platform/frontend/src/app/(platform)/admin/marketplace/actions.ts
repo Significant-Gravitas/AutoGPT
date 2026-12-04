@@ -10,34 +10,39 @@ import {
 } from "@/app/api/__generated__/endpoints/admin/admin";
 import { okData } from "@/app/api/helpers";
 import { SubmissionStatus } from "@/app/api/__generated__/models/submissionStatus";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 export async function approveAgent(formData: FormData) {
-  const storeListingVersionId = formData.get("id") as string;
-  const comments = formData.get("comments") as string;
-
-  await postV2ReviewStoreSubmission(storeListingVersionId, {
-    store_listing_version_id: storeListingVersionId,
-    is_approved: true,
-    comments,
-  });
-
-  revalidatePath("/admin/marketplace");
+  return submitReview(formData, true);
 }
 
 export async function rejectAgent(formData: FormData) {
+  return submitReview(formData, false);
+}
+
+async function submitReview(formData: FormData, isApproved: boolean) {
   const storeListingVersionId = formData.get("id") as string;
   const comments = formData.get("comments") as string;
   const internal_comments =
     (formData.get("internal_comments") as string) || undefined;
 
-  await postV2ReviewStoreSubmission(storeListingVersionId, {
-    store_listing_version_id: storeListingVersionId,
-    is_approved: false,
-    comments,
-    internal_comments,
-  });
+  try {
+    await postV2ReviewStoreSubmission(storeListingVersionId, {
+      store_listing_version_id: storeListingVersionId,
+      is_approved: isApproved,
+      comments,
+      internal_comments,
+    });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      revalidatePath("/admin/marketplace");
+      return { conflict: true };
+    }
+    throw error;
+  }
 
   revalidatePath("/admin/marketplace");
+  return { conflict: false };
 }
 
 export async function getAdminListingsWithVersions(

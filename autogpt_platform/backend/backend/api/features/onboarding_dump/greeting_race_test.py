@@ -41,7 +41,8 @@ class Models:
         self.called: list[str] = []
         self.cancelled: list[str] = []
 
-    async def __call__(self, model: str, timeout: float) -> IntroReply:
+    async def __call__(self, attempt: Attempt) -> IntroReply:
+        model = attempt.model
         self.called.append(model)
         try:
             if model in self.hang:
@@ -131,8 +132,8 @@ async def test_with_no_full_answer_the_first_greeting_is_kept():
 
 @pytest.mark.asyncio
 async def test_an_attempt_that_raises_still_leaves_the_other_its_turn():
-    async def generate(model: str, timeout: float) -> IntroReply:
-        if model == "sonnet":
+    async def generate(attempt: Attempt) -> IntroReply:
+        if attempt.model == "sonnet":
             raise AttributeError("'NoneType' object has no attribute 'content'")
         return HAIKU_FULL
 
@@ -148,9 +149,9 @@ async def test_sonnet_wins_when_both_answer_at_the_same_moment():
     # Both calls are running after the hedge and come back together.
     release = asyncio.Event()
 
-    async def generate(model: str, timeout: float) -> IntroReply:
+    async def generate(attempt: Attempt) -> IntroReply:
         await release.wait()
-        return {"sonnet": FULL, "haiku": HAIKU_FULL}[model]
+        return {"sonnet": FULL, "haiku": HAIKU_FULL}[attempt.model]
 
     for _ in range(20):
         release.clear()
