@@ -4,7 +4,7 @@ import io
 import json
 import struct
 import zipfile
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 import yaml
@@ -65,6 +65,45 @@ class TestInferFormat:
     )
     def test_infer_format_from_uri(self, uri, expected):
         assert infer_format_from_uri(uri) == expected
+
+
+@pytest.mark.parametrize("fmt", ["toml", "json", "jsonl"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_excessive_nesting(fmt, strict):
+    # Far deeper than any recursion limit the interpreter might be given.
+    depth = 100_000
+    content = "[" * depth + "]" * depth
+    if fmt == "toml":
+        content = "a=" + content
+
+    if strict:
+        with pytest.raises(ValueError, match="nested too deeply") as exc:
+            parse_file_content(content, fmt, strict=True)
+        assert isinstance(exc.value.__cause__, RecursionError)
+    else:
+        assert parse_file_content(content, fmt) == content
+
+
+@pytest.mark.parametrize("fmt", ["toml", "json", "jsonl"])
+@pytest.mark.parametrize("strict", [False, True])
+def test_moderate_nesting(fmt, strict):
+    content = "[" * 50 + "1" + "]" * 50
+    expected = json.loads(content)
+    if fmt == "toml":
+        content = "a=" + content
+        expected = {"a": expected}
+    elif fmt == "jsonl":
+        expected = [expected]
+
+    assert parse_file_content(content, fmt, strict=strict) == expected
+
+
+def test_parser_memory_error_propagates():
+    pyarrow = pytest.importorskip("pyarrow")
+    parser = Mock(side_effect=pyarrow.ArrowMemoryError)
+    with patch.dict(file_content_parser._BINARY_PARSERS, {"parquet": parser}):
+        with pytest.raises(MemoryError):
+            parse_file_content(b"", "parquet")
 
 
 # ---------------------------------------------------------------------------
