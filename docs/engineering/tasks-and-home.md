@@ -44,6 +44,10 @@ and off leaves chat, Home, prompts and tools exactly as they are today.
   `backend/copilot/tasks/gating.py`: the flag is on for the user, or their
   stored arm of the `expert-tasks-test` experiment is `on`. It never raises
   (any failure reads as off) and keeps each answer for a minute per user.
+  The arm is read only while PostHog may define `expert-tasks-test`, so with
+  no test group no query is spent, and deleting that flag ends the test
+  group. An arm read that takes over 1.5 s reads as off and is not kept, so a
+  slow database never holds a turn or a page load.
   Task hooks run through `run_task_hook(user_id, hook, default=...)`, which
   returns before the hook's first task query when tasks are off.
 - **The browser** reads only `useGetFlag(Flag.EXPERT_TASKS)`.

@@ -12,6 +12,7 @@ from posthog import Posthog
 from posthog.types import FeatureFlag
 
 from backend.copilot.tasks import gating
+from backend.data.experiments import Experiment
 from backend.util.feature_flag import (
     Flag,
     _UserContext,
@@ -79,7 +80,10 @@ def tasks_test_arm(mocker):
     gating.clear_tasks_enabled_cache()
 
 
-async def test_a_user_on_the_tasks_test_groups_on_arm_is_served_tasks(tasks_test_arm):
+async def test_a_user_on_the_tasks_test_groups_on_arm_is_served_tasks(
+    posthog_flags, tasks_test_arm
+):
+    _define_tasks_test_group(posthog_flags)
     tasks_test_arm.return_value = MagicMock(variant="on")
 
     flags = (await _get_flags("u-other"))["flags"]
@@ -89,12 +93,27 @@ async def test_a_user_on_the_tasks_test_groups_on_arm_is_served_tasks(tasks_test
 
 
 @pytest.mark.parametrize("arm", [None, "control"])
-async def test_off_the_on_arm_tasks_are_served_as_the_flag_answers(tasks_test_arm, arm):
+async def test_off_the_on_arm_tasks_are_served_as_the_flag_answers(
+    posthog_flags, tasks_test_arm, arm
+):
+    _define_tasks_test_group(posthog_flags)
     tasks_test_arm.return_value = None if arm is None else MagicMock(variant=arm)
 
     flags = (await _get_flags("u-other"))["flags"]
 
+    tasks_test_arm.assert_awaited_once()
     # No definition in PostHog: null, which the page reads as its default, off.
+    assert flags[EXPERT_TASKS] is None
+
+
+async def test_no_arm_is_read_while_posthog_has_no_tasks_test_group(tasks_test_arm):
+    """Every page load asks for flags: with no test group nobody holds an arm,
+    so the answer costs no query."""
+    tasks_test_arm.return_value = MagicMock(variant="on")
+
+    flags = (await _get_flags("u-other"))["flags"]
+
+    tasks_test_arm.assert_not_awaited()
     assert flags[EXPERT_TASKS] is None
 
 
@@ -427,6 +446,27 @@ def _posthog_with_fixed_targeting() -> Posthog:
         ),
     ]
     return client
+
+
+def _define_tasks_test_group(client: Posthog) -> None:
+    """PostHog defines the tasks test group's flag (an even control/on split)."""
+    assert client.feature_flags is not None
+    client.feature_flags.append(
+        {
+            "id": 90,
+            "key": Experiment.EXPERT_TASKS.value,
+            "active": True,
+            "filters": {
+                "groups": [{"properties": [], "rollout_percentage": 100}],
+                "multivariate": {
+                    "variants": [
+                        {"key": "control", "rollout_percentage": 50},
+                        {"key": "on", "rollout_percentage": 50},
+                    ]
+                },
+            },
+        }
+    )
 
 
 def _targeted(flag_id: int, key: str, distinct_ids: list[str]) -> dict:

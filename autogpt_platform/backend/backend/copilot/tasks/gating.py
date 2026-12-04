@@ -5,8 +5,14 @@ Tasks are on for a user when the ``expert-tasks`` flag is on for them
 ``expert-tasks-test`` arm is "on". Every task hook asks here first and returns
 before any task query when the answer is no, so with tasks off the product is
 what it was. An answer is kept for a minute per user; any failure reads as off.
+
+The arm is read only while PostHog may define the test group's flag: with no
+such flag nobody can be enrolled, so no query is spent, and deleting the flag
+ends the test group. A read that takes longer than a second and a half reads as
+off and is asked again next time, so a slow database never holds a turn.
 """
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
@@ -14,13 +20,15 @@ from typing import TypeVar
 from backend.data.db_accessors import experiments_db
 from backend.data.experiments import EXPERT_TASKS_ON_ARM, Experiment
 from backend.util.cache import cached
-from backend.util.feature_flag import Flag, is_feature_enabled
+from backend.util.feature_flag import Flag, defined_flag_keys, is_feature_enabled
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
 _KEEP_ANSWER_SECONDS = 60
+# The arm read rides on turns and page loads: past this it reads as off.
+_ARM_READ_TIMEOUT_S = 1.5
 
 
 async def tasks_enabled(user_id: str | None) -> bool:
@@ -78,13 +86,33 @@ async def _read_tasks_enabled(user_id: str) -> bool | None:
     return await _read_on_arm(user_id)
 
 
+# The limit is inside the kept read, so a caller giving up never cancels a read
+# another caller shares.
 @cached(maxsize=10_000, ttl_seconds=_KEEP_ANSWER_SECONDS, cache_none=False)
 async def _read_on_arm(user_id: str) -> bool | None:
+    if not _test_flag_may_exist():
+        return False
     try:
-        assignment = await experiments_db().get_experiment_assignment(
-            user_id, Experiment.EXPERT_TASKS
+        async with asyncio.timeout(_ARM_READ_TIMEOUT_S):
+            assignment = await experiments_db().get_experiment_assignment(
+                user_id, Experiment.EXPERT_TASKS
+            )
+    except TimeoutError:
+        logger.warning(
+            f"The tasks test arm took over {_ARM_READ_TIMEOUT_S}s to read; off"
         )
+        return None
     except Exception:
         logger.warning("Could not read the tasks test arm; off", exc_info=True)
         return None
     return assignment is not None and assignment.variant == EXPERT_TASKS_ON_ARM
+
+
+def _test_flag_may_exist() -> bool:
+    """False only when PostHog's loaded definitions hold no test-group flag."""
+    try:
+        defined = defined_flag_keys()
+    except Exception:
+        logger.warning("Could not list the defined flags", exc_info=True)
+        return True
+    return defined is None or Experiment.EXPERT_TASKS.value in defined
