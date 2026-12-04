@@ -5,10 +5,13 @@ Runs once per executor turn, after the turn has left the executor
 chat's saved rows, never writes one, and never starts a turn, so the chat
 cannot change or compact because of it. Each run:
 
-1. reads the rows after the chat's reading point up to the end of its own
-   turn (at most ``_MAX_ROWS``; a later turn's rows are left to that turn's
-   run). With no task yet only this turn's rows may start one, so it reads a
-   short tail and pages back only to where the turn started;
+1. reads the rows after the lowest point an open task has read to, up to
+   the end of its own turn (at most ``_MAX_ROWS``; a later turn's rows are
+   left to that turn's run), so a task whose keeping failed last run reads
+   its rows again; each task counts only the rows past its own point, and
+   signals come only from rows past the chat's reading point. With no task
+   yet only this turn's rows may start one, so it reads a short tail and
+   pages back only to where the turn started;
 2. starts a task, or ties a signal to the open one (``start.py``);
 3. for each open task: level 1 (saved facts), then levels 2 and 3
    (``levels.py``), then one write with a version check
@@ -99,12 +102,14 @@ async def keep_tasks_after_turn(turn: TurnEnd) -> None:
 
 
 async def read_chat(
-    turn: TurnEnd, *, watermark: int, has_task: bool
+    turn: TurnEnd, *, watermark: int, has_task: bool, read_from: int | None = None
 ) -> ChatRead | None:
-    """The rows this run reads, up to *turn*'s end: those after *watermark*
-    when the chat has a task, else this turn's. None when the chat is gone or
-    not the user's."""
-    saved = await (_rows_after(turn, watermark) if has_task else _turn_rows(turn))
+    """The rows this run reads, up to *turn*'s end: those after *read_from*
+    (*watermark* when not given) when the chat has a task, else this turn's.
+    Only rows after *watermark* are fresh, to start or tie a task. None when
+    the chat is gone or not the user's."""
+    start = watermark if read_from is None else min(read_from, watermark)
+    saved = await (_rows_after(turn, start) if has_task else _turn_rows(turn))
     if saved is None:
         return None
     session, all_rows = saved
@@ -162,7 +167,11 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
     open_tasks = await db.list_chat_tasks(turn.session_id, turn.user_id, open_only=True)
     watermark = await db.chat_task_watermark(turn.session_id, turn.user_id)
     read = await read_chat(
-        turn, watermark=watermark, has_task=bool(open_tasks) or watermark > 0
+        turn,
+        watermark=watermark,
+        has_task=bool(open_tasks) or watermark > 0,
+        # A task whose keeping failed last run lags behind the others.
+        read_from=min((task.last_sequence for task in open_tasks), default=None),
     )
     if read is None:
         return

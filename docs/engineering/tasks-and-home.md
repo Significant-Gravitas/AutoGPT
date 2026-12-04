@@ -146,8 +146,14 @@ one), acts on signals, then per open task runs level 1 (`level1.py`, from the
 facts in `facts.py`) and writes once with the version check. A lost write is
 read again once; a run that a newer one has read past gives up. Rows already
 read never count twice, so a run that fires twice changes nothing the second
-time. Levels 2 and 3 run between level 1 and the write (`levels.py`); with
-both off, or unavailable, the keeper is level 1 alone.
+time. In a chat with more than one open task, a run reads from the lowest
+point any open task has read to (`lastSequence`), so a task whose keeping
+failed in one run, while another task's write went through, reads those rows
+again on the next run; each task counts only the rows past its own point, and
+signals come only from rows past the chat's reading point
+(`chat_task_watermark`, the highest point any task has read to), so nothing
+is started or tied twice. Levels 2 and 3 run between level 1 and the write
+(`levels.py`); with both off, or unavailable, the keeper is level 1 alone.
 
 Levels 2 and 3 never cost level 1's write:
 
