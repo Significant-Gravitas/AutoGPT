@@ -1,10 +1,5 @@
 from starlette.datastructures import Headers
-from starlette.middleware.gzip import (
-    DEFAULT_EXCLUDED_CONTENT_TYPES,
-    GZipMiddleware,
-    GZipResponder,
-    IdentityResponder,
-)
+from starlette.middleware.gzip import GZipMiddleware, GZipResponder, IdentityResponder
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 # Responses smaller than this are sent as they are.
@@ -137,11 +132,12 @@ class _BoundedGZipResponder(GZipResponder):
 
 
 def _starts_event_stream(message: Message) -> bool:
-    """Whether a message starts an event stream, which is never compressed."""
+    """Whether a message starts an event stream, which is never compressed. A
+    media type is read in any case, and without its parameters."""
     if message["type"] != "http.response.start":
         return False
     content_type = Headers(raw=message.get("headers", [])).get("content-type", "")
-    return content_type.startswith(DEFAULT_EXCLUDED_CONTENT_TYPES)
+    return content_type.partition(";")[0].strip().lower() == "text/event-stream"
 
 
 def _declared_length(start_message: Message) -> int:

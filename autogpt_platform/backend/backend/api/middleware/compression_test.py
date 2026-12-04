@@ -245,7 +245,12 @@ async def test_a_stream_without_a_length_reaches_the_client_before_it_ends(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("accept_encoding", [b"gzip, deflate", b"identity"])
 @pytest.mark.parametrize(
-    "content_type", [b"text/event-stream", b"text/event-stream; charset=utf-8"]
+    "content_type",
+    [
+        b"text/event-stream",
+        b"text/event-stream; charset=utf-8",
+        b"Text/Event-Stream;charset=utf-8",
+    ],
 )
 async def test_an_event_stream_starts_before_its_first_chunk(
     accept_encoding: bytes, content_type: bytes
