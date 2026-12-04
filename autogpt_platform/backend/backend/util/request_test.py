@@ -1,5 +1,6 @@
 import asyncio
 import codecs
+import socket
 from unittest.mock import MagicMock
 from urllib.parse import urlparse
 
@@ -13,6 +14,7 @@ from backend.util.request import (
     Requests,
     Response,
     ResponseTooLargeError,
+    UnresolvableHostError,
     _is_cross_origin,
     _is_ip_blocked,
     _read_body,
@@ -284,6 +286,25 @@ async def test_ipv6_encoded_blocked_ip_bypass(
     else:
         url, _, ip_addresses = await validate_url_host(raw_url)
         assert ip_addresses  # Should have resolved IPs
+
+
+def _lookup_fails(*args, **kwargs):
+    raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+
+def _lookup_finds_nothing(*args, **kwargs):
+    return []
+
+
+@pytest.mark.parametrize("getaddrinfo", [_lookup_fails, _lookup_finds_nothing])
+async def test_a_host_with_no_address_is_unresolvable_not_blocked(
+    monkeypatch: pytest.MonkeyPatch, getaddrinfo
+):
+    """A caller can tell a host that's down from one that's refused."""
+    monkeypatch.setattr("socket.getaddrinfo", getaddrinfo)
+
+    with pytest.raises(UnresolvableHostError):
+        await resolve_and_check_blocked("agents.example")
 
 
 @pytest.mark.parametrize("host", ["::", "::1", "::ffff:127.0.0.1", "0.0.0.0"])

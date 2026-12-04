@@ -73,7 +73,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/internal/memory/overview",
     "DELETE /api/internal/memory/understanding",
     "GET /api/internal/memory/understanding",
-    "GET /api/internal/oauth/app/{client_id}",
+    "GET /api/internal/oauth/app/{client_id:path}",
     "PATCH /api/internal/oauth/apps/{app_id}/logo",
     "PATCH /api/internal/oauth/apps/{app_id}/status",
     "GET /api/internal/oauth/apps/mine",

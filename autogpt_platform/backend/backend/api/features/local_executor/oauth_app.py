@@ -22,6 +22,7 @@ from prisma.models import OAuthApplication
 from pydantic import BaseModel, Field
 
 from backend.copilot.config import ChatConfig
+from backend.data.auth.oauth import is_registered_redirect_uri
 
 APP_NAME = "AutoGPT Local Executor"
 APP_DESCRIPTION = (
@@ -126,10 +127,12 @@ def compare_registration(
     if missing_grants:
         check.must_reregister = True
         check.problems.append(f"it lacks the grant type {', '.join(missing_grants)}")
+    # The server takes a callback on any port of one the app lists on this
+    # computer, so one such URI covers them all.
     missing_ports = [
         str(port)
         for port, uri in zip(CALLBACK_PORTS, REDIRECT_URIS)
-        if uri not in app.redirectUris
+        if not is_registered_redirect_uri(app.redirectUris, uri)
     ]
     if missing_ports:
         check.problems.append(
