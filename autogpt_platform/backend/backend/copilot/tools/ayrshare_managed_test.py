@@ -5,6 +5,7 @@ secrets, the provisioning lock, the credential store and Ayrshare's JWT
 call), so on the old code they fail on behaviour, not on a missing symbol.
 """
 
+import asyncio
 from contextlib import ExitStack, contextmanager
 from typing import Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -276,6 +277,20 @@ def test_connect_integration_offers_ayrshare():
     assert "'ayrshare'" in tool.description
 
 
+def _held_lease(credentials: APIKeyCredentials) -> MagicMock:
+    """The lease a block run holds on its credential, which stays held until
+    the run releases it."""
+    lease = MagicMock(
+        credentials=credentials, release=AsyncMock(), validate=AsyncMock()
+    )
+
+    async def wait_for_failure() -> None:
+        await asyncio.Event().wait()
+
+    lease.wait_for_failure = wait_for_failure
+    return lease
+
+
 def _patch_execution(spend: AsyncMock, *, post: AsyncMock | None = None):
     """The platform around a real block run: workspace, user, credit store,
     the stored managed credential and Ayrshare's post endpoint."""
@@ -284,7 +299,9 @@ def _patch_execution(spend: AsyncMock, *, post: AsyncMock | None = None):
     users = MagicMock()
     users.get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
     credits = MagicMock(get_credits=AsyncMock(return_value=100), spend_credits=spend)
-    creds = MagicMock(get=AsyncMock(return_value=MANAGED))
+    creds = MagicMock(acquire_lease=AsyncMock(return_value=_held_lease(MANAGED)))
+    # The chat's organization's credentials: here the user's own.
+    creds.scoped.return_value = creds
     secrets = MagicMock()
     secrets.secrets.ayrshare_api_key = "org-key"
     stack = ExitStack()
@@ -464,6 +481,8 @@ def expert_grants(allowed: list[str]) -> Iterator[None]:
     """An expert whose grant list is *allowed*, on an account whose only
     credential is the managed profile the copilot just provisioned."""
     experts = MagicMock()
+    # Saved in the account's own workspace, whose credentials it reads.
+    experts.resolve_private_expert_tenancy = AsyncMock(return_value=(None, None))
     experts.expert_allowed_credential_ids = AsyncMock(return_value=allowed)
     experts.seeded_expert_credential_ids = AsyncMock(return_value=allowed)
     with (
