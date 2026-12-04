@@ -77,17 +77,11 @@ async def test_command_persistence_failure_completes_the_turn_with_stream_error(
     if errors:
         assert errors[0].code == "sdk_error"
 
-    class FailedTurn:
-        def __aiter__(self):
-            return self.events()
-
-        async def events(self):
-            for event in captured:
-                yield event
-            raise raised.value
-
-        async def aclose(self):
-            pass
+    # The published stream is an async generator, as stream_and_publish's is.
+    async def failed_turn():
+        for event in captured:
+            yield event
+        raise raised.value
 
     published = AsyncMock()
     completed = AsyncMock(wraps=stream_registry.mark_session_completed)
@@ -112,7 +106,7 @@ async def test_command_persistence_failure_completes_the_turn_with_stream_error(
             else nullcontext()
         )
         with expectation:
-            await _run(FailedTurn(), completed)
+            await _run(failed_turn(), completed)
 
     events = [call.args[1] for call in published.await_args_list]
     assert any(

@@ -84,9 +84,15 @@ async def test_command_records_the_reconciled_loaded_version(command_load):
         "/report weekly", "session", [], user_id="user", expert_id=None
     )
     assert message is not None and "Write weekly" in message
-    reconcile.assert_awaited_once_with("user", None, "report")
+    # In the chat's organization: none here.
+    reconcile.assert_awaited_once_with("user", None, "report", organization_id=None)
     loads.assert_awaited_once_with(
-        "user", None, "report", version_id="v1", session_id="session"
+        "user",
+        None,
+        "report",
+        version_id="v1",
+        session_id="session",
+        organization_id=None,
     )
 
 
@@ -121,7 +127,7 @@ async def test_selected_skill_is_read_once_after_reconcile(
         return content
 
     manager.read_file.side_effect = read
-    reconcile.side_effect = lambda *args: events.append("reconcile")
+    reconcile.side_effect = lambda *args, **kwargs: events.append("reconcile")
     loads.side_effect = lambda *args, **kwargs: events.append("record")
     original_resolve = skills.resolve_loaded_skill_version
 
