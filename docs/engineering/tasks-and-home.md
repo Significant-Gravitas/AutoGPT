@@ -70,7 +70,7 @@ and off leaves chat, Home, prompts and tools exactly as they are today.
 ## The record
 
 Three tables, added by one additive migration
-(`20261204120000_add_expert_tasks`); nothing on `User`, `ChatSession` or
+(`20261205120000_add_expert_tasks`); nothing on `User`, `ChatSession` or
 `Expert` changes.
 
 - **`ExpertTask`**: one row per task. It belongs to a user and lives in one
