@@ -331,4 +331,28 @@ describe("Home's tasks while loading, empty or failing", () => {
     const rows = await screen.findByRole("region", { name: "Also needs you" });
     expect(within(rows).getByText("You're out of credits")).toBeDefined();
   });
+
+  test("under a result, which asks nothing, the rows are what needs you", async () => {
+    const found = taskView("t-found", {
+      title: "Berlin design agencies",
+      status: "DONE",
+      live_status: "DONE",
+      finished_at: hoursAgo(1),
+      result: { summary: "I found 20 agencies.", files: [] },
+    });
+    serveFeeds(
+      homeFeed({
+        cards: [askCard("result", found, "I found 20 agencies.")],
+        attention: [credits],
+      }),
+    );
+    renderTasksFeed();
+
+    const rows = await screen.findByRole("region", { name: "Needs you" });
+    expect(within(rows).getByText("You're out of credits")).toBeDefined();
+    expect(
+      screen.getByRole("article", { name: "I found 20 agencies." }),
+    ).toBeDefined();
+    expect(screen.queryByRole("region", { name: "Also needs you" })).toBeNull();
+  });
 });

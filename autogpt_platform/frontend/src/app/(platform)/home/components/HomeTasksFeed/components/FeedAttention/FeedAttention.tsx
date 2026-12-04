@@ -10,7 +10,8 @@ import { useNeedsYou } from "../../../NeedsYou/useNeedsYou";
 
 interface Props {
   items: HomeAttentionItem[];
-  /** A task card sits above: these rows are what "also" needs you. */
+  /** A card above waits on an answer: these rows are what "also" needs
+   *  you. A result above asks nothing, so it doesn't count. */
   hasCardAbove: boolean;
 }
 

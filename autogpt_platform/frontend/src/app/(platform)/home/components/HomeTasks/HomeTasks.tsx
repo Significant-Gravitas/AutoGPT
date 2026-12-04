@@ -11,7 +11,7 @@ interface Props extends HomeTasksCallbacks {
   status?: "loading" | "error" | "ready";
   onRetry?: () => void;
   /** Rows no card asks (the old Home's rows), drawn under the card; told
-   *  whether a task card sits above them. */
+   *  whether a card above them is waiting on an answer. */
   attention?: (hasCardAbove: boolean) => ReactNode;
 }
 

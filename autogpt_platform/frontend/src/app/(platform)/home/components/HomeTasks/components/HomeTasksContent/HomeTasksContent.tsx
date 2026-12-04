@@ -1,6 +1,6 @@
 import { type ReactNode, useId, useState } from "react";
 import { Text } from "@/components/atoms/Text/Text";
-import { getHeading } from "../../helpers";
+import { getHeading, needsAnswer } from "../../helpers";
 import { liveTeam } from "../../teamHelpers";
 import type { HomeTasksCallbacks, HomeTasksView } from "../../types";
 import { FOCUS_HEADING, useCardQueue } from "../../useCardQueue";
@@ -21,8 +21,8 @@ import { TeamRow } from "../TeamRow/TeamRow";
 interface Props {
   view: HomeTasksView;
   callbacks: HomeTasksCallbacks;
-  /** What else needs the customer, under the card; told whether a task
-   *  card sits above it. */
+  /** What else needs the customer, under the card; told whether a card
+   *  above it is waiting on an answer (a result asks nothing). */
   attention?: (hasCardAbove: boolean) => ReactNode;
 }
 
@@ -110,7 +110,7 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
           />
         </div>
       ) : null}
-      {attention?.(Boolean(current))}
+      {attention?.(queue.open.some(needsAnswer))}
       <TeamRow team={team} onOpenMember={sheets.openMember} />
       {showStarter ? null : (
         <WorkLinks
