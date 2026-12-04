@@ -331,10 +331,13 @@ async def _raise_alert(
     graph = await db.get_graph_metadata(args.graph_id, args.graph_version)
     # The step is replaced in the builder; anything else starts from the
     # schedule, which the Library lists with its workflow.
+    # The Library entry in the workspace the schedule runs in.
     library_agent_id = (
         None
         if diagnosis.problem == "step_disabled"
-        else await db.get_library_agent_id_by_graph_id(args.user_id, args.graph_id)
+        else await db.get_library_agent_id_by_graph_id(
+            args.user_id, args.graph_id, args.organization_id or None, args.team_id
+        )
     )
     cause = alert_cause(
         args,
