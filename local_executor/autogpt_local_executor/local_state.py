@@ -1,5 +1,6 @@
 """What the daemon says of itself on this computer, and what another
-program here may ask of it: to pause, and to stop.
+program here may ask of it: to pause, to stop, and to stop if nothing is
+using this computer.
 
 The platform learns the daemon's state over the connection (STATUS). A
 program on the same computer had no way to: `autogpt-shim status` printed
@@ -12,8 +13,8 @@ when something changes and every HEARTBEAT_SECONDS besides. A file and not
 a socket: nothing listens, so there is nothing to connect to or to keep
 other accounts out of beyond the file's own mode; a reader needs no
 protocol; and the daemon's last word outlasts it, which is how a reader
-learns why it stopped. `_payload` is all the file holds: no token, no
-folder, nothing of a chat.
+learns why it stopped. `_payload` is all the file holds: nothing of the
+sign-in, no folder, nothing of a chat.
 
 A reader tells a live state from a stale one (read). A daemon's last word
 is `stopped`. A state of any other phase counts only while it is younger
@@ -36,6 +37,26 @@ the tray program), and none of them has to know how to start a daemon
 that had exited.
 `stop` names the process that is asked to end, for Windows, which has no
 signal a daemon could end cleanly on.
+
+`stop-if-idle` asks the same of a daemon only while nothing is using this
+computer, which is for the daemon alone to say: the file above is written
+a moment after the fact, and a program that read "idle" there and then
+stopped the daemon cut off a request that had begun in between. So the
+daemon decides, on its own loop, from what it knows that moment, and from
+that same moment takes no further request (daemon.ShimDaemon._stop_if_idle).
+
+Either answer is in so many words, and names the ask (IdleStop.id). A no
+is the file `not-idle`, and the daemon goes on. A yes is the daemon's last
+word: it stopped for the reason IDLE, and `answered` is the ask. A daemon
+that ended for anything else has not said that nothing is using the
+computer, however cleanly it ended.
+
+Such an ask is for one run of one daemon and for no other. It names the
+process and, since Windows gives a process's number out again, the value
+that daemon made up when it started and says in its state (`run`): no
+later process has it. A daemon that starts takes away any ask it finds,
+which can't be for it. And the asker takes its ask back when it stops
+waiting, whatever it was told (withdraw_stop_if_idle).
 """
 
 from __future__ import annotations
@@ -47,6 +68,7 @@ import hashlib
 import json
 import logging
 import os
+import secrets
 import sys
 import threading
 import time
@@ -82,6 +104,10 @@ CLOSE_WAIT_SECONDS = 2.0
 # How long a look for the pause and the stop waits for the write its own
 # tick started, before it looks without it.
 WRITE_WAIT_SECONDS = 1.0
+# How long a stop asked for "if nothing is using this computer" stands:
+# its asker waits no longer for the daemon's answer, and a daemon that came
+# to it later would stop for an ask nobody takes up.
+ANSWER_SECONDS = 10.0
 # How long after a chat's last request the computer still counts as in
 # use. A chat's work is many short requests, and a sign that went out
 # between two of them would flicker.
@@ -92,6 +118,9 @@ CONNECTING = "connecting"
 CONNECTED = "connected"
 PAUSED = "paused"
 STOPPED = "stopped"
+# Why a daemon stopped that was asked to if nothing is using this computer,
+# and found that nothing was: its yes to that ask (DaemonState.accept).
+IDLE = "idle"
 
 # Why the daemon isn't connected, by the word the file carries, in a
 # sentence a person reads, whatever shows it to them: none of them names a
@@ -107,6 +136,7 @@ WHY: dict[str, str] = {
     "outdated": "This version doesn't match AutoGPT's. Install the newest one.",
     "ended": "AutoGPT closed the connection. The logs say why.",
     "stopped": "Stopped.",
+    IDLE: "Stopped when asked to, while this computer was not in use.",
     "crashed": "Stopped unexpectedly. The logs say why.",
 }
 NOT_RUNNING = "Not running."
@@ -146,6 +176,12 @@ class State:
     pid: int
     written_at: float
     live: bool
+    # What the daemon made up for this run of it, which names it together
+    # with `pid`; None in a state from before there was one.
+    run: str | None = None
+    # In a last word whose reason is IDLE: the ask the daemon stopped for
+    # (IdleStop.id).
+    answered: str | None = None
 
     @property
     def connected(self) -> bool:
@@ -212,11 +248,19 @@ def read(
             pid=pid,
             written_at=written_at,
             live=held["phase"] != STOPPED and fresh and (runs or process_runs)(pid),
+            run=_a_name(held.get("run")),
+            answered=_a_name(held.get("answered")),
         )
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         # None yet, one being replaced this moment (Windows), or not a state
         # (a number no process ID or time can be, say).
         return None
+
+
+def _a_name(held: object) -> str | None:
+    """A name a daemon or an asker made up, as a file holds it, or None
+    for anything else."""
+    return held if isinstance(held, str) and held else None
 
 
 def _in_a_thread_of_its_own(work: Callable[[], _Answer]) -> concurrent.futures.Future[_Answer]:
@@ -344,6 +388,114 @@ def stop_asked(where: Path, pid: int) -> bool:
         return False
 
 
+@dataclass(frozen=True)
+class IdleStop:
+    """A stop asked of a daemon for as long as nothing is using this
+    computer."""
+
+    # How long no request may have been under way, in seconds.
+    quiet: float
+    # The time of day until which the ask stands (ANSWER_SECONDS).
+    by: float
+    # The ask's own name, which its asker made up: the daemon's answer
+    # names it, a no (declined) and a yes (State.answered) alike, so that
+    # no answer is taken for the answer to another ask.
+    id: str
+
+
+def ask_to_stop_if_idle(
+    where: Path, pid: int, run: str, quiet: float, *, clock: Callable[[], float] = time.time
+) -> IdleStop:
+    """Ask the daemon that is process `pid`, in the run of it that calls
+    itself `run` (State.run), to stop, as `ask_to_stop` does, if no request
+    has been under way on this computer for `quiet` seconds. The daemon
+    decides: it stops, and says in its last word that it stopped for this
+    ask, or it declines (`declined`) and goes on. An ask the daemon hasn't
+    come to within ANSWER_SECONDS no longer stands.
+
+    By both, and not by the process alone: Windows gives a process's
+    number out again, and an ask left in the folder would otherwise be
+    taken by a later daemon that happened to get the same one. The asker
+    takes its ask back when it stops waiting (withdraw_stop_if_idle)."""
+    ask = IdleStop(quiet=float(quiet), by=clock() + ANSWER_SECONDS, id=secrets.token_hex(8))
+    with contextlib.suppress(OSError):
+        # The answer to an ask before this one.
+        (where / "not-idle").unlink(missing_ok=True)
+    asked = {"pid": pid, "run": run, "quiet": ask.quiet, "by": ask.by, "id": ask.id}
+    write_file(where / "stop-if-idle", json.dumps(asked).encode("ascii"))
+    return ask
+
+
+def stop_if_idle_asked(where: Path, pid: int, run: str) -> IdleStop | None:
+    """The stop that is asked of process `pid`, in its run `run`, if
+    nothing is using this computer, which takes it by this, or None. An
+    ask that names another process, or another run of this one, is not
+    taken. Whether it still stands is for the daemon to say when it
+    decides (DaemonState.stands)."""
+    try:
+        held = json.loads((where / "stop-if-idle").read_bytes())
+        if int(held["pid"]) != pid or held["run"] != run:
+            return None
+        (where / "stop-if-idle").unlink(missing_ok=True)
+        ask = IdleStop(quiet=float(held["quiet"]), by=float(held["by"]), id=held["id"])
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
+        return None
+    # Not a time that can be waited for (a number no clock gives, in a file
+    # something else wrote), or no name to answer by: no ask.
+    return ask if ask.quiet >= 0 and _a_name(ask.id) is not None else None
+
+
+def withdraw_stop_if_idle(where: Path, ask: IdleStop) -> bool:
+    """Take `ask` back, if the daemon didn't come to it: whether it was
+    still there. Another ask that is there in its place (a later one, or
+    another program's) is not this asker's to take away."""
+    for _refused in range(REPLACE_TRIES):
+        try:
+            if json.loads((where / "stop-if-idle").read_bytes())["id"] != ask.id:
+                return False
+            (where / "stop-if-idle").unlink()
+        except PermissionError:
+            # Windows won't open or delete a file another process has open,
+            # which the daemon has for the instant its look takes.
+            time.sleep(0.02)
+        except (OSError, ValueError, TypeError, KeyError):
+            return False
+        else:
+            return True
+    return False
+
+
+def declined(where: Path, ask: IdleStop) -> bool:
+    """Whether the daemon answered `ask` with no: something is using this
+    computer."""
+    try:
+        return (where / "not-idle").read_bytes().decode("ascii") == ask.id
+    except (OSError, ValueError):
+        return False
+
+
+def stopped_for(where: Path, pid: int) -> str | None:
+    """The ask that the daemon that was process `pid` stopped for, by its
+    last word (IdleStop.id), or None: it has not stopped, it stopped for
+    another reason, or its last word could not be written or read. Only
+    this is a daemon's yes."""
+    last = read(where)
+    if last is None or last.pid != pid or (last.phase, last.why) != (STOPPED, IDLE):
+        return None
+    return last.answered
+
+
+def _forget_asks_of_earlier_daemons(where: Path) -> None:
+    """Take away a stop-if-idle that is in the folder as a daemon starts,
+    and an earlier daemon's no. None can be for this daemon: an ask names
+    the run it is for, and this one's name is not made up yet, let alone
+    said. One left by a program that went away while it waited was for an
+    earlier process, which may have had this one's number."""
+    for name in ("not-idle", "stop-if-idle"):
+        with contextlib.suppress(OSError):
+            (where / name).unlink(missing_ok=True)
+
+
 def take_lock(path: Path) -> tuple[IO[bytes] | None, bool]:
     """Take the lock file at `path` without waiting, and say whether it was
     free. The handle holds the lock until it is closed; there is none when
@@ -420,6 +572,8 @@ class Asked:
 
     paused: bool
     stop: bool
+    # A stop that is asked for only if nothing is using this computer.
+    if_idle: IdleStop | None = None
 
 
 class DaemonState:
@@ -447,6 +601,14 @@ class DaemonState:
         self._monotonic = monotonic
         self._lock = lock
         self._pid = os.getpid()
+        # This run of the daemon, by a name no other has: what is asked of
+        # it alone names it by this and its process (ask_to_stop_if_idle).
+        self.run = secrets.token_hex(8)
+        # The ask this daemon said yes to, if it did (accept).
+        self._accepted: IdleStop | None = None
+        # Whether the daemon's stop was its yes to an ask (close): what
+        # `start` then ends with says so too (supervise.IDLE_STOP).
+        self.said_yes = False
         self._fields: dict[str, Any] = {
             "phase": STARTING,
             "since": clock(),
@@ -491,6 +653,7 @@ class DaemonState:
         with contextlib.suppress(OSError):
             # A stop that was asked of a daemon before this one.
             (where / "stop").unlink(missing_ok=True)
+        _forget_asks_of_earlier_daemons(where)
         state = cls(where, computer_use=config.enable_computer_use, lock=lock)
         state._put(state._payload())
         return state
@@ -562,10 +725,47 @@ class DaemonState:
         if seen is not None:
             self._paused = seen
             self.pause_known = True
-        return Asked(paused=self._paused, stop=stop_asked(self.where, self._pid))
+        return Asked(
+            paused=self._paused,
+            stop=stop_asked(self.where, self._pid),
+            if_idle=stop_if_idle_asked(self.where, self._pid, self.run),
+        )
+
+    def stands(self, ask: IdleStop) -> bool:
+        """Whether `ask` is still waited for, by this computer's clock."""
+        return self._clock() <= ask.by
+
+    def decline(self, ask: IdleStop) -> None:
+        """Say no to `ask`: something is using this computer. In a thread,
+        and not waited for: the asker takes no answer for a no as well,
+        only later."""
+
+        def answer() -> None:
+            try:
+                write_file(self.where / "not-idle", ask.id.encode("ascii"))
+            except OSError as exc:
+                logger.debug("Could not answer a stop asked for if idle: %s", exc)
+
+        _in_a_thread_of_its_own(answer)
+
+    def accept(self, ask: IdleStop) -> None:
+        """Say yes to `ask`: nothing is using this computer, and the daemon
+        stops for it. Said in the daemon's last word, once it has stopped
+        (close), and nowhere before: its asker goes by a daemon that has
+        ended."""
+        self._accepted = ask
 
     def close(self, why: str) -> None:
-        """The daemon's last word, and the lock let go."""
+        """The daemon's last word, and the lock let go.
+
+        A stop that is the daemon's yes to an ask (accept) is said as
+        that: the reason is IDLE, and the word names the ask. A daemon
+        that said yes and then ended for something else (a failure on its
+        way out) says that instead, and has not said yes."""
+        if self._accepted is not None and why == "stopped":
+            why = IDLE
+            self._fields["answered"] = self._accepted.id
+            self.said_yes = True
         self.set(STOPPED, why=why)
         self._working = 0
         # After a write that is under way, so that it can't land on top of
@@ -609,6 +809,7 @@ class DaemonState:
         held = {
             "v": STATE_VERSION,
             "pid": self._pid,
+            "run": self.run,
             "written_at": self._clock(),
             "busy": self._working > 0,
             **self._fields,
@@ -627,9 +828,11 @@ class DaemonState:
 
 
 __all__ = [
+    "ANSWER_SECONDS",
     "CONNECTED",
     "CONNECTING",
     "HEARTBEAT_SECONDS",
+    "IDLE",
     "IN_USE_SECONDS",
     "NOT_RUNNING",
     "NO_SIGN_IN",
@@ -642,8 +845,11 @@ __all__ = [
     "AlreadyRunning",
     "Asked",
     "DaemonState",
+    "IdleStop",
     "State",
     "ask_to_stop",
+    "ask_to_stop_if_idle",
+    "declined",
     "describe",
     "folder",
     "is_paused",
@@ -654,6 +860,9 @@ __all__ = [
     "read",
     "resume",
     "stop_asked",
+    "stop_if_idle_asked",
+    "stopped_for",
     "take_lock",
+    "withdraw_stop_if_idle",
     "write_file",
 ]

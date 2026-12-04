@@ -11,9 +11,13 @@ message-only one: Explorer announces a new taskbar (`TaskbarCreated`, at a
 sign-in and when Explorer restarts) to top-level windows alone, and the
 icon has to be added again then.
 
+A question with buttons of its own (the first start's, after Setup) is a
+task dialog, which Windows draws: `TaskDialogIndirect`.
+
 What decides anything is outside the calls and tested without them:
 `menu_rows` (what each entry looks like), `login_command` (what starts at
-login) and `tip`.
+login), `starts` (whose entry one is), `runs_from` (whose program one is),
+`button_ids` and `tip`.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from typing import Any
 
 from .. import packaged, windows_jobs
 from .app import CantStartAtLogin
-from .model import NAME, Action, Icon, View
+from .model import LISTED_AS, NAME, Action, Asked, Icon, View
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +43,10 @@ ICONS = Path(__file__).parent / "icons"
 # Manager and Settings list under Startup apps.
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 # The entry's own name there, which no other AutoGPT program takes: the
-# desktop app would write over one named for AutoGPT alone.
-RUN_NAME = "AutoGPT Local PC"
+# desktop app would write over one named for AutoGPT alone. The one name
+# Windows lists the app by, as in the Start menu and among the installed
+# apps (model.LISTED_AS).
+RUN_NAME = LISTED_AS
 # The longest command line Windows runs from an entry there, by its
 # documentation of the Run keys.
 RUN_CHARACTERS = 260
@@ -64,6 +70,17 @@ _TPM_RIGHTBUTTON, _TPM_NONOTIFY, _TPM_RETURNCMD = 0x2, 0x80, 0x100
 _MB_OK, _MB_YESNO, _MB_QUESTION, _MB_INFORMATION = 0x0, 0x4, 0x20, 0x40
 _MB_DEFBUTTON2, _MB_SETFOREGROUND, _MB_TOPMOST, _IDYES = 0x100, 0x10000, 0x40000, 6
 _TICK_MILLISECONDS = 1000
+# A task dialog's own buttons are numbered from here, in the order they are
+# given: above the numbers Windows keeps for OK, Cancel and the rest, the
+# second of which a dialog closed by its corner or by Esc answers with.
+FIRST_BUTTON_ID = 100
+_TDF_ALLOW_DIALOG_CANCELLATION, _TDF_SIZE_TO_CONTENT = 0x8, 0x1000000
+# What a task dialog tells its callback once its window is made, and how a
+# window is put in front of the others without being moved or sized.
+_TDN_CREATED = 0
+_HWND_TOPMOST, _SWP_NOSIZE, _SWP_NOMOVE = -1, 0x0001, 0x0002
+# The blue "i" of Windows' own, as MAKEINTRESOURCE(-3).
+_TD_INFORMATION_ICON = 0xFFFD
 
 
 def menu_rows(view: View) -> list[tuple[int, int, str]]:
@@ -90,6 +107,138 @@ def login_command(arguments: Sequence[str]) -> str:
     """What the account's sign-in runs: the tray program, with the options
     that say which platform it is for."""
     return subprocess.list2cmdline([*packaged.tray_command(), *arguments])
+
+
+def starts(entry: str, program: str) -> bool:
+    """Whether `entry`, a command the account's sign-in runs, starts
+    `program`, whatever options follow it. Windows compares a path without
+    regard to case."""
+    entry = entry.strip()
+    if entry.startswith('"'):
+        named = entry[1:].partition('"')[0]
+    else:
+        named = entry.partition(" ")[0]
+    return bool(named) and os.path.normcase(named) == os.path.normcase(program)
+
+
+def forget_login_entry(program: str) -> bool:
+    """Take away the entry that starts the tray program at the account's
+    sign-in, if the one it starts is `program`. Whether it did. For the
+    app's removal, where the program's own options are not known."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE
+        ) as key:
+            value, _kind = winreg.QueryValueEx(key, RUN_NAME)
+            if not starts(str(value), program):
+                return False
+            winreg.DeleteValue(key, RUN_NAME)
+    except OSError:
+        return False
+    return True
+
+
+def runs_from(program: str, folder: str) -> bool:
+    """Whether the file `program` is in `folder` or below it. Windows
+    compares a path without regard to case."""
+    inside = os.path.normcase(folder).rstrip("\\/") + os.sep
+    return os.path.normcase(program).startswith(inside)
+
+
+def programs_running_from(folder: str, *, but: int) -> list[str]:
+    """Each program that is running from `folder` or below it, but for
+    process `but`, as `<file> (process <pid>)`. For the app's own folder
+    before an update: the updater ends every program it finds there.
+
+    A process that can't be opened is another account's, or has ended:
+    not one of an app that is installed for this account and runs as it."""
+    if sys.platform != "win32":
+        return []
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    room = 4096
+    while True:
+        pids = (wintypes.DWORD * room)()
+        filled = wintypes.DWORD()
+        if not kernel32.K32EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(filled)):
+            # No list, which must not read as "none".
+            raise ctypes.WinError(ctypes.get_last_error())
+        count = filled.value // ctypes.sizeof(wintypes.DWORD)
+        if count < room:
+            break
+        # As many as there was room for: there may be more.
+        room *= 2
+    query_limited = 0x1000
+    found = []
+    for pid in pids[:count]:
+        if pid in (0, but):
+            continue
+        handle = kernel32.OpenProcess(query_limited, False, pid)
+        if not handle:
+            continue
+        try:
+            size = wintypes.DWORD(32768)
+            name = ctypes.create_unicode_buffer(size.value)
+            asked = kernel32.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(size))
+            if asked and runs_from(name.value, folder):
+                found.append(f"{os.path.basename(name.value)} (process {pid})")
+        finally:
+            kernel32.CloseHandle(handle)
+    return sorted(found)
+
+
+def button_ids(asked: Asked) -> list[int]:
+    """The number each of a question's buttons answers with."""
+    return [FIRST_BUTTON_ID + place for place in range(len(asked.buttons))]
+
+
+class _TaskDialogButton(ctypes.Structure):
+    # TASKDIALOG_BUTTON (commctrl.h), which that header packs to one byte.
+    _pack_ = 1
+    _fields_ = [("nButtonID", ctypes.c_int), ("pszButtonText", wintypes.LPCWSTR)]
+
+
+class _TaskDialogConfig(ctypes.Structure):
+    # TASKDIALOGCONFIG (commctrl.h), whole and packed as there: 160 bytes.
+    _pack_ = 1
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("hwndParent", wintypes.HWND),
+        ("hInstance", wintypes.HANDLE),
+        ("dwFlags", ctypes.c_int),
+        ("dwCommonButtons", ctypes.c_int),
+        ("pszWindowTitle", wintypes.LPCWSTR),
+        ("pszMainIcon", ctypes.c_void_p),
+        ("pszMainInstruction", wintypes.LPCWSTR),
+        ("pszContent", wintypes.LPCWSTR),
+        ("cButtons", wintypes.UINT),
+        ("pButtons", ctypes.POINTER(_TaskDialogButton)),
+        ("nDefaultButton", ctypes.c_int),
+        ("cRadioButtons", wintypes.UINT),
+        ("pRadioButtons", ctypes.c_void_p),
+        ("nDefaultRadioButton", ctypes.c_int),
+        ("pszVerificationText", wintypes.LPCWSTR),
+        ("pszExpandedInformation", wintypes.LPCWSTR),
+        ("pszExpandedControlText", wintypes.LPCWSTR),
+        ("pszCollapsedControlText", wintypes.LPCWSTR),
+        ("pszFooterIcon", ctypes.c_void_p),
+        ("pszFooter", wintypes.LPCWSTR),
+        ("pfCallback", ctypes.c_void_p),
+        ("lpCallbackData", ctypes.c_ssize_t),
+        ("cxWidth", wintypes.UINT),
+    ]
 
 
 class _NotifyIconData(ctypes.Structure):
@@ -326,6 +475,85 @@ class WindowsShell:
         how = _MB_OK | _MB_INFORMATION | _MB_SETFOREGROUND | _MB_TOPMOST
         user32.MessageBoxW(None, text, title, how)
 
+    def ask(self, asked: Asked) -> str | None:
+        """Show `asked` and wait for its answer: the button chosen, or
+        None for a dialog that was closed without one."""
+        try:
+            chosen = self._task_dialog(asked)
+        except Exception as exc:
+            # No task dialogs in this process: a program that wasn't built
+            # to use Windows' newer controls, as a plain Python isn't.
+            logger.warning("Asked in a plain dialog (%s)", exc)
+            return self._plain_dialog(asked)
+        ids = button_ids(asked)
+        return asked.buttons[ids.index(chosen)] if chosen in ids else None
+
+    def _task_dialog(self, asked: Asked) -> int:
+        if sys.platform != "win32":
+            raise OSError("Windows only")
+        comctl32 = ctypes.WinDLL("comctl32", use_last_error=True)
+        show = comctl32.TaskDialogIndirect
+        pointer, number = ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)
+        show.argtypes, show.restype = [pointer, number, pointer, pointer], ctypes.c_long
+        buttons = (_TaskDialogButton * len(asked.buttons))(
+            *(
+                _TaskDialogButton(number, text)
+                for number, text in zip(button_ids(asked), asked.buttons)
+            )
+        )
+        config = _TaskDialogConfig()
+        config.cbSize = ctypes.sizeof(config)
+        config.dwFlags = _TDF_ALLOW_DIALOG_CANCELLATION | _TDF_SIZE_TO_CONTENT
+        config.pszWindowTitle = asked.title
+        config.pszMainIcon = _TD_INFORMATION_ICON
+        config.pszMainInstruction = asked.heading
+        config.pszContent = asked.text
+        config.cButtons = len(asked.buttons)
+        config.pButtons = buttons
+        config.nDefaultButton = FIRST_BUTTON_ID
+        # In front of other windows, as what the program says and asks in a
+        # plain dialog is (tell, confirm): this one has no owner either,
+        # and the first start's, behind a browser's window, would offer
+        # the sign-in to nobody. Kept in a name until the call is over:
+        # Windows calls it while the dialog is up.
+        callback = getattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE)(
+            ctypes.c_long,
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            ctypes.c_ssize_t,
+        )
+        in_front = callback(_in_front)
+        config.pfCallback = ctypes.cast(in_front, ctypes.c_void_p)
+        chosen = ctypes.c_int()
+        failed = show(ctypes.byref(config), ctypes.byref(chosen), None, None)
+        if failed:
+            raise OSError(f"TaskDialogIndirect: {failed & 0xFFFFFFFF:#010x}")
+        return int(chosen.value)
+
+    def _plain_dialog(self, asked: Asked) -> str | None:
+        """The same in a message box, whose buttons are Windows' own: Yes
+        for the first of two, and OK for an only one.
+
+        OSError where Windows showed none (it answers 0): that is no
+        button a person chose, and taken for the second one, a dialog
+        that never opened passed for one that was read and closed."""
+        user32, _shell32 = _libraries()
+        text = f"{asked.heading}\n\n{asked.text}"
+        in_front = _MB_INFORMATION | _MB_SETFOREGROUND | _MB_TOPMOST
+        two = len(asked.buttons) >= 2
+        if two:
+            text = f"{text}\n\nYes: {asked.buttons[0]}. No: {asked.buttons[1]}."
+        chosen = user32.MessageBoxW(
+            None, text, asked.title, (_MB_YESNO if two else _MB_OK) | in_front
+        )
+        if not chosen:
+            raise OSError("MessageBoxW showed no message box")
+        if not two:
+            return asked.buttons[0] if asked.buttons else None
+        return asked.buttons[0 if chosen == _IDYES else 1]
+
     def open_folder(self, folder: Path) -> None:
         """Open `folder` in Explorer, by Windows' own copy of it and not
         whichever `explorer` a PATH names first."""
@@ -382,6 +610,21 @@ _user32_lib: Any = None
 _shell32_lib: Any = None
 
 
+def _in_front(window: Any, message: int, _wparam: Any, _lparam: Any, _data: Any) -> int:
+    """A task dialog's callback: once the dialog's window is made, it is
+    put in front of the other windows and stays there. Always S_OK: the
+    dialog goes on whatever this could do."""
+    if message == _TDN_CREATED:
+        try:
+            user32, _shell32 = _libraries()
+            user32.SetWindowPos(window, _HWND_TOPMOST, 0, 0, 0, 0, _SWP_NOMOVE | _SWP_NOSIZE)
+            user32.SetForegroundWindow(window)
+        except Exception:
+            # Nothing raised may cross back into Windows.
+            logger.warning("A dialog could not be put in front", exc_info=True)
+    return 0
+
+
 def _libraries() -> tuple[Any, Any]:
     """user32 and shell32, with the signatures of the calls used here: a
     handle or an LPARAM is wider than the int ctypes assumes."""
@@ -416,6 +659,10 @@ def _libraries() -> tuple[Any, Any]:
             "DestroyMenu": ([handle], wintypes.BOOL),
             "GetCursorPos": ([ctypes.c_void_p], wintypes.BOOL),
             "SetForegroundWindow": ([handle], wintypes.BOOL),
+            "SetWindowPos": (
+                [handle, handle, integer, integer, integer, integer, uint],
+                wintypes.BOOL,
+            ),
             "GetForegroundWindow": ([], handle),
             "TrackPopupMenu": (
                 [handle, uint, integer, integer, integer, handle, ctypes.c_void_p],
@@ -433,13 +680,19 @@ def _libraries() -> tuple[Any, Any]:
 
 
 __all__ = [
+    "FIRST_BUTTON_ID",
     "ICONS",
     "RUN_CHARACTERS",
     "RUN_KEY",
     "RUN_NAME",
     "RUN_TOO_LONG",
     "WindowsShell",
+    "button_ids",
+    "forget_login_entry",
     "login_command",
     "menu_rows",
+    "programs_running_from",
+    "runs_from",
+    "starts",
     "tip",
 ]
