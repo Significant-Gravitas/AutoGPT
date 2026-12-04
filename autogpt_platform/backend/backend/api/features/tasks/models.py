@@ -1,5 +1,6 @@
-"""What the tasks API and the new Home send. Names start with ``Task``,
-``Home`` or ``ExpertTask`` (never a bare ``Task``): see DESIGN section 7."""
+"""What the tasks API and the new Home send (``docs/engineering/tasks-and-home.md``,
+"The tasks API"). Names start with ``Task``, ``Home`` or ``ExpertTask``, never
+a bare ``Task``."""
 
 from datetime import datetime
 from typing import Any, Literal

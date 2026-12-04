@@ -5,7 +5,8 @@ reaches rows of the user it names. A write to a task is a compare-and-swap on
 ``version``: a writer that read an older version changes nothing, gets None
 back, and its events are not written. Links are stored by
 ``expert_task_links``, the email reads by ``expert_task_emails`` and what a
-task asks by ``expert_task_asks``, all served from here too, so
+task asks by ``expert_task_asks``, all served from here too (the Prisma
+inputs a write sends are built by ``expert_task_inputs``), so
 ``expert_tasks_db()`` has every task function whether it is this module or
 the DatabaseManager client.
 The copilot executor has no Prisma client and reaches them through it.
@@ -13,7 +14,6 @@ The copilot executor has no Prisma client and reaches them through it.
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any, cast
 
 import prisma.models
 import prisma.types
@@ -29,6 +29,7 @@ from backend.data.expert_task_emails import (
     record_task_emails_sent,
     sent_chat_message_since,
 )
+from backend.data.expert_task_inputs import changes_input, create_input, event_input
 from backend.data.expert_task_links import (
     find_task_by_link,
     link_task,
@@ -44,7 +45,6 @@ from backend.data.expert_task_models import (
     ExpertTaskEventDraft,
 )
 from backend.util.exceptions import NotAuthorizedError
-from backend.util.json import SafeJson
 
 __all__ = [
     "cancel_chat_tasks",
@@ -68,24 +68,6 @@ __all__ = [
 ]
 
 _OPEN = sorted(OPEN_STATUSES)
-# ExpertTaskChanges field -> column; the JSON columns take SafeJson.
-_COLUMNS = {
-    "title": "title",
-    "status": "status",
-    "steps": "steps",
-    "standing": "standing",
-    "waiting_on": "waitingOn",
-    "result": "result",
-    "next_step": "nextStep",
-    "last_sequence": "lastSequence",
-    "skipped_at": "skippedAt",
-    "seen_at": "seenAt",
-    "finished_at": "finishedAt",
-    "last_turn_at": "lastTurnAt",
-    "start_message_id": "startMessageId",
-    "start_sequence": "startSequence",
-}
-_JSON_FIELDS = frozenset({"steps", "result", "next_step"})
 
 
 async def create_expert_task(draft: ExpertTaskDraft) -> ExpertTask:
@@ -104,10 +86,10 @@ async def create_expert_task(draft: ExpertTaskDraft) -> ExpertTask:
             if draft.expert_id is not None:
                 await _require_own_expert(tx, draft.user_id, draft.expert_id)
             row = await prisma.models.ExpertTask.prisma(tx).create(
-                data=_create_input(draft)
+                data=create_input(draft)
             )
             await prisma.models.ExpertTaskEvent.prisma(tx).create(
-                data=_event_input(row.id, draft.user_id, created)
+                data=event_input(row.id, draft.user_id, created)
             )
     except UniqueViolationError:
         row = await prisma.models.ExpertTask.prisma().find_first(
@@ -196,13 +178,13 @@ async def update_expert_task(
     async with transaction() as tx:
         written = await prisma.models.ExpertTask.prisma(tx).update_many(
             where={"id": task_id, "userId": user_id, "version": expected_version},
-            data=_changes_input(changes),
+            data=changes_input(changes),
         )
         if written != 1:
             return None
         if events:
             await prisma.models.ExpertTaskEvent.prisma(tx).create_many(
-                data=[_event_input(task_id, user_id, event) for event in events]
+                data=[event_input(task_id, user_id, event) for event in events]
             )
         row = await prisma.models.ExpertTask.prisma(tx).find_unique(
             where={"id": task_id}
@@ -278,46 +260,3 @@ async def _require_own_expert(tx: Prisma, user_id: str, expert_id: str) -> None:
     )
     if expert is None:
         raise NotAuthorizedError(f"Expert {expert_id[:12]} is not this user's")
-
-
-def _create_input(draft: ExpertTaskDraft) -> prisma.types.ExpertTaskCreateInput:
-    return {
-        "userId": draft.user_id,
-        "sessionId": draft.session_id,
-        "expertId": draft.expert_id,
-        "fromSessionId": draft.from_session_id,
-        "startMessageId": draft.start_message_id,
-        "startSequence": draft.start_sequence,
-        "originRef": draft.origin_ref,
-        "title": draft.title,
-        "status": draft.status,
-        "origin": draft.origin,
-        "steps": SafeJson([step.model_dump() for step in draft.steps]),
-        "standing": draft.standing,
-        "waitingOn": draft.waiting_on,
-        "lastSequence": draft.last_sequence,
-    }
-
-
-def _changes_input(
-    changes: ExpertTaskChanges,
-) -> prisma.types.ExpertTaskUpdateManyMutationInput:
-    data: dict[str, Any] = {"version": {"increment": 1}}
-    for name, value in changes.model_dump(exclude_none=True, exclude={"clear"}).items():
-        data[_COLUMNS[name]] = SafeJson(value) if name in _JSON_FIELDS else value
-    for name in changes.clear:
-        data[_COLUMNS[name]] = SafeJson(None) if name in _JSON_FIELDS else None
-    return cast(prisma.types.ExpertTaskUpdateManyMutationInput, data)
-
-
-def _event_input(
-    task_id: str, user_id: str, event: ExpertTaskEventDraft
-) -> prisma.types.ExpertTaskEventCreateWithoutRelationsInput:
-    return {
-        "taskId": task_id,
-        "userId": user_id,
-        "kind": event.kind,
-        "level": event.level,
-        "turnId": event.turn_id,
-        "data": SafeJson(event.data),
-    }

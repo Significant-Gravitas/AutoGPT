@@ -121,8 +121,8 @@ def test_the_newest_message_and_the_current_step_survive_every_trim(
     assert len(text.encode()) <= max_bytes
     assert packet.turn.messages[-1].text.startswith("NEWEST")
     assert "NEWEST" in text
-    assert packet.current_step is not None
-    assert packet.current_step.number == done + 1
+    assert packet.record.window
+    assert packet.record.window[0].number == done + 1
     assert f"Step number {done + 1}" in text
 
 

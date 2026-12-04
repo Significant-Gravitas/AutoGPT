@@ -100,10 +100,6 @@ class TaskPacket(BaseModel):
     record: PacketRecord
     turn: TurnPart
 
-    @property
-    def current_step(self) -> PacketStep | None:
-        return self.record.window[0] if self.record.window else None
-
     def render(self) -> str:
         return "\n".join(render_record(self.record) + render_turn(self.turn))
 

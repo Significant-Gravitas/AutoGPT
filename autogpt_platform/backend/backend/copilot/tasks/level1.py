@@ -1,6 +1,6 @@
 """Level 1 of the keeper: a task's status from saved facts, no model.
 
-Rules, first match wins (DESIGN section 4):
+Rules, first match wins (``docs/engineering/tasks-and-home.md``, "The keeper"):
 
 1. the chat was archived (expert reset) -> CANCELLED;
 2. a question is open, an approval of the task waits, or a sign-in is asked
