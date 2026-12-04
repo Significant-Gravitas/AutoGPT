@@ -194,3 +194,27 @@ async def test_resuming_without_a_sandbox_id_is_refused(sandbox_stubs):
             execution_context=ExecutionContext(user_id="user-a"),
             pause_when_kept=False,
         )
+
+
+async def test_a_failed_install_still_reports_the_sandbox_id(sandbox_stubs):
+    """A retained sandbox that fails during install/setup stays identifiable:
+    the id is captured before those commands, so the error carries it."""
+    block = AtomCodeBlock()
+    failing_install = AsyncMock(return_value=AsyncMock(exit_code=1, stderr="no net"))
+    out = {}
+    with patch(f"{M}.run_sandbox_command", failing_install):
+        async for name, value in block.run(
+            block.Input(
+                e2b_credentials=TEST_E2B_CREDENTIALS_INPUT,
+                atomcode_credentials=TEST_ATOMCODE_CREDENTIALS_INPUT,
+                prompt="hi",
+                dispose_sandbox=False,
+            ),
+            e2b_credentials=AsyncMock(api_key=AsyncMock(get_secret_value=lambda: "k")),
+            atomcode_credentials=TEST_ATOMCODE_CREDENTIALS,
+            execution_context=ExecutionContext(user_id="user-a"),
+        ):
+            out[name] = value
+
+    assert "Failed to install AtomCode" in out["error"]
+    assert out["sandbox_id"] == "sb-new"
