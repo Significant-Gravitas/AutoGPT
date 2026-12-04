@@ -15,8 +15,10 @@ Rules, first match wins (DESIGN section 4):
 
 With nothing new in the chat, nothing changes: a second run of the same turn
 writes nothing. Steps take the Expert's to-do ticks forward only. Entering a
-status logs ``status_changed``; a task that needs the person and now waits on
-something else logs ``needs_you`` again, so the new ask has a date too.
+status logs ``status_changed``; a task that needs the person and is asked
+something new logs ``needs_you`` again, so the new ask has a date too: an
+approval parked this run, a question asked this run, or another kind of ask.
+Fewer approvals left to answer asks nothing new and logs nothing.
 """
 
 from collections.abc import Sequence
@@ -215,12 +217,25 @@ def _status_events(
 def _new_ask_events(
     facts: TaskFacts, decision: Level1Decision, turn_id: str | None
 ) -> list[ExpertTaskEventDraft]:
-    """A task that still needs the person, now for something else, is logged
-    as needing them again: the event dates the new ask, as entering the
-    status dates the first one."""
-    if decision.status != S.NEEDS_YOU or decision.waiting_on == facts.waiting_on:
+    """A task that still needs the person and is asked something new is
+    logged as needing them again: the event dates the new ask, as entering
+    the status dates the first one."""
+    if decision.status != S.NEEDS_YOU or not _asked_anew(facts, decision):
         return []
     return [_event("needs_you", turn_id, waiting_on=decision.waiting_on)]
+
+
+def _asked_anew(facts: TaskFacts, decision: Level1Decision) -> bool:
+    """Whether the ask holds something the one before did not. Approvals
+    come first, so one waiting now that was not parked this run was waiting
+    before: fewer left is not new. A question is new when asked this run or
+    when an approval hid it until now. Any other ask, when its words
+    change."""
+    if decision.reason == "approval":
+        return facts.new_approvals > 0
+    if decision.reason == "question":
+        return facts.rows.question_asked or facts.waiting_on != QUESTION
+    return decision.waiting_on != facts.waiting_on
 
 
 def _result(before: ExpertTaskResult | None, rows: RowFacts) -> ExpertTaskResult | None:

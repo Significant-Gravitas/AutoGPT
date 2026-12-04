@@ -195,7 +195,7 @@ async def test_an_account_waits_for_its_newest_task_up_to_the_longest_wait(
     assert due == ([first, second] if both_due else [])
 
 
-async def test_an_emailed_state_is_not_due_until_it_changes(user_id):
+async def test_an_emailed_state_is_not_due_until_the_task_is_asked_anew(user_id):
     task_id = await _task(user_id, S.NEEDS_YOU, waiting_on="The refund amount")
     [due] = await _due(user_id)
 
@@ -215,6 +215,24 @@ async def test_an_emailed_state_is_not_due_until_it_changes(user_id):
     [again] = await _due(user_id, asked + timedelta(minutes=11))
     assert again.task_id == task_id
     assert again.state_key != due.state_key
+
+
+async def test_a_state_that_changes_with_no_new_ask_is_not_told_again(user_id):
+    """Fewer approvals left to answer changes the words but asks nothing new
+    (level 1 logs no needs_you): the email told about this ask already."""
+    task_id = await _task(user_id, S.NEEDS_YOU, waiting_on="Your OK on 2 actions")
+    await _record(user_id, await _due(user_id))
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    await expert_tasks.update_expert_task(
+        task_id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(waiting_on="Your OK on 1 action"),
+        events=[],
+    )
+
+    assert await _due(user_id, datetime.now(UTC) + timedelta(minutes=11)) == []
 
 
 async def test_a_new_ask_waits_out_its_own_quiet_period_and_holds_the_account(

@@ -3,15 +3,17 @@ to be told about, the record that one was, and whether the person is chatting.
 
 A task is a candidate when it needs the person, or finished with a result they
 have not seen on Home, in a chat that is not archived, not skipped on Home
-since it entered that state, and no ``email_sent`` event since it entered the
-state names the state. A state is entered at the task's latest
-``status_changed`` or ``needs_you`` event, or its creation: level 1 logs
-``needs_you`` when a task starts needing the person and again each time it
-waits on something else, so a new ask has its own date and its own quiet
-period, lookback and skip. A seen mark or any other write does not move it.
-The state key is status plus what the task waits on, or plus the result's
-summary, as a fingerprint worked out in the query, so the reader and the
-writer of ``email_sent`` can never disagree on it.
+since it entered that state, and with no ``email_sent`` event since it entered
+the state. A state is entered at the task's latest ``status_changed`` or
+``needs_you`` event, or its creation: level 1 logs ``needs_you`` when a task
+starts needing the person and again each time it is asked something new (an
+approval parked, a question asked, another kind of ask), so a new ask has its
+own date and its own quiet period, lookback, skip and email. A change that
+asks nothing new (fewer approvals left), a seen mark or any other write does
+not move it, and is not told again. The state key is status plus what the
+task waits on, or plus the result's summary, as a fingerprint worked out in
+the query: the email is recorded only for the state its worker read, if that
+is still the task's current one.
 
 An account is due when its newest candidate entered its state a quiet period
 ago, or its oldest one has waited past the quiet period plus the longest wait:
@@ -67,7 +69,6 @@ WHERE t.status IN ('NEEDS_YOU', 'DONE')
   AND NOT EXISTS (
     SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" e
     WHERE e."taskId" = t.id AND e.kind = '{EMAIL_SENT}' AND e.seq > entry.seq
-      AND e.data->>'state_key' = {_STATE_KEY}
   )"""
 
 # $2 quiet_before, $3 waited_before, over one account's candidates.

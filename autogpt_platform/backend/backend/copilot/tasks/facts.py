@@ -1,11 +1,12 @@
 """The saved facts level 1 decides a task's status from.
 
 Two kinds: what this run's new rows say (``row_facts``, pure: to-do ticks,
-answered approvals, files written, a sign-in asked for, a pause), and what is
-stored elsewhere right now (``gather_facts``: approvals still waiting, the open
-question, whether the linked routine or follow-up is still set to run, the
-chat archived). Row facts only cover rows after the task's ``lastSequence``,
-so a run that fires twice sees nothing new the second time.
+answered approvals, cards parked, files written, a question or a sign-in
+asked for, a pause), and what is stored elsewhere right now
+(``gather_facts``: approvals still waiting, the open question, whether the
+linked routine or follow-up is still set to run, the chat archived). Row
+facts only cover rows after the task's ``lastSequence``, so a run that fires
+twice sees nothing new the second time.
 """
 
 import logging
@@ -17,7 +18,9 @@ from pydantic import BaseModel, Field
 
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks.signals import (
+    APPROVAL_TYPE,
     FILE_WRITTEN_TYPE,
+    QUESTION_TYPE,
     SIGN_IN_TYPES,
     ToolCall,
     is_typed_by_customer,
@@ -63,7 +66,10 @@ class RowFacts(BaseModel):
     """Any row after the task's reading point; with none, nothing happened."""
     latest_todo: list[ExpertTaskStep] | None = None
     held: list[HeldAnswer] = Field(default_factory=list)
+    parked: list[str] = Field(default_factory=list)
+    """Review ids of the approval cards parked in these rows."""
     files: list[ExpertTaskFile] = Field(default_factory=list)
+    question_asked: bool = False
     sign_in_needed: bool = False
     pause: str | None = None
     """The pause marker's words, when the turn paused."""
@@ -77,6 +83,8 @@ class TaskFacts(BaseModel):
     archived: bool
     question_open: bool
     waiting_approvals: int
+    new_approvals: int = 0
+    """Of the waiting approvals, those parked in this run's rows."""
     scheduled: bool
     status: ExpertTaskStatus
     steps: list[ExpertTaskStep]
@@ -97,18 +105,21 @@ async def gather_facts(
     *waiting_review_ids* are the chat's approval cards still waiting."""
     links = await expert_tasks_db().list_task_links(task.id, task.user_id)
     approvals = {link.ref_id for link in links if link.kind == "approval"}
+    waiting = approvals & waiting_review_ids
+    rows = row_facts(read.rows, after_sequence=task.last_sequence)
     return TaskFacts(
         outcome=outcome,
         paused=paused,
         archived=read.session.archived_at is not None,
         question_open=read.question_open,
-        waiting_approvals=len(approvals & waiting_review_ids),
+        waiting_approvals=len(waiting),
+        new_approvals=len(waiting.intersection(rows.parked)),
         scheduled=await still_scheduled(task.user_id, links),
         status=task.status,
         steps=task.steps,
         result=task.result,
         waiting_on=task.waiting_on,
-        rows=row_facts(read.rows, after_sequence=task.last_sequence),
+        rows=rows,
     )
 
 
@@ -122,7 +133,11 @@ def row_facts(rows: Sequence[ChatMessage], *, after_sequence: int) -> RowFacts:
         fresh=True,
         latest_todo=latest_todo(calls),
         held=[answer for row in new if (answer := _held_answer(row)) is not None],
+        parked=_parked(calls),
         files=_files(calls),
+        question_asked=any(
+            call.result_type == QUESTION_TYPE and call.went_through for call in calls
+        ),
         sign_in_needed=_sign_in_needed(new, calls),
         pause=pauses[-1].summary if pauses else None,
     )
@@ -163,6 +178,16 @@ def _held_answer(row: ChatMessage) -> HeldAnswer | None:
         outcome=held["outcome"],
         succeeded=succeeded if isinstance(succeeded, bool) else None,
     )
+
+
+def _parked(calls: Sequence[ToolCall]) -> list[str]:
+    return [
+        review_id
+        for call in calls
+        if call.result_type == APPROVAL_TYPE
+        and isinstance(review_id := (call.result or {}).get("review_id"), str)
+        and review_id
+    ]
 
 
 def _files(calls: Sequence[ToolCall]) -> list[ExpertTaskFile]:

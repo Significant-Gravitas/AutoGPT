@@ -322,13 +322,16 @@ def test_answers_and_step_moves_are_logged():
 @pytest.mark.parametrize(
     "facts, waiting_on",
     [
-        ({"waiting_approvals": 2}, "Your OK on 2 actions"),
+        ({"waiting_approvals": 2, "new_approvals": 1}, "Your OK on 2 actions"),
         ({"question_open": True}, "Your answer"),
+        ({"rows": {"sign_in_needed": True}}, "You to connect an account"),
     ],
 )
 def test_a_new_ask_while_the_task_needs_you_is_logged_as_needing_you(facts, waiting_on):
-    """What the task waits on changed with no new status: the needs_you event
-    dates the new ask, so Otto's email tells it after its own quiet period."""
+    """Something new is asked with no new status (another approval parked, a
+    question an approval hid until now, another kind of ask): the needs_you
+    event dates the new ask, so Otto's email tells it after its own quiet
+    period."""
     task_facts = _facts(status=S.NEEDS_YOU, waiting_on="Your OK on 1 action", **facts)
     decision = derive(task_facts)
     assert decision is not None
@@ -342,13 +345,46 @@ def test_a_new_ask_while_the_task_needs_you_is_logged_as_needing_you(facts, wait
     assert events[0].data == {"waiting_on": waiting_on}
 
 
-def test_the_same_ask_again_is_not_logged_again():
-    facts = _facts(
-        status=S.NEEDS_YOU, waiting_on="Your OK on 1 action", waiting_approvals=1
-    )
-    decision = derive(facts)
+@pytest.mark.parametrize(
+    "before, facts",
+    [
+        ("Your OK on 1 action", {"waiting_approvals": 1, "new_approvals": 1}),
+        ("Your answer", {"question_open": True, "rows": {"question_asked": True}}),
+    ],
+)
+def test_the_same_ask_made_anew_in_one_turn_is_logged_again(before, facts):
+    """An approval answered and another parked, or a question answered and
+    another asked, in one turn: the words are the same, the ask is new."""
+    task_facts = _facts(status=S.NEEDS_YOU, waiting_on=before, **facts)
+    decision = derive(task_facts)
     assert decision is not None
 
-    _, events = task_changes(facts, decision, turn_id="t", last_sequence=5, now=NOW)
+    changes, events = task_changes(
+        task_facts, decision, turn_id="t", last_sequence=5, now=NOW
+    )
 
-    assert events == []
+    assert changes.waiting_on is None
+    assert [e.kind for e in events] == ["needs_you", "keeper_decision"]
+    assert events[0].data == {"waiting_on": before}
+
+
+@pytest.mark.parametrize(
+    "before, facts",
+    [
+        ("Your OK on 1 action", {"waiting_approvals": 1}),
+        ("Your OK on 2 actions", {"waiting_approvals": 1}),
+        ("Your answer", {"question_open": True}),
+    ],
+)
+def test_the_same_or_a_smaller_ask_is_not_logged_again(before, facts):
+    """Nothing new to ask: the same ask still open, or fewer approvals left
+    to answer. The person was told all of it already."""
+    task_facts = _facts(status=S.NEEDS_YOU, waiting_on=before, **facts)
+    decision = derive(task_facts)
+    assert decision is not None
+
+    _, events = task_changes(
+        task_facts, decision, turn_id="t", last_sequence=5, now=NOW
+    )
+
+    assert "needs_you" not in [e.kind for e in events]
