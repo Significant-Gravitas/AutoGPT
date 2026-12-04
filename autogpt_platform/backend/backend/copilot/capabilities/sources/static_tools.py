@@ -32,6 +32,8 @@ EAGER_CORE: frozenset[str] = frozenset(
         "run_agent",
         "find_library_agent",
         "ask_question",
+        # A presentation tool: Otto would never go searching for one.
+        "render_ui",
         "web_search",
         "web_fetch",
         # The three go together: read and write take a file id or path that
@@ -50,6 +52,9 @@ EAGER_CORE: frozenset[str] = frozenset(
         # and a deferred tool named directly is refused. Eager, the screen
         # goes on in one call instead of a find/run round trip every turn.
         "start_desktop",
+        # The computer note names it next to ``start_desktop``, for the same
+        # reason.
+        "desktop_browser",
         # The refusal the building gate prints tells the model to call
         # ``enter_agent_building_mode``, which a deferred tool named directly
         # refuses — the same bind ``start_desktop`` was in.
@@ -63,6 +68,10 @@ EAGER_CORE: frozenset[str] = frozenset(
         # the card it exists to open is unreachable, and so is the
         # ``run_capability`` that would reach it.
         "expert_onboarding",
+        # Both open a chat card, and a deferred tool renders as a generic
+        # tool row instead of its card.
+        "request_work_check",
+        "flag_mistake",
     }
 )
 

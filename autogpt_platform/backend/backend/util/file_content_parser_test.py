@@ -7,6 +7,7 @@ import zipfile
 from unittest.mock import patch
 
 import pytest
+import yaml
 
 from backend.util import file_content_parser
 from backend.util.file_content_parser import (
@@ -303,6 +304,13 @@ class TestParseYaml:
     def test_scalar_stays_as_string(self):
         result = parse_file_content("hello world", "yaml")
         assert result == "hello world"
+
+    def test_malformed_yaml_scalar(self, malformed_yaml_scalar: str) -> None:
+        assert (
+            parse_file_content(malformed_yaml_scalar, "yaml") == malformed_yaml_scalar
+        )
+        with pytest.raises(yaml.YAMLError, match="YAML file"):
+            parse_file_content(malformed_yaml_scalar, "yaml", strict=True)
 
     def test_invalid_yaml_fallback(self):
         content = ":\n  :\n    invalid: - -"
@@ -671,19 +679,19 @@ class TestXlsxUnpackedSize:
 
 
 # ---------------------------------------------------------------------------
-# CSV sniffer fallback
+# Fallback delimiter
 # ---------------------------------------------------------------------------
 
 
-class TestCsvSnifferFallback:
+class TestFallbackDelimiter:
     def test_tab_delimited_with_csv_format(self):
-        """Tab-delimited content parsed as csv should use sniffer fallback."""
+        """Tab-delimited content parsed as csv uses the fallback delimiter."""
         content = "Name\tScore\nAlice\t90\nBob\t85"
         result = parse_file_content(content, "csv")
         assert result == [["Name", "Score"], ["Alice", "90"], ["Bob", "85"]]
 
-    def test_sniffer_failure_returns_content(self):
-        """When sniffer fails, single-column falls back to raw content."""
+    def test_no_fallback_delimiter_returns_content(self):
+        """Single-column content with no other delimiter stays raw content."""
         content = "Name\nAlice\nBob"
         result = parse_file_content(content, "csv")
         assert result == content

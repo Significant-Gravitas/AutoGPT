@@ -26,6 +26,7 @@ from backend.util import service as service_module
 from backend.util import service_rpc_models_test_support as rpc_models
 from backend.util import tracing
 from backend.util.exceptions import (
+    ConflictError,
     DatabaseError,
     ExpertLimitExceededError,
     ExpertNotFoundError,
@@ -41,6 +42,7 @@ from backend.util.service import (
     HTTPClientError,
     HTTPServerError,
     RemoteCallError,
+    UnhealthyServiceError,
     _build_return_adapter,
     _usable_adapter,
     endpoint_to_async,
@@ -168,31 +170,63 @@ class ServiceTestClient(AppServiceClient):
     list_records = endpoint_to_async(ServiceTest.list_records)
 
 
+@pytest.fixture(scope="module")
+def running_service_test(server):
+    """One ``ServiceTest`` process for the tests that only call it.
+
+    Each start is a cold process launch of several seconds, and none of these
+    tests stops or restarts the service. Only
+    ``test_service_with_runtime_error_retries`` calls ``failing_add``, whose
+    fail count lives in this process.
+    """
+    with ServiceTest():
+        yield
+
+
 @pytest.mark.asyncio
-async def test_rpc_resolves_future_annotations_for_request_and_return(server):
+async def test_rpc_resolves_future_annotations_for_request_and_return(
+    running_service_test,
+):
     """A model-valued argument and a ``Model | None`` return declared with
     string annotations in another module must round-trip as models, not
     raw dicts, and ``None`` must survive."""
-    with ServiceTest():
-        client = get_service_client(ServiceTestClient)
-        echoed = await client.echo_record(rpc_models.SampleRecord(id="r1", count=2))
-        assert isinstance(echoed, rpc_models.SampleRecord)
-        assert echoed.count == 3
-        assert await client.echo_record(rpc_models.SampleRecord(id="missing")) is None
-        listed = await client.list_records(["a", "b"])
-        assert [r.id for r in listed] == ["a", "b"]
-        assert all(isinstance(r, rpc_models.SampleRecord) for r in listed)
+    client = get_service_client(ServiceTestClient)
+    echoed = await client.echo_record(rpc_models.SampleRecord(id="r1", count=2))
+    assert isinstance(echoed, rpc_models.SampleRecord)
+    assert echoed.count == 3
+    assert await client.echo_record(rpc_models.SampleRecord(id="missing")) is None
+    listed = await client.list_records(["a", "b"])
+    assert [r.id for r in listed] == ["a", "b"]
+    assert all(isinstance(r, rpc_models.SampleRecord) for r in listed)
 
 
 @pytest.mark.asyncio
-async def test_service_creation(server):
-    with ServiceTest():
-        client = get_service_client(ServiceTestClient)
-        assert client.add(5, 3) == 8
-        assert client.subtract(10, 4) == 6
-        assert client.fun_with_async(5, 3) == 8
-        assert await client.add_async(5, 3) == 8
-        assert await client.subtract_async(10, 4) == 6
+async def test_service_creation(running_service_test):
+    client = get_service_client(ServiceTestClient)
+    assert client.add(5, 3) == 8
+    assert client.subtract(10, 4) == 6
+    assert client.fun_with_async(5, 3) == 8
+    assert await client.add_async(5, 3) == 8
+    assert await client.subtract_async(10, 4) == 6
+
+
+def test_a_failed_health_check_is_a_503_logged_once(caplog):
+    """A 503, not the 400 every ``ValueError`` gets; and the error, which logs
+    itself when raised, is not logged again by the handler."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.get("/health_check")
+    async def health_check():
+        raise UnhealthyServiceError("Database is not connected", log=False)
+
+    with contextlib.closing(TestClient(app, raise_server_exceptions=False)) as raw:
+        with caplog.at_level(logging.WARNING, logger=service_module.logger.name):
+            response = raw.get("/health_check")
+
+    assert response.status_code == 503
+    assert response.json()["type"] == "UnhealthyServiceError"
+    assert [r for r in caplog.records if r.name == service_module.logger.name] == []
 
 
 def test_expert_lookup_errors_preserve_rpc_status_and_type():
@@ -234,6 +268,33 @@ def test_expert_lookup_errors_preserve_rpc_status_and_type():
         client._handle_call_method_response(
             response=missing_tenancy_response,
             method_name="resolve_private_expert_tenancy",
+        )
+
+
+def test_a_conflict_is_answered_as_a_409_not_a_server_error():
+    """A conflict is the caller's to resolve, as a 409. Left to the catch-all
+    it was a 500: logged as an error, and the server dropped the connection
+    after it, which failed the caller's next call on that pooled connection."""
+    app = FastAPI()
+    AppService._register_exception_handlers(app)
+
+    @app.post("/add_graph_execution_schedule")
+    def add_graph_execution_schedule():
+        raise ConflictError("Taken")
+
+    response = TestClient(app, raise_server_exceptions=False).post(
+        "/add_graph_execution_schedule"
+    )
+
+    assert response.status_code == 409
+    assert response.json()["type"] == "ConflictError"
+    client = cast(
+        _SupportsHandleCallMethodResponse,
+        get_service_client(ServiceTestClient, request_retry=False),
+    )
+    with pytest.raises(ConflictError, match="Taken"):
+        client._handle_call_method_response(
+            response=response, method_name="add_graph_execution_schedule"
         )
 
 
@@ -485,26 +546,24 @@ def test_cached_property_behavior():
     assert resource1 != resource3
 
 
-def test_service_with_runtime_error_retries(server):
+def test_service_with_runtime_error_retries(running_service_test):
     """Test a real service method that throws RuntimeError and gets retried"""
-    with ServiceTest():
-        # Get client with retry enabled
-        client = get_service_client(ServiceTestClient, request_retry=True)
+    # Get client with retry enabled
+    client = get_service_client(ServiceTestClient, request_retry=True)
 
-        # This should succeed after retries (fails 2 times, succeeds on 3rd try)
-        result = client.failing_add(5, 3)
-        assert result == 8
+    # This should succeed after retries (fails 2 times, succeeds on 3rd try)
+    result = client.failing_add(5, 3)
+    assert result == 8
 
 
-def test_service_no_retry_when_disabled(server):
+def test_service_no_retry_when_disabled(running_service_test):
     """Test that retry doesn't happen when disabled"""
-    with ServiceTest():
-        # Get client with retry disabled
-        client = get_service_client(ServiceTestClient, request_retry=False)
+    # Get client with retry disabled
+    client = get_service_client(ServiceTestClient, request_retry=False)
 
-        # This should fail immediately without retry
-        with pytest.raises(RuntimeError, match="Intended error for testing"):
-            client.always_failing_add(5, 3)
+    # This should fail immediately without retry
+    with pytest.raises(RuntimeError, match="Intended error for testing"):
+        client.always_failing_add(5, 3)
 
 
 class TestHTTPErrorRetryBehavior:
@@ -1659,12 +1718,14 @@ _RETRIED_SHARED_ERRORS = {
     "WebhookSetupUnavailableError",
 }
 _ANSWERED_AT_ONCE_SHARED_ERRORS = {
+    "BlockDisabledError",
     "BlockError",
     "BlockExecutionError",
     "BlockInputError",
     "BlockOutputError",
     "BlockUnknownError",
     "ConflictError",
+    "CredentialsExpiredError",
     "DuplicateChatMessageError",
     "EmailUndeliverableError",
     "ExpertLimitExceededError",
@@ -1674,6 +1735,7 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
     "ExpertTemplateNotFoundError",
     "ExpertWriteNotReadableError",
     "GraphActivationError",
+    "GraphInUseError",
     "GraphNotAccessibleError",
     "GraphNotFoundError",
     "GraphNotInLibraryError",
@@ -1692,6 +1754,8 @@ _ANSWERED_AT_ONCE_SHARED_ERRORS = {
     "RaisedExpertLifetimeLimitExceededError",
     "RoutineNotFoundError",
     "RoutineUnansweredAsksError",
+    "ScheduleLimitError",
+    "SchedulerUnavailableError",
     "SharedCredentialsRefusedError",
     "UserBannedError",
     "UserPaywalledError",

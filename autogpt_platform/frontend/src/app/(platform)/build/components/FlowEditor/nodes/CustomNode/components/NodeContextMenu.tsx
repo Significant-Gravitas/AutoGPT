@@ -44,7 +44,7 @@ export const NodeContextMenu = ({ nodeId, subGraphID }: Props) => {
 
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger className="py-2">
+      <DropdownMenuTrigger className="py-2" aria-label="Block actions">
         <Icon icon={MoreVerticalIcon} size={16} />
       </DropdownMenuTrigger>
       <SecondaryDropdownMenuContent side="right" align="start">

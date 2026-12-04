@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 export type Breakpoint = "base" | "sm" | "md" | "lg" | "xl" | "2xl";
 
@@ -12,32 +12,29 @@ const breakpoints: Record<Breakpoint, number> = {
   "2xl": 1536,
 };
 
+function getBreakpoint(width: number): Breakpoint {
+  if (width < breakpoints.sm) return "base";
+  if (width < breakpoints.md) return "sm";
+  if (width < breakpoints.lg) return "md";
+  if (width < breakpoints.xl) return "lg";
+  if (width < breakpoints["2xl"]) return "xl";
+  return "2xl";
+}
+
+function subscribe(onResize: () => void) {
+  window.addEventListener("resize", onResize);
+  return () => window.removeEventListener("resize", onResize);
+}
+
+// The server can't measure the screen, so it renders for a large one and a
+// page takes the real breakpoint once it hydrates. Anything mounted after
+// that starts on the real one.
 export function useBreakpoint(): Breakpoint {
-  const [breakpoint, setBreakpoint] = useState<Breakpoint>("lg");
-
-  useEffect(() => {
-    const getBreakpoint = () => {
-      const width = window.innerWidth;
-      if (width < breakpoints.sm) return "base";
-      if (width < breakpoints.md) return "sm";
-      if (width < breakpoints.lg) return "md";
-      if (width < breakpoints.xl) return "lg";
-      if (width < breakpoints["2xl"]) return "xl";
-      return "2xl";
-    };
-
-    const handleResize = () => {
-      const current = getBreakpoint();
-      setBreakpoint(current);
-    };
-
-    window.addEventListener("resize", handleResize);
-    handleResize(); // initial call
-
-    return () => window.removeEventListener("resize", handleResize);
-  }, []);
-
-  return breakpoint;
+  return useSyncExternalStore(
+    subscribe,
+    () => getBreakpoint(window.innerWidth),
+    () => "lg",
+  );
 }
 
 export function isLargeScreen(bp: Breakpoint) {

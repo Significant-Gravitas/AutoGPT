@@ -14,6 +14,7 @@ from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
+from e2b import SandboxState
 from e2b_code_interpreter.constants import DEFAULT_TIMEOUT as RUN_CODE_TIMEOUT
 from pydantic import SecretStr
 
@@ -337,6 +338,37 @@ class TestExecuteCodeWritesFiles:
         }
 
 
+class TestExecuteCodeTrustsTheProxyCA:
+    async def test_the_kernel_gets_the_ca_paths_and_the_callers_envs_win(self):
+        block = ExecuteCodeBlock()
+        execution = MagicMock(error=None, results=[], text="")
+        execution.logs.stdout, execution.logs.stderr = [], []
+        sandbox = MagicMock(sandbox_id="sb")
+        sandbox.run_code = AsyncMock(return_value=execution)
+        trust = {"REQUESTS_CA_BUNDLE": "/ca/bundle.pem", "SSL_CERT_FILE": "/ca/b"}
+        with (
+            patch(
+                "backend.blocks.code_executor.create_sandbox",
+                AsyncMock(return_value=sandbox),
+            ),
+            patch(
+                "backend.blocks.code_executor.proxy_trust_envs",
+                AsyncMock(return_value=trust),
+            ),
+        ):
+            await block.execute_code(
+                api_key="k",
+                code="print(1)",
+                language=ProgrammingLanguage.PYTHON,
+                envs={"SSL_CERT_FILE": "/mine.pem"},
+            )
+
+        assert sandbox.run_code.await_args.kwargs["envs"] == {
+            "REQUESTS_CA_BUNDLE": "/ca/bundle.pem",
+            "SSL_CERT_FILE": "/mine.pem",
+        }
+
+
 class TestCodeSandboxClass:
     """``run_code`` is bounded only on ``OutputLimitedCodeSandbox``."""
 
@@ -437,6 +469,90 @@ class TestConnectToExistingSandbox:
         theirs.kill.assert_not_awaited()
         hold.assert_not_awaited()
         by_id.pause.assert_not_awaited()
+
+    async def test_the_users_own_box_of_another_kind_is_refused(self):
+        """A code step continues the boxes the code sandbox blocks make, not a
+        box the same user has from another block."""
+        block = ExecuteCodeStepBlock()
+        context = ExecutionContext(user_id="user-a", graph_exec_id="gexec-1")
+        claude_box = self._sandbox(
+            {
+                "service": "autogpt-platform",
+                "autogpt_owner": "user:user-a",
+                "autogpt_kind": "claude_code",
+                "autogpt_source": "block",
+                "autogpt_env": "dev",
+                "autogpt_user": "user-a",
+            }
+        )
+        with (
+            patch("backend.blocks.code_executor.AsyncSandbox") as cls,
+            patch("backend.blocks.code_executor.hold_sandbox", AsyncMock()) as hold,
+            patch(
+                "backend.blocks.code_executor.release_sandbox", AsyncMock()
+            ) as release,
+            patch(
+                "backend.blocks.code_executor.connect_sandbox", AsyncMock()
+            ) as connect,
+        ):
+            self._sdk(cls, claude_box)
+            with pytest.raises(PermissionError, match="not a code sandbox"):
+                await block.execute_code(
+                    api_key="k",
+                    code="print(1)",
+                    language=ProgrammingLanguage.PYTHON,
+                    sandbox_id="sb-claude",
+                    dispose_sandbox=False,
+                    pause_when_kept=True,
+                    execution_context=context,
+                )
+        # Refused before the box is counted as held, so nothing pauses it.
+        hold.assert_not_awaited()
+        release.assert_not_awaited()
+        connect.assert_not_awaited()
+        claude_box.run_code.assert_not_awaited()
+
+    async def test_the_users_own_code_box_is_reconnected(self):
+        block = ExecuteCodeStepBlock()
+        context = ExecutionContext(user_id="user-a", graph_exec_id="gexec-1")
+        code_box = self._sandbox(
+            {
+                "service": "autogpt-platform",
+                "autogpt_owner": "user:user-a",
+                "autogpt_kind": "code",
+                "autogpt_source": "block",
+                "autogpt_env": "dev",
+                "autogpt_user": "user-a",
+            }
+        )
+        code_box.sandbox_id = "sb-code"
+        code_box.run_code = AsyncMock(
+            return_value=MagicMock(
+                error=None,
+                results=[],
+                text="1",
+                logs=MagicMock(stdout=["1\n"], stderr=[]),
+            )
+        )
+        with (
+            patch("backend.blocks.code_executor.AsyncSandbox") as cls,
+            patch(
+                "backend.blocks.code_executor.connect_sandbox",
+                AsyncMock(return_value=code_box),
+            ) as connect,
+        ):
+            self._sdk(cls, code_box)
+            *_, sandbox_id, _ = await block.execute_code(
+                api_key="k",
+                code="print(1)",
+                language=ProgrammingLanguage.PYTHON,
+                sandbox_id="sb-code",
+                dispose_sandbox=False,
+                execution_context=context,
+            )
+        connect.assert_awaited_once()
+        code_box.run_code.assert_awaited_once()
+        assert sandbox_id == "sb-code"
 
     async def test_step_block_hands_the_caller_to_the_ownership_check(self):
         """The step block always reconnects by id, so without the caller's
@@ -584,15 +700,7 @@ class TestKeptSandbox:
         """Another run returning during the connect must not pause the box
         under this one, and the box must outlive ``run_code``'s own limit."""
         context = _execution_context()
-        user = context.user_id
-        stamp = {
-            "service": "autogpt-platform",
-            "autogpt_owner": f"user:{user}",
-            "autogpt_kind": "code",
-            "autogpt_source": "block",
-            "autogpt_env": "dev",
-            "autogpt_user": user,
-        }
+        stamp = _block_stamp(context.user_id)
         box = _executed_box("sb-mine")
         order: list[str] = []
         hold = AsyncMock(side_effect=lambda *_: order.append("hold"))
@@ -626,6 +734,44 @@ class TestKeptSandbox:
         assert release.await_args_list == [
             call("sb-mine", box if connects else None, api_key="k")
         ]
+
+    @pytest.mark.parametrize(
+        "pause_when_kept, state, resumes",
+        [
+            (True, SandboxState.RUNNING, True),
+            (False, SandboxState.RUNNING, False),
+            (False, SandboxState.PAUSED, True),
+        ],
+        ids=["held-running", "unheld-running", "unheld-paused"],
+    )
+    async def test_a_connect_that_may_wake_the_box_waits_for_a_place(
+        self, pause_when_kept, state, resumes
+    ):
+        """Another run's release can pause a box read as running before this
+        run holds it, so only an unheld connect to a running box skips the
+        running-box limits."""
+        context = _execution_context()
+        stamp = _block_stamp(context.user_id)
+        m = "backend.blocks.code_executor"
+        connect = AsyncMock(return_value=_executed_box("sb-mine"))
+        with (
+            patch(f"{m}.AsyncSandbox") as cls,
+            patch(f"{m}.connect_sandbox", connect),
+            patch(f"{m}.hold_sandbox", AsyncMock()),
+            patch(f"{m}.release_sandbox", AsyncMock()),
+        ):
+            cls.get_info = AsyncMock(
+                return_value=MagicMock(metadata=stamp, state=state)
+            )
+            await ExecuteCodeStepBlock().execute_code(
+                api_key="k",
+                code="1",
+                language=ProgrammingLanguage.PYTHON,
+                sandbox_id="sb-mine",
+                pause_when_kept=pause_when_kept,
+                execution_context=context,
+            )
+        assert connect.await_args.kwargs["resumes"] is resumes
 
     @pytest.mark.parametrize(
         "block_cls, fields",
@@ -711,3 +857,15 @@ class TestKeptSandbox:
                 pass
         assert execute.await_args.kwargs.get("dispose_sandbox", False) is False
         assert execute.await_args.kwargs["pause_when_kept"] is True
+
+
+def _block_stamp(user: str) -> dict[str, str]:
+    """The metadata a code block's box carries for *user*."""
+    return {
+        "service": "autogpt-platform",
+        "autogpt_owner": f"user:{user}",
+        "autogpt_kind": "code",
+        "autogpt_source": "block",
+        "autogpt_env": "dev",
+        "autogpt_user": user,
+    }

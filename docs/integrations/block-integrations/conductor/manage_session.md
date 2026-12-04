@@ -1,7 +1,16 @@
+---
+description: Rename, cancel or archive a Conductor agent session.
+layout:
+  description:
+    visible: false
+---
+
 # Conductor Manage Session
 <!-- MANUAL: file_description -->
 Renames, cancels or archives a Conductor agent session. Requires your own Conductor API key, created at [app.conductor.build/users/api-keys](https://app.conductor.build/users/api-keys) and added through AutoGPT’s credentials UI. Select that credential for each Conductor block; no server-wide default key is used.
 <!-- END MANUAL -->
+
+[Conductor on AutoGPT](https://agpt.co/integrations/conductor/)
 
 ## Conductor Manage Session
 

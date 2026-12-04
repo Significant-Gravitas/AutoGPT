@@ -3,6 +3,7 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { globalRegistry } from "@/components/contextual/OutputRenderers";
 import { codeRenderer } from "@/components/contextual/OutputRenderers/renderers/CodeRenderer";
+import { SandboxedHtmlFrame } from "@/components/contextual/SandboxedHtmlFrame/SandboxedHtmlFrame";
 import { Suspense, useState } from "react";
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import type { ArtifactRef } from "../../../store";
@@ -42,10 +43,10 @@ function ArtifactContentLoader({
         role="alert"
         className="flex flex-col items-center justify-center gap-3 p-8 text-center"
       >
-        <Text variant="body-tight" as="p" tone="muted">
+        <Text variant="body" leading="5" as="p" tone="muted">
           Failed to load content
         </Text>
-        <Text variant="small-tight" as="p" tone="subtle">
+        <Text variant="small" leading="4" as="p" tone="subtle">
           {error}
         </Text>
         <button
@@ -55,7 +56,9 @@ function ArtifactContentLoader({
         >
           <Text
             as="span"
-            variant="small-medium-tight"
+            variant="small"
+            weight="medium"
+            leading="4"
             tone="body"
             className="block"
           >
@@ -72,6 +75,7 @@ function ArtifactContentLoader({
         artifactID={artifact.id}
         artifactTitle={artifact.title}
         artifactType={classification.type}
+        content={content}
       >
         <ArtifactRenderer
           artifact={artifact}
@@ -104,7 +108,7 @@ function ArtifactImage({ src, alt }: { src: string; alt: string }) {
         role="alert"
         className="flex flex-col items-center justify-center gap-3 p-8 text-center"
       >
-        <Text variant="body-tight" as="p" tone="muted">
+        <Text variant="body" leading="5" as="p" tone="muted">
           Failed to load image
         </Text>
         <button
@@ -118,7 +122,9 @@ function ArtifactImage({ src, alt }: { src: string; alt: string }) {
         >
           <Text
             as="span"
-            variant="small-medium-tight"
+            variant="small"
+            weight="medium"
+            leading="4"
             tone="body"
             className="block"
           >
@@ -160,7 +166,7 @@ function ArtifactVideo({ src }: { src: string }) {
         role="alert"
         className="flex flex-col items-center justify-center gap-3 p-8 text-center"
       >
-        <Text variant="body-tight" as="p" tone="muted">
+        <Text variant="body" leading="5" as="p" tone="muted">
           Failed to load video
         </Text>
         <button
@@ -174,7 +180,9 @@ function ArtifactVideo({ src }: { src: string }) {
         >
           <Text
             as="span"
-            variant="small-medium-tight"
+            variant="small"
+            weight="medium"
+            leading="4"
             tone="body"
             className="block"
           >
@@ -249,7 +257,9 @@ function ArtifactRenderer({
     return (
       <div className="p-4">
         <Text
-          variant="body-mono-tight"
+          variant="body"
+          mono
+          leading="5"
           as="pre"
           tone="emphasis"
           className="break-words whitespace-pre-wrap"
@@ -268,9 +278,8 @@ function ArtifactRenderer({
       tailwindScript + FRAGMENT_LINK_INTERCEPTOR_SCRIPT,
     );
     return (
-      <iframe
-        sandbox="allow-scripts"
-        srcDoc={wrapped}
+      <SandboxedHtmlFrame
+        html={wrapped}
         className="h-full w-full border-0"
         title={artifact.title}
       />
@@ -347,7 +356,9 @@ function ArtifactRenderer({
   return (
     <div className="p-4">
       <Text
-        variant="body-mono-tight"
+        variant="body"
+        mono
+        leading="5"
         as="pre"
         tone="emphasis"
         className="break-words whitespace-pre-wrap"

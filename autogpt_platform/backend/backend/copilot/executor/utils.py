@@ -135,6 +135,17 @@ def get_session_lock_key(session_id: str) -> str:
     return f"copilot:session:{session_id}:lock"
 
 
+# Outlasts any wait on it: a Stop's hold ends within seconds.
+SESSION_RELEASED_TTL_SECONDS = 60
+
+
+def get_session_released_key(session_id: str) -> str:
+    """Redis key naming the last turn an executor let go of for this chat. The
+    lock key is no such signal: completing a turn deletes it while the pod
+    still holds the chat, and a later turn sent to that pod is dropped."""
+    return f"copilot:session:{session_id}:released"
+
+
 # CoPilot operations can include extended thinking and agent generation
 # which may take several hours to complete. Matches the pod's
 # terminationGracePeriodSeconds in the helm chart so a rolling deploy can let
@@ -573,8 +584,13 @@ async def schedule_turn(
 
     if user_id:
         inflight_cap = get_inflight_turn_limit()
-        if await count_inflight_turns(user_id) >= inflight_cap:
-            raise ConcurrentTurnLimitError(inflight_turn_limit_message(inflight_cap))
+        inflight = await count_inflight_turns(user_id)
+        if inflight >= inflight_cap:
+            raise ConcurrentTurnLimitError(
+                inflight_turn_limit_message(inflight_cap),
+                cap=inflight_cap,
+                used=inflight,
+            )
 
     capacity = get_delegated_turn_limit() if delegated else get_inflight_turn_limit()
     async with acquire_turn_slot(user_id, session_id, capacity=capacity) as slot:
@@ -791,8 +807,11 @@ async def queue_spawned_turn(
     from backend.copilot.turn_queue import count_inflight_turns, enqueue_turn
 
     inflight_cap = get_inflight_turn_limit()
-    if await count_inflight_turns(user_id) >= inflight_cap:
-        raise ConcurrentTurnLimitError(inflight_turn_limit_message(inflight_cap))
+    inflight = await count_inflight_turns(user_id)
+    if inflight >= inflight_cap:
+        raise ConcurrentTurnLimitError(
+            inflight_turn_limit_message(inflight_cap), cap=inflight_cap, used=inflight
+        )
     envelope = await _admitted_turn_envelope(
         str(uuid4()), session_id, user_id, permissions, spawn
     )
@@ -876,8 +895,8 @@ def _narrow_permissions(
     if permissions is None:
         return narrowed
     providers, providers_exclude = permissions.flattened_providers()
-    # The caller's ``_parent`` is dropped on purpose: it belongs to the
-    # spawner's turn, and the envelope is already the narrower bound.
+    # The caller's ``_parent`` is dropped on purpose: the envelope bounds the
+    # tools, and the block and provider ceilings are written out below.
     #
     # ``tools_exclude`` is carried, never hardcoded: an empty envelope encodes
     # deny-all as a blacklist of every tool, and forcing ``False`` here would
@@ -888,6 +907,7 @@ def _narrow_permissions(
         tools_exclude=narrowed.tools_exclude,
         blocks=permissions.blocks,
         blocks_exclude=permissions.blocks_exclude,
+        block_ceilings=permissions.block_ceilings,
         # The effective ceiling, parents included: this instance crosses the
         # queue, where ``_parent`` does not.
         providers=providers,
@@ -968,12 +988,11 @@ async def schedule_chat_turn(
         if (message_already_persisted or require_fresh_slot) and not slot.admitted:
             return None
         if user_id and not slot.admitted:
-            # Two sends of one text racing past the in-flight check: the
-            # second only refreshed the first's slot, so it rides that turn,
-            # as the save below would collapse it. Any other text is refused
-            # before it is saved, so the client keeps its message and its id.
+            # Legacy sends may ride the turn holding the same text. A distinct
+            # client message ID must stay retryable even when its text matches.
             if (
-                message
+                dedupe_content
+                and message
                 and not message_already_persisted
                 and await _repeats_trailing_message(
                     session_id, message, is_user_message
@@ -989,8 +1008,6 @@ async def schedule_chat_turn(
                 content=message,
                 metadata=message_metadata,
             )
-            # A refreshed slot means a turn already runs for this chat, so the
-            # same text again is a double send, whatever id it carries.
             is_duplicate = (
                 await append_and_save_message(
                     session_id,

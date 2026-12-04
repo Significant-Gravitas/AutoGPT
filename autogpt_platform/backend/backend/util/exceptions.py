@@ -47,6 +47,11 @@ class MissingConfigError(Exception):
     """The attempted operation requires configuration which is not available"""
 
 
+class CredentialsExpiredError(ValueError):
+    """A stored API key is past its ``expires_at``. A ``ValueError``, so the
+    executor counts it as the user's to fix, like a credential that is gone."""
+
+
 class NotFoundError(ValueError):
     """The requested record was not found, resulting in an error condition"""
 
@@ -147,6 +152,11 @@ class RoutineUnansweredAsksError(ValueError):
 
 class GraphNotFoundError(NotFoundError):
     """The requested Agent Graph was not found, resulting in an error condition"""
+
+
+class GraphInUseError(Exception):
+    """The graph can't be permanently deleted because other users, or a store
+    listing, still reference it."""
 
 
 class NeedConfirmation(Exception):
@@ -291,14 +301,26 @@ class ModerationError(ValueError):
 
 
 class GraphValidationError(ValueError):
-    """Structured validation error for graph validation failures"""
+    """Structured validation error for graph validation failures.
+
+    ``credentials_lookup_failed`` marks one raised when the owner's credentials
+    couldn't be read at all, because the store or the call to it failed. No
+    key is then known to be unusable, so a scheduled run fails that attempt
+    instead of telling its owner one is. Over RPC only the message and
+    ``node_errors`` are rebuilt, so it reads False there; the scheduler, which
+    validates in its own process, is what reads it."""
 
     def __init__(
-        self, message: str, node_errors: Mapping[str, Mapping[str, str]] | None = None
+        self,
+        message: str,
+        node_errors: Mapping[str, Mapping[str, str]] | None = None,
+        *,
+        credentials_lookup_failed: bool = False,
     ):
         super().__init__(message)
         self.message = message
         self.node_errors = node_errors or {}
+        self.credentials_lookup_failed = credentials_lookup_failed
 
     def __str__(self):
         return self.message + "".join(
@@ -308,6 +330,18 @@ class GraphValidationError(ValueError):
                 for node_id, errors in self.node_errors.items()
             ]
         )
+
+
+class BlockDisabledError(ValueError):
+    """A workflow uses a block that is switched off, so it can't run.
+
+    Subclasses ``ValueError``, so a handler that catches ``ValueError`` catches
+    it too. Over RPC only the message is rebuilt, so ``block_id`` is then None.
+    """
+
+    def __init__(self, message: str, block_id: str | None = None):
+        super().__init__(message)
+        self.block_id = block_id
 
 
 class GraphActivationError(ValueError):
@@ -366,6 +400,25 @@ class WebhookSetupUnavailableError(Exception):
     configuration problem, so don't map it to a 4xx."""
 
 
+class SchedulerUnavailableError(Exception):
+    """The scheduler refused the connection or didn't answer a read in time.
+
+    It restarts on every deploy, so this is transient (HTTP 503): nothing was
+    read or changed, and asking again shortly is safe. A retrying RPC client
+    passes it on at once: the read has already waited out its bound, and
+    retrying would multiply that wait. ``outage_seconds`` is how long this
+    process's schedule reads had been failing when it was raised."""
+
+    def __init__(self, message: str, outage_seconds: float = 0.0):
+        # args carries both, so the RPC layer can rebuild it from them.
+        super().__init__(message, outage_seconds)
+        self.message = message
+        self.outage_seconds = outage_seconds
+
+    def __str__(self):
+        return self.message
+
+
 class ExpertRunPausedError(ValueError):
     """An expert-attributed run (schedule, trigger, or ``run_agent`` from her
     chat) was refused because the expert's schedules are paused (weekly credit
@@ -386,6 +439,11 @@ class ExpertRunPausedError(ValueError):
 class ConflictError(Exception):
     """The request conflicts with the resource's current state (HTTP 409): a name
     already taken, or a lost race with a concurrent change, which a retry may win."""
+
+
+class ScheduleLimitError(ValueError):
+    """The account already holds the most schedules it may (HTTP 400), so a
+    new one is refused until one is deleted."""
 
 
 class EmailUndeliverableError(ValueError):
