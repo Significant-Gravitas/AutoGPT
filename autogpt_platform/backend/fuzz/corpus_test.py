@@ -18,6 +18,10 @@ HARNESSES = sorted(path.stem.removeprefix("fuzz_") for path in ROOT.glob("fuzz_*
 DICTIONARY_ENTRY = re.compile(
     r'(?:\w+\s*=\s*)?"(?:[ !#-\[\]-~]|\\[\\"]|\\x[0-9A-Fa-f]{2})+"'
 )
+# Git for Windows refuses to check out a path with a device name, whatever its
+# extension, or with one of these characters.
+WINDOWS_DEVICE_NAME = re.compile(r"(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?", re.I)
+WINDOWS_FORBIDDEN = set('<>:"|?*\\')
 
 
 @pytest.mark.parametrize("name", HARNESSES)
@@ -52,3 +56,13 @@ def test_inputs_and_dictionaries_belong_to_harnesses() -> None:
 
 def test_json_util_stops_at_the_depth_the_executor_stores() -> None:
     assert fuzz_json_util.MAX_STORED_JSON_DEPTH == MAX_STORED_JSON_DEPTH
+
+
+def test_input_names_check_out_on_every_platform() -> None:
+    paths = [path.relative_to(ROOT) for path in ROOT.rglob("*")]
+    for path in paths:
+        for part in path.parts:
+            assert not WINDOWS_DEVICE_NAME.fullmatch(part), path
+            assert not WINDOWS_FORBIDDEN & set(part), path
+    folded = [str(path).casefold() for path in paths]
+    assert len(folded) == len(set(folded)), "two input names differ only by case"
