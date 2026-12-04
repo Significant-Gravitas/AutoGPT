@@ -42,6 +42,47 @@ def public_bucket(mock_settings):
     return mock_settings
 
 
+@pytest.mark.parametrize(
+    ("legacy", "private", "public", "enabled"),
+    [
+        (
+            "",
+            "",
+            "",
+            True,
+        ),  # nothing configured: media is on disk, which has both areas
+        ("one-bucket", "", "", False),  # legacy single bucket: no second destination
+        ("", "a-private", "a-public", True),  # split buckets, as Dev and prod run
+        (
+            "",
+            "a-private",
+            "",
+            False,
+        ),  # a private bucket with no public one to publish into
+        (
+            "",
+            "",
+            "a-public",
+            True,
+        ),  # media on disk, published into the public directory
+    ],
+)
+def test_publishing_enabled_over_every_reachable_bucket_configuration(
+    monkeypatch, legacy, private, public, enabled
+):
+    """`validate_cloud_storage_bucket_separation` refuses a partial split only on a
+    cloud deployment, so a self-hosted install reaches all five."""
+    settings = Settings()
+    monkeypatch.setattr(settings.config, "media_gcs_bucket_name", legacy)
+    monkeypatch.setattr(settings.config, "private_user_data_bucket", private)
+    monkeypatch.setattr(settings.config, "public_site_media_bucket", public)
+    monkeypatch.setattr(
+        "backend.api.features.store.public_media.Settings", lambda: settings
+    )
+
+    assert public_media.publishing_enabled() is enabled
+
+
 async def test_publish_urls_is_a_noop_when_unset(mock_settings, mock_storage_client):
     result = await public_media.publish_urls(
         [f"https://storage.googleapis.com/test-bucket/{OWN_IMAGE}"], [OWNER]

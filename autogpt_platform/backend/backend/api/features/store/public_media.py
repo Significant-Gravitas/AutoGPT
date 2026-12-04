@@ -42,7 +42,8 @@ def publishing_enabled() -> bool:
     private_bucket = config.resolved_private_user_data_bucket
     if not private_bucket:
         return True
-    return private_bucket != config.resolved_public_site_media_bucket
+    public_bucket = config.resolved_public_site_media_bucket
+    return bool(public_bucket) and private_bucket != public_bucket
 
 
 async def publish_urls(
