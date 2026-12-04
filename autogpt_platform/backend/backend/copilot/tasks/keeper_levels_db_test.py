@@ -96,6 +96,8 @@ def _turn(user_id: str, chat_id: str, **changes: Any) -> TurnEnd:
 
 
 async def _three_open_tasks(user_id: str) -> tuple[str, list[str]]:
+    """Three open tasks in one chat, whose turn ticked their one step; a
+    completed turn closes them all."""
     chat_id = await new_chat(user_id)
     ids = []
     for n, title in enumerate(["Plan the trip", "Book dinner", "Email venues"]):
@@ -110,7 +112,14 @@ async def _three_open_tasks(user_id: str) -> tuple[str, list[str]]:
             )
         )
         ids.append(task.id)
-    await _save(chat_id, [user_row(1, "Keep going"), assistant_row(2, "On it.")])
+    await _save(
+        chat_id,
+        [
+            user_row(1, "Keep going"),
+            *todo_call(2, "t", ("Start", "completed")),
+            assistant_row(4, "Done."),
+        ],
+    )
     return chat_id, ids
 
 
@@ -134,13 +143,13 @@ async def test_a_hanging_small_model_never_costs_level_1_its_writes(
     small_model.side_effect = _hang
     chat_id, ids = await _three_open_tasks(user_id)
 
-    await keep_tasks_after_turn(_turn(user_id, chat_id, outcome="failed"))
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
 
     tasks = await _by_id(chat_id, user_id)
-    assert [tasks[i].status for i in ids] == [S.STUCK] * 3
-    assert [tasks[i].last_sequence for i in ids] == [2] * 3
-    assert [tasks[i].standing for i in ids] == ["Start"] * 3
-    assert small_model.await_count < 3
+    assert [tasks[i].status for i in ids] == [S.DONE] * 3
+    assert [tasks[i].last_sequence for i in ids] == [4] * 3
+    assert [tasks[i].standing for i in ids] == [None] * 3
+    assert 1 <= small_model.await_count < 3
 
 
 async def test_words_that_break_the_write_are_dropped_not_level_1(
@@ -157,16 +166,16 @@ async def test_words_that_break_the_write_are_dropped_not_level_1(
     small_model.return_value = words_reply(title="Trip plan")
     chat_id, ids = await _three_open_tasks(user_id)
 
-    await keep_tasks_after_turn(_turn(user_id, chat_id, outcome="failed"))
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
 
     tasks = await _by_id(chat_id, user_id)
-    assert [tasks[i].status for i in ids] == [S.STUCK] * 3
+    assert small_model.await_count == 3
+    assert [tasks[i].status for i in ids] == [S.DONE] * 3
     assert [tasks[i].title for i in ids] == [
         "Plan the trip",
         "Book dinner",
         "Email venues",
     ]
-    assert [tasks[i].standing for i in ids] == ["Start"] * 3
 
 
 async def test_one_task_failing_never_skips_the_others(user_id, mocker):
@@ -206,23 +215,24 @@ async def _bump(chat_id: str, user_id: str, **changes: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "other, title",
+    "other, kept",
     [
-        ({"seen_at": datetime.now(UTC)}, "Trip plan"),
-        ({"title": "My own name"}, "My own name"),
+        ({"seen_at": datetime.now(UTC)}, (S.DONE, "Find flights")),
+        ({"title": "My own name"}, (S.WORKING, "My own name")),
     ],
 )
-async def test_a_lost_write_asks_no_model_again(
-    user_id, jev, small_model, other, title
-):
-    jev.return_value = jev_result({"turn": choice("advanced", 0.9)})
+async def test_a_lost_write_asks_no_model_again(user_id, jev, small_model, other, kept):
+    """Jev unsure, the model settles "finished"; another writer lands first.
+    The second try keeps that answer when the levels read the same task,
+    else writes level 1 alone, and asks neither again."""
+    jev.return_value = jev_result({"turn": choice("finished", 0.5)})
     chat_id = await new_chat(user_id)
     await _save(chat_id, _plan_rows())
 
     async def reply(*_args, **_kwargs):
         if small_model.await_count == 1:
             await _bump(chat_id, user_id, **other)
-        return words_reply(title="Trip plan")
+        return words_reply(finished="yes")
 
     small_model.side_effect = reply
 
@@ -230,7 +240,7 @@ async def test_a_lost_write_asks_no_model_again(
 
     assert (jev.await_count, small_model.await_count) == (1, 1)
     [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
-    assert task.title == title
+    assert (task.status, task.title) == kept
     assert task.last_sequence == 2
 
 
@@ -254,23 +264,24 @@ async def test_an_open_task_s_record_never_carries_the_model_s_words_on_it(
     user_id, small_model, claim
 ):
     chat_id = await new_chat(user_id)
-    await _save(chat_id, _plan_rows())
-    small_model.return_value = words_reply(title="Trip plan", standing=claim)
-    await keep_tasks_after_turn(_turn(user_id, chat_id))
+    await _save(chat_id, [*_plan_rows(), assistant_row(3, claim)])
     small_model.return_value = words_reply(title=claim, standing=claim, result=claim)
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert (task.title, task.standing) == ("Find flights", "Find flights")
     moved = todo_call(
-        3, "b", ("Find flights", "completed"), ("Book hotel", "in_progress")
+        4, "b", ("Find flights", "completed"), ("Book hotel", "in_progress")
     )
 
-    await _save(chat_id, [*moved, assistant_row(5, claim)])
+    await _save(chat_id, [*moved, assistant_row(6, claim)])
     await keep_tasks_after_turn(_turn(user_id, chat_id, turn_id="turn-2"))
 
     [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
     events = await expert_tasks.list_task_events(task.id, user_id)
-    assert (task.title, task.standing) == ("Trip plan", "Book hotel")
+    assert (task.title, task.standing) == ("Find flights", "Book hotel")
     assert task.standing == fallback_standing(task.steps, task.status, None)
     assert claim not in str([task.model_dump(), [e.data for e in events]])
-    assert small_model.await_count == 1
+    small_model.assert_not_called()
 
 
 async def test_an_answered_approval_takes_the_waiting_line_off_the_card(

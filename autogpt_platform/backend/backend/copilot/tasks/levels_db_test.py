@@ -173,7 +173,7 @@ async def test_with_both_levels_switched_off_neither_runs(user_id, jev, mocker):
     assert {level for _, level, _ in events} <= {None, 1}
 
 
-async def test_with_both_levels_on_a_task_is_named_kept_and_finished(
+async def test_with_both_levels_on_a_task_is_kept_and_finished(
     user_id, jev, small_model
 ):
     small_model.return_value = words_reply(title="Venue emails")
@@ -181,7 +181,8 @@ async def test_with_both_levels_on_a_task_is_named_kept_and_finished(
     await _save(chat_id, _emails_sent()[:3])
     await keep_tasks_after_turn(_turn(user_id, chat_id))
     task, _ = await _only_task(chat_id, user_id)
-    assert task.title == "Venue emails"
+    assert (task.title, task.standing) == ("Draft", "Send")
+    small_model.assert_not_called()
 
     jev.answers["check"] = {
         "turn": choice("finished", 0.9),
@@ -195,8 +196,25 @@ async def test_with_both_levels_on_a_task_is_named_kept_and_finished(
     assert task.status == S.DONE
     assert task.result is not None
     assert task.result.summary == "Emailed all three venues"
-    assert task.title == "Venue emails"
+    assert (task.title, task.standing) == ("Draft", None)
     assert {e.level for e in events if e.kind == "keeper_decision"} == {2}
+
+
+async def test_a_task_done_in_its_first_turn_is_named_by_the_model(
+    user_id, small_model
+):
+    small_model.return_value = words_reply(
+        title="Trip plan", result="Planned both parts"
+    )
+    chat_id = await new_chat(user_id)
+    await _save(chat_id, _CHATS["all done"])
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    task, _ = await _only_task(chat_id, user_id)
+    assert (task.status, task.title, task.standing) == (S.DONE, "Trip plan", None)
+    assert task.result is not None
+    assert task.result.summary == "Planned both parts"
 
 
 async def test_jev_judges_only_the_task_the_turn_was_about(user_id, jev):

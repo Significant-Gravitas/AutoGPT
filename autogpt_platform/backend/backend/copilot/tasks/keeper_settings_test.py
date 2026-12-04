@@ -83,3 +83,10 @@ def test_call_timeouts_that_do_not_fit_a_run_are_refused(setting):
 def test_packet_settings_have_an_upper_bound(setting):
     with pytest.raises(ValidationError):
         ChatConfig(**setting)
+
+
+def test_the_level_3_switch_says_the_model_never_words_an_open_task():
+    described = ChatConfig.model_fields["task_keeper_llm_enabled"].description or ""
+
+    assert "where it stands" not in described
+    assert "never" in described and "open task" in described

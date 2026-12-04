@@ -48,23 +48,28 @@ async def test_the_model_settles_what_jev_was_unsure_of(
     if status == S.DONE:
         assert result.decision.reason == "llm_finished"
         assert result.decision.result is not None
-        assert result.decision.result.summary == "Emailed all three venues"
+        assert result.decision.result.summary == "Finished"
 
 
 async def test_without_an_unsure_jev_finished_is_never_asked(small_model):
-    """The model saying "finished" unasked, with a result line, changes no
-    status and writes no result."""
+    """The model saying "finished" unasked, about a task level 1 closed,
+    changes no status and logs no answer."""
     small_model.return_value = words_reply(
-        title="Venue emails", result="All sent", finished="yes"
+        title="Venue emails", result="All sent", finished="no"
+    )
+    closed = make_decision(
+        status=S.DONE, reason="all_steps_done", steps=steps(("Send", "done"))
     )
 
-    result = await run_levels_on(task=make_task(last_turn_at=None))
+    result = await run_levels_on(task=make_task(last_turn_at=None), decision=closed)
 
-    assert result.decision is not None
-    assert (result.decision.status, result.decision.result) == (S.WORKING, None)
+    assert (result.decision.status, result.decision.reason) == (
+        S.DONE,
+        "all_steps_done",
+    )
     assert result.events == []
     asked = small_model.await_args.args[1][1]["content"]
-    assert "- finished:" not in asked and "- result:" not in asked
+    assert "- finished:" not in asked and "- result:" in asked
 
 
 def test_a_settled_finish_is_refused_while_an_approval_is_open():

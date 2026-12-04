@@ -243,12 +243,13 @@ stubbed, and the same set can be run against the real service by hand.
 ### Level 3: a small model writes the words
 
 `backend/copilot/tasks/level3.py` makes at most one call per task per run,
-only when words are needed: a title when the task starts (never for a
-starter task, whose title the person picked), a result line when it
-finishes, and, when Jev leaned "finished" without being sure, whether the
-turn did finish it (yes, no or cannot tell). A run that needs none of these,
-such as one on an open task that already has its title, makes no call. It
-reads the same packet as level 2, through `copilot/inference` on the aux
+only when words are needed: the result line of a task that level 1 or Jev
+closed this run, with its title when that run was the task's first (never
+for a starter task, whose title the person picked), and, when Jev leaned
+"finished" without being sure, whether the turn did finish it (yes, no or
+cannot tell). A run that needs none of these, such as any run on a task that
+stays open with Jev sure or not asked, makes no call. It reads the same
+packet as level 2, through `copilot/inference` on the aux
 tier (`InferenceKind` `task_keeper`), after the user's allowance is checked.
 Its spend is billed as background work on the chat (weekly budget only).
 
@@ -269,15 +270,18 @@ model that cannot be asked (switch off, no platform key, allowance spent, an
 error or a timeout) changes nothing. With no platform key the level is off
 and reads nothing, not even the allowance.
 
-Nothing on a card rests on the Expert saying it is done. The words never set
-a status: a settled "finished" closes the task only when the saved facts
-allow it, as Jev's does; "finished" is only asked when Jev was unsure; and a
-result line is only kept for a task that closed. The model never writes the
-standing line of an open task: no word list can tell every rewording of "it
-is done" ("Following up after booking your flights", "Sending: 3 of 3 out")
-from a line about the work in progress, so that line is always level 1's,
-worded from the record (the step in progress, or "Waiting on you: ..."). The
-steps on the record show what is done. With this level off nothing is
+Nothing on a card rests on the Expert, or the model, saying it is done. The
+words never set a status: a settled "finished" closes the task only when the
+saved facts allow it, as Jev's does, and "finished" is only asked when Jev
+was unsure. No line the model writes reaches a task that the saved facts
+(level 1) or Jev (level 2) did not close: no word list can tell every
+rewording of "it is done" ("Following up after booking your flights",
+"Booking confirmation number ABC123") from a plain name or a line about the
+work in progress. So an open task keeps the title it started with (the first
+to-do item or the customer's ask) and level 1's standing line, worded from
+the record (the step in progress, or "Waiting on you: ..."), and a task that
+only the model's own "finished" closed gets the plain result line. The steps
+on the record show what is done. With this level off nothing is
 written beyond level 1, and a card worded from the record alone uses the
 same fallbacks (`fallback_standing`, `fallback_result`).
 

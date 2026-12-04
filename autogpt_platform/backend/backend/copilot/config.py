@@ -1632,8 +1632,10 @@ class ChatConfig(BaseSettings):
     )
     task_keeper_llm_enabled: bool = Field(
         default=True,
-        description="Level 3 of the task keeper: a small model writes a task's "
-        "title, where it stands and its result. Off uses plain fallbacks.",
+        description="Level 3 of the task keeper: a small model writes the "
+        "result line (and, on its first turn, the title) of a task the saved "
+        "facts or Jev closed, and settles a finish Jev was unsure of. It never "
+        "words an open task. Off uses plain fallbacks.",
     )
     task_keeper_timeout_s: float = Field(
         default=20.0,

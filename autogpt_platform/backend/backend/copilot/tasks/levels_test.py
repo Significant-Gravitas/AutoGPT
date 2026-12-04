@@ -35,8 +35,13 @@ async def test_level_3_asks_only_when_its_wait_fits_the_time_left(
 ):
     small_model.return_value = words_reply(title="Venue emails")
     deadline = asyncio.get_running_loop().time() + left
+    closed = make_decision(
+        status=ExpertTaskStatus.DONE, reason="r", steps=steps(("Send", "done"))
+    )
 
-    result = await run_levels_on(task=make_task(last_turn_at=None), deadline=deadline)
+    result = await run_levels_on(
+        task=make_task(last_turn_at=None), decision=closed, deadline=deadline
+    )
 
     assert small_model.called is called
     assert result.title == ("Venue emails" if called else None)

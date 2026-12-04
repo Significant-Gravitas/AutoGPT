@@ -1,21 +1,23 @@
 """Level 3 of the keeper: a small model writes a task's words.
 
-Only when words are needed, in one call per task on its packet: the title
-when the task starts (never a starter task's, which the person picked), the
-result line when it finishes, and, when Jev leaned "finished" without being
-sure, whether it did finish ("cannot tell" allowed). With none of these
-needed, no call is made. The call goes through ``copilot/inference`` on the
-cheap aux tier, after the user's allowance is checked, and is billed as
-background work on the chat.
+Only when words are needed, in one call per task on its packet: the result
+line of a task that level 1 or Jev closed this turn, with its title when that
+was its first turn (never a starter task's, which the person picked), and,
+when Jev leaned "finished" without being sure, whether it did finish
+("cannot tell" allowed). With none of these needed, no call is made. The
+call goes through ``copilot/inference`` on the cheap aux tier, after the
+user's allowance is checked, and is billed as background work on the chat.
 
 A reply that is too long, empty or off-format gives way to the fallbacks in
 ``words.py``. A model that cannot be asked (the switch off, no platform key,
 found before anything is read, the allowance spent, an error or a timeout)
 changes nothing. The words never set a status: a settled "finished" closes
-the task only when the saved facts allow it, as Jev's does. The model never
-writes an open task's standing line: that is always level 1's plain line from
-the record (``words.fallback_standing``), so nothing on a card rests on the
-Expert saying it is done.
+the task only when the saved facts allow it, as Jev's does. No line the
+model writes reaches a task the saved facts or Jev did not close: an open
+task keeps its plain title and level 1's standing line, and a task the
+model's own "finished" closed gets the plain result line
+(``words.fallback_result``), so nothing on a card rests on the Expert, or
+the model, saying it is done.
 """
 
 import asyncio
@@ -118,12 +120,14 @@ def enabled() -> bool:
 def words_needed(
     task: ExpertTask, facts: TaskFacts, decision: Level1Decision, *, settle: bool
 ) -> WordsNeeded:
-    """Which words this turn calls for, given *decision* so far; never an
-    open task's standing line."""
+    """Which words this turn calls for, given *decision* so far: a task
+    level 1 or Jev closed gets its result line, and its title on its first
+    turn; an open task only the answer to an unsure "finished"."""
+    closed = decision.status == S.DONE and facts.status != S.DONE
     starting = task.last_turn_at is None
     return WordsNeeded(
-        title=starting and task.origin != ExpertTaskOrigin.STARTER,
-        result=settle or (decision.status == S.DONE and facts.status != S.DONE),
+        title=closed and starting and task.origin != ExpertTaskOrigin.STARTER,
+        result=closed,
         settle=settle,
     )
 
@@ -169,12 +173,8 @@ def apply(
     """*decision* with the words written in, the fallbacks for any that
     are unusable, and an unsure finish settled within what the facts allow."""
     decision, events = _settle(decision, facts, words, needed, turn_id)
-    if needed.result and decision.status == S.DONE:
-        summary = card_line(words.result, RESULT_MAX_CHARS)
-        result = (decision.result or ExpertTaskResult()).model_copy(
-            update={"summary": summary or fallback_result(decision.result)}
-        )
-        decision = decision.model_copy(update={"result": result})
+    if decision.status == S.DONE:
+        decision = _with_result(decision, words, needed)
     title = _title(words) if needed.title else None
     return Level3Outcome(
         decision=decision,
@@ -266,6 +266,19 @@ def _settle(
         kind="keeper_decision", level=3, turn_id=turn_id, data=data
     )
     return decision, [event]
+
+
+def _with_result(
+    decision: Level1Decision, words: KeeperWords, needed: WordsNeeded
+) -> Level1Decision:
+    """*decision* with its result line: the model's for a task level 1 or Jev
+    closed, else (or when unusable) the plain one."""
+    written = card_line(words.result, RESULT_MAX_CHARS) if needed.result else None
+    summary = written or fallback_result(decision.result)
+    result = (decision.result or ExpertTaskResult()).model_copy(
+        update={"summary": summary}
+    )
+    return decision.model_copy(update={"result": result})
 
 
 def _title(words: KeeperWords) -> str | None:
