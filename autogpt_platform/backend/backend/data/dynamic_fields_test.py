@@ -212,8 +212,9 @@ def test_save_and_merge_agree_on_nested_list_padding(over_budget: str):
 
     with pytest.raises(ValueError, match="padding exceeds"):
         merge_execution_input({over_budget: None})
-    with pytest.raises(ValueError, match="padding exceeds"):
+    with pytest.raises(ValueError, match="padding exceeds") as exc:
         assert_safe_pin_name(over_budget)
+    assert over_budget in str(exc.value)
 
 
 def test_parse_execution_output_reads_instance_data_only():

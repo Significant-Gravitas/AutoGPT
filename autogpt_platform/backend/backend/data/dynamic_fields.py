@@ -247,7 +247,9 @@ def assert_safe_pin_name(name: str, *, is_output: bool = False) -> None:
     Raise ValueError if a (possibly flattened) pin name encodes an unsafe
     dynamic path. Called where a pin name is stored so one never persists, and
     a backstop for the use-site guards in `_assign`/`parse_execution_output`.
-    Input pins can allocate list padding. Output selectors read existing slots.
+    At save time the padding budget covers this input pin alone. At execution
+    the merge counts list growth across the node's whole input. Output
+    selectors read existing slots.
     """
     delim, pos = _next_delim(name)
     if delim is None:
@@ -262,7 +264,10 @@ def assert_safe_pin_name(name: str, *, is_output: bool = False) -> None:
         if d == LIST_SPLIT:
             index = _parse_list_index(ident)
             if padding is not None:
-                padding.spend(index + 1)
+                try:
+                    padding.spend(index + 1)
+                except ValueError as exc:
+                    raise ValueError(f"{exc} in pin name {name!r}") from exc
 
 
 def _next_delim(s: str) -> tuple[str | None, int]:
@@ -471,6 +476,8 @@ def merge_execution_input(data: dict[str, Any]) -> dict[str, Any]:
     Pins are assigned in input order. A later pin replaces the value at its
     path, including any incompatible container needed to reach that path.
     Sibling entries in compatible containers are preserved.
+    Callers combining defaults with supplied inputs must use
+    `apply_input_defaults` to place all supplied inputs after the defaults.
 
     Raises ValueError on an unsafe or oversized dynamic path.
 
