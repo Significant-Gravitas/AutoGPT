@@ -1633,17 +1633,21 @@ async def create_raised_expert(
     failed_skill_installs = await raise_attachments.install_marketplace_skills(
         user_id, expert.id, resolved.skills
     )
-    # Keyed on the whole attachment, not the bare id: the same slug can be
-    # attached from both the Hub and the user's own library, and a failed Hub
-    # install must not drop the library copy that succeeded.
-    uninstalled = {(f.kind, f.source, f.id) for f in failed_skill_installs}
-    dropped_skills = set(
-        await _copy_library_skills(user_id, expert.id, resolved.library_skill_names)
-    ) | {
-        s.name
-        for s in resolved.skills
-        if (s.attachment.kind, s.attachment.source, s.attachment.id) in uninstalled
+    failed_marketplace_slugs = {
+        failure.id.strip().lower() for failure in failed_skill_installs
     }
+    installed_marketplace = {
+        skill.marketplace_slug
+        for skill in resolved.skills
+        if skill.marketplace_slug is not None
+        and skill.marketplace_slug not in failed_marketplace_slugs
+    }
+    installed_library = set(resolved.library_skill_names).difference(
+        await _copy_library_skills(user_id, expert.id, resolved.library_skill_names)
+    )
+    dropped_skills = (
+        set(resolved.skill_names) - installed_marketplace - installed_library
+    )
     if dropped_skills:
         expert = (
             await prisma.models.Expert.prisma().update(
@@ -1665,7 +1669,7 @@ async def create_raised_expert(
         profile = await raise_profile.draft_profile(
             expert.name,
             category,
-            [skill for skill in starters if skill.slug not in dropped_skills],
+            [skill for skill in starters if skill.slug in installed_marketplace],
         )
         if profile is not None:
             expert = await _write_drafted_profile(expert, profile)

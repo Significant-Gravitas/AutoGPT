@@ -64,6 +64,7 @@ from backend.copilot.tools.skills import (
     _NAME_RE,
     list_user_skills,
     read_user_skill_with_body,
+    store_user_skill,
 )
 from backend.copilot.tools.skills_test import _FakeWorkspaceManager, _patch_skills_path
 from backend.data.db import prisma as db_client
@@ -1840,19 +1841,13 @@ async def test_a_failed_hub_install_keeps_the_library_skill_of_the_same_slug(
         "install_marketplace_skill",
         AsyncMock(side_effect=RuntimeError("storage down")),
     )
-    with (
-        patch.object(
-            experts_db.raise_attachments,
-            "get_default_skill_with_body",
-            return_value=None,
-        ),
-        patch.object(
-            experts_db.raise_attachments,
-            "read_user_skill_with_body",
-            new_callable=AsyncMock,
-            return_value=SimpleNamespace(name="My Own Playbook"),
-        ),
-    ):
+    with _patch_skills_path(_FakeWorkspaceManager()):
+        await store_user_skill(
+            owner.id,
+            name=hub_listing.slug,
+            description="My own playbook",
+            body="Review each draft for spelling.",
+        )
         raised = await experts_db.create_raised_expert(
             owner.id,
             name="Nova",
@@ -1861,8 +1856,13 @@ async def test_a_failed_hub_install_keeps_the_library_skill_of_the_same_slug(
             attachments=_marketplace_skill(hub_listing.slug)
             + _library_skill(hub_listing.slug),
         )
+        installed = await read_user_skill_with_body(
+            owner.id, hub_listing.slug, expert_id=raised.expert.id
+        )
 
-    assert raised.expert.skills == ["My Own Playbook"]
+    assert raised.expert.skills == [hub_listing.slug]
+    assert installed is not None
+    assert installed.description == "My own playbook"
     assert [(f.source, f.reason) for f in raised.failed_attachments] == [
         ("marketplace", "installation_failed")
     ]
