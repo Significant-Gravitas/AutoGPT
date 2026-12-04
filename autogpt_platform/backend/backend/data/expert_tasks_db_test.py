@@ -7,10 +7,15 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
-from prisma.models import ExpertTask, ExpertTaskEvent
+from prisma.models import Expert, ExpertTask, ExpertTaskEvent
 
 from backend.data import expert_tasks
-from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
+from backend.data.expert_task_fixtures import (
+    new_chat,
+    new_expert,
+    task_draft,
+    task_user,
+)
 from backend.data.expert_task_models import (
     ExpertTaskChanges,
     ExpertTaskEventDraft,
@@ -74,6 +79,42 @@ async def test_a_task_in_another_users_chat_is_refused(user_id, other_user_id):
     with pytest.raises(NotAuthorizedError):
         await expert_tasks.create_expert_task(task_draft(user_id, theirs))
     assert await ExpertTask.prisma().count(where={"sessionId": theirs}) == 0
+
+
+async def test_a_task_can_be_given_the_users_own_expert(user_id, chat_id):
+    expert_id = await new_expert(user_id)
+
+    task = await expert_tasks.create_expert_task(
+        task_draft(user_id, chat_id, origin_ref="own-expert", expert_id=expert_id)
+    )
+
+    assert task.expert_id == expert_id
+
+
+@pytest.mark.parametrize("owner", ["another user", "nobody (a roster template)"])
+async def test_a_task_with_an_expert_that_is_not_the_users_is_refused(
+    user_id, other_user_id, chat_id, owner
+):
+    if owner == "another user":
+        expert_id = await new_expert(other_user_id)
+    else:
+        template = await Expert.prisma().create(
+            data={
+                "name": "Scout",
+                "role": "Research",
+                "identity": "Finds things out.",
+                "isTemplate": True,
+            }
+        )
+        expert_id = template.id
+    try:
+        with pytest.raises(NotAuthorizedError):
+            await expert_tasks.create_expert_task(
+                task_draft(user_id, chat_id, origin_ref="not-mine", expert_id=expert_id)
+            )
+        assert await ExpertTask.prisma().count(where={"expertId": expert_id}) == 0
+    finally:
+        await Expert.prisma().delete_many(where={"id": expert_id, "ownerUserId": None})
 
 
 async def test_a_task_is_read_only_by_its_owner(user_id, other_user_id, chat_id):

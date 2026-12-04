@@ -76,7 +76,8 @@ async def create_expert_task(draft: ExpertTaskDraft) -> ExpertTask:
     """Save a new task with its ``created`` event, or return the task the same
     signal already started in that chat (one per ``(session_id, origin_ref)``).
 
-    Raises ``NotAuthorizedError`` when the chat is not the user's.
+    Raises ``NotAuthorizedError`` when the chat, or the Expert it names, is
+    not the user's.
     """
     created = ExpertTaskEventDraft(
         kind="created", turn_id=draft.turn_id, data={"origin": draft.origin.value}
@@ -84,6 +85,8 @@ async def create_expert_task(draft: ExpertTaskDraft) -> ExpertTask:
     try:
         async with transaction() as tx:
             await _require_own_chat(tx, draft.user_id, draft.session_id)
+            if draft.expert_id is not None:
+                await _require_own_expert(tx, draft.user_id, draft.expert_id)
             row = await prisma.models.ExpertTask.prisma(tx).create(
                 data=_create_input(draft)
             )
@@ -250,6 +253,15 @@ async def _require_own_chat(tx: Prisma, user_id: str, session_id: str) -> None:
     )
     if chat is None:
         raise NotAuthorizedError(f"Chat {session_id[:12]} is not this user's")
+
+
+async def _require_own_expert(tx: Prisma, user_id: str, expert_id: str) -> None:
+    # A roster template has no owner, so it is never the user's either.
+    expert = await prisma.models.Expert.prisma(tx).find_first(
+        where={"id": expert_id, "ownerUserId": user_id}
+    )
+    if expert is None:
+        raise NotAuthorizedError(f"Expert {expert_id[:12]} is not this user's")
 
 
 def _create_input(draft: ExpertTaskDraft) -> prisma.types.ExpertTaskCreateInput:

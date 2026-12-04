@@ -87,7 +87,7 @@ CREATE INDEX "ExpertTaskLink_taskId_idx" ON "ExpertTaskLink"("taskId");
 CREATE UNIQUE INDEX "ExpertTaskLink_kind_refId_toolCallId_key" ON "ExpertTaskLink"("kind", "refId", "toolCallId");
 
 -- CreateIndex
-CREATE INDEX "ExpertTaskEvent_taskId_createdAt_idx" ON "ExpertTaskEvent"("taskId", "createdAt");
+CREATE INDEX "ExpertTaskEvent_taskId_seq_idx" ON "ExpertTaskEvent"("taskId", "seq");
 
 -- AddForeignKey
 ALTER TABLE "ExpertTask" ADD CONSTRAINT "ExpertTask_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;

@@ -1898,6 +1898,7 @@ model ExpertTaskEvent {
   createdAt DateTime   @default(now())
   // Write order: events of one write share a timestamp, and a task's writes
   // are serialized by its version, so this orders a task's events exactly.
+  // Reads walk a task's events by it, newest first, through the index below.
   seq       Int        @default(autoincrement())
   taskId    String
   Task      ExpertTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
@@ -1910,7 +1911,7 @@ model ExpertTaskEvent {
   turnId    String?
   data      Json       @default("{}")
 
-  @@index([taskId, createdAt])
+  @@index([taskId, seq])
 }
 
 // The runs a scheduled chat (an Expert routine or a follow-up) has failed the

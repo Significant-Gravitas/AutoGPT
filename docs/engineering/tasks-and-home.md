@@ -74,7 +74,8 @@ Three tables, added by one additive migration
 `Expert` changes.
 
 - **`ExpertTask`**: one row per task. It belongs to a user and lives in one
-  chat; deleting either deletes the task. Its Expert is nullable (Otto), and
+  chat; deleting either deletes the task. Its Expert is nullable (Otto), must
+  be one the user hired (never another user's or a roster template), and
   deleting an Expert outright leaves the task with none. One task per
   `(chat, origin_ref)`, so a signal read twice starts one task. Every write is
   a compare-and-swap on `version`: a writer that read an older version changes
