@@ -1206,7 +1206,7 @@ async def upsert_execution_input(
     existing_execution = (
         await AgentNodeExecution.prisma().find_unique(
             where={"id": waiting[0]["id"]},
-            include={"Input": True, "GraphExecution": True},
+            include={"Input": {"order_by": {"time": "asc"}}, "GraphExecution": True},
         )
         if waiting
         else None

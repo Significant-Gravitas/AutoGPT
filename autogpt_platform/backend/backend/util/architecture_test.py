@@ -1203,6 +1203,7 @@ def _sandbox_reads_in(tree: ast.Module) -> list[tuple[int, str]]:
         ("z: zipfile.ZipFile = zipfile.ZipFile(f)\nz.read('a')", ["ZipFile.read"]),
         ("z: ZipFile = ZipFile(f)\nz.extractall(d)", ["ZipFile.extractall"]),
         ("with zipfile.ZipFile(f) as archive:\n    archive.read('a')", ["ZipFile.read"]),
+        ("with open_zip(f) as z:\n    z.read('a')", ["ZipFile.read"]),
         ("zipfile.ZipFile(f).read('a')", ["ZipFile.read"]),
         ("def f(z: zipfile.ZipFile):\n    z.read('a')", ["ZipFile.read"]),
         ("def f(z: 'zipfile.ZipFile'):\n    z.extract('a')", ["ZipFile.extract"]),
@@ -1272,7 +1273,10 @@ def _zip_file_names(tree: ast.Module) -> set[str]:
 
 
 def _is_zip_file_call(node: ast.expr) -> bool:
-    return isinstance(node, ast.Call) and _decorator_name(node.func) == "ZipFile"
+    return isinstance(node, ast.Call) and _decorator_name(node.func) in {
+        "ZipFile",
+        "open_zip",
+    }
 
 
 def _opens_for_writing(call: ast.Call) -> bool:
@@ -1281,14 +1285,12 @@ def _opens_for_writing(call: ast.Call) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Rule: REST routes run blocks through the direct block execution workers
+# Rule: REST routes run blocks through direct block execution
 # ---------------------------------------------------------------------------
 #
-# Motivation: the API server's event loop serves every request in the
-# process, and block runs belong on the direct block execution workers. Routes
-# hand a block's ``execute()`` stream to
-# ``backend.executor.direct_block_execution``, which runs it on a worker loop
-# under a time budget and a per-user cap.
+# Motivation: routes hand the block to
+# ``backend.executor.direct_block_execution``, which runs it in a process of its
+# own, ended at its deadline, under a per-user and a per-server cap.
 
 _API_PACKAGE = BACKEND_ROOT / "api"
 
@@ -1320,8 +1322,8 @@ def test_api_routes_do_not_iterate_block_execute():
         )
 
     assert not offenders, (
-        "API code must not iterate a block's execute() stream itself; pass it "
-        "to backend.executor.direct_block_execution.run_block_off_loop.\n\n"
+        "API code must not iterate a block's execute() stream itself; pass the "
+        "block to backend.executor.direct_block_execution.run_block_in_child.\n\n"
         "Offenders:\n  " + "\n  ".join(offenders)
     )
 

@@ -22,6 +22,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticUndefined
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -633,6 +634,9 @@ async def _llm_call(
 
 
 class AIBlockBase(Block, ABC):
+    # Each provider request may take llm_request_timeout_seconds, up to 1500 s.
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.prompt = []
@@ -838,16 +842,23 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         if input_data.prompt:
             prompt.append({"role": "user", "content": input_data.prompt})
 
-        def validate_response(parsed: object) -> str | None:
-            try:
-                if not isinstance(parsed, dict):
-                    return f"Expected a dictionary, but got {type(parsed)}"
-                miss_keys = set(input_data.expected_format.keys()) - set(parsed.keys())
-                if miss_keys:
-                    return f"Missing keys: {miss_keys}"
-                return None
-            except JSONDecodeError as e:
-                return f"JSON decode error: {e}"
+        def validate_response(items: list[Any]) -> str | None:
+            # One line per distinct failure, however many items share it.
+            failures = [
+                f"Expected an object, but got {item_type}"
+                for item_type in dict.fromkeys(
+                    type(item) for item in items if not isinstance(item, dict)
+                )
+            ]
+            missing_keys = {
+                key
+                for item in items
+                if isinstance(item, dict)
+                for key in input_data.expected_format.keys() - item.keys()
+            }
+            if missing_keys:
+                failures.append(f"Missing keys: {missing_keys}")
+            return "\n".join(failures) or None
 
         error_feedback_message = ""
         refusal: PromptRefusedError | RequestTooLargeError | None = None
@@ -952,19 +963,13 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                             )
                             continue
 
-                    validation_errors = "\n".join(
-                        [
-                            validation_error
-                            for response_item in (
-                                response_obj
-                                if isinstance(response_obj, list)
-                                else [response_obj]
-                            )
-                            if (validation_error := validate_response(response_item))
-                        ]
+                    validation_error = validate_response(
+                        response_obj
+                        if isinstance(response_obj, list)
+                        else [response_obj]
                     )
 
-                    if not validation_errors:
+                    if not validation_error:
                         self.merge_stats(
                             NodeExecutionStats(
                                 llm_call_count=retry_count + 1,
@@ -983,7 +988,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
 
                     prompt.append({"role": "assistant", "content": response_text})
                     error_feedback_message = self.invalid_response_feedback(
-                        validation_errors,
+                        validation_error,
                         was_parseable=True,
                         list_mode=input_data.list_result,
                         pure_json_mode=input_data.force_json_output,

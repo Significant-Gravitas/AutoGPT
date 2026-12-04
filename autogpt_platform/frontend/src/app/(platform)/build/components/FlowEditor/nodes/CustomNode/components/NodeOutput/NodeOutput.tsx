@@ -6,7 +6,8 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/molecules/Accordion/Accordion";
-import { beautifyString } from "@/lib/utils";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
+import { beautifyString, cn } from "@/lib/utils";
 import { NodeDataViewer } from "./components/NodeDataViewer/NodeDataViewer";
 import { ContentRenderer } from "./components/ContentRenderer";
 import { useNodeOutput } from "./useNodeOutput";
@@ -30,7 +31,10 @@ export const NodeDataRenderer = ({ nodeId }: { nodeId: string }) => {
   return (
     <div
       data-tutorial-id={`node-output`}
-      className="rounded-b-xl border-t border-border-base px-4 py-2"
+      className={cn(
+        "rounded-b-xl border-t border-border-base px-4 py-2",
+        HIDDEN_FROM_REPLAY,
+      )}
     >
       <Accordion
         type="single"

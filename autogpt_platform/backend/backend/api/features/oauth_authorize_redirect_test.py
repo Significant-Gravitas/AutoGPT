@@ -8,10 +8,12 @@ from fastapi import HTTPException
 from prisma.enums import APIKeyPermission
 from pydantic import ValidationError
 
-from backend.api.features import oauth
+from backend.api.features import oauth, oauth_client_policy
+from backend.api.features.oauth_metadata import oauth_issuer
 from backend.data.auth.oauth import OAuthApplicationInfo
 
 REGISTERED = "https://client.example/callback"
+OTHER = "https://other.example/callback"
 UNREGISTERED = "https://evil.example/collect"
 
 
@@ -27,6 +29,61 @@ async def test_an_error_found_before_the_redirect_uri_checks_out_is_not_redirect
         await _authorize(app_state, UNREGISTERED, response_type=response_type)
 
     assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect_uri", [REGISTERED, OTHER])
+async def test_an_app_that_sends_users_to_a_blocked_host_is_refused_without_redirecting(
+    monkeypatch: pytest.MonkeyPatch, redirect_uri: str
+):
+    """Blocking a host stops every sign-in of an app that sends users there,
+    through any of its redirect URIs, so none ends at a /token that refuses it."""
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config,
+        "oauth_blocked_client_hosts",
+        ["client.example"],
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await _authorize("active", redirect_uri, response_type="code")
+
+    assert error.value.status_code == 400
+    assert error.value.detail == "Invalid or inactive OAuth client"
+
+
+def test_deny_takes_a_client_id_as_long_as_a_metadata_documents_url():
+    """The consent page offers Deny to a client whose ID is a document's URL."""
+    client_id = "https://agents.example/" + "a" * 200 + "/client.json"
+
+    request = oauth.DenyAuthorizeRequest(
+        client_id=client_id, redirect_uri=REGISTERED, state="state-1"
+    )
+
+    assert request.client_id == client_id
+
+
+@pytest.mark.asyncio
+async def test_deny_refuses_an_app_that_sends_users_to_a_blocked_host(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Deny names the redirect it sends the user back to, so it's checked as
+    an approval is."""
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config,
+        "oauth_blocked_client_hosts",
+        ["client.example"],
+    )
+    deny = oauth.DenyAuthorizeRequest(
+        client_id="client-123", redirect_uri=OTHER, state="state-1"
+    )
+
+    with patch.object(
+        oauth, "get_oauth_application", AsyncMock(return_value=_app(is_active=True))
+    ), pytest.raises(HTTPException) as error:
+        await oauth.deny_authorization(deny, "user")
+
+    assert error.value.status_code == 400
+    assert error.value.detail == "Invalid or inactive OAuth client"
 
 
 @pytest.mark.asyncio
@@ -58,6 +115,28 @@ async def test_an_unexpected_failure_once_the_redirect_uri_checks_out_goes_back_
     sent_to = urlparse(response.redirect_url)
     assert f"{sent_to.scheme}://{sent_to.netloc}{sent_to.path}" == REGISTERED
     assert parse_qs(sent_to.query)["error"] == ["server_error"]
+
+
+@pytest.mark.asyncio
+async def test_every_answer_names_the_issuer():
+    """RFC 9207: a client that signs in with several servers can tell which
+    one answered, and ChatGPT gives a server that does a stable redirect."""
+    issuer = str(oauth_issuer())
+    app = _app(is_active=True)
+    with (
+        patch.object(oauth, "get_oauth_application", AsyncMock(return_value=app)),
+        patch.object(oauth, "refuse_closed_account", AsyncMock()),
+        patch.object(
+            oauth,
+            "create_authorization_code",
+            AsyncMock(return_value=SimpleNamespace(code="code-1")),
+        ),
+    ):
+        issued = await oauth.authorize(request=_request(REGISTERED), user_id="user")
+    refused = await _authorize("active", REGISTERED, response_type="token")
+
+    for response in (issued, refused):
+        assert parse_qs(urlparse(response.redirect_url).query)["iss"] == [issuer]
 
 
 @pytest.mark.asyncio
@@ -221,7 +300,7 @@ def _app(*, is_active: bool) -> OAuthApplicationInfo:
         id="app-123",
         name="Test app",
         client_id="client-123",
-        redirect_uris=[REGISTERED],
+        redirect_uris=[REGISTERED, OTHER],
         grant_types=["authorization_code"],
         scopes=[APIKeyPermission.READ_GRAPH],
         owner_id="owner",
