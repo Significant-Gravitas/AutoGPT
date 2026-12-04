@@ -23,8 +23,9 @@ writes nothing. Steps take the Expert's to-do ticks forward only. An open
 task's standing line is always the plain one for its record as decided
 (``words.fallback_standing``), from its first turn on, so a card never shows
 a line from before a change; a closed task has none. Entering a status logs
-``status_changed``; a task that still needs the person and is asked
-something new logs ``needs_you`` again (``asks``).
+``status_changed``; a task that needs the person logs ``needs_you`` when it
+starts to and again whenever what it waits on changes in words, naming the
+kind of ask (``ask``: the reason here).
 """
 
 from collections.abc import Sequence
@@ -34,11 +35,16 @@ from typing import Any
 from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field
 
-from backend.copilot.tasks.asks import PAUSED, QUESTION, SIGN_IN, ask_cards, asked_anew
 from backend.copilot.tasks.facts import HeldAnswer, TaskFacts
 from backend.copilot.tasks.outcomes import link_state, result_after
 from backend.copilot.tasks.signals import merge_steps
-from backend.copilot.tasks.words import approvals_line, fallback_standing
+from backend.copilot.tasks.words import (
+    PAUSED,
+    QUESTION,
+    SIGN_IN,
+    approvals_line,
+    fallback_standing,
+)
 from backend.data.expert_task_models import (
     APPROVAL_ASK,
     OPEN_STATUSES,
@@ -234,11 +240,9 @@ def _status_events(
     now: datetime,
 ) -> list[ExpertTaskEventDraft]:
     if decision.status == facts.status:
-        if decision.status != S.NEEDS_YOU or not asked_anew(
-            facts, decision.reason, decision.waiting_on
-        ):
+        if decision.status != S.NEEDS_YOU or decision.waiting_on == facts.waiting_on:
             return []
-        return [_asked_event("needs_you", facts, decision, turn_id)]
+        return [_asked_event("needs_you", decision, turn_id)]
     fields["status"] = decision.status
     if decision.status in _CLOSED:
         fields["finished_at"] = now
@@ -255,22 +259,18 @@ def _status_events(
     ]
     entered = _ENTERED.get(decision.status)
     if entered is not None:
-        events.append(_asked_event(entered, facts, decision, turn_id))
+        events.append(_asked_event(entered, decision, turn_id))
     return events
 
 
 def _asked_event(
-    kind: ExpertTaskEventKind,
-    facts: TaskFacts,
-    decision: Level1Decision,
-    turn_id: str | None,
+    kind: ExpertTaskEventKind, decision: Level1Decision, turn_id: str | None
 ) -> ExpertTaskEventDraft:
     return _event(
         kind,
         turn_id,
         waiting_on=decision.waiting_on,
         ask=decision.reason if kind == "needs_you" else None,
-        review_ids=ask_cards(facts, decision.reason),
     )
 
 

@@ -2,11 +2,13 @@
 
 A task needs a title the moment it starts: the first to-do item, else what
 the customer asked, trimmed. An open task keeps it; only a task closed on its
-first turn may be named by the small-model level. The standing line is the
-step in progress (or what the task waits on), and the result line "Finished"
-and the files it saved. These read the record only, so a card can be worded
-from them when nothing was written. A line a model writes (the title or the
-result line of a closed task) is used only when it passes ``card_line``.
+first turn may be named by the small-model level. What a task waits on is
+one line per kind of ask (the approvals counted, a question, a sign-in, a
+pause). The standing line is the step in progress (or what the task waits
+on), and the result line "Finished" and the files it saved. These read the
+record only, so a card can be worded from them when nothing was written. A
+line a model writes (the title or the result line of a closed task) is used
+only when it passes ``card_line``.
 """
 
 import functools
@@ -25,6 +27,10 @@ STANDING_MAX_CHARS = 140
 RESULT_MAX_CHARS = 200
 UNTITLED = "New task"
 FINISHED = "Finished"
+# What a task that needs the person waits on, in words, besides approvals.
+QUESTION = "Your answer"
+SIGN_IN = "You to connect an account"
+PAUSED = "Paused. Pick it up in chat."
 # Words a card never shows, and marks of markup or a link.
 _OFF_COPY = re.compile(r"\b(agents?|graphs?|copilot|autopilot|jobs?)\b", re.IGNORECASE)
 _MARKUP = re.compile(r"[<>`*#\[\]{}|]|https?://")

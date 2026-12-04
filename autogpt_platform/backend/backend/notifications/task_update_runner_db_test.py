@@ -166,7 +166,6 @@ async def _keeper_finds_approvals_waiting(
         archived=False,
         question_open=False,
         waiting_approvals=waiting,
-        new_approvals=1,
         scheduled=False,
         status=task.status,
         steps=task.steps,
