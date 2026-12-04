@@ -232,6 +232,7 @@ model User {
 
 
   ExpertRoutines       ExpertRoutine[]
+  ExpertTasks          ExpertTask[]
   DreamPasses          DreamPass[]
   ScheduledChatStreaks ScheduledChatStreak[]
   MemoryScopeSchedules MemoryScopeSchedule[]
@@ -994,6 +995,8 @@ model ChatSession {
 
   SharedChatFiles  SharedChatFile[]
   ChatLinkedShares ChatLinkedShare[]
+  // The tasks living in this chat (Prisma-only; the FK is on ExpertTask).
+  ExpertTasks      ExpertTask[]
 
   // Single compound index covers (a) the cap-count (count by userId +
   // chatStatus), (b) the queue-list ORDER BY updatedAt asc, AND (c) the
@@ -1614,6 +1617,7 @@ model Expert {
   PauseEvents     ExpertPauseEvent[]
   BundledSkills   ExpertSkillListing[]
   Routines        ExpertRoutine[]
+  Tasks           ExpertTask[]
   DreamPasses     DreamPass[]
   MemorySchedule  MemoryScopeSchedule?
 
@@ -1783,6 +1787,127 @@ model ExpertRoutine {
   @@unique([expertId, key])
   @@index([expertId, createdAt, id])
   @@index([userId, createdAt, id])
+}
+
+// A task's status. Open: WORKING, NEEDS_YOU, SCHEDULED, STUCK. Closed: DONE,
+// CANCELLED.
+enum ExpertTaskStatus {
+  WORKING
+  NEEDS_YOU
+  SCHEDULED
+  DONE
+  STUCK
+  CANCELLED
+}
+
+// The recorded signal that started a task (copilot/tasks/signals.py).
+enum ExpertTaskOrigin {
+  TODO_LIST
+  SCHEDULE
+  WAITING
+  HANDOFF
+  STARTER
+  TRACKED
+}
+
+// Work an Expert (or Otto) keeps doing after its reply, that repeats, or that
+// waits on the user: one row per task, kept current by the task keeper after
+// each turn. Home, Otto and the Expert read this record, never the chat.
+model ExpertTask {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  userId    String
+  User      User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // The owner Expert; null is Otto (or an Expert since deleted outright).
+  expertId  String?
+  Expert    Expert?     @relation(fields: [expertId], references: [id], onDelete: SetNull)
+  // The chat the task lives in; deleting the chat deletes its tasks.
+  sessionId String
+  Session   ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  // Soft: the chat that handed this task over (shows a pointer card there).
+  fromSessionId  String?
+  // Soft: the ChatMessage that started it and its sequence (quoted reply).
+  startMessageId String?
+  startSequence  Int?
+  // The idempotency key of the starting signal: a tool call id, or
+  // "starter" / "tracked" for tasks started outside the chat.
+  originRef      String
+
+  title     String
+  status    ExpertTaskStatus @default(WORKING)
+  origin    ExpertTaskOrigin
+  // [{"name": str, "state": "todo"|"doing"|"done"|"failed"}]
+  steps     Json             @default("[]")
+  // One line on where things stand: the keeper's memory for the next turn.
+  standing  String?
+  // What the task waits on, in plain words.
+  waitingOn String?
+  // {"summary", "files": [{"id", "name"}], "sent", "not_sent", "failed", "unconfirmed"}
+  result    Json?
+  // {"ask", "button", "title", "prompt", "cron", "state"}
+  nextStep  Json?
+
+  // The highest ChatMessage.sequence of this chat the keeper has read.
+  lastSequence Int       @default(0)
+  skippedAt    DateTime?
+  seenAt       DateTime?
+  finishedAt   DateTime?
+  lastTurnAt   DateTime?
+  // Compare-and-swap counter: every write bumps it, a stale writer loses.
+  version      Int       @default(0)
+
+  Links  ExpertTaskLink[]
+  Events ExpertTaskEvent[]
+
+  @@unique([sessionId, originRef])
+  @@index([userId, status, updatedAt])
+  @@index([sessionId, status])
+  @@index([fromSessionId])
+}
+
+// What a task is tied to, as soft references: an approval card, a routine, a
+// follow-up schedule, a background chat or a child chat. Approvals are
+// consumed and their ids reused, so nothing here is a foreign key to them.
+model ExpertTaskLink {
+  id         String     @id @default(uuid())
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @default(now()) @updatedAt
+  taskId     String
+  Task       ExpertTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  // "approval" | "routine" | "followup" | "background_chat" | "child_chat"
+  kind       String
+  // Review id, routine id, schedule id, ChatBackgroundTask id or session id.
+  refId      String
+  // Approvals: the parked call's id (review ids repeat; call ids do not).
+  toolCallId String     @default("")
+  // Approvals: "waiting"|"approved"|"rejected"|"expired"|"closed"|"unknown"|"failed"
+  state      String?
+  data       Json       @default("{}")
+
+  @@unique([kind, refId, toolCallId])
+  @@index([taskId])
+}
+
+// Append-only log of what happened to a task and which keeper level decided
+// it. Feeds analytics, tests and debugging.
+model ExpertTaskEvent {
+  id        String     @id @default(uuid())
+  createdAt DateTime   @default(now())
+  taskId    String
+  Task      ExpertTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  // Soft: the task's owner, for per-user reads without a join.
+  userId    String
+  // See ExpertTaskEventKind in backend/data/expert_task_models.py.
+  kind      String
+  // The keeper level (1, 2 or 3) behind a keeper decision.
+  level     Int?
+  turnId    String?
+  data      Json       @default("{}")
+
+  @@index([taskId, createdAt])
 }
 
 // The runs a scheduled chat (an Expert routine or a follow-up) has failed the
