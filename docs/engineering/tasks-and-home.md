@@ -62,3 +62,31 @@ and off leaves chat, Home, prompts and tools exactly as they are today.
 - **The keeper's optional levels:** `CHAT_TASK_KEEPER_JEV_ENABLED=false` turns
   off the Jev checks and `CHAT_TASK_KEEPER_LLM_ENABLED=false` the small model,
   each on its own. The saved-facts level always runs while tasks are on.
+
+## The record
+
+Three tables, added by one additive migration
+(`20261204120000_add_expert_tasks`); nothing on `User`, `ChatSession` or
+`Expert` changes.
+
+- **`ExpertTask`**: one row per task. It belongs to a user and lives in one
+  chat; deleting either deletes the task. Its Expert is nullable (Otto), and
+  deleting an Expert outright leaves the task with none. One task per
+  `(chat, origin_ref)`, so a signal read twice starts one task. Every write is
+  a compare-and-swap on `version`: a writer that read an older version changes
+  nothing and is told so.
+- **`ExpertTaskLink`**: what a task is tied to (an approval card, a routine, a
+  follow-up schedule, a background or child chat) as soft references, one task
+  per `(kind, ref_id, tool_call_id)`. Approvals are consumed and their review
+  ids reused, so the call id tells two cards apart.
+- **`ExpertTaskEvent`**: an append-only log of what happened and which keeper
+  level decided it, written in the same transaction as the change. `seq`
+  orders a task's events exactly; events of one write share a timestamp.
+
+Code: `backend/data/expert_tasks.py` (tasks and events; it also serves the
+link functions of `backend/data/expert_task_links.py`) and the records in
+`backend/data/expert_task_models.py`. Every function is scoped by user id.
+Processes without Prisma (the copilot executor) call them through
+`db_accessors.expert_tasks_db()`, which uses the database manager without
+retries. A chat without a task has no rows and the chat's own reads and writes
+never touch these tables.
