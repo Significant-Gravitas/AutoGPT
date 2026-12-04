@@ -15,6 +15,7 @@ from prisma.enums import ExpertTaskOrigin
 from pydantic import BaseModel
 
 from backend.copilot.model import ChatMessage, ChatSessionInfo
+from backend.copilot.tasks.approvals import ParkContext
 from backend.copilot.tasks.signals import (
     TaskSignal,
     ask_text,
@@ -54,10 +55,17 @@ class ChatRead(BaseModel):
 
 
 async def open_chat_tasks(
-    read: ChatRead, open_tasks: Sequence[ExpertTask], *, turn_id: str | None
+    read: ChatRead,
+    open_tasks: Sequence[ExpertTask],
+    *,
+    turn_id: str | None,
+    parks: ParkContext | None = None,
 ) -> list[ExpertTask]:
-    """Act on this run's signals and return the chat's open tasks after."""
+    """Act on this run's signals and return the chat's open tasks after.
+    *parks* records on each approval link where its card was parked."""
     signals = detect_signals(read.fresh_rows, question_open=read.question_open)
+    if parks is not None:
+        signals = [parks.tie(signal) for signal in signals]
     for signal in signals:
         if signal.child_session_id is not None:
             await start_handoff_task(read, signal, turn_id=turn_id)

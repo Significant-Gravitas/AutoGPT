@@ -1,0 +1,148 @@
+"""Approvals and the task they belong to.
+
+After a turn, the keeper ties each approval card the turn parked to the chat's
+open task (``start.py``). This module says what that link records, so Home can
+show the approvals of one kind from one park as one card, and what the answers
+came to, in the words a card shows. Nothing here runs on the turn's own path.
+"""
+
+import logging
+from collections.abc import Sequence
+from typing import Any
+
+from pydantic import BaseModel, Field, ValidationError
+
+from backend.copilot.gate.review import HELD_GENERATION, GateReviewPayload
+from backend.copilot.model import ChatMessage
+from backend.copilot.tasks.rows import tool_calls
+from backend.copilot.tasks.signals import APPROVAL_TYPE, TaskSignal
+from backend.data.db_accessors import review_db
+from backend.data.expert_task_models import ExpertTaskLink, ExpertTaskResult
+
+logger = logging.getLogger(__name__)
+
+
+class ApprovalCard(BaseModel):
+    """What the keeper reads off an approval card while the card still exists."""
+
+    review_id: str
+    tool_call_id: str
+    subject_key: str
+    headline: str
+    generation: str | None = None
+
+
+class ParkContext(BaseModel):
+    """Where this run's approval cards were parked."""
+
+    turn_id: str
+    turn_from: int
+    """Rows from this sequence on were saved in the turn being kept."""
+    cards: dict[str, ApprovalCard] = Field(default_factory=dict)
+    """The cards still stored, by review id."""
+
+    def tie(self, signal: TaskSignal) -> TaskSignal:
+        """*signal* with its approval link recording the subject, the headline
+        and the turn the card was parked in; any other signal as it is."""
+        link = signal.link
+        if link is None or link.kind != "approval":
+            return signal
+        data: dict[str, Any] = {**link.data, "turn": self._turn_of(signal)}
+        card = self.cards.get(link.ref_id)
+        # A card under the same review id from another park is not this call's.
+        if card is not None and card.tool_call_id == link.tool_call_id:
+            data |= {"subject_key": card.subject_key, "headline": card.headline}
+            if card.generation:
+                data["generation"] = card.generation
+        data.setdefault("subject_key", data.get("tool") or "")
+        return signal.model_copy(
+            update={"link": link.model_copy(update={"data": data})}
+        )
+
+    def _turn_of(self, signal: TaskSignal) -> str:
+        # A row from before this turn (a run that missed it) has no turn id to
+        # go by, so its card is a group of its own rather than joining one.
+        if signal.sequence >= self.turn_from:
+            return self.turn_id
+        return f"row:{signal.sequence}"
+
+
+async def park_context(
+    rows: Sequence[ChatMessage], *, user_id: str, turn_id: str, turn_from: int
+) -> ParkContext:
+    """The park context for the approval cards in *rows*. Reads the cards
+    only when there are some; a failed read leaves the links to the rows."""
+    review_ids = sorted(
+        {
+            str(call.result.get("review_id"))
+            for call in tool_calls(rows)
+            if call.result is not None
+            and call.result_type == APPROVAL_TYPE
+            and call.result.get("review_id")
+        }
+    )
+    context = ParkContext(turn_id=turn_id, turn_from=turn_from)
+    if not review_ids:
+        return context
+    try:
+        reviews = await review_db().get_reviews_by_node_exec_ids(review_ids, user_id)
+    except Exception:
+        logger.warning("Could not read the approval cards a turn parked")
+        return context
+    context.cards = {
+        card.review_id: card
+        for review in reviews.values()
+        if (card := card_of(review.node_exec_id, review.payload)) is not None
+    }
+    return context
+
+
+def card_of(review_id: str, payload: Any) -> ApprovalCard | None:
+    """The card's subject and headline; None for a card that is not the gate's."""
+    try:
+        parsed = GateReviewPayload.model_validate(payload)
+    except ValidationError:
+        return None
+    generation = payload.get(HELD_GENERATION) if isinstance(payload, dict) else None
+    return ApprovalCard(
+        review_id=review_id,
+        tool_call_id=parsed.tool_call_id,
+        subject_key=parsed.subject.key,
+        headline=parsed.headline.text,
+        generation=generation if isinstance(generation, str) else None,
+    )
+
+
+def approval_group_key(task_id: str, link: ExpertTaskLink) -> str:
+    """Approvals that share this key are one card on Home: the same task, the
+    same subject (else the same tool) and the same park turn. A card parked in
+    a later turn has another key, so it never joins an older group."""
+    subject = (
+        _text(link.data.get("subject_key")) or _text(link.data.get("tool")) or "-"
+    )
+    turn = _text(link.data.get("turn")) or f"link:{link.id}"
+    return f"{task_id}|{subject}|{turn}"
+
+
+def result_line(result: ExpertTaskResult | None) -> str:
+    """What the answers came to, as a card says it: "10 sent", "8 sent, 2 not
+    sent", "9 sent, 1 failed", "9 sent, can't confirm 1". Empty when no
+    approved action ran or was declined."""
+    if result is None:
+        return ""
+    parts = [
+        text
+        for count, text in (
+            (result.sent, f"{result.sent} sent"),
+            (result.not_sent, f"{result.not_sent} not sent"),
+            (result.failed, f"{result.failed} failed"),
+            (result.unconfirmed, f"can't confirm {result.unconfirmed}"),
+        )
+        if count
+    ]
+    line = ", ".join(parts)
+    return line[:1].upper() + line[1:]
+
+
+def _text(value: Any) -> str:
+    return value if isinstance(value, str) else ""

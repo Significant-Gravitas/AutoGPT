@@ -3,13 +3,15 @@
 Rules, first match wins (DESIGN section 4):
 
 1. the chat was archived (expert reset) -> CANCELLED;
-2. an approval of the task waits, a question is open, or a sign-in is asked
-   for -> NEEDS_YOU;
+2. a question is open, an approval of the task waits, or a sign-in is asked
+   for -> NEEDS_YOU. The question comes first: answered approvals wait behind
+   it, so it is the one thing the customer is asked;
 3. an approved action "may have run" and the customer has not written in
    the chat since (``result.to_check``, kept across runs) -> NEEDS_YOU,
    never DONE by a guess;
-4. the turn failed (not a Stop), or an approved action failed -> STUCK, and
-   the step in progress is marked failed;
+4. the turn failed (not a Stop), or an approved action failed -> STUCK (never
+   DONE, whatever the to-do list says), and the step in progress is marked
+   failed;
 5. the turn paused for budget -> NEEDS_YOU, naming the pause;
 6. a linked routine or follow-up is still set to run -> SCHEDULED (when
    that check fails, a SCHEDULED task stays so and no other task finishes);
@@ -164,17 +166,19 @@ def _status(
 ) -> tuple[ExpertTaskStatus, str, str | None]:
     to_check = result.to_check if result is not None else 0
     failed = any(_link_state(a) == "failed" for a in facts.rows.held)
+    if facts.question_open:
+        return S.NEEDS_YOU, "question", QUESTION
     if facts.waiting_approvals:
         n = facts.waiting_approvals
         return S.NEEDS_YOU, "approval", f"Your OK on {n} action{'s' * (n != 1)}"
-    if facts.question_open:
-        return S.NEEDS_YOU, "question", QUESTION
     if facts.rows.sign_in_needed:
         return S.NEEDS_YOU, "sign_in", SIGN_IN
     if to_check:
         return S.NEEDS_YOU, "unconfirmed", f"Can't confirm {to_check}. Please check."
-    if facts.outcome == "failed" or failed:
+    if facts.outcome == "failed":
         return S.STUCK, "failed", None
+    if failed:
+        return S.STUCK, "action_failed", None
     if facts.paused:
         return S.NEEDS_YOU, "paused", facts.rows.pause or PAUSED
     if facts.scheduled or (facts.scheduled is None and facts.status == S.SCHEDULED):

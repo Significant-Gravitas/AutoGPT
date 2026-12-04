@@ -27,6 +27,7 @@ from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage, ChatSessionInfo
+from backend.copilot.tasks.approvals import park_context
 from backend.copilot.tasks.facts import TaskFacts, TurnOutcome, gather_facts
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.tasks.level1 import (
@@ -133,7 +134,15 @@ async def _keep(turn: TurnEnd) -> None:
     if read is None:
         return
     if read.session.archived_at is None:
-        open_tasks = await open_chat_tasks(read, open_tasks, turn_id=turn.turn_id)
+        parks = await park_context(
+            read.fresh_rows,
+            user_id=turn.user_id,
+            turn_id=turn.turn_id,
+            turn_from=_turn_from(read, turn),
+        )
+        open_tasks = await open_chat_tasks(
+            read, open_tasks, turn_id=turn.turn_id, parks=parks
+        )
     if not open_tasks:
         return
     waiting = await review_db().get_pending_reviews_for_chat_session(
@@ -218,6 +227,14 @@ async def _turn_rows(turn: TurnEnd) -> tuple[ChatSessionInfo, list[ChatMessage]]
         ):
             return page.session, rows
         before = oldest.sequence or 0
+
+
+def _turn_from(read: ChatRead, turn: TurnEnd) -> int:
+    """The first sequence *turn* saved; rows before it are an earlier turn's."""
+    return next(
+        (row.sequence or 0 for row in read.rows if _at_or_after(row, turn.started_at)),
+        read.last_sequence + 1,
+    )
 
 
 def _at_or_before(row: ChatMessage, moment: datetime) -> bool:
