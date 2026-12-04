@@ -1,0 +1,107 @@
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/molecules/Popover/Popover";
+import { Text } from "@/components/atoms/Text/Text";
+import { useState, type ReactElement } from "react";
+import type { HomeTaskCardView } from "../../types";
+import { CardTag } from "../CardTag/CardTag";
+import { ExpertFace } from "../ExpertByline/ExpertByline";
+import { getStepName, getStepNumber } from "./helpers";
+
+interface Props {
+  trigger: ReactElement;
+  open: HomeTaskCardView[];
+  currentId: string;
+  doneCount: number;
+  isSkipped: (card: HomeTaskCardView) => boolean;
+  onSelect: (id: string) => void;
+}
+
+/** Every waiting card in one list, behind "+N" or the phone's dots. */
+export function CardList({
+  trigger,
+  open,
+  currentId,
+  doneCount,
+  isSkipped,
+  onSelect,
+}: Props) {
+  const [isOpen, setIsOpen] = useState(false);
+  const total = doneCount + open.length;
+
+  function pick(id: string) {
+    onSelect(id);
+    setIsOpen(false);
+  }
+
+  return (
+    <Popover open={isOpen} onOpenChange={setIsOpen}>
+      <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      <PopoverContent
+        variant="menu"
+        align="end"
+        className="w-80 max-w-[calc(100vw-2rem)] p-1.5"
+      >
+        <Text
+          as="h2"
+          variant="body-sm"
+          weight="medium"
+          tone="muted"
+          className="px-2.5 pt-1.5 pb-1"
+        >
+          {`Waiting for you: ${open.length}`}
+        </Text>
+        <ul className="flex max-h-[min(24rem,60vh)] flex-col overflow-y-auto">
+          {open.map((card) => {
+            const number = getStepNumber(open, card, doneCount);
+            return (
+              <li key={card.id}>
+                <button
+                  type="button"
+                  onClick={() => pick(card.id)}
+                  aria-current={card.id === currentId ? "step" : undefined}
+                  aria-label={getStepName(number, total, card.label)}
+                  className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none aria-[current=step]:bg-surface-muted"
+                >
+                  <Text
+                    as="span"
+                    variant="small"
+                    weight="semibold"
+                    tabular
+                    tone="muted"
+                    className="w-5 shrink-0 text-right"
+                  >
+                    {number}
+                  </Text>
+                  <ExpertFace expert={card.expert} size={24} />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <Text
+                      as="span"
+                      variant="body"
+                      weight="medium"
+                      tone="primary"
+                      className="truncate"
+                    >
+                      {card.label}
+                    </Text>
+                    <Text
+                      as="span"
+                      variant="small"
+                      tone="muted"
+                      className="truncate"
+                    >
+                      {card.ask}
+                    </Text>
+                  </span>
+                  {isSkipped(card) ? <CardTag>Skipped</CardTag> : null}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </PopoverContent>
+    </Popover>
+  );
+}

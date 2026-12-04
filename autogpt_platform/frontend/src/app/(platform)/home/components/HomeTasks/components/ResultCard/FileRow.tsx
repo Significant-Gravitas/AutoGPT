@@ -1,0 +1,36 @@
+import { File01Icon } from "@hugeicons/core-free-icons";
+import { Button } from "@/components/atoms/Button/Button";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
+import type { HomeTaskFile } from "../../types";
+
+interface Props {
+  file: HomeTaskFile;
+  onOpen: () => void;
+}
+
+export function FileRow({ file, onOpen }: Props) {
+  return (
+    <li className="flex min-w-0 items-center gap-2.5 rounded-xl border border-border-base py-1.5 pr-1.5 pl-3">
+      <Icon icon={File01Icon} size={16} tone="subtle" aria-hidden />
+      <div className="min-w-0 flex-1">
+        <Text variant="body" tone="primary" className="truncate">
+          {file.name}
+        </Text>
+        {file.meta ? (
+          <Text variant="small" tone="muted" className="truncate">
+            {file.meta}
+          </Text>
+        ) : null}
+      </div>
+      <Button
+        variant="secondary"
+        size="row"
+        aria-label={`Open ${file.name}`}
+        onClick={onOpen}
+      >
+        Open
+      </Button>
+    </li>
+  );
+}

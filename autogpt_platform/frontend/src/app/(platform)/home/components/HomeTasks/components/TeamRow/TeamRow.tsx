@@ -1,0 +1,57 @@
+import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import NextLink from "next/link";
+import { useId } from "react";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
+import { expertKey, getTeamSummary, sortTeam } from "../../helpers";
+import type { HomeTaskExpertView, HomeTeamMemberView } from "../../types";
+import { TEAM_CELL_CLASS, TeamMemberButton } from "./TeamMemberButton";
+
+const ROOM_FOR_ADD = 6;
+
+interface Props {
+  team: HomeTeamMemberView[];
+  onOpenMember: (expert: HomeTaskExpertView) => void;
+}
+
+/** "Your team": everyone's face with one state line, needs-you first. */
+export function TeamRow({ team, onOpenMember }: Props) {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId} className="mt-7">
+      <div className="flex items-baseline gap-2.5 px-0.5">
+        <Text id={headingId} as="h2" variant="h5" tone="primary">
+          Your team
+        </Text>
+        <Text as="span" variant="body-sm" tone="muted">
+          {getTeamSummary(team)}
+        </Text>
+      </div>
+      <ul className="-mx-2 mt-1 flex gap-0.5 overflow-x-auto pb-1 @min-[580px]:grid @min-[580px]:grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] @min-[580px]:overflow-visible">
+        {sortTeam(team).map((member) => (
+          <li key={expertKey(member.expert)} className="flex min-w-0">
+            <TeamMemberButton
+              member={member}
+              onOpen={() => onOpenMember(member.expert)}
+            />
+          </li>
+        ))}
+        {team.length < ROOM_FOR_ADD ? (
+          <li className="flex min-w-0">
+            <NextLink href="/team" className={TEAM_CELL_CLASS}>
+              <span className="mb-1.5 grid size-11 place-items-center rounded-full border border-dashed border-border-strong">
+                <Icon icon={PlusSignIcon} size={18} tone="muted" aria-hidden />
+              </span>
+              <Text as="span" variant="body" weight="medium" tone="secondary">
+                Add an Expert
+              </Text>
+              <Text as="span" variant="body-sm" tone="muted">
+                From the Team page
+              </Text>
+            </NextLink>
+          </li>
+        ) : null}
+      </ul>
+    </section>
+  );
+}
