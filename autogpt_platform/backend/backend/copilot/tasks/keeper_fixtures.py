@@ -1,14 +1,38 @@
-"""Made-up task records for the keeper's tests (no database)."""
+"""Made-up task records, and Jev's and the small model's answers, for the
+keeper's tests (no database, no outside call)."""
 
 from datetime import datetime
 from typing import Any
 
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 
-from backend.copilot.tasks.chat_rows_fixtures import BASE_TIME
+from backend.blocks.typesafe._client import JevCallResult
+from backend.copilot.inference.complete import StructuredCompletion
+from backend.copilot.inference.context import InferenceUsage, RouteDecision
+from backend.copilot.model import ChatMessage, ChatSessionInfo
+from backend.copilot.tasks import levels
+from backend.copilot.tasks.chat_rows_fixtures import (
+    BASE_TIME,
+    assistant_row,
+    call_row,
+    tool_row,
+    user_row,
+)
 from backend.copilot.tasks.facts import RowFacts, TaskFacts
 from backend.copilot.tasks.level1 import Level1Decision
+from backend.copilot.tasks.level3 import KeeperWords
+from backend.copilot.tasks.packet import PacketLimits
+from backend.copilot.tasks.start import ChatRead
 from backend.data.expert_task_models import ExpertTask, ExpertTaskStep
+
+# The chat config's defaults, pinned so a local setting never moves a test.
+LIMITS = PacketLimits(
+    max_bytes=12_000,
+    step_window=6,
+    message_count=4,
+    message_max_chars=600,
+    action_max_chars=160,
+)
 
 
 def steps(*pairs: tuple[str, str]) -> list[ExpertTaskStep]:
@@ -60,6 +84,21 @@ def make_task(**changes: Any) -> ExpertTask:
     return ExpertTask.model_validate(base | changes)
 
 
+def make_read(rows: list[ChatMessage]) -> ChatRead:
+    """A keeper's read of a chat of *rows*, all of them new."""
+    session = ChatSessionInfo.model_validate(
+        {
+            "session_id": "chat-1",
+            "user_id": "user-1",
+            "usage": [],
+            "started_at": BASE_TIME,
+            "updated_at": BASE_TIME,
+        }
+    )
+    last = max((row.sequence or 0 for row in rows), default=0)
+    return ChatRead(session=session, rows=rows, fresh_from=0, last_sequence=last)
+
+
 def make_facts(**changes: Any) -> TaskFacts:
     """Facts for a working task whose turn completed with something new."""
     rows = changes.pop("rows", {})
@@ -87,3 +126,84 @@ def make_decision(**changes: Any) -> Level1Decision:
         "steps": steps(("Find the venues", "doing"), ("Email them", "todo")),
     }
     return Level1Decision.model_validate(base | changes)
+
+
+def choice(answer: str, probability: float) -> dict[str, Any]:
+    """A Jev Choice answer; its confidence is low, as Jev's often is."""
+    return {
+        "type": "choice",
+        "choice": answer,
+        "probabilities": {answer: probability},
+        "confidence": 0.2,
+    }
+
+
+def jev_result(answers: dict[str, Any], **changes: Any) -> JevCallResult:
+    base: dict[str, Any] = {
+        "answers": answers,
+        "request": "{}",
+        "response": "{}",
+        "latency_ms": 300.0,
+        "input_tokens": 900,
+        "output_tokens": 12,
+        "request_id": "req-1",
+        "truncated": False,
+        "truncation_note": "",
+    }
+    return JevCallResult.model_validate(base | changes)
+
+
+AUX_ROUTE = RouteDecision(
+    engine="provider_sync",
+    auth_provider="platform",
+    provider="open_router",
+    model="aux-model",
+    payer="platform_allowance",
+    execution_path="sync_baseline",
+    cost_log_provider="open_router",
+    reason="test",
+)
+USAGE = InferenceUsage(
+    model="aux-model", input_tokens=900, output_tokens=40, payer="platform_allowance"
+)
+
+
+def words_reply(**words: str) -> StructuredCompletion[KeeperWords]:
+    """The small model's answer, as ``structured_complete`` returns it."""
+    return StructuredCompletion[KeeperWords](value=KeeperWords(**words), usage=USAGE)
+
+
+def emails_sent_read() -> ChatRead:
+    """A turn that sent the emails the customer asked for."""
+    return make_read(
+        [
+            user_row(1, "Email the three venues about the 12th"),
+            call_row(2, "send-1", "send_email", {}),
+            tool_row(3, "send-1", {"type": "email_sent", "message": "Sent to 3"}),
+            assistant_row(4, "All three are sent."),
+        ]
+    )
+
+
+async def run_levels_on(
+    *,
+    task: ExpertTask | None = None,
+    decision: Level1Decision | None = None,
+    facts: TaskFacts | None = None,
+    focus: str | None = None,
+) -> levels.LevelsResult:
+    """Levels 2 and 3 after a turn that moved a two-step task on a step."""
+    task = task or make_task(
+        steps=steps(("Find the venues", "doing"), ("Email them", "todo")),
+        last_sequence=1,
+        last_turn_at=BASE_TIME,
+    )
+    moved = steps(("Find the venues", "done"), ("Email them", "doing"))
+    return await levels.run_levels(
+        "turn-1",
+        emails_sent_read(),
+        task,
+        facts or make_facts(),
+        decision or make_decision(steps=moved),
+        focus,
+    )

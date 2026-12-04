@@ -124,27 +124,18 @@ async def keep_task(
             paused=turn.paused,
             waiting_review_ids=waiting_review_ids,
         )
-        # Levels 2 and 3 (``levels.py``); with both off this is level 1 alone.
-        levels = await run_levels(
-            turn_id=turn.turn_id,
-            read=read,
-            task=task,
-            facts=facts,
-            decision=derive(facts),
-            focus=focus,
-        )
+        levels = await run_levels(turn.turn_id, read, task, facts, derive(facts), focus)
         decision = levels.decision
         if decision is None:
             return
-        changes, events = levels.amend(
-            *task_changes(
-                facts,
-                decision,
-                turn_id=turn.turn_id,
-                last_sequence=max(read.last_sequence, task.last_sequence),
-                now=datetime.now(UTC),
-            )
+        changes, events = task_changes(
+            facts,
+            decision,
+            turn_id=turn.turn_id,
+            last_sequence=max(read.last_sequence, task.last_sequence),
+            now=datetime.now(UTC),
         )
+        changes, events = levels.amend(changes, events)
         written = await db.update_expert_task(
             task.id,
             task.user_id,

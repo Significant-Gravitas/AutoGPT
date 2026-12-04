@@ -78,7 +78,6 @@ async def focus_task(read: ChatRead, open_tasks: Sequence[ExpertTask]) -> str | 
 
 
 async def run_levels(
-    *,
     turn_id: str | None,
     read: ChatRead,
     task: ExpertTask,
@@ -87,7 +86,8 @@ async def run_levels(
     focus: str | None,
 ) -> LevelsResult:
     """Levels 2 and 3 on *task*, after level 1 made *decision* (None: nothing
-    new happened, so nothing runs)."""
+    new happened, so nothing runs). *focus* is the task level 2 judges this
+    run (``focus_task``)."""
     if decision is None or decision.status == ExpertTaskStatus.CANCELLED:
         return LevelsResult(decision=decision)
     checked = await _with_jev(turn_id, read, task, facts, decision, focus)
@@ -118,7 +118,9 @@ async def _with_jev(
         return unchanged
     if not level2.enabled():
         return unchanged
-    packet = build_packet(as_decided(task, decision), read.rows, _limits())
+    packet = build_packet(
+        as_decided(task, decision), read.rows, PacketLimits.from_config(config)
+    )
     answers = await level2.check_task(packet)
     if answers is None:
         return unchanged
@@ -138,7 +140,9 @@ async def _with_words(
     needed = level3.words_needed(task, facts, checked.decision, settle=checked.settle)
     if not needed.any:
         return result
-    packet = build_packet(as_decided(task, checked.decision), read.rows, _limits())
+    packet = build_packet(
+        as_decided(task, checked.decision), read.rows, PacketLimits.from_config(config)
+    )
     words = await level3.write_words(
         user_id=task.user_id, task=task, packet=packet, needed=needed
     )
@@ -153,10 +157,6 @@ async def _with_words(
         standing=outcome.standing,
         events=[*checked.events, *outcome.events],
     )
-
-
-def _limits() -> PacketLimits:
-    return PacketLimits.from_config(config)
 
 
 def _by_level(event: ExpertTaskEventDraft, level: int) -> ExpertTaskEventDraft:

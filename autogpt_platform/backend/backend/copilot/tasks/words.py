@@ -8,6 +8,7 @@ line to "Finished" and the files it saved. These read the record only, so a
 card can be worded from them when nothing was written.
 """
 
+import re
 from collections.abc import Sequence
 
 from prisma.enums import ExpertTaskStatus
@@ -19,6 +20,15 @@ STANDING_MAX_CHARS = 140
 RESULT_MAX_CHARS = 200
 UNTITLED = "New task"
 FINISHED = "Finished"
+# Words a card never shows, and marks of markup or a link.
+_OFF_COPY = re.compile(r"\b(agents?|graphs?|copilot|autopilot|jobs?)\b", re.IGNORECASE)
+_MARKUP = re.compile(r"[<>`*#\[\]{}|]|https?://")
+# A line that calls the whole task done.
+_CLAIMS_DONE = re.compile(
+    r"\b(all (done|set)|(task|work|everything|it) (is |has been )?(now )?"
+    r"(done|complete|completed|finished))\b",
+    re.IGNORECASE,
+)
 
 
 def fallback_title(steps: Sequence[ExpertTaskStep], ask: str) -> str:
@@ -51,6 +61,22 @@ def fallback_result(result: ExpertTaskResult | None) -> str:
     if not names:
         return FINISHED
     return trim_words(f"{FINISHED}: {', '.join(names)}", RESULT_MAX_CHARS)
+
+
+def card_line(text: str, max_chars: int) -> str | None:
+    """*text* as one line a card may show; None when it is empty, too long,
+    more than one line, marked up, or off the copy rules."""
+    text = text.strip()
+    if not text or "\n" in text or len(text) > max_chars:
+        return None
+    if _OFF_COPY.search(text) or _MARKUP.search(text):
+        return None
+    return " ".join(text.split())
+
+
+def claims_done(line: str) -> bool:
+    """Whether *line* says the whole task is done."""
+    return _CLAIMS_DONE.search(line) is not None
 
 
 def trim_words(text: str, limit: int) -> str:

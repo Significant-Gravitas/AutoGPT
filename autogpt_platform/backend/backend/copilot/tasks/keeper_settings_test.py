@@ -45,3 +45,12 @@ def test_the_keeper_has_a_bounded_budget():
     assert config.task_keeper_timeout_s > config.task_keeper_jev_timeout_s > 0
     assert config.task_keeper_packet_max_bytes > config.task_keeper_message_max_chars
     assert 0 < config.task_keeper_jev_min_probability < 1
+
+
+def test_one_jev_call_and_one_model_call_fit_in_a_keeper_run():
+    config = ChatConfig()
+
+    outer = 0.5 + 1.0  # the margins each call waits past its own timeout
+    assert config.task_keeper_timeout_s > (
+        config.task_keeper_jev_timeout_s + config.task_keeper_llm_timeout_s + outer
+    )

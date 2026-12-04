@@ -10,9 +10,6 @@ import pytest_asyncio
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from prisma.models import ChatMessage as PrismaChatMessage
 
-from backend.copilot import usage_activation_fixtures
-from backend.copilot.inference.complete import StructuredCompletion
-from backend.copilot.inference.context import InferenceUsage, RouteDecision
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks import facts, keeper, level2, level3
 from backend.copilot.tasks.chat_rows_fixtures import (
@@ -24,33 +21,13 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     user_row,
 )
 from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
-from backend.copilot.tasks.level2_test import choice, jev_result
+from backend.copilot.tasks.keeper_fixtures import choice, jev_result, words_reply
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 S = ExpertTaskStatus
-usage_snapshot = usage_activation_fixtures.usage_snapshot
-ROUTE = RouteDecision(
-    engine="provider_sync",
-    auth_provider="platform",
-    provider="open_router",
-    model="aux-model",
-    payer="platform_allowance",
-    execution_path="sync_baseline",
-    cost_log_provider="open_router",
-    reason="test",
-)
-
-
-def _words(**words: str) -> StructuredCompletion[level3.KeeperWords]:
-    usage = InferenceUsage(
-        model="aux-model", input_tokens=9, payer="platform_allowance"
-    )
-    return StructuredCompletion[level3.KeeperWords](
-        value=level3.KeeperWords(**words), usage=usage
-    )
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -69,19 +46,17 @@ def tasks_on(mocker):
 
 
 @pytest.fixture
-def jev(mocker):
-    """Jev with a key: answers ``jev.picks`` to the which-task question and
-    ``jev.checks`` to the task's own questions."""
-    mocker.patch.object(level2, "_api_key", "test-key")
-    mocker.patch.object(level2.config, "task_keeper_jev_enabled", True)
+def jev(jev):
+    """Jev answering ``jev.answers["pick"]`` to the which-task question and
+    ``jev.answers["check"]`` to a task's own questions."""
     answers: dict[str, dict[str, Any]] = {"pick": {}, "check": {}}
 
     async def answer(_key, _state, questions, **_):
         return jev_result(answers["pick" if "task" in questions else "check"])
 
-    call = mocker.patch.object(level2, "call_jev", side_effect=answer)
-    call.answers = answers
-    return call
+    jev.side_effect = answer
+    jev.answers = answers
+    return jev
 
 
 async def _save(session_id: str, rows: Sequence[ChatMessage]) -> None:
@@ -194,16 +169,11 @@ async def test_with_both_levels_switched_off_neither_runs(user_id, jev, mocker):
 
 
 async def test_with_both_levels_on_a_task_is_named_kept_and_finished(
-    user_id, jev, mocker
+    user_id, jev, small_model
 ):
-    mocker.patch.object(level3.config, "task_keeper_llm_enabled", True)
-    mocker.patch.object(level3, "resolve_route", return_value=ROUTE)
-    mocker.patch.object(level3, "platform_spend_refusal", AsyncMock(return_value=None))
-    mocker.patch(
-        "backend.copilot.inference.record.persist_and_record_usage", AsyncMock()
+    small_model.return_value = words_reply(
+        title="Venue emails", standing="Drafts ready"
     )
-    model = mocker.patch.object(level3, "structured_complete")
-    model.return_value = _words(title="Venue emails", standing="Drafts ready")
     chat_id = await new_chat(user_id)
     await _save(chat_id, _emails_sent()[:3])
     await keep_tasks_after_turn(_turn(user_id, chat_id))
@@ -214,7 +184,7 @@ async def test_with_both_levels_on_a_task_is_named_kept_and_finished(
         "turn": choice("finished", 0.9),
         "step_2": choice("done", 0.9),
     }
-    model.return_value = _words(standing="x", result="Emailed all three venues")
+    small_model.return_value = words_reply(result="Emailed all three venues")
     await _save(chat_id, _emails_sent()[3:])
     await keep_tasks_after_turn(_turn(user_id, chat_id))
 

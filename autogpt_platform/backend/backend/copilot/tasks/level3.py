@@ -18,7 +18,6 @@ is done.
 
 import asyncio
 import logging
-import re
 
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from pydantic import BaseModel
@@ -44,6 +43,8 @@ from backend.copilot.tasks.words import (
     RESULT_MAX_CHARS,
     STANDING_MAX_CHARS,
     TITLE_MAX_CHARS,
+    card_line,
+    claims_done,
     fallback_result,
     fallback_standing,
 )
@@ -61,15 +62,6 @@ config = ChatConfig()
 S = ExpertTaskStatus
 _MAX_OUTPUT_TOKENS = 300
 _SETTLED = ("yes", "no", "cannot_tell")
-# Words a card never shows, and marks of markup or a link.
-_OFF_COPY = re.compile(r"\b(agents?|graphs?|copilot|autopilot|jobs?)\b", re.IGNORECASE)
-_MARKUP = re.compile(r"[<>`*#\[\]{}|]|https?://")
-# A standing line that calls the whole task done, while it is still open.
-_CLAIMS_DONE = re.compile(
-    r"\b(all (done|set)|(task|work|everything|it) (is |has been )?(now )?"
-    r"(done|complete|completed|finished))\b",
-    re.IGNORECASE,
-)
 SYSTEM_PROMPT = (
     "You keep the card of one task that an Expert is doing for a customer. "
     "You write a few plain words for the card, from the facts in "
@@ -193,12 +185,12 @@ def apply(
     are unusable, and an unsure finish settled within what the facts allow."""
     decision, events = _settle(decision, facts, words, needed, turn_id)
     if needed.result and decision.status == S.DONE:
-        summary = _line(words.result, RESULT_MAX_CHARS)
+        summary = card_line(words.result, RESULT_MAX_CHARS)
         result = (decision.result or ExpertTaskResult()).model_copy(
             update={"summary": summary or fallback_result(decision.result)}
         )
         decision = decision.model_copy(update={"result": result})
-    title = _line(words.title, TITLE_MAX_CHARS) if needed.title else None
+    title = card_line(words.title, TITLE_MAX_CHARS) if needed.title else None
     standing = _standing(decision, words) if needed.standing else None
     return Level3Outcome(
         decision=decision,
@@ -280,21 +272,10 @@ def _settle(
 def _standing(decision: Level1Decision, words: KeeperWords) -> str | None:
     if decision.status not in OPEN_STATUSES:
         return None
-    line = _line(words.standing, STANDING_MAX_CHARS)
-    if line is None or _CLAIMS_DONE.search(line):
+    line = card_line(words.standing, STANDING_MAX_CHARS)
+    if line is None or claims_done(line):
         return fallback_standing(decision.steps, decision.status, decision.waiting_on)
     return line
-
-
-def _line(text: str, max_chars: int) -> str | None:
-    """*text* as one line for a card; None when it is empty, too long, more
-    than one line, or off the copy rules."""
-    text = text.strip()
-    if not text or "\n" in text or len(text) > max_chars:
-        return None
-    if _OFF_COPY.search(text) or _MARKUP.search(text):
-        return None
-    return " ".join(text.split())
 
 
 def _changed(facts: TaskFacts, decision: Level1Decision) -> bool:

@@ -17,16 +17,8 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     tool_row,
     user_row,
 )
-from backend.copilot.tasks.keeper_fixtures import make_task, many_steps, steps
-from backend.copilot.tasks.packet import SCAN_ROWS, PacketLimits, build_packet
-
-LIMITS = PacketLimits(
-    max_bytes=12_000,
-    step_window=6,
-    message_count=4,
-    message_max_chars=600,
-    action_max_chars=160,
-)
+from backend.copilot.tasks.keeper_fixtures import LIMITS, make_task, many_steps, steps
+from backend.copilot.tasks.packet import SCAN_ROWS, build_packet
 
 SMALL_TASK_PACKET = """\
 Task: Email the venues

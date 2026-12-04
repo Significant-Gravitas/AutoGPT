@@ -6,19 +6,18 @@ from prisma.enums import ExpertTaskStatus
 
 from backend.copilot.tasks import level2
 from backend.copilot.tasks.facts import TaskFacts, row_facts
-from backend.copilot.tasks.keeper_fixtures import make_facts, make_task, steps
+from backend.copilot.tasks.keeper_fixtures import (
+    LIMITS,
+    choice,
+    jev_result,
+    make_facts,
+    make_task,
+    steps,
+)
 from backend.copilot.tasks.keeper_transcripts import TRANSCRIPTS, Transcript
 from backend.copilot.tasks.level1 import derive
-from backend.copilot.tasks.level2_test import LIMITS, choice, jev_result
 from backend.copilot.tasks.levels import as_decided
 from backend.copilot.tasks.packet import build_packet
-
-
-@pytest.fixture
-def jev(mocker):
-    mocker.patch.object(level2, "_api_key", "test-key")
-    mocker.patch.object(level2.config, "task_keeper_jev_enabled", True)
-    return mocker.patch.object(level2, "call_jev")
 
 
 def _facts(transcript: Transcript) -> TaskFacts:

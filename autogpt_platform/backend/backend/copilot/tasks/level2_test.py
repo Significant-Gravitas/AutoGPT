@@ -8,14 +8,15 @@ from typing import Any
 
 import pytest
 from prisma.enums import ExpertTaskStatus
-from typesafe_sdk import Choice
 from typesafe_sdk._core.json import serialize
 
 from backend.blocks.typesafe._budget import prepare_state
-from backend.blocks.typesafe._client import JevCallResult
 from backend.copilot.tasks import level2
 from backend.copilot.tasks.chat_rows_fixtures import assistant_row, user_row
 from backend.copilot.tasks.keeper_fixtures import (
+    LIMITS,
+    choice,
+    jev_result,
     make_decision,
     make_facts,
     make_task,
@@ -23,48 +24,9 @@ from backend.copilot.tasks.keeper_fixtures import (
     steps,
 )
 from backend.copilot.tasks.level1 import Level1Decision
-from backend.copilot.tasks.packet import PacketLimits, build_packet, build_turn
+from backend.copilot.tasks.packet import build_packet
 
 S = ExpertTaskStatus
-LIMITS = PacketLimits(
-    max_bytes=12_000,
-    step_window=6,
-    message_count=4,
-    message_max_chars=600,
-    action_max_chars=160,
-)
-
-
-def jev_result(answers: dict[str, Any], **changes: Any) -> JevCallResult:
-    base: dict[str, Any] = {
-        "answers": answers,
-        "request": "{}",
-        "response": "{}",
-        "latency_ms": 300.0,
-        "input_tokens": 900,
-        "output_tokens": 12,
-        "request_id": "req-1",
-        "truncated": False,
-        "truncation_note": "",
-    }
-    return JevCallResult.model_validate(base | changes)
-
-
-def choice(answer: str, probability: float) -> dict[str, Any]:
-    return {
-        "type": "choice",
-        "choice": answer,
-        "probabilities": {answer: probability},
-        "confidence": 0.2,
-    }
-
-
-@pytest.fixture
-def jev(mocker):
-    """Jev with a key, answering what each test sets."""
-    mocker.patch.object(level2, "_api_key", "test-key")
-    mocker.patch.object(level2.config, "task_keeper_jev_enabled", True)
-    return mocker.patch.object(level2, "call_jev")
 
 
 async def _check(
@@ -347,30 +309,6 @@ def test_a_packet_at_its_largest_never_cuts_jev_s_state():
 
     assert len(questions) == 22
     assert not prepare_state(state, questions).truncated
-
-
-async def test_which_task_jev_is_asked_only_with_several_open(jev):
-    turn = build_turn([user_row(1, "Book the hotel")], after_sequence=0, limits=LIMITS)
-    titles = {"task-a": "Email the venues", "task-b": "Book the hotel"}
-    jev.return_value = jev_result({"task": choice("task_2", 0.8)})
-
-    picked = await level2.pick_task(titles, turn)
-
-    assert picked == "task-b"
-    [call] = jev.await_args_list
-    question = call.args[2]["task"]
-    assert isinstance(question, Choice)
-    assert set(question.criteria) == {"task_1", "task_2", "none"}
-
-
-@pytest.mark.parametrize(
-    "answer", [choice("none", 0.9), choice("task_1", 0.3), choice("task_9", 0.9)]
-)
-async def test_no_sure_pick_of_a_task_means_level_2_judges_none(jev, answer):
-    turn = build_turn([user_row(1, "Thanks")], after_sequence=0, limits=LIMITS)
-    jev.return_value = jev_result({"task": answer})
-
-    assert await level2.pick_task({"a": "One", "b": "Two"}, turn) is None
 
 
 def test_the_questions_follow_the_copy_rules():

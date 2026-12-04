@@ -201,3 +201,35 @@ task. The journeys stack turns this level off.
 `keeper_transcripts.py` holds a fixed set of made-up chats with the answer
 Jev should give for each; `level2_transcripts_test.py` replays them with Jev
 stubbed, and the same set can be run against the real service by hand.
+
+### Level 3: a small model writes the words
+
+`backend/copilot/tasks/level3.py` makes at most one call per task per run,
+only when words are needed: a title when the task starts (never for a
+starter task, whose title the person picked), a standing line after a turn
+that changed the task (also what the keeper reads about it next turn), a
+result line when it finishes, and, when Jev leaned "finished" without being
+sure, whether the turn did finish it (yes, no or cannot tell). It reads the
+same packet as level 2, through `copilot/inference` on the aux tier
+(`InferenceKind` `task_keeper`), after the user's allowance is checked. Its
+spend is billed as background work on the chat (weekly budget only).
+
+An answer that came back too long, empty, on more than one line, marked up
+or off the copy rules is replaced by the fallback in
+`backend/copilot/tasks/words.py`: the title stays the first to-do item or
+the customer's ask, the standing line is the step in progress (or "Waiting on
+you: ..."), and the result line is "Finished" with the names of the files the
+task saved. A model that cannot be asked (switch off, no key, allowance
+spent, an error or a timeout) changes nothing.
+
+Nothing on a card rests on the Expert saying it is done. The words never set
+a status: a settled "finished" closes the task only when the saved facts
+allow it, as Jev's does; "finished" is only asked when Jev was unsure; a
+result line is only written for a task the facts closed; and a standing line
+that calls an open task done is replaced by the fallback. With this level
+off nothing is written beyond level 1, and a card worded from the record
+alone uses the same fallbacks (`fallback_standing`, `fallback_result`).
+
+Settings: `CHAT_TASK_KEEPER_LLM_ENABLED` (default on) and
+`CHAT_TASK_KEEPER_LLM_TIMEOUT_S` (6 seconds). The model is the chat
+config's `title_model`. The journeys stack turns this level off.
