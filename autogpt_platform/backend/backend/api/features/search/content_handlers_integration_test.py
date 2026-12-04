@@ -161,7 +161,7 @@ async def test_documentation_stats_ignore_embeddings_of_removed_pages(tmp_path, 
 
     handler = DocumentationHandler()
     try:
-        await _first_db_call(lambda: store(content_ids[0]))
+        await retry_once_on_closed_loop(lambda: store(content_ids[0]))
         await store(content_ids[1])
         with patch.object(handler, "_get_docs_root", return_value=docs_root):
             stats = await handler.get_stats()
