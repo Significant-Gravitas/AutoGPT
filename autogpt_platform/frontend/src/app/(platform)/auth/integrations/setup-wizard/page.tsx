@@ -242,7 +242,9 @@ export default function IntegrationSetupWizardPage() {
                 : "Please contact the administrator of the app that sent you here."
             }
             onRetry={busy ? refetch : undefined}
-            isOurProblem={false}
+            // ErrorCard shows its retry only for a problem of ours, and a
+            // 429 or 503 is ours to clear.
+            isOurProblem={busy}
           />
         </AuthCard>
       </div>

@@ -101,6 +101,7 @@ describe("IntegrationSetupWizardPage", () => {
       render(<IntegrationSetupWizardPage />);
 
       expect(await screen.findByText("Try Again Shortly")).toBeDefined();
+      expect(screen.getByRole("button", { name: "Try Again" })).toBeDefined();
       expect(screen.queryByText("Invalid Request")).toBeNull();
       expect(
         screen.queryByText(
