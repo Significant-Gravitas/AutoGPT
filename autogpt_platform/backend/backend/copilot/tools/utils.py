@@ -267,20 +267,24 @@ async def get_or_create_library_agent(
     Returns:
         LibraryAgent instance; an archived entry is reused as it is.
     """
-    for graph_version in (graph.version, None):
-        existing = await library_db().get_library_agent_by_graph_id(
-            graph_id=graph.id,
-            user_id=user_id,
-            graph_version=graph_version,
-            organization_id=organization_id,
-            team_id_restriction=team_id,
-            exact_scope=True,
-        )
-        if existing and (existing.organization_id, existing.team_id) == (
-            organization_id,
-            team_id,
-        ):
-            return existing
+    # An entry in use first, then an archived one: making a new entry would
+    # restore the archived one with the upsert, which un-archives it.
+    for include_archived in (False, True):
+        for graph_version in (graph.version, None):
+            existing = await library_db().get_library_agent_by_graph_id(
+                graph_id=graph.id,
+                user_id=user_id,
+                graph_version=graph_version,
+                include_archived=include_archived,
+                organization_id=organization_id,
+                team_id_restriction=team_id,
+                exact_scope=True,
+            )
+            if existing and (existing.organization_id, existing.team_id) == (
+                organization_id,
+                team_id,
+            ):
+                return existing
 
     library_agents = await library_db().create_library_agent(
         graph=graph,
