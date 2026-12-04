@@ -1,0 +1,154 @@
+import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
+import type { HomeIdea } from "@/app/api/__generated__/models/homeIdea";
+import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
+import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
+import type { TaskView } from "@/app/api/__generated__/models/taskView";
+import type { TeamMemberState } from "@/app/api/__generated__/models/teamMemberState";
+import { ANSWERED_ELSEWHERE } from "../HomeTasks/helpers";
+import type {
+  HomeFinishedTaskView,
+  HomeScheduledTaskView,
+  HomeTaskIdeaView,
+  HomeTasksView,
+  HomeTeamMemberView,
+} from "../HomeTasks/types";
+import { resultLine, toCardView } from "./cardHelpers";
+import { toExpertView } from "./expertHelpers";
+import { finishedWhen, nextRunText, toDate } from "./timeHelpers";
+import type { FeedCard } from "./useStickyCards";
+
+interface ViewOptions {
+  /** When the feed was read: every "since" and "next" is said against it. */
+  now: Date;
+  cards: FeedCard[];
+  ideaIndex: number;
+  startingId: string | null;
+  canStart: boolean;
+}
+
+/** The feed as Home's cards draw it. No API type goes past this file. */
+export function toHomeTasksView(
+  feed: HomeFeed,
+  { now, cards, ideaIndex, startingId, canStart }: ViewOptions,
+): HomeTasksView {
+  const ideas = feedIdeas(feed).map(toIdeaView);
+  const firstVisit = isFirstVisit(feed) && ideas.length > 0;
+  return {
+    cards: cards.map(({ card, answeredElsewhere }) => ({
+      ...toCardView(card, now),
+      id: viewIdOf(card),
+      answered: answeredElsewhere ? ANSWERED_ELSEWHERE : null,
+    })),
+    team: (feed.team ?? []).map((member) => toTeamView(member, now)),
+    idea: firstVisit || !ideas.length ? null : ideas[ideaIndex % ideas.length],
+    hasAnotherIdea: ideas.length > 1,
+    finishedThisWeek: feed.finished_this_week ?? 0,
+    finished: (feed.finished ?? []).map((task) => toFinishedView(task, now)),
+    scheduled: (feed.scheduled ?? []).map((task) => toScheduledView(task, now)),
+    starter: firstVisit
+      ? {
+          intro: `${ideaCount(ideas.length)} from what you told Otto. Pick one to start.`,
+          starters: ideas.map((idea) => ({ ...idea, steps: [] })),
+        }
+      : null,
+    attentionCount: feed.attention?.length ?? 0,
+    startingId,
+    canStart,
+  };
+}
+
+/** A card's id on the page. An ask that comes back later (a new question,
+ *  a second stop) is a new card, never one already answered here. */
+export function viewIdOf(card: HomeTaskCard) {
+  if (card.kind === "approvals" || card.kind === "result") return card.id;
+  return `${card.id}@${toDate(card.created_at)?.getTime() ?? 0}`;
+}
+
+export function feedIdeas(feed: HomeFeed): HomeIdea[] {
+  return [...(feed.idea ? [feed.idea] : []), ...(feed.other_ideas ?? [])];
+}
+
+/** Nothing has happened yet: no task anywhere, only ideas to start. */
+function isFirstVisit(feed: HomeFeed) {
+  return (
+    !feed.cards?.length &&
+    !feed.attention?.length &&
+    !feed.finished_this_week &&
+    !feed.finished?.length &&
+    !feed.scheduled?.length &&
+    !feed.summary.working
+  );
+}
+
+const COUNT_WORDS = ["", "One idea", "Two ideas", "Three ideas", "Four ideas"];
+
+function ideaCount(count: number) {
+  return COUNT_WORDS[count] ?? `${count} ideas`;
+}
+
+function toIdeaView(idea: HomeIdea): HomeTaskIdeaView & { title: string } {
+  return {
+    id: idea.suggested_task_id,
+    expert: toExpertView(idea.expert),
+    title: idea.title,
+    ask: idea.ask,
+    why: idea.why ?? "",
+  };
+}
+
+/** The suggested task an idea starts, as the suggestions list sends it. */
+export function ideaAsTask(idea: HomeIdea): SuggestedTask {
+  return {
+    id: idea.suggested_task_id,
+    title: idea.title,
+    prompt: idea.prompt,
+    icon: idea.icon,
+    why: idea.why ?? null,
+    expert_id: idea.expert?.id ?? null,
+    expert_name: idea.expert?.name ?? null,
+    expert_template_id: idea.expert_template_id ?? null,
+    state: "open",
+  };
+}
+
+function toTeamView(member: TeamMemberState, now: Date): HomeTeamMemberView {
+  const working = member.working ?? 0;
+  return {
+    expert: toExpertView(member.expert),
+    state: member.state,
+    count:
+      member.state === "needs_you"
+        ? member.needs_you
+        : member.state === "new_result"
+          ? member.new_results
+          : undefined,
+    line: working > 1 ? `Working on ${working} tasks` : undefined,
+    nextRun: nextRunText(member.next_run_at, now),
+    counts: { working, scheduled: member.scheduled ?? 0 },
+  };
+}
+
+function toFinishedView(task: TaskView, now: Date): HomeFinishedTaskView {
+  return {
+    id: task.id,
+    expert: toExpertView(task.expert),
+    title: task.title,
+    line: task.result?.summary || resultLine(task.result) || "Finished",
+    when: finishedWhen(task.finished_at ?? task.updated_at, now),
+  };
+}
+
+function toScheduledView(task: TaskView, now: Date): HomeScheduledTaskView {
+  const when = nextRunText(task.next_run_at, now);
+  return {
+    id: task.id,
+    expert: toExpertView(task.expert),
+    title: task.title,
+    line: task.standing || "Runs on its own",
+    when: when ? `${when.charAt(0).toUpperCase()}${when.slice(1)}` : undefined,
+  };
+}
+
+export function cardsById(cards: FeedCard[]) {
+  return new Map(cards.map(({ card }) => [viewIdOf(card), card]));
+}

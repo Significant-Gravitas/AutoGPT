@@ -1,0 +1,283 @@
+import { focusManager } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { server } from "@/mocks/mock-server";
+import { act, screen, waitFor, within } from "@/tests/integrations/test-utils";
+import { renderTasksFeed } from "./renderTasksFeed";
+import {
+  NOW,
+  approvalsCard,
+  askCard,
+  capturePosts,
+  emailPart,
+  frankie,
+  homeFeed,
+  hoursAgo,
+  max,
+  member,
+  remy,
+  serveFeeds,
+  taskView,
+} from "./taskFeed";
+
+const push = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push, replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/home",
+  useSearchParams: () => new URLSearchParams(),
+  useParams: () => ({}),
+}));
+
+beforeEach(() => {
+  push.mockClear();
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const emails = taskView("t-emails", { title: "Quote follow-ups" });
+const refund = taskView("t-refund", {
+  title: "Refund for Brightline",
+  expert: frankie,
+});
+const books = taskView("t-books", {
+  title: "Connect the books",
+  expert: frankie,
+  steps: [
+    { name: "Read last month's invoices", state: "done" },
+    { name: "Match payments", state: "doing" },
+  ],
+});
+
+const busyCards = [
+  approvalsCard(emails, [emailPart("e1", "priya@example.com")]),
+  askCard("question", refund, "Should the refund go back to the card?"),
+  askCard("setup", books, "Can you connect the account I need?"),
+];
+const busy = homeFeed({
+  cards: busyCards,
+  team: [
+    member(max, "needs_you", { needs_you: 1 }),
+    member(frankie, "needs_you", { needs_you: 2 }),
+    member(null, "ready"),
+  ],
+});
+
+function card(name: string) {
+  return screen.findByRole("article", { name });
+}
+
+describe("Home's tasks, one card at a time", () => {
+  test("shows the first card in feed order, with steps to the others", async () => {
+    serveFeeds(busy);
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    expect(
+      await screen.findByRole("heading", { name: "3 things need you" }),
+    ).toBeDefined();
+    const first = await card("OK to send this email?");
+    expect(within(first).getByText("Max")).toBeDefined();
+    expect(within(first).getByText("Waiting since yesterday")).toBeDefined();
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+
+    const steps = screen.getByRole("group", { name: "Cards" });
+    expect(
+      within(steps).getByRole("button", {
+        name: "Card 1 of 3: Quote follow-ups",
+      }),
+    ).toBeDefined();
+    await user.click(
+      within(steps).getByRole("button", {
+        name: "Card 2 of 3: Refund for Brightline",
+      }),
+    );
+    expect(await card("Should the refund go back to the card?")).toBeDefined();
+  });
+
+  test("Skip for now sends the card to the back, marks it, and saves it", async () => {
+    serveFeeds(busy);
+    const posts = capturePosts(/\/api\/tasks\/[^/]+\/skip$/);
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    await card("OK to send this email?");
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+
+    expect(await card("Should the refund go back to the card?")).toBeDefined();
+    expect(
+      screen.getByText("Moved to the back. It still needs you."),
+    ).toBeDefined();
+    await waitFor(() => expect(posts.urls).toHaveLength(1));
+    expect(posts.urls[0]).toMatch(/\/api\/tasks\/t-emails\/skip$/);
+
+    await user.click(
+      screen.getByRole("button", { name: "Card 3 of 3: Quote follow-ups" }),
+    );
+    const skipped = await card("OK to send this email?");
+    expect(within(skipped).getByText("Skipped")).toBeDefined();
+  });
+
+  test("a card answered in its chat says so and the next one comes", async () => {
+    const later = homeFeed({ ...busy, cards: busyCards.slice(1) });
+    serveFeeds(busy, later);
+    renderTasksFeed();
+    await card("OK to send this email?");
+
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+
+    expect(await screen.findByText("Answered elsewhere")).toBeDefined();
+    expect(await card("Should the refund go back to the card?")).toBeDefined();
+    expect(screen.getByText("1 done")).toBeDefined();
+    focusManager.setFocused(undefined);
+  });
+
+  test("a question opens its chat; a setup card connects in the chat", async () => {
+    serveFeeds(homeFeed({ cards: busyCards.slice(1) }));
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    const question = await card("Should the refund go back to the card?");
+    await user.click(
+      within(question).getByRole("button", { name: "Answer in the chat" }),
+    );
+    expect(push).toHaveBeenCalledWith("/copilot?sessionId=chat-t-refund");
+    expect(
+      within(question).queryByRole("button", { name: "Open in chat" }),
+    ).toBeNull();
+
+    await user.click(
+      screen.getByRole("button", { name: "Card 2 of 2: Connect the books" }),
+    );
+    const setup = await card("Can you connect the account I need?");
+    expect(
+      within(setup).getByRole("button", { name: "Connect it in the chat" }),
+    ).toBeDefined();
+    expect(within(setup).getByText("Match payments")).toBeDefined();
+  });
+
+  test("a stuck task offers to try the step again in its chat", async () => {
+    const stuck = taskView("t-stuck", {
+      status: "STUCK",
+      live_status: "STUCK",
+      expert: remy,
+      title: "December newsletter",
+      steps: [
+        { name: "Draft the newsletter", state: "done" },
+        { name: "Upload to Mailchimp", state: "failed" },
+      ],
+    });
+    serveFeeds(
+      homeFeed({
+        cards: [
+          askCard(
+            "stuck",
+            stuck,
+            "I got stuck at “Upload to Mailchimp”. Can you take a look?",
+          ),
+        ],
+      }),
+    );
+    const posts = capturePosts(/\/api\/chat\/sessions\/[^/]+\/continue$/, 202, {
+      turn_id: "turn-1",
+    });
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    const stuckCard = await card(
+      "I got stuck at “Upload to Mailchimp”. Can you take a look?",
+    );
+    expect(within(stuckCard).getByText("Upload to Mailchimp")).toBeDefined();
+    await user.click(
+      within(stuckCard).getByRole("button", { name: "Try that step again" }),
+    );
+
+    await waitFor(() => expect(posts.urls).toHaveLength(1));
+    expect(posts.urls[0]).toMatch(/chat-t-stuck\/continue$/);
+    expect(await screen.findByText("Remy is trying again.")).toBeDefined();
+    expect(
+      await screen.findByRole("heading", { name: "You're clear" }),
+    ).toBeDefined();
+  });
+});
+
+describe("Home's tasks while loading, empty or failing", () => {
+  test("shows a skeleton while the feed loads", () => {
+    server.use(
+      http.get(/\/api\/proxy\/api\/tasks\/home$/, () => new Promise(() => {})),
+    );
+    renderTasksFeed();
+
+    expect(
+      screen.getByRole("status", { name: "Loading your tasks" }),
+    ).toBeDefined();
+  });
+
+  test("says you're clear when nothing needs you", async () => {
+    serveFeeds(homeFeed());
+    renderTasksFeed();
+
+    expect(
+      await screen.findByRole("heading", { name: "You're clear" }),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "Nothing needs you. Give the team a task whenever you're ready.",
+      ),
+    ).toBeDefined();
+  });
+
+  test("offers a retry when the feed can't be read", async () => {
+    let fail = true;
+    server.use(
+      http.get(/\/api\/proxy\/api\/tasks\/home$/, () =>
+        fail
+          ? HttpResponse.json({ detail: "boom" }, { status: 500 })
+          : HttpResponse.json(homeFeed()),
+      ),
+    );
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    expect(
+      await screen.findByText("Your tasks could not be loaded"),
+    ).toBeDefined();
+    fail = false;
+    await user.click(screen.getByRole("button", { name: /try again/i }));
+    expect(
+      await screen.findByRole("heading", { name: "You're clear" }),
+    ).toBeDefined();
+  });
+
+  test("shows what else needs you under the card, as the old Home's rows", async () => {
+    serveFeeds(
+      homeFeed({
+        attention: [
+          {
+            id: "credits",
+            kind: "credits",
+            priority: "high",
+            title: "You're out of credits",
+            description: "Top up to keep your team working.",
+            why_it_matters: "Nothing runs without credits.",
+            primary_action: { label: "Top up", href: "/settings/billing" },
+            created_at: hoursAgo(1),
+          },
+        ],
+      }),
+    );
+    renderTasksFeed();
+
+    const rows = await screen.findByRole("region", { name: "Also needs you" });
+    expect(within(rows).getByText("You're out of credits")).toBeDefined();
+    expect(
+      screen.getByRole("heading", { name: "1 thing needs you" }),
+    ).toBeDefined();
+  });
+});

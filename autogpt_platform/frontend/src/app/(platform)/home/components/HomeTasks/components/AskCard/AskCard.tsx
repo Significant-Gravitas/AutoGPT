@@ -70,6 +70,11 @@ export function AskCard({
       </Text>
       {card.whyNow ? <WhyNowPill>{card.whyNow}</WhyNowPill> : null}
       {card.facts ? <FactTable facts={card.facts} /> : null}
+      {card.note ? (
+        <Text variant="body-sm" tone="secondary" className="mt-2.5 text-pretty">
+          {card.note}
+        </Text>
+      ) : null}
       {card.choices ? (
         <ChoiceList
           choices={card.choices}

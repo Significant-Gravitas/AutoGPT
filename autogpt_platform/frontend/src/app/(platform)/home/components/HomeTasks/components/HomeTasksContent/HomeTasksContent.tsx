@@ -52,7 +52,6 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
             as="h2"
             variant="h4"
             tone="primary"
-            className="focus:outline-none"
           >
             {heading.title}
           </Text>

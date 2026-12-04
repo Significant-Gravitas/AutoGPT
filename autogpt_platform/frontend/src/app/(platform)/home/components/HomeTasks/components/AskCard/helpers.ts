@@ -47,6 +47,7 @@ export function getActionConfirmation(
     if (action.confirmation) return action.confirmation;
     return group ? declineConfirmation(group) : "Declined.";
   }
+  if (action.kind === "custom") return action.confirmation ?? "";
   return "";
 }
 

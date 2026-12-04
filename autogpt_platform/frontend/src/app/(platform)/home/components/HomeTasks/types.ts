@@ -100,6 +100,8 @@ export interface HomeTaskCardView {
   /** How many other waiting items this card holds up. */
   holds?: number;
   facts?: HomeTaskFact[];
+  /** One line under the facts: why it asks, or that it can't be undone. */
+  note?: string | null;
   actions?: HomeTaskAction[];
   approvals?: HomeTaskApprovalGroup | null;
   choices?: HomeTaskChoice[];

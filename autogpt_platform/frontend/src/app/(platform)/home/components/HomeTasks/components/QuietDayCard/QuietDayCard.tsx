@@ -42,9 +42,7 @@ export function QuietDayCard({
           >
             {idea.ask}
           </Text>
-          {idea.why ? (
-            <WhyNowPill variant="calm">{idea.why}</WhyNowPill>
-          ) : null}
+          {idea.why ? <WhyNowPill variant="calm">{idea.why}</WhyNowPill> : null}
           <div className="flex flex-wrap gap-2 pt-4">
             <Button
               className="min-w-0 flex-1 basis-32"

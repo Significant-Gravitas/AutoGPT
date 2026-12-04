@@ -11,7 +11,13 @@ interface Props {
 }
 
 /** The one next step a finished task offers, asked by its Expert. */
-export function NextStepOffer({ ask, button, busyKey, error, onAnswer }: Props) {
+export function NextStepOffer({
+  ask,
+  button,
+  busyKey,
+  error,
+  onAnswer,
+}: Props) {
   return (
     <div className="mt-auto pt-4">
       <div className="flex flex-col gap-3 border-t border-separator pt-4">
