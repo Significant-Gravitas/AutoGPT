@@ -47,6 +47,7 @@ LIVE_EVENT_NAMES = {
     "trial_ended",
     "trial_converted",
     "payment_failed",
+    "renewal_failed",
     "$set",
     "$ai_metric",
     "$ai_trace",

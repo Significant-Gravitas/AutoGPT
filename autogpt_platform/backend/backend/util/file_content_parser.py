@@ -23,10 +23,13 @@ Supported formats:
   (legacy ``.xls`` is **not** supported — only the modern OOXML format)
 
 The **fallback contract** is enforced by :func:`parse_file_content`, not by
-individual parser functions.  If any parser raises, ``parse_file_content``
-catches the exception and returns the original content unchanged (string for
-text formats, bytes for binary formats).  Callers should never see an
-exception from the public API when ``strict=False``.
+individual parser functions.  If a parser fails, including on content nested
+too deeply to parse, ``parse_file_content`` returns the content it was given.
+The one change is that bytes given for a known text format come back decoded
+as UTF-8, with undecodable bytes replaced.  With
+``strict=False`` the only exceptions that reach the caller are memory errors
+(``MemoryError``, PyArrow's included) and process-control exceptions such as
+``KeyboardInterrupt``.
 """
 
 import csv
@@ -135,11 +138,15 @@ def infer_format_from_uri(uri: str) -> str | None:
 def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) -> Any:
     """Parse *content* according to *fmt* and return a native Python value.
 
-    When *strict* is ``False`` (default), returns the original *content*
-    unchanged if *fmt* is not recognised or parsing fails for any reason.
-    This mode **never raises**.
+    When *strict* is ``False`` (default), returns *content* if *fmt* is not
+    recognised or a parse error occurs. Bytes given for a known text format
+    come back decoded as UTF-8, with undecodable bytes replaced; anything else
+    comes back unchanged.
+    Memory errors and process-control exceptions propagate from this function in
+    either mode.
 
     When *strict* is ``True``, parsing errors are propagated to the caller.
+    A parser recursion error is reported as a ``ValueError``.
     Unrecognised formats or type mismatches (e.g. text for a binary format)
     still return *content* unchanged without raising.
     """
@@ -166,11 +173,17 @@ def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) 
             content = content.decode("utf-8", errors="replace")
         return parser(content)
 
-    except PARSE_EXCEPTIONS:
+    except RecursionError as exc:
         if strict:
+            raise ValueError(f"{fmt} content is nested too deeply to parse") from exc
+        # Default mode falls through to the raw-text fallback below.
+    except PARSE_EXCEPTIONS as exc:
+        # PyArrow's memory error is also an ArrowException.
+        if strict or isinstance(exc, MemoryError):
             raise
-        logger.debug("Structured parsing failed for format=%s, falling back", fmt)
-        return content
+
+    logger.debug("Structured parsing failed for format=%s, falling back", fmt)
+    return content
 
 
 # ---------------------------------------------------------------------------

@@ -76,7 +76,7 @@ pytest-asyncio = "^1.1.0"
 python-dotenv = "^1.1.1"
 python-multipart = ">=0.0.22,<0.0.33"
 redis = "^8.1.0"
-regex = ">=2025.9.18,<2027.0.0"
+regex = ">=2026.11.9,<2027.0.0"
 replicate = "^1.0.6"
 requests = "^2.32.5"
 sentry-sdk = {extras = ["anthropic", "fastapi", "openai", "sqlalchemy"], version = "^2.44.0"}
@@ -182,6 +182,9 @@ omit = [
     "backend/api/features/onboarding_dump/brain_dump_eval.py",
     "backend/api/features/onboarding_dump/brain_dump_gate_eval.py",
     "backend/api/features/onboarding_dump/eval_corpus.py",
+    # Source checks: CI runs them in their own job without coverage, so the
+    # test shards would report every line of them as missed.
+    "backend/util/architecture*_test.py",
 ]
 
 [tool.pytest-watcher]

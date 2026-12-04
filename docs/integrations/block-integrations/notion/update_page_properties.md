@@ -1,7 +1,16 @@
+---
+description: Update an existing Notion page's properties, including its title, icon and cover.
+layout:
+  description:
+    visible: false
+---
+
 # Notion Update Page Properties
 <!-- MANUAL: file_description -->
 Blocks for changing pages that already exist in Notion workspaces and databases.
 <!-- END MANUAL -->
+
+[Notion on AutoGPT](https://agpt.co/integrations/notion/)
 
 ## Notion Update Page Properties
 
