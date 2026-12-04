@@ -583,7 +583,7 @@ async def test_recovery_rejects_session_from_another_team():
             "backend.copilot.model.get_chat_session",
             new=AsyncMock(return_value=session),
         ),
-        patch("backend.copilot.executor.utils.enqueue_copilot_turn", new=enqueue),
+        patch("backend.copilot.executor.utils.schedule_turn", new=enqueue),
     ):
         await _enqueue_for_recovery(
             "session-1",
@@ -593,6 +593,7 @@ async def test_recovery_rejects_session_from_another_team():
             "org-1",
             "team-1",
             None,
+            permissions=None,
         )
 
     enqueue.assert_not_awaited()
@@ -612,7 +613,7 @@ async def test_recovery_enqueues_with_authoritative_scope():
             "backend.copilot.model.get_chat_session",
             new=AsyncMock(return_value=session),
         ),
-        patch("backend.copilot.executor.utils.enqueue_copilot_turn", new=enqueue),
+        patch("backend.copilot.executor.utils.schedule_turn", new=enqueue),
         patch(
             "backend.blocks.autopilot.live_resource_lease",
             _allow_live_resource_lease,
@@ -626,6 +627,7 @@ async def test_recovery_enqueues_with_authoritative_scope():
             "org-1",
             "team-1",
             None,
+            permissions=None,
         )
 
     assert enqueue.await_args.kwargs["organization_id"] == "org-1"
