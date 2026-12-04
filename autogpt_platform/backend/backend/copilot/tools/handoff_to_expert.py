@@ -52,6 +52,7 @@ from .expert_delegation import (
     sent_from_metadata,
     unknown_target_message,
 )
+from .handoff_rules import OTTO_HANDOFF_SENDER, handoff_refusal
 from .models import (
     DelegatedExpertInfo,
     ErrorResponse,
@@ -68,11 +69,6 @@ logger = logging.getLogger(__name__)
 _OWNERSHIP_TAKEN: frozenset[SessionOutcome] = frozenset(
     {"running", "queued", "queued_for_slot", "completed"}
 )
-
-# Who handed the work over when it was Otto, who has no expert row. Recorded
-# as ``handed_off_from_expert_id`` so the receiving chat reads as handed over
-# (its questions reach Home, the caller cannot poll it) rather than delegated.
-OTTO_HANDOFF_SENDER = "otto"
 
 
 class _HandoffRefused(Exception):
@@ -150,7 +146,7 @@ class HandoffToExpertTool(BaseTool):
         if user_id is None:
             return self._error("Authentication required", session)
         target_id = expert_id.strip()
-        refusal = _request_refusal(
+        refusal = handoff_refusal(
             target_id,
             prompt,
             session.expert_id,
@@ -166,7 +162,7 @@ class HandoffToExpertTool(BaseTool):
             return self._error(refused.message, session)
         if target.id == session.expert_id:
             # A name reference can resolve back to the caller even though the
-            # raw-id self check in _request_refusal passed.
+            # raw-id self check in handoff_refusal passed.
             return self._error(
                 "You are that expert — the task is already yours. Do it, or "
                 "use run_sub_session to isolate it in a fresh context.",
@@ -302,38 +298,6 @@ class HandoffToExpertTool(BaseTool):
             logger.warning(f"Handing-off expert lookup failed: {e}")
             return "a teammate"
         return caller.name if caller else "a teammate"
-
-
-def _request_refusal(
-    target_id: str,
-    prompt: str,
-    caller_expert_id: str | None,
-    *,
-    otto_may_hand_off: bool = False,
-) -> str | None:
-    """Why this handoff can't even be attempted, or ``None`` if it can."""
-    if not target_id:
-        return "expert_id is required"
-    if not prompt.strip():
-        return "prompt is required"
-    if caller_expert_id is None and not otto_may_hand_off:
-        # The ``handoff`` tool group already hides and refuses this tool for a
-        # plain Otto session while tasks are off, so this is defence in depth.
-        # With tasks on Otto hands over too, recorded as
-        # ``OTTO_HANDOFF_SENDER``: a null ``handed_off_from_expert_id`` beside
-        # ``delegated_by_session_id`` would fail the Home pending-question
-        # predicate's re-admit arm (``copilot/db.py``) and the receiving
-        # expert's question would vanish from Home with nothing logged.
-        return (
-            "Only an expert can hand a task over. Delegate it with "
-            "delegate_to_expert, or tell the user which expert should own it."
-        )
-    if target_id == caller_expert_id:
-        return (
-            "You are that expert — the task is already yours. Do it, or "
-            "use run_sub_session to isolate it in a fresh context."
-        )
-    return None
 
 
 def _transferred_response(

@@ -34,13 +34,12 @@ from backend.copilot.graphiti.scope import MemoryScope
 from backend.copilot.model import invalidate_session_cache
 from backend.copilot.scheduled_chats.forget import forget_routine
 from backend.copilot.sharing.db import disable_chat_session_share
-from backend.copilot.tasks.gating import run_task_hook
+from backend.copilot.tasks.reset_hook import cancel_reset_tasks
 from backend.copilot.tools.e2b_sandbox import (
     SandboxOwner,
     find_owned_sandbox_id,
     kill_expert_sandbox,
 )
-from backend.data.db_accessors import expert_tasks_db
 from backend.util.clients import get_scheduler_client
 from backend.util.exceptions import ExpertNotFoundError, NotFoundError
 from backend.util.funnel_analytics import emit_funnel_event
@@ -111,7 +110,7 @@ async def reset_expert(user_id: str, expert_id: str) -> ExpertResetResult:
         routines = await _reset_routines(user_id, expert_id, template.id)
     chats = await _archive_chats(user_id, expert_id)
     approvals = await _decline_waiting_approvals(user_id, expert_id)
-    await _cancel_tasks(user_id, expert_id)
+    await cancel_reset_tasks(user_id, expert_id)
     # Again, now nothing can reach the archived chats: catches an episode
     # whose ingestion landed while the steps above ran. One queued before the
     # reset can still land later; closing that needs a reset generation the
@@ -304,24 +303,3 @@ async def _decline_waiting_approvals(user_id: str, expert_id: str) -> int:
             "reviewedAt": datetime.now(UTC),
         },
     )
-
-
-async def _cancel_tasks(user_id: str, expert_id: str) -> int:
-    """Cancel the open tasks of the expert's archived chats, while tasks are
-    on for the user. Best effort, and it never fails the reset: a reader
-    treats an archived chat's open task as cancelled anyway, and the task
-    keeper cancels it on the chat's next run."""
-
-    async def cancel() -> int:
-        archived = await prisma.models.ChatSession.prisma().find_many(
-            where={
-                "userId": user_id,
-                "expertId": expert_id,
-                "archivedAt": {"not": None},
-            }
-        )
-        return await expert_tasks_db().cancel_chat_tasks(
-            user_id, [chat.id for chat in archived], "expert_reset"
-        )
-
-    return await run_task_hook(user_id, cancel, default=0)

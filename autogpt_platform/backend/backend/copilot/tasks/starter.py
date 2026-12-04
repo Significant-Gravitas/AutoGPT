@@ -55,17 +55,7 @@ async def start_starter_task(
     """
     if not await tasks_enabled(user_id):
         return None
-    first = await first_typed_row(session_id, user_id)
-    draft = ExpertTaskDraft(
-        user_id=user_id,
-        session_id=session_id,
-        origin=ExpertTaskOrigin.STARTER,
-        origin_ref=STARTER_REF,
-        title=trim_words(title, TITLE_MAX_CHARS) or fallback_title([], prompt),
-        expert_id=expert_id,
-        start_message_id=first.id if first else None,
-        start_sequence=first.sequence if first else None,
-    )
+    draft = await _starter_draft(user_id, session_id, title, prompt, expert_id)
     try:
         task = await expert_tasks_db().create_expert_task(draft)
     except NotAuthorizedError:
@@ -114,3 +104,20 @@ async def track_chat(
         turn_id=turn_id,
     )
     return await db.create_expert_task(draft)
+
+
+async def _starter_draft(
+    user_id: str, session_id: str, title: str, prompt: str, expert_id: str | None
+) -> ExpertTaskDraft:
+    """The starter task, started from the chat's first message."""
+    first = await first_typed_row(session_id, user_id)
+    return ExpertTaskDraft(
+        user_id=user_id,
+        session_id=session_id,
+        origin=ExpertTaskOrigin.STARTER,
+        origin_ref=STARTER_REF,
+        title=trim_words(title, TITLE_MAX_CHARS) or fallback_title([], prompt),
+        expert_id=expert_id,
+        start_message_id=first.id if first else None,
+        start_sequence=first.sequence if first else None,
+    )

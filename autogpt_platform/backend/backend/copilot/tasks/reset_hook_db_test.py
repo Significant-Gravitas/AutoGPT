@@ -10,8 +10,7 @@ import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
 from prisma.models import ChatSession
 
-from backend.api.features.experts import reset
-from backend.copilot.tasks import gating
+from backend.copilot.tasks import gating, reset_hook
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
@@ -49,7 +48,7 @@ async def _archived_chat_with_a_task(user_id: str) -> tuple[str, str]:
 async def test_a_reset_cancels_the_tasks_of_the_chats_it_archived(user_id, tasks_on):
     expert_id, task_id = await _archived_chat_with_a_task(user_id)
 
-    cancelled = await reset._cancel_tasks(user_id, expert_id)
+    cancelled = await reset_hook.cancel_reset_tasks(user_id, expert_id)
 
     task = await expert_tasks.get_expert_task(task_id, user_id)
     assert cancelled == 1
@@ -61,10 +60,10 @@ async def test_a_reset_cancels_the_tasks_of_the_chats_it_archived(user_id, tasks
 
 async def test_with_tasks_off_a_reset_reads_no_task(user_id, mocker):
     mocker.patch.object(gating, "tasks_enabled", return_value=False)
-    store = mocker.patch.object(reset, "expert_tasks_db")
+    store = mocker.patch.object(reset_hook, "expert_tasks_db")
     expert_id, task_id = await _archived_chat_with_a_task(user_id)
 
-    assert await reset._cancel_tasks(user_id, expert_id) == 0
+    assert await reset_hook.cancel_reset_tasks(user_id, expert_id) == 0
 
     store.assert_not_called()
     task = await expert_tasks.get_expert_task(task_id, user_id)
@@ -73,8 +72,8 @@ async def test_with_tasks_off_a_reset_reads_no_task(user_id, mocker):
 
 async def test_a_task_store_that_fails_never_fails_the_reset(user_id, tasks_on, mocker):
     broken = MagicMock(cancel_chat_tasks=AsyncMock(side_effect=RuntimeError("x")))
-    mocker.patch.object(reset, "expert_tasks_db", return_value=broken)
+    mocker.patch.object(reset_hook, "expert_tasks_db", return_value=broken)
     expert_id, _ = await _archived_chat_with_a_task(user_id)
 
-    assert await reset._cancel_tasks(user_id, expert_id) == 0
+    assert await reset_hook.cancel_reset_tasks(user_id, expert_id) == 0
     broken.cancel_chat_tasks.assert_awaited_once()

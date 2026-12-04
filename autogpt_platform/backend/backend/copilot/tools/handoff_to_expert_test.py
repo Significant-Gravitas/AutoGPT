@@ -26,7 +26,8 @@ from backend.copilot.tools import (
 
 from .expert_delegation import CALLER_NAME_LIMIT
 from .get_sub_session_result import _in_caller_scope
-from .handoff_to_expert import OTTO_HANDOFF_SENDER, HandoffToExpertTool
+from .handoff_rules import OTTO_HANDOFF_SENDER
+from .handoff_to_expert import HandoffToExpertTool
 from .models import ErrorResponse, SubSessionStatusResponse
 
 
