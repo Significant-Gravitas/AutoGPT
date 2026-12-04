@@ -195,9 +195,8 @@ class Flag(str, Enum):
     # can hire and try one before it launches. Default off; target it at staff.
     EXPERT_DRAFTS = "expert-drafts"
 
-    # Model-routing hints (``copilot/model_hints.py``): Jev matches each user
-    # message against a few specialist models and, when sure, tells AutoPilot
-    # which block to run. A proof of concept; off by default, and off calls no Jev.
+    # Jev names a specialist model's block to AutoPilot when sure one fits
+    # (``copilot/model_hints.py``). A proof of concept; off calls no Jev.
     COPILOT_MODEL_HINTS = "copilot-model-hints"
 
 

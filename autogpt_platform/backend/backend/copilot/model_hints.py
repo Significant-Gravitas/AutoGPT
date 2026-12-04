@@ -62,19 +62,6 @@ QUESTION = Choice(
 )
 
 
-class _State(BaseModel):
-    """The rubric first, then the request; ``prepare_state`` keeps the order."""
-
-    rubric: str
-    earlier_requests: list[str]
-    request: str
-
-
-class _Answer(BaseModel):
-    choice: StrictStr
-    probabilities: dict[str, StrictFloat]
-
-
 async def build_model_hint(
     user_id: str | None, session: ChatSession, request: str
 ) -> str:
@@ -123,6 +110,14 @@ async def pick_profile(request: str, earlier: list[str]) -> ModelProfile | None:
     return profile
 
 
+class _State(BaseModel):
+    """The rubric first, then the request; ``prepare_state`` keeps the order."""
+
+    rubric: str
+    earlier_requests: list[str]
+    request: str
+
+
 def _read(answer: Any) -> ModelProfile | None:
     try:
         parsed = _Answer.model_validate(answer)
@@ -133,6 +128,11 @@ def _read(answer: Any) -> ModelProfile | None:
             sure = parsed.probabilities.get(profile.key, 0.0) >= MIN_PROBABILITY
             return profile if sure else None
     return None
+
+
+class _Answer(BaseModel):
+    choice: StrictStr
+    probabilities: dict[str, StrictFloat]
 
 
 def _earlier_requests(session: ChatSession, request: str) -> list[str]:

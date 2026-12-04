@@ -67,17 +67,17 @@ PROFILES: tuple[ModelProfile, ...] = (
     ModelProfile(
         key="translation",
         block_id=_TEXT_GENERATOR_BLOCK,
-        model="cohere/command-a-translate-08-2025",
+        model="cohere/command-a-03-2025",
         when="the main task is translating a text of a paragraph or more, which"
         " the user gave, into another language",
-        strength="It is a model built for translation; we expect more faithful,"
-        " natural translations of longer business text than your own.",
+        strength="We expect Cohere's Command A to translate longer business"
+        " text more faithfully and naturally than you do.",
         inputs='"prompt": the instruction and the full text to translate',
     ),
     ModelProfile(
         key="long_document",
         block_id=_TEXT_GENERATOR_BLOCK,
-        model="google/gemini-2.5-pro",
+        model="google/gemini-3.8-flash",
         when="the request is to read, summarise or answer questions about a very"
         " long text or many documents at once, hundreds of pages or more",
         strength="It reads about a million tokens in one call, five times your"

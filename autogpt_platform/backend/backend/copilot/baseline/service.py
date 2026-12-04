@@ -918,22 +918,6 @@ def _add_message_text(msg: dict[str, Any], text: str, *, prepend: bool) -> None:
         msg["content"] = text + content if prepend else content + text
 
 
-def _add_model_hint(msg: dict[str, Any], hint: str) -> None:
-    """``hint`` after the leading server blocks of the message's first text."""
-    if not hint:
-        return
-    content = msg.get("content") or ""
-    if isinstance(content, str):
-        msg["content"] = with_model_hint(content, hint)
-        return
-    for i, part in enumerate(content):
-        if part.get("type") == "text":
-            hinted = {**part, "text": with_model_hint(part.get("text") or "", hint)}
-            msg["content"] = [*content[:i], hinted, *content[i + 1 :]]
-            return
-    _add_message_text(msg, hint, prepend=True)
-
-
 def _mark_system_message_with_cache_control(
     messages: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -3487,6 +3471,22 @@ async def stream_chat_completion_baseline(
     for event in _engine_switch_finish_events(session_id):
         yield event
     yield StreamFinish()
+
+
+def _add_model_hint(msg: dict[str, Any], hint: str) -> None:
+    """``hint`` after the leading server blocks of the message's first text."""
+    if not hint:
+        return
+    content = msg.get("content") or ""
+    if isinstance(content, str):
+        msg["content"] = with_model_hint(content, hint)
+        return
+    for i, part in enumerate(content):
+        if part.get("type") == "text":
+            hinted = {**part, "text": with_model_hint(part.get("text") or "", hint)}
+            msg["content"] = [*content[:i], hinted, *content[i + 1 :]]
+            return
+    _add_message_text(msg, hint, prepend=True)
 
 
 async def _requeue_pending(session_id: str, messages: list[PendingMessage]) -> None:
