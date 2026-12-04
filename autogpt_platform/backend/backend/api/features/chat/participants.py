@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, AsyncIterator, Literal
 
 from autogpt_libs import auth
-from fastapi import APIRouter, HTTPException, Path, Query, Security
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Security
 from pydantic import BaseModel, Field
 
 from backend.copilot import participants_db, shared_copy
@@ -25,6 +25,7 @@ from backend.data.db_accessors import (
     chat_db,
     require_exact_chat_session_scope,
 )
+from backend.data.entitlement import enforce_payment_paywall
 from backend.data.tenancy import (
     has_live_resource_access,
     live_resource_permission_barrier,
@@ -139,6 +140,8 @@ async def preview_shared_copy(
 
 @router.post(
     "/sessions/{session_id}/shared-copies",
+    # A new chat holding a copy of this one's history, like a workflow's fork.
+    dependencies=[Depends(enforce_payment_paywall)],
     responses={
         404: {"description": "Chat not found"},
         409: {"description": "Too many people"},
