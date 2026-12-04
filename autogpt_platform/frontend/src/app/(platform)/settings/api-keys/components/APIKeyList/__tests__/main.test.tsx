@@ -2,7 +2,7 @@ import { getGetV1ListUserApiKeysMockHandler } from "@/app/api/__generated__/endp
 import type { APIKeyInfo } from "@/app/api/__generated__/models/aPIKeyInfo";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { render, screen } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { APIKeyList } from "../APIKeyList";
@@ -49,7 +49,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("APIKeyList team badges", () => {
   it.each([true, false])(
-    "preserves the key list with team badges gated by rollout=%s",
+    "keeps every key listed, with no team badge while teams are hidden (rollout=%s)",
     async (enabled) => {
       vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", String(enabled));
       server.use(
@@ -65,13 +65,11 @@ describe("APIKeyList team badges", () => {
 
       render(<APIKeyList />);
 
-      // Both existing keys remain visible; only collaboration labels are gated.
+      // Both existing keys remain visible. Team badges render nothing while
+      // teams are hidden, whatever the rollout.
       expect(await screen.findByText("Team key")).toBeTruthy();
-
-      await waitFor(() => {
-        expect(screen.queryAllByText("Growth")).toHaveLength(enabled ? 1 : 0);
-      });
       expect(screen.getByText("Org key")).toBeTruthy();
+      expect(screen.queryByText("Growth")).toBeNull();
     },
   );
 });
