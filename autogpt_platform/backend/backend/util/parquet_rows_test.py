@@ -2,6 +2,7 @@ import io
 import json
 import subprocess
 import sys
+import threading
 from datetime import date, datetime, time
 from decimal import Decimal
 from types import SimpleNamespace
@@ -14,7 +15,11 @@ import pytest
 
 from backend.util import json as backend_json
 from backend.util import parquet_rows
-from backend.util.parquet_rows import MAX_PARQUET_CELLS, read_parquet_rows
+from backend.util.parquet_rows import (
+    MAX_PARQUET_CELLS,
+    MAX_PARQUET_READERS,
+    read_parquet_rows,
+)
 
 
 def test_a_table_comes_back_as_rows_with_iso_dates():
@@ -77,6 +82,70 @@ def test_the_child_gets_only_the_allowed_environment(
 
     assert "DATABASE_URL" not in seen
     assert set(seen) <= set(parquet_rows.CHILD_ENV_ALLOWLIST)
+
+
+def test_no_more_readers_run_at_once_than_the_cap(monkeypatch: pytest.MonkeyPatch):
+    inside = 0
+    counted = threading.Lock()
+    at_cap = threading.Event()
+    over_cap = threading.Event()
+    finish = threading.Event()
+
+    def run(*args, **kwargs):
+        nonlocal inside
+        with counted:
+            inside += 1
+            if inside >= MAX_PARQUET_READERS:
+                at_cap.set()
+            if inside > MAX_PARQUET_READERS:
+                over_cap.set()
+        # Every started reader is held here, so `inside` is the number running.
+        finish.wait(timeout=30)
+        with counted:
+            inside -= 1
+        return SimpleNamespace(
+            returncode=parquet_rows._EXIT_OK,
+            stdout=b'{"columns": [], "data": []}',
+            stderr=b"",
+        )
+
+    monkeypatch.setattr(parquet_rows.subprocess, "run", run)
+    content = _parquet(pd.DataFrame({"a": [1]}))
+    start = threading.Barrier(MAX_PARQUET_READERS * 2, timeout=30)
+
+    def read():
+        start.wait()
+        read_parquet_rows(content)
+
+    readers = [
+        threading.Thread(target=read, daemon=True)
+        for _ in range(MAX_PARQUET_READERS * 2)
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        assert at_cap.wait(timeout=30), "the readers never ran side by side"
+        assert not over_cap.wait(
+            timeout=1
+        ), f"more than {MAX_PARQUET_READERS} readers ran at once"
+    finally:
+        finish.set()
+        for reader in readers:
+            reader.join(timeout=30)
+
+
+def test_a_read_that_waits_too_long_for_a_reader_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(parquet_rows, "PARQUET_READER_WAIT_SECONDS", 0.01)
+    # A reader of its own, drained: monkeypatch puts the shared one back after.
+    full = threading.BoundedSemaphore(MAX_PARQUET_READERS)
+    monkeypatch.setattr(parquet_rows, "_readers", full)
+    for _ in range(MAX_PARQUET_READERS):
+        assert full.acquire()
+
+    with pytest.raises(ValueError, match="being read at once"):
+        read_parquet_rows(_parquet(pd.DataFrame({"a": [1]})))
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the cap is set only on Linux")

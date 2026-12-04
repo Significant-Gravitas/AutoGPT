@@ -6,7 +6,8 @@ or values, caps its data segment at ``PARQUET_READ_MEMORY_BYTES`` past what its
 imports and the file hold, and is killed after ``PARQUET_READ_TIMEOUT_SECONDS``.
 It answers with an exit code and at most ``MAX_PARQUET_JSON_BYTES`` of rows as
 JSON, never a pickle, and receives only the environment variables in
-``CHILD_ENV_ALLOWLIST``.
+``CHILD_ENV_ALLOWLIST``. At most ``MAX_PARQUET_READERS`` of those children run
+at once per process.
 """
 
 import datetime
@@ -16,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from typing import Any
 
 if sys.platform != "win32":
@@ -25,6 +27,8 @@ MAX_PARQUET_CELLS = 1_000_000
 PARQUET_READ_MEMORY_BYTES = 512 * 1024 * 1024
 PARQUET_READ_TIMEOUT_SECONDS = 30
 MAX_PARQUET_JSON_BYTES = 16 * 1024 * 1024
+MAX_PARQUET_READERS = 4  # Reader children at once, each holding its own memory
+PARQUET_READER_WAIT_SECONDS = 30  # Waited for a free reader before refusing a read
 
 # What the interpreter needs to start and find the backend package.
 CHILD_ENV_ALLOWLIST = (
@@ -45,14 +49,24 @@ _EXIT_UNREADABLE = 4
 _MAX_ERROR_CHARS = 500
 _ARROW_THREADS = 2
 
+# Held from the moment a child starts, so a burst of reads cannot hold more than
+# MAX_PARQUET_READERS children's memory at once. A waiter blocks its own thread.
+_readers = threading.BoundedSemaphore(MAX_PARQUET_READERS)
+
 
 def read_parquet_rows(content: bytes) -> list[list[Any]]:
     """The file's rows after a header row of its column names. Missing values
     are None and dates are ISO 8601 strings.
 
     Raises ``ValueError`` for a file that is not Parquet, is over the limits,
-    or takes too long to read.
+    takes too long to read, or waits too long for one of the
+    ``MAX_PARQUET_READERS`` readers.
     """
+    if not _readers.acquire(timeout=PARQUET_READER_WAIT_SECONDS):
+        raise ValueError(
+            f"Too many Parquet files are being read at once: waited "
+            f"{PARQUET_READER_WAIT_SECONDS}s for a free reader. Try again."
+        )
     try:
         done = subprocess.run(
             [sys.executable, "-m", _CHILD_MODULE],
@@ -66,6 +80,8 @@ def read_parquet_rows(content: bytes) -> list[list[Any]]:
         raise ValueError(
             f"Parquet file took longer than {PARQUET_READ_TIMEOUT_SECONDS}s to read"
         ) from e
+    finally:
+        _readers.release()
     if done.returncode == _EXIT_OK:
         # A missing float, and an infinity, arrive as NaN or Infinity.
         table = json.loads(done.stdout, parse_constant=lambda _: None)
