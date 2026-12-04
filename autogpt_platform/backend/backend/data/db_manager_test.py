@@ -31,6 +31,13 @@ from backend.util.json import to_dict
 from backend.util.service import EXPOSED_FLAG
 
 from .db_manager import DatabaseManager, DatabaseManagerAsyncClient
+from .dream_pass_models import (
+    DreamPassApplied,
+    DreamPassOperations,
+    DreamPassRecord,
+    DreamPassUpdate,
+    DreamPhaseOutputs,
+)
 from .expert_task_models import (
     ExpertTask,
     ExpertTaskChanges,
@@ -38,13 +45,6 @@ from .expert_task_models import (
     ExpertTaskNextStep,
     ExpertTaskResult,
     ExpertTaskStep,
-)
-from .dream_pass_models import (
-    DreamPassApplied,
-    DreamPassOperations,
-    DreamPassRecord,
-    DreamPassUpdate,
-    DreamPhaseOutputs,
 )
 
 

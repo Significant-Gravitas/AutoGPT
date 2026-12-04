@@ -42,7 +42,13 @@ ExpertTaskEventKind = Literal[
 ]
 # The nullable columns a change can empty, which a None field cannot say.
 ExpertTaskClearable = Literal[
-    "standing", "waiting_on", "result", "next_step", "skipped_at", "seen_at", "finished_at"
+    "standing",
+    "waiting_on",
+    "result",
+    "next_step",
+    "skipped_at",
+    "seen_at",
+    "finished_at",
 ]
 
 

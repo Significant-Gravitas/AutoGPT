@@ -225,7 +225,8 @@ async def test_two_writers_of_one_version_never_lose_an_update(user_id, chat_id)
     stored = await expert_tasks.get_expert_task(task.id, user_id)
     assert stored is not None and stored.title == won[0].title
     hints = [
-        e for e in await expert_tasks.list_task_events(task.id, user_id)
+        e
+        for e in await expert_tasks.list_task_events(task.id, user_id)
         if e.kind == "hint"
     ]
     assert [e.data["title"] for e in hints] == [won[0].title]

@@ -141,7 +141,9 @@ async def test_events_read_oldest_first_and_the_newest_when_limited(
             user_id,
             expected_version=task.version,
             changes=ExpertTaskChanges(),
-            events=[ExpertTaskEventDraft(kind="keeper_decision", level=2, data={"n": n})],
+            events=[
+                ExpertTaskEventDraft(kind="keeper_decision", level=2, data={"n": n})
+            ],
         )
         assert task is not None
 
