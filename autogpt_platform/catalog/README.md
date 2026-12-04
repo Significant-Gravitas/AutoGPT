@@ -53,10 +53,34 @@ permanent key; the `key` field inside must match it, and a display-name change
 never renames the key. The file holds every field the platform shows or runs:
 `key`, `name`, `role`, `job_title`, `tagline`, `avatar_url`, `categories`, `bio`,
 `identity`, `voice_preferences`, `voice_samples`, `boundaries`, `day_one`,
-`preloads`, `routines` and the ordered `skills` it bundles. See
+`preloads`, `routines` and the ordered `skills` it bundles, plus the optional
+`status` and `access_flag` described below. See
 [the release contract](RELEASE.md) for the exact schema. Edit the file, stage it,
 run `python tools/release.py refresh`, and open a PR. To retire an expert, delete
 its file and add its key to `retired_experts` in `release.json`.
+
+## Drafts and access flags
+
+Two optional fields decide who sees an expert. Each publish writes them onto the
+template, and an expert someone already hired keeps working whatever they say.
+Signed-out visitors, agpt.co included, see neither kind.
+
+- **Ship a draft:** set `status: draft`. Only users the `expert-drafts` PostHog
+  flag is on for (staff) see the expert in the marketplace, on the team page, in
+  onboarding and in Otto, or can hire it. A draft may preload a workflow that has
+  no official store listing yet, which the publish skips with a warning, and it
+  needs no avatar identity. The style eval leaves drafts out, so add the draft's
+  style-eval fixture only when it launches.
+- **Limit an expert to a cohort:** set `access_flag: <key>` to a boolean PostHog
+  flag. Only users that flag is on for see or hire the expert. Create the flag in
+  PostHog first: a flag that does not exist, or is not boolean, is off for
+  everyone.
+- **Launch:** remove `status` (or set it to `live`) and `access_flag`. A draft
+  first needs its managed avatar identity
+  ([AVATARS.md](../backend/backend/api/features/experts/AVATARS.md)) and its
+  style-eval fixture
+  ([fixtures/](../backend/backend/copilot/eval/style/fixtures/)), or backend CI
+  fails. The next deploy shows the expert to everyone.
 
 ## Checks
 

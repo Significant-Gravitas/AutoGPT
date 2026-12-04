@@ -27939,6 +27939,15 @@
             "title": "Protected Soul Rules"
           },
           "is_template": { "type": "boolean", "title": "Is Template" },
+          "is_draft": {
+            "type": "boolean",
+            "title": "Is Draft",
+            "default": false
+          },
+          "access_flag": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Access Flag"
+          },
           "source_template_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Source Template Id"
@@ -28732,6 +28741,15 @@
             "title": "Protected Soul Rules"
           },
           "is_template": { "type": "boolean", "title": "Is Template" },
+          "is_draft": {
+            "type": "boolean",
+            "title": "Is Draft",
+            "default": false
+          },
+          "access_flag": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Access Flag"
+          },
           "source_template_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Source Template Id"

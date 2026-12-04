@@ -68,8 +68,8 @@ must include the relevant catalogue entry when choosing an immutable version.
 
 ## Expert files
 
-Each expert is one YAML file, `experts/<key>.yml`, with all of these fields and
-no others:
+Each expert is one YAML file, `experts/<key>.yml`, with all of these fields
+except the optional ones, and no others:
 
 | Field | Type and limits |
 | --- | --- |
@@ -86,9 +86,14 @@ no others:
 | `preloads` | list of `{slug, cron}`; cron is a string or null; slugs unique |
 | `routines` | list of `{key, title, prompt, crons, asks, session_mode}`; `key` uses the same pattern as expert keys and is unique; `crons` and `asks` are lists of strings; `session_mode` is `THREAD` or `FRESH` |
 | `skills` | ordered list of unique catalogue package slugs |
+| `status` | optional; `live` (the default) or `draft`, which only staff see |
+| `access_flag` | optional; a PostHog flag key (letters, digits, `-` and `_`) or null; only users that flag is on for see the expert |
 
 `python tools/check.py` enforces this schema; `python tools/release.py check`
-binds each file's bytes and `skills` into the manifest.
+binds each file's bytes and `skills` into the manifest. The check also refuses
+roster text that tells an expert to wait for its owner's yes or approval before
+acting: the platform holds outward steps for approval itself, so the roster says
+what the expert does and who decides, never when to ask.
 
 ## Editing and checking
 
@@ -99,7 +104,7 @@ git add catalog.yml skills/ experts/
 python tools/release.py refresh
 python tools/check.py
 python tools/release.py check
-python -m unittest discover -s tools -p test_release.py
+python -m unittest discover -s tools -p "test_*.py"
 ```
 
 `refresh` regenerates `schema_version`, `catalog_sha256`, `packages` and `experts`
