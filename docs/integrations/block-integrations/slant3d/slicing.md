@@ -1,7 +1,16 @@
+---
+description: Slice 3D models and get a live 3D printing quote from Slant3D for STL files.
+layout:
+  description:
+    visible: false
+---
+
 # Slant3D Slicing
 <!-- MANUAL: file_description -->
 Blocks for slicing 3D models and getting pricing information from Slant3D.
 <!-- END MANUAL -->
+
+[Slant 3D on AutoGPT](https://agpt.co/integrations/slant3d/)
 
 ## Slant3D Slicer
 
