@@ -155,6 +155,24 @@ signals come only from rows past the chat's reading point
 is started or tied twice. Levels 2 and 3 run between level 1 and the write
 (`levels.py`); with both off, or unavailable, the keeper is level 1 alone.
 
+In a chat with more than one open task, each counts only what is its own
+(`facts.gather_facts`). A task counts the answers to the cards linked to it,
+and a card waits for it only while the link waits and the card was parked for
+the link's own call (`expert_task_links.waits_on_card`, the rule Home and the
+email read too; review ids repeat, so an answered link never counts a new
+card under the same id). What no link ties to a task belongs to the task the
+run's signals tie to, the chat's newest open task (`start.signal_task`): the
+open question, a sign-in, a pause, the latest to-do list, files written, and
+an answer no task's card holds. A failed turn still makes every open task in
+the chat Stuck.
+
+Level 1's reads are bounded too. Whether a linked follow-up is still set to
+run is asked of the scheduler for at most a second (`facts.SCHEDULE_READ_S`;
+the scheduler leaves reads unanswered while it restarts on each deploy), and
+no answer reads as unsure. A task whose facts take longer than half
+`CHAT_TASK_KEEPER_LEVEL1_RESERVE_S` gets no write this run, and the next task
+is kept as if it had failed.
+
 Levels 2 and 3 never cost level 1's write:
 
 - They share the run's time, not level 1's. They stop
@@ -179,8 +197,13 @@ one after its first turn and no line from before a change outlives it. A
 closed task keeps none. No other level writes a standing line.
 
 An expert reset cancels the open tasks of the chats it archives
-(`reset._cancel_tasks`, best effort, tasks on only); the keeper also cancels a
-task whose chat is archived.
+(`tasks/reset_hook.cancel_reset_tasks`, called from
+`experts/reset.reset_expert`; best effort, tasks on only); the keeper also
+cancels a task whose chat is archived.
+
+A turn the allowance refuses before it runs ends on the pause marker, and the
+processor tells the keeper it paused, so its task asks the person (rule 5)
+rather than reading as working.
 
 ### The packet
 
@@ -302,8 +325,10 @@ domain ("例え。jpで") is not caught. The title stays
 the first to-do item or the customer's ask, and the result line is
 "Finished" with the names of the files the task saved. A model that cannot
 be asked (switch off, no platform key, allowance spent, an error or a
-timeout) changes nothing. With no platform key the level is off and reads
-nothing, not even the allowance.
+timeout) changes nothing: level 1 writes that plain result line on every
+finish that has none (`outcomes.finished_result`), so Otto's email tells a
+finish whether or not the model wrote its line. With no platform key the
+level is off and reads nothing, not even the allowance.
 
 Nothing on a card rests on the Expert, or the model, saying it is done. The
 words never set a status: a settled "finished" closes the task only when the
@@ -317,8 +342,9 @@ to-do item or the customer's ask) and level 1's standing line, worded from
 the record (the step in progress, or "Waiting on you: ..."), and a task that
 only the model's own "finished" closed gets the plain result line. The steps
 on the record show what is done. With this level off nothing is
-written beyond level 1, and a card worded from the record alone uses the
-same fallbacks (`fallback_standing`, `fallback_result`).
+written beyond level 1 (its standing line, and the plain result line of a
+finished task), and a card worded from the record alone uses the same
+fallbacks (`fallback_standing`, `fallback_result`).
 
 Settings: `CHAT_TASK_KEEPER_LLM_ENABLED` (default on) and
 `CHAT_TASK_KEEPER_LLM_TIMEOUT_S` (6 seconds, plus a second outside). The
@@ -387,7 +413,11 @@ turn). A card parked in a later turn never joins an older group.
   button, title, prompt, cron?)` stores the one next step on the chat's open
   task (or the one that finished within the last hour), version-checked, with a
   `next_step_offered` event; a step the person already answered is not
-  replaced. `list_team_tasks()` lists every open task and those finished in
+  replaced. It is refused on every routine turn (one of
+  `permissions.ROUTINE_SELF_ESCALATION_TOOLS`) and on any turn nobody is
+  watching (`context.is_unattended_turn`): such a turn reads pages nobody
+  sees it read, and a step it worded would become standing work at one
+  click. `list_team_tasks()` lists every open task and those finished in
   the last week, with whose each is, from the task records only; it is Otto's,
   never an expert's. Both are in their own tool groups (`tasks`,
   `team_tasks`), stay out of the capability catalog, and are not offered to
@@ -413,12 +443,23 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   a DONE task gets a result line. Home's result card asks with a line a model
   wrote; with only the plain line it says "I finished “<title>”.", and the
   files and counts go under it.
-- **The feed in a fixed number of reads.** Open tasks (at most 100), the 50
-  newest finished, the week's finished count, the team, then in bulk: every
-  task's links, every task's chat (status, archived, open question), the
-  waiting approval cards that are linked, and the scheduler only when a task is
-  scheduled. Ideas are read only when the feed has no card. A feed of 50 open
-  tasks makes the same reads as one with a single task.
+- **The feed in a fixed number of reads.** The tasks that ask (NEEDS_YOU and
+  STUCK, at most 500, the longest waiting first), the working and scheduled
+  tasks (at most 100, newest first), the 50 newest finished, the week's
+  finished count, the team, the old Home's "Needs you" rows
+  (`home.service.build_attention_items`: experts, approvals, credits,
+  questions, paused chats, and schedules only when credits are out), then in
+  bulk: every task's links, every task's chat (status, archived, open
+  question), the waiting approval cards that are linked, and the scheduler
+  only when a task is scheduled. Ideas are read only when the feed has no
+  card. A feed of 50 open tasks makes the same reads as one with a single
+  task.
+- **Needs you rows.** `attention` holds the old Home's rows that no card
+  shows (`feed.not_on_cards`): an approval card no task holds (one the keeper
+  has not linked yet, or one in a thread with no task) as
+  `approval-<review id>`, a question no task card asks, an expert paused or
+  still to set up, a paused scheduled chat, and credits running out. An
+  approval or a question a card already shows is left out.
 - **Cards.** One card per ask: grouped approvals (same task, same subject,
   same park turn; never across tasks), a question, a sign-in (`setup`), a
   stuck task, a new result. Order: what needs the person, the card holding up
@@ -431,9 +472,9 @@ existing `/api/home` dashboard is a separate route and is unchanged.
 - **The team row** has Otto and each hired expert with one state (needs you,
   working, new result, scheduled with the next run, ready), counted from the
   same cards and tasks, so the row and the cards agree.
-- **Quiet day.** With no card, the feed carries one idea (the first open
-  suggested task, asked in the expert's voice) and up to three more behind
-  "Another idea".
+- **Quiet day.** With no card and no "Needs you" row, the feed carries one
+  idea (the first open suggested task, asked in the expert's voice) and up to
+  three more behind "Another idea".
 - **Acts.** `skip`, `seen`, `stop-tracking` (cancelled, reason "untracked"),
   `track` (a chat becomes a TRACKED task), `reassign` (a new chat for the
   other expert, handed over from the task's chat or from the chat that handed
@@ -443,13 +484,18 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   version-checked write with its event.
 - **The next step.** Yes with a cadence: a routine for the same expert,
   switched on and pinned to the chat, and a new SCHEDULED task linked to it.
+  The model worded the step, so the routine is granted none of the person's
+  connected accounts until they grant it (its own setting), and its turns run
+  under the chat's own filter (a builder chat's blocked tools stay blocked),
+  as a routine `schedule_routine` sets up runs under its turn's.
   Yes without one: the step's prompt is sent to the same chat the way the chat
   API sends a message (same admission; a running turn takes it as the next
   message; at the running cap it waits in the turn queue) and a new STARTER
   task records it. The answer is claimed once on the task, so a double click
   starts one thing; when starting it fails the step is offered again.
-- **Not yet.** `receipt` stays null until the trial receipt lands. Approval
-  cards that belong to no task are not on the tasks feed.
+- **Not yet.** `receipt` stays null until the trial receipt lands. The card
+  for a next step shows its ask and button but not yet the prompt that will
+  run (`next_step.prompt`, which the task view carries).
 
 ## Otto's email
 
@@ -535,9 +581,14 @@ email the limit drops is not sent later, and its tasks stay on Home.
   (`backend/copilot/tasks/card_link.py`). The chat's task card uses
   `task-<task id>` as its element id.
 - **Chat approvals.** With tasks on, the chat's awaiting-review alert leaves
-  out approvals an open task holds (`find_task_by_link`). The keeper links an
-  approval after the alert was raised, so the alert engine and the Briefing
-  re-derive each chat alert among their conditions first
+  out the approvals of a task that needs the person (`find_task_by_link`,
+  status NEEDS_YOU), since this email tells those and only those. A card a
+  task holds without asking for it (the keeper's write after the link was
+  lost, or a scheduler read failed) is held back while that task has not
+  read past the card's row, within the same hour as below, and then told by
+  the alert. The keeper links an approval after the alert was raised, so the
+  alert engine and the Briefing re-derive each chat alert among their
+  conditions first
   (`review_alerts.sync_chat_review_alert`, which resolves the alert or
   refreshes its count and never raises it anew). While one of a chat's
   approvals is a card parked within `KEEPER_LINK_HOLD` (an hour) that no task
