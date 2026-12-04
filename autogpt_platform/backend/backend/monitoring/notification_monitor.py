@@ -1,8 +1,8 @@
 """Scheduled passes for the email system.
 
-Two jobs, matching the two families that are not purely event-driven: the
-Alert's debounce window has to be emptied on a timer, and the Briefing has to
-catch each user's local morning.
+Three jobs, matching the families that are not purely event-driven: the
+Alert's debounce window has to be emptied on a timer, the Briefing has to catch
+each user's local morning, and Otto's task email waits for a task to go quiet.
 """
 
 import logging
@@ -26,3 +26,11 @@ def send_due_briefings() -> None:
         get_notification_manager_client().send_due_briefings()
     except Exception:
         logger.exception("Error sending due briefings")
+
+
+def send_due_task_updates() -> None:
+    """Queue Otto's email for tasks that need the person or have a result."""
+    try:
+        get_notification_manager_client().send_due_task_updates()
+    except Exception:
+        logger.exception("Error sending due task emails")

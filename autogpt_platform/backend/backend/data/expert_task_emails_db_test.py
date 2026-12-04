@@ -1,6 +1,7 @@
 """``data.expert_task_emails`` against the real Postgres: which task states are
 still to be emailed, and the record that one was."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 
@@ -157,12 +158,15 @@ async def test_an_emailed_state_is_not_due_until_it_changes(user_id):
     )
     [due] = await _due(user_id)
 
-    written = await expert_task_emails.record_task_emails_sent(
+    recorded = await expert_task_emails.record_task_emails_sent(
         user_id, [due.sent()]
     )
 
-    assert written == 1
+    assert recorded == [due.sent()]
     assert await _due(user_id) == []
+    assert (
+        await expert_task_emails.record_task_emails_sent(user_id, [due.sent()]) == []
+    )
     events = await expert_tasks.list_task_events(task_id, user_id)
     assert events[-1].kind == "email_sent"
     assert events[-1].data == {"state_key": due.state_key, "status": "NEEDS_YOU"}
@@ -204,12 +208,28 @@ async def test_the_email_record_is_only_written_for_the_users_own_tasks(user_id)
     await _task(user_id, status=ExpertTaskStatus.NEEDS_YOU)
     [due] = await _due(user_id)
     async with task_user() as other:
-        written = await expert_task_emails.record_task_emails_sent(
+        recorded = await expert_task_emails.record_task_emails_sent(
             other, [due.sent()]
         )
 
-    assert written == 0
+    assert recorded == []
     assert [d.task_id for d in await _due(user_id)] == [due.task_id]
+
+
+async def test_of_writers_recording_one_state_at_once_only_one_gets_it(user_id):
+    await _task(user_id, status=ExpertTaskStatus.NEEDS_YOU)
+    [due] = await _due(user_id)
+
+    results = await asyncio.gather(
+        *(
+            expert_task_emails.record_task_emails_sent(user_id, [due.sent()])
+            for _ in range(8)
+        )
+    )
+
+    assert sorted(len(r) for r in results) == [0] * 7 + [1]
+    events = await expert_tasks.list_task_events(due.task_id, user_id)
+    assert [e.kind for e in events].count("email_sent") == 1
 
 
 async def test_users_with_due_tasks_are_listed_in_pages(user_id):

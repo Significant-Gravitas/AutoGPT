@@ -1014,6 +1014,42 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
             "address in a UTC day, through SendEmailToMeBlock."
         ),
     )
+    # Otto's task email (SECRT-3922), for accounts with tasks on: one email
+    # when tasks need the person or have a result, never for progress.
+    task_email_check_interval_secs: int = Field(
+        default=5 * 60,
+        ge=60,
+        description="How often the scheduler looks for task states to email.",
+    )
+    task_email_quiet_secs: int = Field(
+        default=10 * 60,
+        ge=0,
+        description=(
+            "A task is emailed only once it has not changed for this long, so "
+            "a burst of changes becomes one email."
+        ),
+    )
+    task_email_active_secs: int = Field(
+        default=10 * 60,
+        ge=0,
+        description=(
+            "No task email goes out while the person wrote in one of their "
+            "chats within this many seconds: they are here."
+        ),
+    )
+    task_email_lookback_hours: int = Field(
+        default=48,
+        ge=1,
+        description=(
+            "A task state that changed longer ago than this is never emailed; "
+            "it stays on Home."
+        ),
+    )
+    task_email_max_tasks: int = Field(
+        default=5,
+        ge=1,
+        description="Tasks listed in one email; the rest are counted.",
+    )
 
     # Separated so each kind carries its own reputation. Marketing mail goes
     # from MailerLite as hello@news.agpt.co and has no sender here.

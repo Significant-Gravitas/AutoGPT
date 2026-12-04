@@ -10,13 +10,15 @@ Served through ``expert_tasks`` like the links, so ``expert_tasks_db()`` has
 these too.
 """
 
+import json
 from datetime import datetime
 
 import prisma.models
+import prisma.types
 from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel
 
-from backend.data.db import query_raw_with_schema
+from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_task_models import ExpertTaskResult
 from backend.util.json import SafeJson
 
@@ -72,26 +74,6 @@ class TaskEmailDue(BaseModel):
         )
 
 
-class _UserRow(BaseModel):
-    user_id: str
-
-
-class _DueRow(TaskEmailDue):
-    """A due task as the query returns it: the result as JSON text."""
-
-    result: str | None
-
-    def due(self) -> TaskEmailDue:
-        return TaskEmailDue(
-            **self.model_dump(exclude={"result"}),
-            result=(
-                None
-                if self.result is None
-                else ExpertTaskResult.model_validate_json(self.result)
-            ),
-        )
-
-
 async def list_task_email_users(
     *,
     changed_after: datetime,
@@ -134,29 +116,39 @@ async def list_due_task_emails(
     return [row.due() for row in rows]
 
 
-async def record_task_emails_sent(user_id: str, sent: list[TaskEmailSent]) -> int:
-    """Write one ``email_sent`` event per task state told about, for the user's
-    own tasks only, without touching the tasks. Returns how many it wrote."""
+async def record_task_emails_sent(
+    user_id: str, sent: list[TaskEmailSent]
+) -> list[TaskEmailSent]:
+    """Record that an email tells the person about these task states, and
+    return the ones recorded now: only the user's own tasks, and never a state
+    already recorded. The tasks are locked while this checks and writes, so of
+    two writers recording one state at once only one gets it back; a caller
+    sends only what it gets back. The tasks themselves do not change."""
     if not sent:
-        return 0
-    owned = await prisma.models.ExpertTask.prisma().find_many(
-        where={"id": {"in": [s.task_id for s in sent]}, "userId": user_id}
-    )
-    owned_ids = {row.id for row in owned}
-    own = [s for s in sent if s.task_id in owned_ids]
-    if not own:
-        return 0
-    return await prisma.models.ExpertTaskEvent.prisma().create_many(
-        data=[
-            {
-                "taskId": s.task_id,
-                "userId": user_id,
-                "kind": EMAIL_SENT,
-                "data": SafeJson({"state_key": s.state_key, "status": s.status.value}),
-            }
-            for s in own
+        return []
+    async with transaction() as tx:
+        locked = await query_raw_with_schema(
+            """SELECT id FROM {schema_prefix}"ExpertTask"
+            WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb))
+              AND "userId" = $2
+            FOR UPDATE""",
+            json.dumps([s.task_id for s in sent]),
+            user_id,
+            client=tx,
+        )
+        owned = {row["id"] for row in locked}
+        told = await prisma.models.ExpertTaskEvent.prisma(tx).find_many(
+            where={"taskId": {"in": sorted(owned)}, "kind": EMAIL_SENT}
+        )
+        known = {(e.taskId, _state_key_of(e.data)) for e in told}
+        new = [
+            s for s in sent if s.task_id in owned and (s.task_id, s.state_key) not in known
         ]
-    )
+        if new:
+            await prisma.models.ExpertTaskEvent.prisma(tx).create_many(
+                data=[_sent_event(user_id, s) for s in new]
+            )
+    return new
 
 
 async def sent_chat_message_since(user_id: str, since: datetime) -> bool:
@@ -171,3 +163,51 @@ async def sent_chat_message_since(user_id: str, since: datetime) -> bool:
         }
     )
     return row is not None
+
+
+def _state_key_of(data: object) -> str | None:
+    return _EventData.model_validate(data).state_key
+
+
+def _sent_event(
+    user_id: str, sent: TaskEmailSent
+) -> prisma.types.ExpertTaskEventCreateWithoutRelationsInput:
+    return {
+        "taskId": sent.task_id,
+        "userId": user_id,
+        "kind": EMAIL_SENT,
+        "data": SafeJson({"state_key": sent.state_key, "status": sent.status.value}),
+    }
+
+
+class _UserRow(BaseModel):
+    user_id: str
+
+
+class _EventData(BaseModel):
+    state_key: str | None = None
+
+
+class _DueRow(BaseModel):
+    """A due task as the query returns it: the result as JSON text."""
+
+    task_id: str
+    user_id: str
+    session_id: str
+    title: str
+    status: ExpertTaskStatus
+    expert_name: str | None
+    waiting_on: str | None
+    result: str | None
+    updated_at: datetime
+    state_key: str
+
+    def due(self) -> TaskEmailDue:
+        return TaskEmailDue(
+            **self.model_dump(exclude={"result"}),
+            result=(
+                None
+                if self.result is None
+                else ExpertTaskResult.model_validate_json(self.result)
+            ),
+        )
