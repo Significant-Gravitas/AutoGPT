@@ -134,7 +134,7 @@ async def execute_graph_block(
     if not obj:
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
-        raise HTTPException(status_code=403, detail=f"Block #{block_id} is disabled.")
+        raise HTTPException(status_code=403, detail=obj.disabled_message())
     # Refuse graph-only blocks and blocks whose run() requires graph/execution IDs.
     if block_requires_graph_run(obj):
         raise HTTPException(

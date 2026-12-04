@@ -1,7 +1,16 @@
+---
+description: Read and clear your GitHub notification inbox, the same feed as the bell icon on github.com.
+layout:
+  description:
+    visible: false
+---
+
 # GitHub Notifications
 <!-- MANUAL: file_description -->
 Blocks for reading and clearing the GitHub notification inbox — the same feed as the bell icon on github.com — so an agent can triage what it is being asked to look at and then clear those threads behind itself.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Get Notification Thread
 
