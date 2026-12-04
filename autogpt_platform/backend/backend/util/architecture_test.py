@@ -1203,6 +1203,7 @@ def _sandbox_reads_in(tree: ast.Module) -> list[tuple[int, str]]:
         ("z: zipfile.ZipFile = zipfile.ZipFile(f)\nz.read('a')", ["ZipFile.read"]),
         ("z: ZipFile = ZipFile(f)\nz.extractall(d)", ["ZipFile.extractall"]),
         ("with zipfile.ZipFile(f) as archive:\n    archive.read('a')", ["ZipFile.read"]),
+        ("with open_zip(f) as z:\n    z.read('a')", ["ZipFile.read"]),
         ("zipfile.ZipFile(f).read('a')", ["ZipFile.read"]),
         ("def f(z: zipfile.ZipFile):\n    z.read('a')", ["ZipFile.read"]),
         ("def f(z: 'zipfile.ZipFile'):\n    z.extract('a')", ["ZipFile.extract"]),
@@ -1272,7 +1273,10 @@ def _zip_file_names(tree: ast.Module) -> set[str]:
 
 
 def _is_zip_file_call(node: ast.expr) -> bool:
-    return isinstance(node, ast.Call) and _decorator_name(node.func) == "ZipFile"
+    return isinstance(node, ast.Call) and _decorator_name(node.func) in {
+        "ZipFile",
+        "open_zip",
+    }
 
 
 def _opens_for_writing(call: ast.Call) -> bool:
@@ -1281,14 +1285,12 @@ def _opens_for_writing(call: ast.Call) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Rule: REST routes run blocks through the direct block execution workers
+# Rule: REST routes run blocks through direct block execution
 # ---------------------------------------------------------------------------
 #
-# Motivation: the API server's event loop serves every request in the
-# process, and block runs belong on the direct block execution workers. Routes
-# hand a block's ``execute()`` stream to
-# ``backend.executor.direct_block_execution``, which runs it on a worker loop
-# under a time budget and a per-user cap.
+# Motivation: routes hand the block to
+# ``backend.executor.direct_block_execution``, which runs it in a process of its
+# own, ended at its deadline, under a per-user and a per-server cap.
 
 _API_PACKAGE = BACKEND_ROOT / "api"
 
@@ -1320,9 +1322,92 @@ def test_api_routes_do_not_iterate_block_execute():
         )
 
     assert not offenders, (
-        "API code must not iterate a block's execute() stream itself; pass it "
-        "to backend.executor.direct_block_execution.run_block_off_loop.\n\n"
+        "API code must not iterate a block's execute() stream itself; pass the "
+        "block to backend.executor.direct_block_execution.run_block_in_child.\n\n"
         "Offenders:\n  " + "\n  ".join(offenders)
+    )
+
+
+# ---------------------------------------------------------------------------
+# Rule: only the executor runs a node's block or merges stats into it
+# ---------------------------------------------------------------------------
+#
+# Motivation: ``Node.block`` is one instance shared by every node of a block, for
+# reading what it declares; a run takes an instance of its own from ``new_block()``.
+
+_BLOCK_RUN_METHODS = frozenset({"execute", "merge_stats"})
+
+# Calls outside the executor that predate the rule: file -> how many it makes.
+# Burn this down; do not add to it.
+_BLOCK_RUN_CALL_SITES = {
+    # A test double's own `self.block`, the instance it was handed, not a node's.
+    "copilot/tools/block_run_billing_test.py": 2,
+}
+
+
+def test_only_the_executor_runs_a_nodes_block():
+    calls = _block_run_calls()
+    counts = collections.Counter(rel for rel, _ in calls)
+    unlisted = sorted(
+        f"backend/{rel}:{line}"
+        for rel, line in calls
+        if counts[rel] != _BLOCK_RUN_CALL_SITES.get(rel, 0)
+    )
+    stale = sorted(rel for rel in _BLOCK_RUN_CALL_SITES if rel not in counts)
+    assert not unlisted and not stale, (
+        "Only backend/executor/ calls execute() or merge_stats() on a `.block`: "
+        "Node.block is shared by every node of the block, so a run uses "
+        "Node.new_block(). Lower _BLOCK_RUN_CALL_SITES when a listed call goes."
+        f"\nCalls outside the listed counts: {unlisted}\nListed but gone: {stale}"
+    )
+
+
+@pytest.mark.parametrize(
+    "source, lines",
+    [
+        ("node.block.merge_stats(stats)", [1]),
+        (
+            "def run(node):\n"
+            "    return (\n"
+            "        node.block  # shared instance\n"
+            "        .execute({})\n"
+            "    )\n",
+            [3],
+        ),
+        ("async for _ in block.execute({}):\n    pass", []),
+    ],
+)
+def test_block_run_scan_reads_each_form(source: str, lines: list[int]):
+    assert _may_call_a_block_attribute(source)
+    assert _block_attribute_calls(ast.parse(source)) == lines
+
+
+def _block_run_calls() -> list[tuple[str, int]]:
+    return [
+        (rel, line)
+        for py in _iter_backend_py_files()
+        if not (rel := py.relative_to(BACKEND_ROOT).as_posix()).startswith("executor/")
+        and _may_call_a_block_attribute(_source(py))
+        for line in _block_attribute_calls(_parsed(py))
+    ]
+
+
+def _may_call_a_block_attribute(source: str) -> bool:
+    """A call the AST check matches spells both names, whatever lies between them."""
+    return "block" in source and any(name in source for name in _BLOCK_RUN_METHODS)
+
+
+def _block_attribute_calls(tree: ast.Module) -> list[int]:
+    return [node.lineno for node in ast.walk(tree) if _calls_a_block_attribute(node)]
+
+
+def _calls_a_block_attribute(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in _BLOCK_RUN_METHODS
+        and isinstance(node.func.value, ast.Attribute)
+        and node.func.value.attr == "block"
     )
 
 

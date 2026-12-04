@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates from 20 to 25 March 2026: importing workflows from n8n, Make.com or Zapier, a dry-run mode for agents and Marketplace polish."
+layout:
+  description:
+    visible: false
+---
+
 # Import workflows from other platforms and enjoy a polished marketplace
 
 *March 20 – March 25, 2026*

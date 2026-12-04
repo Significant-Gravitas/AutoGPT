@@ -9,7 +9,7 @@ import random
 import pytest
 
 import backend.util.truncate as truncate_module
-from backend.util.truncate import _truncate_value, truncate
+from backend.util.truncate import _trim_dict_entries, _truncate_value, truncate
 
 OMISSION_MARKER = "… (omitted"
 
@@ -175,7 +175,8 @@ def test_the_result_keeps_the_most_list_items_that_fit(alphabet: str):
         result = truncate(value, size_limit)
 
         if not fitting:
-            assert measured(result) == min(measured(cut) for cut in cuts)
+            smallest = min(reversed(cuts), key=measured)
+            assert result == _trim_dict_entries(smallest, size_limit, measured)
             continue
         assert measured(result) <= size_limit
         assert kept_items(result) == kept_items(fitting[-1])

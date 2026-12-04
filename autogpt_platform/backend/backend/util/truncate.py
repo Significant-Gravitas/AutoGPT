@@ -1,11 +1,14 @@
 import sys
 from bisect import bisect_right
+from collections.abc import Callable
 from itertools import accumulate
-from typing import Any, Callable
+from typing import Any
 
 LIST_MAX = 2**12
 # A list's "… (omitted N items)…" item: 19 characters plus N's digits, quotes and ", ".
 _LIST_MARKER_COST = 23
+
+DICT_OMISSION_MARKER = "… (omitted {count} keys)"
 
 # ---------------------------------------------------------------------------
 #  String helpers
@@ -92,11 +95,88 @@ def _truncate_value(value: Any, str_limit: int, list_limit: int) -> Any:
     return value
 
 
+def _trim_dict_entries(value: Any, limit: int, measure: Callable[[Any], int]) -> Any:
+    """Compact nested dicts to their smallest form, then restore entries from
+    the outside in with the remaining budget. Keep the longest fitting prefix
+    of each dict so earlier fields take precedence over later, smaller ones.
+    """
+    if measure(value) <= limit:
+        return value
+
+    # Summaries stay alive in the result or in a parent's saved entries.
+    omitted: dict[int, tuple[dict, Any]] = {}
+
+    def omission(entries: dict, count: int, empty_value: Any) -> dict:
+        key = base = DICT_OMISSION_MARKER.format(count=count)
+        suffix = 1
+        while key in entries:
+            key = f"{base} #{suffix}"
+            suffix += 1
+        return {key: count if empty_value is None else empty_value}
+
+    def compact(node: Any) -> Any:
+        if isinstance(node, list):
+            return [compact(child) for child in node]
+        if not isinstance(node, dict) or not node:
+            return node
+
+        entries = {k: compact(v) for k, v in node.items()}
+        empty_value = None
+        for kind in (list, dict, str):
+            if all(isinstance(v, kind) for v in entries.values()):
+                empty_value = kind()
+                break
+        summary = omission(entries, len(entries), empty_value)
+        if measure(entries) <= measure(summary):
+            return entries
+        omitted[id(summary)] = entries, empty_value
+        return summary
+
+    result = compact(value)
+    remaining = limit - measure(result)
+
+    def restore(node: Any) -> None:
+        nonlocal remaining
+        if remaining <= 0:
+            return
+        if isinstance(node, list):
+            for child in node:
+                restore(child)
+        if not isinstance(node, dict):
+            return
+
+        if id(node) in omitted:
+            entries, empty_value = omitted[id(node)]
+            budget = remaining + measure(node)
+            size = measure(entries)
+            kept = entries.copy()
+            if size > budget:
+                # A singleton's braces cost as much as an entry separator.
+                while kept:
+                    key, child = kept.popitem()
+                    size -= measure({key: child})
+                    marker = omission(entries, len(entries) - len(kept), empty_value)
+                    if size + measure(marker) <= budget:
+                        kept.update(marker)
+                        break
+            node.clear()
+            node.update(kept)
+            remaining = budget - measure(node)
+        for child in node.values():
+            restore(child)
+
+    restore(result)
+    return result
+
+
 def truncate(value: Any, size_limit: int) -> Any:
     """
     Truncate the given value (recursively) so that its string representation
     does not exceed size_limit characters, keeping as many list items as fit
-    and then the longest strings that fit.
+    and then the longest strings that fit. As a last resort, omit dict
+    entries. If the remaining structure and omission markers still exceed
+    the budget, return that minimum representation (keeping a dict intact
+    when its marker would be at least as large).
     """
 
     if size_limit < 0:
@@ -137,7 +217,9 @@ def _truncate_to_fit(
     fitting = [n for n in range(1, LIST_MAX + 1) if sizes[n] <= size_limit]
     if not fitting:
         smallest = min(range(1, LIST_MAX + 1), key=lambda n: (sizes[n], -n))
-        return _truncate_value(value, str_min, smallest)
+        return _trim_dict_entries(
+            _truncate_value(value, str_min, smallest), size_limit, measure
+        )
     list_limit = fitting[-1]
 
     kept = sorted((m, r, cut) for at, m, r, cut in strings if at <= list_limit)

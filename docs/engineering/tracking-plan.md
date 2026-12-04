@@ -68,7 +68,7 @@ Every event must carry:
 | Property | Value |
 | --- | --- |
 | `environment` | `settings.config.app_env` on the backend (`local`, `dev`, `prod`), the matching app environment in the browser. |
-| `source` | Which emitter sent it: `chat_copilot` (the events `copilot/tracking.py` captures itself; `chat_message_sent` goes through `product_analytics` and is `platform`), `platform` (every other backend emitter), `web` (the browser), `mobile` (the mobile app), `website` (the marketing site, see [Marketing site](#marketing-site)). |
+| `source` | Which emitter sent it: `chat_copilot` (the events `copilot/tracking.py` captures itself; `chat_message_sent` goes through `product_analytics` and is `platform`), `mcp_server` (the MCP server's events, see [MCP server](#mcp-server)), `platform` (every other backend emitter), `web` (the browser), `mobile` (the mobile app), `website` (the marketing site, see [Marketing site](#marketing-site)). |
 | `revision` | The deployed build's git sha, which Sentry reports as its release: `SENTRY_RELEASE` on the backend, the build's commit in the browser (`SENTRY_RELEASE`, else Vercel's `VERCEL_GIT_COMMIT_SHA`). Left out of a build that has none, such as a local one, and from `$ai_generation` (below). The mobile app sends none; it sends `app_version` instead (below). |
 
 Every backend event goes through `capture()` or `capture_anonymous()` in
@@ -79,7 +79,10 @@ client's `$feature_flag_called` carries it too. AutoPilot's `$ai_generation`
 is the exception: OpenRouter builds it from the request rather than through
 our client, so it carries no `revision`; the build arrives as
 `metadata_revision` from `trace.revision` instead. AutoPilot's `$ai_trace` and
-`$ai_span` go through `capture()`, so they carry `revision`. The
+`$ai_span` go through `capture()`, so they carry `revision`. The MCP server's
+`$mcp_*` events don't go through `capture()` either: PostHog's MCP Analytics
+SDK sends them on a client of the server's own, which sets all three base
+properties itself (see [MCP server](#mcp-server)). The
 browser registers all three once as PostHog super properties
 (`src/services/analytics/posthog-base-properties.ts`), again after `reset()`
 at logout; a Vercel preview reports `environment: preview`, while the dev
@@ -461,7 +464,7 @@ merges the website pageviews into the new user:
 | `trial_last_call` | backend | live | as above | About a day before a trial set to cancel at its end runs out, the "access ends tomorrow" email is queued. Not sent when the cancellation was made in the last day. |
 | `trial_canceled` | backend | live | as above | The trial is set to cancel at its end: the cancellation is scheduled, trial access continues until the end date, and the card is not charged. |
 | `trial_resumed` | backend | live | as above | A trial set to cancel is resumed before its end date, so it converts to paid at its end as first agreed. |
-| `payment_failed` | backend | live | as above | The conversion charge fails. |
+| `payment_failed` | backend | live | as above, plus why Stripe could not collect, each only when Stripe reports it: `failure_reason` (the bank's decline code, else Stripe's error code, else `authentication_required` when the bank asked for 3-D Secure, else `unknown` when Stripe gave an error without a code; break failures down by this), `failure_code`, `decline_code`, `advice_code` (`try_again_later`, `do_not_try_again`, `confirm_card_data`), `outcome_type` (`issuer_declined`, `blocked` by Stripe Radar, `invalid`), `payment_method_type`, `card_brand`, `card_funding` (`credit`, `debit`, `prepaid`), `card_country` | The conversion charge fails, once per trial. A failed renewal of a paid plan sends no event. |
 | `trial_converted` | backend | live | as above | The trial converts to paid. |
 | `trial_ended` | backend | live | as above | The trial ends without converting. Not sent when the trial subscription ends because another plan was bought while the trial was set to cancel; that plan's `checkout_started` and `payment_succeeded` cover it. |
 | `subscription_changed` | backend | live | `change_type: upgrade`, `previous_subscription_tier`, `subscription_tier`, `billing_cycle` | A paid tier upgrade takes effect. Downgrades and cancellations are not sent here yet. |
@@ -650,6 +653,44 @@ action gate's classifiers, web search, Graphiti memory) send no user or
 chat, and none had reached PostHog by 18 Nov 2026: every `$ai_generation`
 in the production project from the past 60 days had both (the check is in
 [`privacy-objections.md`](privacy-objections.md), step 5).
+
+## MCP server
+
+How AI clients (Claude, ChatGPT, Cursor, Claude Code and others) use the
+platform's MCP server (`/api/v2/mcp/`), in PostHog's MCP Analytics
+(SECRT-3867). PostHog's SDK (`posthog.mcp`, wired in
+`backend/api/external/v2/mcp_analytics.py`) sends them, server-side for every
+user, like every backend event. The event names are PostHog's own.
+
+- **Client.** A client of the server's own, not the shared one, because the
+  7.x SDK labels everything its client sends as MCP's, feature flag requests
+  included. It carries `revision` like every backend client, and the server
+  adds `environment` and `source: mcp_server`.
+- **Person.** `distinct_id` is the platform user id of the credential (API
+  key or OAuth access token) that made the request, read from that request,
+  not from the SDK's per-session identity. A request with no user sends
+  nothing.
+- **Content.** An event is sent with the properties in the table below, the
+  base properties and the client's own markers (`$lib`, `$lib_version`), and
+  nothing else (`SENT_PROPERTIES`, `CLIENT_PROPERTIES`). The list is applied
+  when the SDK hands the event over and again as the client queues it, after
+  the client has merged in anything of its own, such as a PostHog context
+  tag. Everything else is removed before sending, including a tool's arguments
+  (`$mcp_parameters`), its result (`$mcp_response`), error text
+  (`$mcp_error_message`), agent intent (`$mcp_intent`), exception frames
+  (`$exception_list`) and any property a later SDK adds until it is listed.
+  The SDK's exception events are off. Its `context`, `llm_model` and
+  `conversation_id` tool parameters are off, so clients see the server's
+  tools and results unchanged.
+- **Session.** The server is stateless, so the SDK mints a session at
+  `initialize` and returns it in the `Mcp-Session-Id` header, and a client
+  that sends it back keeps one `$session_id` across requests.
+
+| Event | Sender | Status | Required properties | Fires when |
+| --- | --- | --- | --- | --- |
+| `$mcp_initialize` | backend (MCP Analytics SDK) | live | `$mcp_client_name`, `$mcp_client_version`, `$mcp_client_user_agent`, `$mcp_protocol_version`, `$mcp_server_name`, `$mcp_duration_ms`, `$session_id`, `$mcp_server_build` (the deployed build's git sha) when set | A client sends `initialize`. A tool call in a session the SDK saw no `initialize` for sends one first. |
+| `$mcp_tools_list` | backend (MCP Analytics SDK) | live | `$mcp_listed_tool_names` (the tools the credential's permissions allow), `$mcp_is_error`, `$mcp_duration_ms`, client and session as above | A client lists the tools. |
+| `$mcp_tool_call` | backend (MCP Analytics SDK) | live | `$mcp_tool_name`, `$mcp_is_error` (also true for a call the server refused, such as a missing permission), `$mcp_error_type` (the exception's class, never its message) when it failed, `$mcp_input_keys` (the names of the arguments sent, not their values), `$mcp_duration_ms`, client and session as above | A tool call ends. |
 
 ## Feedback prompts
 
@@ -930,3 +971,5 @@ so nobody adds a duplicate:
 - `$ai_generation`: OpenRouter Broadcast, for every AutoPilot LLM call that
   goes through OpenRouter with the user attached (see
   [LLM analytics](#llm-analytics)).
+- `$mcp_initialize`, `$mcp_tools_list` and `$mcp_tool_call`: PostHog's MCP
+  Analytics SDK, for the MCP server (see [MCP server](#mcp-server)).

@@ -1,3 +1,10 @@
+---
+description: Every AutoGPT Platform rate limit, from chat allowances to workflow runs, sign-ins and API calls, with when each resets and any self-hosted setting for it.
+layout:
+  description:
+    visible: false
+---
+
 # Rate Limits
 
 ## Overview
@@ -194,6 +201,16 @@ Some integrations connect by showing a code to enter on the provider's site.
 
 Neither is configurable.
 
+## Notifications
+
+### Phones that get notifications
+
+Up to 10 phones can be signed up for push notifications on one account. Signing in again on a phone already signed up doesn't count again.
+
+- **Counted per:** account. Signing out of the app on a phone frees its place. A phone whose sign-in has ended, for example a lost phone whose session expired, stops counting the next time any of your phones signs up.
+- **What you see:** a new phone past the limit gets no notifications, and signing it up is refused with `400` and "Device limit of 10 per user reached".
+- Not configurable.
+
 ## Signing in and account emails
 
 ### Account emails
@@ -295,7 +312,34 @@ The deprecated v1 has no limit across all calls. Instead, its endpoints share tw
 
 ### Running a block on its own
 
-Running one block directly, through v1's `POST /blocks/{block_id}/execute` or the same path in the Platform's own API, allows 4 runs at once per account on each of the Platform's servers. A fifth is refused with `429` and "You already have 4 blocks running. Wait for one to finish, then try again." Not configurable.
+Running one block directly, through v1's `POST /blocks/{block_id}/execute` or the same path in the Platform's own API, allows 4 runs at once per account on each of the Platform's servers. A fifth is refused with `429` and "You already have 4 blocks running. Wait for one to finish, then try again." Each server runs at most 32 such runs at once, from all accounts; past that, a run is refused with `503` and "Block execution is temporarily unavailable; please try again later." A run may take 300 seconds, or longer for a block whose own work takes longer: 30 minutes for the AI text, music and video blocks, Claude Code, code execution, Replicate and crawls, and for blocks that wait on longer work, the time they allow themselves (up to 3 hours 5 minutes for Exa, 6 hours 5 minutes for AutoPilot). It gets `504` after that. A run may also use 1 GB of memory and return 32 MB of output (`400` past either). Not configurable.
+
+### MCP clients registering themselves
+
+MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) at `POST /api/oauth/register`, unless an install sets `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`. Registrations there are limited:
+
+| Limit                     | Counted per       |
+| ------------------------- | ----------------- |
+| 10 registrations an hour  | IP address        |
+| 500 registrations an hour | everyone together |
+
+- Each hour starts on the clock hour. A request counts whether or not it registers a client, so one refused for its client metadata counts too.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header.
+- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. Neither limit is configurable.
+
+### MCP clients identified by a metadata document
+
+When a client identifies itself with a [Client ID Metadata Document](integrating/oauth-guide.md), unless an install sets `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=false`, a client ID this server hasn't seen before is fetched from the client's site and stored, and those are limited:
+
+| Limit                   | Counted per                                  |
+| ----------------------- | -------------------------------------------- |
+| 10 new clients an hour  | signed-in user                               |
+| 500 new clients an hour | everyone together, except on a verified host |
+
+- A client ID on a verified host (`OAUTH_VERIFIED_CLIENT_HOSTS`, by default claude.ai and chatgpt.com) counts only against its user. Only that host can publish a document there, so accounts working together can't use up the shared limit to keep Claude or ChatGPT out.
+- Each hour starts on the clock hour. A new client ID counts whether or not its document can be used, so one that fails counts too. Fetching a stored client's document again, once its copy is stale, doesn't count. When a new client's host can't be reached, the same answer comes back for a minute without counting again.
+- The count happens when the consent page or the setup wizard opens, or when the user authorizes. When it can't be made, because Redis is unavailable, the new client is refused with `503`.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header. Neither limit is configurable.
 
 ## Not on this page
 
