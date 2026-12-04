@@ -4257,7 +4257,7 @@ async def test_seed_clears_removed_cadences_without_live_jobs(server: SpinTestSe
         assert await seed._clear_removed_cadences() >= 2
 
     scheduler.get_execution_schedules.assert_awaited_once_with(
-        user_id=owner_with_missing_job.id, kind="graph"
+        user_id=owner_with_missing_job.id, kind="graph", include_paused=True
     )
     scheduler.delete_schedule.assert_not_awaited()
     for workflow_id in (without_id.id, with_missing_job.id):
@@ -4267,6 +4267,35 @@ async def test_seed_clears_removed_cadences_without_live_jobs(server: SpinTestSe
         assert row is not None
         assert row.scheduleId is None
         assert row.scheduleCron is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_seed_deletes_a_paused_removed_cadence_job(server: SpinTestServer):
+    """A paused expert's job is listed only with include_paused; missed, the
+    seed cleared the row and left the job in the scheduler with no workflow."""
+    expected = await _load_roster_store_assets()
+    removed_slug, removed_cron = seed.REMOVED_TEMPLATE_CADENCES[0]
+    owner = await _create_seed_user()
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(owner.id, template.id, None)
+    await prisma.models.ExpertWorkflow.prisma().create(
+        data={
+            "expertId": hired.expert.id,
+            "storeListingVersionId": expected[removed_slug],
+            "scheduleCron": removed_cron,
+            "scheduleId": "sched-paused",
+        }
+    )
+    paused = [SimpleNamespace(id="sched-paused")]
+    sched = AsyncMock()
+    sched.get_execution_schedules = AsyncMock(
+        side_effect=lambda **query: paused if query.get("include_paused") else []
+    )
+    sched.delete_schedule = AsyncMock()
+    with patch.object(seed, "get_scheduler_client", return_value=sched):
+        await seed._clear_removed_cadences()
+
+    sched.delete_schedule.assert_any_await("sched-paused", user_id=owner.id)
 
 
 @pytest.mark.parametrize("cron", ["40 7 * * *", "0 8 * * 1"])
