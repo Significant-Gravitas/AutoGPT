@@ -26,6 +26,7 @@ from backend.data.notifications import NotificationEventModel, VerdictData
 from backend.data.profile import ensure_user_profile
 from backend.data.tenancy import require_role_where_resource_lives
 from backend.notifications.queue import queue_notification_async
+from backend.util.cron import normalize_recommended_schedule
 from backend.util.exceptions import (
     ConflictError,
     DatabaseError,
@@ -224,6 +225,10 @@ async def _fallback_store_agent_search(
             order_by.append({"agent_name": "asc"})
         elif sorted_by == StoreAgentsSortOptions.UPDATED_AT:
             order_by.append({"updated_at": "desc"})
+        if order_by:
+            # Listings can share a sort value; the unique listing_id makes the
+            # order total, so paging never repeats or skips an agent.
+            order_by.append({"listing_id": "asc"})
 
         db_agents, total = await asyncio.gather(
             prisma.models.StoreAgent.prisma().find_many(
@@ -1679,6 +1684,8 @@ async def _record_submission_review(
         else:
             reactivated_id = await withdraw_store_version(tx, submission)
 
+        await _ensure_reviewed_content_unchanged(tx, submission)
+
         reviewed_submission = await prisma.models.StoreListingVersion.prisma(tx).update(
             where={"id": submission.id},
             data={
@@ -1701,6 +1708,33 @@ async def _record_submission_review(
     return reviewed_submission, reactivated_id
 
 
+async def _ensure_reviewed_content_unchanged(
+    tx: prisma.Prisma, submission: prisma.models.StoreListingVersion
+) -> None:
+    # Approval and rejection already hold this lock. Reacquire it here so
+    # the comparison stays under lock even if a caller changes.
+    await lock_review_target(tx, submission.id)
+    if not await prisma.models.StoreListingVersion.prisma(tx).count(
+        where={
+            "id": submission.id,
+            "name": submission.name,
+            "subHeading": submission.subHeading,
+            "description": submission.description,
+            "changesSummary": submission.changesSummary,
+            "instructions": submission.instructions,
+            "categories": {"equals": submission.categories},
+            "imageUrls": {"equals": submission.imageUrls},
+            "videoUrl": submission.videoUrl,
+            "agentOutputDemoUrl": submission.agentOutputDemoUrl,
+            "recommendedScheduleCron": submission.recommendedScheduleCron,
+        }
+    ):
+        raise ConflictError(
+            "This submission changed during review. "
+            "Refresh the listing before reviewing it."
+        )
+
+
 async def _approve_direct_submission(
     tx: prisma.Prisma, submission: prisma.models.StoreListingVersion
 ) -> None:
@@ -1715,7 +1749,9 @@ async def _approve_direct_submission(
         data={
             "name": submission.name,
             "description": submission.description,
-            "recommendedScheduleCron": submission.recommendedScheduleCron,
+            "recommendedScheduleCron": normalize_recommended_schedule(
+                submission.recommendedScheduleCron
+            ),
             "instructions": submission.instructions,
         },
     )

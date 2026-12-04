@@ -95,7 +95,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
           if (requestIDRef.current !== requestID) return;
           if (response.connection_id !== connectionID) {
             invalidateDirectory(
-              "Your Local PC reconnected. Choose the folder again.",
+              "This computer reconnected. Choose the folder again.",
             );
             return;
           }
@@ -147,7 +147,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
         if (requestIDRef.current !== requestID) return;
         if (response.connection_id !== connectionID) {
           invalidateDirectory(
-            "Your Local PC reconnected. Choose the folder again.",
+            "This computer reconnected. Choose the folder again.",
           );
           return;
         }
@@ -157,7 +157,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
             response.current?.directory_ref !== target.directoryRef)
         ) {
           invalidateDirectory(
-            "Your Local PC folder view changed. Choose it again.",
+            "The folders on this computer changed. Choose the folder again.",
           );
           return;
         }
@@ -224,7 +224,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
           response.current?.directory_ref !== current.directory_ref
         ) {
           invalidateDirectory(
-            "Your Local PC folder view changed. Choose it again.",
+            "The folders on this computer changed. Choose the folder again.",
           );
           return;
         }
@@ -280,7 +280,7 @@ async function browseLocalExecutorDirectory(
     request,
   );
   if (response.status !== 200) {
-    throw new Error("The Local PC executor returned an unexpected response");
+    throw new Error("The computer returned an unexpected response");
   }
   return response.data;
 }

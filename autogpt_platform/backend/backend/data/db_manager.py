@@ -821,6 +821,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_expert_credentials = _(experts_credentials.list_expert_credentials)
     list_templates = _(experts_db.list_templates)
     get_template = _(experts_db.get_template)
+    get_held_template = _(experts_db.get_held_template)
     with_bundled_skills = _(experts_db.with_bundled_skills)
     hire_expert = _(experts_db.hire_expert)
     start_expert_kickoff = _(experts_kickoff.start_expert_kickoff)
