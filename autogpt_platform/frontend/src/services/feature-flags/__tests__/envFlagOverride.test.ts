@@ -75,6 +75,22 @@ describe("Local PC feature overrides", () => {
   });
 });
 
+describe("tasks override", () => {
+  const TASKS_KEY = "NEXT_PUBLIC_FORCE_FLAG_EXPERT_TASKS";
+
+  beforeEach(() => {
+    delete process.env[TASKS_KEY];
+  });
+
+  it.each([
+    ["true", true],
+    ["false", false],
+  ])("reads %s from the env for tasks", (raw, expected) => {
+    process.env[TASKS_KEY] = raw;
+    expect(envFlagOverride(Flag.EXPERT_TASKS)).toBe(expected);
+  });
+});
+
 describe("array-typed flags refuse env overrides", () => {
   beforeEach(() => {
     delete process.env["NEXT_PUBLIC_FORCE_FLAG_MARKETPLACE_SEARCH_TERMS"];
