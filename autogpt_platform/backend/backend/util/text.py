@@ -11,21 +11,37 @@ import subprocess
 import sys
 import threading
 import types
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import update_wrapper
 from multiprocessing.connection import Connection
 from operator import index
 from typing import Any
 
-from jinja2 import BaseLoader, Template
+from jinja2 import (
+    BaseLoader,
+    Environment,
+    Template,
+    pass_environment,
+    pass_eval_context,
+)
 from jinja2.exceptions import TemplateError
+from jinja2.filters import (
+    do_batch,
+    do_center,
+    do_indent,
+    do_wordwrap,
+    make_attrgetter,
+    sync_do_join,
+    sync_do_slice,
+)
+from jinja2.nodes import EvalContext
 from jinja2.sandbox import (
     SandboxedEnvironment,
     SandboxedEscapeFormatter,
     SandboxedFormatter,
 )
-from markupsafe import Markup
+from markupsafe import Markup, escape, soft_str
 
 if sys.platform != "win32":
     import resource
@@ -129,6 +145,129 @@ def _check_field_size(width: str | int | None, precision: str | int | None) -> N
         raise OverflowError(
             f"Format field too large (max {MAX_FORMAT_FIELD_SIZE} characters)"
         )
+
+
+def _check_repeat_size(size: int) -> None:
+    if size > MAX_SEQUENCE_REPEAT:
+        raise OverflowError(
+            f"Sequence repeat too large (max {MAX_SEQUENCE_REPEAT} items)"
+        )
+
+
+def _checked_center(value: str, width: int = 80) -> str:
+    width = index(width)
+    _check_field_size(max(width, 0), None)
+    return do_center(value, width)
+
+
+def _checked_indent(
+    s: str, width: int | str = 4, first: bool = False, blank: bool = False
+) -> str:
+    width = width if isinstance(width, str) else index(width)
+    size = len(width) if isinstance(width, str) else max(width, 0)
+    _check_field_size(size, None)
+    if size * (len(s) + 1) > MAX_SEQUENCE_REPEAT:
+        # Jinja appends a newline before splitlines, including for a trailing CR.
+        lines = iter((s + "\n").splitlines())
+        next(lines)
+        padded = int(bool(first)) + sum(1 for line in lines if blank or line)
+        _check_repeat_size(size * padded)
+    return do_indent(s, width, first, blank)
+
+
+def _checked_batch(
+    value: Iterable[Any], linecount: int, fill_with: Any = None
+) -> Iterator[list[Any]]:
+    for row in do_batch(value, linecount):
+        if fill_with is not None and len(row) < linecount:
+            _check_repeat_size(linecount)
+            row.extend([fill_with] * (linecount - len(row)))
+        yield row
+
+
+def _checked_slice(
+    value: Sequence[Any], slices: int, fill_with: Any = None
+) -> Iterator[list[Any]]:
+    _check_repeat_size(slices)
+    return sync_do_slice(value, slices, fill_with)
+
+
+@pass_environment
+def _checked_wordwrap(
+    environment: Environment,
+    s: str,
+    width: int = 79,
+    break_long_words: bool = True,
+    wrapstring: str | None = None,
+    break_on_hyphens: bool = True,
+) -> str:
+    # Newlines only occur at wrap boundaries in do_wordwrap's result.
+    wrapped = do_wordwrap(
+        environment, s, width, break_long_words, "\n", break_on_hyphens
+    )
+    separator = environment.newline_sequence if wrapstring is None else wrapstring
+    if type(separator) is str and separator == "\n":
+        return wrapped
+    boundaries = wrapped.count("\n")
+    if boundaries > 1:
+        _check_repeat_size(len(separator) * boundaries)
+    return separator.join(wrapped.split("\n"))
+
+
+@pass_eval_context
+def _checked_join(
+    eval_ctx: EvalContext,
+    value: Iterable[Any],
+    d: str = "",
+    attribute: str | int | None = None,
+) -> str:
+    delimiter_width = len(soft_str(d))
+    if not delimiter_width:
+        return sync_do_join(eval_ctx, value, d, attribute)
+    if attribute is not None:
+        value = map(make_attrgetter(eval_ctx.environment, attribute), value)
+
+    def items() -> Iterator[Any]:
+        width = delimiter_width
+        # Jinja escapes a plain delimiter if any projected item is HTML-safe.
+        may_escape = eval_ctx.autoescape and not hasattr(d, "__html__")
+        for separators, item in enumerate(value):
+            if may_escape and hasattr(item, "__html__"):
+                width = len(escape(d))
+                may_escape = False
+            if separators > 1:
+                _check_repeat_size(width * separators)
+            yield item
+
+    return sync_do_join(eval_ctx, items(), d)
+
+
+@pass_eval_context
+def _checked_replace(
+    eval_ctx: EvalContext, s: str, old: str, new: str, count: int | None = None
+) -> str:
+    # Apply Jinja's coercions before measuring the text Python will repeat.
+    if eval_ctx.autoescape:
+        if hasattr(old, "__html__") or (
+            hasattr(new, "__html__") and not hasattr(s, "__html__")
+        ):
+            s = escape(s)
+        else:
+            s = soft_str(s)
+        old, new = soft_str(old), soft_str(new)
+        if isinstance(s, Markup):
+            new = s.escape(new)
+    else:
+        s, old, new = str(s), str(old), str(new)
+    count = -1 if count is None else index(count)
+    growth = len(new) - len(old)
+    if growth > 0 and count not in (0, 1):
+        matches = s.count(old)
+        if count >= 0:
+            matches = min(matches, count)
+        if matches > 1:
+            _check_repeat_size(growth * matches)
+    return s.replace(old, new, count)
 
 
 class TextFormatter:
@@ -441,7 +580,16 @@ def _build_environment(autoescape: bool) -> "_RestrictedEnvironment":
     for name in REMOVED_FILTERS:
         env.filters.pop(name, None)
 
-    env.filters["format"] = format_filter_for_jinja2
+    env.filters.update(
+        format=format_filter_for_jinja2,
+        center=_checked_center,
+        indent=_checked_indent,
+        batch=_checked_batch,
+        slice=_checked_slice,
+        join=_checked_join,
+        replace=_checked_replace,
+        wordwrap=_checked_wordwrap,
+    )
     return env
 
 
@@ -560,14 +708,8 @@ class _RestrictedEnvironment(SandboxedEnvironment):
                 )
         if operator == "*":
             sequence, count = (right, left) if isinstance(left, int) else (left, right)
-            if (
-                isinstance(count, int)
-                and isinstance(sequence, Sequence)
-                and len(sequence) * count > MAX_SEQUENCE_REPEAT
-            ):
-                raise OverflowError(
-                    f"Sequence repeat too large (max {MAX_SEQUENCE_REPEAT} items)"
-                )
+            if isinstance(count, int) and isinstance(sequence, Sequence):
+                _check_repeat_size(len(sequence) * count)
         return super().call_binop(context, operator, left, right)
 
 
