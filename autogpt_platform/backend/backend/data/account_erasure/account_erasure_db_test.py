@@ -596,17 +596,20 @@ async def test_a_closed_account_is_erased_and_its_shared_agents_keep_working(
     await _erase_rows(other_id)
 
 
-async def _org(*members: tuple[str, str]) -> str:
-    """An org with these (user ID, status) members, all owners."""
+async def _org(owner: str, *members: tuple[str, str]) -> str:
+    """An org of `owner`, its one owner, with these other (user ID, status)
+    members."""
     org = await prisma.models.Organization.prisma().create(
         data={"name": "Deletion test org", "slug": f"deletion-{uuid.uuid4()}"}
     )
-    for user_id, status in members:
+    for user_id, status, is_owner in [(owner, "ACTIVE", True)] + [
+        (user_id, status, False) for user_id, status in members
+    ]:
         await prisma.models.OrgMember.prisma().create(
             data={
                 "orgId": org.id,
                 "userId": user_id,
-                "isOwner": True,
+                "isOwner": is_owner,
                 "status": prisma.enums.OrgMemberStatus(status),
             }
         )
@@ -619,13 +622,16 @@ async def test_agents_another_org_member_can_open_go_to_the_placeholder(
 ):
     user_id = await _account()
     colleague = await _account()
-    shared_org = await _org((user_id, "ACTIVE"), (colleague, "ACTIVE"))
+    # An org has one owner: here the colleague, who keeps it.
+    shared_org = await _org(colleague, (user_id, "ACTIVE"))
     team = await prisma.models.Team.prisma().create(
         data={"name": "Deletion test team", "orgId": shared_org}
     )
-    await prisma.models.TeamMember.prisma().create(
-        data={"teamId": team.id, "userId": colleague}
-    )
+    # A team the account shares with the colleague: its agents stay open to them.
+    for member in (colleague, user_id):
+        await prisma.models.TeamMember.prisma().create(
+            data={"teamId": team.id, "userId": member}
+        )
     # A team only the account is in: nobody else can open its agents.
     solo_team = await prisma.models.Team.prisma().create(
         data={"name": "Deletion solo team", "orgId": shared_org}
@@ -653,7 +659,7 @@ async def test_agents_another_org_member_can_open_go_to_the_placeholder(
         }
     )
     # Only suspended members besides the account: nobody else can open it.
-    lapsed_org = await _org((user_id, "ACTIVE"), (colleague, "SUSPENDED"))
+    lapsed_org = await _org(user_id, (colleague, "SUSPENDED"))
     lapsed = await prisma.models.AgentGraph.prisma().create(
         data={"userId": user_id, "name": "Lapsed", "organizationId": lapsed_org}
     )
