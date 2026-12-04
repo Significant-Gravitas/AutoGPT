@@ -21,7 +21,11 @@ _ZIP_READ_ERRORS = (
 
 
 class ZipMemberError(ValueError):
-    """A member these readers will not read."""
+    """An archive or member that cannot be read within the supported limits."""
+
+
+class UnsupportedZipCompression(ZipMemberError):
+    """A member uses a compression method outside the supported set."""
 
 
 class ZipMemberTooLarge(ZipMemberError):
@@ -49,8 +53,15 @@ def open_zip(file: str | os.PathLike[str] | IO[bytes]) -> zipfile.ZipFile:
     """Open an archive for reading, translating header errors before member access."""
     try:
         return zipfile.ZipFile(file)
+    except (FileNotFoundError, PermissionError, IsADirectoryError, NotADirectoryError):
+        raise
     except _ZIP_READ_ERRORS as exc:
-        raise ZipMemberError(f"not a readable zip archive: {exc}") from exc
+        reason = (
+            "the archive ends early"
+            if isinstance(exc, EOFError)
+            else "not a readable zip archive"
+        )
+        raise ZipMemberError(reason) from exc
 
 
 def iter_member(
@@ -61,8 +72,8 @@ def iter_member(
     if info.flag_bits & _ENCRYPTED_FLAG:
         raise ZipMemberError(f"'{info.filename[:120]}' is encrypted")
     if info.compress_type not in _BOUNDED_METHODS:
-        raise ZipMemberError(
-            f"'{info.filename[:120]}' uses an unsupported compression method; zip it again with deflate"
+        raise UnsupportedZipCompression(
+            f"'{info.filename[:120]}' uses an unsupported compression method"
         )
     produced = 0
     try:
@@ -80,8 +91,13 @@ def iter_member(
     except ZipMemberError:
         raise
     except _ZIP_READ_ERRORS as exc:
+        reason = (
+            "the archive ends early"
+            if isinstance(exc, EOFError)
+            else "the archive looks damaged"
+        )
         raise ZipMemberError(
-            f"member '{info.filename[:120]}' could not be read: {exc}"
+            f"member '{info.filename[:120]}' could not be read: {reason}"
         ) from exc
 
 

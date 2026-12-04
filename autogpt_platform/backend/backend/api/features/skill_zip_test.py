@@ -330,7 +330,9 @@ def test_a_bzip2_or_lzma_member_is_refused(method: int, monkeypatch):
 
     monkeypatch.setattr(zipfile, "_get_decompressor", deflate_only)
 
-    with pytest.raises(SkillPackageError, match="unsupported compression method"):
+    with pytest.raises(
+        SkillPackageError, match="unsupported compression method.*with deflate"
+    ):
         package_from_zip(buffer.getvalue())
 
 
