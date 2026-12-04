@@ -71,10 +71,12 @@ async def skip_task(user_id: str, task_id: str) -> ExpertTask:
 
 
 async def mark_task_seen(user_id: str, task_id: str) -> ExpertTask:
-    """The customer has seen the task's result: it is no longer new on Home."""
+    """The customer has seen the task's result: it is no longer new on Home.
+    Only a finished task has a result to see; for any other this writes
+    nothing, so its result is new on Home when it comes."""
 
     def see(task: ExpertTask):
-        if task.seen_at is not None:
+        if task.status != ExpertTaskStatus.DONE or task.seen_at is not None:
             return None
         return (
             ExpertTaskChanges(seen_at=datetime.now(UTC)),

@@ -5,8 +5,10 @@ switched on and pinned to this chat, and a new scheduled task tied to it. Yes
 without one starts the step now: the step's prompt goes to the same chat as
 the customer's message (a normal chat turn) and a new starter task records
 it. No records the answer. The answer is claimed once on the task (a
-versioned write), so a double click starts one thing; when starting it fails,
-the claim is given back and the step is offered again.
+versioned write), so a double click starts one thing. When starting it fails
+before anything runs, the claim is given back and the step is offered again;
+once the routine is on or the message is on its way, the yes took effect and
+the claim stays, even if saving the new task fails.
 """
 
 import logging
@@ -64,7 +66,7 @@ async def answer_next_step(
     if not accept:
         return NextStepResult(task=task)
     if step.cron:
-        return await _released_on_failure(user_id, task, _repeat(user_id, task, step))
+        return await _repeat(user_id, task, step)
     return await _start_now(user_id, task, step, ctx)
 
 
@@ -107,6 +109,33 @@ async def _repeat(
 ) -> NextStepResult:
     """A routine for the same Expert, on and pinned to this chat, and a
     scheduled task tied to it."""
+    routine_id = await _released_on_failure(
+        user_id, task, _switched_on_routine(user_id, task, step)
+    )
+    # The routine is on: the yes took effect, so the claim stays and a second
+    # click never sets up a second routine.
+    try:
+        next_task = await expert_tasks.create_expert_task(
+            _next_draft(
+                task, step, ExpertTaskOrigin.SCHEDULE, ExpertTaskStatus.SCHEDULED
+            )
+        )
+        await expert_tasks.link_task(
+            next_task.id,
+            user_id,
+            ExpertTaskLinkDraft(kind="routine", ref_id=routine_id),
+        )
+    except Exception:
+        logger.exception(f"Task {task.id[:8]}: the repeat's task was not saved")
+        next_task = None
+    return NextStepResult(task=task, next_task=next_task, routine_id=routine_id)
+
+
+async def _switched_on_routine(
+    user_id: str, task: ExpertTask, step: ExpertTaskNextStep
+) -> str:
+    """The new routine's id, once it is on. A routine that could not be
+    switched on is switched off again, so nothing of it runs."""
     try:
         routine = await experts_db.create_routine(
             user_id,
@@ -117,26 +146,31 @@ async def _repeat(
             session_mode="PINNED",
             session_id=task.session_id,
         )
-        routine = await experts_db.enable_routine(
-            user_id,
-            task.expert_id,
-            routine.id,
-            session_mode="PINNED",
-            pinned_session_id=task.session_id,
-        )
+        try:
+            await experts_db.enable_routine(
+                user_id,
+                task.expert_id,
+                routine.id,
+                session_mode="PINNED",
+                pinned_session_id=task.session_id,
+            )
+        except BaseException:
+            await _switch_off(user_id, task.expert_id, routine.id)
+            raise
     except RoutineNotFoundError as exc:
         raise HTTPException(
             status_code=409, detail="That Expert is no longer on the team."
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    next_task = await expert_tasks.create_expert_task(
-        _next_draft(task, step, ExpertTaskOrigin.SCHEDULE, ExpertTaskStatus.SCHEDULED)
-    )
-    await expert_tasks.link_task(
-        next_task.id, user_id, ExpertTaskLinkDraft(kind="routine", ref_id=routine.id)
-    )
-    return NextStepResult(task=task, next_task=next_task, routine_id=routine.id)
+    return routine.id
+
+
+async def _switch_off(user_id: str, expert_id: str | None, routine_id: str) -> None:
+    try:
+        await experts_db.disable_routine(user_id, expert_id, routine_id)
+    except Exception:
+        logger.warning(f"Could not switch off the unused routine {routine_id[:8]}")
 
 
 async def _start_now(

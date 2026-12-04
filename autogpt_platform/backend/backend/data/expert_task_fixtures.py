@@ -8,10 +8,10 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
-from prisma.enums import ExpertTaskOrigin
-from prisma.models import ChatSession, Expert, User
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
+from prisma.models import ChatSession, Expert, ExpertTask, User
 
-from backend.data import db
+from backend.data import db, expert_tasks
 from backend.data.expert_task_models import ExpertTaskDraft, ExpertTaskStep
 
 
@@ -47,6 +47,15 @@ async def new_expert(user_id: str) -> str:
         }
     )
     return row.id
+
+
+async def new_task(
+    draft: ExpertTaskDraft, status: ExpertTaskStatus = ExpertTaskStatus.WORKING
+) -> str:
+    """The draft saved as a task in *status*."""
+    task = await expert_tasks.create_expert_task(draft)
+    await ExpertTask.prisma().update(where={"id": task.id}, data={"status": status})
+    return task.id
 
 
 def task_draft(
