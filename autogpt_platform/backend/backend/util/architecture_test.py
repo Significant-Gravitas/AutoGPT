@@ -10,7 +10,6 @@ import ast
 import collections
 import functools
 import pathlib
-import re
 import sys
 from collections.abc import Iterable, Iterator
 
@@ -1335,8 +1334,6 @@ def test_api_routes_do_not_iterate_block_execute():
 # reading what it declares; a run takes an instance of its own from ``new_block()``.
 
 _BLOCK_RUN_METHODS = frozenset({"execute", "merge_stats"})
-# Picks the files worth walking (0.1 s against 7.6 s for all); the AST decides.
-_BLOCK_RUN_TEXT = re.compile(r"\.block\W*(?:execute|merge_stats)\b")
 
 # Calls outside the executor that predate the rule: file -> how many it makes.
 # Burn this down; do not add to it.
@@ -1363,15 +1360,43 @@ def test_only_the_executor_runs_a_nodes_block():
     )
 
 
+@pytest.mark.parametrize(
+    "source, lines",
+    [
+        ("node.block.merge_stats(stats)", [1]),
+        (
+            "def run(node):\n"
+            "    return (\n"
+            "        node.block  # shared instance\n"
+            "        .execute({})\n"
+            "    )\n",
+            [3],
+        ),
+        ("async for _ in block.execute({}):\n    pass", []),
+    ],
+)
+def test_block_run_scan_reads_each_form(source: str, lines: list[int]):
+    assert _may_call_a_block_attribute(source)
+    assert _block_attribute_calls(ast.parse(source)) == lines
+
+
 def _block_run_calls() -> list[tuple[str, int]]:
     return [
-        (rel, node.lineno)
+        (rel, line)
         for py in _iter_backend_py_files()
         if not (rel := py.relative_to(BACKEND_ROOT).as_posix()).startswith("executor/")
-        and _BLOCK_RUN_TEXT.search(_source(py))
-        for node in ast.walk(_parsed(py))
-        if _calls_a_block_attribute(node)
+        and _may_call_a_block_attribute(_source(py))
+        for line in _block_attribute_calls(_parsed(py))
     ]
+
+
+def _may_call_a_block_attribute(source: str) -> bool:
+    """A call the AST check matches spells both names, whatever lies between them."""
+    return "block" in source and any(name in source for name in _BLOCK_RUN_METHODS)
+
+
+def _block_attribute_calls(tree: ast.Module) -> list[int]:
+    return [node.lineno for node in ast.walk(tree) if _calls_a_block_attribute(node)]
 
 
 def _calls_a_block_attribute(node: ast.AST) -> bool:
