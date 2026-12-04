@@ -231,15 +231,17 @@ def send(mocker) -> SendFile:
     return run
 
 
-@pytest.fixture
-def chat(workspace: UserWorkspace, local_files: AsyncMock) -> ExecutionContext:
-    """The context AutoPilot's run_block gives a block in one of its chats."""
-    session_id = str(uuid.uuid4())
+@pytest_asyncio.fixture(loop_scope="session")
+async def chat(workspace: UserWorkspace, local_files: AsyncMock) -> ExecutionContext:
+    """The context AutoPilot's run_block gives a block in one of its chats. The
+    chat is a real one of the owner's: a file kept in a chat's folder must
+    belong to the chat's own scope."""
+    session = await db.prisma.chatsession.create(data={"userId": workspace.userId})
     return ExecutionContext(
         user_id=workspace.userId,
-        graph_exec_id=f"{COPILOT_SESSION_PREFIX}{session_id}",
+        graph_exec_id=f"{COPILOT_SESSION_PREFIX}{session.id}",
         workspace_id=workspace.id,
-        session_id=session_id,
+        session_id=session.id,
     )
 
 
@@ -309,9 +311,6 @@ def local_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Asy
         ),
         patch("backend.util.workspace.scan_content_safe", AsyncMock()),
         patch("backend.util.file.scan_content_safe", AsyncMock()) as scan,
-        patch(
-            "backend.api.features.workspace.embeddings.schedule_workspace_file_embedding"
-        ),
     ):
         yield scan
 

@@ -1,9 +1,10 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.notifications import review_alerts
 from backend.notifications.review_alerts import sync_awaiting_review
 
 
@@ -12,7 +13,7 @@ from backend.notifications.review_alerts import sync_awaiting_review
     ("metadata_org", "metadata_team", "expected_name"),
     [
         ("org-1", "team-1", "Named Agent"),
-        ("org-other", "team-other", "Agent graph-12"),
+        ("org-other", "team-other", "Workflow graph-12"),
     ],
 )
 async def test_review_alert_uses_graph_name_only_for_matching_scope(
@@ -24,8 +25,14 @@ async def test_review_alert_uses_graph_name_only_for_matching_scope(
             createdAt=datetime(2026, 8, 27, 12, 30, tzinfo=timezone.utc),
             organizationId="org-1",
             teamId="team-1",
+            graphVersion=1,
         )
     ]
+    # Not in the library: the alert links to the builder.
+    mocker.patch(
+        "backend.notifications.review_alerts.get_library_agent_id_by_graph_id",
+        new=AsyncMock(return_value=None),
+    )
     mocker.patch(
         "backend.notifications.review_alerts.PendingHumanReview.prisma",
         autospec=True,
@@ -52,13 +59,6 @@ async def test_review_alert_uses_graph_name_only_for_matching_scope(
     assert raised["data"]["agent"] == expected_name
     assert raised["organization_id"] == "org-1"
     assert raised["team_id"] == "team-1"
-
-
-from unittest.mock import MagicMock
-
-import pytest
-
-from backend.notifications import review_alerts
 
 
 @pytest.fixture
@@ -97,10 +97,23 @@ async def test_a_chat_alert_counts_old_shape_rows_and_clears_the_old_key(
 
 @pytest.mark.asyncio
 async def test_a_waiting_chat_review_raises_a_chat_alert(mocker, alerts):
-    _waiting(mocker, [MagicMock(createdAt=datetime(2026, 9, 24, tzinfo=timezone.utc))])
+    _waiting(
+        mocker,
+        [
+            MagicMock(
+                createdAt=datetime(2026, 9, 24, tzinfo=timezone.utc),
+                organizationId="org-1",
+                teamId="team-1",
+            )
+        ],
+    )
 
     await review_alerts.sync_awaiting_review("u1", chat_session_id="s1")
 
     kwargs = alerts.raise_alert_condition.await_args.kwargs
     assert kwargs["cause_key"] == "awaiting_review:chat:s1"
-    assert kwargs["data"]["cta_path"] == "/copilot?sessionId=s1"
+    # The link opens the chat in its own org and team.
+    assert (
+        kwargs["data"]["cta_path"]
+        == "/copilot?organizationId=org-1&teamId=team-1&sessionId=s1"
+    )

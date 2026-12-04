@@ -244,7 +244,7 @@ class TestStartChatTurn:
             with pytest.raises(NotFoundError):
                 await resolve_chat_owner(_request(platform_server_id="guild-1"))
         db_mock.find_server_link_owner_for_sender.assert_awaited_once_with(
-            "DISCORD", "guild-1", "pu1"
+            "DISCORD", "guild-1", "pu1", open_only=True
         )
 
     @pytest.mark.asyncio
@@ -722,7 +722,10 @@ class TestClosedAccountOwner:
     @pytest.mark.parametrize(
         "server_id,message",
         [
-            ("guild-1", "This server is not linked to an AutoGPT account."),
+            (
+                "guild-1",
+                "Only the account owner who linked this server can use AutoGPT here.",
+            ),
             (None, "Your DMs are not linked to an AutoGPT account."),
         ],
     )
@@ -730,7 +733,7 @@ class TestClosedAccountOwner:
         self, server_id: str | None, message: str
     ):
         db_mock = MagicMock()
-        db_mock.find_server_link_owner = AsyncMock(return_value=None)
+        db_mock.find_server_link_owner_for_sender = AsyncMock(return_value=None)
         db_mock.find_user_link_owner = AsyncMock(return_value=None)
 
         with (
@@ -747,8 +750,9 @@ class TestClosedAccountOwner:
                 await start_chat_turn(_request(platform_server_id=server_id))
 
         if server_id:
-            db_mock.find_server_link_owner.assert_awaited_once_with(
-                "DISCORD", server_id, open_only=True
+            # Only the sender who linked the server, and only while open.
+            db_mock.find_server_link_owner_for_sender.assert_awaited_once_with(
+                "DISCORD", server_id, "pu1", open_only=True
             )
         else:
             db_mock.find_user_link_owner.assert_awaited_once_with(

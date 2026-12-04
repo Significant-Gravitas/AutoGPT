@@ -624,12 +624,13 @@ async def test_get_and_delete_keep_expired_api_keys(mocker):
     assert loaded is expired
     assert loaded.is_expired()
 
-    getter = manager.cached_getter("user-a")
+    # Before the getter: it reads through a copy of the store scoped to its org.
     mocker.patch.object(
         manager.store,
         "get_all_creds",
         AsyncMock(return_value=[expired]),
     )
+    getter = manager.cached_getter("user-a")
     cached = await getter(expired.id)
     assert cached is expired
 

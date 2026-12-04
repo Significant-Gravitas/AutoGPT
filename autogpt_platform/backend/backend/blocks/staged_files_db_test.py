@@ -125,15 +125,28 @@ async def test_two_spreadsheets_in_one_run_each_read_their_own_rows(
     assert second_rows.result() == [{"report": "second"}]
 
 
-@pytest.fixture
-def graph_run(workspace: UserWorkspace, local_files: AsyncMock) -> ExecutionContext:
+@pytest_asyncio.fixture(loop_scope="session")
+async def graph_run(
+    workspace: UserWorkspace, local_files: AsyncMock
+) -> ExecutionContext:
     """The context the executor gives a block in a workflow run outside
     AutoPilot: the owner's workspace and no chat, so every node of the run
-    keeps its copies in the run's one folder."""
+    keeps its copies in the run's one folder. The run is a real one of the
+    owner's: a file a node writes is kept with its run, in the run's scope."""
+    graph = await db.prisma.agentgraph.create(
+        data={"userId": workspace.userId, "name": "Staged files"}
+    )
+    run = await db.prisma.agentgraphexecution.create(
+        data={
+            "userId": workspace.userId,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+        }
+    )
     return ExecutionContext(
         user_id=workspace.userId,
-        graph_id=str(uuid.uuid4()),
-        graph_exec_id=str(uuid.uuid4()),
+        graph_id=graph.id,
+        graph_exec_id=run.id,
         workspace_id=workspace.id,
     )
 
@@ -177,9 +190,6 @@ def local_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Asy
         ),
         patch("backend.util.workspace.scan_content_safe", AsyncMock()),
         patch("backend.util.file.scan_content_safe", AsyncMock()) as scan,
-        patch(
-            "backend.api.features.workspace.embeddings.schedule_workspace_file_embedding"
-        ),
     ):
         yield scan
 

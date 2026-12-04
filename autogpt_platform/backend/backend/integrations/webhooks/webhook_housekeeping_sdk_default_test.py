@@ -48,6 +48,8 @@ def _webhook(**fields) -> MagicMock:
         user_id=USER_ID,
         provider="linear",
         credentials_id=REFUSED.id,
+        organization_id=None,
+        team_id=None,
         triggered_nodes=[],
         triggered_presets=[],
     )
@@ -122,7 +124,11 @@ async def test_deleting_a_trigger_preset_prunes_with_the_stored_key():
     manager = _webhook_manager()
     with (
         patch(f"{path}.get_webhook", AsyncMock(return_value=_webhook())),
-        patch(f"{path}.get_webhook_manager", return_value=manager),
+        patch(
+            "backend.integrations.webhooks.utils.get_webhook_manager",
+            return_value=manager,
+        ),
+        _redis_free_credential_locks(),
     ):
         await _prune_dangling_webhook(USER_ID, "wh-1")
 
@@ -137,6 +143,7 @@ async def test_ping_uses_the_stored_key():
         patch(f"{path}.get_webhook", AsyncMock(return_value=_webhook())),
         patch(f"{path}.get_webhook_manager", return_value=manager),
         patch(f"{path}.wait_for_webhook_event", AsyncMock(return_value=True)),
+        _redis_free_credential_locks(),
     ):
         assert await webhook_ping(webhook_id="wh-1", user_id=USER_ID) is True
 
@@ -152,7 +159,11 @@ async def test_orphan_cleanup_prunes_with_the_stored_key():
     with (
         patch(f"{path}.get_webhook", AsyncMock(side_effect=[linked, _webhook()])),
         patch(f"{path}.set_node_webhook", AsyncMock()),
-        patch(f"{path}.get_webhook_manager", return_value=manager),
+        patch(
+            "backend.integrations.webhooks.utils.get_webhook_manager",
+            return_value=manager,
+        ),
+        _redis_free_credential_locks(),
     ):
         await _cleanup_orphaned_webhook_for_graph("graph-1", USER_ID, "wh-1")
 

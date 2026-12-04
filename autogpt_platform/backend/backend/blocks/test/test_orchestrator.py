@@ -1454,7 +1454,11 @@ async def test_nested_tool_is_charged_for_the_model_it_runs():
     wallet.spend_credits.return_value = 1_000
     events: list[str] = []
 
-    with patch("backend.executor.billing.get_db_client", return_value=wallet):
+    with (
+        patch("backend.executor.billing.get_db_client", return_value=wallet),
+        # Nothing is charged where credits are off.
+        patch.object(billing.settings.config, "enable_credit", True),
+    ):
         await _run_nested_tool(
             events=events,
             seen_baseline=[],
@@ -1558,6 +1562,8 @@ async def test_a_tool_call_bills_its_usage_and_the_run_cost_shows_it(
     sync_db.spend_credits.side_effect = spend
     async_db = MagicMock()
     async_db.spend_credits = AsyncMock(side_effect=spend)
+    # Nothing is charged where credits are off.
+    monkeypatch.setattr(billing.settings.config, "enable_credit", True)
     monkeypatch.setattr(billing, "get_db_client", lambda: sync_db)
     monkeypatch.setattr(billing, "get_database_manager_async_client", lambda: async_db)
     monkeypatch.setattr(billing, "get_block", lambda _id: AITextGeneratorBlock())
