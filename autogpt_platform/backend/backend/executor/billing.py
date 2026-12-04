@@ -685,6 +685,7 @@ async def try_send_insufficient_funds_notif_async(
 ) -> None:
     """Async counterpart to ``handle_insufficient_funds_notif`` for scheduler skips."""
     redis_key = _zero_balance_redis_key(user_id, graph_id)
+    claimed_redis_client: Any = None
     try:
         redis_client = await redis.get_redis_async()
         is_new_notification = await redis_client.set(
@@ -699,6 +700,7 @@ async def try_send_insufficient_funds_notif_async(
                 f"user={user_id}, graph={graph_id}"
             )
             return
+        claimed_redis_client = redis_client
     except Exception as redis_error:
         logger.warning(
             f"Failed to check/set insufficient funds notification flag in Redis: "
@@ -721,13 +723,21 @@ async def try_send_insufficient_funds_notif_async(
             data=cause_data,
         )
     except Exception as notif_error:
+        if claimed_redis_client is not None:
+            try:
+                await claimed_redis_client.delete(redis_key)
+            except Exception as release_error:
+                logger.warning(
+                    f"Failed to release insufficient funds notification flag in Redis: "
+                    f"{release_error}"
+                )
         logger.warning(
             f"Failed to raise zero-balance alert condition for "
             f"user={user_id}, graph={graph_id}: {notif_error}"
         )
         return
 
-    _send_insufficient_funds_discord_alert(alert_message)
+    await asyncio.to_thread(_send_insufficient_funds_discord_alert, alert_message)
 
 
 def handle_low_balance(
