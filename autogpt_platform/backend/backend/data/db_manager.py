@@ -794,6 +794,7 @@ class DatabaseManager(AppService):
     # preview step uses to refuse a change that could never land.
     list_templates = _(experts_db.list_templates)
     get_template = _(experts_db.get_template)
+    get_held_template = _(experts_db.get_held_template)
     with_bundled_skills = _(experts_db.with_bundled_skills)
     hire_expert = _(experts_db.hire_expert)
     # A hire made in Otto's chat has no page to send its kickoff.
@@ -1410,6 +1411,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_expert_credentials = d.list_expert_credentials
     list_templates = d.list_templates
     get_template = d.get_template
+    get_held_template = d.get_held_template
     with_bundled_skills = d.with_bundled_skills
     hire_expert = d.hire_expert
     start_expert_kickoff = d.start_expert_kickoff

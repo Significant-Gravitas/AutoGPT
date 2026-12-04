@@ -210,7 +210,11 @@ Two fields of HELLO, sent on every connection
   the shim keeps in `~/.autogpt-local-executor/machine-id-seed`, readable
   by its owner only. Neither of those leaves the computer or is written to
   the audit log, a folder grant or the terminal, and the ID can't be
-  turned back into either. It holds no hostname.
+  turned back into either. It holds no hostname. On Linux the shim also
+  keeps `machine-id-kept` beside the stored value, readable by its owner
+  only: the ID itself and what `stat` says of the file the identifier was
+  read from, never the identifier
+  ([CROSS_PLATFORM.md](CROSS_PLATFORM.md#machine-id)).
 - `display_name`, the label shown beside the computer in the platform's
   folder dialog. By default it is the hostname, which often carries the
   person's name; set another with `display_name` in the config file or
@@ -220,6 +224,31 @@ HELLO also carries the operating system, the CPU architecture, the shim's
 version and the capabilities it offers. See
 [CROSS_PLATFORM.md](CROSS_PLATFORM.md#machine-id) for how the ID is made
 and what gives a computer a new one.
+
+### What the daemon says of itself on this computer
+
+For `autogpt-shim status` and the tray program, the daemon keeps a file in
+its own folder
+([CROSS_PLATFORM.md](CROSS_PLATFORM.md#the-daemons-state-on-this-computer)).
+It holds the daemon's process ID, whether the computer is signed in,
+connected or paused, since when and why not, whether computer use is on,
+and whether a chat's request is being handled. It holds no token, no
+folder or file name, nothing a chat said or did, and no ID the platform
+knows the computer or the account by. The file and its folder are made
+readable by their owner only (on Windows they take the profile folder's
+permissions). Nothing listens for it: there is no socket or port.
+
+A program that runs as the same account can write the `paused` and `stop`
+files beside it, and so disconnect the daemon or end it. Such a program
+can already end the daemon's process. Neither file can turn a capability
+on.
+
+The tray program keeps its own setting for computer use beside them
+(`tray.json`), and starts the daemon with `--enable-computer-use` when it
+is on. That file is trusted as the config file is: a program that can
+write it can turn computer use on for the tray program's next start,
+without the question the menu asks, as it could by writing
+`enable_computer_use` into `config.toml`.
 
 ---
 

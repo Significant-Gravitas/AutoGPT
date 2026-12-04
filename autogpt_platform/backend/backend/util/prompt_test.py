@@ -945,6 +945,34 @@ class TestCompressContext:
         assert result.was_compacted is True
 
     @pytest.mark.asyncio
+    async def test_trim_to_fit_keeps_cutting_until_the_prompt_fits(self, monkeypatch):
+        """When a cut lands short of what was asked, the trim cuts again
+        instead of leaving the rest to the cap loop, which halves the prompt.
+        Each cut here takes only half the tokens asked for."""
+        from backend.util import prompt as prompt_module
+
+        real_shorten = prompt_module._shorten_message_by
+
+        def half_shorten(msg: dict, enc, tokens: int) -> bool:
+            return real_shorten(msg, enc, tokens // 2)
+
+        monkeypatch.setattr(prompt_module, "_shorten_message_by", half_shorten)
+        messages = [{"role": "user", "content": "word" + " word" * 1_999}]
+
+        result = await compress_context(
+            messages,
+            target_tokens=1_000,
+            model="gpt-4o",
+            client=None,
+            reserve=0,
+            start_cap=1_000,
+            trim_to_fit=True,
+        )
+
+        assert result.error is None
+        assert 990 <= result.token_count <= 1_000
+
+    @pytest.mark.asyncio
     async def test_empty_messages(self):
         """Test that empty messages list returns early without error."""
         result = await compress_context([], target_tokens=1000)

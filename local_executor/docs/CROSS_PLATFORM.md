@@ -25,8 +25,8 @@ in `HELLO.capabilities` and the platform degrades gracefully.
 | Ubuntu / Debian | arm64 | **Tier 2** | Same code path; not all hardware features tested. |
 | Fedora 39+ / RHEL 9+ | x86_64 | **Tier 2** | Same code path as Ubuntu. Wayland is the default; computer use goes through XWayland. |
 | WSL2 (Ubuntu/Debian on Windows) | x86_64 | **Tier 2** | Treated as Linux. `/mnt/c/...` paths work but cross the Windows/Linux permission boundary; see [WSL2 section](#wsl2). No computer use (no display). |
-| Windows on ARM | arm64 | **Best-effort** | Untested. Python 3.11+ runs natively; cua-driver ships a `win_arm64` wheel. |
-| Other Linux distros (Arch, openSUSE, Alpine, NixOS) | x86_64 / arm64 | **Best-effort** | Should work via pipx. Keychain backend depends on installed Secret Service implementation. |
+| Windows on ARM | arm64 | **Best-effort** | Untested. Python 3.11+ runs natively; cua-driver ships a `win_arm64` wheel. The install script has no build for it and points to pipx. |
+| Other Linux distros (Arch, openSUSE, Alpine, NixOS) | x86_64 / arm64 | **Best-effort** | Should work via the install script on a distro with glibc 2.28 or later, or via pipx. Where the script's build doesn't start, the script says so, changes nothing and points to pipx. Alpine has musl, for which there is no build: the script sends it to pipx, and cua-driver ships no wheel for musl, so no computer use there. Keychain backend depends on installed Secret Service implementation. |
 | FreeBSD, OpenBSD, illumos | any | **Unsupported** | Out of scope. |
 
 **Tier definitions**:
@@ -111,14 +111,20 @@ it, is among the roots. How each system is asked:
 | | Can be opened | Can be chosen |
 |---|---|---|
 | macOS, Linux, WSL2 | `access(2)` for read and search. It takes ACLs into account, and it doesn't open the folder: on macOS, opening one the privacy settings guard (Desktop, Documents, Downloads) would put a prompt on the screen for a folder the person only browsed past. | `access(2)` for write and search as well. |
-| Windows | The folder is opened for listing. `os.access` looks at the read-only attribute alone and would call every folder usable, another account's profile under `C:\Users` among them. | The system is asked for a handle on the folder with the right to add a file to it (`FILE_ADD_FILE`), which its access list grants or refuses. No file is made to find out. |
+| Windows | The folder is opened for listing. `os.access` looks at the read-only attribute alone and would call every folder usable, another account's profile under `C:\Users` among them. | The system is asked for a handle on the folder with the right to add a file to it (`FILE_ADD_FILE`), which its access list grants or refuses. No file is made to find out. It is asked the way a file is made, without the backup and restore privileges (below). |
 
 On Windows the answer is the system's for the shim's own process. An
 administrator's process whose backup and restore privileges are switched on
 (one started from Git Bash; PowerShell and cmd.exe leave them off) is let
-into a folder whatever its access list says, so both checks say yes for it.
-Listing such a folder then works; writing a file in it the ordinary way
-doesn't use those privileges and can still be refused. The shim isn't meant
+into a folder for listing whatever its access list says, so "can be opened"
+says yes for it, and listing such a folder then works. Making a file the
+ordinary way doesn't use those privileges and is still refused, so "can be
+chosen" asks without them: for that one question the thread that asks runs
+under a copy of the process's token with the two switched off, and the
+process itself is left as it is. Asked with them, it said yes for a folder
+no file could be made in, which was then offered for a chat whose every
+file operation failed. With the privileges off, as they are in any process
+that isn't an administrator's, nothing is different. The shim isn't meant
 to run as an administrator ([SECURITY.md](SECURITY.md)).
 
 These looks are part of a listing, so they share its time limit
@@ -140,7 +146,7 @@ These looks are part of a listing, so they share its time limit
 | Graceful terminate | `SIGTERM` | `SIGTERM` | `CTRL_BREAK_EVENT` for console apps; `TerminateProcess` for GUI apps | Shim picks per-OS in command runner. |
 | Hard kill | `SIGKILL` | `SIGKILL` | `TerminateJobObject` on the command's job, which every command that runs has | Always available. |
 | Timeout enforcement | `asyncio.timeout` + SIGTERM to the group → SIGKILL to whatever is left of it after 2s, even once the command itself has exited; a cancelled command is stopped the same way | same | `asyncio.timeout` + CTRL_BREAK → wait 2s → end the job, even once the command itself has exited; a cancelled command is stopped the same way | Common timeout sequence; per-OS signal differs. |
-| Process group / job control | `setsid` + kill PGID | same | `CREATE_NEW_PROCESS_GROUP` flag, and a job object per command: the command starts suspended and runs once it is in its job, so every process it starts is in the job; one that can't be put in a job (Windows out of resources, or an unusual restriction on the job the shim runs in) is refused with `INTERNAL_ERROR` before it runs, since its stop could end it alone | So we kill child processes spawned by the command. The job doesn't kill on close: what a command that finished started to outlive it keeps running, as on POSIX, and a program that asks to leave the job (`CREATE_BREAKAWAY_FROM_JOB`) may, as a POSIX one may leave its group. |
+| Process group / job control | `setsid` + kill PGID | same | `CREATE_NEW_PROCESS_GROUP` flag, and a job object per command: the command starts suspended and runs once it is in its job, so every process it starts is in the job; one that can't be put in a job (Windows out of resources, or an unusual restriction on the job the shim runs in) is refused with `INTERNAL_ERROR` before it runs, since its stop could end it alone | So we kill child processes spawned by the command. On Windows the job also ends what it holds when its last handle is closed, which is the shim's, for as long as the command runs: a shim that crashed, or was ended from outside, takes its commands with it (on POSIX they run on). A command that is done is let go of otherwise, the limit taken off first: what it started to outlive it keeps running, as on POSIX. A program that asks to leave the job (`CREATE_BREAKAWAY_FROM_JOB`) may, as a POSIX one may leave its group. |
 
 ### Environment variables
 
@@ -310,14 +316,115 @@ disk or a file in its place doesn't. The exception is a folder the app may
 not open yet on macOS (Files and Folders), a missing permission that exits
 78, so launchd relaunches the shim until it is granted.
 
+#### The tray program (Windows)
+
+The Windows download holds `autogpt-tray.exe`, a windowed program beside
+the console `autogpt-shim.exe` ([README](../README.md#in-the-tray-windows)).
+It keeps the daemon running as a child process, with no console window,
+by the same rules as the task's supervisor: `supervise.supervise` decides
+after each exit for both.
+
+Windows ends the daemon, and all it started, with a tray program that ends
+without having stopped it: one that crashed, or was ended from Task Manager.
+Each daemon the tray program starts is in a job of its own for that
+(`windows_jobs.end_with_this_process`). Once that daemon has ended, however
+it ended, its job is let go. A command it was running has ended with it,
+by the command's own job ([Process control & signals](#process-control--signals)). What is left is what was
+started for a person to keep: an app that computer use opened, a program a
+command started to outlive it. Those run on whatever becomes of the tray
+program, as under the task, and as on Linux and macOS: Quit, or an update,
+closes nobody's document.
+
+A job allows a program to leave that asks to (`CREATE_BREAKAWAY_FROM_JOB`),
+as a command's job does. A sign-in's command is in no such job, so the
+browser it opens never is. What the daemon that runs now has opened by
+computer use still ends with a tray program that crashed or was ended: it
+is the driver's child, and Windows can't tell it from the rest.
+
+| Dimension | Windows | Notes |
+|---|---|---|
+| Start at login | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `AutoGPT Local PC`: the tray program and its options | Set from the menu. It takes the place of the Task Scheduler task: turning it on, and every start of the tray program, ends and deletes `\AutoGPT\Shim` if it is registered, as `autogpt-shim uninstall` does. Windows runs an entry of 260 characters at most: a longer one (a long path to a config file) is refused, and said in a dialog, and a task that is registered is then left in place. |
+| One for an account | A lock file, `~/.autogpt-local-executor/tray/lock` | A second start exits 0. `--quit` asks the running one to quit, through a `stop` file beside the lock. |
+| Its daemon's logs | `%LOCALAPPDATA%\autogpt-local-executor\logs\shim.out.log` and `shim.err.log`, with its own `tray.log` | Task Scheduler keeps no output of a task's program; the tray program writes the daemon's to the files the other OSes' services use. A log past 5 MB is set aside as `<name>.1` when the tray program starts. |
+| What it shows | `~/.autogpt-local-executor/tray/status.json` | The icon, the tooltip and the menu as last drawn: what the build check reads on a desktop with nobody at it. |
+
+The tray program's menu and icon for each state are decided in
+`tray/model.py`, with no OS code, and what the program does in
+`tray/app.py`. `tray/windows.py` is the layer that draws them, through
+`Shell_NotifyIconW` and `TrackPopupMenu`, with no package added. A macOS
+menu bar and a Linux tray are each such a layer, not yet written.
+
+### The daemon's state on this computer
+
+`autogpt-shim start` says where its connection stands in a file other
+programs on the computer read: `autogpt-shim status` prints it. The file
+is `status.json` in `~/.autogpt-local-executor/state/<name>/`
+(`AUTOGPT_SHIM_FALLBACK_DIR` moves the folder), where `<name>` is made
+from the address the daemon connects to, so each deployment has its own.
+
+| File | What it is |
+|---|---|
+| `status.json` | Signed in or not; `starting`, `connecting`, `connected` (and since when), `paused` or `stopped`; why it isn't connected; whether computer use is on; whether a chat's request is being handled, and when the last one ended. Replaced in one step when any of that changes, and every 3 s besides. |
+| `paused` | There while the daemon is paused (`autogpt-shim pause`, `resume`). |
+| `stop` | The process a stop is asked of. The daemon it names ends as it does for SIGTERM, which Windows doesn't have. |
+| `lock` | Held by the daemon for as long as it runs. |
+
+A reader believes a phase other than `stopped` only while the file is
+younger than 10 s and the process that wrote it still runs. A daemon that
+died, or hangs, stops writing, and `status` then says `Not running.`
+whatever that phase was. A daemon that stops on purpose writes `stopped`
+and why as its last word, and that is read however old it is: `status`
+gives the reason until the next start writes over it. The daemon's stop
+waits up to two seconds for a write that is under way, and up to two more
+for the last word's own. A last word that takes longer can still land
+before the process ends. Where it never does, the file keeps the phase
+before it, and goes stale as a daemon's that died.
+
+Paused, the daemon closes its connection and its chats' and makes no
+connection, and it keeps running. From the moment the pause is on, no chat
+starts and a request that still reaches the closing connection is refused
+unserved. The pause is the file, so it holds
+across restarts of the daemon and of whatever asked for it, and taking the
+file away connects the daemon again, whatever started it: a terminal,
+launchd, systemd or the Windows task. A daemon that exited to pause would
+need its starter to start it again, and each of those does that another
+way, or (after exit 0) not at all.
+
+The pause holds for as long as the daemon can read its folder. One that
+can't tell at its start whether it is paused (a home folder that isn't up
+yet) looks five more times, a second apart, before it connects, and takes
+the pause at the first look that can tell. A folder that never answers
+holds no pause anything could set or take away, and a computer kept
+unconnected for it would be of no use until someone found out why.
+
+One daemon runs for a deployment at a time. A second `autogpt-shim start`
+finds the lock held, says which process holds it and exits 78 (0 under
+launchd), which no supervisor restarts. Without the lock both connected:
+the platform keeps one connection for each computer, so it ended the
+earlier one, whose daemon then exited 0 and stayed down, until the next
+login started both again. A legacy session (`--session-id`) is a
+connection of its own and takes no lock, and `pause` refuses it: its
+daemon looks for no pause.
+
+The lock is as good as the folder it is in. Where the shim's own folder
+can't be written, or is on a filesystem that takes no file locks (some
+network homes), the daemon says so in its log and runs without one, as it
+did before there was a lock: run one daemon there, or point
+`AUTOGPT_SHIM_FALLBACK_DIR` at a folder on a local disk. The process the
+refusal names is the one the state file names, so it names none when that
+daemon has written no state yet, or when the state there can't be read or
+is too old to be that daemon's word.
+
 ### Packaging & install
 
 | Dimension | macOS | Linux | Windows | Notes |
 |---|---|---|---|---|
-| Primary installer | `pipx` | `pipx` | `pipx` | All paths go through pipx in v0. Until the first PyPI release, install from git, at the revision the deployment's setup card names: `pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"`. After it, `pipx install autogpt-local-executor==<version>` works too. |
-| Secondary | Homebrew tap (`brew install Significant-Gravitas/tap/autogpt-local-executor`) | distro packages (deb/rpm) — best-effort | Scoop / winget — best-effort | Future. |
-| Signing | Apple Developer ID + notarization for `.pkg` | none (pipx wheels are unsigned) | Authenticode signing for `.exe` wrapper (SmartScreen) | Required if we ship native installers. |
-| Python runtime | 3.11+ via pyenv/pipx-bundled | 3.11+ via distro or pyenv | 3.11+ via python.org or Microsoft Store | Pin to 3.11 minimum in `pyproject.toml`. |
+| Primary installer | `install.sh` | `install.sh` | `install.ps1` | The deployment's own script, at `<its address>/local-pc/`: one command, nothing to install first. It fetches the standalone download of the newest platform release (or of the one `AUTOGPT_SHIM_INSTALL_RELEASE` names), checks it against the SHA-256 that release lists for it, runs it once, and puts it in place: a folder for each build under `~/.local/share/autogpt-local-executor/standalone/` with `~/.local/bin/autogpt-shim` a link to the one in use, and on Windows one folder, `%LOCALAPPDATA%\autogpt-local-executor\autogpt-shim\`. See the [README](../README.md#install-alpha). |
+| Manual installer | `pipx` | `pipx` | `pipx` | For a computer the script has no build for, and for the `hardware` and `local-llm` extras, which are not in the download. From the main repository, at the tag of the platform release the deployment runs: `pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@autogpt-platform-beta-v<version>#subdirectory=local_executor"`. The package is not on PyPI. See the [README](../README.md#with-pipx). |
+| Standalone download | `.tar.gz`, Apple silicon and Intel | `.tar.gz`, x86_64 and aarch64, glibc 2.28 or later | `.zip`, x86_64 | What the install script installs: one folder with the shim and its own Python, built for each platform release and attached to it ([RELEASE_RUNBOOK.md](RELEASE_RUNBOOK.md)). It comes with cua-driver for computer use, which on Linux needs glibc 2.31 and a desktop's X11 libraries ([COMPUTER_USE.md](COMPUTER_USE.md#turning-it-on)). No build is made for Linux with musl (Alpine) or for Windows on ARM, and on those the script points to pipx. (Windows on ARM runs the x86_64 build through Windows' own emulation; that is not tried, so the script does not install it there.) |
+| Secondary | Homebrew tap (`brew install Significant-Gravitas/tap/autogpt-local-executor`) | distro packages (deb/rpm) — best-effort | Scoop / winget — best-effort | Future. The Homebrew and Scoop stubs install from PyPI and are on hold. |
+| Signing | Ad hoc only. Apple Developer ID + notarization, not set up | none | none. Authenticode, not set up (SmartScreen) | Needed before a download is offered in a browser: a file fetched by `curl` or PowerShell runs as it is. |
+| Python runtime | script: the 3.12 inside the download; pipx: 3.11+ via pyenv/pipx-bundled | script: the 3.12 inside the download; pipx: 3.11+ via distro or pyenv | script: the 3.12 inside the download; pipx: 3.11+ via python.org or Microsoft Store | The script never uses the system's Python, or needs one: every script install runs the Python its build was made with. Pin to 3.11 minimum in `pyproject.toml`. |
 
 ### Keychain / credential storage
 
@@ -354,6 +461,28 @@ Windows, a file or a registry value that isn't there, or that the account
 may not read, stays that way from one start to the next, so it counts as no
 identifier, and the ID is the same each time. A read that fails any other
 way there (an I/O error) stops the start like the Mac's.
+
+One case on Linux doesn't stay that way: a file the account could read at
+one start and may not read at the next (its mode was changed, or the shim
+now runs in a sandbox). Counted as no identifier, it would give the
+computer the ID it has without one, a new computer to the platform. So a
+start that reads the identifier from a file keeps, in
+`machine-id-kept` beside the stored value, the ID it derived and what
+`stat` says of that file: its inode, when it was last written, and its
+size. Changing a file's permissions leaves those as they were; writing it
+again or replacing it doesn't. A later start that finds the very same file
+shut to it goes on under the kept ID, and says so in its log. That holds
+where the two files Linux keeps the identifier in hold different ones, too:
+with the first shut, the second's identifier doesn't take its place. Nothing
+stops, and the identifier itself is still never stored. A file the account
+could never read has nothing kept for it, so it counts as no identifier, as
+before; that also keeps two computers that share a home folder apart, since
+each finds its own file. An entry is bound to the stored value it was made
+under, so deleting `machine-id-seed` for a new ID leaves nothing to take
+the old ID from. Two cases are not covered, and still count as no
+identifier: a file whose status the system won't give either (a sandbox
+that hides it altogether), since there is then nothing to tell the file
+by, and a registry value on Windows that the account may no longer read.
 
 | Dimension | macOS | Linux | Windows | Notes |
 |---|---|---|---|---|
@@ -407,8 +536,10 @@ rename, between which another start's value could take the name and be
 replaced. A file under the name is therefore a whole value, or on those
 last filesystems one another start is writing that moment, which a start
 waits two seconds for. Once a whole value is under the name it stays, even
-if syncing it to disk then fails, since another start may have read it by
-then. A file there that then isn't a whole value stops
+if writing its line ending or syncing it to disk then fails, since another
+start may have read it by then: whole is what a start takes for the value,
+its 64 digits with or without the line ending. A file there that then
+isn't a whole value stops
 `start` (exit 78) rather than be replaced. So does a folder the value
 can't be kept in (exit 78, or 75 when
 a restart can fix it, such as a full disk): the shim doesn't run under an
@@ -423,7 +554,8 @@ like any other.
 at every start, and after the shim is upgraded or reinstalled, for as long
 as the stored value is kept and the operating system's identifier stays
 the same. Deleting `machine-id-seed`, or the folder it is in, gives the
-computer a new ID at the next start:
+computer a new ID at the next start (`machine-id-kept` beside it holds no
+ID for a new stored value, and can go with it or stay):
 
 - The platform shows a new computer. It lists the shims that are
   connected, so the old one is simply no longer there.
