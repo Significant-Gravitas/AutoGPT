@@ -138,9 +138,11 @@ def v1_personal_scope(mocker):
     mocker.patch.object(middleware, "_live_authorization_principal", allow)
     mocker.patch.object(middleware, "has_live_resource_access", return_value=True)
     mocker.patch.object(middleware, "has_live_resource_permission", return_value=True)
+    mocker.patch.object(middleware, "holds_membership", AsyncMock(return_value=True))
     mocker.patch.object(routes, "live_resource_access_barrier", allow)
 
 
+@pytest.fixture
 def v1_admission(mocker) -> AsyncMock:
     """The API-key auth admission limiter, patched at the names middleware.py
     calls: it reserves nothing and never throttles, so a request carrying a
