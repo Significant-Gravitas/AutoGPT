@@ -1,26 +1,24 @@
-"""Storage reads and writes for Otto's task email: which task states are still
-to be told about, the record that one was, and whether the person is chatting.
+"""Storage reads and writes for Otto's task email: which tasks hold something
+no email told, the record that one did, and whether the person is chatting.
 
-A task is a candidate when it needs the person, or finished with a result they
-have not seen on Home, in a chat that is not archived, not skipped on Home
-since it entered that state, and with no ``email_sent`` event since it entered
-the state. A state is entered at the task's latest ``status_changed`` or
-``needs_you`` event, or its creation: level 1 logs ``needs_you`` when a task
-starts needing the person and again each time it is asked something new
-(``copilot/tasks/asks.py``), so a new ask has its own date and its own quiet
-period, lookback, skip and email. A change that asks nothing new (fewer
-approvals left), a seen mark or any other write does not move it, and is not
-told again; nor is an ask holding nothing an email did not tell: every card
-it shows that still waits was shown when an email went, or the question the
-latest email told. The state key is status plus what the task waits on and
-when its open question was asked, or plus the result's summary, as a
-fingerprint worked out in the query (``expert_task_email_sql``): the email is
-recorded only for the state its worker read, if still current.
+A task that needs the person, or finished with a result they have not seen,
+holds a set of items: each approval card that still waits, the chat's open
+question, a sign-in, a pause or a result it cannot confirm, or the finish
+(``expert_task_email_sql`` says how each is known). Each ``email_sent`` event
+records the items it told. A task is a candidate, in a chat that is not
+archived, while it holds an item no ``email_sent`` of it recorded, that
+appeared after its latest Home skip and within the lookback; it is a
+candidate as of when its newest such item appeared. So a new card, a new
+question or a new finish is told once, and a card answered, a question asked
+again before the person wrote or any other write tells nothing new.
 
-An account is due when its newest candidate entered its state a quiet period
-ago, or its oldest one has waited past the quiet period plus the longest wait:
-then every candidate of the account goes in one email. Served through
-``expert_tasks`` like the links, so ``expert_tasks_db()`` has these too.
+An account is due when its newest candidate is a quiet period old, or its
+oldest one has waited past the quiet period plus the longest wait: then every
+candidate of the account goes in one email, which records every item each
+task holds. The state key fingerprints the task's status, words and items in
+the query: the email is recorded only for the state its worker read, if still
+current. Served through ``expert_tasks`` like the links, so
+``expert_tasks_db()`` has these too.
 """
 
 import json
@@ -30,18 +28,20 @@ import prisma.models
 import prisma.types
 from prisma import Prisma
 from prisma.enums import ExpertTaskStatus
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, TypeAdapter
 
 from backend.data.db import query_raw_with_schema, transaction
 from backend.data.expert_task_email_sql import DUE, EMAIL_SENT, LOCK, USERS
 from backend.data.expert_task_models import ExpertTaskResult
 from backend.util.json import SafeJson
 
+_KEYS = TypeAdapter(list[str])
+
 
 class TaskEmailWindow(BaseModel):
-    """When task states are due an email, as of one moment."""
+    """When tasks are due an email, as of one moment."""
 
-    entered_after: datetime
+    appeared_after: datetime
     quiet_before: datetime
     waited_before: datetime
 
@@ -54,17 +54,18 @@ class TaskEmailWindow(BaseModel):
         max_wait: timedelta,
         lookback: timedelta,
     ) -> "TaskEmailWindow":
-        """States entered within *lookback*; an account due once its newest
-        one is *quiet* old, or its oldest has waited *max_wait* past that."""
+        """Items that appeared within *lookback*; an account due once its
+        newest candidate is *quiet* old, or its oldest has waited *max_wait*
+        past that."""
         return cls(
-            entered_after=now - lookback,
+            appeared_after=now - lookback,
             quiet_before=now - quiet,
             waited_before=now - quiet - max_wait,
         )
 
 
 class TaskEmailSent(BaseModel):
-    """One task state an email tells the person about."""
+    """One task, in the state an email tells the person about."""
 
     task_id: str
     status: ExpertTaskStatus
@@ -72,7 +73,7 @@ class TaskEmailSent(BaseModel):
 
 
 class TaskEmailDue(BaseModel):
-    """A task whose current state no email has told the person about yet."""
+    """A task holding an item no email has told the person about yet."""
 
     task_id: str
     user_id: str
@@ -81,8 +82,16 @@ class TaskEmailDue(BaseModel):
     status: ExpertTaskStatus
     expert_name: str | None
     waiting_on: str | None
+    """What the task waits on, from its record."""
+    ask: str | None = None
+    """The kind of ask the record's words are, as level 1 logged it."""
+    cards: int = 0
+    """How many approval cards of the task still wait."""
     result: ExpertTaskResult | None
-    entered_at: datetime
+    untold_at: datetime
+    """When its newest item no email told appeared."""
+    items: list[str] = Field(default_factory=list)
+    """Every item it holds now: what an email about it tells."""
     state_key: str
 
     def sent(self) -> TaskEmailSent:
@@ -104,16 +113,17 @@ async def list_task_email_users(
 async def list_due_task_emails(
     user_id: str, window: TaskEmailWindow
 ) -> list[TaskEmailDue]:
-    """Every candidate of the account, oldest state first, when its email is
-    due; nothing while it is not."""
+    """Every candidate of the account, oldest first, when its email is due;
+    nothing while it is not."""
     return await _due_rows(user_id, window)
 
 
 async def record_task_emails_sent(
     user_id: str, sent: list[TaskEmailSent], window: TaskEmailWindow
 ) -> list[TaskEmailDue]:
-    """Record that an email tells the person about these task states, and
-    return them as they stand now, for the email to be built from.
+    """Record that an email tells the person about these tasks, with every
+    item each holds, and return them as they stand now, for the email to be
+    built from.
 
     The user's tasks are locked first and only then read again, by a statement
     that sees every write committed before the lock was granted. Only a state
@@ -131,7 +141,7 @@ async def record_task_emails_sent(
         told = [row for row in current if (row.task_id, row.state_key) in wanted]
         if told:
             await prisma.models.ExpertTaskEvent.prisma(tx).create_many(
-                data=[_sent_event(user_id, row.sent()) for row in told]
+                data=[_sent_event(user_id, row) for row in told]
             )
     return told
 
@@ -169,17 +179,17 @@ async def _due_rows(
 
 
 def _params(window: TaskEmailWindow) -> tuple[datetime, datetime, datetime]:
-    return window.entered_after, window.quiet_before, window.waited_before
+    return window.appeared_after, window.quiet_before, window.waited_before
 
 
 def _sent_event(
-    user_id: str, sent: TaskEmailSent
+    user_id: str, told: TaskEmailDue
 ) -> prisma.types.ExpertTaskEventCreateWithoutRelationsInput:
     return {
-        "taskId": sent.task_id,
+        "taskId": told.task_id,
         "userId": user_id,
         "kind": EMAIL_SENT,
-        "data": SafeJson({"state_key": sent.state_key, "status": sent.status.value}),
+        "data": SafeJson({"items": told.items, "status": told.status.value}),
     }
 
 
@@ -188,7 +198,7 @@ class _UserRow(BaseModel):
 
 
 class _DueRow(BaseModel):
-    """A due task as the query returns it: the result as JSON text."""
+    """A due task as the query returns it: the result and items as JSON."""
 
     task_id: str
     user_id: str
@@ -197,16 +207,20 @@ class _DueRow(BaseModel):
     status: ExpertTaskStatus
     expert_name: str | None
     waiting_on: str | None
+    ask: str | None
+    cards: int
     result: str | None
-    entered_at: datetime
+    untold_at: datetime
+    items: str
     state_key: str
 
     def due(self) -> TaskEmailDue:
         return TaskEmailDue(
-            **self.model_dump(exclude={"result"}),
+            **self.model_dump(exclude={"result", "items"}),
             result=(
                 None
                 if self.result is None
                 else ExpertTaskResult.model_validate_json(self.result)
             ),
+            items=_KEYS.validate_json(self.items),
         )

@@ -2,6 +2,8 @@
 it, for tests of the keeper and Otto's task email against the real database:
 an approval card waiting in the review table, a question or a credential
 request left open on the chat, a turn ending, and what the email then tells.
+The rows are dated from ``BASE_TIME`` on, so the email's clock runs after the
+last of them (``emailed``).
 """
 
 from collections.abc import Sequence
@@ -25,7 +27,9 @@ from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tasks.signals import APPROVAL_TYPE, QUESTION_TYPE
 from backend.copilot.tools.models import ResponseType
 from backend.data import expert_task_emails
-from backend.data.expert_task_email_fixtures import QUIET, window
+from backend.data.expert_task_email_fixtures import MAX_WAIT, QUIET
+from backend.data.expert_task_emails import TaskEmailWindow
+from backend.notifications.task_updates import build_task_update
 from backend.util.json import SafeJson
 
 
@@ -77,9 +81,12 @@ async def approve_in_table(chat_id: str, call_id: str) -> None:
     )
 
 
-async def question(chat_id: str, sequence: int, call_id: str) -> list[ChatMessage]:
-    """A question the Expert asked, left open on the chat."""
-    await _leave_open(chat_id, sequence, f"Question {call_id}?")
+async def question(
+    chat_id: str, sequence: int, call_id: str, text: str | None = None
+) -> list[ChatMessage]:
+    """A question the Expert asked, left open on the chat: *text*, or one of
+    its own for the call."""
+    await _leave_open(chat_id, sequence, text or f"Question {call_id}?")
     return [
         call_row(sequence, call_id, "ask_question", {}),
         tool_row(sequence + 1, call_id, {"type": QUESTION_TYPE, "message": "?"}),
@@ -132,13 +139,28 @@ async def turn_ends(
 
 async def emailed(user_id: str) -> list[str | None]:
     """What Otto's email tells once the newest ask has been quiet: what each
-    task it names waits on."""
-    now = datetime.now(UTC) + QUIET + timedelta(minutes=1)
-    due = await expert_task_emails.list_due_task_emails(user_id, window(now))
+    task it names waits on, in the email's words."""
+    window = _quiet_window()
+    due = await expert_task_emails.list_due_task_emails(user_id, window)
     told = await expert_task_emails.record_task_emails_sent(
-        user_id, [d.sent() for d in due], window(now)
+        user_id, [d.sent() for d in due], window
     )
-    return [task.waiting_on for task in told]
+    if not told:
+        return []
+    email = build_task_update(told, base_url="https://example.invalid", max_tasks=9)
+    return [task.waiting_on for task in email.tasks]
+
+
+def _quiet_window() -> TaskEmailWindow:
+    """The email's clock a quiet period after the newest saved row and the
+    newest card linked, looking back past the first row."""
+    now = max(datetime.now(UTC), TURN_ENDED) + QUIET + timedelta(minutes=1)
+    return TaskEmailWindow.at(
+        now,
+        quiet=QUIET,
+        max_wait=MAX_WAIT,
+        lookback=now - BASE_TIME + timedelta(hours=1),
+    )
 
 
 async def _leave_open(chat_id: str, sequence: int, text: str) -> None:

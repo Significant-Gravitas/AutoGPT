@@ -482,7 +482,8 @@ def test_task_email_records_survive_the_rpc_round_trip() -> None:
         expert_name=None,
         waiting_on=None,
         result=ExpertTaskResult(summary="Booked", files=[]),
-        entered_at=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+        untold_at=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+        items=["done:e1"],
         state_key="abc",
     )
     assert TaskEmailDue.model_validate(to_dict(due)) == due

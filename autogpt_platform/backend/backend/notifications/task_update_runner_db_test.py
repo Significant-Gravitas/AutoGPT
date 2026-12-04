@@ -1,5 +1,5 @@
 """Otto's task email against the real Postgres: when it is sent, what it
-carries, and that each task state is told about once."""
+carries, and that what a task holds is told about once."""
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -13,7 +13,12 @@ from prisma.models import ChatMessage
 from backend.copilot.tasks.facts import RowFacts, TaskFacts
 from backend.copilot.tasks.level1 import derive, task_changes
 from backend.data import expert_tasks
-from backend.data.expert_task_email_fixtures import enter, move_back, task_in
+from backend.data.expert_task_email_fixtures import (
+    enter,
+    move_back,
+    park_card,
+    task_in,
+)
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
 from backend.data.expert_task_models import ExpertTaskResult
 from backend.data.notifications import NotificationResult, PassWorkKind
@@ -150,8 +155,9 @@ async def test_tasks_due_minutes_apart_go_out_in_one_email(user_id, queued):
 async def _keeper_finds_approvals_waiting(
     task_id: str, user_id: str, waiting: int
 ) -> None:
-    """The keeper's write after a turn that parked another approval on the
-    task, through level 1 as the keeper makes it."""
+    """The keeper's write after a turn that parked another approval card on
+    the task, through level 1 as the keeper makes it."""
+    await park_card(task_id, user_id)
     task = await expert_tasks.get_expert_task(task_id, user_id)
     assert task is not None
     facts = TaskFacts(
@@ -190,8 +196,9 @@ async def test_another_approval_on_a_told_task_waits_its_own_quiet_period(
     user_id, queued
 ):
     """Approvals parked minutes apart on a task already emailed are not one
-    email each: each new ask is a state entered then, and the account waits
-    for its newest state, a task that started waiting meanwhile included."""
+    email each: each new card is news from when it was parked, and the
+    account waits for its newest news, a task that started waiting meanwhile
+    included."""
     first = await _task(
         user_id,
         S.NEEDS_YOU,

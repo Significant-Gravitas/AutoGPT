@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from prisma.enums import ExpertTaskStatus, NotificationType
 
 from backend.copilot.tasks.card_link import task_card_path
@@ -31,7 +32,7 @@ def _due(
         expert_name=expert,
         waiting_on=waiting_on,
         result=result,
-        entered_at=_T0 + timedelta(minutes=minutes),
+        untold_at=_T0 + timedelta(minutes=minutes),
         state_key=f"key-{task_id}",
     )
 
@@ -117,6 +118,28 @@ def test_long_words_from_the_record_are_trimmed():
     assert task.summary is not None and task.summary.endswith("…")
     assert len(task.summary) <= task_updates.SUMMARY_MAX_CHARS
     assert len(task.title) <= task_updates.TITLE_MAX_CHARS
+
+
+@pytest.mark.parametrize(
+    "ask, cards, told",
+    [
+        ("approval", 2, "Your OK on 2 actions"),
+        ("approval", 1, "Your OK on 1 action"),
+        ("approval", 0, None),
+        ("sign_in", 0, "Your OK on 3 actions"),
+        (None, 2, "Your OK on 3 actions"),
+    ],
+)
+def test_words_that_count_cards_count_only_the_cards_still_waiting(ask, cards, told):
+    """The record said three cards wait; some were answered since. Words of
+    any other kind of ask are the record's."""
+    due = _due(
+        "a", ExpertTaskStatus.NEEDS_YOU, 0, waiting_on="Your OK on 3 actions"
+    ).model_copy(update={"ask": ask, "cards": cards})
+
+    [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
+
+    assert task.waiting_on == told
 
 
 def test_the_event_is_a_task_update_for_the_user():

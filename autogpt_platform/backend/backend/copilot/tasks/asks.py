@@ -1,8 +1,10 @@
 """What a task waits on, in words, and when that is a new ask.
 
 Level 1 logs ``needs_you`` when a task starts needing the person and again,
-with no new status, each time it is asked something new, so Otto's task email
-(``backend/data/expert_task_emails.py``) dates each ask and tells it once:
+with no new status, each time it is asked something new, naming the kind of
+ask. Otto's task email reads only the entry of a sign-in, a pause or a result
+it cannot confirm (``backend/data/expert_task_email_sql.py``); the rest of
+these rules no longer bear on it:
 
 - approvals: a card parked this run (also one parked in the turn that
   answered another, though the count is the same), or cards the open
@@ -17,12 +19,11 @@ it told whatever ask came between.
 """
 
 from backend.copilot.tasks.facts import TaskFacts
+from backend.data.expert_task_models import APPROVAL_ASK, QUESTION_ASK
 
 PAUSED = "Paused. Pick it up in chat."
 QUESTION = "Your answer"
 SIGN_IN = "You to connect an account"
-APPROVAL_ASK = "approval"
-QUESTION_ASK = "question"
 
 
 def asked_anew(facts: TaskFacts, reason: str, waiting_on: str | None) -> bool:

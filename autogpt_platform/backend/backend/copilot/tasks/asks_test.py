@@ -6,6 +6,12 @@ from prisma.enums import ExpertTaskStatus
 
 from backend.copilot.tasks.level1 import derive, task_changes
 from backend.copilot.tasks.level1_test import NOW, _facts
+from backend.data.expert_task_models import (
+    APPROVAL_ASK,
+    QUESTION_ASK,
+    WORDS_ASKS,
+    ExpertTaskResult,
+)
 
 S = ExpertTaskStatus
 ONE = "Your OK on 1 action"
@@ -34,7 +40,7 @@ def test_a_new_ask_while_the_task_needs_you_is_logged_as_needing_you(facts, wait
 
     assert (changes.status, changes.waiting_on) == (None, waiting_on)
     assert [e.kind for e in events] == ["needs_you", "keeper_decision"]
-    assert events[0].data == {"waiting_on": waiting_on}
+    assert events[0].data["waiting_on"] == waiting_on
 
 
 @pytest.mark.parametrize(
@@ -57,7 +63,7 @@ def test_the_same_ask_made_anew_in_one_turn_is_logged_again(before, facts):
 
     assert changes.waiting_on is None
     assert [e.kind for e in events] == ["needs_you", "keeper_decision"]
-    assert events[0].data == {"waiting_on": before}
+    assert events[0].data["waiting_on"] == before
 
 
 @pytest.mark.parametrize(
@@ -104,6 +110,7 @@ def test_cards_the_question_hid_are_asked_anew_once_it_is_answered():
     assert [e.kind for e in events] == ["needs_you", "keeper_decision"]
     assert events[0].data == {
         "waiting_on": "Your OK on 2 actions",
+        "ask": "approval",
         "review_ids": ["r1", "r2"],
     }
 
@@ -128,3 +135,29 @@ def test_an_approval_ask_is_saved_with_every_card_it_shows(before):
 
     [asked] = [e for e in events if e.kind == "needs_you"]
     assert asked.data["review_ids"] == ["r1", "r2"]
+
+
+@pytest.mark.parametrize(
+    "facts, ask",
+    [
+        ({"waiting_approvals": 1}, APPROVAL_ASK),
+        ({"question_open": True}, QUESTION_ASK),
+        ({"rows": {"sign_in_needed": True}}, "sign_in"),
+        ({"paused": True}, "paused"),
+        ({"result": ExpertTaskResult(to_check=1)}, "unconfirmed"),
+    ],
+)
+def test_each_needs_you_entry_names_its_kind_of_ask(facts, ask):
+    """Otto's task email knows an approval or a question by itself, and any
+    other ask by its words and the entry that names it one of WORDS_ASKS."""
+    task_facts = _facts(**facts)
+    decision = derive(task_facts)
+    assert decision is not None
+
+    _, events = task_changes(
+        task_facts, decision, turn_id="t", last_sequence=5, now=NOW
+    )
+
+    [asked] = [e for e in events if e.kind == "needs_you"]
+    assert asked.data["ask"] == ask
+    assert (ask in WORDS_ASKS) == (ask not in (APPROVAL_ASK, QUESTION_ASK))

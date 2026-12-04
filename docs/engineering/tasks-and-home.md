@@ -465,55 +465,57 @@ email the limit drops is not sent later, and its tasks stay on Home.
   self-hosted or local stack, neither can) and `FORCE_FLAG_EXPERT_TASKS` is
   not set, it returns without a query. Otherwise it hands each due account
   to the notification work queue (`PassWorkKind.TASK_UPDATE`).
-- **Which tasks.** A candidate is `NEEDS_YOU`, or `DONE` with a result not
-  seen on Home since it came, in a chat that is not archived, not skipped on
-  Home since it entered its state, entered within `TASK_EMAIL_LOOKBACK_HOURS`
-  (48). A state is entered at the task's latest `status_changed` or
-  `needs_you` event, or its creation. Level 1 logs `needs_you` when a task
-  starts needing the person and again each time it is asked something new
-  (`backend/copilot/tasks/asks.py`): an approval parked this run (also one
-  parked in the turn that answered another, though the count is the same),
-  approval cards the open question hid until it was answered (the question
-  comes first, so cards parked with it wait behind it), a question or a
-  credential request asked in a run the person wrote in (also right after
-  they answered the last one; a question card answer counts), a question now
-  in front of the approvals the ask before was about, or a sign-in, a pause
-  or a result it cannot confirm in words that differ from the ask before. An
-  approval ask saves the review ids of every card it shows. So a new ask has
-  its own quiet period and lookback, and a skip on Home covers only the ask
-  it saw. Fewer approvals left to answer asks nothing new and logs nothing;
-  nor does a seen mark or any other write. Nor does a question
-  asked again in a turn the person did not start (a schedule, a subtask's
-  follow-up, a message another session sent with `message_session`): the
-  open question is cleared on any user-role turn, so only a message the
-  person wrote shows that they answered it.
-- **Per account.** An account is due once its newest candidate entered its
-  state `TASK_EMAIL_QUIET_SECS` (10 minutes) ago, or its oldest one has waited
-  `TASK_EMAIL_MAX_WAIT_SECS` (30 minutes) past that; every candidate of the
-  account then goes in one email. Nothing is sent while tasks are off for the
-  account, or while the person wrote in one of their chats within
-  `TASK_EMAIL_ACTIVE_SECS` (10 minutes).
-- **Once per state.** A task is told about once each time it enters a state
-  (a new status, or a new ask as above): an `email_sent` event after that
-  entry means it was told. So a new ask is told even in the same words, and
-  an ask that only shrinks is not told again. Nor is an ask that holds
-  nothing an email did not tell, however it grew and shrank since: every
-  card an ask since the latest email showed that still waits was told (an
-  email went while the task's latest ask showed it), and either the latest
-  ask is about approval cards or the task waits on the very question the
-  latest email told. So a told card back from behind a question is not told
-  again, and a card the question hid from the start is. A question is known
-  by when it was asked: asking it again, or anew, gives it a new time. The
-  state is the status plus what the task waits on and when its open
-  question was asked, or plus the result's summary, fingerprinted in the
-  query (`backend/data/expert_task_email_sql.py`). Before the email is
-  queued the tasks are locked and read again, and an `email_sent` event is
-  written only for a state that is still the task's current one and still
-  due; the email is built from what that read returns. A failed publish
-  loses that email rather than risk a second one.
+- **What a task holds.** A task that needs the person holds a set of items:
+  - each approval card linked to it that still waits, known by its link (a
+    review id can come back for another call, a link cannot), read as Home
+    reads it: the link waits and its review is `WAITING` for the same call;
+  - the chat's open question, whether or not a card comes before it in the
+    waiting line, known by its words (case and spacing aside) and the time
+    of the person's last own message in the chat before it was asked. A
+    message the person typed counts; an answer the platform wrote for them,
+    a subtask's follow-up, a hidden row, a kickoff or a message another
+    session sent does not. So the same question asked again before they
+    wrote (by a schedule, a subtask, another session, or a card's answer
+    waking the chat) is the same item, and the same question asked after
+    they wrote is a new one. A credential request is a question too;
+  - a sign-in, a pause or a result it cannot confirm, known by its words and
+    the `needs_you` entry level 1 logged it in (level 1 logs a new entry when
+    the words change, and when the task starts needing the person).
+
+  A task that finished with a result not seen on Home since holds one item:
+  its finish entry. Each item appeared at a time: a card when it was linked,
+  the question when it was last asked, the others at their entry. The query
+  is in `backend/data/expert_task_email_sql.py`.
+- **Which tasks.** Every `email_sent` event records the items it told for
+  that task. A task is due when it holds an item that no `email_sent` of it
+  recorded, that appeared after its latest Home skip (a skip counts as told
+  for what was there when the person skipped) and within
+  `TASK_EMAIL_LOOKBACK_HOURS` (48), in a chat that is not archived. So a new
+  card is told even while an older one waits, and a new question even when
+  a card comes first or was answered since; a card answered, a question
+  asked again before the person wrote, a seen mark or new words with nothing
+  new behind them tell nothing. An email tells the whole set: a card that
+  waited behind the question it told is not told again once the question is
+  answered.
+- **Per account.** An account is due once the newest untold item of each of
+  its due tasks is `TASK_EMAIL_QUIET_SECS` (10 minutes) old, or the oldest of
+  them has waited `TASK_EMAIL_MAX_WAIT_SECS` (30 minutes) past that; every
+  due task of the account then goes in one email. Nothing is sent while tasks
+  are off for the account, or while the person wrote in one of their chats
+  within `TASK_EMAIL_ACTIVE_SECS` (10 minutes).
+- **Once.** Before the email is queued the account's tasks are locked and
+  read again, and an `email_sent` event, with every item the task holds, is
+  written only for a task whose state (its status, its words or result, and
+  its items, fingerprinted in the query) is still the one the worker read,
+  and still due; the email is built from what that read returns. Two
+  workers never both record one state, and a worker that read a state the
+  task has since left records nothing. A failed publish loses that email
+  rather than risk a second one.
 - **What it says.** Tasks that need the person first, then results, oldest
   first within each; at most `TASK_EMAIL_MAX_TASKS` (5) are listed and the rest
-  counted. With one task the button opens its chat at its card; with several,
+  counted. What a task waits on is in the words of its record, except that
+  words counting approval cards count only the cards that still wait (none,
+  no words). With one task the button opens its chat at its card; with several,
   each task links to its card and the button opens Home.
 - **The link.** `/copilot?sessionId=<chat>#task-<task id>`
   (`backend/copilot/tasks/card_link.py`). The chat's task card uses

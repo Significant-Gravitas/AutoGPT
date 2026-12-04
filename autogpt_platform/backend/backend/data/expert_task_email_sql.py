@@ -1,93 +1,136 @@
-"""The SQL Otto's task email reads task states with (``expert_task_emails``).
+"""The SQL Otto's task email reads tasks with (``expert_task_emails``).
 
-A state is entered at the task's latest ``status_changed`` or ``needs_you``
-event, or its creation. An entry no ``email_sent`` followed is a candidate,
-unless it holds nothing an email did not tell (``_TOLD_BEFORE``). Its state
-key is a fingerprint of the status plus what the task waits on and when its
-open question was asked, or plus the result's summary.
+A task that needs the person holds a set of items, each with a key and the
+time it appeared:
+
+- ``card:<link id>``, one per approval card linked to the task that still
+  waits, as Home reads it: the link waits, and its review is WAITING for the
+  same call (review ids repeat across parks; link ids do not). It appeared
+  when it was linked.
+- ``question:<hash>``, the chat's open question, whether or not a card comes
+  before it: its words, normalised, and the time of the person's last own
+  message in the chat before it was asked (``PERSON_WROTE``). The same
+  question asked again before they wrote is the same item. It appeared when
+  it was last asked.
+- ``wait:<entry id>:<hash>``, a sign-in, a pause or a result it cannot
+  confirm (``WORDS_ASKS``): its words and the ``needs_you`` entry level 1
+  logged them in, which it does only when the words change. It appeared at
+  that entry.
+
+A task that finished with a result the person has not seen on Home since
+holds one item, ``done:<entry id>``: the entry into DONE.
+
+Each ``email_sent`` event records the keys it told. An item is untold when
+no ``email_sent`` of the task recorded it, it appeared after the task's
+latest Home skip (a skip counts as told for what it saw), and within the
+lookback. A task with an untold item is a candidate, as of when its newest
+untold item appeared.
 """
 
+from backend.copilot.expert_kickoff import EXPERT_KICKOFF_KIND
+from backend.copilot.hidden_rows import HIDDEN_FROM_MODEL_KEY
+from backend.data.expert_task_models import WORDS_ASKS
+
 EMAIL_SENT = "email_sent"
-# The events a task enters a state with: a new status, or a new ask while it
-# needs the person (level 1 logs ``needs_you`` with each).
-_ENTERED = "('status_changed', 'needs_you')"
 
+_S = "{schema_prefix}"
 _AT = "::timestamptz AT TIME ZONE 'UTC'"
-# The chat's open question, by when it was asked: asking again, or anew, moves
-# it; cards waiting behind it do not.
-_QUESTION_AT = "s.metadata->'pending_question'->>'asked_at'"
-_STATE_KEY = f"""md5(t.status::text || ':' || CASE WHEN t.status = 'NEEDS_YOU'
-    THEN coalesce(t."waitingOn", '') || ':' || coalesce({_QUESTION_AT}, '')
-    ELSE coalesce(t.result->>'summary', '') END)"""
+_IN_WORDS_ASKS = ", ".join(f"'{ask}'" for ask in WORDS_ASKS)
 
-# The review ids an ask event was saved with: every card it showed.
-_CARDS = """CASE WHEN jsonb_typeof({e}.data->'review_ids') = 'array'
-  THEN {e}.data->'review_ids' ELSE '[]'::jsonb END"""
+# A chat row the person wrote: typed by them (not an answer, a follow-up, a
+# hidden row or a kickoff the platform wrote for them) and not sent by
+# another session. ``signals.is_typed_by_customer`` is the keeper's rule;
+# expert_task_email_items_db_test holds the two together.
+PERSON_WROTE = f"""(m.role = 'user' AND coalesce(m.content, '') ~ '[^[:space:]]'
+  AND m.metadata->'held_call' IS NULL
+  AND m.metadata->'held_calls_answered' IS NULL
+  AND (m.metadata->>'background_task_stage') IS DISTINCT FROM 'followup'
+  AND (m.metadata->'{HIDDEN_FROM_MODEL_KEY}') IS DISTINCT FROM 'true'::jsonb
+  AND (m.metadata->>'kind') IS DISTINCT FROM '{EXPERT_KICKOFF_KIND}'
+  AND coalesce(m.metadata->>'from_session_id', '') = '')"""
 
-# A card an email told: one went while the task's latest ask showed it.
-_TOLD_CARD = f"""EXISTS (
-  SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" mail
-  CROSS JOIN LATERAL (
-    SELECT shown.data FROM {{schema_prefix}}"ExpertTaskEvent" shown
-    WHERE shown."taskId" = t.id AND shown.kind IN {_ENTERED}
-      AND shown.seq < mail.seq
-    ORDER BY shown.seq DESC LIMIT 1) asked
-  WHERE mail."taskId" = t.id AND mail.kind = '{EMAIL_SENT}'
-    AND {_CARDS.format(e="asked")} @> jsonb_build_array(card.review_id))"""
+_ASKED_AT = "s.metadata->'pending_question'->>'asked_at'"
+_QUESTION = f"""SELECT lower(btrim(regexp_replace(
+      s.metadata->'pending_question'->>'text', '[[:space:]]+', ' ', 'g'))) AS words,
+    coalesce(CASE WHEN {_ASKED_AT} ~ '^[0-9]+-[0-9]+-[0-9]+[T ][0-9]+:[0-9]+'
+      THEN ({_ASKED_AT}){_AT} END, t."updatedAt") AS at"""
 
-# Nothing new since the task's latest email: every card an ask since then
-# showed that still waits was told, and the latest ask was about cards, or the
-# task waits on the very question that email told.
-_TOLD_BEFORE = f"""coalesce((
-  SELECT NOT EXISTS (
-      SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" ask
-      CROSS JOIN LATERAL jsonb_array_elements_text({_CARDS.format(e="ask")})
-        AS card(review_id)
-      JOIN {{schema_prefix}}"PendingHumanReview" r
-        ON r."nodeExecId" = card.review_id
-      WHERE ask."taskId" = t.id AND ask.kind = 'needs_you' AND ask.seq > sent.seq
-        AND r."userId" = t."userId" AND r.status = 'WAITING' AND NOT {_TOLD_CARD})
-    AND ({_CARDS.format(e="latest")} <> '[]'::jsonb
-      OR (t.status = 'NEEDS_YOU' AND {_QUESTION_AT} IS NOT NULL
-        AND {_STATE_KEY} = sent.data->>'state_key'))
-  FROM {{schema_prefix}}"ExpertTaskEvent" sent
-  JOIN {{schema_prefix}}"ExpertTaskEvent" latest
-    ON latest."taskId" = t.id AND latest.seq = entry.seq
-  WHERE sent."taskId" = t.id AND sent.kind = '{EMAIL_SENT}'
-  ORDER BY sent.seq DESC LIMIT 1
-), false)"""
+_ITEMS = f"""
+SELECT 'card:' || l.id AS key, 'card' AS kind, l."createdAt" AS at
+FROM {_S}"ExpertTaskLink" l
+JOIN {_S}"PendingHumanReview" r
+  ON r."nodeExecId" = l."refId" AND r."userId" = t."userId"
+WHERE t.status = 'NEEDS_YOU' AND l."taskId" = t.id AND l.kind = 'approval'
+  AND coalesce(l.state, 'waiting') = 'waiting' AND r.status = 'WAITING'
+  AND (l."toolCallId" = ''
+    OR coalesce(r.payload->>'tool_call_id', '') IN ('', l."toolCallId"))
+UNION ALL
+SELECT 'question:' || md5(q.words || '|' || coalesce((
+    SELECT max(m."createdAt")::text FROM {_S}"ChatMessage" m
+    WHERE m."sessionId" = s.id AND m."createdAt" < q.at AND {PERSON_WROTE}
+  ), '')), 'question', q.at
+FROM ({_QUESTION}) q
+WHERE t.status = 'NEEDS_YOU' AND q.words <> ''
+UNION ALL
+SELECT 'wait:' || asked.id || ':' || md5(coalesce(t."waitingOn", '')), 'wait',
+  asked.at
+WHERE asked.ask IN ({_IN_WORDS_ASKS})
+UNION ALL
+SELECT 'done:' || coalesce(entered.id, t.id), 'done',
+  coalesce(entered.at, t."createdAt")
+WHERE t.status = 'DONE' AND jsonb_typeof(t.result) = 'object'
+  AND (t."seenAt" IS NULL OR t."seenAt" < coalesce(entered.at, t."createdAt"))"""
 
-# $1 entered_after. The updatedAt bound only narrows the read through the
-# (status, updatedAt) index: entering a state is a write, so it is never later.
+
+def _latest(name: str, kind: str, status: str) -> str:
+    """The task's latest event of *kind* while it is in *status*, as *name*:
+    the entry of its words ask, or of its finish."""
+    return f"""LEFT JOIN LATERAL (
+  SELECT e.id, e."createdAt" AS at, e.data->>'ask' AS ask
+  FROM {_S}"ExpertTaskEvent" e
+  WHERE t.status = '{status}' AND e."taskId" = t.id AND e.kind = '{kind}'
+  ORDER BY e.seq DESC LIMIT 1
+) {name} ON true"""
+
+
+# $1 appeared_after: the lookback. The updatedAt bound only narrows the read
+# through the (status, updatedAt) index: the keeper writes the task after the
+# turn that parked a card or asked a question, and entering a state is a
+# write, so no item appeared after it.
 _CANDIDATES = f"""
 SELECT t.id AS task_id, t."userId" AS user_id, t."sessionId" AS session_id,
   t.title, t.status::text AS status, x.name AS expert_name,
-  t."waitingOn" AS waiting_on,
+  t."waitingOn" AS waiting_on, asked.ask, held.cards,
   CASE WHEN jsonb_typeof(t.result) = 'object' THEN t.result::text END AS result,
-  entry.at AS entered_at, {_STATE_KEY} AS state_key
-FROM {{schema_prefix}}"ExpertTask" t
-JOIN {{schema_prefix}}"ChatSession" s ON s.id = t."sessionId"
-LEFT JOIN {{schema_prefix}}"Expert" x ON x.id = t."expertId"
+  held.untold_at, held.keys::text AS items,
+  md5(t.status::text || ':' || coalesce(t."waitingOn", '') || ':'
+    || coalesce(t.result->>'summary', '') || ':' || held.keys::text) AS state_key
+FROM {_S}"ExpertTask" t
+JOIN {_S}"ChatSession" s ON s.id = t."sessionId"
+LEFT JOIN {_S}"Expert" x ON x.id = t."expertId"
+{_latest("asked", "needs_you", "NEEDS_YOU")}
+{_latest("entered", "status_changed", "DONE")}
 CROSS JOIN LATERAL (
-  SELECT coalesce(max(c."createdAt"), t."createdAt") AS at,
-    coalesce(max(c.seq), 0) AS seq
-  FROM {{schema_prefix}}"ExpertTaskEvent" c
-  WHERE c."taskId" = t.id AND c.kind IN {_ENTERED}
-) entry
+  SELECT coalesce(jsonb_agg(i.key ORDER BY i.key), '[]'::jsonb) AS keys,
+    count(*) FILTER (WHERE i.kind = 'card') AS cards,
+    max(i.at) FILTER (WHERE NOT i.told AND i.at > ($1{_AT})
+      AND (t."skippedAt" IS NULL OR i.at > t."skippedAt")) AS untold_at
+  FROM (
+    SELECT item.*, EXISTS (
+      SELECT 1 FROM {_S}"ExpertTaskEvent" sent
+      WHERE sent."taskId" = t.id AND sent.kind = '{EMAIL_SENT}'
+        AND sent.data->'items' @> jsonb_build_array(item.key)
+    ) AS told
+    FROM ({_ITEMS}) item
+  ) i
+) held
 WHERE t.status IN ('NEEDS_YOU', 'DONE')
-  AND t."updatedAt" > ($1{_AT}) AND entry.at > ($1{_AT})
+  AND t."updatedAt" > ($1{_AT})
   AND s."archivedAt" IS NULL
-  AND (t.status = 'NEEDS_YOU' OR (jsonb_typeof(t.result) = 'object'
-    AND (t."seenAt" IS NULL OR t."seenAt" < entry.at)))
-  AND (t."skippedAt" IS NULL OR t."skippedAt" < entry.at)
-  AND NOT EXISTS (
-    SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" e
-    WHERE e."taskId" = t.id AND e.kind = '{EMAIL_SENT}' AND e.seq > entry.seq
-  )
-  AND NOT {_TOLD_BEFORE}"""
+  AND held.untold_at IS NOT NULL"""
 
 # $2 quiet_before, $3 waited_before, over one account's candidates.
-_ACCOUNT_DUE = f"max(entered_at) <= ($2{_AT}) OR min(entered_at) <= ($3{_AT})"
+_ACCOUNT_DUE = f"max(untold_at) <= ($2{_AT}) OR min(untold_at) <= ($3{_AT})"
 
 USERS = f"""WITH candidates AS ({_CANDIDATES} AND t."userId" > $4)
 SELECT user_id FROM candidates GROUP BY user_id HAVING {_ACCOUNT_DUE}
@@ -97,7 +140,7 @@ DUE = f"""WITH candidates AS ({_CANDIDATES} AND t."userId" = $4
   AND ($5::jsonb IS NULL OR t.id IN (SELECT jsonb_array_elements_text($5::jsonb))))
 SELECT * FROM candidates
 WHERE EXISTS (SELECT 1 FROM candidates GROUP BY user_id HAVING {_ACCOUNT_DUE})
-ORDER BY entered_at, task_id"""
+ORDER BY untold_at, task_id"""
 
 LOCK = """SELECT id FROM {schema_prefix}"ExpertTask"
 WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb)) AND "userId" = $2

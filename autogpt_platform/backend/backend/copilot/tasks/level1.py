@@ -34,21 +34,15 @@ from typing import Any
 from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field
 
-from backend.copilot.tasks.asks import (
-    APPROVAL_ASK,
-    PAUSED,
-    QUESTION,
-    QUESTION_ASK,
-    SIGN_IN,
-    ask_cards,
-    asked_anew,
-)
+from backend.copilot.tasks.asks import PAUSED, QUESTION, SIGN_IN, ask_cards, asked_anew
 from backend.copilot.tasks.facts import HeldAnswer, TaskFacts
 from backend.copilot.tasks.outcomes import link_state, result_after
 from backend.copilot.tasks.signals import merge_steps
-from backend.copilot.tasks.words import fallback_standing
+from backend.copilot.tasks.words import approvals_line, fallback_standing
 from backend.data.expert_task_models import (
+    APPROVAL_ASK,
     OPEN_STATUSES,
+    QUESTION_ASK,
     ExpertTaskChanges,
     ExpertTaskEventDraft,
     ExpertTaskEventKind,
@@ -179,8 +173,7 @@ def _status(
     if facts.question_open:
         return S.NEEDS_YOU, QUESTION_ASK, QUESTION
     if facts.waiting_approvals:
-        n = facts.waiting_approvals
-        return S.NEEDS_YOU, APPROVAL_ASK, f"Your OK on {n} action{'s' * (n != 1)}"
+        return S.NEEDS_YOU, APPROVAL_ASK, approvals_line(facts.waiting_approvals)
     if facts.rows.sign_in_needed:
         return S.NEEDS_YOU, "sign_in", SIGN_IN
     if to_check:
@@ -276,6 +269,7 @@ def _asked_event(
         kind,
         turn_id,
         waiting_on=decision.waiting_on,
+        ask=decision.reason if kind == "needs_you" else None,
         review_ids=ask_cards(facts, decision.reason),
     )
 

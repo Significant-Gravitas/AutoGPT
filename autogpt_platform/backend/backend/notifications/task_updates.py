@@ -1,10 +1,11 @@
-"""Otto's task email: from the task states due an email to the payload the
-template renders.
+"""Otto's task email: from the tasks due an email to the payload the template
+renders.
 
 The order is the one Home uses for the person's attention: tasks that need
 them before results, and within each, the longest waiting first. The payload
 lists at most a few tasks and counts the rest, so a busy day is still one short
-email.
+email. What a task waits on comes from its record, but words that count
+approval cards count only the cards that still wait.
 """
 
 from datetime import datetime
@@ -12,8 +13,9 @@ from datetime import datetime
 from prisma.enums import ExpertTaskStatus, NotificationType
 
 from backend.copilot.tasks.card_link import task_card_path
-from backend.copilot.tasks.words import trim_words
+from backend.copilot.tasks.words import approvals_line, trim_words
 from backend.data.expert_task_emails import TaskEmailDue
+from backend.data.expert_task_models import APPROVAL_ASK
 from backend.data.notifications import (
     NotificationEventModel,
     TaskUpdateData,
@@ -29,7 +31,7 @@ FILES_NAMED = 3
 def build_task_update(
     due: list[TaskEmailDue], *, base_url: str, max_tasks: int
 ) -> TaskUpdateData:
-    """One email for every task state in *due*, most urgent first."""
+    """One email for every task in *due*, most urgent first."""
     ordered = sorted(due, key=_urgency)
     listed, rest = ordered[:max_tasks], ordered[max_tasks:]
     waiting = sum(1 for task in rest if _needs_you(task))
@@ -50,7 +52,7 @@ def task_update_event(
 
 
 def _urgency(task: TaskEmailDue) -> tuple[bool, datetime, str]:
-    return (not _needs_you(task), task.entered_at, task.task_id)
+    return (not _needs_you(task), task.untold_at, task.task_id)
 
 
 def _needs_you(task: TaskEmailDue) -> bool:
@@ -64,12 +66,20 @@ def _item(task: TaskEmailDue, base_url: str) -> TaskUpdateItem:
         kind="needs_you" if _needs_you(task) else "ready",
         title=trim_words(task.title, TITLE_MAX_CHARS) or task.title,
         expert=task.expert_name,
-        waiting_on=_trimmed(task.waiting_on, WAITING_ON_MAX_CHARS),
+        waiting_on=_trimmed(_waiting_on(task), WAITING_ON_MAX_CHARS),
         summary=_trimmed(summary, SUMMARY_MAX_CHARS),
         files=files[:FILES_NAMED],
         more_files=max(0, len(files) - FILES_NAMED),
         url=f"{base_url.rstrip('/')}{task_card_path(task.session_id, task.task_id)}",
     )
+
+
+def _waiting_on(task: TaskEmailDue) -> str | None:
+    """The record's words, unless they count approval cards: then the cards
+    that still wait, and nothing when none does."""
+    if task.ask != APPROVAL_ASK:
+        return task.waiting_on
+    return approvals_line(task.cards) if task.cards else None
 
 
 def _trimmed(text: str | None, limit: int) -> str | None:

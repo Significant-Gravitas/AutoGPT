@@ -40,6 +40,13 @@ ExpertTaskEventKind = Literal[
     "reassigned",
     "email_sent",
 ]
+# What a task that needs the person waits on, as level 1 names it in each
+# ``needs_you`` entry ("ask"): an approval card, the chat's open question, or
+# an ask Otto's task email knows by its words alone and the entry that
+# logged them (a sign-in, a pause, a result it cannot confirm).
+APPROVAL_ASK = "approval"
+QUESTION_ASK = "question"
+WORDS_ASKS = ("sign_in", "paused", "unconfirmed")
 # The nullable columns a change can empty, which a None field cannot say.
 ExpertTaskClearable = Literal[
     "standing",
