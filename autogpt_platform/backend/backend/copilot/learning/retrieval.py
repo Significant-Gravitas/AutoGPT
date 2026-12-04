@@ -12,7 +12,11 @@ import logging
 
 from pydantic import BaseModel, ConfigDict
 
-from backend.data.db_accessors import skill_use_db, skill_versions_db
+from backend.data.db_accessors import (
+    skill_learning_db,
+    skill_use_db,
+    skill_versions_db,
+)
 from backend.data.redis_client import get_redis_async
 from backend.data.skill_learning import owner_key_for
 from backend.data.skill_versions import SkillHeadRecord, SkillVersionRecord
@@ -72,6 +76,18 @@ async def paused_skill_names(
         return None
 
 
+async def registry_organization(
+    user_id: str, expert_id: str | None, organization_id: str | None
+) -> str | None:
+    """The organization a skill's rows are keyed under. A chat saved before
+    organizations names none; its skills, like every skill since, live in the
+    account's own organization, or in its expert's."""
+    if organization_id is not None:
+        return organization_id
+    scope = await skill_learning_db().resolve_skill_registry_scope(user_id, expert_id)
+    return scope.organization_id
+
+
 async def resolve_current_version(
     user_id: str,
     expert_id: str | None,
@@ -80,6 +96,7 @@ async def resolve_current_version(
     organization_id: str | None = None,
 ) -> tuple[SkillHeadRecord, SkillVersionRecord | None] | None:
     """Head + current version record for a learned skill, or ``None``."""
+    organization_id = await registry_organization(user_id, expert_id, organization_id)
     head = await skill_versions_db().get_head(
         user_id, owner_key_for(expert_id, organization_id=organization_id), skill_name
     )

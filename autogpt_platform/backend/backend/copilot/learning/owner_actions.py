@@ -38,6 +38,7 @@ from .publish import (
     commit_and_write,
     require_fresh_eligibility,
 )
+from .retrieval import registry_organization
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +65,7 @@ async def apply_owner_edit(
     this submission into a conflict with the draft kept, never a silent
     overwrite of that change.
     """
+    organization_id = await registry_organization(user_id, expert_id, organization_id)
     current = await read_user_skill_with_body(
         user_id, skill_name, expert_id=expert_id, organization_id=organization_id
     )
@@ -151,6 +153,7 @@ async def restore_version(
     and passes ``replacing_version_id``: the version it read as current, so
     a skill deleted or changed since that read is left alone.
     """
+    organization_id = await registry_organization(user_id, expert_id, organization_id)
     versions = skill_versions_db()
     target = await versions.get_version(user_id, version_id)
     if (

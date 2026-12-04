@@ -79,6 +79,7 @@ from .publication_validation import (
     _validate_skill_metadata,
     _validate_version_content,
 )
+from .retrieval import registry_organization
 
 logger = logging.getLogger(__name__)
 
@@ -119,6 +120,14 @@ async def publish_learned_version(request: PublishRequest) -> PublishOutcome:
     invalid = _validate_request(request)
     if invalid is not None:
         return invalid
+    if request.organization_id is None:
+        request = request.model_copy(
+            update={
+                "organization_id": await registry_organization(
+                    request.user_id, request.expert_id, None
+                )
+            }
+        )
     unsettled = await require_settled_head(
         request.user_id,
         await skill_versions_db().get_head(
@@ -693,6 +702,7 @@ async def reconcile_skill_for_read(
 ) -> None:
     from backend.data.skill_learning import owner_key_for
 
+    organization_id = await registry_organization(user_id, expert_id, organization_id)
     pending = await skill_publication_db().get_pending_publication_for_skill(
         user_id, owner_key_for(expert_id, organization_id=organization_id), skill_name
     )

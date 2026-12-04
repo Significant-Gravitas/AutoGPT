@@ -121,6 +121,7 @@ def stub_learning_registry(monkeypatch):
         "backend.copilot.tools.skills.skill_deletion_db",
         # Resolves the organization a user's or expert's skills live in.
         "backend.copilot.tools.skills.skill_learning_db",
+        "backend.copilot.learning.retrieval.skill_learning_db",
     ):
         monkeypatch.setattr(target, lambda: store)
     return store
