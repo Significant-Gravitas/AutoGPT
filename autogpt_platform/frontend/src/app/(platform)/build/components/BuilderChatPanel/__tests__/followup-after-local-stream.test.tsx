@@ -43,6 +43,9 @@ vi.mock("@/components/molecules/Toast/use-toast", async (importOriginal) => ({
 const getPendingMessages = vi.mocked(getV2GetPendingMessages);
 
 const HELD_KEY = "copilot-held-follow-ups:session-1";
+// The organization and team the builder's chat is in; a follow-up is queued
+// there.
+const SCOPE = { organizationId: "org-1", teamId: null };
 const ACCEPTED = {
   buffer_length: 1,
   max_buffer_length: 10,
@@ -61,7 +64,13 @@ const sendMessage = vi.fn();
 function useBuilderChat(stream: StreamState) {
   const [messages, setMessages] = useState<UIMessage[]>([]);
   return {
-    ...useBuilderChatSend({ ...stream, messages, setMessages, sendMessage }),
+    ...useBuilderChatSend({
+      ...stream,
+      tenantScope: SCOPE,
+      messages,
+      setMessages,
+      sendMessage,
+    }),
     messages,
   };
 }
@@ -150,6 +159,7 @@ describe("useBuilderChatSend — follow-up refused by the backend", () => {
     expect(queueFollowUpMessage).toHaveBeenCalledExactlyOnceWith(
       "session-1",
       "Now add an email step",
+      SCOPE,
     );
     expect(sendMessage).not.toHaveBeenCalled();
 
@@ -213,6 +223,7 @@ describe("useBuilderChatSend — follow-up refused by the backend", () => {
     expect(queueFollowUpMessage).toHaveBeenLastCalledWith(
       "session-1",
       "second",
+      SCOPE,
     );
     await waitFor(() =>
       expect(chat.result.current.queuedMessages).toEqual(["second"]),
