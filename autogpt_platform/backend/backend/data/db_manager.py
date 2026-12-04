@@ -258,6 +258,7 @@ from backend.data.workspace_skill import (
     publish_workspace_skill_file,
     skill_root_has_room,
 )
+from backend.notifications import review_alerts
 from backend.notifications.trial import send_trial_last_calls
 from backend.platform_linking import db as platform_linking_db
 from backend.util.service import (
@@ -642,6 +643,8 @@ class DatabaseManager(AppService):
     list_due_task_emails = _(expert_tasks_data.list_due_task_emails)
     record_task_emails_sent = _(expert_tasks_data.record_task_emails_sent)
     sent_chat_message_since = _(expert_tasks_data.sent_chat_message_since)
+    # Before an alert email: a chat's review alert leaves out task-held approvals.
+    sync_chat_review_alert = _(review_alerts.sync_chat_review_alert)
 
     # ============ Feedback Prompts ============ #
     claim_feedback_prompt = _(claim_feedback_prompt)
@@ -1296,6 +1299,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_due_task_emails = d.list_due_task_emails
     record_task_emails_sent = d.record_task_emails_sent
     sent_chat_message_since = d.sent_chat_message_since
+    sync_chat_review_alert = d.sync_chat_review_alert
 
     # ============ Feedback Prompts ============ #
     claim_feedback_prompt = d.claim_feedback_prompt

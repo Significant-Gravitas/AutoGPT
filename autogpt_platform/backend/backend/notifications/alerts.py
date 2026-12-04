@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 from backend.data.alerts import AlertConditionDTO, MaturedAlertPage
 from backend.data.notifications import AlertData, AlertPrimary, NotificationEventModel
+from backend.notifications.task_review_alerts import without_task_held_reviews
 from backend.notifications.alert_causes import (
     SEVERITY,
     BaseCause,
@@ -107,6 +108,10 @@ async def build_alert_email(user_id: str, alerts_enabled: bool) -> BuiltAlert | 
     resolved, when no longer current.
     """
     pending = await _db().get_pending_alert_conditions(user_id)
+    if not pending:
+        return None
+    # An approval a task now holds is the task email's to tell.
+    pending = await without_task_held_reviews(user_id, pending)
     if not pending:
         return None
 

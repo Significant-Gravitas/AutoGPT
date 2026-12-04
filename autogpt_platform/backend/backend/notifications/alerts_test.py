@@ -326,6 +326,21 @@ async def test_nothing_pending_sends_nothing():
 
 
 @pytest.mark.asyncio
+async def test_an_alert_whose_approvals_a_task_now_holds_is_not_emailed():
+    """Otto's task email tells the person about those; the engine asks for the
+    pending alerts again once each chat's review alert is re-derived."""
+    pending = [_condition(AlertCause.AUTH_EXPIRED, AUTH)]
+    client = make_db_client(get_pending_alert_conditions=AsyncMock(return_value=pending))
+    with patch("backend.notifications.alerts._db", return_value=client), patch(
+        "backend.notifications.alerts.without_task_held_reviews",
+        AsyncMock(return_value=[]),
+    ) as rederive:
+        assert await build_alert_email(USER, alerts_enabled=True) is None
+
+    rederive.assert_awaited_once_with(USER, pending)
+
+
+@pytest.mark.asyncio
 async def test_raising_a_condition_carries_its_cause_and_payload():
     client = make_db_client()
     with patch("backend.notifications.alerts._db", return_value=client):

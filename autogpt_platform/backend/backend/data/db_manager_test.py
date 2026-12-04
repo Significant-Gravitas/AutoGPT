@@ -135,6 +135,7 @@ _EXPERT_TASK_METHODS = (
     "list_due_task_emails",
     "record_task_emails_sent",
     "sent_chat_message_since",
+    "sync_chat_review_alert",
 )
 
 
