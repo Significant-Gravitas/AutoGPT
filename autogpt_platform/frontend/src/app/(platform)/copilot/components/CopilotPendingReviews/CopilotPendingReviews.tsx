@@ -8,6 +8,7 @@ import type { ExpertIdentity } from "../../useExpertMap";
 import type { RunReviewTarget } from "../ChatMessagesContainer/helpers";
 import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
+import { isOnTaskCard, useChatTasks } from "../ChatTasks/ChatTasksContext";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
 type Props =
@@ -33,9 +34,14 @@ export function CopilotPendingReviews(props: Props) {
   const expert = ("expert" in props ? props.expert : null) ?? null;
   const { pendingReviews, answeredReviews, refetch } =
     useCopilotPendingReviews(props);
+  // With tasks on, a task card asks for its own approvals; the chat's queue
+  // keeps the rest. A run's reviews never sit on a card.
+  const onCards = useChatTasks()?.onCards;
+  const shownHere = (review: PendingHumanReviewModel) =>
+    runs !== null || !isOnTaskCard(onCards, review);
 
   const heldReviews = pendingReviews
-    .filter(isGateReview)
+    .filter((review) => isGateReview(review) && shownHere(review))
     .sort((a, b) => +new Date(a.created_at) - +new Date(b.created_at));
   const otherReviews = pendingReviews.filter(
     (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
@@ -81,7 +87,9 @@ export function CopilotPendingReviews(props: Props) {
       <ApprovalQueue
         items={heldReviews.map(toApprovalItem)}
         reviews={heldReviews}
-        answered={answeredReviews}
+        answered={
+          onCards?.size ? answeredReviews?.filter(shownHere) : answeredReviews
+        }
         expertName={expertName}
         expert={
           expert

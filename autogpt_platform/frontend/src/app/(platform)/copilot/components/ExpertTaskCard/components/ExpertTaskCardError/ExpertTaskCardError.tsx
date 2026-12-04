@@ -2,9 +2,11 @@ import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { cn } from "@/lib/utils";
 
 interface Props {
-  /** Why the task did not load, as the request reported it. */
+  /** Why it did not load, as the request reported it. */
   message?: string;
   status?: number;
+  /** What failed to load, as the card names it. */
+  context?: string;
   onRetry?: () => void;
   className?: string;
 }
@@ -13,6 +15,7 @@ interface Props {
 export function ExpertTaskCardError({
   message,
   status,
+  context = "this task",
   onRetry,
   className,
 }: Props) {
@@ -22,7 +25,7 @@ export function ExpertTaskCardError({
       className={cn("w-full max-w-xl", className)}
     >
       <ErrorCard
-        context="this task"
+        context={context}
         httpError={{ status, message }}
         onRetry={onRetry}
       />

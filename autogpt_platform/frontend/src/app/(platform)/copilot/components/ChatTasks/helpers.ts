@@ -3,7 +3,7 @@ import type { ExpertTaskStep as ApiStep } from "@/app/api/__generated__/models/e
 import type { TaskExpert } from "@/app/api/__generated__/models/taskExpert";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { getExpertRoleLabel } from "@/services/experts/expert-role-label";
-import type { ExpertIdentityMap } from "../../useExpertMap";
+import type { ExpertIdentity, ExpertIdentityMap } from "../../useExpertMap";
 import type {
   ExpertTaskDecision,
   ExpertTaskNextStep,
@@ -173,4 +173,21 @@ export function sameInstant(
 ) {
   if (!a || !b) return false;
   return new Date(a).getTime() === new Date(b).getTime();
+}
+
+/** Hired Experts other than the one who has the task. Otto cannot take a
+ *  task over: a task only moves to an Expert's own chat. */
+export function teammatesFor(
+  team: ExpertIdentity[],
+  ownerId: string | null | undefined,
+): ExpertTaskPerson[] {
+  return team
+    .filter((member) => member.id !== ownerId)
+    .map((member) => ({
+      id: member.id,
+      name: member.name,
+      role: member.jobTitle || getExpertRoleLabel(member.role ?? ""),
+      avatarUrl: member.avatarUrl,
+      color: member.color ?? null,
+    }));
 }
