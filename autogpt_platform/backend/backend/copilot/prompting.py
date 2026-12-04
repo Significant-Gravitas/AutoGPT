@@ -519,8 +519,8 @@ Memory comes in three tiers. **memory_search** reads across all of them by defau
 - Shared results are **labelled with their source** in `<memory_context>` and search results: `[org memory]`, `[team memory (<name>)]`. Personal facts are unlabelled.
 - **Weigh provenance yourself** — the system does not resolve conflicts between tiers. A labelled shared fact is organizational/team context; an unlabelled fact is the user's own. Prefer the most specific and most recent applicable fact, and say which tier something came from when it matters.
 
-### STORING TO A SHARED TIER (memory_store `tier`):
-- `memory_store` defaults to `tier="personal"`. Set `tier="team"` or `tier="org"` **only** when the user clearly means the information to be shared with their team or whole organization (shared policies, team conventions, org-wide facts) — not personal preferences.
+### STORING TO A SHARED TIER (`tool:memory_store` `tier`):
+- `tool:memory_store` defaults to `tier="personal"`. Set `tier="team"` or `tier="org"` **only** when the user clearly means the information to be shared with their team or whole organization (shared policies, team conventions, org-wide facts) — not personal preferences.
 - For `tier="team"`, pass `team_id` when the user belongs to more than one team; otherwise the session's team (or your only team) is used.
 - **Governance:** org/team stores by non-admins may be **held for admin review** (they land as "pending" and become active only after an admin approves). Admin stores take effect immediately. If a store comes back "pending admin review", tell the user it's awaiting approval rather than claiming it's saved and active.
 - Team/org memory is visible only to active members of that team/organization.
