@@ -1203,6 +1203,7 @@ def _sandbox_reads_in(tree: ast.Module) -> list[tuple[int, str]]:
         ("z: zipfile.ZipFile = zipfile.ZipFile(f)\nz.read('a')", ["ZipFile.read"]),
         ("z: ZipFile = ZipFile(f)\nz.extractall(d)", ["ZipFile.extractall"]),
         ("with zipfile.ZipFile(f) as archive:\n    archive.read('a')", ["ZipFile.read"]),
+        ("with open_zip(f) as z:\n    z.read('a')", ["ZipFile.read"]),
         ("zipfile.ZipFile(f).read('a')", ["ZipFile.read"]),
         ("def f(z: zipfile.ZipFile):\n    z.read('a')", ["ZipFile.read"]),
         ("def f(z: 'zipfile.ZipFile'):\n    z.extract('a')", ["ZipFile.extract"]),
@@ -1272,7 +1273,10 @@ def _zip_file_names(tree: ast.Module) -> set[str]:
 
 
 def _is_zip_file_call(node: ast.expr) -> bool:
-    return isinstance(node, ast.Call) and _decorator_name(node.func) == "ZipFile"
+    return isinstance(node, ast.Call) and _decorator_name(node.func) in {
+        "ZipFile",
+        "open_zip",
+    }
 
 
 def _opens_for_writing(call: ast.Call) -> bool:
