@@ -65,6 +65,18 @@ async def test_match_text_pattern_surfaces_regex_timeout_as_input_error(mocker):
 
 
 @pytest.mark.asyncio
+async def test_match_text_pattern_propagates_search_value_error(mocker):
+    block = MatchTextPatternBlock()
+    failure = ValueError("search failed")
+    compile_pattern = mocker.patch("backend.blocks.text.compile_user_regex")
+    compile_pattern.return_value.search.side_effect = failure
+
+    with pytest.raises(ValueError) as caught:
+        await _collect_outputs(block, block.Input(text="hello", match="h", data=None))
+    assert caught.value is failure
+
+
+@pytest.mark.asyncio
 async def test_match_text_pattern_times_out_catastrophic_regex(mocker):
     mocker.patch("backend.blocks.text.REGEX_TIMEOUT_SECONDS", 0.01)
     block = MatchTextPatternBlock()

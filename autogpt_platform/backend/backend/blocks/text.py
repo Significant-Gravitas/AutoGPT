@@ -85,13 +85,14 @@ class MatchTextPatternBlock(Block):
             )
 
         try:
-            matched = compile_user_regex(input_data.match, flags).search(
-                text, timeout=REGEX_TIMEOUT_SECONDS
-            )
-        except TimeoutError as error:
-            raise ValueError("Regex evaluation timed out.") from error
+            pattern = compile_user_regex(input_data.match, flags)
         except (regex.error, ValueError) as error:
             raise ValueError(f"Invalid regex pattern: {error}") from error
+
+        try:
+            matched = pattern.search(text, timeout=REGEX_TIMEOUT_SECONDS)
+        except TimeoutError as error:
+            raise ValueError("Regex evaluation timed out.") from error
 
         if matched:
             yield "positive", output

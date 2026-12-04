@@ -76,10 +76,36 @@ def test_excessive_nesting_is_refused(pattern: str):
 
 
 @pytest.mark.parametrize("stage", ["_parse", "regex.compile"])
-def test_internal_errors_are_chained_as_pattern_errors(mocker, stage: str):
+def test_internal_errors_are_logged_and_chained_as_pattern_errors(
+    mocker, caplog, stage: str
+):
     failure = RuntimeError("unexpected compiler error")
     mocker.patch(f"backend.util.user_regex.{stage}", side_effect=failure)
 
-    with pytest.raises(regex.error) as caught:
+    with pytest.raises(regex.error, match="unexpected compiler error") as caught:
         compile_user_regex("x")
     assert caught.value.__cause__ is failure
+    (record,) = [
+        record for record in caplog.records if record.name == user_regex.__name__
+    ]
+    assert record.levelname == "ERROR"
+    assert record.exc_info and record.exc_info[1] is failure
+
+
+@pytest.mark.parametrize("stage", ["_parse", "regex.compile"])
+def test_recursion_errors_are_reported_as_excessive_nesting(mocker, stage: str):
+    failure = RecursionError()
+    mocker.patch(f"backend.util.user_regex.{stage}", side_effect=failure)
+
+    with pytest.raises(ValueError, match="nested too deeply") as caught:
+        compile_user_regex("x")
+    assert caught.value.__cause__ is failure
+
+
+def test_parser_memory_error_propagates(mocker):
+    failure = MemoryError()
+    mocker.patch.object(user_regex, "_parse", side_effect=failure)
+
+    with pytest.raises(MemoryError) as caught:
+        compile_user_regex("x")
+    assert caught.value is failure
