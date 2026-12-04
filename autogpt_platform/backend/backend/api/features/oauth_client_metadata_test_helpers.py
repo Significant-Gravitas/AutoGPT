@@ -13,6 +13,8 @@ from backend.data.auth.oauth import OAuthApplicationInfo
 CLIENT_ID = "https://agents.example/oauth/client.json"
 USER = "user-1"
 CALLBACK = "https://agents.example/oauth/callback"
+# Claude Code's client ID, on a host OAUTH_VERIFIED_CLIENT_HOSTS lists.
+VERIFIED_CLIENT_ID = "https://claude.ai/oauth/claude-code-client-metadata"
 
 
 def metadata_document(**members: Any) -> ClientMetadataDocument:

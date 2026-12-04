@@ -314,11 +314,12 @@ MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-w
 
 When a client identifies itself with a [Client ID Metadata Document](integrating/oauth-guide.md), unless an install sets `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=false`, a client ID this server hasn't seen before is fetched from the client's site and stored, and those are limited:
 
-| Limit                   | Counted per       |
-| ----------------------- | ----------------- |
-| 10 new clients an hour  | signed-in user    |
-| 500 new clients an hour | everyone together |
+| Limit                   | Counted per                                  |
+| ----------------------- | -------------------------------------------- |
+| 10 new clients an hour  | signed-in user                               |
+| 500 new clients an hour | everyone together, except on a verified host |
 
+- A client ID on a verified host (`OAUTH_VERIFIED_CLIENT_HOSTS`, by default claude.ai and chatgpt.com) counts only against its user. Only that host can publish a document there, so accounts working together can't use up the shared limit to keep Claude or ChatGPT out.
 - Each hour starts on the clock hour. A new client ID counts whether or not its document can be used, so one that fails counts too. Fetching a stored client's document again, once its copy is stale, doesn't count. When a new client's host can't be reached, the same answer comes back for a minute without counting again.
 - The count happens when the consent page or the setup wizard opens, or when the user authorizes. When it can't be made, because Redis is unavailable, the new client is refused with `503`.
 - **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header. Neither limit is configurable.
