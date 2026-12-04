@@ -110,7 +110,7 @@ async def test_a_sub_workflow_run_is_queued_with_its_chain(
     mocker: MockerFixture,
 ) -> None:
     run = _created_run(mocker, graph_id="inner")
-    _database_manager(mocker, run)
+    _store(_database_manager(mocker, run), {"run-outer": _stored("outer")})
     outer_node = _node_context(graph_id="outer", run_id="run-outer", root="run-outer")
 
     await add_graph_execution(
@@ -136,6 +136,22 @@ def _stored(graph_id: str, parent: str | None = None) -> MagicMock:
         graph_version=1,
         trigger_source=ExecutionTrigger.SUBGRAPH if parent else ExecutionTrigger.MANUAL,
         trigger_ref=parent,
+        organization_id="org-1",
+        team_id="team-1",
+    )
+
+
+def _store(db: MagicMock, runs: dict[str, MagicMock]) -> None:
+    """Serve *runs*, by id, as the runs still stored. A run's parent column
+    names its parent run while that is stored: deleting the parent clears it
+    (``onDelete: SetNull``), while its trigger_ref keeps naming the parent."""
+    for run in runs.values():
+        run.parent_execution_id = run.trigger_ref if run.trigger_ref in runs else None
+    db.get_graph_execution = AsyncMock(
+        side_effect=lambda user_id, execution_id, **_: runs.get(execution_id)
+    )
+    db.get_graph_execution_meta = AsyncMock(
+        side_effect=lambda user_id, execution_id: runs.get(execution_id)
     )
 
 
@@ -193,10 +209,7 @@ async def _resume(mocker: MockerFixture, parent: str, stored: dict) -> Execution
     run.trigger_ref = parent
     run.nodes_input_masks = {}
     db = _database_manager(mocker, run)
-    db.get_graph_execution = AsyncMock(return_value=run)
-    db.get_graph_execution_meta = AsyncMock(
-        side_effect=lambda user_id, execution_id: stored.get(execution_id)
-    )
+    _store(db, {run.id: run, **stored})
     now = datetime.now(UTC)
     db.get_user_by_id = AsyncMock(
         return_value=User(
@@ -265,8 +278,9 @@ def _created_run(mocker: MockerFixture, *, graph_id: str) -> MagicMock:
     run.graph_id = graph_id
     run.graph_version = 1
     run.credential_inputs = None
-    run.organization_id = None
-    run.team_id = None
+    run.organization_id = "org-1"
+    run.team_id = "team-1"
+    run.parent_execution_id = None
     run.expert_id = None
     run.id = f"run-{graph_id}"
     run.node_executions = []
@@ -281,6 +295,11 @@ def _database_manager(mocker: MockerFixture, run: MagicMock) -> MagicMock:
     db.update_node_execution_status_batch = AsyncMock()
     db.increment_onboarding_runs = AsyncMock()
     db.resolve_default_tenancy = AsyncMock(return_value=(None, None))
+    # The runner belongs to the run's org and team, and runs it on their own keys.
+    db.resolve_member_tenancy = AsyncMock(
+        side_effect=lambda user_id, organization_id, team_id: (organization_id, team_id)
+    )
+    db.resolve_execution_credentials_owner = AsyncMock(return_value=None)
     mocker.patch(
         "backend.executor.utils.validate_and_construct_node_execution_input",
         return_value=(MagicMock(version=1), [], {}, set()),

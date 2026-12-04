@@ -326,12 +326,17 @@ async def test_delayed_optional_inputs_keep_each_value_in_its_own_execution(
 ):
     test_user = await create_test_user()
     test_graph = await create_graph(server, create_test_graph(), test_user)
+    # The run goes where the test server saved the workflow: the user's
+    # personal organization, in its default team.
+    organization_id, team_id = await get_user_default_team(test_user.id)
     run = await execution.create_graph_execution(
         graph_id=test_graph.id,
         graph_version=test_graph.version,
         starting_nodes_input=[],
         inputs={},
         user_id=test_user.id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
     node_id = test_graph.nodes[-1].id
     first, _ = await execution.upsert_execution_input(node_id, run.id, "data", "keep")

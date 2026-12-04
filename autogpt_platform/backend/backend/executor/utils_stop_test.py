@@ -36,6 +36,8 @@ def _a_stop_that_reads_the_run_as(
     cancel_error: BaseException | None = None,
 ) -> tuple[list[str], AsyncMock]:
     """Set up a stop of RUN_ID that reads it back as each of ``reads`` in turn.
+    Its first read, which refuses a run its user can't see before any cancel
+    goes out, finds the run as the first of ``reads`` too.
 
     Returns what the stop will do, in order ("cancel" for a cancel it
     publishes, "terminated" for its write of the run, "published" for the
@@ -74,7 +76,9 @@ def _a_stop_that_reads_the_run_as(
         run.status = status
         runs.append(run)
     execution_db = mocker.patch("backend.executor.utils.execution_db")
-    execution_db.get_graph_execution_meta = mocker.AsyncMock(side_effect=runs)
+    execution_db.get_graph_execution_meta = mocker.AsyncMock(
+        side_effect=[runs[0], *runs]
+    )
     execution_db.update_graph_execution_stats = mocker.AsyncMock(
         side_effect=lambda **_: events.append("terminated")
     )
