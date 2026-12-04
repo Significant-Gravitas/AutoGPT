@@ -5,6 +5,8 @@ import {
   postV1ExchangeOauthCodeForTokens,
 } from "@/app/api/__generated__/endpoints/integrations/integrations";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { ORG_HEADER_NAME, TEAM_HEADER_NAME } from "@/services/org-team/headers";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import { useOAuthConnect } from "../useOAuthConnect";
 
 vi.mock("@tanstack/react-query", () => ({
@@ -34,6 +36,12 @@ describe("useOAuthConnect with the real popup lifecycle", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
+    // A sign-in connects the account in the organization it started in.
+    useOrgTeamStore.setState({
+      activeOrgID: "org-1",
+      activeTeamID: null,
+      isLoaded: true,
+    });
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(new Response(null, { status: 204 })),
@@ -188,6 +196,7 @@ describe("useOAuthConnect with the real popup lifecycle", () => {
         code: "completed",
         state_token: "completed-state",
       },
+      { headers: { [ORG_HEADER_NAME]: "org-1", [TEAM_HEADER_NAME]: "" } },
     );
     expect(onSuccess).toHaveBeenCalledExactlyOnceWith({
       id: "connected-credential",
