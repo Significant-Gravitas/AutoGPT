@@ -974,7 +974,7 @@ async def get_waiting_review_ids_for_execution(
     graph_exec_id: str, user_id: str
 ) -> list[str]:
     """The node execution ids of one graph execution's waiting reviews."""
-    rows = await _WaitingReviewId.prisma().find_many(
+    rows = await _WaitingReviewID.prisma().find_many(
         where={
             "graphExecId": graph_exec_id,
             "userId": user_id,
@@ -1005,7 +1005,7 @@ async def get_waiting_card_chat(node_exec_ids: list[str], user_id: str) -> str |
     )
 
 
-class _WaitingReviewId(BasePendingHumanReview):
+class _WaitingReviewID(BasePendingHumanReview):
     """Prisma selects only the declared fields, so `payload` is never read."""
 
     nodeExecId: str

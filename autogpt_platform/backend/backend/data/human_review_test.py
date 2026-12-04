@@ -9,7 +9,7 @@ from backend.api.features.experts.spend_approval import spend_review_id
 from backend.copilot.constants import step_card_id
 from backend.data.human_review import (
     _CardChat,
-    _WaitingReviewId,
+    _WaitingReviewID,
     cancel_pending_reviews_for_execution,
     get_or_create_human_review,
     get_pending_reviews_for_execution,
@@ -570,7 +570,7 @@ async def test_a_stopped_run_reads_its_waiting_reviews_by_id_alone(
     # hold the payloads, are updated and deleted but never read.
     ids = Mock(spec_set=["find_many"])
     ids.find_many = AsyncMock(return_value=[Mock(nodeExecId="node-exec-1")])
-    mocker.patch.object(_WaitingReviewId, "prisma", return_value=ids)
+    mocker.patch.object(_WaitingReviewID, "prisma", return_value=ids)
     rows = Mock(spec_set=["update_many", "delete_many"])
     rows.update_many = AsyncMock(return_value=1)
     rows.delete_many = AsyncMock(return_value=1)
@@ -583,7 +583,7 @@ async def test_a_stopped_run_reads_its_waiting_reviews_by_id_alone(
 
     assert await cancel_pending_reviews_for_execution("ge-1", "u1") == 1
 
-    assert set(_WaitingReviewId.model_fields) == {"nodeExecId"}
+    assert set(_WaitingReviewID.model_fields) == {"nodeExecId"}
     assert ids.find_many.await_args.kwargs["where"] == {
         "graphExecId": "ge-1",
         "userId": "u1",
