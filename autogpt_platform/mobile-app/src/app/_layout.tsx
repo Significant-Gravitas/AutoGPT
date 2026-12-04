@@ -1,4 +1,5 @@
 import "@/polyfills";
+import "@/features/push/pushSetup";
 
 import { QueryClientProvider } from "@tanstack/react-query";
 import {

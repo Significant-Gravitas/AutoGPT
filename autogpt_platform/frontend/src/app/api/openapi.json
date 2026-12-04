@@ -16542,6 +16542,68 @@
         }
       }
     },
+    "/api/push/devices": {
+      "delete": {
+        "tags": ["push"],
+        "summary": "Stop push notifications to a phone",
+        "operationId": "deletePushStop push notifications to a phone",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobilePushDeviceRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      },
+      "post": {
+        "tags": ["push"],
+        "summary": "Register the signed-in phone for push notifications",
+        "operationId": "postPushRegister the signed-in phone for push notifications",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobilePushDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/push/subscribe": {
       "post": {
         "tags": ["push"],
@@ -33460,6 +33522,49 @@
         "type": "object",
         "required": ["tenant_id", "account_id", "account_type"],
         "title": "MicrosoftIdentity"
+      },
+      "MobilePushDeviceRemoveRequest": {
+        "properties": {
+          "expo_push_token": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^Expo(nent)?PushToken\\[[A-Za-z0-9_-]{10,200}\\]$",
+            "title": "Expo Push Token"
+          }
+        },
+        "type": "object",
+        "required": ["expo_push_token"],
+        "title": "MobilePushDeviceRemoveRequest"
+      },
+      "MobilePushDeviceRequest": {
+        "properties": {
+          "expo_push_token": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^Expo(nent)?PushToken\\[[A-Za-z0-9_-]{10,200}\\]$",
+            "title": "Expo Push Token"
+          },
+          "platform": {
+            "type": "string",
+            "enum": ["ios", "android"],
+            "title": "Platform"
+          },
+          "app_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "App Version"
+          },
+          "show_previews": {
+            "type": "boolean",
+            "title": "Show Previews",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": ["expo_push_token", "platform"],
+        "title": "MobilePushDeviceRequest"
       },
       "ModelInfo": {
         "properties": {
