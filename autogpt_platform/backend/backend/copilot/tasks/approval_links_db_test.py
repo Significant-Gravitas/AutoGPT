@@ -12,9 +12,15 @@ from backend.copilot.gate.headline import Headline
 from backend.copilot.gate.review import HELD_GENERATION, GateReviewPayload, Subject
 from backend.copilot.tasks import keeper
 from backend.copilot.tasks.approvals import approval_group_key
-from backend.copilot.tasks.chat_rows_fixtures import at, call_row, tool_row, user_row
+from backend.copilot.tasks.chat_rows_fixtures import (
+    at,
+    call_row,
+    save_rows,
+    tool_row,
+    user_row,
+)
 from backend.copilot.tasks.keeper import keep_tasks_after_turn
-from backend.copilot.tasks.keeper_db_test import _ended, _save, _turn
+from backend.copilot.tasks.keeper_db_test import _ended, _turn
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_user
 from backend.util.json import SafeJson
@@ -70,7 +76,7 @@ async def _park(user_id: str, chat_id: str, sequence: int, name: str) -> list:
 
 async def test_a_new_approval_in_a_later_turn_never_joins_an_older_group(user_id):
     chat_id = await new_chat(user_id)
-    await _save(
+    await save_rows(
         chat_id,
         [
             user_row(0, "Send the invoices"),
@@ -79,7 +85,7 @@ async def test_a_new_approval_in_a_later_turn_never_joins_an_older_group(user_id
         ],
     )
     await keep_tasks_after_turn(_turn(user_id, chat_id, ended_at=_ended(4)))
-    await _save(
+    await save_rows(
         chat_id,
         [
             user_row(5, "And the late one"),

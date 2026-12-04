@@ -27,8 +27,8 @@ from prisma.types import PendingHumanReviewWhereInput
 from pydantic import BaseModel, ValidationError
 
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
+from backend.copilot.tasks.delegation import works_for_another_chat
 from backend.copilot.tasks.gating import tasks_enabled
-from backend.copilot.tasks.start import works_for_another_chat
 from backend.data import alerts as alerts_db
 from backend.data.db_accessors import chat_db, expert_tasks_db
 from backend.data.expert_task_models import ExpertTask

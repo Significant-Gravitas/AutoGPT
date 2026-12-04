@@ -2,8 +2,9 @@
 task email reads it, turn by turn against the real Postgres: a question
 asked after the person answered the last one is told, a credential request
 is a question too, and a question asked again in turns the person did not
-start, another session's message among them, is told once, as is one an
-approval hid for a while."""
+start, another session's message among them, is told once. The question
+comes before approval cards: a card it hid is told once it is answered,
+unless the email told that card before."""
 
 from collections.abc import AsyncIterator
 
@@ -133,17 +134,70 @@ async def test_a_told_question_an_approval_hid_for_a_while_is_not_told_again(
     assert await emailed(user_id) == []
 
 
-async def test_a_question_an_approval_hid_when_the_email_went_is_told(user_id):
-    """The question and a card in one turn: the email tells the card. Once
-    the card is answered the question shows, and nobody has told it."""
+async def test_a_card_parked_with_the_question_waits_behind_it(user_id):
+    """The question and a card in one turn: the question comes first, so the
+    email tells it. The card's answer coming in asks nothing new: the person
+    still owes the question they were told about."""
     chat_id = await new_chat(user_id)
     asked = [*await question(chat_id, 1, "q1"), *await card(user_id, chat_id, 3, "c1")]
     await turn_ends(user_id, chat_id, 1, [user_row(0, "Plan the trip"), *asked])
-    assert await emailed(user_id) == [ONE]
+    assert await emailed(user_id) == [ANSWER]
 
     await turn_ends(user_id, chat_id, 2, [await approve(chat_id, 5, "c1")])
 
+    assert await emailed(user_id) == []
+
+
+async def test_a_card_the_question_hid_is_told_once_the_question_is_answered(
+    user_id,
+):
+    """The question and a card in one turn: the email tells the question. Once
+    the person answers it the card shows, and nobody has told it."""
+    chat_id = await new_chat(user_id)
+    asked = [*await question(chat_id, 1, "q1"), *await card(user_id, chat_id, 3, "c1")]
+    await turn_ends(user_id, chat_id, 1, [user_row(0, "Plan the trip"), *asked])
     assert await emailed(user_id) == [ANSWER]
+
+    answer = await reply(chat_id, 5, "In May")
+    await turn_ends(user_id, chat_id, 2, [answer, assistant_row(6, "Noted.")])
+
+    assert await emailed(user_id) == [ONE]
+
+
+async def test_a_told_card_a_question_hid_for_a_while_is_not_told_again(user_id):
+    """A told card waits while the Expert asks a question, which comes first
+    and is told; once the person answers it the card shows again. The email
+    told it before."""
+    chat_id = await new_chat(user_id)
+    parked = await card(user_id, chat_id, 1, "c1")
+    await turn_ends(user_id, chat_id, 1, [user_row(0, "Plan the trip"), *parked])
+    assert await emailed(user_id) == [ONE]
+
+    asked = await question(chat_id, 4, "q1")
+    await turn_ends(user_id, chat_id, 2, [user_row(3, "Which dates?"), *asked])
+    assert await emailed(user_id) == [ANSWER]
+
+    await turn_ends(user_id, chat_id, 3, [await reply(chat_id, 6, "In May")])
+
+    assert await emailed(user_id) == []
+
+
+async def test_a_card_a_question_hid_before_any_email_is_told_once_it_shows(
+    user_id,
+):
+    """A card parks, and before any email the Expert asks a question, which
+    comes first: the email tells the question only. Once the person answers
+    it the card shows, and nobody has told it."""
+    chat_id = await new_chat(user_id)
+    parked = await card(user_id, chat_id, 1, "c1")
+    await turn_ends(user_id, chat_id, 1, [user_row(0, "Plan the trip"), *parked])
+    asked = await question(chat_id, 4, "q1")
+    await turn_ends(user_id, chat_id, 2, [user_row(3, "Which dates?"), *asked])
+    assert await emailed(user_id) == [ANSWER]
+
+    await turn_ends(user_id, chat_id, 3, [await reply(chat_id, 6, "In May")])
+
+    assert await emailed(user_id) == [ONE]
 
 
 async def test_a_new_question_after_the_person_answered_is_told(user_id):

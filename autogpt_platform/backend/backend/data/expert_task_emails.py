@@ -6,16 +6,16 @@ have not seen on Home, in a chat that is not archived, not skipped on Home
 since it entered that state, and with no ``email_sent`` event since it entered
 the state. A state is entered at the task's latest ``status_changed`` or
 ``needs_you`` event, or its creation: level 1 logs ``needs_you`` when a task
-starts needing the person and again each time it is asked something new (an
-approval parked, a question asked, another kind of ask), so a new ask has its
-own date and its own quiet period, lookback, skip and email. A change that
-asks nothing new (fewer approvals left), a seen mark or any other write does
-not move it, and is not told again; nor is an ask holding nothing the task's
-latest email did not tell: its cards all answered, or the question that
-email told, back from behind an approval (``_TOLD_BEFORE``). The state key
-is status plus what the task waits on and when its open question was asked,
-or plus the result's summary, as a fingerprint worked out in the query: the
-email is recorded only for the state its worker read, if still current.
+starts needing the person and again each time it is asked something new
+(``copilot/tasks/asks.py``), so a new ask has its own date and its own quiet
+period, lookback, skip and email. A change that asks nothing new (fewer
+approvals left), a seen mark or any other write does not move it, and is not
+told again; nor is an ask holding nothing an email did not tell: every card
+it shows that still waits was shown when an email went, or the question the
+latest email told. The state key is status plus what the task waits on and
+when its open question was asked, or plus the result's summary, as a
+fingerprint worked out in the query (``expert_task_email_sql``): the email is
+recorded only for the state its worker read, if still current.
 
 An account is due when its newest candidate entered its state a quiet period
 ago, or its oldest one has waited past the quiet period plus the longest wait:
@@ -33,92 +33,9 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel
 
 from backend.data.db import query_raw_with_schema, transaction
+from backend.data.expert_task_email_sql import DUE, EMAIL_SENT, LOCK, USERS
 from backend.data.expert_task_models import ExpertTaskResult
 from backend.util.json import SafeJson
-
-EMAIL_SENT = "email_sent"
-# The events a task enters a state with: a new status, or a new ask while it
-# needs the person (level 1 logs ``needs_you`` with each).
-_ENTERED = "('status_changed', 'needs_you')"
-
-_AT = "::timestamptz AT TIME ZONE 'UTC'"
-# The chat's open question, by when it was asked: asking again, or anew, moves
-# it; an approval hiding it does not.
-_QUESTION_AT = "s.metadata->'pending_question'->>'asked_at'"
-_STATE_KEY = f"""md5(t.status::text || ':' || CASE WHEN t.status = 'NEEDS_YOU'
-    THEN coalesce(t."waitingOn", '') || ':' || coalesce({_QUESTION_AT}, '')
-    ELSE coalesce(t.result->>'summary', '') END)"""
-
-# Nothing new since the task's latest email: no card an ask since then was
-# opened for still waits, and the latest ask was opened for cards (so every
-# card left waited when that email went), or the task waits on the very
-# question that email told.
-_TOLD_BEFORE = f"""coalesce((
-  SELECT NOT EXISTS (
-      SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" ask
-      CROSS JOIN LATERAL jsonb_array_elements_text(
-        CASE WHEN jsonb_typeof(ask.data->'review_ids') = 'array'
-        THEN ask.data->'review_ids' ELSE '[]'::jsonb END) AS card(review_id)
-      JOIN {{schema_prefix}}"PendingHumanReview" r
-        ON r."nodeExecId" = card.review_id
-      WHERE ask."taskId" = t.id AND ask.kind = 'needs_you' AND ask.seq > sent.seq
-        AND r."userId" = t."userId" AND r.status = 'WAITING')
-    AND ((jsonb_typeof(latest.data->'review_ids') = 'array'
-        AND latest.data->'review_ids' <> '[]'::jsonb)
-      OR (t.status = 'NEEDS_YOU' AND {_QUESTION_AT} IS NOT NULL
-        AND {_STATE_KEY} = sent.data->>'state_key'))
-  FROM {{schema_prefix}}"ExpertTaskEvent" sent
-  JOIN {{schema_prefix}}"ExpertTaskEvent" latest
-    ON latest."taskId" = t.id AND latest.seq = entry.seq
-  WHERE sent."taskId" = t.id AND sent.kind = '{EMAIL_SENT}'
-  ORDER BY sent.seq DESC LIMIT 1
-), false)"""
-
-# $1 entered_after. The updatedAt bound only narrows the read through the
-# (status, updatedAt) index: entering a state is a write, so it is never later.
-_CANDIDATES = f"""
-SELECT t.id AS task_id, t."userId" AS user_id, t."sessionId" AS session_id,
-  t.title, t.status::text AS status, x.name AS expert_name,
-  t."waitingOn" AS waiting_on,
-  CASE WHEN jsonb_typeof(t.result) = 'object' THEN t.result::text END AS result,
-  entry.at AS entered_at, {_STATE_KEY} AS state_key
-FROM {{schema_prefix}}"ExpertTask" t
-JOIN {{schema_prefix}}"ChatSession" s ON s.id = t."sessionId"
-LEFT JOIN {{schema_prefix}}"Expert" x ON x.id = t."expertId"
-CROSS JOIN LATERAL (
-  SELECT coalesce(max(c."createdAt"), t."createdAt") AS at,
-    coalesce(max(c.seq), 0) AS seq
-  FROM {{schema_prefix}}"ExpertTaskEvent" c
-  WHERE c."taskId" = t.id AND c.kind IN {_ENTERED}
-) entry
-WHERE t.status IN ('NEEDS_YOU', 'DONE')
-  AND t."updatedAt" > ($1{_AT}) AND entry.at > ($1{_AT})
-  AND s."archivedAt" IS NULL
-  AND (t.status = 'NEEDS_YOU' OR (jsonb_typeof(t.result) = 'object'
-    AND (t."seenAt" IS NULL OR t."seenAt" < entry.at)))
-  AND (t."skippedAt" IS NULL OR t."skippedAt" < entry.at)
-  AND NOT EXISTS (
-    SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" e
-    WHERE e."taskId" = t.id AND e.kind = '{EMAIL_SENT}' AND e.seq > entry.seq
-  )
-  AND NOT {_TOLD_BEFORE}"""
-
-# $2 quiet_before, $3 waited_before, over one account's candidates.
-_ACCOUNT_DUE = f"max(entered_at) <= ($2{_AT}) OR min(entered_at) <= ($3{_AT})"
-
-_USERS = f"""WITH candidates AS ({_CANDIDATES} AND t."userId" > $4)
-SELECT user_id FROM candidates GROUP BY user_id HAVING {_ACCOUNT_DUE}
-ORDER BY user_id LIMIT $5"""
-
-_DUE = f"""WITH candidates AS ({_CANDIDATES} AND t."userId" = $4
-  AND ($5::jsonb IS NULL OR t.id IN (SELECT jsonb_array_elements_text($5::jsonb))))
-SELECT * FROM candidates
-WHERE EXISTS (SELECT 1 FROM candidates GROUP BY user_id HAVING {_ACCOUNT_DUE})
-ORDER BY entered_at, task_id"""
-
-_LOCK = """SELECT id FROM {schema_prefix}"ExpertTask"
-WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb)) AND "userId" = $2
-ORDER BY id FOR UPDATE"""
 
 
 class TaskEmailWindow(BaseModel):
@@ -179,7 +96,7 @@ async def list_task_email_users(
 ) -> list[str]:
     """One page of the accounts whose task email is due, by id."""
     rows = await query_raw_with_schema(
-        _USERS, *_params(window), after_user_id or "", limit, model=_UserRow
+        USERS, *_params(window), after_user_id or "", limit, model=_UserRow
     )
     return [row.user_id for row in rows]
 
@@ -209,7 +126,7 @@ async def record_task_emails_sent(
     ids = sorted({s.task_id for s in sent})
     wanted = {(s.task_id, s.state_key) for s in sent}
     async with transaction() as tx:
-        await query_raw_with_schema(_LOCK, json.dumps(ids), user_id, client=tx)
+        await query_raw_with_schema(LOCK, json.dumps(ids), user_id, client=tx)
         current = await _due_rows(user_id, window, ids=ids, client=tx)
         told = [row for row in current if (row.task_id, row.state_key) in wanted]
         if told:
@@ -241,7 +158,7 @@ async def _due_rows(
     client: Prisma | None = None,
 ) -> list[TaskEmailDue]:
     rows = await query_raw_with_schema(
-        _DUE,
+        DUE,
         *_params(window),
         user_id,
         None if ids is None else json.dumps(ids),

@@ -22,13 +22,9 @@ With nothing new in the chat, nothing changes: a second run of the same turn
 writes nothing. Steps take the Expert's to-do ticks forward only. An open
 task's standing line is always the plain one for its record as decided
 (``words.fallback_standing``), from its first turn on, so a card never shows
-a line from before a change; a closed task has none.
-
-Entering a status logs ``status_changed``; a task that needs the person and
-is asked something new logs ``needs_you`` again, so the new ask has a date
-too: an approval parked this run (saved with its review ids), a question
-asked in a run the person wrote in, or another kind of ask. Fewer approvals
-left to answer asks nothing new and logs nothing.
+a line from before a change; a closed task has none. Entering a status logs
+``status_changed``; a task that still needs the person and is asked
+something new logs ``needs_you`` again (``asks``).
 """
 
 from collections.abc import Sequence
@@ -38,7 +34,17 @@ from typing import Any
 from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field
 
-from backend.copilot.tasks.facts import HeldAnswer, RowFacts, TaskFacts
+from backend.copilot.tasks.asks import (
+    APPROVAL_ASK,
+    PAUSED,
+    QUESTION,
+    QUESTION_ASK,
+    SIGN_IN,
+    ask_cards,
+    asked_anew,
+)
+from backend.copilot.tasks.facts import HeldAnswer, TaskFacts
+from backend.copilot.tasks.outcomes import link_state, result_after
 from backend.copilot.tasks.signals import merge_steps
 from backend.copilot.tasks.words import fallback_standing
 from backend.data.expert_task_models import (
@@ -51,9 +57,6 @@ from backend.data.expert_task_models import (
 )
 
 S = ExpertTaskStatus
-PAUSED = "Paused. Pick it up in chat."
-QUESTION = "Your answer"
-SIGN_IN = "You to connect an account"
 # The event a status writes besides ``status_changed``.
 _ENTERED: dict[ExpertTaskStatus, ExpertTaskEventKind] = {
     S.NEEDS_YOU: "needs_you",
@@ -100,7 +103,7 @@ def derive(facts: TaskFacts) -> Level1Decision | None:
         if rows.latest_todo is not None
         else list(facts.steps)
     )
-    result = _result(facts.result, rows)
+    result = result_after(facts.result, rows)
     status, reason, waiting_on = _status(facts, steps, result)
     if status == S.STUCK:
         steps = [
@@ -161,7 +164,7 @@ def task_changes(
 def link_states(decision: Level1Decision) -> list[LinkState]:
     return [
         LinkState(
-            review_id=a.review_id, tool_call_id=a.tool_call_id, state=_link_state(a)
+            review_id=a.review_id, tool_call_id=a.tool_call_id, state=link_state(a)
         )
         for a in decision.answered
         if a.review_id
@@ -172,12 +175,12 @@ def _status(
     facts: TaskFacts, steps: Sequence[ExpertTaskStep], result: ExpertTaskResult | None
 ) -> tuple[ExpertTaskStatus, str, str | None]:
     to_check = result.to_check if result is not None else 0
-    failed = any(_link_state(a) == "failed" for a in facts.rows.held)
+    failed = any(link_state(a) == "failed" for a in facts.rows.held)
     if facts.question_open:
-        return S.NEEDS_YOU, "question", QUESTION
+        return S.NEEDS_YOU, QUESTION_ASK, QUESTION
     if facts.waiting_approvals:
         n = facts.waiting_approvals
-        return S.NEEDS_YOU, "approval", f"Your OK on {n} action{'s' * (n != 1)}"
+        return S.NEEDS_YOU, APPROVAL_ASK, f"Your OK on {n} action{'s' * (n != 1)}"
     if facts.rows.sign_in_needed:
         return S.NEEDS_YOU, "sign_in", SIGN_IN
     if to_check:
@@ -238,7 +241,11 @@ def _status_events(
     now: datetime,
 ) -> list[ExpertTaskEventDraft]:
     if decision.status == facts.status:
-        return _new_ask_events(facts, decision, turn_id)
+        if decision.status != S.NEEDS_YOU or not asked_anew(
+            facts, decision.reason, decision.waiting_on
+        ):
+            return []
+        return [_asked_event("needs_you", facts, decision, turn_id)]
     fields["status"] = decision.status
     if decision.status in _CLOSED:
         fields["finished_at"] = now
@@ -255,86 +262,22 @@ def _status_events(
     ]
     entered = _ENTERED.get(decision.status)
     if entered is not None:
-        events.append(
-            _event(
-                entered,
-                turn_id,
-                waiting_on=decision.waiting_on,
-                review_ids=_cards(facts, decision),
-            )
-        )
+        events.append(_asked_event(entered, facts, decision, turn_id))
     return events
 
 
-def _new_ask_events(
-    facts: TaskFacts, decision: Level1Decision, turn_id: str | None
-) -> list[ExpertTaskEventDraft]:
-    """A task that still needs the person and is asked something new is
-    logged as needing them again: the event dates the new ask, as entering
-    the status dates the first one."""
-    if decision.status != S.NEEDS_YOU or not _asked_anew(facts, decision):
-        return []
-    return [
-        _event(
-            "needs_you",
-            turn_id,
-            waiting_on=decision.waiting_on,
-            review_ids=_cards(facts, decision),
-        )
-    ]
-
-
-def _asked_anew(facts: TaskFacts, decision: Level1Decision) -> bool:
-    """Whether the ask holds something the one before did not. Approvals
-    come first, so one waiting now that was not parked this run was waiting
-    before: fewer left is not new. A question is new when asked in a run the
-    person wrote in, or when the ask before was not a question (an approval
-    hid it until now). Any other ask, when its words change."""
-    if decision.reason == "approval":
-        return facts.new_approvals > 0
-    if decision.reason == "question":
-        return facts.rows.question_asked or facts.waiting_on != QUESTION
-    return decision.waiting_on != facts.waiting_on
-
-
-def _cards(facts: TaskFacts, decision: Level1Decision) -> list[str] | None:
-    """The approval cards an ask is opened for, saved on its ``needs_you``:
-    once none of them waits and the task is back where its last email left
-    it, Otto's email does not tell the ask."""
-    if decision.reason != "approval" or not facts.new_review_ids:
-        return None
-    return facts.new_review_ids
-
-
-def _result(before: ExpertTaskResult | None, rows: RowFacts) -> ExpertTaskResult | None:
-    wrote = rows.customer_wrote_at
-    checked = wrote is not None and before is not None and before.to_check > 0
-    if not rows.held and not rows.files and not checked:
-        return before
-    result = (before or ExpertTaskResult()).model_copy(deep=True)
-    if wrote is not None:
-        # They wrote after it: they know, and the task no longer waits on it.
-        result.to_check = 0
-    for answer in rows.held:
-        state = _link_state(answer)
-        if state == "approved":
-            result.sent += 1
-        elif state == "failed":
-            result.failed += 1
-        elif state == "rejected":
-            result.not_sent += 1
-        elif state == "unknown":
-            result.unconfirmed += 1
-            result.to_check += wrote is None or answer.sequence > wrote
-    known = {file.id for file in result.files}
-    result.files += [file for file in rows.files if file.id not in known]
-    return result
-
-
-def _link_state(answer: HeldAnswer) -> str:
-    if answer.outcome == "approved" and answer.succeeded is False:
-        return "failed"
-    return answer.outcome
+def _asked_event(
+    kind: ExpertTaskEventKind,
+    facts: TaskFacts,
+    decision: Level1Decision,
+    turn_id: str | None,
+) -> ExpertTaskEventDraft:
+    return _event(
+        kind,
+        turn_id,
+        waiting_on=decision.waiting_on,
+        review_ids=ask_cards(facts, decision.reason),
+    )
 
 
 def _event(

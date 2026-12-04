@@ -91,8 +91,9 @@ class TaskFacts(BaseModel):
     waiting_approvals: int
     new_approvals: int = 0
     """Of the waiting approvals, those parked in this run's rows."""
-    new_review_ids: list[str] = Field(default_factory=list)
-    """Their review ids, which the ask they open is saved with."""
+    waiting_review_ids: list[str] = Field(default_factory=list)
+    """The waiting approvals' review ids, which an ask about them is saved
+    with."""
     scheduled: bool | None
     """None when the check failed: unsure, so it neither sets nor ends it."""
     status: ExpertTaskStatus
@@ -124,7 +125,7 @@ async def gather_facts(
         question_open=read.question_open,
         waiting_approvals=len(waiting),
         new_approvals=len(waiting.intersection(rows.parked)),
-        new_review_ids=sorted(waiting.intersection(rows.parked)),
+        waiting_review_ids=sorted(waiting),
         scheduled=await still_scheduled(task.user_id, task.expert_id, links),
         status=task.status,
         steps=task.steps,

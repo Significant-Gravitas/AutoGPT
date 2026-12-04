@@ -13,6 +13,7 @@ from prisma.models import ChatSession, PendingHumanReview
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks.chat_rows_fixtures import (
     BASE_TIME,
+    TURN_ENDED,
     at,
     call_row,
     held_result,
@@ -122,6 +123,7 @@ async def turn_ends(
             session_id=chat_id,
             turn_id=f"turn-{turn}",
             started_at=BASE_TIME,
+            ended_at=TURN_ENDED,
             outcome="completed",
             scheduled=scheduled,
         )
