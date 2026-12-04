@@ -83,6 +83,8 @@ EXPECTED_ROSTER_ROUTINES: set[tuple[str, str]] = {
     ("Sofia", "evening-interview-prep"),
     ("Sofia", "urgent-thread-check"),
     ("Sofia", "weekly-pipeline-review"),
+    ("Wes", "site-health-weekly"),
+    ("Wes", "site-upkeep-monthly"),
     ("Zara", "competitor-brief"),
     ("Zara", "launch-readiness-check"),
     ("Zara", "weekly-gtm-scorecard"),
