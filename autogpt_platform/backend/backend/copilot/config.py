@@ -1624,6 +1624,64 @@ class ChatConfig(BaseSettings):
         "speech at ~750 chars/min is the estimate behind this default.",
     )
 
+    # --- Task keeper (``copilot/tasks``; runs only with tasks on) ---
+    task_keeper_jev_enabled: bool = Field(
+        default=True,
+        description="Level 2 of the task keeper: Jev's typed checks after each "
+        "turn. Also off without ``TYPESAFE_API_KEY``.",
+    )
+    task_keeper_llm_enabled: bool = Field(
+        default=True,
+        description="Level 3 of the task keeper: a small model writes a task's "
+        "title, where it stands and its result. Off uses plain fallbacks.",
+    )
+    task_keeper_timeout_s: float = Field(
+        default=20.0,
+        gt=0,
+        description="Hard limit on one keeper run after a turn; past it the "
+        "run stops and the task keeps its last saved state.",
+    )
+    task_keeper_packet_max_bytes: int = Field(
+        default=12_000,
+        ge=1_000,
+        description="Total size cap on what the keeper reads about one task.",
+    )
+    task_keeper_step_window: int = Field(
+        default=6,
+        ge=1,
+        description="Steps after the current one the keeper reads.",
+    )
+    task_keeper_message_count: int = Field(
+        default=4,
+        ge=1,
+        description="Latest chat messages the keeper reads per task.",
+    )
+    task_keeper_message_max_chars: int = Field(
+        default=600,
+        ge=50,
+        description="Each message the keeper reads is cut to this length.",
+    )
+    task_keeper_action_max_chars: int = Field(
+        default=160,
+        ge=20,
+        description="Each line about a tool call the keeper reads is cut to this.",
+    )
+    task_keeper_jev_timeout_s: float = Field(
+        default=2.0,
+        gt=0,
+        description="Timeout for the keeper's one Jev call; expiry changes nothing.",
+    )
+    task_keeper_jev_min_probability: float = Field(
+        default=0.6,
+        gt=0,
+        lt=1,
+        description="Jev answers below this probability read as unsure.",
+    )
+    task_keeper_jev_model: str | None = Field(
+        default=None,
+        description="Jev version for the keeper; unset uses ``gate_jev_model``.",
+    )
+
     # Prompt paths for different contexts
     PROMPT_PATHS: dict[str, str] = {
         "default": "prompts/chat_system.md",
