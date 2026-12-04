@@ -52,6 +52,8 @@ export function useSelectedScheduleActions({
         await refetchSchedulesAfterDelete({
           queryClient,
           graphID: agent.graph_id,
+          organizationId: agent.organization_id ?? null,
+          teamId: agent.team_id ?? null,
           deletedScheduleID,
         });
 

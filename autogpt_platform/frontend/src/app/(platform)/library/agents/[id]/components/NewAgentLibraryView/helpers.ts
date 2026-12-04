@@ -102,10 +102,14 @@ export async function refetchPresets(args: {
 export async function refetchSchedulesAfterDelete(args: {
   queryClient: QueryClient;
   graphID: string;
+  organizationId: string | null;
+  teamId: string | null;
   deletedScheduleID: string;
 }) {
-  const queryKey = getGetV1ListExecutionSchedulesForAGraphQueryKey(
-    args.graphID,
+  const queryKey = getTeamScopedQueryKey(
+    getGetV1ListExecutionSchedulesForAGraphQueryKey(args.graphID),
+    args.organizationId,
+    args.teamId,
   );
   await args.queryClient.refetchQueries({ queryKey });
   const list =
