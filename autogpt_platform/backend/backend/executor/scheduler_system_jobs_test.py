@@ -100,6 +100,13 @@ def test_a_start_replaces_a_stored_job_whose_function_has_moved(
         assert service.scheduler.get_job(job_id).func_ref == declared
 
 
+# Registration replaces by id, so a repeated id drops the earlier job silently.
+def test_declared_system_job_ids_are_unique():
+    config = scheduler_module.config
+    ids = [job.id for source in SYSTEM_JOBS for job in source(config)]
+    assert [job_id for job_id in ids if ids.count(job_id) > 1] == []
+
+
 def _point_stored_job_at(database, job_id: str, func_ref: str) -> None:
     """What a deploy that moved the job's function leaves in the jobstore."""
     with sqlite3.connect(database) as db:
