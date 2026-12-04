@@ -58,7 +58,7 @@ const TWO_TURN_TEST_TIMEOUT = 150_000;
 const REDO_CHECK_TIMEOUT = 5_000;
 
 test.describe("copilot connect card journey", () => {
-  // Each test sends a message as the card's turn ends, which the queue can refuse.
+  // The card sends its follow-up as Otto's turn ends, which the queue can refuse.
   test.use({ expectedResponses: [FOLLOW_UP_REFUSED_AS_TURN_ENDS] });
   test.beforeAll(requireScriptedModel);
 
@@ -215,6 +215,12 @@ test.describe("copilot connect card journey", () => {
       }
     },
   );
+});
+
+test.describe("copilot connect card journey, cancelled", () => {
+  // The card sends nothing, and the next message goes once the chat has
+  // settled, so a 409 from the queue stays unexpected here.
+  test.beforeAll(requireScriptedModel);
 
   test("cancelling the key on the card saves nothing and sends nothing: the chat stays where Otto said it needs the key, nothing is left running, and the next message is answered", async ({
     page,
