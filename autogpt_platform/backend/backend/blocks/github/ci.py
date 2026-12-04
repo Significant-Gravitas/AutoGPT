@@ -133,7 +133,7 @@ class GithubGetCIResultsBlock(Block):
             description=f"The first {MAX_MATCHED_LINES:,} lines matching the search pattern across all checks, each line and context line cut to {MAX_MATCHED_LINE_LENGTH:,} characters"
         )
         truncated: bool = SchemaField(
-            description="Whether a cap cut the search result: more lines matched than it returns, or a returned line or context line was cut short"
+            description="Whether a cap cut the search result, or may have: more lines matched than it returns, a returned line or context line was cut short, or the search ran out of time past the match cap before it could tell. A search that runs out of time before the cap fails with an error instead"
         )
         overall_status: str = SchemaField(
             description="Overall CI status (pending, success, failure)"
@@ -307,11 +307,11 @@ class GithubGetCIResultsBlock(Block):
                         }
                     )
         except ValueError:
-            # Out of time looking past the cap: the capped result stands, and no
-            # match past it was seen.
+            # Out of time looking past the cap: more lines may match, so the capped
+            # result stands, flagged as cut.
             if len(matched_lines) < MAX_MATCHED_LINES:
                 raise
-            return matched_lines, truncated
+            return matched_lines, True
 
         return matched_lines, truncated
 
