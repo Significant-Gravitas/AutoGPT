@@ -23,9 +23,12 @@ class BoundedGZipMiddleware(GZipMiddleware):
     compressed, so its status goes out with its first chunk.
 
     An event stream is never compressed either, so its headers go out as soon
-    as the app starts it, whether or not the client takes gzip. Starlette holds
-    any response's headers until its first chunk, and the MCP server's stream
-    for server messages sends nothing until a keep-alive ping 15 s in.
+    as the app starts it, whether or not the client takes gzip. Starlette 0.52
+    holds any response's headers until its first chunk, and the MCP server's
+    stream for server messages sends nothing until a keep-alive ping 15 s in.
+    Starlette 1.10 sends an event stream's headers at once itself, so once the
+    pinned version does, ``_IdentityResponder`` and the event-stream check can
+    go.
     """
 
     def __init__(
