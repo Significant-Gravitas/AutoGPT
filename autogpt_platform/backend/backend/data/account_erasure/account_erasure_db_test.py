@@ -184,10 +184,21 @@ async def _skill_listing(owner_id: str) -> tuple[str, str, str]:
 
 
 async def _list_under_personal_org(user_id: str, version_id: str) -> None:
-    """As the org cutover did: the listing belongs to the personal org, which
-    goes with the account while the listing stays."""
+    """As the org cutover did: the account's agents go to its personal org's
+    default team and the listing to the personal org, which goes with the
+    account while the listing stays. A listing's org is its agent's."""
     org = await prisma.models.Organization.prisma().find_first_or_raise(
         where={"bootstrapUserId": user_id, "isPersonal": True}
+    )
+    team = await prisma.models.Team.prisma().find_first_or_raise(
+        where={"orgId": org.id, "isDefault": True}
+    )
+    await execute_raw_with_schema(
+        'UPDATE {schema_prefix}"AgentGraph" SET "organizationId" = $1, '
+        '"teamId" = $2 WHERE "userId" = $3 AND "organizationId" IS NULL',
+        org.id,
+        team.id,
+        user_id,
     )
     await execute_raw_with_schema(
         'UPDATE {schema_prefix}"StoreListing" SET "owningOrgId" = $1 '

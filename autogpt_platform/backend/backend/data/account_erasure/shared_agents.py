@@ -7,7 +7,9 @@ run it, lists it, or an expert of theirs (or a roster template) installed its
 listing. So is an agent in an org another member is active in, at the org's
 home or in one of its teams: every member of the org (or of the team) can
 open it (`tenancy.visibility_filter`) without a row of their own pointing at
-it. It keeps its org and team. Its own listing alone does not make it shared:
+it. It keeps its org and team, unless that org goes with the account (its
+personal org, say): then it, and its listing, leave the org. Its own listing
+alone does not make it shared:
 closing the account took every listing of its own down, so nobody can add it
 any more.
 
@@ -103,6 +105,20 @@ _TRANSFER_LISTING = """
     UPDATE {schema_prefix}"StoreListing" SET "owningUserId" = $1, "slug" = $2
      WHERE "id" = $3 AND "owningUserId" = $4
 """
+# $1 = the account, $2 = the graphs or listings that go over, $3 = its sole
+# orgs. Those orgs go with the account, so what others still use leaves them:
+# their teams are deleted (a graph's team is ON DELETE RESTRICT), and an org
+# resource's owner must be its member, which the placeholder never is.
+_GRAPHS_LEAVE_SOLE_ORGS = """
+    UPDATE {schema_prefix}"AgentGraph" SET "organizationId" = NULL, "teamId" = NULL
+     WHERE "userId" = $1 AND "id" = ANY($2::text[])
+       AND "organizationId" = ANY($3::text[])
+"""
+_LISTINGS_LEAVE_SOLE_ORGS = """
+    UPDATE {schema_prefix}"StoreListing" SET "owningOrgId" = NULL
+     WHERE "owningUserId" = $1 AND "id" = ANY($2::text[])
+       AND "owningOrgId" = ANY($3::text[])
+"""
 # A submission still waiting for review would otherwise be published under
 # the placeholder after its author asked to be deleted. REJECTED still counts
 # as submitted, so nobody who has that version in their library loses it.
@@ -168,6 +184,21 @@ async def _transfer(subject: Subject) -> None:
     uid = subject.user_id
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
         placeholder_profile = await ensure_deleted_user(tx)
+        if subject.sole_org_ids:
+            await execute_raw_with_schema(
+                _GRAPHS_LEAVE_SOLE_ORGS,
+                uid,
+                subject.shared_graph_ids,
+                subject.sole_org_ids,
+                client=tx,
+            )
+            await execute_raw_with_schema(
+                _LISTINGS_LEAVE_SOLE_ORGS,
+                uid,
+                subject.kept_listing_ids,
+                subject.sole_org_ids,
+                client=tx,
+            )
         await hand_over_graphs(
             subject.shared_graph_ids,
             from_user_id=uid,
