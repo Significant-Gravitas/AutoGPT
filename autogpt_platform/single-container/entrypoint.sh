@@ -108,9 +108,17 @@ configure_environment() {
   )"
   export AUTOGPT_PUBLIC_URL
   log "public URL: ${AUTOGPT_PUBLIC_URL}"
+  # The operator's TRUSTED_PROXIES name the proxies in front of the container.
+  AUTOGPT_TRUSTED_PROXIES="$(
+    "${AUTOGPT_PYTHON}" "${AUTOGPT_ASSET_DIR}/runtime_config.py" \
+      validate-trusted-proxies -- "${TRUSTED_PROXIES:-}"
+  )"
+  [[ -z "${AUTOGPT_TRUSTED_PROXIES}" ]] || \
+    log "proxies in front of the container: ${AUTOGPT_TRUSTED_PROXIES}"
   configure_account_registration
   configure_backend_cors_origin
   write_nginx_public_url_config
+  write_nginx_real_ip_config
 
   export PGDATA=/data/postgres
   export POSTGRES_USER=postgres POSTGRES_DB=postgres
@@ -152,8 +160,8 @@ configure_environment() {
   export NOTIFICATIONMANAGER_HOST=127.0.0.1 PLATFORMLINKINGMANAGER_HOST=127.0.0.1
   export COPILOTEXECUTOR_HOST=127.0.0.1 COPILOTCHATBRIDGE_HOST=127.0.0.1
   export AGENT_API_HOST=127.0.0.1 WEBSOCKET_SERVER_HOST=127.0.0.1
-  # nginx sends the REST server one X-Forwarded-For entry: the client.
-  export TRUSTED_PROXY_COUNT=1
+  # The services' only proxy is the image's nginx, which sends the visitor alone.
+  export TRUSTED_PROXIES=127.0.0.1,::1
   # The persistent backend JSON contains user-tunable product settings, but it
   # must not be able to move or expose appliance services. Environment values
   # have higher Pydantic priority, so pin the fixed internal topology here.
@@ -217,7 +225,25 @@ configure_backend_cors_origin() {
 
 configure_account_registration() {
   normalize_toggle AUTH_ALLOW_NEW_ACCOUNTS true
-  if [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true ]]; then
+  # parseAllowlist (frontend/src/lib/auth/signup-gate.ts) splits the allowlist
+  # on commas and drops entries that JavaScript's trim() empties. Remove commas
+  # and every character trim() strips: ASCII tab, LF, VT, FF, CR and space, and
+  # U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and
+  # U+FEFF, matched by their exact UTF-8 bytes so the result does not depend on
+  # the locale. Anything left is a real entry.
+  local allowlist_entries="${AUTH_SIGNUP_ALLOWLIST:-}" ascii_whitespace=$' \t\n\v\f\r' unicode_whitespace
+  allowlist_entries="${allowlist_entries//[,${ascii_whitespace}]/}"
+  for unicode_whitespace in \
+    $'\xc2\xa0' $'\xe1\x9a\x80' $'\xe2\x80\x80' $'\xe2\x80\x81' $'\xe2\x80\x82' \
+    $'\xe2\x80\x83' $'\xe2\x80\x84' $'\xe2\x80\x85' $'\xe2\x80\x86' $'\xe2\x80\x87' \
+    $'\xe2\x80\x88' $'\xe2\x80\x89' $'\xe2\x80\x8a' $'\xe2\x80\xa8' $'\xe2\x80\xa9' \
+    $'\xe2\x80\xaf' $'\xe2\x81\x9f' $'\xe3\x80\x80' $'\xef\xbb\xbf'; do
+    allowlist_entries="${allowlist_entries//"${unicode_whitespace}"/}"
+  done
+  if [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true && -n "${allowlist_entries}" ]]; then
+    log "account registration is limited to the addresses and domains in AUTH_SIGNUP_ALLOWLIST"
+    log "after signup, run 'docker exec <container> autogpt-admin promote <email>', set AUTH_ALLOW_NEW_ACCOUNTS=false and recreate the container"
+  elif [[ "${AUTH_ALLOW_NEW_ACCOUNTS}" == true ]]; then
     log "WARNING: open account registration is enabled; anyone who can reach the app can sign up"
     log "after creating the intended accounts, set AUTH_ALLOW_NEW_ACCOUNTS=false and recreate the container"
   else
@@ -237,6 +263,27 @@ write_nginx_public_url_config() {
     printf "set \$autogpt_public_host \"%s\";\n" "${public_host}"
     printf "set \$autogpt_public_scheme \"%s\";\n" "${public_scheme}"
   } >"${path}"
+}
+
+write_nginx_real_ip_config() {
+  local path="${AUTOGPT_RUNTIME_DIR}/nginx/real-ip.conf"
+  [[ ! -L "${path}" ]] || fatal "refusing symlink at nginx real IP config"
+  install -m 0600 -o autogpt_proxy -g autogpt_proxy /dev/null "${path}"
+  nginx_real_ip_config >"${path}"
+}
+
+# nginx takes the visitor from X-Forwarded-For only from a listed proxy, walking
+# right to left past listed ones; with none listed, the connecting peer is it.
+nginx_real_ip_config() {
+  local -a proxies
+  local proxy
+  read -r -a proxies <<<"${AUTOGPT_TRUSTED_PROXIES:-}"
+  ((${#proxies[@]} > 0)) || return 0
+  for proxy in "${proxies[@]}"; do
+    printf "set_real_ip_from %s;\n" "${proxy}"
+  done
+  printf "real_ip_header X-Forwarded-For;\n"
+  printf "real_ip_recursive on;\n"
 }
 
 normalize_integer() {

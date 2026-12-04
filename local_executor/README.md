@@ -1,0 +1,668 @@
+# ⚠️ EXPERIMENTAL — AutoGPT Local PC Executor
+
+> **DANGER: experimental software that can read and write local files and,
+> when explicitly enabled, execute unrestricted user-level shell commands on
+> instruction from a cloud LLM.** Do not run on any machine you care about.
+> Do not run as root. `--allowed-root` protects `FILE_*` operations only; it
+> does not sandbox the shell.
+
+> This package lives in the [AutoGPT repository](https://github.com/Significant-Gravitas/AutoGPT/tree/dev/local_executor),
+> next to the platform it connects to. It was developed in
+> `Significant-Gravitas/autogpt-local-executor` until then.
+
+---
+
+## What Is This?
+
+A daemon you install on your local machine that connects it to the [AutoGPT hosted platform](https://platform.agpt.co) as an execution backend — instead of an E2B cloud sandbox.
+
+Once connected, AutoGPT can:
+- Read and write files on your filesystem (jailed to the folder selected for that chat)
+- *(Optional, disabled by default)* Execute shell commands as your user
+  (per-OS shell selection — bash/zsh/pwsh/cmd)
+- *(Optional)* Operate apps on this computer through [cua-driver](https://github.com/trycua/cua): read windows, click, type, fill forms, in the background where it can
+- Hardware access (serial, USB, GPIO) is a design, not a feature yet: see [HARDWARE.md](docs/HARDWARE.md).
+- Local-model routing is disabled scaffolding; it is not a supported chat mode.
+
+Cross-platform: macOS, Windows, Linux (Tier 1); WSL2 + Windows-on-ARM
+(Tier 2). See [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) for the
+support matrix.
+
+## Platform Binding Layer
+
+The platform-side code (WebSocket route, `LocalPCShim`, `ShimConnectionManager`, rollout flags) lives in the AutoGPT monorepo, where it merged with:
+👉 https://github.com/Significant-Gravitas/AutoGPT/pull/13050
+
+## Install (alpha)
+
+Run the command for your operating system, on the computer you want AutoGPT
+to use. Nothing has to be installed first: no Python, no pipx, no Git. Your
+deployment serves the script, and its Local PC setup card (in a new chat's
+folder dialog, while no computer is connected) shows both commands with its
+own address in them.
+
+macOS or Linux:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh
+```
+
+Windows, in PowerShell:
+
+```powershell
+irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
+```
+
+The address is the one you open AutoGPT at. `--proto '=https' --tlsv1.2`
+keeps curl from following a redirect to plain HTTP, and
+`-MaximumRedirection 0` keeps `irm` from following any redirect, which
+Windows PowerShell would follow to plain HTTP too. For a deployment you
+open at this computer's own address over HTTP (`http://localhost:3000`,
+say), curl's two options give way to `--max-redirs 0`, as on the card:
+with them curl refuses that address, and without them it would follow a
+redirect anywhere, so it is told to follow none.
+
+```bash
+curl -fsSL --max-redirs 0 'http://localhost:3000/local-pc/install.sh' | sh
+```
+
+The script does four things:
+
+1. It downloads the shim for this computer from the newest AutoGPT
+   release on GitHub: a folder that holds `autogpt-shim`, a Python of its
+   own and cua-driver for computer use, 33 to 43 MB. Every AutoGPT release
+   has the shim attached to it, built from that release's code.
+2. It checks the download against the SHA-256 the release lists for it
+   (`autogpt-shim-SHA256SUMS`), unpacks it and runs
+   `autogpt-shim --version` from the unpacked copy. A download that
+   doesn't match, or a build that doesn't start on this computer, is
+   removed, and an install that was there stays as it was.
+3. It puts the build in place. On macOS and Linux each build has a folder
+   of its own under `~/.local/share/autogpt-local-executor/standalone/`,
+   named by the start of its SHA-256, and `~/.local/bin/autogpt-shim` is a
+   link to the one in use. On Windows the shim is in
+   `%LOCALAPPDATA%\autogpt-local-executor\autogpt-shim\`.
+4. It makes `autogpt-shim` a command. Where `~/.local/bin` is not on your
+   PATH, it adds one line to your shell's profile (zsh, bash or fish); on
+   Windows it adds the shim's folder to your account's Path. It prints the
+   command's full path, and says whether you need a new terminal. Where
+   you do, it also prints that line: run it in the terminal you are in
+   and you can go on there, whatever a new terminal would read.
+
+It ends by saying what it installed, which is what `autogpt-shim --version`
+prints: the shim's version and, in brackets, the release the build came
+with.
+
+```text
+Installed autogpt-shim 0.0.1.dev0 (autogpt-platform-beta-v0.12.2):
+```
+
+A release's downloads are attached a few minutes after it is published.
+In those minutes the script says that the newest release has no download
+yet, and installs nothing: run the command again shortly. A release from
+before the shim came with releases never gets one, and the script says the
+same of it for as long as it is the newest: [the pipx way](#with-pipx)
+installs the shim meanwhile. A download that gets no answer is given up,
+with a message to check that the computer can reach github.com.
+
+There are builds for macOS (Apple silicon and Intel), for Linux on x86_64
+and ARM with glibc 2.28 or later, and for Windows on x86_64. On any other
+computer (Linux with musl, such as Alpine, or Windows on ARM) the script
+says so and points to [the pipx way](#with-pipx). It also stops, and says
+what to remove, where `~/.local/bin/autogpt-shim` is already there from
+another install, such as one made with pipx.
+
+### The Windows app
+
+On Windows there is a second way, with no command: an app. A platform
+release has `AutoGPTLocalPC-win-x64-Setup.exe` attached, and the newest
+release's is at
+
+```text
+https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/AutoGPTLocalPC-win-x64-Setup.exe
+```
+
+That address answers 404 while the newest release has no Windows files:
+one from before the app came with releases, or one whose build failed.
+
+Open Setup. It installs the app for your account alone, with no
+administrator, in `%LOCALAPPDATA%\AutoGPTLocalPC`, puts **AutoGPT Local
+PC** in the Start menu and in Windows' list of installed apps, and starts
+it. Nothing goes on the desktop. (The app's own dialogs and its icon say
+AutoGPT. Windows lists it under the longer name, which AutoGPT's desktop
+app doesn't have.)
+
+**Setup is not signed.** A browser marks the files it downloads, and
+Windows stops an unsigned one that carries the mark with "Windows protected
+your PC": **More info**, then **Run anyway**, opens it. The list of
+checksums on the release (`autogpt-shim-SHA256SUMS`) gives Setup's SHA-256,
+to hold a download to (`Get-FileHash AutoGPTLocalPC-win-x64-Setup.exe`).
+
+The app is the [tray program](#in-the-tray-windows): an icon by the clock,
+which Windows may keep behind the arrow there. The first time it starts,
+one dialog says so, and what the Start menu calls the app, **Start at
+login** is turned on (the dialog says where to turn it off), and **Sign
+in** opens the browser, as the menu's entry does. Later starts show
+nothing. `autogpt-shim.exe` is in the same folder
+as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
+terminal. It is the same build as the `.zip` the command installs, and
+the two share one sign-in and one connection: use one or the other.
+
+**It keeps itself up to date.** The app looks for a newer version when it
+starts and about every six hours, at the newest platform release's files.
+It fetches one in the background and puts it in place when nothing is
+using this computer: no request under way, and none in the last five
+minutes. The connection says for itself whether that is so, at the moment
+the app asks: it stops only if nothing is using the computer, and from
+that moment takes no new request. Otherwise it goes on as it was, and the
+app asks again a minute later. Until then the menu has **An update is
+ready: install now**, which puts it in place at once, after asking if a
+chat is using the computer. Where it can't go in just then, the app says
+why. Putting it in place stops the connection,
+swaps the app's folder and starts the app again, in a few seconds: this
+computer is still signed in, still paused if it was, and still starts at
+login. A version that was fetched when the app quit goes in at the next
+start. The app never goes back to an older version.
+
+Two things hold an update back:
+
+- **A connection you started another way** (`autogpt-shim start` in a
+  terminal). While it runs, the app puts no update in place by itself,
+  at its start or later. **An update is ready: install now** asks first,
+  and says that the connection will be stopped. On yes it is asked to
+  stop, and the app starts its own connection after the update.
+- **Another program of the app that is still running** from
+  `%LOCALAPPDATA%\AutoGPTLocalPC` (an `autogpt-shim.exe` in a terminal,
+  say). The updater would end it, so the app waits up to 15 seconds for
+  it to end and otherwise leaves the update for later. `tray.log` names
+  the program.
+
+More about updates:
+
+- **What a chat opened stays open.** For an update the app stops its
+  connection and ends, and the new version starts. An app that was opened
+  on this computer for you is left as it is.
+- **What an update is checked against.** The app asks github.com, over
+  https, for the newest release's feed (`releases.win-x64.json`). Before
+  it fetches anything, the app checks the feed's entry for the package:
+  the version is newer than the installed one, the file has the name
+  this app's package of that version has
+  (`AutoGPTLocalPC-<version>-win-x64-full.nupkg`, with no folder or
+  address in it), the SHA-256 is 64 hex digits, and the size is above
+  zero. An entry that is not so is not fetched. Velopack, which installs
+  and updates the app, then asks for that file at the feed's address and
+  holds what arrives to that size and that SHA-256. That is all that is
+  checked. Neither the feed nor the package carries a signature of ours,
+  and the app sets no rule for where a redirect leads: whoever can
+  publish a platform release, or change its files, decides what an
+  installed app becomes.
+- **What a look sends.** A request to github.com for the feed, with the
+  installed version, the app's name and an ID in its address. The ID is a
+  random one that Velopack makes for each install. Nothing of this
+  computer's account, files or chats.
+- **When something goes wrong** (no network, a release with no Windows
+  files, a package that is not the one its feed describes, a full disk)
+  the app shows nothing and tries again at the next look. `tray.log`, in
+  the folder **Open logs** opens, says what happened.
+- An install the command made, or pipx, is not kept up to date this way,
+  and has no entry for it in the menu.
+
+**If AutoGPT doesn't start after an update**, download Setup and open it
+again. It finds the app's folder and asks whether to install over it:
+say yes. This computer's sign-in, its pause, its settings and its logs
+are kept outside that folder, so nothing is lost. An update swaps the
+app's folder in two steps, and one that fails between them leaves no
+program there to start.
+
+For testing, the `update_source` setting (`AUTOGPT_SHIM_UPDATE_SOURCE`, or
+`update_source` in the config file) names another place to look: a
+folder, or an address that starts with `https://`, that holds a
+`releases.win-x64.json` and the package it names. Any other address is
+refused, `http:` with one slash or none after it too; a drive letter
+(`C:\feed`) is a folder. A build made for no release looks nowhere unless
+that setting says where, so that a release never replaces a build
+somebody is trying.
+
+**To remove it**, use Windows' own list: Settings, Apps, Installed apps,
+**AutoGPT Local PC**, Uninstall. That stops the app and takes away its
+folder, its Start menu entry and its start-at-login entry. (Removal ends
+the app at once where it is running, and may close what a chat had opened
+on this computer: choose **Quit** in the menu first to keep those open.)
+It ends this computer's
+sign-in for each AutoGPT address the app was started for: it asks that
+address to end the sign-in, and deletes what this computer keeps of it
+whether or not an answer came. That is your account's one sign-in for
+that address on this computer, so an install the command made, which
+uses the same one, is signed out of that address too. A config file that
+named the address can be gone by then, or changed: the app wrote down
+where each sign-in is kept when it started. (With no network no answer
+comes, and AutoGPT goes on accepting that sign-in until it runs out:
+choose **Sign out** in the menu first to be sure.) It also clears what
+the app kept for itself, such as whether it was paused and whether
+computer use was on, for each address it was started for. What an
+`autogpt-shim` that runs from somewhere else keeps for another address
+(its pause, say) is not the app's, and stays.
+
+Removing the app doesn't stop an `autogpt-shim` that runs from somewhere
+else (one the command or pipx installed). If such a one is refreshing its
+sign-in at that moment, the removal still asks AutoGPT to end the sign-in
+at once. It deletes what this computer keeps of it once that program is
+done, along with what that program stored meanwhile, and waits for that
+for up to 25 seconds in all. Where that is not
+long enough, a sign-in may be left on this computer, and `tray.log` says
+so, with what ends it: stop that program, then run its `autogpt-shim
+revoke`. Its own copy, by its full path where that is not on `PATH` (the
+app's copy went with the app), and with the options that program was
+started with: a bare `revoke` signs out of the default address, which may
+not be the one that sign-in is for
+([Removing it](#removing-it) says how, address by address).
+
+It leaves these on purpose:
+
+| What | Where | To remove it |
+|---|---|---|
+| The logs, the audit log among them | `%LOCALAPPDATA%\autogpt-local-executor\logs` | Delete the folder. |
+| A config file, if you wrote one | `%APPDATA%\autogpt-local-executor\config.toml` | Delete the file. |
+| The value this computer's ID is made from, and what computer use's driver keeps | `%USERPROFILE%\.autogpt-local-executor` | Delete the folder. With it kept, the platform knows the app, installed again, as the same computer. |
+| The audit log's key | Credential Manager, Windows Credentials, among the entries for `autogpt-local-executor`: the one whose user name is `audit_key` | Remove that entry. An entry there whose user name is neither that nor `recording_key` (the next row) is a sign-in the app left alone, for an address it was never started for: deleting it ends nothing at AutoGPT, and leaves nothing here to end it with ([Removing it](#removing-it) says how to end one first). |
+| The key that recordings are kept under, where there is one: recording is a design preview that the app does not turn on | The same place: the entry whose user name is `recording_key` | Remove that entry. |
+| The log of what Setup and the updater did | `%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log` | Delete the file. |
+
+Linux keeps the command. macOS has no app yet.
+
+### Updating
+
+Run the same command again. It installs the newest release's build, and
+changes nothing when that one is already in place and starts. An install
+the command made doesn't update by itself; [the Windows
+app](#the-windows-app) does.
+
+On macOS and Linux a shim that is running keeps the build it was started
+from: restart it to use the new one. The script keeps that build's folder
+and removes the ones before it.
+
+On Windows the new build takes the place of the shim's folder in one step,
+which Windows refuses while a program is running from that folder. Stop
+the shim first (Ctrl+C in the window it runs in, and
+`schtasks /End /TN "\AutoGPT\Shim"` if a scheduled task starts it), then
+run the command. An update that is refused changes nothing.
+
+### Computer use and the other extras
+
+Computer use needs nothing more installed: cua-driver comes inside every
+download. It stays off until you turn it on
+([COMPUTER_USE.md](docs/COMPUTER_USE.md#turning-it-on)).
+
+The package's other extras (`hardware`, `local-llm`) are not in the
+download. They need an install made with pipx, below, with the extra's
+packages added to it: `pipx inject autogpt-local-executor <package>`.
+
+### Another release than the newest
+
+`AUTOGPT_SHIM_INSTALL_RELEASE` installs the build of the release it names,
+by that release's tag, in place of the newest: for an AutoGPT you host
+yourself that runs an earlier release, or to go back a release. It is no
+setting of the shim itself.
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_RELEASE=autogpt-platform-beta-v<version> sh
+```
+
+```powershell
+$env:AUTOGPT_SHIM_INSTALL_RELEASE = 'autogpt-platform-beta-v<version>'; irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
+```
+
+The tags are on the
+[releases page](https://github.com/Significant-Gravitas/AutoGPT/releases).
+A release from before the shim was attached to them has no download, and
+the script says so. In PowerShell the setting stays for the window it was
+set in: `Remove-Item Env:AUTOGPT_SHIM_INSTALL_RELEASE` takes it away
+again, and the command then installs the newest release's build.
+
+### A build that is not released
+
+`AUTOGPT_SHIM_INSTALL_ARCHIVE` installs a build from a file in place of a
+download: the path of an archive that `scripts/build_standalone.py`
+made for this computer, under the name the script gave it
+(`autogpt-shim-<target>.tar.gz`, `.zip` on Windows). The install
+script prints the SHA-256 of what it installed. It takes a file on this
+computer and never an address, and it is no setting of the shim itself.
+Where a release is named as well, the file is what is installed.
+
+```bash
+curl -fsSL --max-redirs 0 'http://localhost:3000/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_ARCHIVE="$PWD/dist/autogpt-shim-<target>.tar.gz" sh
+```
+
+```powershell
+$env:AUTOGPT_SHIM_INSTALL_ARCHIVE = "$PWD\dist\autogpt-shim-windows-x86_64.zip"; irm -MaximumRedirection 0 'http://localhost:3000/local-pc/install.ps1' | iex
+```
+
+### With pipx
+
+The manual way, for a computer the script has no build for, for the
+`hardware` and `local-llm` extras, or if you would rather manage the
+install yourself. It needs Python 3.11 or later,
+[pipx](https://pipx.pypa.io/latest/how-to/install-pipx.html) and Git.
+`<version>` is the platform release your deployment runs. For the hosted
+platform that is the newest on the
+[releases page](https://github.com/Significant-Gravitas/AutoGPT/releases).
+
+```bash
+pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@autogpt-platform-beta-v<version>#subdirectory=local_executor"
+```
+
+A shim of another revision may speak another protocol version than the
+platform, and the two then refuse each other (close code 4426). An install
+made this way has no cua-driver until you add it:
+[COMPUTER_USE.md](docs/COMPUTER_USE.md#turning-it-on) has the command.
+
+An earlier install from the package's former repository
+(`pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"`)
+is of code that is no longer updated there. Remove it with
+`pipx uninstall autogpt-local-executor` before you install again, either
+way, so that `autogpt-shim` names one install.
+
+### Removing it
+
+The Windows app is removed from Windows' own list of installed apps:
+[The Windows app](#the-windows-app) says what that takes and what it
+leaves. The rest of this section is for an install the command or pipx
+made.
+
+`autogpt-shim revoke` signs this computer out of AutoGPT: run it first if
+you won't use the shim here again, while the shim is still installed. It
+signs out of the one AutoGPT its settings name. So run it once for each
+AutoGPT this computer signed in to, with the settings that sign-in was made
+with, which go before the command (`autogpt-shim --platform-url <address>
+revoke`, with the same `--platform-oauth-url` if one was given, or
+`autogpt-shim --config <file> revoke`). Look for `Tokens revoked.` each
+time: where no sign-in is kept for those settings, it says that nothing was
+revoked, and nothing is left to revoke or to delete for them. Go on when
+each has given one of those two answers. A revoke that failed gives
+neither: it keeps its sign-in to be tried again, and the steps after this
+one take away the command that tries it.
+
+`autogpt-shim uninstall` stops the autostart service and removes its entry,
+if you set one up. Stop a shim you started yourself as well. On Windows, if
+you used the tray program, turn **Start at login** off in its menu and
+choose **Quit**: the entry is the tray program's own, which `uninstall`
+leaves, and Windows won't remove a folder a program runs from. Then remove
+the install. One the script made, on macOS and Linux:
+
+```bash
+rm -f ~/.local/bin/autogpt-shim
+rm -rf ~/.local/share/autogpt-local-executor
+```
+
+(`$XDG_DATA_HOME` stands in for `~/.local/share` where it is set.) The line
+the script added to your shell's profile stays. It ends in
+`# Added by the AutoGPT Local PC installer`, and all it does is put
+`~/.local/bin` on your PATH, where other commands of yours may be: remove
+it by hand if you want it gone.
+
+On Windows, in PowerShell:
+
+```powershell
+$folder = "$env:LOCALAPPDATA\autogpt-local-executor"
+Remove-Item -Recurse -Force $folder
+$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+$kept = @($key.GetValue('Path', '', 'DoNotExpandEnvironmentNames') -split ';' | Where-Object { $_ -ne "$folder\autogpt-shim" })
+$key.SetValue('Path', ($kept -join ';'), $key.GetValueKind('Path'))
+$key.Close()
+```
+
+The first two lines remove the shim, and with it the shim's logs, its
+audit log among them: copy the `logs` folder out first if you want to keep
+it. The other four take the shim's folder off your account's Path, and
+leave the rest of it as it was.
+
+One made with pipx: `pipx uninstall autogpt-local-executor`.
+
+Two things stay after any of these, and a later install uses them again:
+
+- `~/.autogpt-local-executor/` (`%USERPROFILE%\.autogpt-local-executor\` on
+  Windows), or the folder `AUTOGPT_SHIM_FALLBACK_DIR` names if you set that,
+  which holds the value this computer's ID is made from. With it
+  kept, the platform knows a reinstalled shim as the same computer. Its
+  `cua-driver/` folder holds what computer use's driver keeps: the
+  profiles of the browsers it opened for an agent, and with them any site
+  that was signed in to there
+  ([COMPUTER_USE.md](docs/COMPUTER_USE.md#if-you-use-cua-driver-yourself)).
+- The audit log's key, in your system's keychain under the name
+  `autogpt-local-executor`. The sign-in is kept under the same name, and
+  `autogpt-shim revoke` is what removes it: without that step it stays too.
+
+To leave nothing behind, delete that folder, and delete what the keychain
+holds under that name with your system's own tool: Keychain Access on macOS,
+Credential Manager on Windows, and on Linux whichever app shows your keyring
+(Passwords and Keys, KWallet Manager). On Windows there can be several
+entries: `autogpt-local-executor`, and one or more whose names end with
+`@autogpt-local-executor`. Which of them holds a sign-in changes as the
+shim writes to them, so delete every one:
+`cmdkey /list | findstr autogpt-local-executor` shows them, and
+`cmdkey /delete:<name>` removes each, `<name>` being what follows
+`target=` in its line.
+
+Deleting a sign-in from the keychain removes this computer's copy of it
+and nothing else: AutoGPT goes on accepting it until it runs out, and
+without the copy there is nothing left here to revoke it with. That is why
+the revokes come first, before the shim is removed: delete an entry only
+when the revoke for its sign-in has answered `Tokens revoked.` One that
+fails keeps the sign-in where it can, so that it can be tried again.
+
+Entries named `access_token` and `refresh_token` are from a release that
+kept one sign-in for every AutoGPT. `revoke` doesn't reach them, and the
+shim never uses or removes them: end that authorization at the AutoGPT it
+was made with before deleting them
+([OAUTH_FLOW.md](docs/OAUTH_FLOW.md#deployment-bound-credentials)).
+
+### Running it
+
+```bash
+# One-time: sign in. With no --platform-url this is the hosted AutoGPT
+# platform (see "Which platform" below).
+autogpt-shim auth
+
+# Keep the paired machine online. This opens an outbound control connection;
+# the platform's new-chat flow lets you browse and select a folder per chat.
+autogpt-shim start
+
+# Whether this computer is connected right now, and if not, why.
+autogpt-shim status
+
+# Close the connection and its chats, and make none until `resume`, across
+# restarts. The daemon keeps running, so `resume` needs nothing started.
+autogpt-shim pause
+autogpt-shim resume
+
+# High-risk capabilities are explicit start-command opt-ins:
+autogpt-shim start --enable-shell
+
+# Compatibility only: connect directly to one pre-existing copilot session.
+# In this legacy mode --allowed-root remains the one session's file jail.
+autogpt-shim \
+  --allowed-root ~/autogpt-workspace \
+  start --session-id "<copilot-session-id>"
+
+# --enable-recording is reserved for the design preview. The daemon currently
+# refuses this flag with EX_CONFIG because capture + interpretation aren't yet
+# safe to expose end to end.
+```
+
+### In the tray (Windows)
+
+On Windows the download holds a second program, `autogpt-tray.exe`, beside
+`autogpt-shim.exe`. It puts an icon in the notification area that shows
+whether this computer is connected, and when a chat is using it, and it
+runs the connection from a menu: no terminal stays open. [The Windows
+app](#the-windows-app) is this program, installed by Setup and started
+from the Start menu, where it is **AutoGPT Local PC**. From the download
+the command unpacked, start it by its path:
+
+```powershell
+& "$env:LOCALAPPDATA\autogpt-local-executor\autogpt-shim\autogpt-tray.exe"
+```
+
+It takes `--config`, `--platform-url` and `--platform-oauth-url`, as
+`autogpt-shim` does, for a platform other than the hosted one. A
+configuration that names one chat's session (`session_id`) is not run
+from the tray, which could neither show nor pause it: the tray program
+says a setting keeps it from starting. Use `autogpt-shim start` for that.
+
+| Icon | Means |
+|---|---|
+| Green disc | Connected. |
+| Grey ring | Not connected: not signed in, connecting, or stopped. The tooltip and the menu's first line say which, and why. |
+| Amber disc with two bars | Paused. |
+| Red disc with a white centre | A chat is using this computer: one of its requests is being handled, or was in the last ten seconds. |
+
+The menu has **Sign in** or **Sign out** (the browser opens, as for
+`autogpt-shim auth`), **Pause** or **Resume**, **Computer use** (asks
+before it is turned on, and starts the connection again with it),
+**Open logs**, **Start at login** and **Quit**. Quit stops the connection
+the tray program started, too, and whatever a chat still had running. An
+app that was opened on this computer for you stays open. The shell stays a
+command-line setting: the menu has no entry for it. Where computer use is
+on in the config file or the environment, its entry is ticked and can't be
+turned off from the menu. Where Setup installed the program, the menu also
+has **An update is ready: install now** while a newer version waits to be
+put in place.
+
+The tray program runs `autogpt-shim start` itself, with no window, and
+starts it again when it exits to be started again. So it is the tray
+program or the autostart service, never both:
+
+- When the tray program starts, it stops and removes a task that
+  `autogpt-shim install` set up, and turns its own **Start at login** on
+  in the task's place. Start at login is an entry of your account's own
+  (Task Manager lists it under Startup apps), which starts the tray
+  program, and with it the connection. A task that was installed for
+  another AutoGPT address (`install` with `--platform-url` or `--config`,
+  for a platform of your own) is not this program's to replace, and stays.
+- While a daemon you started another way has the connection (a terminal's
+  `autogpt-shim start`), the tray program starts none: it shows that
+  daemon's state, and its Pause works on it. Computer use shows what that
+  daemon runs with and can't be changed from the menu, and Quit leaves it
+  running: stop it where you started it.
+- A second `autogpt-tray.exe` does nothing and exits: one runs for an
+  account. `autogpt-tray.exe --quit` asks the one that runs to quit.
+
+To go back to the service, turn Start at login off in the menu, quit, and
+run `autogpt-shim install`. Before [updating](#updating) an install the
+command made, quit the tray program: Windows won't replace a folder a
+program runs from. [Removing it](#removing-it) says what to do first.
+
+macOS and Linux have no tray program yet: run `autogpt-shim start` there,
+or set up the autostart service.
+
+### For development
+
+To run the package from your checkout of this repository, with your changes
+in it, from the repository's root:
+
+```bash
+pipx install --editable ./local_executor
+```
+
+For work on the package itself, `AGENTS.md` beside this file sets up a
+virtual environment with the test tools.
+
+### Which platform
+
+With nothing configured, the shim connects to the hosted AutoGPT platform:
+its backend at `https://backend.agpt.co`, and its sign-in pages at
+`https://platform.agpt.co/auth`. Those are the two URLs the platform's setup
+card passes as `--platform-url` and `--platform-oauth-url`, so the card's
+commands and the bare ones above use the same sign-in.
+
+For a platform you host yourself, give its backend as `--platform-url` (or
+`platform_url` in the config file) to every command. Its sign-in pages are
+taken to be at `<platform-url>/auth`; where the frontend is on another host,
+give their base as `--platform-oauth-url` too. The hosted platform's sign-in
+pages are only ever the default for the hosted backend.
+
+For autostart, run `autogpt-shim install`, enable the generated per-user service,
+and omit `session_id` from the TOML configuration. The service maintains the
+persistent paired-machine connection; selected roots are isolated per chat.
+`autogpt-shim uninstall` stops that service, unregisters it and removes the
+autostart entry; it exits 1, and prints the command to run, if it couldn't
+stop the service (see [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#uninstalling)).
+The service names a config file with `--config` when you passed one or a file
+exists at the default location; otherwise the shim looks at the default
+location itself. `install` refuses a `--config` it can't load, such as one that
+names no file, since the service could never start with it; create the file
+before you install. The service also gets the `--platform-url`,
+`--platform-oauth-url`, `--allowed-root` and `--session-id` you give
+`install`, or, for any you leave out, the `AUTOGPT_SHIM_` variable that sets
+it in `install`'s environment: credentials are kept per deployment, so give
+it the same platform URLs you gave `auth`. The service doesn't get any other
+setting from that environment, so `install` refuses
+`AUTOGPT_SHIM_PLATFORM_WS_URL` and `AUTOGPT_SHIM_OAUTH_CLIENT_ID` there (they
+choose the deployment too; put them in the config file) and names any other
+`AUTOGPT_SHIM_` setting the service won't see.
+
+The platform never sends an arbitrary host path to the shim. Folder navigation
+uses short-lived opaque references issued by the host, and selecting a folder
+produces a machine-signed root grant that can restore that chat after a daemon
+restart. Folder names and canonical paths are visible to the paired platform
+during browsing; file names, file content, sizes, timestamps, and permissions
+are not returned by this control API.
+
+The daemon also fails startup if its tamper-evident audit writer cannot be
+initialized; there is no implicit unaudited mode.
+
+Then on the platform: ask an operator to flip the `local-pc-executor`
+PostHog feature flag for your user. Once on, copilot turns route through
+your shim instead of E2B. Audit log lives at the per-OS path documented
+in [AUDIT_LOG.md](docs/AUDIT_LOG.md); review it with
+`autogpt-shim audit tail` / `verify`.
+
+### Several computers
+
+One account can have a shim on each of several computers. The platform's
+folder dialog lists each connected computer by its `display_name` and its
+operating system. The display name is the computer's hostname unless you
+set another, with `display_name = "Work laptop"` in the config file or
+`AUTOGPT_SHIM_DISPLAY_NAME`; two computers with the same hostname look the
+same in that list until one of them gets a name of its own.
+
+Behind the name, the platform knows each computer by its `machine_id`: a
+UUID the shim derives for itself from the operating system's own
+identifier and a random value that the first `autogpt-shim start` makes
+and keeps in `~/.autogpt-local-executor/machine-id-seed`. Neither of the
+two is sent. The computer keeps its ID across restarts, upgrades and
+reinstalls of the shim for as long as that file is kept. Delete it and the
+platform sees a new computer, and each chat that was bound to the old one
+asks for its computer and folder again. See
+[CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md#machine-id).
+
+### Recording design preview (disabled)
+
+Recording protocol and macOS capture code exist for design/testing, but the
+capture-to-interpretation path is incomplete. The daemon never advertises the
+capability, and setting `enable_recording=true` or passing `--enable-recording`
+fails startup clearly. The intended trust boundary below remains design
+documentation, not a currently enabled product promise.
+
+## Docs
+
+| Doc | Description |
+|-----|-------------|
+| [VISION.md](docs/VISION.md) | Full dream + platform changes needed per capability |
+| [PROTOCOL.md](docs/PROTOCOL.md) | WebSocket message protocol spec |
+| [OAUTH_FLOW.md](docs/OAUTH_FLOW.md) | Auth design (uses AutoGPT's existing OAuth provider) |
+| [SECURITY.md](docs/SECURITY.md) | Threat model and defense layers |
+| [PLATFORM_HOOKS.md](docs/PLATFORM_HOOKS.md) | The platform-side design sketch, and what the platform built |
+| [CROSS_PLATFORM.md](docs/CROSS_PLATFORM.md) | Per-OS support matrix and path-jail strategy |
+| [AUDIT_LOG.md](docs/AUDIT_LOG.md) | Audit log format, HMAC tamper-evidence, CLI |
+| [HARDWARE.md](docs/HARDWARE.md) | Hardware access wire spec (serial / USB / GPIO) |
+| [COMPUTER_USE.md](docs/COMPUTER_USE.md) | Computer use: setup per OS, clipboard, privacy, troubleshooting |
+| [CUA_DRIVER.md](docs/CUA_DRIVER.md) | How the shim runs cua-driver: tool catalog, policy, enforcement, residual risk |
+| [MULTI_MACHINE.md](docs/MULTI_MACHINE.md) | Multi-machine orchestration spec (one session, N shims) |
+| [PRIVACY_MODE.md](docs/PRIVACY_MODE.md) | Privacy mode design proposal — not a current guarantee that files or local-model content stay on the machine |
+| [RELEASE_RUNBOOK.md](docs/RELEASE_RUNBOOK.md) | Operator runbook: releasing the standalone downloads (no Python needed), and the Homebrew / Scoop stubs |
+| [WORKFLOW_RECORDING.md](docs/WORKFLOW_RECORDING.md) | Record a workflow → agent generalizes it into a skill (design draft) |
+
+## Contributing
+
+Issues with `[local-executor]` prefix. PRs welcome — understand this interface will break repeatedly.

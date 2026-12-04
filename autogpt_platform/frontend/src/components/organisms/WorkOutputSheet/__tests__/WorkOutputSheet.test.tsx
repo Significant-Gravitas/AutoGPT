@@ -149,4 +149,33 @@ describe("WorkOutputSheet", () => {
     const link = screen.getByRole("link", { name: "Open run details" });
     expect(link.getAttribute("href")).toBe(baseProps.runLink);
   });
+
+  describe("session replay privacy", () => {
+    const EMAIL = "Quarterly numbers: revenue is down 12%";
+
+    function expectHiddenFromReplay(element: HTMLElement) {
+      expect(element.closest(".ph-no-capture")).not.toBeNull();
+    }
+
+    it("keeps a doc output out of session replays", () => {
+      setOutputs({ result: [EMAIL] });
+      render(<WorkOutputSheet {...baseProps} outputType="doc" />);
+
+      expectHiddenFromReplay(screen.getByText(EMAIL));
+    });
+
+    it("keeps a table output out of session replays", () => {
+      setOutputs({ result: [[{ subject: EMAIL }]] });
+      render(<WorkOutputSheet {...baseProps} outputType="table" />);
+
+      expectHiddenFromReplay(screen.getByText(EMAIL));
+    });
+
+    it("keeps an image output out of session replays", () => {
+      setOutputs({ result: ["https://cdn.example.com/inbox.png"] });
+      render(<WorkOutputSheet {...baseProps} outputType="image" />);
+
+      expectHiddenFromReplay(screen.getByAltText("Weekly Report"));
+    });
+  });
 });

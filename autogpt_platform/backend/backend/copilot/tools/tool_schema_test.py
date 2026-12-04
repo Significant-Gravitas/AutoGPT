@@ -316,14 +316,28 @@ from ._test_data import make_session
 #     dev 7ca3671f6a                              77,726 (89 tools)
 #     + #11220's two arguments        +178        77,904 (89 tools)
 #     + headroom                      +300        78,204
+# render_ui's block schema adds its whole size. Only sessions with
+# copilot-visual-answers on declare it:
+#     dev + render_ui                 +4,402      82,606
 # Raised for request_work_check and flag_mistake, the two tools this PR adds:
 # both open a chat card, so they must be eager. Measured on this branch,
 # 2285c61736 plus this PR (91 tools):
 #     merged tree                                 78,567
 #     + headroom                       +300       78,867
 #     + flag_mistake's reason argument +150       79,017
+# Raised again after merging with dev ac4e888 (2026-11-11): other PRs
+# merged to dev added tool schema content, pushing the total higher.
+# Measured on PR #16677 merged with latest dev:
+#     merged tree                                 83,410
+#     + headroom                       +300       83,710
+# Raised for desktop_browser (SECRT-2652): Otto drives the desktop's Chrome
+# through a fixed action set. It must be eager, since the computer note names
+# it next to start_desktop. Measured on this branch, dev 40072102bf plus the tool:
+#     dev 40072102bf                              83,394 (92 tools)
+#     + desktop_browser                +1,653     85,047 (93 tools)
+#     + headroom                         +300     85,347
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 79_017
+_CHAR_BUDGET = 85_347
 
 
 @pytest.fixture(scope="module")
@@ -542,6 +556,8 @@ def test_total_schema_char_budget() -> None:
 #     dev 7ca3671f6a                              70,062
 #     + #11220's two arguments        +164        70,226
 #     + headroom                      +300        70,526
+# render_ui, in compact separators:
+#     dev + render_ui                 +4,028      74,554
 #
 # Raised for raise_expert's `handoff_title` and `handoff_task` (SECRT-3401),
 # the same two fields hire_expert carries, so a new expert created for a task
@@ -563,8 +579,18 @@ def test_total_schema_char_budget() -> None:
 # where raise_expert's two fields no longer fit under the line above:
 #     merged tree                                 71,391
 #     + headroom                       +300       71,691
+# Raised again after merging with dev ac4e888 (2026-11-11): other PRs
+# merged to dev added tool schema content, pushing the largest session higher.
+# Measured on PR #16677 merged with latest dev:
+#     merged tree                                 75,382
+#     + headroom                       +300       75,682
+# desktop_browser, the same tool as ``_CHAR_BUDGET`` above, is in the largest
+# session (an Otto chat on E2B). Measured on this branch, dev 40072102bf:
+#     dev 40072102bf                              75,370
+#     + desktop_browser                +1,509     76,879
+#     + headroom                         +300     77,179
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 71_691
+_SESSION_WIRE_BUDGET = 77_179
 
 
 def test_largest_declared_session_wire_budget() -> None:

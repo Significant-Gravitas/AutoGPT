@@ -42,6 +42,7 @@ from backend.api.external.middleware import (
     verified_credential,
 )
 from backend.api.external.v2.errors import error_response
+from backend.api.external.v2.mcp_analytics import instrument as instrument_analytics
 from backend.api.external.v2.mcp_calls import (
     check_arguments,
     check_plan,
@@ -50,8 +51,14 @@ from backend.api.external.v2.mcp_calls import (
     input_schema,
     missing_scopes,
 )
+from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_tenancy import check_ids_in_tenant
-from backend.api.external.v2.tenancy import resolve_credential_tenancy
+from backend.api.external.v2.mcp_tool_hints import tool_hints
+from backend.api.external.v2.tenancy import (
+    RESOURCE_PERMISSIONS,
+    resolve_credential_tenancy,
+)
+from backend.api.features.oauth_metadata import oauth_issuer
 from backend.copilot.context import set_execution_context, set_turn_unattended
 from backend.copilot.model import ChatSession
 from backend.copilot.sdk.tool_adapter import _execute_tool_sync
@@ -65,6 +72,7 @@ from backend.data.auth.oauth import (
     is_access_token,
     validate_access_token,
 )
+from backend.data.tenancy import resource_role_refusal
 from backend.util.exceptions import NotAuthorizedError
 from backend.util.settings import Settings
 
@@ -90,6 +98,7 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     "browser_act": "browser state is bound to the chat session",
     "browser_screenshot": "browser state is bound to the chat session",
     "expert_onboarding": "renders the expert intake card in a chat session",
+    "render_ui": "renders visual cards in the copilot UI",
     "request_work_check": "renders a feedback card in a chat session",
     "flag_mistake": "Otto's report on its own mistake in a chat session",
     "consult_teammate": "teammate checks run inside a chat session",
@@ -141,6 +150,7 @@ EXTERNAL_USE_EXCLUSIONS: dict[str, str] = {
     # Security
     "bash_exec": "sandboxed shell on platform infrastructure",
     "start_desktop": "sandboxed desktop on platform infrastructure",
+    "desktop_browser": "drives the sandboxed desktop's browser",
     # Not yet classified for external use
     "pause_schedule": "not yet reviewed for external use",
     "resume_schedule": "not yet reviewed for external use",
@@ -200,7 +210,7 @@ def create_mcp_server() -> FastMCP:
         ),
         token_verifier=ExternalAPITokenVerifier(),
         auth=AuthSettings(
-            issuer_url=AnyHttpUrl(base_url),
+            issuer_url=oauth_issuer(),
             resource_server_url=AnyHttpUrl(f"{base_url}{MCP_RESOURCE_PATH}"),
         ),
         tools=tools,
@@ -216,9 +226,22 @@ def create_mcp_server() -> FastMCP:
     )
 
 
-def create_mcp_app() -> Starlette:
-    """Create the Starlette ASGI app for the MCP server."""
+def create_mcp_app(stack: AsyncExitStack) -> Starlette:
+    """Create the Starlette ASGI app for the MCP server, sending its usage to
+    PostHog when analytics is on; the analytics client closes with `stack`.
+
+    Instrumented before the app is built: the SDK wraps the app factory to
+    follow a client across stateless requests. Analytics that fail to start
+    leave a server without them, rather than an endpoint answering 503.
+    """
     server = create_mcp_server()
+    try:
+        analytics = instrument_analytics(server, current_user=_request_user_id)
+    except Exception:
+        logger.exception("MCP analytics failed to start; serving without them")
+        server, analytics = create_mcp_server(), None
+    if analytics:
+        stack.push_async_callback(analytics.close)
     return server.streamable_http_app()
 
 
@@ -231,10 +254,11 @@ def protected_resource_metadata() -> ProtectedResourceMetadata:
     `WWW-Authenticate` — asks the origin root for it and gets a 404. The root
     app serves this instead; see `WELL_KNOWN_PROTECTED_RESOURCE_PATH`.
     """
-    base_url = _platform_base_url()
     return ProtectedResourceMetadata(
-        resource=AnyHttpUrl(f"{base_url}{MCP_RESOURCE_PATH}"),
-        authorization_servers=[AnyHttpUrl(base_url)],
+        resource=AnyHttpUrl(f"{_platform_base_url()}{MCP_RESOURCE_PATH}"),
+        authorization_servers=[oauth_issuer()],
+        # MCP clients request these; without them a client asks for no scope.
+        scopes_supported=mcp_scopes(),
         resource_name="AutoGPT Platform MCP Server",
     )
 
@@ -265,7 +289,7 @@ class MCPMount:
         """
         async with AsyncExitStack() as stack:
             try:
-                app = create_mcp_app()
+                app = create_mcp_app(stack)
                 await stack.enter_async_context(app.router.lifespan_context(app))
             except Exception:
                 logger.exception("The MCP server failed to start; /mcp answers 503")
@@ -321,6 +345,12 @@ _request_credential: ContextVar[Optional[VerifiedCredential]] = ContextVar(
 )
 
 
+def _request_user_id() -> str | None:
+    """The platform user whose credential the running request carries."""
+    verified = _request_credential.get()
+    return verified.auth.user_id if verified is not None and verified.auth else None
+
+
 # ---------------------------------------------------------------------------
 # Scope-aware FastMCP subclass
 # ---------------------------------------------------------------------------
@@ -353,11 +383,14 @@ class TenantedAccessToken(AccessToken):
     """An MCP access token carrying the tenant its credentials act in.
 
     MCP has no per-request dependency chain, so the tenant is resolved here,
-    once per token verification, instead of by `v2.tenancy`.
+    once per token verification, instead of by `v2.tenancy`. So is the
+    caller's role there: `role_refusal` says why it doesn't cover the
+    tenant's workflows, runs, library and schedules, when it doesn't.
     """
 
     organization_id: str
     team_id: str | None = None
+    role_refusal: str | None = None
 
 
 class ExternalAPITokenVerifier(TokenVerifier):
@@ -401,12 +434,19 @@ class ExternalAPITokenVerifier(TokenVerifier):
             scopes=[s.value for s in auth.scopes],
             organization_id=organization_id,
             team_id=team_id,
+            role_refusal=await resource_role_refusal(
+                auth.user_id, organization_id, team_id
+            ),
         )
 
 
 # ---------------------------------------------------------------------------
 # Tool registration
 # ---------------------------------------------------------------------------
+
+
+# A `context` argument the client didn't send; see `_create_tool_handler`.
+_NOT_SENT: Any = object()
 
 
 def _create_tool_handler(
@@ -417,12 +457,21 @@ def _create_tool_handler(
 
     Before the tool runs, the call is held to the caller's credential: its
     arguments to the advertised schema, its scopes to ``required_scopes`` plus
-    whatever the arguments add, the ids it names to the credential's
-    organization, the caller to an active plan, and a tool that spends platform
-    money to the caller's allowance.
+    whatever the arguments add, the caller's role for a tool that reaches the
+    organization's workflows, runs, library or schedules, the ids it names to
+    the credential's organization, the caller to an active plan, and a tool
+    that spends platform money to the caller's allowance.
     """
+    reaches_resources = acts_on_resources(required_scopes)
 
-    async def handler(ctx: Context, **kwargs: Any) -> str | CallToolResult:
+    async def handler(
+        ctx: Context, context: Any = _NOT_SENT, **kwargs: Any
+    ) -> str | CallToolResult:
+        # `context` is named so the analytics SDK passes it through: it drops a
+        # `context` argument from any tool whose function doesn't take one,
+        # and an argument the tool doesn't advertise is refused, not dropped.
+        if context is not _NOT_SENT:
+            kwargs["context"] = context
         # Raised, not returned: a rejection returned as content is reported to
         # the client as a successful call whose text happens to say "denied".
         access_token = get_access_token()
@@ -434,6 +483,8 @@ def _create_tool_handler(
             tool, required_scopes, kwargs, access_token.scopes
         ):
             raise ToolError(f"Missing required permission(s): {', '.join(missing)}")
+        if reaches_resources and access_token.role_refusal:
+            raise ToolError(access_token.role_refusal)
 
         user_id = access_token.client_id
         await check_ids_in_tenant(
@@ -488,24 +539,32 @@ def _create_tool_handler(
     return handler
 
 
+def acts_on_resources(required_scopes: Sequence[str]) -> bool:
+    """Whether a tool needing these scopes reaches the organization's
+    workflows, runs, library or schedules."""
+    return any(APIKeyPermission(s) in RESOURCE_PERMISSIONS for s in required_scopes)
+
+
 def _mcp_tool(tool: BaseTool, required_perms: Sequence[APIKeyPermission]) -> MCPTool:
     """Build an MCP tool from a Copilot tool.
 
     Constructed directly rather than through `FastMCP.add_tool`, which derives
     the schema from the handler's signature; ours is `**kwargs` and the real
-    schema comes from the Copilot tool.
+    schema comes from the Copilot tool. The title and behaviour hints come
+    from `mcp_tool_hints`.
     """
     required_scopes = [p.value for p in required_perms]
+    hints = tool_hints(tool.name)
     return MCPTool(
         fn=_create_tool_handler(tool, required_scopes),
         name=tool.name,
-        title=None,
+        title=hints.title,
         description=tool.description,
         parameters=input_schema(tool),
         fn_metadata=_PASSTHROUGH_META,
         is_async=True,
         context_kwarg="ctx",
-        annotations=None,
+        annotations=hints,
         meta={META_KEY_REQUIRED_SCOPES: required_scopes},
     )
 

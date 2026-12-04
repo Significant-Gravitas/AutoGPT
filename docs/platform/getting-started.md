@@ -1,3 +1,9 @@
+---
+description: >-
+  Self-host the AutoGPT AI agent platform for free on your own servers or
+  on-premises: one Docker command, your own model API keys.
+---
+
 # Getting Started with AutoGPT: Self-Hosting Guide
 
 ## Introduction
@@ -11,6 +17,9 @@ to do it:
 - **[Manual Setup](#manual-setup)** clones the repository and builds every
   service with Docker Compose. Use it to develop AutoGPT, or to run each
   service in its own container.
+
+To use AutoGPT without hosting it yourself, see the
+[hosted plans and pricing](https://agpt.co/pricing/).
 
 {% hint style="warning" %}
 **DO NOT FOLLOW ANY OUTSIDE TUTORIALS AS THEY WILL LIKELY BE OUT OF DATE**
@@ -173,8 +182,9 @@ To run the platform, follow these steps:
   This copies each `.env.default` to `.env` (for `autogpt_platform`, `backend`
   and `frontend`) and fills in the secrets that `.env.default` deliberately
   leaves blank — `ENCRYPTION_KEY`, `UNSUBSCRIBE_SECRET_KEY`,
-  `INTERNAL_API_KEY`, `BETTER_AUTH_SECRET`, and the passwords of the database,
-  RabbitMQ, Redis and FalkorDB — with values generated for your machine. Those
+  `INTERNAL_API_KEY`, `BAN_RECORD_HASH_KEY`, `BETTER_AUTH_SECRET`, and the
+  passwords of the database, RabbitMQ, Redis and FalkorDB — with values
+  generated for your machine. Those
   files are public, so shipping working values in them would mean every install
   in the world shared one publicly-readable key. It never overwrites an
   existing `.env` or a value you set yourself, and you can then edit the `.env`
@@ -193,6 +203,7 @@ To run the platform, follow these steps:
    docker compose up -d --build
   ```
   This command will start all the necessary backend services defined in the `docker-compose.yml` file in detached mode.
+  Building the frontend image needs more than 8 GiB of memory available to Docker: its build step alone peaks at about 7.5 GiB.
 
 ---
 
@@ -226,7 +237,7 @@ make run-backend
 make run-frontend
 ```
 
-`docker compose up` runs the migrations and the skills catalog publish for you: the `publish_skills` service downloads the public `Significant-Gravitas/skills-catalog` repository after `migrate` finishes, so the Skills Hub and the roster experts are there on first start. It needs network access to GitHub; offline, point `SKILLS_CATALOG_PATH` in `backend/.env` at a local checkout of that repository.
+`docker compose up` runs the migrations and the skills catalog publish for you: the `publish_skills` service publishes the catalog in `autogpt_platform/catalog` after `migrate` finishes, so the Skills Hub and the roster experts are there on first start.
 
 > `make init-env` matters when running the frontend outside Docker: Next.js
 > only reads `.env` (not `.env.default`), and the frontend's embedded auth
@@ -682,8 +693,21 @@ three things changed:
       applies to a *live* cutover, where Supabase kept accepting signups
       while the new stack was already running. It is a re-runnable sweep for
       those stragglers; if you stopped the stack to upgrade, skip it.
+
+      Set `SUPABASE_AUTH_CUTOVER_AT` to when the frontend switched to Better
+      Auth. Use an ISO timestamp with a time zone. Verify that the earlier
+      bulk migration ran with the Postgres session set to UTC. Its stored
+      credential timestamps carry no time zone. If you cannot verify UTC,
+      leave the cutover variable unset. Without a valid cutover timestamp,
+      the sweep copies user records and OAuth identities and skips passwords.
+      If it reports credentials that need review, check the GoTrue auth audit
+      logs privately before resetting those passwords in Better Auth.
+
       ```sh
-      cd frontend && DATABASE_URL=postgresql://postgres:<password>@localhost:5432/postgres npx tsx scripts/migrate-supabase-auth.ts
+      cd frontend
+      DATABASE_URL='postgresql://postgres:<password>@localhost:5432/postgres' \
+        SUPABASE_AUTH_CUTOVER_AT='<actual-cutover-timestamp-with-zone>' \
+        npx tsx scripts/migrate-supabase-auth.ts
       ```
 
 A fresh install (empty database) needs none of this.

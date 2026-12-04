@@ -61,9 +61,6 @@
           "403": {
             "description": "Account deletion isn't available while impersonating a user."
           },
-          "404": {
-            "description": "The self-serve-account-deletion flag is off"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -102,9 +99,6 @@
           "403": {
             "description": "Account deletion isn't available while impersonating a user."
           },
-          "404": {
-            "description": "The self-serve-account-deletion flag is off"
-          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -138,7 +132,7 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "403": {
-            "description": "Account deletion isn't available while impersonating a user."
+            "description": "Account deletion isn't available while impersonating a user. Or the account is banned (`account_banned`)."
           },
           "409": {
             "description": "It's too late to keep this account: its data is being erased. Contact contact@agpt.co if you need help."
@@ -870,19 +864,36 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "schema": { "type": "integer", "default": 100, "title": "Limit" }
+            "schema": {
+              "type": "integer",
+              "maximum": 1000,
+              "minimum": 1,
+              "default": 100,
+              "title": "Limit"
+            }
           },
           {
             "name": "offset",
             "in": "query",
             "required": false,
-            "schema": { "type": "integer", "default": 0, "title": "Offset" }
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
           },
           {
             "name": "hours",
             "in": "query",
             "required": false,
-            "schema": { "type": "integer", "default": 24, "title": "Hours" }
+            "schema": {
+              "type": "integer",
+              "maximum": 8760,
+              "minimum": 1,
+              "default": 24,
+              "title": "Hours"
+            }
           }
         ],
         "responses": {
@@ -3563,6 +3574,54 @@
         }
       }
     },
+    "/api/auth/email/ban-record": {
+      "post": {
+        "tags": ["auth-email"],
+        "summary": "Check whether an address belongs to an erased, banned account",
+        "description": "Asked by sign-up before it creates an account: an address whose banned\naccount was erased can't sign up again while its ban record lasts\n(`account_erasure/ban_record.py`).",
+        "operationId": "checkAuthEmailBanRecord",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthEmailBanRecordRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthEmailBanRecordResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "403": {
+            "description": "Service token is missing the required scope"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": {
+            "description": "Service-token verification is not configured"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/auth/email/send": {
       "post": {
         "tags": ["auth-email"],
@@ -3643,6 +3702,66 @@
           }
         },
         "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/auth/sign-in-connection": {
+      "get": {
+        "tags": ["integrations"],
+        "summary": "The OAuth clients a sign-in must use to bring its connection",
+        "description": "Public, like the client IDs themselves: every sign-in link carries one.",
+        "operationId": "getSignInConnectionClients",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInConnectionClients"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["integrations"],
+        "summary": "Keep the connection a Google or Microsoft sign-in granted",
+        "operationId": "connectFromSignIn",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignInConnectionResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the frontend's sign-in connection token"
+          },
+          "409": {
+            "description": "Login and connections use different OAuth clients"
+          },
+          "422": {
+            "description": "The provider didn't accept the sign-in's tokens"
+          },
+          "501": {
+            "description": "The provider's connections aren't configured"
+          }
+        },
+        "security": [{ "HTTPBearer": [] }]
       }
     },
     "/api/auth/user": {
@@ -4499,6 +4618,7 @@
                       "$ref": "#/components/schemas/ExpertSoulUpdatedResponse"
                     },
                     { "$ref": "#/components/schemas/ExpertOnboardingResponse" },
+                    { "$ref": "#/components/schemas/UIBlocksResponse" },
                     {
                       "$ref": "#/components/schemas/FeedbackPromptToolResponse"
                     }
@@ -4511,11 +4631,85 @@
         }
       }
     },
+    "/api/chat/session-groups": {
+      "get": {
+        "tags": ["v2", "chat", "chat"],
+        "summary": "List Session Groups",
+        "description": "List the user's chats grouped by expert, for the sidebar.\n\nEvery group, Otto's own (``expert_id`` null) included, carries its real\nchat count and at least its ``min_per_group`` newest chats; the newest of\nthe rest fill the list up to ``limit``, so the groups in use show more.\nThe most recently active group comes first. Page further into a group\nwith ``GET /sessions`` and ``expert_id``, or ``autopilot_only`` for\nOtto's.",
+        "operationId": "getV2ListSessionGroups",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "min_per_group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 20,
+              "minimum": 1,
+              "description": "The newest chats every group lists, however old.",
+              "default": 3,
+              "title": "Min Per Group"
+            },
+            "description": "The newest chats every group lists, however old."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "description": "Chats to list in all: the newest beyond each group's minimum fill up to this. The minimums alone can pass it.",
+              "default": 30,
+              "title": "Limit"
+            },
+            "description": "Chats to list in all: the newest beyond each group's minimum fill up to this. The minimums alone can pass it."
+          },
+          {
+            "name": "pinned_separately",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Return pinned chats in `pinned` and leave them out of the groups and their totals.",
+              "default": false,
+              "title": "Pinned Separately"
+            },
+            "description": "Return pinned chats in `pinned` and leave them out of the groups and their totals."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ListSessionGroupsResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/chat/sessions": {
       "get": {
         "tags": ["v2", "chat", "chat"],
         "summary": "List Sessions",
-        "description": "List chat sessions for the authenticated user.\n\nReturns a paginated list of chat sessions belonging to the current user,\nwith pinned sessions first and most-recently-updated as the tiebreaker.\n\nArgs:\n    user_id: The authenticated user's ID.\n    limit: Maximum number of sessions to return (1-100).\n    offset: Number of sessions to skip for pagination.\n    expert_id: Restrict the listing to sessions scoped to this expert.\n    pinned_first: Whether pinned sessions precede strict recency ordering.\n\nReturns:\n    ListSessionsResponse: List of session summaries and total count.",
+        "description": "List chat sessions for the authenticated user.\n\nReturns a paginated list of chat sessions belonging to the current user,\nwith pinned sessions first and most-recently-updated as the tiebreaker.\n\nArgs:\n    user_id: The authenticated user's ID.\n    limit: Maximum number of sessions to return (1-100).\n    offset: Number of sessions to skip for pagination.\n    expert_id: Restrict the listing to sessions scoped to this expert.\n    pinned_first: Whether pinned sessions precede strict recency ordering.\n    autopilot_only: Restrict the listing to sessions with no expert.\n    pinned: Restrict the listing to pinned or to unpinned sessions.\n\nReturns:\n    ListSessionsResponse: List of session summaries and total count.",
         "operationId": "getV2ListSessions",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -4565,6 +4759,29 @@
               "title": "Pinned First"
             },
             "description": "Keep pinned sessions before recent sessions. Set false for strict recency when adopting the latest expert thread."
+          },
+          {
+            "name": "autopilot_only",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "Only Otto's own chats, those with no expert.",
+              "default": false,
+              "title": "Autopilot Only"
+            },
+            "description": "Only Otto's own chats, those with no expert."
+          },
+          {
+            "name": "pinned",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+              "description": "Only pinned (true) or only unpinned (false) chats; both when left out.",
+              "title": "Pinned"
+            },
+            "description": "Only pinned (true) or only unpinned (false) chats; both when left out."
           }
         ],
         "responses": {
@@ -4717,6 +4934,14 @@
           },
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "410": {
+            "description": "The chat was removed when its expert was reset",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChatRemovedResponse" }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -5185,6 +5410,9 @@
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
           "404": { "description": "Session not found or access denied" },
+          "409": {
+            "description": "The chat runs on a Local PC, not in a cloud box"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -5193,7 +5421,9 @@
               }
             }
           },
-          "429": { "description": "Too many sandboxes are running" },
+          "429": {
+            "description": "Usage allowance spent, or too many sandboxes running"
+          },
           "502": { "description": "The desktop could not be started" },
           "503": { "description": "E2B is not configured" }
         }
@@ -5342,9 +5572,21 @@
               }
             }
           },
-          "429": { "description": "Call-frequency cap exceeded" },
+          "429": {
+            "description": "Call-frequency cap exceeded or pending message buffer full",
+            "headers": {
+              "X-Error-Code": {
+                "description": "pending_buffer_full identifies a full pending-message buffer; absent for other limits",
+                "schema": { "type": "string", "enum": ["pending_buffer_full"] }
+              },
+              "Retry-After": {
+                "description": "Seconds to wait before retrying admission",
+                "schema": { "type": "integer", "minimum": 0 }
+              }
+            }
+          },
           "503": {
-            "description": "Chat service degraded (Redis unavailable); client should honour the Retry-After header before retrying."
+            "description": "Chat service degraded (queue state or pending-message history unavailable); client should honour the Retry-After header before retrying."
           }
         }
       }
@@ -5662,10 +5904,20 @@
             }
           },
           "429": {
-            "description": "Cost rate-limit, call-frequency cap, or per-user concurrent-turn limit exceeded"
+            "description": "Cost rate-limit, call-frequency cap, or per-user concurrent-turn limit exceeded, or pending message buffer full",
+            "headers": {
+              "X-Error-Code": {
+                "description": "pending_buffer_full identifies a full pending-message buffer; absent for other limits",
+                "schema": { "type": "string", "enum": ["pending_buffer_full"] }
+              },
+              "Retry-After": {
+                "description": "Seconds to wait before retrying admission",
+                "schema": { "type": "integer", "minimum": 0 }
+              }
+            }
           },
           "503": {
-            "description": "Chat service degraded (Redis unavailable for rate limit or stream registry); client should honour the Retry-After header before retrying."
+            "description": "Chat service degraded (rate limits, stream registry, or pending-message history unavailable); client should honour the Retry-After header before retrying."
           }
         }
       }
@@ -6114,6 +6366,358 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/UserTierResponse" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/copilot/executors": {
+      "get": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "List Local Executors",
+        "description": "List this user's currently connected persistent Local PC executors.",
+        "operationId": "getExperimentalListLocalExecutors",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExecutorsResponse" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/copilot/executors/{machine_id}/directories": {
+      "post": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "List Local Executor Directories",
+        "description": "Browse directories through an owner-scoped persistent machine channel.",
+        "operationId": "postExperimentalListLocalExecutorDirectories",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "machine_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+              "title": "Machine Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DirectoryListRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/copilot/sessions/{session_id}/executor": {
+      "get": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Get Session Executor",
+        "description": "Return executor metadata only when the caller owns the session.",
+        "operationId": "getExperimentalGetSessionExecutor",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExecutorStatus" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/copilot/sessions/{session_id}/executor/consent": {
+      "post": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Set Session Computer Use Consent",
+        "description": "Persist the authenticated owner's explicit per-session decision.",
+        "operationId": "postExperimentalSetSessionComputerUseConsent",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComputerUseConsentRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputerUseConsentResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/copilot/sessions/{session_id}/executor/recording/start": {
+      "post": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Start Session Recording",
+        "description": "Request native shim consent, then start recording without exposing its token.",
+        "operationId": "postExperimentalStartSessionRecording",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RecordingStartRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingStartResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/copilot/sessions/{session_id}/executor/recording/stop": {
+      "post": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Stop Session Recording",
+        "description": "Stop and fetch the redacted recording for user review.",
+        "operationId": "postExperimentalStopSessionRecording",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "title": "Session Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RecordingStopRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingStopResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/copilot/sessions/{session_id}/executor/recording/{recording_id}/review": {
+      "post": {
+        "tags": ["experimental", "local-executor", "copilot"],
+        "summary": "Review Session Recording",
+        "description": "Apply the owner's removals and redactions to shim-owned recording data.",
+        "operationId": "postExperimentalReviewSessionRecording",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9-]+$",
+              "title": "Session Id"
+            }
+          },
+          {
+            "name": "recording_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "title": "Recording Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordingReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingReviewApplied"
+                }
               }
             }
           },
@@ -8346,7 +8950,9 @@
               }
             }
           },
-          "429": { "description": "Too many sandboxes are running" },
+          "429": {
+            "description": "Usage allowance spent, or too many sandboxes running"
+          },
           "502": { "description": "The desktop could not be started" },
           "503": { "description": "E2B is not configured" }
         }
@@ -8674,6 +9280,51 @@
                 "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/experts/{expert_id}/reset": {
+      "post": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "Reset Expert",
+        "description": "Factory-reset a hired expert. Cannot be undone, unlike firing.",
+        "operationId": "reset_expert",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "expert_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Expert Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ExpertResetResult" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "Expert not found" },
+          "409": {
+            "description": "The expert has a turn running; reset once it ends"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "503": {
+            "description": "The reset did not finish; it is safe to retry"
           }
         }
       }
@@ -10830,6 +11481,18 @@
               "anyOf": [{ "type": "string" }, { "type": "null" }],
               "title": "ID of existing credential to upgrade scopes for"
             }
+          },
+          {
+            "name": "client",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "const": "native", "type": "string" },
+                { "type": "null" }
+              ],
+              "title": "Set to native when the mobile app starts the sign-in"
+            }
           }
         ],
         "responses": {
@@ -11681,7 +12344,7 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
-          "404": { "description": "Folder not found" },
+          "404": { "description": "Agent or folder not found" },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -12754,6 +13417,256 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/oauth/admin/apps": {
+      "get": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "List OAuth apps",
+        "description": "Every OAuth app, newest first. Admin-only.",
+        "operationId": "getV2List oauth apps",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 1000000,
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "page_size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 20,
+              "title": "Page Size"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                { "type": "string", "maxLength": 200 },
+                { "type": "null" }
+              ],
+              "description": "Matches name, client ID or description.",
+              "title": "Search"
+            },
+            "description": "Matches name, client ID or description."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AdminOAuthAppList" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Register OAuth app",
+        "description": "Register an app owned by the calling admin. The response is the only\nplace a confidential app's secret appears. 409 for a taken client ID.\nAdmin-only.",
+        "operationId": "postV2Register oauth app",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/CreateOAuthAppRequest" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegisteredOAuthApp" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "409": { "description": "The client ID is already taken" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/admin/apps/{app_id}": {
+      "delete": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Delete OAuth app",
+        "description": "Delete an app, with every code and token issued to it. Admin-only.",
+        "operationId": "deleteV2Delete oauth app",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "App Id" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "No app with this ID" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Update OAuth app",
+        "description": "Change an app's name, description, redirect URIs, scopes or whether it\nis on. Admin-only.",
+        "operationId": "patchV2Update oauth app",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "app_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "App Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UpdateOAuthAppRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AdminOAuthApp" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "404": { "description": "No app with this ID" },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/oauth/admin/local-executor": {
+      "get": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Check Local PC executor OAuth app",
+        "description": "Whether this deployment can sign a computer in, and if not, why.\nChanges nothing. Admin-only.",
+        "operationId": "getV2Check local pc executor oauth app",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegistrationCheck" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      },
+      "post": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Register Local PC executor OAuth app",
+        "description": "Register the executor's app, owned by the calling admin, unless it is\nalready there; an existing row is never changed. Admin-only.",
+        "operationId": "postV2Register local pc executor oauth app",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LocalExecutorRegistration"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/oauth/admin/mcp": {
+      "get": {
+        "tags": ["v2", "admin", "oauth", "admin"],
+        "summary": "Check MCP sign-in",
+        "description": "Whether an MCP client can sign in to this deployment's MCP server with\nOAuth, and through which apps. Changes nothing. Admin-only.",
+        "operationId": "getV2Check mcp sign-in",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MCPSignInCheck" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/oauth/app/{client_id}": {
       "get": {
         "tags": ["oauth"],
@@ -13023,6 +13936,46 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/oauth/authorize/deny": {
+      "post": {
+        "tags": ["oauth"],
+        "summary": "Deny Authorization",
+        "operationId": "postOauthDenyAuthorization",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DenyAuthorizeRequest" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AuthorizeResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown or inactive client, or an unregistered redirect_uri"
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/oauth/introspect": {
       "post": {
         "tags": ["oauth"],
@@ -13061,11 +14014,64 @@
         }
       }
     },
+    "/api/oauth/register": {
+      "post": {
+        "tags": ["oauth"],
+        "summary": "Register Client",
+        "description": "Register a public OAuth client (RFC 7591), as MCP clients do to sign in.",
+        "operationId": "postOauthRegisterClient",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientRegistrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientRegistrationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientRegistrationError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Dynamic client registration is not enabled"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          },
+          "429": { "description": "Too many registrations" },
+          "503": { "description": "Registrations can't be counted right now" }
+        }
+      }
+    },
     "/api/oauth/revoke": {
       "post": {
         "tags": ["oauth"],
         "summary": "Revoke",
-        "description": "OAuth 2.0 Token Revocation Endpoint (RFC 7009)\n\nAllows clients to revoke an access or refresh token.\n\nNote: Revoking a refresh token does NOT revoke associated access tokens.\nRevoking an access token does NOT revoke the associated refresh token.",
+        "description": "OAuth 2.0 Token Revocation Endpoint (RFC 7009)\n\nAllows clients to revoke an access or refresh token.\n\nRevoking a refresh token revokes its rotation family and associated access\ntokens. Revoking an access token does not revoke its refresh-token family.",
         "operationId": "postOauthRevoke",
         "requestBody": {
           "content": {
@@ -13078,7 +14084,15 @@
         "responses": {
           "200": {
             "description": "Successful Response",
-            "content": { "application/json": { "schema": {} } }
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": { "type": "string" },
+                  "type": "object",
+                  "title": "Response Postoauthrevoke"
+                }
+              }
+            }
           },
           "422": {
             "description": "Validation Error",
@@ -13095,17 +14109,160 @@
       "post": {
         "tags": ["oauth"],
         "summary": "Token",
-        "description": "OAuth 2.0 Token Endpoint\n\nExchanges authorization code or refresh token for access token.\n\nGrant Types:\n1. authorization_code: Exchange authorization code for tokens\n   - Required: grant_type, code, redirect_uri, client_id, client_secret\n   - Optional: code_verifier (required if PKCE was used)\n\n2. refresh_token: Exchange refresh token for new access token\n   - Required: grant_type, refresh_token, client_id, client_secret\n\nReturns:\n- access_token: Bearer token for API access (1 hour TTL)\n- token_type: \"Bearer\"\n- expires_in: Seconds until access token expires\n- refresh_token: Token for refreshing access (30 days TTL)\n- scopes: List of scopes",
+        "description": "OAuth 2.0 Token Endpoint\n\nExchanges authorization code or refresh token for access token.\n\nTakes a form-encoded body, as RFC 6749 specifies, or a JSON body. The client\nauthenticates with `client_id` and `client_secret` in the body, or with HTTP\nBasic.\n\nGrant Types:\n1. authorization_code: Exchange authorization code for tokens\n   - Required: grant_type, code, redirect_uri, code_verifier, and client_id\n     unless the client authenticates with HTTP Basic\n   - client_secret is required only for confidential clients\n\n2. refresh_token: Exchange refresh token for new access token\n   - Required: grant_type, refresh_token, and client_id unless the client\n     authenticates with HTTP Basic\n   - client_secret is required only for confidential clients\n\nReturns:\n- access_token: Bearer token for API access (1 hour TTL)\n- token_type: \"Bearer\"\n- expires_in: Seconds until access token expires\n- refresh_token: Token for refreshing access (30 days TTL)\n- scope: The granted scopes, space-separated\n- scopes: The same scopes, as a list\n\nA refused request gets an RFC 6749 §5.2 error: `error` (`invalid_client`,\n`invalid_grant`, `unauthorized_client` or `invalid_request`) and\n`error_description`, with `detail` repeating the description. A client\nthat authenticated with HTTP Basic is refused with a `Basic` challenge.",
         "operationId": "postOauthToken",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
-                  { "$ref": "#/components/schemas/TokenRequestByCode" },
-                  { "$ref": "#/components/schemas/TokenRequestByRefreshToken" }
+                "oneOf": [
+                  {
+                    "properties": {
+                      "grant_type": {
+                        "type": "string",
+                        "const": "authorization_code",
+                        "title": "Grant Type"
+                      },
+                      "code": {
+                        "type": "string",
+                        "title": "Code",
+                        "description": "Authorization code"
+                      },
+                      "redirect_uri": {
+                        "type": "string",
+                        "title": "Redirect Uri",
+                        "description": "Redirect URI (must match authorization request)"
+                      },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
+                      "client_secret": {
+                        "type": "string",
+                        "title": "Client Secret",
+                        "default": ""
+                      },
+                      "code_verifier": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "title": "Code Verifier",
+                        "description": "PKCE code verifier"
+                      }
+                    },
+                    "type": "object",
+                    "required": [
+                      "grant_type",
+                      "code",
+                      "redirect_uri",
+                      "code_verifier"
+                    ],
+                    "title": "TokenRequestByCode"
+                  },
+                  {
+                    "properties": {
+                      "grant_type": {
+                        "type": "string",
+                        "const": "refresh_token",
+                        "title": "Grant Type"
+                      },
+                      "refresh_token": {
+                        "type": "string",
+                        "title": "Refresh Token"
+                      },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
+                      "client_secret": {
+                        "type": "string",
+                        "title": "Client Secret",
+                        "default": ""
+                      }
+                    },
+                    "type": "object",
+                    "required": ["grant_type", "refresh_token"],
+                    "title": "TokenRequestByRefreshToken"
+                  }
                 ],
-                "title": "Request"
+                "discriminator": { "propertyName": "grant_type" }
+              }
+            },
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "properties": {
+                      "grant_type": {
+                        "type": "string",
+                        "const": "authorization_code",
+                        "title": "Grant Type"
+                      },
+                      "code": {
+                        "type": "string",
+                        "title": "Code",
+                        "description": "Authorization code"
+                      },
+                      "redirect_uri": {
+                        "type": "string",
+                        "title": "Redirect Uri",
+                        "description": "Redirect URI (must match authorization request)"
+                      },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
+                      "client_secret": {
+                        "type": "string",
+                        "title": "Client Secret",
+                        "default": ""
+                      },
+                      "code_verifier": {
+                        "type": "string",
+                        "maxLength": 128,
+                        "title": "Code Verifier",
+                        "description": "PKCE code verifier"
+                      }
+                    },
+                    "type": "object",
+                    "required": [
+                      "grant_type",
+                      "code",
+                      "redirect_uri",
+                      "code_verifier"
+                    ],
+                    "title": "TokenRequestByCode"
+                  },
+                  {
+                    "properties": {
+                      "grant_type": {
+                        "type": "string",
+                        "const": "refresh_token",
+                        "title": "Grant Type"
+                      },
+                      "refresh_token": {
+                        "type": "string",
+                        "title": "Refresh Token"
+                      },
+                      "client_id": {
+                        "type": "string",
+                        "title": "Client Id",
+                        "description": "Required unless the client authenticates with HTTP Basic"
+                      },
+                      "client_secret": {
+                        "type": "string",
+                        "title": "Client Secret",
+                        "default": ""
+                      }
+                    },
+                    "type": "object",
+                    "required": ["grant_type", "refresh_token"],
+                    "title": "TokenRequestByRefreshToken"
+                  }
+                ],
+                "discriminator": { "propertyName": "grant_type" }
               }
             }
           },
@@ -13120,14 +14277,7 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
-              }
-            }
-          }
+          "422": { "description": "The token request is malformed" }
         }
       }
     },
@@ -14846,7 +15996,7 @@
       "get": {
         "tags": ["platform-config"],
         "summary": "Get Platform Config",
-        "description": "This deployment's settings the browser needs, the same for every caller.",
+        "description": "Settings the browser and the mobile app need, the same for every caller.",
         "operationId": "get_platform_config",
         "responses": {
           "200": {
@@ -17500,6 +18650,9 @@
           "401": {
             "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           },
+          "409": {
+            "description": "Submission or dependency changed during review"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -18045,8 +19198,12 @@
           "200": {
             "description": "Successful Response",
             "content": { "text/plain": { "schema": { "type": "string" } } }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
           }
-        }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
       }
     },
     "/api/store/my-unpublished-agents": {
@@ -18398,7 +19555,7 @@
             }
           },
           "428": {
-            "description": "Marketplace profile required, or slug taken"
+            "description": "Marketplace profile required, slug taken, or too many submissions waiting for review"
           }
         },
         "security": [{ "HTTPBearerJWT": [] }]
@@ -18776,6 +19933,50 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/ImageURLResponse" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/store/submissions/live/{graph_id}": {
+      "get": {
+        "tags": ["v2", "store", "private"],
+        "summary": "Get my live submission",
+        "description": "The version of your listing for this workflow that the Marketplace\nshows, with its recommended schedule, or null when the workflow has no\nlisting of yours or none of it is live.",
+        "operationId": "getV2Get my live submission",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "graph_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Graph Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/LiveStoreSubmission" },
+                    { "type": "null" }
+                  ],
+                  "title": "Response Getv2Get My Live Submission"
+                }
               }
             }
           },
@@ -20042,7 +21243,8 @@
           "WRITE_RUN_REVIEW",
           "READ_CREDITS",
           "READ_FILES",
-          "WRITE_FILES"
+          "WRITE_FILES",
+          "CONNECT_LOCAL_EXECUTOR"
         ],
         "title": "APIKeyPermission"
       },
@@ -20544,6 +21746,82 @@
         "required": ["new_balance", "transaction_key"],
         "title": "AddUserCreditsResponse"
       },
+      "AdminOAuthApp": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "description": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Description"
+          },
+          "client_id": { "type": "string", "title": "Client Id" },
+          "redirect_uris": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Redirect Uris"
+          },
+          "grant_types": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Grant Types"
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "is_active": { "type": "boolean", "title": "Is Active" },
+          "is_public": { "type": "boolean", "title": "Is Public" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "owner_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Id"
+          },
+          "owner_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Email"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "client_id",
+          "redirect_uris",
+          "grant_types",
+          "scopes",
+          "is_active",
+          "is_public",
+          "created_at",
+          "updated_at",
+          "owner_id",
+          "owner_email"
+        ],
+        "title": "AdminOAuthApp"
+      },
+      "AdminOAuthAppList": {
+        "properties": {
+          "apps": {
+            "items": { "$ref": "#/components/schemas/AdminOAuthApp" },
+            "type": "array",
+            "title": "Apps"
+          },
+          "pagination": { "$ref": "#/components/schemas/Pagination" }
+        },
+        "type": "object",
+        "required": ["apps", "pagination"],
+        "title": "AdminOAuthAppList"
+      },
       "AgentDetails": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -21018,31 +22296,78 @@
         "enum": ["IP", "EMAIL_DOMAIN"],
         "title": "AuthAccessBlockKind"
       },
+      "AuthEmailBanRecordRequest": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "maxLength": 320,
+            "format": "email",
+            "title": "Email"
+          }
+        },
+        "type": "object",
+        "required": ["email"],
+        "title": "AuthEmailBanRecordRequest"
+      },
+      "AuthEmailBanRecordResponse": {
+        "properties": { "banned": { "type": "boolean", "title": "Banned" } },
+        "type": "object",
+        "required": ["banned"],
+        "title": "AuthEmailBanRecordResponse"
+      },
       "AuthEmailRequest": {
         "properties": {
           "type": {
-            "type": "string",
-            "enum": [
-              "reset_password",
-              "verify_email",
-              "verify_new_email",
-              "change_email",
-              "set_password"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "reset_password",
+                  "verify_email",
+                  "verify_new_email",
+                  "change_email",
+                  "set_password"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": ["sign_in_code", "sign_in_method_added"]
+              }
             ],
             "title": "Type"
           },
           "to": { "type": "string", "format": "email", "title": "To" },
-          "url": { "type": "string", "title": "Url" },
+          "url": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Url"
+          },
           "new_email": {
             "anyOf": [
               { "type": "string", "format": "email" },
               { "type": "null" }
             ],
             "title": "New Email"
+          },
+          "code": {
+            "anyOf": [
+              { "type": "string", "pattern": "^[0-9]{6}$" },
+              { "type": "null" }
+            ],
+            "title": "Code"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["google", "microsoft", "apple", "github", "discord"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Provider"
           }
         },
         "type": "object",
-        "required": ["type", "to", "url"],
+        "required": ["type", "to"],
         "title": "AuthEmailRequest"
       },
       "AuthEmailSuppressionRequest": {
@@ -21081,11 +22406,13 @@
           "scopes": {
             "items": { "type": "string" },
             "type": "array",
+            "maxItems": 26,
             "title": "Scopes",
             "description": "List of scopes"
           },
           "state": {
             "type": "string",
+            "maxLength": 16384,
             "title": "State",
             "description": "Anti-CSRF token from client"
           },
@@ -21098,7 +22425,7 @@
           "code_challenge": {
             "type": "string",
             "title": "Code Challenge",
-            "description": "PKCE code challenge (required)"
+            "description": "RFC 7636 PKCE code challenge (required)"
           },
           "code_challenge_method": {
             "type": "string",
@@ -21321,6 +22648,10 @@
               { "$ref": "#/components/schemas/TokenRateDisplay" },
               { "type": "null" }
             ]
+          },
+          "max_cost": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Max Cost"
           }
         },
         "type": "object",
@@ -21433,6 +22764,20 @@
         "required": ["message", "block"],
         "title": "BlockDetailsResponse",
         "description": "Response for block details (describe_capability / first run attempt)."
+      },
+      "BlockFilter": {
+        "properties": {
+          "blocks": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Blocks"
+          },
+          "blocks_exclude": { "type": "boolean", "title": "Blocks Exclude" }
+        },
+        "type": "object",
+        "required": ["blocks", "blocks_exclude"],
+        "title": "BlockFilter",
+        "description": "One block filter of a run that this one runs under."
       },
       "BlockInfo": {
         "properties": {
@@ -21689,13 +23034,13 @@
             "description": "Client identifier"
           },
           "client_secret": {
-            "type": "string",
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Client Secret",
             "description": "Client secret"
           }
         },
         "type": "object",
-        "required": ["token", "client_id", "client_secret"],
+        "required": ["token", "client_id"],
         "title": "Body_postOauthRevoke"
       },
       "Body_postOauthUploadAppLogo": {
@@ -22079,6 +23424,12 @@
             "title": "Failed Total",
             "default": 0
           },
+          "completed_with_errors_total": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Completed With Errors Total",
+            "default": 0
+          },
           "narrative": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Narrative"
@@ -22229,6 +23580,12 @@
           "trigger_source": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Trigger Source"
+          },
+          "failed_step_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Failed Step Count",
+            "default": 0
           }
         },
         "type": "object",
@@ -22300,6 +23657,14 @@
           "reason": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Reason"
+          },
+          "discarded_messages": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Discarded Messages",
+            "description": "The user's follow-ups the Stop discarded unread, oldest first; null when the server could not tell."
           }
         },
         "type": "object",
@@ -22367,6 +23732,129 @@
         "required": ["version", "changes_summary", "date"],
         "title": "ChangelogEntry"
       },
+      "ChartAnnotation": {
+        "properties": {
+          "x": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "X",
+            "description": "One of x_labels."
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Label"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["x", "label"],
+        "title": "ChartAnnotation"
+      },
+      "ChartBlock": {
+        "properties": {
+          "type": { "type": "string", "const": "chart", "title": "Type" },
+          "title": {
+            "anyOf": [
+              { "type": "string", "maxLength": 120, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Title"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["line", "area", "bar"],
+            "title": "Kind"
+          },
+          "x_labels": {
+            "items": { "type": "string", "maxLength": 60, "minLength": 1 },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "X Labels"
+          },
+          "series": {
+            "items": { "$ref": "#/components/schemas/ChartSeries" },
+            "type": "array",
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Series"
+          },
+          "unit": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Unit"
+          },
+          "annotation": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ChartAnnotation" },
+              { "type": "null" }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["type", "kind", "x_labels", "series"],
+        "title": "ChartBlock",
+        "description": "A trend or comparison over labelled points."
+      },
+      "ChartSeries": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "values": {
+            "items": { "type": "number" },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Values"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["name", "values"],
+        "title": "ChartSeries"
+      },
+      "ChatRemovedDetail": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "chat_removed",
+            "title": "Type",
+            "default": "chat_removed"
+          },
+          "expert_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Expert Id"
+          },
+          "expert_name": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Expert Name"
+          },
+          "message": { "type": "string", "title": "Message" }
+        },
+        "type": "object",
+        "required": ["message"],
+        "title": "ChatRemovedDetail",
+        "description": "Why the chat cannot be opened, and whose reset removed it."
+      },
+      "ChatRemovedResponse": {
+        "properties": {
+          "detail": { "$ref": "#/components/schemas/ChatRemovedDetail" }
+        },
+        "type": "object",
+        "required": ["detail"],
+        "title": "ChatRemovedResponse",
+        "description": "The 410 body; FastAPI wraps an HTTPException's detail like this."
+      },
       "ChatRequest": {
         "properties": {
           "query": { "type": "string", "title": "Query" },
@@ -22389,85 +23877,6 @@
         "type": "object",
         "required": ["query", "conversation_history", "message_id"],
         "title": "ChatRequest"
-      },
-      "ChatSessionMetadata": {
-        "properties": {
-          "dry_run": {
-            "type": "boolean",
-            "title": "Dry Run",
-            "default": false
-          },
-          "llm_auth_provider": {
-            "type": "string",
-            "enum": ["platform", "codex", "microsoft_365_copilot"],
-            "title": "Llm Auth Provider",
-            "default": "platform"
-          },
-          "llm_credential_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Llm Credential Id"
-          },
-          "llm_provider_session_ids": {
-            "additionalProperties": { "type": "string" },
-            "type": "object",
-            "title": "Llm Provider Session Ids"
-          },
-          "builder_graph_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Builder Graph Id"
-          },
-          "source_platform": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Source Platform"
-          },
-          "origin": {
-            "anyOf": [
-              { "type": "string", "enum": ["interactive", "automation"] },
-              { "type": "null" }
-            ],
-            "title": "Origin"
-          },
-          "autopilot_mode": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": ["ask_first", "auto", "unsupervised"]
-              },
-              { "type": "null" }
-            ],
-            "title": "Autopilot Mode"
-          },
-          "kind": { "type": "string", "title": "Kind", "default": "normal" },
-          "dream_pass_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Dream Pass Id"
-          },
-          "delegated_by_expert_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Delegated By Expert Id"
-          },
-          "delegated_by_session_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Delegated By Session Id"
-          },
-          "handed_off_from_expert_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Handed Off From Expert Id"
-          },
-          "purpose": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
-            "title": "Purpose"
-          },
-          "pending_question": {
-            "anyOf": [
-              { "$ref": "#/components/schemas/PendingQuestion" },
-              { "type": "null" }
-            ]
-          }
-        },
-        "type": "object",
-        "title": "ChatSessionMetadata",
-        "description": "Typed metadata stored in the ``metadata`` JSON column of ChatSession.\n\nAdd new session-level flags here instead of adding DB columns —\nno migration required for new fields as long as a default is provided."
       },
       "ChatShareResponse": {
         "properties": {
@@ -22627,6 +24036,128 @@
         "required": ["question", "keyword"],
         "title": "ClarifyingQuestion",
         "description": "A question that needs user clarification."
+      },
+      "ClientRegistrationError": {
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": ["invalid_redirect_uri", "invalid_client_metadata"],
+            "title": "Error"
+          },
+          "error_description": {
+            "type": "string",
+            "title": "Error Description"
+          }
+        },
+        "type": "object",
+        "required": ["error", "error_description"],
+        "title": "ClientRegistrationError",
+        "description": "RFC 7591 §3.2.2."
+      },
+      "ClientRegistrationRequest": {
+        "properties": {
+          "redirect_uris": {
+            "items": { "type": "string", "maxLength": 2048 },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Redirect Uris"
+          },
+          "token_endpoint_auth_method": {
+            "type": "string",
+            "maxLength": 100,
+            "title": "Token Endpoint Auth Method",
+            "default": "none"
+          },
+          "grant_types": {
+            "items": { "type": "string", "maxLength": 100 },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Grant Types",
+            "default": ["authorization_code", "refresh_token"]
+          },
+          "response_types": {
+            "items": { "type": "string", "maxLength": 100 },
+            "type": "array",
+            "maxItems": 100,
+            "title": "Response Types",
+            "default": ["code"]
+          },
+          "client_name": {
+            "anyOf": [
+              { "type": "string", "maxLength": 500 },
+              { "type": "null" }
+            ],
+            "title": "Client Name"
+          },
+          "scope": {
+            "anyOf": [
+              { "type": "string", "maxLength": 2000 },
+              { "type": "null" }
+            ],
+            "title": "Scope",
+            "description": "Space-separated; every MCP server permission if omitted"
+          }
+        },
+        "type": "object",
+        "required": ["redirect_uris"],
+        "title": "ClientRegistrationRequest",
+        "description": "The client metadata a client registers with (RFC 7591 §2).\n\nMembers this server doesn't use, such as `logo_uri`, are ignored."
+      },
+      "ClientRegistrationResponse": {
+        "properties": {
+          "client_id": { "type": "string", "title": "Client Id" },
+          "client_id_issued_at": {
+            "type": "integer",
+            "title": "Client Id Issued At"
+          },
+          "client_name": { "type": "string", "title": "Client Name" },
+          "redirect_uris": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Redirect Uris"
+          },
+          "grant_types": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Grant Types"
+          },
+          "response_types": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Response Types",
+            "default": ["code"]
+          },
+          "token_endpoint_auth_method": {
+            "type": "string",
+            "const": "none",
+            "title": "Token Endpoint Auth Method",
+            "default": "none"
+          },
+          "scope": { "type": "string", "title": "Scope" }
+        },
+        "type": "object",
+        "required": [
+          "client_id",
+          "client_id_issued_at",
+          "client_name",
+          "redirect_uris",
+          "grant_types",
+          "scope"
+        ],
+        "title": "ClientRegistrationResponse",
+        "description": "The client as registered (RFC 7591 §3.2.1). It has no secret."
+      },
+      "CloudExecutionTargetRequest": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "cloud",
+            "title": "Kind",
+            "default": "cloud"
+          }
+        },
+        "type": "object",
+        "title": "CloudExecutionTargetRequest"
       },
       "CloudStorageUploadResponse": {
         "properties": {
@@ -22929,6 +24460,51 @@
         "title": "ComputerInfo",
         "description": "The owner's computer: its one box, whether its screen is on, its volumes."
       },
+      "ComputerUseConsentRequest": {
+        "properties": {
+          "approved": { "type": "boolean", "title": "Approved" },
+          "expected_machine_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 128, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Expected Machine Id"
+          },
+          "expected_driver": {
+            "anyOf": [
+              { "type": "string", "maxLength": 129, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Expected Driver"
+          },
+          "expected_tools": {
+            "anyOf": [
+              {
+                "items": { "type": "string", "maxLength": 64, "minLength": 1 },
+                "type": "array",
+                "maxItems": 128
+              },
+              { "type": "null" }
+            ],
+            "title": "Expected Tools"
+          }
+        },
+        "type": "object",
+        "required": ["approved"],
+        "title": "ComputerUseConsentRequest"
+      },
+      "ComputerUseConsentResponse": {
+        "properties": {
+          "computer_use_consent": {
+            "type": "string",
+            "enum": ["pending", "approved", "denied"],
+            "title": "Computer Use Consent"
+          }
+        },
+        "type": "object",
+        "required": ["computer_use_consent"],
+        "title": "ComputerUseConsentResponse"
+      },
       "ConfirmLinkRequest": {
         "properties": {
           "telegram_auth": {
@@ -23104,6 +24680,52 @@
         "type": "object",
         "required": ["turn_id"],
         "title": "ContinueSessionResponse"
+      },
+      "CopilotPermissions": {
+        "properties": {
+          "tools": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Tools",
+            "default": []
+          },
+          "tools_exclude": {
+            "type": "boolean",
+            "title": "Tools Exclude",
+            "default": true
+          },
+          "blocks": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Blocks",
+            "default": []
+          },
+          "blocks_exclude": {
+            "type": "boolean",
+            "title": "Blocks Exclude",
+            "default": true
+          },
+          "block_ceilings": {
+            "items": { "$ref": "#/components/schemas/BlockFilter" },
+            "type": "array",
+            "title": "Block Ceilings",
+            "default": []
+          },
+          "providers": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Providers",
+            "default": []
+          },
+          "providers_exclude": {
+            "type": "boolean",
+            "title": "Providers Exclude",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "CopilotPermissions",
+        "description": "Capability filter for a single copilot execution.\n\nAttributes:\n    tools: Tool names to filter (short names, e.g. ``run_capability``).\n    tools_exclude: When True (default) ``tools`` is a blacklist;\n        when False it is a whitelist.  Ignored when *tools* is empty.\n    blocks: Block identifiers (name, full UUID, or 8-char partial UUID).\n    blocks_exclude: Same semantics as *tools_exclude* but for blocks.\n    block_ceilings: The block filters of the runs this one runs under;\n        a block must pass each of them as well.\n    providers: Provider slugs (``github``) whose connected accounts the\n        run's sandbox may use.\n    providers_exclude: Same semantics as *tools_exclude* but for\n        providers."
       },
       "CopilotSkillDetail": {
         "properties": {
@@ -23282,6 +24904,12 @@
               { "type": "null" }
             ],
             "title": "Created At"
+          },
+          "permissions": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/CopilotPermissions" },
+              { "type": "null" }
+            ]
           },
           "id": { "type": "string", "title": "Id" },
           "name": { "type": "string", "title": "Name" },
@@ -23463,18 +25091,25 @@
       },
       "CreateAPIKeyRequest": {
         "properties": {
-          "name": { "type": "string", "title": "Name" },
+          "name": { "type": "string", "maxLength": 100, "title": "Name" },
           "permissions": {
             "items": { "$ref": "#/components/schemas/APIKeyPermission" },
             "type": "array",
+            "maxItems": 26,
             "title": "Permissions"
           },
           "description": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 2000 },
+              { "type": "null" }
+            ],
             "title": "Description"
           },
           "team_id": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
             "title": "Team Id"
           }
         },
@@ -23570,6 +25205,60 @@
         "type": "object",
         "required": ["email"],
         "title": "CreateInvitationRequest"
+      },
+      "CreateOAuthAppRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              { "type": "string", "maxLength": 1000, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Description"
+          },
+          "redirect_uris": {
+            "items": { "type": "string", "maxLength": 2048, "minLength": 1 },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Redirect Uris"
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "maxItems": 26,
+            "minItems": 1,
+            "title": "Scopes"
+          },
+          "is_public": {
+            "type": "boolean",
+            "title": "Is Public",
+            "description": "A public client (a desktop or mobile app) gets no secret.",
+            "default": false
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9._~-]+$"
+              },
+              { "type": "null" }
+            ],
+            "title": "Client Id",
+            "description": "Generated when absent."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["name", "redirect_uris", "scopes"],
+        "title": "CreateOAuthAppRequest"
       },
       "CreateOrgRequest": {
         "properties": {
@@ -23734,6 +25423,20 @@
               { "type": "null" }
             ],
             "title": "Autopilot Mode"
+          },
+          "execution_target": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/CloudExecutionTargetRequest" },
+              { "$ref": "#/components/schemas/LocalExecutionTargetRequest" }
+            ],
+            "title": "Execution Target",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "cloud": "#/components/schemas/CloudExecutionTargetRequest",
+                "local": "#/components/schemas/LocalExecutionTargetRequest"
+              }
+            }
           }
         },
         "additionalProperties": false,
@@ -23750,11 +25453,12 @@
             "title": "User Id"
           },
           "metadata": {
-            "$ref": "#/components/schemas/ChatSessionMetadata",
+            "$ref": "#/components/schemas/PublicChatSessionMetadata",
             "default": {
               "dry_run": false,
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
+              "execution_target": { "kind": "cloud" },
               "kind": "normal"
             }
           },
@@ -24049,6 +25753,12 @@
             "title": "Is Managed",
             "default": false
           },
+          "is_system": {
+            "type": "boolean",
+            "title": "Is System",
+            "description": "One of the platform's own keys, billed in credits, rather than a credential the user connected",
+            "default": false
+          },
           "service": { "type": "string", "title": "Service", "default": "" },
           "service_name": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -24057,6 +25767,11 @@
           "service_icon": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Service Icon"
+          },
+          "mcp_catalog_entry": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Mcp Catalog Entry",
+            "description": "The MCP catalog entry (e.g. mcp_linear) whose server this sign-in connects; null for other credentials and uncatalogued servers"
           },
           "microsoft_identity": {
             "anyOf": [
@@ -24463,6 +26178,32 @@
         "title": "DemotionSummary",
         "description": "One line per demoted RELATES_TO edge."
       },
+      "DenyAuthorizeRequest": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Client Id",
+            "description": "Client identifier"
+          },
+          "redirect_uri": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "Redirect Uri",
+            "description": "Redirect URI"
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 16384,
+            "title": "State",
+            "description": "Anti-CSRF token from client"
+          }
+        },
+        "type": "object",
+        "required": ["client_id", "redirect_uri", "state"],
+        "title": "DenyAuthorizeRequest",
+        "description": "OAuth 2.0 authorization denial request."
+      },
       "DesktopStream": {
         "properties": {
           "kind": {
@@ -24536,6 +26277,103 @@
         "type": "object",
         "required": ["status"],
         "title": "DeviceAuthPollResponse"
+      },
+      "DirectoryEntry": {
+        "properties": {
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref"
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 32767,
+            "minLength": 1,
+            "title": "Path"
+          }
+        },
+        "type": "object",
+        "required": ["directory_ref", "name", "path"],
+        "title": "DirectoryEntry"
+      },
+      "DirectoryListRequest": {
+        "properties": {
+          "expected_connection_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Expected Connection Id"
+          },
+          "browse_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 256, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "anyOf": [
+              { "type": "string", "maxLength": 256, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Directory Ref"
+          },
+          "cursor": {
+            "anyOf": [
+              { "type": "string", "maxLength": 256, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Cursor"
+          }
+        },
+        "type": "object",
+        "required": ["expected_connection_id"],
+        "title": "DirectoryListRequest"
+      },
+      "DirectoryListResponse": {
+        "properties": {
+          "connection_id": { "type": "string", "title": "Connection Id" },
+          "browse_id": { "type": "string", "title": "Browse Id" },
+          "current": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/DirectoryEntry" },
+              { "type": "null" }
+            ]
+          },
+          "parent_ref": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Parent Ref"
+          },
+          "entries": {
+            "items": { "$ref": "#/components/schemas/DirectoryEntry" },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Entries"
+          },
+          "next_cursor": {
+            "anyOf": [
+              { "type": "string", "maxLength": 256, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Next Cursor"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          },
+          "expires_at": { "type": "number", "title": "Expires At" }
+        },
+        "type": "object",
+        "required": ["connection_id", "browse_id", "entries", "expires_at"],
+        "title": "DirectoryListResponse"
       },
       "DiscoverToolsRequest": {
         "properties": {
@@ -25844,6 +27682,10 @@
               { "type": "null" }
             ],
             "title": "Nodes Failed"
+          },
+          "run_error": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Run Error"
           }
         },
         "type": "object",
@@ -25903,6 +27745,113 @@
         "required": ["message", "execution_id", "graph_id", "graph_name"],
         "title": "ExecutionStartedResponse",
         "description": "Response for run/schedule actions."
+      },
+      "ExecutorMachine": {
+        "properties": {
+          "machine_id": { "type": "string", "title": "Machine Id" },
+          "connection_id": { "type": "string", "title": "Connection Id" },
+          "display_name": { "type": "string", "title": "Display Name" },
+          "platform": { "type": "string", "title": "Platform" },
+          "arch": { "type": "string", "title": "Arch" },
+          "shim_version": { "type": "string", "title": "Shim Version" },
+          "capabilities": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Capabilities"
+          }
+        },
+        "type": "object",
+        "required": [
+          "machine_id",
+          "connection_id",
+          "display_name",
+          "platform",
+          "arch",
+          "shim_version",
+          "capabilities"
+        ],
+        "title": "ExecutorMachine"
+      },
+      "ExecutorStatus": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["shim", "none"],
+            "title": "Kind"
+          },
+          "computer_use_consent": {
+            "type": "string",
+            "enum": ["pending", "approved", "denied"],
+            "title": "Computer Use Consent"
+          },
+          "platform": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Platform"
+          },
+          "arch": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Arch"
+          },
+          "allowed_root": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Allowed Root"
+          },
+          "machine_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Machine Id"
+          },
+          "shim_version": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Shim Version"
+          },
+          "capabilities": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Capabilities"
+          },
+          "computer_use_driver": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Computer Use Driver"
+          },
+          "computer_use_tools": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Computer Use Tools"
+          },
+          "recording_channels": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Recording Channels"
+          },
+          "recording_routes": {
+            "anyOf": [
+              { "items": { "type": "string" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Recording Routes"
+          }
+        },
+        "type": "object",
+        "required": ["kind", "computer_use_consent"],
+        "title": "ExecutorStatus"
+      },
+      "ExecutorsResponse": {
+        "properties": {
+          "executors": {
+            "items": { "$ref": "#/components/schemas/ExecutorMachine" },
+            "type": "array",
+            "title": "Executors"
+          }
+        },
+        "type": "object",
+        "required": ["executors"],
+        "title": "ExecutorsResponse"
       },
       "Experiment": {
         "type": "string",
@@ -25990,6 +27939,15 @@
             "title": "Protected Soul Rules"
           },
           "is_template": { "type": "boolean", "title": "Is Template" },
+          "is_draft": {
+            "type": "boolean",
+            "title": "Is Draft",
+            "default": false
+          },
+          "access_flag": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Access Flag"
+          },
           "source_template_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Source Template Id"
@@ -26488,6 +28446,33 @@
         "title": "ExpertRecommendations",
         "description": "The team Otto proposes after the dump.\n\n``source`` says where it came from: \"llm\" for a real read of the\ntranscript, \"fallback\" for the deterministic role/pain-point mapping,\nand \"disabled\" for a run where the feature flag was off (recorded so\nthe reader can tell it apart from a job that never finished)."
       },
+      "ExpertResetResult": {
+        "properties": {
+          "memory_nodes_erased": {
+            "type": "integer",
+            "title": "Memory Nodes Erased"
+          },
+          "computer_erased": { "type": "boolean", "title": "Computer Erased" },
+          "soul_reset": { "type": "boolean", "title": "Soul Reset" },
+          "routines_reset": { "type": "integer", "title": "Routines Reset" },
+          "chats_archived": { "type": "integer", "title": "Chats Archived" },
+          "approvals_cleared": {
+            "type": "integer",
+            "title": "Approvals Cleared"
+          }
+        },
+        "type": "object",
+        "required": [
+          "memory_nodes_erased",
+          "computer_erased",
+          "soul_reset",
+          "routines_reset",
+          "chats_archived",
+          "approvals_cleared"
+        ],
+        "title": "ExpertResetResult",
+        "description": "What one reset did."
+      },
       "ExpertRun": {
         "properties": {
           "execution_id": { "type": "string", "title": "Execution Id" },
@@ -26756,6 +28741,15 @@
             "title": "Protected Soul Rules"
           },
           "is_template": { "type": "boolean", "title": "Is Template" },
+          "is_draft": {
+            "type": "boolean",
+            "title": "Is Draft",
+            "default": false
+          },
+          "access_flag": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Access Flag"
+          },
           "source_template_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Source Template Id"
@@ -27419,6 +29413,8 @@
         "enum": [
           "marketplace-search-terms",
           "chat-mode-option",
+          "local-pc-executor",
+          "workflow-recording",
           "generic-trigger-agents",
           "chat-workspace-files",
           "chat-pinning",
@@ -27432,14 +29428,15 @@
           "copilot-auto-mode",
           "copilot-stream-shadow",
           "copilot-stream-runtime",
-          "onboarding-step-order",
-          "self-serve-account-deletion"
+          "onboarding-step-order"
         ],
         "title": "FrontendFlag",
         "description": "Every flag the frontend reads; the frontend's `Flag` is generated from this.\n\nA key the backend reads too comes from the backend's `Flag`, so it is written once.",
         "x-enum-varnames": [
           "MARKETPLACE_SEARCH_TERMS",
           "CHAT_MODE_OPTION",
+          "LOCAL_PC_EXECUTOR",
+          "WORKFLOW_RECORDING",
           "GENERIC_TRIGGER_AGENTS",
           "CHAT_WORKSPACE_FILES",
           "CHAT_PINNING",
@@ -27453,8 +29450,7 @@
           "COPILOT_AUTO_MODE",
           "COPILOT_STREAM_SHADOW",
           "COPILOT_STREAM_RUNTIME",
-          "ONBOARDING_STEP_ORDER",
-          "SELF_SERVE_ACCOUNT_DELETION"
+          "ONBOARDING_STEP_ORDER"
         ]
       },
       "FrontendFlagValues": {
@@ -27475,6 +29471,50 @@
         "type": "object",
         "required": ["flags", "configured"],
         "title": "FrontendFlagValues"
+      },
+      "GalleryBlock": {
+        "properties": {
+          "type": { "type": "string", "const": "gallery", "title": "Type" },
+          "title": {
+            "anyOf": [
+              { "type": "string", "maxLength": 120, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Title"
+          },
+          "images": {
+            "items": { "$ref": "#/components/schemas/GalleryImage" },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Images"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["type", "images"],
+        "title": "GalleryBlock",
+        "description": "Images from the user's workspace."
+      },
+      "GalleryImage": {
+        "properties": {
+          "src": {
+            "type": "string",
+            "pattern": "^workspace://[A-Za-z0-9_-]+(#image/[a-z0-9.+-]+)?$",
+            "title": "Src",
+            "description": "workspace://<file_id> image."
+          },
+          "caption": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Caption"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["src", "caption"],
+        "title": "GalleryImage"
       },
       "GenerateTestDataRequest": {
         "properties": {
@@ -27788,6 +29828,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Id"
           },
+          "paused_by_expert_archive": {
+            "type": "boolean",
+            "title": "Paused By Expert Archive",
+            "default": false
+          },
           "id": { "type": "string", "title": "Id" },
           "name": { "type": "string", "title": "Name" },
           "next_run_time": { "type": "string", "title": "Next Run Time" },
@@ -27796,6 +29841,12 @@
             "title": "Timezone",
             "description": "Timezone used for scheduling",
             "default": "UTC"
+          },
+          "skipped_runs": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/SkippedRunsView" },
+              { "type": "null" }
+            ]
           }
         },
         "type": "object",
@@ -28647,6 +30698,11 @@
             "title": "Window Started At"
           },
           "completed_count": { "type": "integer", "title": "Completed Count" },
+          "completed_with_errors_count": {
+            "type": "integer",
+            "title": "Completed With Errors Count",
+            "default": 0
+          },
           "failed_count": { "type": "integer", "title": "Failed Count" },
           "routine_count": { "type": "integer", "title": "Routine Count" },
           "outcomes": {
@@ -28694,8 +30750,13 @@
           "id": { "type": "string", "title": "Id" },
           "status": {
             "type": "string",
-            "enum": ["completed", "failed"],
+            "enum": ["completed", "completed_with_errors", "failed"],
             "title": "Status"
+          },
+          "failed_step_count": {
+            "type": "integer",
+            "title": "Failed Step Count",
+            "default": 0
           },
           "title": { "type": "string", "title": "Title" },
           "summary": { "type": "string", "title": "Summary" },
@@ -28780,7 +30841,13 @@
             "title": "Agents"
           },
           "week": { "$ref": "#/components/schemas/HomeWeekSummary" },
-          "recent_work": { "$ref": "#/components/schemas/HomeRecentWork" }
+          "recent_work": { "$ref": "#/components/schemas/HomeRecentWork" },
+          "schedules_unavailable": {
+            "type": "boolean",
+            "title": "Schedules Unavailable",
+            "description": "The scheduler didn't answer, so upcoming_tasks is unknown rather than empty",
+            "default": false
+          }
         },
         "type": "object",
         "required": [
@@ -28834,6 +30901,11 @@
           "completed_count": {
             "type": "integer",
             "title": "Completed Count",
+            "default": 0
+          },
+          "completed_with_errors_count": {
+            "type": "integer",
+            "title": "Completed With Errors Count",
             "default": 0
           },
           "failed_count": {
@@ -29732,6 +31804,12 @@
             "title": "Next Scheduled Run",
             "description": "ISO 8601 timestamp of the next scheduled run, if any"
           },
+          "schedule_info_unavailable": {
+            "type": "boolean",
+            "title": "Schedule Info Unavailable",
+            "description": "The scheduler didn't answer, so is_scheduled and next_scheduled_run are unknown rather than false",
+            "default": false
+          },
           "settings": { "$ref": "#/components/schemas/GraphSettings" },
           "organization_id": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
@@ -30206,6 +32284,25 @@
         "required": ["files"],
         "title": "ListFilesResponse"
       },
+      "ListSessionGroupsResponse": {
+        "properties": {
+          "groups": {
+            "items": { "$ref": "#/components/schemas/SessionGroupResponse" },
+            "type": "array",
+            "title": "Groups"
+          },
+          "pinned": {
+            "items": { "$ref": "#/components/schemas/SessionSummaryResponse" },
+            "type": "array",
+            "title": "Pinned",
+            "description": "Pinned chats, newest first, when asked for separately."
+          }
+        },
+        "type": "object",
+        "required": ["groups"],
+        "title": "ListSessionGroupsResponse",
+        "description": "The sidebar's chats, grouped by expert, most recently active first."
+      },
       "ListSessionsResponse": {
         "properties": {
           "sessions": {
@@ -30219,6 +32316,195 @@
         "required": ["sessions", "total"],
         "title": "ListSessionsResponse",
         "description": "Response model for listing chat sessions."
+      },
+      "LiveStoreSubmission": {
+        "properties": {
+          "listing_id": { "type": "string", "title": "Listing Id" },
+          "user_id": { "type": "string", "title": "User Id" },
+          "slug": { "type": "string", "title": "Slug" },
+          "listing_version_id": {
+            "type": "string",
+            "title": "Listing Version Id"
+          },
+          "listing_version": { "type": "integer", "title": "Listing Version" },
+          "graph_id": { "type": "string", "title": "Graph Id" },
+          "graph_version": { "type": "integer", "title": "Graph Version" },
+          "name": { "type": "string", "title": "Name" },
+          "sub_heading": { "type": "string", "title": "Sub Heading" },
+          "description": { "type": "string", "title": "Description" },
+          "instructions": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Instructions"
+          },
+          "categories": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Categories"
+          },
+          "image_urls": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Image Urls"
+          },
+          "video_url": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Video Url"
+          },
+          "agent_output_demo_url": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Agent Output Demo Url"
+          },
+          "submitted_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Submitted At"
+          },
+          "changes_summary": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Changes Summary"
+          },
+          "status": { "$ref": "#/components/schemas/SubmissionStatus" },
+          "reviewed_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Reviewed At"
+          },
+          "reviewer_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Reviewer Id"
+          },
+          "review_comments": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Review Comments"
+          },
+          "run_count": {
+            "type": "integer",
+            "title": "Run Count",
+            "default": 0
+          },
+          "review_count": {
+            "type": "integer",
+            "title": "Review Count",
+            "default": 0
+          },
+          "review_avg_rating": {
+            "type": "number",
+            "title": "Review Avg Rating",
+            "default": 0.0
+          },
+          "recommended_schedule_cron": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Recommended Schedule Cron"
+          }
+        },
+        "type": "object",
+        "required": [
+          "listing_id",
+          "user_id",
+          "slug",
+          "listing_version_id",
+          "listing_version",
+          "graph_id",
+          "graph_version",
+          "name",
+          "sub_heading",
+          "description",
+          "instructions",
+          "categories",
+          "image_urls",
+          "video_url",
+          "agent_output_demo_url",
+          "submitted_at",
+          "changes_summary",
+          "status",
+          "recommended_schedule_cron"
+        ],
+        "title": "LiveStoreSubmission",
+        "description": "The version of a listing that the Marketplace shows, with the\nrecommended schedule it carries. An update starts from it."
+      },
+      "LocalExecutionTargetRequest": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "local",
+            "title": "Kind",
+            "default": "local"
+          },
+          "machine_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
+            "title": "Machine Id"
+          },
+          "expected_connection_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Expected Connection Id"
+          },
+          "browse_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Browse Id"
+          },
+          "directory_ref": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Directory Ref"
+          }
+        },
+        "type": "object",
+        "required": [
+          "machine_id",
+          "expected_connection_id",
+          "browse_id",
+          "directory_ref"
+        ],
+        "title": "LocalExecutionTargetRequest"
+      },
+      "LocalExecutorRegistration": {
+        "properties": {
+          "client_id": { "type": "string", "title": "Client Id" },
+          "registered": {
+            "type": "boolean",
+            "title": "Registered",
+            "description": "Whether the deployment holds a row at all."
+          },
+          "problems": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Problems",
+            "description": "What stops `autogpt-shim auth`; empty when it can sign in."
+          },
+          "must_reregister": {
+            "type": "boolean",
+            "title": "Must Reregister",
+            "description": "A problem no edit can correct: delete the app, register it again.",
+            "default": false
+          },
+          "notes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Notes",
+            "description": "What differs from the definition without stopping sign-in."
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["created", "existing"],
+            "title": "Outcome",
+            "description": "Whether this call registered the app or found it already there."
+          }
+        },
+        "type": "object",
+        "required": ["client_id", "registered", "outcome"],
+        "title": "LocalExecutorRegistration"
       },
       "LoginResponse": {
         "properties": {
@@ -30270,6 +32556,14 @@
             ],
             "title": "Scopes",
             "description": "OAuth scopes to request. Omit or use null to use catalogue or discovered defaults; an empty list requests no scopes."
+          },
+          "client": {
+            "anyOf": [
+              { "type": "string", "const": "native" },
+              { "type": "null" }
+            ],
+            "title": "Client",
+            "description": "Set to native when the mobile app starts the sign-in"
           }
         },
         "type": "object",
@@ -30377,6 +32671,68 @@
         "type": "object",
         "required": ["label", "url"],
         "title": "MCPServerURLPreset"
+      },
+      "MCPSignInApp": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "client_id": { "type": "string", "title": "Client Id" }
+        },
+        "type": "object",
+        "required": ["id", "name", "client_id"],
+        "title": "MCPSignInApp",
+        "description": "A registered app an MCP client can sign in through."
+      },
+      "MCPSignInCheck": {
+        "properties": {
+          "server_url": {
+            "type": "string",
+            "title": "Server Url",
+            "description": "Where this deployment tells MCP clients its server is."
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "title": "Scopes",
+            "description": "What a client asks for: every permission a tool can need."
+          },
+          "self_registration": {
+            "type": "boolean",
+            "title": "Self Registration",
+            "description": "Whether a client may register itself and sign in with no client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
+          },
+          "metadata_documents": {
+            "type": "boolean",
+            "title": "Metadata Documents",
+            "description": "Whether a client may sign in with a Client ID Metadata Document, as Claude, ChatGPT and Claude Code do (OAUTH_CLIENT_ID_METADATA_DOCUMENTS)."
+          },
+          "apps": {
+            "items": { "$ref": "#/components/schemas/MCPSignInApp" },
+            "type": "array",
+            "title": "Apps",
+            "description": "Apps a client can sign in through, newest first."
+          },
+          "problems": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Problems",
+            "description": "What stops an MCP client signing in; empty when it can."
+          },
+          "notes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Notes",
+            "description": "The app nearest to usable, and what stops it, when none is."
+          }
+        },
+        "type": "object",
+        "required": [
+          "server_url",
+          "scopes",
+          "self_registration",
+          "metadata_documents"
+        ],
+        "title": "MCPSignInCheck"
       },
       "MCPStoreTokenRequest": {
         "properties": {
@@ -31490,7 +33846,7 @@
       "NotificationPreference": {
         "properties": {
           "user_id": { "type": "string", "title": "User Id" },
-          "email": { "type": "string", "format": "email", "title": "Email" },
+          "email": { "type": "string", "title": "Email" },
           "briefing_frequency": {
             "$ref": "#/components/schemas/BriefingFrequency",
             "default": "WEEKLY"
@@ -31520,7 +33876,6 @@
         "properties": {
           "email": {
             "type": "string",
-            "format": "email",
             "title": "Email",
             "description": "The account's address, as shown in the form. Ignored on update: an account's address changes only through the verified change-email flow."
           },
@@ -31652,8 +34007,17 @@
             "type": "array",
             "title": "Scopes"
           },
-          "owner_id": { "type": "string", "title": "Owner Id" },
+          "owner_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Id",
+            "description": "None for a client that registered itself"
+          },
           "is_active": { "type": "boolean", "title": "Is Active" },
+          "is_public": {
+            "type": "boolean",
+            "title": "Is Public",
+            "default": false
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -31696,10 +34060,26 @@
             "items": { "type": "string" },
             "type": "array",
             "title": "Scopes"
+          },
+          "self_registered": {
+            "type": "boolean",
+            "title": "Self Registered",
+            "description": "The application registered or described itself; nobody has reviewed it"
+          },
+          "client_host": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Client Host",
+            "description": "The host of a client identified by a metadata document, whose URL is its client ID"
+          },
+          "verified": {
+            "type": "boolean",
+            "title": "Verified",
+            "description": "client_host is one the instance lists as verified",
+            "default": false
           }
         },
         "type": "object",
-        "required": ["name", "scopes"],
+        "required": ["name", "scopes", "self_registered"],
         "title": "OAuthApplicationPublicInfo",
         "description": "Public information about an OAuth application (for consent screen)"
       },
@@ -31899,6 +34279,55 @@
         "type": "object",
         "required": ["items"],
         "title": "OpenDecisionsResponse"
+      },
+      "OptionItem": {
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Title",
+            "description": "Sent as the user's reply when clicked."
+          },
+          "description": {
+            "anyOf": [
+              { "type": "string", "maxLength": 200, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Description"
+          },
+          "tone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["neutral", "positive", "negative", "warning"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Tone"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["title"],
+        "title": "OptionItem"
+      },
+      "OptionsBlock": {
+        "properties": {
+          "type": { "type": "string", "const": "options", "title": "Type" },
+          "items": {
+            "items": { "$ref": "#/components/schemas/OptionItem" },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 2,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["type", "items"],
+        "title": "OptionsBlock",
+        "description": "Next steps the user can pick with one click."
       },
       "OrgAliasResponse": {
         "properties": {
@@ -32480,6 +34909,11 @@
             "type": "boolean",
             "title": "Payment Enabled",
             "description": "Whether the platform is paid for, so an account without a plan is paywalled (`ENABLE_PLATFORM_PAYMENT`)."
+          },
+          "mobile_min_version": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Mobile Min Version",
+            "description": "Oldest mobile app version still allowed in; an older app asks to be updated (`MOBILE_MIN_APP_VERSION`). Null means no minimum."
           }
         },
         "type": "object",
@@ -33418,6 +35852,111 @@
         "required": ["providers"],
         "title": "ProviderTiersResponse"
       },
+      "PublicChatSessionMetadata": {
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          },
+          "llm_auth_provider": {
+            "type": "string",
+            "enum": ["platform", "codex", "microsoft_365_copilot"],
+            "title": "Llm Auth Provider",
+            "default": "platform"
+          },
+          "llm_credential_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Llm Credential Id"
+          },
+          "llm_provider_session_ids": {
+            "additionalProperties": { "type": "string" },
+            "type": "object",
+            "title": "Llm Provider Session Ids"
+          },
+          "execution_target": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PublicCloudExecutionTargetMetadata"
+              },
+              {
+                "$ref": "#/components/schemas/PublicLocalExecutionTargetMetadata"
+              }
+            ],
+            "title": "Execution Target",
+            "discriminator": {
+              "propertyName": "kind",
+              "mapping": {
+                "cloud": "#/components/schemas/PublicCloudExecutionTargetMetadata",
+                "local": "#/components/schemas/PublicLocalExecutionTargetMetadata"
+              }
+            }
+          },
+          "builder_graph_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Builder Graph Id"
+          },
+          "source_platform": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Source Platform"
+          },
+          "origin": {
+            "anyOf": [
+              { "type": "string", "enum": ["interactive", "automation"] },
+              { "type": "null" }
+            ],
+            "title": "Origin"
+          },
+          "autopilot_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["ask_first", "auto", "unsupervised"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Autopilot Mode"
+          },
+          "kind": { "type": "string", "title": "Kind", "default": "normal" },
+          "dream_pass_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Dream Pass Id"
+          },
+          "delegated_by_expert_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Delegated By Expert Id"
+          },
+          "delegated_by_session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Delegated By Session Id"
+          },
+          "handed_off_from_expert_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Handed Off From Expert Id"
+          },
+          "purpose": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Purpose"
+          },
+          "pending_question": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/PendingQuestion" },
+              { "type": "null" }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "PublicChatSessionMetadata",
+        "description": "Browser-safe projection of session metadata.\n\nThe durable Local PC root grant stays server-side because it authorizes a\nhost to restore access to the selected directory after reconnect."
+      },
+      "PublicCloudExecutionTargetMetadata": {
+        "properties": {
+          "kind": { "type": "string", "const": "cloud", "title": "Kind" }
+        },
+        "type": "object",
+        "required": ["kind"],
+        "title": "PublicCloudExecutionTargetMetadata"
+      },
       "PublicDreamPassRecord": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -33578,6 +36117,17 @@
         "title": "PublicDreamPassRecord",
         "description": "Admin-visible pass record without the live lock credential."
       },
+      "PublicLocalExecutionTargetMetadata": {
+        "properties": {
+          "kind": { "type": "string", "const": "local", "title": "Kind" },
+          "machine_id": { "type": "string", "title": "Machine Id" },
+          "allowed_root": { "type": "string", "title": "Allowed Root" },
+          "revision": { "type": "integer", "title": "Revision" }
+        },
+        "type": "object",
+        "required": ["kind", "machine_id", "allowed_root", "revision"],
+        "title": "PublicLocalExecutionTargetMetadata"
+      },
       "PushSubscribeRequest": {
         "properties": {
           "endpoint": {
@@ -33677,11 +36227,11 @@
           },
           "message_id": {
             "anyOf": [
-              { "type": "string", "maxLength": 64 },
+              { "type": "string", "maxLength": 64, "minLength": 1 },
               { "type": "null" }
             ],
             "title": "Message Id",
-            "description": "Optional per-send UUID, scoped like ``StreamChatRequest.message_id``. A retransmit of a follow-up already queued is answered as accepted without queueing it again."
+            "description": "Per-send idempotency key, scoped to the user and session. Reuse on retries; use a new key for a separate send."
           }
         },
         "type": "object",
@@ -34018,6 +36568,123 @@
         "required": ["terms_version", "marketing_opt_out"],
         "title": "RecordUserConsentRequest"
       },
+      "RecordingReviewApplied": {
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "title": "Recording Id",
+            "default": ""
+          },
+          "step_count": {
+            "type": "integer",
+            "title": "Step Count",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "RecordingReviewApplied",
+        "description": "Authoritative shim acknowledgement after applying user review edits."
+      },
+      "RecordingReviewRequest": {
+        "properties": {
+          "removed_step_seqs": {
+            "items": { "type": "integer", "minimum": 0.0 },
+            "type": "array",
+            "title": "Removed Step Seqs"
+          },
+          "redacted_step_seqs": {
+            "items": { "type": "integer", "minimum": 0.0 },
+            "type": "array",
+            "title": "Redacted Step Seqs"
+          }
+        },
+        "type": "object",
+        "title": "RecordingReviewRequest"
+      },
+      "RecordingStartRequest": {
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": ["copilot", "demonstration"],
+            "title": "Mode",
+            "default": "copilot"
+          },
+          "interpretation_route": {
+            "type": "string",
+            "enum": ["extract_then_cloud", "local_vlm", "screenshots_to_cloud"],
+            "title": "Interpretation Route",
+            "default": "extract_then_cloud"
+          },
+          "channels": {
+            "items": {
+              "type": "string",
+              "enum": ["floor", "browser", "desktop_ax"]
+            },
+            "type": "array",
+            "minItems": 1,
+            "title": "Channels"
+          }
+        },
+        "type": "object",
+        "title": "RecordingStartRequest"
+      },
+      "RecordingStartResponse": {
+        "properties": {
+          "recording_id": { "type": "string", "title": "Recording Id" }
+        },
+        "type": "object",
+        "required": ["recording_id"],
+        "title": "RecordingStartResponse"
+      },
+      "RecordingStopRequest": {
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Recording Id"
+          }
+        },
+        "type": "object",
+        "required": ["recording_id"],
+        "title": "RecordingStopRequest"
+      },
+      "RecordingStopResponse": {
+        "properties": {
+          "summary": { "$ref": "#/components/schemas/RecordingSummary" },
+          "recording": { "$ref": "#/components/schemas/WorkflowRecording" }
+        },
+        "type": "object",
+        "required": ["summary", "recording"],
+        "title": "RecordingStopResponse"
+      },
+      "RecordingSummary": {
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "title": "Recording Id",
+            "default": ""
+          },
+          "step_count": {
+            "type": "integer",
+            "title": "Step Count",
+            "default": 0
+          },
+          "enrichment_coverage": {
+            "additionalProperties": { "type": "integer" },
+            "type": "object",
+            "title": "Enrichment Coverage"
+          },
+          "duration_seconds": {
+            "type": "number",
+            "title": "Duration Seconds",
+            "default": 0.0
+          }
+        },
+        "type": "object",
+        "title": "RecordingSummary",
+        "description": "RECORDING_SUMMARY payload after STOP_RECORDING (§6)."
+      },
       "RefundRequest": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -34053,6 +36720,107 @@
           "updated_at"
         ],
         "title": "RefundRequest"
+      },
+      "RegisteredOAuthApp": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "description": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Description"
+          },
+          "client_id": { "type": "string", "title": "Client Id" },
+          "redirect_uris": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Redirect Uris"
+          },
+          "grant_types": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Grant Types"
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "title": "Scopes"
+          },
+          "is_active": { "type": "boolean", "title": "Is Active" },
+          "is_public": { "type": "boolean", "title": "Is Public" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "owner_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Id"
+          },
+          "owner_email": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Owner Email"
+          },
+          "client_secret": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Client Secret",
+            "description": "Shown this once; null for a public client, which has none."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "client_id",
+          "redirect_uris",
+          "grant_types",
+          "scopes",
+          "is_active",
+          "is_public",
+          "created_at",
+          "updated_at",
+          "owner_id",
+          "owner_email",
+          "client_secret"
+        ],
+        "title": "RegisteredOAuthApp"
+      },
+      "RegistrationCheck": {
+        "properties": {
+          "client_id": { "type": "string", "title": "Client Id" },
+          "registered": {
+            "type": "boolean",
+            "title": "Registered",
+            "description": "Whether the deployment holds a row at all."
+          },
+          "problems": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Problems",
+            "description": "What stops `autogpt-shim auth`; empty when it can sign in."
+          },
+          "must_reregister": {
+            "type": "boolean",
+            "title": "Must Reregister",
+            "description": "A problem no edit can correct: delete the app, register it again.",
+            "default": false
+          },
+          "notes": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Notes",
+            "description": "What differs from the definition without stopping sign-in."
+          }
+        },
+        "type": "object",
+        "required": ["client_id", "registered"],
+        "title": "RegistrationCheck",
+        "description": "How a deployment's row for the executor's app compares with the one\ndefined here."
       },
       "RelatedAccount": {
         "properties": {
@@ -34291,6 +37059,7 @@
           "browser_navigate",
           "browser_act",
           "browser_screenshot",
+          "desktop_browser",
           "bash_exec",
           "desktop_stream",
           "web_fetch",
@@ -34317,6 +37086,7 @@
           "expert_chat_list",
           "expert_chat_transcript",
           "expert_onboarding",
+          "ui_blocks",
           "feedback_prompt",
           "team_consult",
           "session_list",
@@ -34613,6 +37383,7 @@
           },
           "name": {
             "type": "string",
+            "maxLength": 200,
             "minLength": 1,
             "pattern": "\\S",
             "title": "Name"
@@ -34639,6 +37410,14 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Expert Id",
             "description": "Attribute this schedule (and every run it fires) to a hired expert owned by the caller. If omitted, resolved automatically when exactly one active hired expert has this graph installed as a workflow."
+          },
+          "schedule_id": {
+            "anyOf": [
+              { "type": "string", "format": "uuid" },
+              { "type": "null" }
+            ],
+            "title": "Schedule Id",
+            "description": "A key for this create, sent again on a retry, that becomes the schedule's id: a retried create that was already applied returns that schedule instead of adding another."
           }
         },
         "type": "object",
@@ -34861,7 +37640,12 @@
         "properties": {
           "name": {
             "anyOf": [
-              { "type": "string", "minLength": 1, "pattern": "\\S" },
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1,
+                "pattern": "\\S"
+              },
               { "type": "null" }
             ],
             "title": "Name"
@@ -35089,11 +37873,12 @@
             "default": 0
           },
           "metadata": {
-            "$ref": "#/components/schemas/ChatSessionMetadata",
+            "$ref": "#/components/schemas/PublicChatSessionMetadata",
             "default": {
               "dry_run": false,
               "llm_auth_provider": "platform",
               "llm_provider_session_ids": {},
+              "execution_target": { "kind": "cloud" },
               "kind": "normal"
             }
           },
@@ -35115,6 +37900,29 @@
         "required": ["id", "created_at", "updated_at", "user_id", "messages"],
         "title": "SessionDetailResponse",
         "description": "Response model providing complete details for a chat session, including messages."
+      },
+      "SessionGroupResponse": {
+        "properties": {
+          "expert_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Expert Id"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total",
+            "description": "Every chat in the group, not just those listed."
+          },
+          "sessions": {
+            "items": { "$ref": "#/components/schemas/SessionSummaryResponse" },
+            "type": "array",
+            "title": "Sessions",
+            "description": "The group's newest chats, newest first."
+          }
+        },
+        "type": "object",
+        "required": ["total", "sessions"],
+        "title": "SessionGroupResponse",
+        "description": "One expert's chats in the sidebar; Otto's own when ``expert_id`` is null."
       },
       "SessionRow": {
         "properties": {
@@ -35453,6 +38261,86 @@
         ],
         "title": "SharedExecutionResponse",
         "description": "Public-safe response for shared executions"
+      },
+      "SignInConnectionClients": {
+        "properties": {
+          "google": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Google"
+          },
+          "microsoft": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Microsoft"
+          }
+        },
+        "type": "object",
+        "title": "SignInConnectionClients",
+        "description": "The OAuth client each provider's connections use, or null when this\ndeployment has no such connections."
+      },
+      "SignInConnectionRequest": {
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": ["google", "microsoft"],
+            "title": "Provider"
+          },
+          "access_token": {
+            "type": "string",
+            "maxLength": 16384,
+            "format": "password",
+            "title": "Access Token",
+            "writeOnly": true
+          },
+          "refresh_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16384,
+                "format": "password",
+                "writeOnly": true
+              },
+              { "type": "null" }
+            ],
+            "title": "Refresh Token"
+          },
+          "expires_at": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Expires At"
+          },
+          "scope": {
+            "type": "string",
+            "maxLength": 4096,
+            "title": "Scope",
+            "default": ""
+          },
+          "id_token": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 16384,
+                "format": "password",
+                "writeOnly": true
+              },
+              { "type": "null" }
+            ],
+            "title": "Id Token"
+          }
+        },
+        "type": "object",
+        "required": ["provider", "access_token"],
+        "title": "SignInConnectionRequest"
+      },
+      "SignInConnectionResponse": {
+        "properties": {
+          "result": {
+            "type": "string",
+            "enum": ["created", "updated", "kept", "skipped", "held"],
+            "title": "Result"
+          }
+        },
+        "type": "object",
+        "required": ["result"],
+        "title": "SignInConnectionResponse"
       },
       "SkillLearningDetail": {
         "properties": {
@@ -35875,6 +38763,25 @@
         ],
         "title": "SkillVersionSummary"
       },
+      "SkippedRunsView": {
+        "properties": {
+          "problem": {
+            "type": "string",
+            "enum": [
+              "key_removed",
+              "key_unusable",
+              "inputs_invalid",
+              "step_disabled"
+            ],
+            "title": "Problem"
+          },
+          "since": { "type": "string", "format": "date-time", "title": "Since" }
+        },
+        "type": "object",
+        "required": ["problem", "since"],
+        "title": "SkippedRunsView",
+        "description": "What a schedule's page says about the runs it skips."
+      },
       "SkippedWebhookPreset": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -35935,6 +38842,43 @@
         "type": "object",
         "required": ["text"],
         "title": "SpeechRequest"
+      },
+      "StatItem": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Value"
+          },
+          "change": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Change"
+          },
+          "tone": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["neutral", "positive", "negative", "warning"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Tone"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["label", "value"],
+        "title": "StatItem"
       },
       "Stats": {
         "properties": {
@@ -36006,6 +38950,68 @@
         "additionalProperties": true,
         "type": "object",
         "title": "Stats"
+      },
+      "StatsBlock": {
+        "properties": {
+          "type": { "type": "string", "const": "stats", "title": "Type" },
+          "items": {
+            "items": { "$ref": "#/components/schemas/StatItem" },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["type", "items"],
+        "title": "StatsBlock",
+        "description": "Headline numbers."
+      },
+      "StepEnrichment": {
+        "properties": {
+          "kind": { "type": "string", "title": "Kind", "default": "none" },
+          "selectors": {
+            "items": {
+              "additionalProperties": { "type": "string" },
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Selectors"
+          },
+          "ax_path": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Ax Path"
+          },
+          "role": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Role"
+          },
+          "label": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Label"
+          },
+          "url": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Url"
+          }
+        },
+        "type": "object",
+        "title": "StepEnrichment",
+        "description": "The additive enrichment block on a TrajectoryStep (§1).\n\n``kind`` is ``dom`` | ``ax`` | ``none``; the floor is always present\nregardless. ``selectors`` are browser-DOM only, most-stable-first (§7)."
+      },
+      "StepValue": {
+        "properties": {
+          "raw": { "title": "Raw" },
+          "type": { "type": "string", "title": "Type", "default": "text" },
+          "is_parameter": {
+            "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+            "title": "Is Parameter"
+          }
+        },
+        "type": "object",
+        "title": "StepValue",
+        "description": "The value block on a TrajectoryStep (§1).\n\n``raw`` is the demonstration value — handled per interpretation route.\n``is_parameter`` is ``None`` until inferred AND confirmed during\ngeneralization (§8); a None here means \"not yet decided\", which is\nwhy a single-row recording can't auto-save (§8)."
       },
       "StopExecutionRequest": {
         "properties": {
@@ -37301,6 +40307,40 @@
         "required": ["recent_searches", "providers", "top_blocks"],
         "title": "SuggestionsResponse"
       },
+      "TableBlock": {
+        "properties": {
+          "type": { "type": "string", "const": "table", "title": "Type" },
+          "title": {
+            "anyOf": [
+              { "type": "string", "maxLength": 120, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Title"
+          },
+          "columns": {
+            "items": { "type": "string", "maxLength": 60, "minLength": 1 },
+            "type": "array",
+            "maxItems": 6,
+            "minItems": 1,
+            "title": "Columns"
+          },
+          "rows": {
+            "items": {
+              "items": { "type": "string", "maxLength": 200, "minLength": 1 },
+              "type": "array"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Rows"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["type", "columns", "rows"],
+        "title": "TableBlock",
+        "description": "Rows of exact values, when nothing more visual fits."
+      },
       "TaskDecompositionResponse": {
         "properties": {
           "type": {
@@ -37407,6 +40447,65 @@
         "enum": ["full", "e2e"],
         "title": "TestDataScriptType",
         "description": "Available test data generation scripts."
+      },
+      "TimelineBlock": {
+        "properties": {
+          "type": { "type": "string", "const": "timeline", "title": "Type" },
+          "title": {
+            "anyOf": [
+              { "type": "string", "maxLength": 120, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Title"
+          },
+          "items": {
+            "items": { "$ref": "#/components/schemas/TimelineItem" },
+            "type": "array",
+            "maxItems": 10,
+            "minItems": 1,
+            "title": "Items"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["type", "items"],
+        "title": "TimelineBlock",
+        "description": "Events or plan steps over time."
+      },
+      "TimelineItem": {
+        "properties": {
+          "date": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Date"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Title"
+          },
+          "detail": {
+            "anyOf": [
+              { "type": "string", "maxLength": 200, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Detail"
+          },
+          "status": {
+            "anyOf": [
+              { "type": "string", "enum": ["ok", "warning", "error", "idle"] },
+              { "type": "null" }
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["title"],
+        "title": "TimelineItem"
       },
       "TimezoneResponse": {
         "properties": {
@@ -38131,62 +41230,6 @@
         "title": "TokenRateDisplay",
         "description": "Public per-1M-token USD rates surfaced to the builder UI.\n\nPopulated only on LLM block costs whose model has a TOKEN_COST rate.\ncache_* fields are set only when the provider publishes a distinct\ncached-token rate (Anthropic). Display-only — billing always uses the\ninternal credit math in `BlockCost.cost_amount`."
       },
-      "TokenRequestByCode": {
-        "properties": {
-          "grant_type": {
-            "type": "string",
-            "const": "authorization_code",
-            "title": "Grant Type"
-          },
-          "code": {
-            "type": "string",
-            "title": "Code",
-            "description": "Authorization code"
-          },
-          "redirect_uri": {
-            "type": "string",
-            "title": "Redirect Uri",
-            "description": "Redirect URI (must match authorization request)"
-          },
-          "client_id": { "type": "string", "title": "Client Id" },
-          "client_secret": { "type": "string", "title": "Client Secret" },
-          "code_verifier": {
-            "type": "string",
-            "title": "Code Verifier",
-            "description": "PKCE code verifier"
-          }
-        },
-        "type": "object",
-        "required": [
-          "grant_type",
-          "code",
-          "redirect_uri",
-          "client_id",
-          "client_secret",
-          "code_verifier"
-        ],
-        "title": "TokenRequestByCode"
-      },
-      "TokenRequestByRefreshToken": {
-        "properties": {
-          "grant_type": {
-            "type": "string",
-            "const": "refresh_token",
-            "title": "Grant Type"
-          },
-          "refresh_token": { "type": "string", "title": "Refresh Token" },
-          "client_id": { "type": "string", "title": "Client Id" },
-          "client_secret": { "type": "string", "title": "Client Secret" }
-        },
-        "type": "object",
-        "required": [
-          "grant_type",
-          "refresh_token",
-          "client_id",
-          "client_secret"
-        ],
-        "title": "TokenRequestByRefreshToken"
-      },
       "TokenResponse": {
         "properties": {
           "token_type": {
@@ -38201,11 +41244,21 @@
             "format": "date-time",
             "title": "Access Token Expires At"
           },
+          "expires_in": {
+            "type": "integer",
+            "title": "Expires In",
+            "description": "Seconds until the access token expires"
+          },
           "refresh_token": { "type": "string", "title": "Refresh Token" },
           "refresh_token_expires_at": {
             "type": "string",
             "format": "date-time",
             "title": "Refresh Token Expires At"
+          },
+          "scope": {
+            "type": "string",
+            "title": "Scope",
+            "description": "The granted scopes, space-separated"
           },
           "scopes": {
             "items": { "type": "string" },
@@ -38217,12 +41270,65 @@
         "required": [
           "access_token",
           "access_token_expires_at",
+          "expires_in",
           "refresh_token",
           "refresh_token_expires_at",
+          "scope",
           "scopes"
         ],
         "title": "TokenResponse",
         "description": "OAuth 2.0 token response"
+      },
+      "TrajectoryStep": {
+        "properties": {
+          "seq": { "type": "integer", "title": "Seq", "default": 0 },
+          "ts": { "type": "number", "title": "Ts", "default": 0.0 },
+          "actor": { "type": "string", "title": "Actor", "default": "human" },
+          "action": { "type": "string", "title": "Action", "default": "" },
+          "screenshot_ref": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Screenshot Ref"
+          },
+          "cursor": {
+            "anyOf": [
+              { "items": { "type": "integer" }, "type": "array" },
+              { "type": "null" }
+            ],
+            "title": "Cursor"
+          },
+          "active_app": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Active App"
+          },
+          "active_window": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Active Window"
+          },
+          "enrichment": { "$ref": "#/components/schemas/StepEnrichment" },
+          "value": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/StepValue" },
+              { "type": "null" }
+            ]
+          },
+          "narration": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Narration"
+          },
+          "outcome": {
+            "type": "string",
+            "title": "Outcome",
+            "default": "unknown"
+          },
+          "redacted": {
+            "type": "boolean",
+            "title": "Redacted",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "TrajectoryStep",
+        "description": "One ordered step in a recording (§1 TrajectoryStep)."
       },
       "TransactionHistory": {
         "properties": {
@@ -38516,6 +41622,50 @@
         "title": "TurnCheckpoint",
         "description": "Where a turn's last ``data-checkpoint`` sits in its stream."
       },
+      "UIBlocksResponse": {
+        "properties": {
+          "type": {
+            "$ref": "#/components/schemas/ResponseType",
+            "default": "ui_blocks"
+          },
+          "message": { "type": "string", "title": "Message" },
+          "session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Session Id"
+          },
+          "blocks": {
+            "items": {
+              "oneOf": [
+                { "$ref": "#/components/schemas/StatsBlock" },
+                { "$ref": "#/components/schemas/ChartBlock" },
+                { "$ref": "#/components/schemas/WorkflowDiagramBlock" },
+                { "$ref": "#/components/schemas/GalleryBlock" },
+                { "$ref": "#/components/schemas/TimelineBlock" },
+                { "$ref": "#/components/schemas/OptionsBlock" },
+                { "$ref": "#/components/schemas/TableBlock" }
+              ],
+              "discriminator": {
+                "propertyName": "type",
+                "mapping": {
+                  "chart": "#/components/schemas/ChartBlock",
+                  "gallery": "#/components/schemas/GalleryBlock",
+                  "options": "#/components/schemas/OptionsBlock",
+                  "stats": "#/components/schemas/StatsBlock",
+                  "table": "#/components/schemas/TableBlock",
+                  "timeline": "#/components/schemas/TimelineBlock",
+                  "workflow_diagram": "#/components/schemas/WorkflowDiagramBlock"
+                }
+              }
+            },
+            "type": "array",
+            "title": "Blocks"
+          }
+        },
+        "type": "object",
+        "required": ["message"],
+        "title": "UIBlocksResponse",
+        "description": "The cards the chat draws for this call."
+      },
       "UnderstandingUpdatedResponse": {
         "properties": {
           "type": {
@@ -38666,6 +41816,42 @@
         "type": "object",
         "title": "UpdateMemberRequest"
       },
+      "UpdateOAuthAppRequest": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              { "type": "string", "maxLength": 1000, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Description"
+          },
+          "redirect_uris": {
+            "items": { "type": "string", "maxLength": 2048, "minLength": 1 },
+            "type": "array",
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Redirect Uris"
+          },
+          "scopes": {
+            "items": { "$ref": "#/components/schemas/APIKeyPermission" },
+            "type": "array",
+            "maxItems": 26,
+            "minItems": 1,
+            "title": "Scopes"
+          },
+          "is_active": { "type": "boolean", "title": "Is Active" }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "UpdateOAuthAppRequest",
+        "description": "Only the fields sent change; `description: null` clears it."
+      },
       "UpdateOrgRequest": {
         "properties": {
           "name": {
@@ -38710,6 +41896,7 @@
           "permissions": {
             "items": { "$ref": "#/components/schemas/APIKeyPermission" },
             "type": "array",
+            "maxItems": 26,
             "title": "Permissions"
           }
         },
@@ -40000,6 +43187,25 @@
             ],
             "title": "Wizarduserid"
           },
+          "wizardWriterId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$"
+              },
+              { "type": "null" }
+            ],
+            "title": "Wizardwriterid"
+          },
+          "wizardWriteSeq": {
+            "anyOf": [
+              { "type": "integer", "maximum": 2147483647.0, "minimum": 1.0 },
+              { "type": "null" }
+            ],
+            "title": "Wizardwriteseq"
+          },
           "walletShown": {
             "anyOf": [{ "type": "boolean" }, { "type": "null" }],
             "title": "Walletshown"
@@ -40288,6 +43494,99 @@
         ],
         "title": "WebhookWithoutSecrets",
         "description": "Webhook variant that excludes the signing secret and the provider's webhook\nid from serialization (GHSA-4m2w-qfr5-9f3v).\n\nUsed where a webhook leaves the backend: API responses and the\ndatabase-manager RPC. The defaults let the payload validate back on the\nother side, so a preset survives the trip instead of arriving as a dict."
+      },
+      "WorkflowDiagramBlock": {
+        "properties": {
+          "type": {
+            "type": "string",
+            "const": "workflow_diagram",
+            "title": "Type"
+          },
+          "title": {
+            "anyOf": [
+              { "type": "string", "maxLength": 120, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Title"
+          },
+          "steps": {
+            "items": { "$ref": "#/components/schemas/WorkflowStep" },
+            "type": "array",
+            "maxItems": 8,
+            "minItems": 2,
+            "title": "Steps"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["type", "steps"],
+        "title": "WorkflowDiagramBlock",
+        "description": "Steps of a workflow in order, showing where things stand."
+      },
+      "WorkflowRecording": {
+        "properties": {
+          "recording_id": {
+            "type": "string",
+            "title": "Recording Id",
+            "default": ""
+          },
+          "version": { "type": "string", "title": "Version", "default": "1.0" },
+          "created_at": {
+            "type": "number",
+            "title": "Created At",
+            "default": 0.0
+          },
+          "machine_id": {
+            "type": "string",
+            "title": "Machine Id",
+            "default": ""
+          },
+          "interpretation_route": {
+            "type": "string",
+            "title": "Interpretation Route",
+            "default": "extract_then_cloud"
+          },
+          "steps": {
+            "items": { "$ref": "#/components/schemas/TrajectoryStep" },
+            "type": "array",
+            "title": "Steps"
+          },
+          "redaction_applied": {
+            "type": "boolean",
+            "title": "Redaction Applied",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "WorkflowRecording",
+        "description": "A full recording as returned by RECORDING_DATA / RECORDING_FETCH (§1)."
+      },
+      "WorkflowStep": {
+        "properties": {
+          "label": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "detail": {
+            "anyOf": [
+              { "type": "string", "maxLength": 60, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "Detail"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["ok", "warning", "error", "idle"],
+            "title": "Status",
+            "default": "idle"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": ["label"],
+        "title": "WorkflowStep"
       },
       "WorkspaceFile": {
         "properties": {

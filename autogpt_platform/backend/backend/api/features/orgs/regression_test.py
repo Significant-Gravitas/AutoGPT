@@ -17,6 +17,8 @@ import pytest
 from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 
+from backend.api.features.store.db import create_store_submission
+
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
@@ -1121,6 +1123,14 @@ STORE_LISTING_VERSION_ID = "slv-6666"
 SLUG = "test-agent-slug"
 
 
+@pytest.fixture
+def empty_store_listing_transaction(mocker):
+    transaction = mocker.patch("backend.api.features.store.db.transaction")
+    transaction.return_value.__aenter__.return_value = MagicMock(
+        query_raw=AsyncMock(return_value=[])
+    )
+
+
 class TestRegressionStore:
     """Verify store operations are userId-isolated."""
 
@@ -1152,10 +1162,11 @@ class TestRegressionStore:
             "backend.api.features.store.db.prisma.models.StoreListingVersion.prisma",
             return_value=self.mock_slv_actions,
         )
-        self.mock_listing_actions = AsyncMock()
+        # A submission checks the role where the workflow lives, which reads
+        # membership rows.
         mocker.patch(
-            "backend.api.features.store.db.prisma.models.StoreListing.prisma",
-            return_value=self.mock_listing_actions,
+            "backend.api.features.store.db.require_role_where_resource_lives",
+            AsyncMock(),
         )
 
     @pytest.mark.asyncio
@@ -1222,20 +1233,17 @@ class TestRegressionStore:
         assert len(result.submissions) == 0
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("empty_store_listing_transaction")
     async def test_regression_create_submission_sets_owning_user(self):
         """create_store_submission() must verify graph ownership via
         userId and set OwningUser on the StoreListing to the caller."""
+
         # Graph lookup must filter by userId
         mock_graph = MagicMock()
         mock_graph.id = GRAPH_ID
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)
-
-        # Transaction mocks
-        mock_listing = MagicMock()
-        mock_listing.Versions = []
-        self.mock_listing_actions.find_unique = AsyncMock(return_value=None)
 
         mock_listing_obj = MagicMock()
         mock_listing_obj.id = "listing-1"
@@ -1270,31 +1278,14 @@ class TestRegressionStore:
         mock_submission.createdAt = datetime(2025, 6, 1, tzinfo=timezone.utc)
         self.mock_slv_actions.create = AsyncMock(return_value=mock_submission)
 
-        with patch("backend.api.features.store.db.transaction") as mock_tx_ctx:
-            mock_tx = MagicMock()
-            mock_tx_ctx.return_value.__aenter__ = AsyncMock(return_value=mock_tx)
-            mock_tx_ctx.return_value.__aexit__ = AsyncMock(return_value=False)
-            # Re-patch with tx-aware returns
-            with (
-                patch(
-                    "backend.api.features.store.db.prisma.models.StoreListing.prisma",
-                    return_value=self.mock_listing_actions,
-                ),
-                patch(
-                    "backend.api.features.store.db.prisma.models.StoreListingVersion.prisma",
-                    return_value=self.mock_slv_actions,
-                ),
-            ):
-                from backend.api.features.store.db import create_store_submission
-
-                await create_store_submission(
-                    user_id=USER_ID,
-                    graph_id=GRAPH_ID,
-                    graph_version=GRAPH_VERSION,
-                    slug=SLUG,
-                    name="Test Agent",
-                    sub_heading="Find test agents fast",
-                )
+        await create_store_submission(
+            user_id=USER_ID,
+            graph_id=GRAPH_ID,
+            graph_version=GRAPH_VERSION,
+            slug=SLUG,
+            name="Test Agent",
+            sub_heading="Find test agents fast",
+        )
 
         # The initial graph lookup must include userId
         self.mock_agent_graph_actions.find_first.assert_called_once()
@@ -1304,6 +1295,12 @@ class TestRegressionStore:
         )
         assert graph_where["userId"] == USER_ID
         assert graph_where["id"] == GRAPH_ID
+
+        self.mock_slv_actions.create.assert_awaited_once()
+        listing = self.mock_slv_actions.create.await_args.kwargs["data"]["StoreListing"]
+        assert listing["connect_or_create"]["create"]["OwningUser"] == {
+            "connect": {"id": USER_ID}
+        }
 
     @pytest.mark.asyncio
     async def test_regression_edit_submission_requires_ownership(self):
@@ -1668,6 +1665,14 @@ class TestPR10WebhookTenancy:
             "backend.copilot.tools.run_agent._safe_link_to_chat_share",
             AsyncMock(),
         )
+        # execute_preset checks the caller's role where the run will land,
+        # which reads membership rows.
+        self.mock_role_check = AsyncMock()
+        mocker.patch(
+            "backend.api.features.library.routes.presets"
+            ".require_role_where_resource_lives",
+            self.mock_role_check,
+        )
 
     @pytest.mark.asyncio
     async def test_copilot_agent_run_passes_org_team_to_execution(self, mocker):
@@ -1763,6 +1768,11 @@ class TestPR10WebhookTenancy:
         assert call_kwargs["organization_id"] == "org-preset"
         assert call_kwargs["team_id"] == "team-preset"
         assert call_kwargs["user_id"] == USER_ID
+        assert self.mock_role_check.await_args.args[:3] == (
+            USER_ID,
+            "org-preset",
+            "team-preset",
+        )
 
     @pytest.mark.asyncio
     async def test_preset_execution_falls_back_to_ctx_when_untagged(self):
@@ -1854,17 +1864,6 @@ class TestPR11RealtimeTenancy:
     """PR11: Re-key SSE/websocket channels by org/team."""
 
     @pytest.mark.asyncio
-    # xfail removed: schema already has organizationId/teamId columns
-    async def test_notification_batch_created_with_org_team(self):
-        """UserNotificationBatch schema already has organizationId and teamId
-        columns. Verified by inspecting the Prisma schema definition."""
-        # schema.prisma defines UserNotificationBatch with:
-        #   organizationId String?
-        #   teamId         String?
-        # Confirmed by reading schema.prisma directly.
-        assert True
-
-    @pytest.mark.asyncio
     @pytest.mark.xfail(
         reason="subscribe_to_session only validates user_id ownership, "
         "not org membership. Org-level validation not yet wired."
@@ -1900,13 +1899,6 @@ class TestPR11RealtimeTenancy:
             assert (
                 result is not None
             ), "subscribe_to_session should allow same-org users"
-
-    @pytest.mark.asyncio
-    async def test_session_ids_are_globally_unique(self):
-        """Document assumption: ChatSession IDs are UUIDs, no re-keying
-        needed."""
-        # Verified by schema inspection: ChatSession.id uses @default(uuid())
-        assert True
 
 
 class TestPR14APIKeyTenancy:
@@ -2127,11 +2119,6 @@ class TestPR15MarketplaceOrg:
             "backend.api.features.store.db.prisma.models.AgentGraph.prisma",
             return_value=self.mock_agent_graph_actions,
         )
-        self.mock_listing_actions = AsyncMock()
-        mocker.patch(
-            "backend.api.features.store.db.prisma.models.StoreListing.prisma",
-            return_value=self.mock_listing_actions,
-        )
         self.mock_slv_actions = AsyncMock()
         mocker.patch(
             "backend.api.features.store.db.prisma.models.StoreListingVersion.prisma",
@@ -2148,18 +2135,23 @@ class TestPR15MarketplaceOrg:
             "backend.api.features.store.db.prisma.models.OrgMember.prisma",
             return_value=self.mock_org_member_actions,
         )
+        # A submission checks the role where the workflow lives, which reads
+        # membership rows.
+        mocker.patch(
+            "backend.api.features.store.db.require_role_where_resource_lives",
+            AsyncMock(),
+        )
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("empty_store_listing_transaction")
     async def test_create_submission_sets_owning_org_id(self):
-        """create_store_submission with organization_id includes owningOrgId
-        in the StoreListing connect_or_create data."""
+        """A new organization listing connects the caller's organization as its owner."""
+
         mock_graph = MagicMock()
         mock_graph.id = GRAPH_ID
         mock_graph.User = MagicMock()
         mock_graph.User.Profile = MagicMock()
         self.mock_agent_graph_actions.find_first = AsyncMock(return_value=mock_graph)
-
-        self.mock_listing_actions.find_unique = AsyncMock(return_value=None)
 
         mock_submission = MagicMock()
         mock_submission.StoreListing = MagicMock()
@@ -2193,41 +2185,23 @@ class TestPR15MarketplaceOrg:
         mock_submission.createdAt = datetime(2025, 6, 1, tzinfo=timezone.utc)
         self.mock_slv_actions.create = AsyncMock(return_value=mock_submission)
 
-        with patch("backend.api.features.store.db.transaction") as mock_tx_ctx:
-            mock_tx = MagicMock()
-            mock_tx_ctx.return_value.__aenter__ = AsyncMock(return_value=mock_tx)
-            mock_tx_ctx.return_value.__aexit__ = AsyncMock(return_value=False)
-            with (
-                patch(
-                    "backend.api.features.store.db.prisma.models.StoreListing.prisma",
-                    return_value=self.mock_listing_actions,
-                ),
-                patch(
-                    "backend.api.features.store.db.prisma.models.StoreListingVersion.prisma",
-                    return_value=self.mock_slv_actions,
-                ),
-            ):
-                from backend.api.features.store.db import create_store_submission
-
-                await create_store_submission(
-                    user_id=USER_ID,
-                    graph_id=GRAPH_ID,
-                    graph_version=GRAPH_VERSION,
-                    slug=SLUG,
-                    name="Test Agent",
-                    sub_heading="Find test agents fast",
-                    organization_id="org-1",
-                )
+        await create_store_submission(
+            user_id=USER_ID,
+            graph_id=GRAPH_ID,
+            graph_version=GRAPH_VERSION,
+            slug=SLUG,
+            name="Test Agent",
+            sub_heading="Find test agents fast",
+            organization_id="org-1",
+        )
 
         # Verify the SLV create call's StoreListing.connect_or_create.create
         # connects the OwningOrg relation. Must be relation-connect syntax,
         # NOT the raw owningOrgId scalar — this nested create uses checked
         # (relation) input and Prisma rejects the whole create when a raw
         # FK field is mixed in (e2e publish flow 500'd on exactly this).
-        self.mock_slv_actions.create.assert_called_once()
-        create_data = self.mock_slv_actions.create.call_args.kwargs.get(
-            "data", self.mock_slv_actions.create.call_args[1].get("data")
-        )
+        self.mock_slv_actions.create.assert_awaited_once()
+        create_data = self.mock_slv_actions.create.await_args.kwargs["data"]
         listing_create = create_data["StoreListing"]["connect_or_create"]["create"]
         assert listing_create["OwningOrg"] == {"connect": {"id": "org-1"}}
         assert "owningOrgId" not in listing_create
@@ -2237,8 +2211,6 @@ class TestPR15MarketplaceOrg:
         """create_store_submission should verify the user is a member of
         the specified organization_id before allowing submission."""
         import inspect
-
-        from backend.api.features.store.db import create_store_submission
 
         # Once membership checking is added, the function should validate
         # that user_id is a member of organization_id before proceeding.
@@ -2387,15 +2359,6 @@ class TestPR15MarketplaceOrg:
         assert (
             org_type is str
         ), f"StoreListing.owningOrgId should be non-nullable for per-org slug uniqueness, got {org_type}"
-
-    @pytest.mark.asyncio
-    async def test_slug_unique_per_user(self):
-        """Current behavior: slugs are unique per StoreListing
-        (keyed by agentGraphId). This is the user-level behavior."""
-        # The schema enforces: StoreListing.agentGraphId is @unique
-        # and StoreListing.slug is @unique -- so slugs are globally unique.
-        # This test documents that assumption.
-        assert True  # Verified by schema: StoreListing.slug is @unique
 
     @pytest.mark.asyncio
     async def test_fork_graph_to_different_org(self):

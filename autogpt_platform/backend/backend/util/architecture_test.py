@@ -11,51 +11,15 @@ import collections
 import functools
 import pathlib
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 import pytest
 
 BACKEND_ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
-# ---------------------------------------------------------------------------
-# Rule: no process-wide @cached(...) around event-loop-bound async clients
-# ---------------------------------------------------------------------------
-#
-# Motivation: `backend.util.cache.cached` stores its result in a process-wide
-# dict for ttl_seconds. Async clients (AsyncOpenAI, httpx.AsyncClient,
-# AsyncRabbitMQ, ...) wrap connection pools whose internal
-# asyncio primitives lazily bind to the first event loop that uses them. The
-# executor runs two long-lived loops on separate threads; once the cache is
-# populated from loop A, any subsequent call from loop B raises
-# `RuntimeError: ... bound to a different event loop`, surfaced as an opaque
-# `APIConnectionError: Connection error.` and poisons the cache for a full
-# TTL window.
-#
-# Use `per_loop_cached` (keyed on id(running loop)) or construct per-call.
-
-LOOP_BOUND_TYPES = frozenset(
-    {
-        "AsyncOpenAI",
-        "AsyncClient",  # httpx, openai internal
-        "AsyncRabbitMQ",
-        "AsyncRedisExecutionEventBus",
-    }
-)
-
-# Pre-existing offenders tracked for future cleanup. Exclude from this test
-# so the rule can still catch NEW violations without blocking unrelated PRs.
-_KNOWN_OFFENDERS = frozenset(
-    {
-        "util/clients.py get_openai_client",
-        # Inner helper extracted from ``get_openai_client`` so the local-
-        # transport branch shares one cached client across both
-        # ``prefer_openrouter`` arms (no semantic change vs the parent
-        # offender — same loop-binding caveat applies, will be migrated
-        # together when ``get_openai_client`` is moved to ``per_loop_cached``).
-        "util/clients.py _get_local_openai_client",
-    }
-)
+# Async clients shared by the whole process (AsyncOpenAI, httpx.AsyncClient,
+# ...) are rejected by architecture_loop_bound_clients_test.py.
 
 
 def _decorator_name(node: ast.expr) -> str | None:
@@ -86,11 +50,50 @@ def _annotation_names(annotation: ast.expr | None) -> set[str]:
     return names
 
 
-def _iter_backend_py_files():
-    for path in BACKEND_ROOT.rglob("*.py"):
-        if "__pycache__" in path.parts:
-            continue
-        yield path
+# The rules here and in the sibling architecture_*_test.py files read the
+# whole backend, which takes about 10 s to parse, so a session lists, reads
+# and parses each file once and every rule shares the result. The file list
+# is fixed for the session: a file added mid-session is not listed, while a
+# listed file that changes is read again.
+
+
+@functools.cache
+def _backend_py_files() -> tuple[pathlib.Path, ...]:
+    return tuple(
+        sorted(
+            path
+            for path in BACKEND_ROOT.rglob("*.py")
+            if "__pycache__" not in path.parts
+        )
+    )
+
+
+def _iter_backend_py_files() -> Iterator[pathlib.Path]:
+    return iter(_backend_py_files())
+
+
+def _source(path: pathlib.Path) -> str:
+    """*path*'s text, read once per session (again if the file changes)."""
+    stat = path.stat()
+    return _read(path, stat.st_mtime_ns, stat.st_size)
+
+
+def _parsed(path: pathlib.Path) -> ast.Module:
+    """*path* parsed, once per session (again if the file changes). Every rule
+    gets the same tree, so a rule must never change it. Raises SyntaxError
+    like `ast.parse`."""
+    stat = path.stat()
+    return _parse(path, stat.st_mtime_ns, stat.st_size)
+
+
+@functools.cache
+def _read(path: pathlib.Path, mtime_ns: int, size: int) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+@functools.cache
+def _parse(path: pathlib.Path, mtime_ns: int, size: int) -> ast.Module:
+    return ast.parse(_read(path, mtime_ns, size), filename=str(path))
 
 
 # ---------------------------------------------------------------------------
@@ -150,7 +153,7 @@ _DATACLASS_KNOWN_OFFENDERS = frozenset(
 def _dataclass_imports(path: pathlib.Path) -> list[tuple[int, str]]:
     """Return (lineno, description) for every stdlib ``dataclasses`` import."""
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parsed(path)
     except SyntaxError:
         return []
     offenses: list[tuple[int, str]] = []
@@ -208,45 +211,7 @@ _GLOBAL_CLOCK_PATCH_TARGETS = frozenset(
 # makes. Burn this down; do not add to it. A count above it fails the rule, a
 # count below it fails the staleness check, so a fixed site lowers the number.
 _GLOBAL_CLOCK_PATCH_OFFENDERS = {
-    "api/features/onboarding_dump/transcription_test.py asyncio.sleep": 2,
-    "api/features/orgs/routes_test.py asyncio.sleep": 1,
-    "blocks/desktop/desktop_api_test.py asyncio.sleep": 1,
     "blocks/rss_test.py asyncio.sleep": 2,
-    "blocks/time_blocks_test.py asyncio.sleep": 2,
-    "copilot/baseline/reasoning_test.py time.monotonic": 1,
-    "copilot/bot/handler_test.py asyncio.sleep": 3,
-    "copilot/bot/turn_stream_test.py time.monotonic": 6,
-    "copilot/executor/manager_block_warmup_test.py time.sleep": 1,
-    "copilot/expert_context_test.py asyncio.sleep": 2,
-    "copilot/graphiti/falkordb_driver_test.py asyncio.sleep": 4,
-    "copilot/optimize_blocks_test.py asyncio.sleep": 3,
-    "copilot/sdk/p0_guardrails_test.py asyncio.sleep": 7,
-    "copilot/sdk/provider_out_of_credits_test.py asyncio.sleep": 1,
-    "copilot/sdk/retry_scenarios_test.py asyncio.sleep": 3,
-    "copilot/tools/e2b_sandbox_test.py asyncio.sleep": 11,
-    "copilot/tools/e2b_sandbox_test.py time.time": 1,
-    "copilot/tools/graphiti_forget_retry_test.py asyncio.sleep": 3,
-    "copilot/tools/skills_learning_test.py asyncio.sleep": 1,
-    "data/credential_refresh_test.py time.time": 1,
-    "data/subscription_upgrade_fixtures.py time.time": 1,
-    "data/subscription_upgrade_test.py time.time": 1,
-    "data/user_test.py time.time": 1,
-    "executor/manager_block_warmup_test.py time.sleep": 1,
-    "executor/scheduler_index_recovery_test.py time.sleep": 1,
-    "integrations/creds_manager_lock_test.py time.time": 1,
-    "integrations/creds_manager_test.py time.time": 2,
-    "integrations/oauth/microsoft_365_copilot_test.py time.time": 1,
-    "integrations/oauth/todoist_test.py time.time": 1,
-    "monitoring/auth_identity_monitor_test.py time.monotonic": 1,
-    "notifications/checkout_backfill_test.py asyncio.sleep": 6,
-    "notifications/consumer_test.py asyncio.sleep": 5,
-    "notifications/mailerlite_backfill_test.py asyncio.sleep": 1,
-    "notifications/mailerlite_field_backfill_test.py asyncio.sleep": 1,
-    "notifications/role_backfill_test.py asyncio.sleep": 1,
-    "notifications/subscriber_fields_test.py asyncio.sleep": 1,
-    "notifications/trial_shared_delivery_test.py asyncio.sleep": 1,
-    "util/e2b_template_test.py asyncio.sleep": 6,
-    "util/retry_test.py time.time": 1,
 }
 
 
@@ -345,7 +310,7 @@ def _global_clock_patches() -> tuple[tuple[str, str, int], ...]:
     found: list[tuple[str, str, int]] = []
     for py in _iter_backend_py_files():
         try:
-            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            tree = _parsed(py)
         except SyntaxError:
             continue
         rel = py.relative_to(BACKEND_ROOT).as_posix()
@@ -449,7 +414,7 @@ def _module_tree(module: str) -> tuple[ast.Module, str] | None:
     ):
         if path.is_file():
             try:
-                return ast.parse(path.read_text(encoding="utf-8")), package
+                return _parsed(path), package
             except SyntaxError:
                 return None
     return None
@@ -716,7 +681,7 @@ def _workdir_file_calls() -> list[tuple[str, int]]:
         rel = py.relative_to(BACKEND_ROOT).as_posix()
         if py.name.endswith("_test.py") or rel == "copilot/host_fs.py":
             continue
-        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        tree = _parsed(py)
         found += [
             (f"{rel} {fn} {call}", lineno) for fn, call, lineno in _file_calls_in(tree)
         ]
@@ -811,57 +776,18 @@ def _enclosing_functions(tree: ast.Module) -> dict[ast.AST, str]:
 
 
 def test_known_offenders_use_posix_separators():
-    """_KNOWN_OFFENDERS must use forward slashes since the comparison key
-    is built from pathlib.Path.relative_to() which uses OS-native separators.
-    On Windows this would be backslashes, causing false positives.
+    """Known-offender entries must use forward slashes since the comparison
+    key is built from pathlib.Path.relative_to() which uses OS-native
+    separators. On Windows this would be backslashes, causing false positives.
 
     Ensure the key construction normalises to forward slashes.
     """
-    for entry in (
-        _KNOWN_OFFENDERS
-        | _DATACLASS_KNOWN_OFFENDERS
-        | set(_GLOBAL_CLOCK_PATCH_OFFENDERS)
-    ):
+    for entry in _DATACLASS_KNOWN_OFFENDERS | set(_GLOBAL_CLOCK_PATCH_OFFENDERS):
         path_part = entry.split()[0]
         assert "\\" not in path_part, (
             f"known-offenders entry uses backslash: {entry!r}. "
             "Use forward slashes — the test should normalise Path separators."
         )
-
-
-def test_no_process_cached_loop_bound_clients():
-    offenders: list[str] = []
-    for py in _iter_backend_py_files():
-        try:
-            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
-        except SyntaxError:
-            continue
-        for node in ast.walk(tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            decorators = {_decorator_name(d) for d in node.decorator_list}
-            if "cached" not in decorators:
-                continue
-            bound = _annotation_names(node.returns) & LOOP_BOUND_TYPES
-            if bound:
-                rel = py.relative_to(BACKEND_ROOT)
-                key = f"{rel.as_posix()} {node.name}"
-                if key in _KNOWN_OFFENDERS:
-                    continue
-                offenders.append(
-                    f"{rel}:{node.lineno} {node.name}() -> {sorted(bound)}"
-                )
-
-    assert not offenders, (
-        "Process-wide @cached(...) must not wrap functions returning event-"
-        "loop-bound async clients. These objects lazily bind their connection "
-        "pool to the first event loop that uses them; caching them across "
-        "loops poisons the cache and surfaces as opaque connection errors.\n\n"
-        "Offenders:\n  " + "\n  ".join(offenders) + "\n\n"
-        "Fix: construct the client per-call, or introduce a per-loop factory "
-        "keyed on id(asyncio.get_running_loop()). See "
-        "backend/util/clients.py::get_openai_client for context."
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -895,7 +821,7 @@ def test_patterns_from_input_go_through_compile_user_regex():
         rel = py.relative_to(BACKEND_ROOT)
         if _is_test_file(rel) or rel.as_posix() == _USER_REGEX_MODULE:
             continue
-        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        tree = _parsed(py)
         for lineno, reason in _unchecked_pattern_calls(tree, rel.parts[0] == "blocks"):
             offenders.append(f"  backend/{rel}:{lineno} {reason}")
 
@@ -1044,7 +970,7 @@ def test_only_cli_io_writes_to_the_cli_stdin():
         if rel == _CLI_IO_MODULE or py.name.endswith("_test.py"):
             continue
         try:
-            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            tree = _parsed(py)
         except SyntaxError:
             continue
         if not _imports_claude_agent_sdk(tree):
@@ -1106,9 +1032,17 @@ def test_only_cli_io_writes_to_the_cli_stdin():
 # `commands.run` goes through `run_sandbox_command`, or, like bash_exec,
 # follows a background handle with callbacks that stop at a limit; a code
 # interpreter sandbox is created or connected as `OutputLimitedCodeSandbox`.
+# A Local PC's files are read with `files.read_capped`, which asks its
+# companion for no more than the limit. Its commands run in one request whose
+# reply the companion cuts to a bounded prefix and the relay refuses past its
+# envelope limit; local_pc_file_tools.py holds only such commands.
 
 _SANDBOX_COMMAND_RUNNERS = frozenset(
-    {"util/sandbox_output.py", "copilot/tools/bash_exec.py"}
+    {
+        "util/sandbox_output.py",
+        "copilot/tools/bash_exec.py",
+        "copilot/sdk/local_pc_file_tools.py",
+    }
 )
 
 
@@ -1147,7 +1081,7 @@ def test_zip_members_and_workbooks_are_read_through_the_capped_readers():
         if py.name.endswith("_test.py"):
             continue
         try:
-            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            tree = _parsed(py)
         except SyntaxError:
             continue
         for call, line in _uncapped_archive_reads(tree):
@@ -1210,7 +1144,7 @@ def _unbounded_sandbox_reads() -> list[tuple[str, int, str]]:
         rel = py.relative_to(BACKEND_ROOT).as_posix()
         if py.name.endswith("_test.py"):
             continue
-        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        tree = _parsed(py)
         for lineno, what in _sandbox_reads_in(tree):
             if what == "commands.run" and rel in _SANDBOX_COMMAND_RUNNERS:
                 continue
@@ -1269,6 +1203,7 @@ def _sandbox_reads_in(tree: ast.Module) -> list[tuple[int, str]]:
         ("z: zipfile.ZipFile = zipfile.ZipFile(f)\nz.read('a')", ["ZipFile.read"]),
         ("z: ZipFile = ZipFile(f)\nz.extractall(d)", ["ZipFile.extractall"]),
         ("with zipfile.ZipFile(f) as archive:\n    archive.read('a')", ["ZipFile.read"]),
+        ("with open_zip(f) as z:\n    z.read('a')", ["ZipFile.read"]),
         ("zipfile.ZipFile(f).read('a')", ["ZipFile.read"]),
         ("def f(z: zipfile.ZipFile):\n    z.read('a')", ["ZipFile.read"]),
         ("def f(z: 'zipfile.ZipFile'):\n    z.extract('a')", ["ZipFile.extract"]),
@@ -1338,7 +1273,10 @@ def _zip_file_names(tree: ast.Module) -> set[str]:
 
 
 def _is_zip_file_call(node: ast.expr) -> bool:
-    return isinstance(node, ast.Call) and _decorator_name(node.func) == "ZipFile"
+    return isinstance(node, ast.Call) and _decorator_name(node.func) in {
+        "ZipFile",
+        "open_zip",
+    }
 
 
 def _opens_for_writing(call: ast.Call) -> bool:
@@ -1378,7 +1316,7 @@ def test_api_routes_do_not_iterate_block_execute():
     for py in _API_PACKAGE.rglob("*.py"):
         if "__pycache__" in py.parts or py.name.endswith("_test.py"):
             continue
-        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        tree = _parsed(py)
         offenders.extend(
             f"{py.relative_to(BACKEND_ROOT).as_posix()}:{node.lineno}"
             for node in ast.walk(tree)
@@ -1447,8 +1385,11 @@ _ORG_LEDGER_CALL_SITES: dict[str, tuple[int, str]] = {
         "picks the low-balance alert only, after the charge has landed",
     ),
     "executor/billing.py charge_reconciled_usage spend_org_credits": (1, _PINNED),
-    "executor/billing.py charge_usage get_org_credits": (1, _PINNED),
     "executor/billing.py charge_usage spend_org_credits": (2, _PINNED),
+    "executor/billing.py redispatch_reconcile_baseline spend_org_credits": (
+        1,
+        _PINNED,
+    ),
     "executor/manager.py _get_execution_credit_balance get_org_credits": (
         1,
         _PINNED,
@@ -1488,7 +1429,7 @@ def _org_ledger_call_sites() -> collections.Counter[str]:
             or name == "conftest.py"
         ):
             continue
-        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        tree = _parsed(py)
         for function, call in _calls_by_function(tree):
             called = _decorator_name(call.func)
             if called in _ORG_LEDGER_CALLS:
@@ -1528,7 +1469,7 @@ def test_no_csv_sniffer():
         rel = py.relative_to(BACKEND_ROOT)
         if _is_test_file(rel):
             continue
-        tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        tree = _parsed(py)
         offenders += [
             f"  backend/{rel.as_posix()}:{line}" for line in _csv_sniffer_uses(tree)
         ]

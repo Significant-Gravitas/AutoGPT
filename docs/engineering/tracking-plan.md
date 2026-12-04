@@ -55,7 +55,8 @@ rename therefore has to search for the old string, not just edit the modules:
   Telegram, webhooks), cannot be blocked by an ad blocker, and is what the
   `analytics.*` SQL views count.
 - **Interactions are sent by the browser**: views, clicks, dismissals and
-  client-side timings that the backend never sees.
+  client-side timings that the backend never sees. The mobile app sends its
+  own, with the same names, once the user allows it.
 - One action has **one** event. Where two emitters describe the same action,
   the backend event survives and the other stops being sent (see
   [Removed](#removed)).
@@ -67,8 +68,8 @@ Every event must carry:
 | Property | Value |
 | --- | --- |
 | `environment` | `settings.config.app_env` on the backend (`local`, `dev`, `prod`), the matching app environment in the browser. |
-| `source` | Which emitter sent it: `chat_copilot` (the events `copilot/tracking.py` captures itself; `chat_message_sent` goes through `product_analytics` and is `platform`), `platform` (every other backend emitter), `web` (the browser), `website` (the marketing site, see [Marketing site](#marketing-site)). |
-| `revision` | The deployed build's git sha, which Sentry reports as its release: `SENTRY_RELEASE` on the backend, the build's commit in the browser (`SENTRY_RELEASE`, else Vercel's `VERCEL_GIT_COMMIT_SHA`). Left out of a build that has none, such as a local one, and from `$ai_generation` (below). |
+| `source` | Which emitter sent it: `chat_copilot` (the events `copilot/tracking.py` captures itself; `chat_message_sent` goes through `product_analytics` and is `platform`), `mcp_server` (the MCP server's events, see [MCP server](#mcp-server)), `platform` (every other backend emitter), `web` (the browser), `mobile` (the mobile app), `website` (the marketing site, see [Marketing site](#marketing-site)). |
+| `revision` | The deployed build's git sha, which Sentry reports as its release: `SENTRY_RELEASE` on the backend, the build's commit in the browser (`SENTRY_RELEASE`, else Vercel's `VERCEL_GIT_COMMIT_SHA`). Left out of a build that has none, such as a local one, and from `$ai_generation` (below). The mobile app sends none; it sends `app_version` instead (below). |
 
 Every backend event goes through `capture()` or `capture_anonymous()` in
 `backend/util/posthog_client.py`, which apply `environment` and `source`
@@ -78,12 +79,22 @@ client's `$feature_flag_called` carries it too. AutoPilot's `$ai_generation`
 is the exception: OpenRouter builds it from the request rather than through
 our client, so it carries no `revision`; the build arrives as
 `metadata_revision` from `trace.revision` instead. AutoPilot's `$ai_trace` and
-`$ai_span` go through `capture()`, so they carry `revision`. The
+`$ai_span` go through `capture()`, so they carry `revision`. The MCP server's
+`$mcp_*` events don't go through `capture()` either: PostHog's MCP Analytics
+SDK sends them on a client of the server's own, which sets all three base
+properties itself (see [MCP server](#mcp-server)). The
 browser registers all three once as PostHog super properties
 (`src/services/analytics/posthog-base-properties.ts`), again after `reset()`
 at logout; a Vercel preview reports `environment: preview`, while the dev
 deployment, which is Vercel's `staging` custom environment rather than a
 preview, reports `environment: dev`.
+
+The mobile app (`autogpt_platform/mobile-app`, `src/lib/analytics/`) registers
+`environment` (`prod`, `dev` or `local`, from the build's
+`EXPO_PUBLIC_SENTRY_ENVIRONMENT`), `source: mobile` and `app_version` (the
+app's version, as in the stores) the same way, again after `reset()` at
+sign-out. It sends no `revision`: an over-the-air update changes the code
+without a new version, and `app_version` is what the release is known by.
 
 `source` is reserved for the emitter. The events that used it for
 something else now use `hire_started.surface`,
@@ -106,6 +117,16 @@ something else now use `hire_started.surface`,
   without consent, browser events are dropped, `identify` is not called and
   the anonymous id lasts only for the page load. Backend events do not
   depend on it.
+- **The mobile app asks for consent in the app.** Home asks once after
+  sign-in ("Share usage data" or "Not now"), and Settings changes the answer.
+  Until the user allows it the app makes no PostHog client and sends nothing,
+  `identify` included; after "Not now" it sends nothing either. The answer
+  belongs to the phone, so it outlasts a sign-out. Both saved copies must
+  allow sharing before launch tracking starts. Either copy can record a
+  decline. The app sends only
+  interactions (`$screen` with the route, never an id in it, and the
+  [Engagement](#engagement) events marked as sent by the app): no lifecycle
+  events, autocapture, session replay or error tracking.
 - **No synthetic ids.** A backend event with no user is dropped
   (`posthog_client.capture` does it for every emitter), since a made-up id
   creates a person nobody can merge. The one exception is an event that must
@@ -402,18 +423,21 @@ merges the website pageviews into the new user:
 | `voice_recording_downloaded` | browser | live | `turn_index` | The audio is downloaded instead. |
 | `voice_mode_permission_denied` | browser | live | `stage` | Microphone permission is refused. |
 | `voice_mode_error` | browser | live | `stage` | The VAD, synthesis or send failed. |
+| `dictation_rejected` | browser | live | — | The transcription API cannot read a recording from the chat composer's mic, and the composer offers Record again in place of Retry. |
+| `dictation_rerecorded` | browser | live | — | A new composer recording starts while that rejection is on screen. |
+| `visual_option_clicked` | browser | live | none | An option card in one of Otto's visual answers is clicked, which sends its title as the user's reply. |
 | `experts_section_viewed` | browser | live | — | The marketplace experts shelf renders with results. |
-| `expert_profile_opened` | browser | live | `template_id` | An expert profile page opens. |
-| `hire_started` | browser | live | `template_id`, `surface` (`expert_page`; `onboarding` was the hire step's, gone with SECRT-3201) | A hire button is clicked. The onboarding plan's hires have no click: they are `plan_experts_hired` and `expert_hired` with `via: plan`. |
+| `expert_profile_opened` | browser, mobile app | live | `template_id` | An expert profile page opens. In the mobile app, each time its expert page comes to the front. |
+| `hire_started` | browser, mobile app | live | `template_id`, `surface` (`expert_page`; `marketplace_list`, the + on a row of the mobile app's marketplace; `onboarding` was the hire step's, now gone) | A hire button is clicked. The onboarding plan's hires have no click: they are `plan_experts_hired` and `expert_hired` with `via: plan`. |
 | `hire_flow_abandoned` | browser | live | `template_id`, `stage` | The hire dialog is closed before hiring. |
 | `expert_hired` | backend | live | `expert_id`, `template_id`, `name`, `failed_preloads_count`, `surface` (`onboarding`, `expert_page`, `copilot`; unset for other API callers), `via` (`plan` for the onboarding plan's team; unset otherwise) | An expert is hired or an archived one revived, from any surface (`experts_db.hire_expert`). Sent once the hire's background setup settles (`_run_hire_setup`), so `failed_preloads_count` is known; a revival with nothing to set up sends it at once. An idempotent re-hire of an active expert does not fire. |
 | `hire_failed` | backend | live | `template_id`, `failed_preloads_count` | Hiring raised. |
-| `expert_thread_created` | browser | live | `expert_id`, `thread_source` (`suggested_task` when a suggested task started it; unset otherwise) | A new expert chat is created. |
+| `expert_thread_created` | browser, mobile app | live | `expert_id`, `thread_source` (`suggested_task` when a suggested task started it; unset otherwise) | A new expert chat is created. The mobile app sends it when a chat with an expert starts from Home. |
 | `writing_style_added` | backend | live | `expert_id` | A writing style is saved on an expert. |
 | `workflow_installed_on_expert` | backend | live | `expert_id`, `workflow_source` (`library`, `marketplace`), `library_agent_id` or `store_listing_version_id` | A workflow is attached to an expert. |
-| `home_viewed` | browser | live | — | The home dashboard renders with data. |
+| `home_viewed` | browser, mobile app | live | — | The home dashboard renders with data. Mobile sends this when Home mounts with data and consent is already on. It can send again after signing out and back in. |
 | `home_attention_actioned` | browser | live | `kind`, `action` | A "needs you" item is approved or declined. |
-| `home_team_member_clicked` | browser | live | `expert_id` | A team member row is clicked. |
+| `home_team_member_clicked` | browser, mobile app | live | `expert_id` | A team member row is clicked. In the mobile app, an expert is picked in Home's recipient menu. |
 | `home_suggestion_clicked` | browser | live | `position` (0-based among the rows shown), `surface` (`intro`, `home`), `remaining` (open rows after this one), `owner` (`expert`, `otto`: who it was sent to), `expert_template_id` (the planned owner, or null), `rank` (0-based in the stored, ranked order) | A suggested first task is clicked, on the greeting or under the Home composer. |
 | `home_suggestion_dismissed` | browser | live | `position`, `surface`, `remaining`, `scope` (`one`; `all` was "Hide all", gone with SECRT-3201) | A suggested first task is removed with its x. An Undo sends nothing. |
 | `home_suggestions_collapsed` | browser | live | `open` (open rows) | Hide folds the suggested tasks away. Nothing is written to the tasks. |
@@ -478,6 +502,7 @@ sent or dropped this way, not while it is held.
 | `briefing_opened` | browser | live | — | The briefing renders on home. Not the plan's `briefing_opened_in_chat`, which is opening it in the chat thread. |
 | `briefing_outcome_clicked` | browser | live | `status` | An outcome row in the briefing is clicked. |
 | `expert_fired` | backend | live | `expert_id` | An expert is fired. |
+| `expert_reset` | backend | live | `expert_id`, `template_id` (`created` for a created expert), `memory_nodes_erased`, `computer_erased`, `soul_reset`, `routines_reset`, `chats_archived`, `approvals_cleared` | An expert is reset: its memory and computer are erased and its chats removed. A strong sign the expert got something wrong. |
 
 Return visits are `$pageview`; account-level retention is computed in
 `retention_task_weekly` and `user_lifecycle`, not sent as events.
@@ -527,10 +552,9 @@ changelog) is not covered.
 
 ## Account deletion
 
-Self-serve account deletion (SECRT-2877), behind the
-`self-serve-account-deletion` flag; nothing is sent while it is off. These
-events are anonymous: the backend sends each one with `capture_anonymous()`,
-under a fresh random `distinct_id` and with `$process_person_profile: false`,
+Self-serve account deletion (SECRT-2877), open to every user. These events
+are anonymous: the backend sends each one with `capture_anonymous()`, under a
+fresh random `distinct_id` and with `$process_person_profile: false`,
 so PostHog creates no person and nothing links the event to an account. The
 backend never adds the user id, email or name to them, so they cannot be
 joined to the person's other events.
@@ -625,8 +649,48 @@ Calls that skip OpenRouter never reach Broadcast and have no
 `$ai_generation`: direct Anthropic and Claude Code subscription deployments,
 a user's connected Codex account and the local transport. Auxiliary calls
 that are not attributed yet (the baseline path's context compaction, the
-action gate's classifiers, web search, Graphiti memory) arrive without the
-user or chat when their client goes through OpenRouter.
+action gate's classifiers, web search, Graphiti memory) send no user or
+chat, and none had reached PostHog by 18 Nov 2026: every `$ai_generation`
+in the production project from the past 60 days had both (the check is in
+[`privacy-objections.md`](privacy-objections.md), step 5).
+
+## MCP server
+
+How AI clients (Claude, ChatGPT, Cursor, Claude Code and others) use the
+platform's MCP server (`/api/v2/mcp/`), in PostHog's MCP Analytics
+(SECRT-3867). PostHog's SDK (`posthog.mcp`, wired in
+`backend/api/external/v2/mcp_analytics.py`) sends them, server-side for every
+user, like every backend event. The event names are PostHog's own.
+
+- **Client.** A client of the server's own, not the shared one, because the
+  7.x SDK labels everything its client sends as MCP's, feature flag requests
+  included. It carries `revision` like every backend client, and the server
+  adds `environment` and `source: mcp_server`.
+- **Person.** `distinct_id` is the platform user id of the credential (API
+  key or OAuth access token) that made the request, read from that request,
+  not from the SDK's per-session identity. A request with no user sends
+  nothing.
+- **Content.** An event is sent with the properties in the table below, the
+  base properties and the client's own markers (`$lib`, `$lib_version`), and
+  nothing else (`SENT_PROPERTIES`, `CLIENT_PROPERTIES`). The list is applied
+  when the SDK hands the event over and again as the client queues it, after
+  the client has merged in anything of its own, such as a PostHog context
+  tag. Everything else is removed before sending, including a tool's arguments
+  (`$mcp_parameters`), its result (`$mcp_response`), error text
+  (`$mcp_error_message`), agent intent (`$mcp_intent`), exception frames
+  (`$exception_list`) and any property a later SDK adds until it is listed.
+  The SDK's exception events are off. Its `context`, `llm_model` and
+  `conversation_id` tool parameters are off, so clients see the server's
+  tools and results unchanged.
+- **Session.** The server is stateless, so the SDK mints a session at
+  `initialize` and returns it in the `Mcp-Session-Id` header, and a client
+  that sends it back keeps one `$session_id` across requests.
+
+| Event | Sender | Status | Required properties | Fires when |
+| --- | --- | --- | --- | --- |
+| `$mcp_initialize` | backend (MCP Analytics SDK) | live | `$mcp_client_name`, `$mcp_client_version`, `$mcp_client_user_agent`, `$mcp_protocol_version`, `$mcp_server_name`, `$mcp_duration_ms`, `$session_id`, `$mcp_server_build` (the deployed build's git sha) when set | A client sends `initialize`. A tool call in a session the SDK saw no `initialize` for sends one first. |
+| `$mcp_tools_list` | backend (MCP Analytics SDK) | live | `$mcp_listed_tool_names` (the tools the credential's permissions allow), `$mcp_is_error`, `$mcp_duration_ms`, client and session as above | A client lists the tools. |
+| `$mcp_tool_call` | backend (MCP Analytics SDK) | live | `$mcp_tool_name`, `$mcp_is_error` (also true for a call the server refused, such as a missing permission), `$mcp_error_type` (the exception's class, never its message) when it failed, `$mcp_input_keys` (the names of the arguments sent, not their values), `$mcp_duration_ms`, client and session as above | A tool call ends. |
 
 ## Feedback prompts
 
@@ -905,4 +969,7 @@ so nobody adds a duplicate:
 - `$pageleave`, `$autocapture`, `$identify` and `$feature_flag_called`:
   posthog-js (`capture_pageleave` and `autocapture` are on).
 - `$ai_generation`: OpenRouter Broadcast, for every AutoPilot LLM call that
-  goes through OpenRouter (see [LLM analytics](#llm-analytics)).
+  goes through OpenRouter with the user attached (see
+  [LLM analytics](#llm-analytics)).
+- `$mcp_initialize`, `$mcp_tools_list` and `$mcp_tool_call`: PostHog's MCP
+  Analytics SDK, for the MCP server (see [MCP server](#mcp-server)).

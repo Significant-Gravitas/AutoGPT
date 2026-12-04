@@ -9,6 +9,7 @@ import { LoadingSpinner } from "@/components/atoms/LoadingSpinner/LoadingSpinner
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import {
   postOauthAuthorize,
+  postOauthDenyAuthorization,
   useGetOauthGetOauthAppInfo,
 } from "@/app/api/__generated__/endpoints/oauth/oauth";
 import type { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
@@ -16,6 +17,10 @@ import { SCOPE_DESCRIPTIONS } from "@/lib/api-key-scopes";
 import { CheckmarkBadge01Icon, Image01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { ClientIdentity } from "./components/ClientIdentity";
+import { LocalAppNotice } from "./components/LocalAppNotice";
+import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
+import { appInfoErrorTitle, staysOnThisDevice } from "./helpers";
 
 export default function AuthorizePage() {
   const searchParams = useSearchParams();
@@ -49,6 +54,9 @@ export default function AuthorizePage() {
         refetchOnMount: false,
         refetchOnWindowFocus: false,
         refetchOnReconnect: false,
+        // Each attempt can count against the user's new-client limit, and a
+        // 429 or 503 already says to try again shortly.
+        retry: false,
       },
     },
   );
@@ -98,15 +106,32 @@ export default function AuthorizePage() {
     }
   }
 
-  function handleDeny() {
+  async function handleDeny() {
     // appInfo loads only once the backend accepts redirectURI for this client
     if (!appInfo) return;
-    const params = new URLSearchParams({
-      error: "access_denied",
-      error_description: "User denied access",
-      state: state || "",
-    });
-    window.location.href = `${redirectURI}?${params.toString()}`;
+    setIsAuthorizing(true);
+    setAuthorizeError(null);
+
+    try {
+      const response = await postOauthDenyAuthorization({
+        client_id: clientID!,
+        redirect_uri: redirectURI!,
+        state: state!,
+      });
+
+      if (response.status === 200 && response.data.redirect_url) {
+        window.location.href = response.data.redirect_url;
+      } else {
+        setAuthorizeError("Authorization denial failed");
+        setIsAuthorizing(false);
+      }
+    } catch (err) {
+      console.error("Authorization denial error:", err);
+      setAuthorizeError(
+        err instanceof Error ? err.message : "Authorization denial failed",
+      );
+      setIsAuthorizing(false);
+    }
   }
 
   // Show error if missing required parameters
@@ -145,12 +170,10 @@ export default function AuthorizePage() {
 
   // Unknown app or unregistered redirect_uri: never send the user to it
   if (error || !appInfo) {
-    const redirectRejected = error instanceof ApiError && error.status === 400;
+    const status = error instanceof ApiError ? error.status : undefined;
     return (
       <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
-        <AuthCard
-          title={redirectRejected ? "Invalid Request" : "Application Not Found"}
-        >
+        <AuthCard title={appInfoErrorTitle(status)}>
           <ErrorCard
             context="application"
             responseError={
@@ -185,9 +208,16 @@ export default function AuthorizePage() {
             hint="Please contact the administrator of the app that sent you here."
             isOurProblem={false}
           />
+          {authorizeError && (
+            <ErrorCard
+              context="authorization"
+              responseError={{ message: authorizeError }}
+            />
+          )}
           <Button
             variant="secondary"
             onClick={handleDeny}
+            disabled={isAuthorizing}
             className="mt-4 w-full"
           >
             Return to Application
@@ -219,6 +249,12 @@ export default function AuthorizePage() {
             <Text variant="h4" className="mb-2">
               {appInfo.name}
             </Text>
+            {appInfo.client_host && (
+              <ClientIdentity
+                host={appInfo.client_host}
+                verified={!!appInfo.verified}
+              />
+            )}
             {appInfo.description && (
               <Text variant="body" tone="secondary">
                 {appInfo.description}
@@ -226,9 +262,16 @@ export default function AuthorizePage() {
             )}
           </div>
 
+          {appInfo.self_registered && !appInfo.verified && (
+            <UnreviewedAppNotice redirectURI={redirectURI!} />
+          )}
+          {appInfo.verified && staysOnThisDevice(redirectURI!) && (
+            <LocalAppNotice appName={appInfo.name} redirectURI={redirectURI!} />
+          )}
+
           {/* Permissions */}
           <div>
-            <Text variant="body-medium" className="mb-3">
+            <Text variant="body" weight="medium" className="mb-3">
               This application is requesting permission to:
             </Text>
             <ul className="space-y-2">

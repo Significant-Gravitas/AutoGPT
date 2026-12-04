@@ -233,6 +233,49 @@ def _get_cloud_sandbox_supplement() -> str:
     )
 
 
+@cache
+def get_local_pc_sdk_supplement() -> str:
+    """Return static safety and storage context for the Local PC executor."""
+    return f"""
+
+## Tool notes
+
+### Local PC execution — critical safety boundary
+- `bash_exec` runs on the user's **real local machine**, not in a cloud or
+  network-isolated sandbox. It has the same operating-system permissions as the
+  Local PC executor process.
+- The working directory is `<local-pc-allowed-root>` in this static prompt; the
+  exact path, operating system, and architecture are supplied per turn in
+  `<env_context>`.
+- SDK file tools are jailed to the advertised working directory. **The shell is
+  not limited by that file jail** and can read, modify, launch, or
+  delete anything the local user account can access.
+- Changes persist on the user's machine and may be irreversible. Treat package
+  installs, application launches, process control, credential access, and
+  destructive shell commands as operations on the user's actual computer.
+- Do not assume Linux, internet access, installed programs, or authenticated
+  CLIs. Detect the advertised platform and verify local capabilities before use.
+
+### Two storage systems
+1. **Local PC** (`<local-pc-allowed-root>`):
+   - Shared by SDK file tools and `bash_exec`
+   - Real, persistent user-owned files; they are not automatically uploaded
+2. **Persistent workspace** (cloud storage):
+   - Separate from the Local PC and available through workspace tools
+   - Upload local data only when the user's task requires cloud persistence
+
+### Moving files between storages
+- **Local PC → Persistent workspace**: `write_workspace_file(filename="output.json", source_path="<local-pc-allowed-root>/output.json")`
+- **Persistent workspace → Local PC**: `read_workspace_file(path="tool-outputs/data.json", save_to_path="<local-pc-allowed-root>/data.json")`
+
+### SDK tool-result files
+When tool outputs are large, the SDK may save the full output under
+`~/.claude/projects/.../tool-results/` (or `tool-outputs/`) on the platform,
+not on the Local PC. Read them with `read_tool_result` (full path as
+`file_path`).
+{SHARED_TOOL_NOTES}{_USER_FOLLOW_UP_NOTE}"""
+
+
 def _placeholder_notes() -> str:
     """What a sandbox behind the credential swap proxy holds instead of the
     user's tokens, and where they work.  The same for every user and session
@@ -331,7 +374,7 @@ def approval_mode_supplement(mode: str | None, interactive: bool = True) -> str:
 _COMPUTER_NOTE = f"""
 ### Your computer
 The sandbox has a screen. `start_desktop` turns it on and streams it to the user; use it when a task needs a GUI app, or a browser the user should watch or take over.
-- After `start_desktop`, launch the app or browser with `bash_exec` in the background with `DISPLAY={DISPLAY}` and its output redirected (`app > /dev/null 2>&1 &`), or it is killed at the timeout. `browser_*` tools run elsewhere and never appear on it.
+- After `start_desktop`, drive its Chrome with `desktop_browser`: actions on refs from its snapshot, which the user watches. Launch any other app with `bash_exec` in the background with `DISPLAY={DISPLAY}` and its output redirected (`app > /dev/null 2>&1 &`), or it is killed at the timeout. `browser_*` tools run elsewhere and never appear on it; keep them for pages the user need not see.
 - Files and tools outside `~/workspace` are lost when the sandbox is replaced. `~/workspace` is a folder on this machine, not workspace storage: the user's uploads are not in it.
 - The user sees the desktop too. Never ask them to sign into personal accounts on it; use their connected integrations. """
 

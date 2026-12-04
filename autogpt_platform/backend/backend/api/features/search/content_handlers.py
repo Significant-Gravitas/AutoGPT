@@ -574,7 +574,7 @@ class DocumentationHandler(ContentHandler):
             return []
 
         # Find all .md and .mdx files
-        all_docs = list(docs_root.rglob("*.md")) + list(docs_root.rglob("*.mdx"))
+        all_docs = _list_doc_files(docs_root)
 
         if not all_docs:
             return []
@@ -656,7 +656,7 @@ class DocumentationHandler(ContentHandler):
 
         Used for stats and cleanup to know what sections should exist.
         """
-        all_docs = list(docs_root.rglob("*.md")) + list(docs_root.rglob("*.mdx"))
+        all_docs = _list_doc_files(docs_root)
         content_ids = set()
 
         for doc_file in all_docs:
@@ -684,13 +684,16 @@ class DocumentationHandler(ContentHandler):
         if total_sections == 0:
             return {"total": 0, "with_embeddings": 0, "without_embeddings": 0}
 
-        # Count embeddings in database for DOCUMENTATION type
+        # Count current sections only: a removed page's embeddings stay until cleanup.
+        placeholders = ",".join([f"${i+1}" for i in range(total_sections)])
         embedded_result = await query_raw_with_schema(
-            """
+            f"""
             SELECT COUNT(*) as count
-            FROM {schema_prefix}"UnifiedContentEmbedding"
-            WHERE "contentType" = 'DOCUMENTATION'::{schema_prefix}"ContentType"
-            """
+            FROM {{schema_prefix}}"UnifiedContentEmbedding"
+            WHERE "contentType" = 'DOCUMENTATION'::{{schema_prefix}}"ContentType"
+            AND "contentId" = ANY(ARRAY[{placeholders}])
+            """,
+            *all_section_ids,
         )
 
         with_embeddings = embedded_result[0]["count"] if embedded_result else 0
@@ -710,6 +713,18 @@ class DocumentationHandler(ContentHandler):
             return set()
         # Filesystem walk is sync; keep it off the event loop.
         return await asyncio.to_thread(self._get_all_section_content_ids, docs_root)
+
+
+def _list_doc_files(docs_root: Path) -> list[Path]:
+    # A link out of docs/ dangles in the image, which copies docs/ alone, and
+    # get_doc_page refuses to serve one anyway.
+    real_root = docs_root.resolve()
+    return [
+        path
+        for pattern in ("*.md", "*.mdx")
+        for path in docs_root.rglob(pattern)
+        if path.is_file() and path.resolve().is_relative_to(real_root)
+    ]
 
 
 class LibraryAgentHandler(ContentHandler):
@@ -971,6 +986,7 @@ class ChatSessionHandler(ContentHandler):
               AND """
             + exclude_dream_sessions_sql("cs.metadata")
             + """
+              AND cs."archivedAt" IS NULL
               AND uce."contentId" IS NULL
             LIMIT $1
             """,
@@ -999,6 +1015,7 @@ class ChatSessionHandler(ContentHandler):
             SELECT COUNT(*) as count
             FROM {schema_prefix}"ChatSession"
             WHERE title IS NOT NULL AND btrim(title) <> ''
+              AND "archivedAt" IS NULL
               AND """
             + exclude_dream_sessions_sql()
         )
@@ -1013,6 +1030,7 @@ class ChatSessionHandler(ContentHandler):
               AND uce."contentType" = 'CHAT_SESSION'::{schema_prefix}"ContentType"
               AND uce."userId" = cs."userId"
             WHERE cs.title IS NOT NULL AND btrim(cs.title) <> ''
+              AND cs."archivedAt" IS NULL
               AND """
             + exclude_dream_sessions_sql("cs.metadata")
         )
@@ -1029,12 +1047,14 @@ class ChatSessionHandler(ContentHandler):
         # title aren't embedded; a session that was deleted or had its
         # title cleared should have its embedding cleaned up. Excluding
         # dream sessions here also makes the cleanup sweep delete any
-        # dream-session embeddings that were created before the filter.
+        # dream-session embeddings that were created before the filter, and
+        # excluding archived ones takes a reset expert's chats out of search.
         rows = await query_raw_with_schema(
             """
             SELECT id
             FROM {schema_prefix}"ChatSession"
             WHERE title IS NOT NULL AND btrim(title) <> ''
+              AND "archivedAt" IS NULL
               AND """
             + exclude_dream_sessions_sql(),
         )

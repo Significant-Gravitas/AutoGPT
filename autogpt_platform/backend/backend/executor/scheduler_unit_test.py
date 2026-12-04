@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -25,14 +26,22 @@ from apscheduler.triggers.interval import IntervalTrigger
 from backend.api.features.experts.models import ExpertRoutine
 from backend.api.features.onboarding_dump.storage import RECORDING_PURGE_INTERVAL
 from backend.copilot.active_turns import ConcurrentTurnLimitError, SessionNotIdle
+from backend.copilot.context import set_execution_context
 from backend.copilot.credential_selection import CredentialPin
 from backend.copilot.dream.scope_reconcile import RECONCILE_INTERVAL_MINUTES
 from backend.copilot.executor.utils import ScheduledTurnOrigin
 from backend.copilot.permissions import (
+    ALL_TOOL_NAMES,
     CAPABILITY_GATE_NAMES,
     ROUTINE_SELF_ESCALATION_TOOLS,
+    CopilotPermissions,
 )
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
+from backend.copilot.tools._test_data import make_session
+from backend.copilot.tools.schedule_followup import (
+    ScheduleCreatedResponse,
+    ScheduleFollowupTool,
+)
 from backend.executor import scheduler as scheduler_module
 from backend.executor.scheduler import (
     _MAX_CAP_RETRIES,
@@ -48,7 +57,6 @@ from backend.executor.scheduler import (
     Scheduler,
     _best_effort_unschedule,
     _build_trigger,
-    _cleanup_old_schedules_without_id,
     _execute_copilot_turn,
     _execute_graph,
     _expert_scope_status,
@@ -119,6 +127,17 @@ def owner_gate(monkeypatch: pytest.MonkeyPatch) -> _OwnerGate:
 
 
 @pytest.fixture(autouse=True)
+def stored_chat(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """The follow-up's chat as the database has it, still open; a test
+    archives it. Patched for every test so none reaches the DatabaseManager."""
+    chat = MagicMock(archived_at=None)
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.get_chat_session_metadata", AsyncMock(return_value=chat)
+    )
+    return chat
+
+
+@pytest.fixture(autouse=True)
 def post_notice(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """The note a skipped run posts into its chat. Patched for every test so
     none reaches the DatabaseManager, whose client retries for minutes."""
@@ -175,6 +194,34 @@ def test_build_trigger_run_at_returns_datetrigger():
     when = datetime.now(tz=timezone.utc) + timedelta(hours=1)
     trigger = _build_trigger(cron=None, run_at=when, user_timezone="UTC")
     assert isinstance(trigger, DateTrigger)
+
+
+@pytest.mark.parametrize(
+    "cron",
+    [
+        "0 * * * *",  # 60 minutes → hourly
+        "0 0 * * *",  # 24 hours → daily
+        "*/59 * * * *",
+        "0 */23 * * *",
+        "15 9 */30 * *",  # day cap 30, not 31
+        "*/1 * * * *",
+    ],
+)
+def test_build_trigger_accepts_frontend_custom_interval_crons(cron: str):
+    """Every interval the frontend's custom-interval clamp emits must build a
+    trigger."""
+    trigger = _build_trigger(cron=cron, run_at=None, user_timezone="UTC")
+    assert isinstance(trigger, CronTrigger)
+    assert trigger.end_date is None
+
+
+@pytest.mark.parametrize(
+    "cron",
+    ["*/60 * * * *", "0 */24 * * *", "0 0 */31 * *", "*/0 * * * *"],
+)
+def test_build_trigger_rejects_out_of_range_custom_interval_crons(cron: str):
+    with pytest.raises(ValueError):
+        _build_trigger(cron=cron, run_at=None, user_timezone="UTC")
 
 
 # ---------------------------------------------------------------------------
@@ -376,6 +423,46 @@ async def test_execute_copilot_turn_skips_and_self_deletes_when_session_gone():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cached_archived_at",
+    [
+        datetime.now(tz=timezone.utc),
+        # The reset could not evict the cached chat, which still says open.
+        None,
+    ],
+)
+async def test_execute_copilot_turn_retires_a_follow_up_into_an_archived_chat(
+    stored_chat: MagicMock, cached_archived_at: datetime | None
+):
+    """Resetting an expert archives its chats; a follow-up aimed at one must
+    not run another turn on the old history, whatever the cache says."""
+    args = _args()
+    stored_chat.archived_at = datetime.now(tz=timezone.utc)
+    # The user's own chat, so nothing but the archive check could skip it.
+    cached = MagicMock(
+        archived_at=cached_archived_at, session_id="session-1", expert_id=None
+    )
+    mock_schedule_turn = AsyncMock()
+    mock_self_delete = AsyncMock()
+
+    with (
+        patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
+        patch(
+            "backend.executor.scheduler.get_chat_session",
+            new=AsyncMock(return_value=cached),
+        ),
+        patch(
+            f"{_SCHEDULER_PATH}._self_delete_copilot_turn_schedule",
+            new=mock_self_delete,
+        ),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    mock_schedule_turn.assert_not_awaited()
+    mock_self_delete.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_execute_copilot_turn_creates_fresh_session_when_session_id_is_none():
     """Sentinel: when ``session_id`` is ``None`` the executor creates a brand-
     new chat at fire-time and routes the turn into it.  This is the path that
@@ -428,7 +515,7 @@ async def test_execute_copilot_turn_into_the_users_chat_is_marked_unattended():
     so its tools must not hand questions back to the user (SECRT-2804)."""
     args = _args()
     mock_schedule_turn = AsyncMock()
-    users_chat = MagicMock(session_id="session-1", expert_id=None)
+    users_chat = MagicMock(archived_at=None, session_id="session-1", expert_id=None)
 
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -448,7 +535,7 @@ _WORK_KEY = CredentialPin(id="exa-new", title="Work key")
 
 async def _fire_into_users_chat(args: CopilotTurnJobArgs, routine=None) -> dict:
     mock_schedule_turn = AsyncMock()
-    users_chat = MagicMock(session_id="session-1", expert_id=None)
+    users_chat = MagicMock(archived_at=None, session_id="session-1", expert_id=None)
     store = MagicMock(get_routine=AsyncMock(return_value=routine))
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -518,7 +605,9 @@ async def test_execute_copilot_turn_creates_fresh_expert_session_in_same_scope()
         team_id="team-sched",
     )
     mock_schedule_turn = AsyncMock()
-    new_session = MagicMock(session_id="new-expert-session", expert_id="expert-1")
+    new_session = MagicMock(
+        archived_at=None, session_id="new-expert-session", expert_id="expert-1"
+    )
     mock_create_session = AsyncMock(return_value=new_session)
 
     with (
@@ -544,6 +633,72 @@ async def test_execute_copilot_turn_creates_fresh_expert_session_in_same_scope()
         llm_credential_id=None,
     )
     assert mock_schedule_turn.call_args.kwargs["session_id"] == "new-expert-session"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("session_id", [None, "session-1"], ids=["new", "existing"])
+@pytest.mark.parametrize(
+    "still_a_member, tenancy",
+    [(True, ("org-sched", "team-sched")), (False, ("personal-org", "personal-team"))],
+)
+async def test_a_turn_runs_in_its_scheduled_org_only_while_its_owner_belongs(
+    _turn_owners_belong_to_their_org, still_a_member, tenancy, session_id
+):
+    orgs = _turn_owners_belong_to_their_org
+    orgs.is_active_member.return_value = still_a_member
+    orgs.resolve_default_tenancy.return_value = ("personal-org", "personal-team")
+    args = _args(
+        session_id=session_id, organization_id="org-sched", team_id="team-sched"
+    )
+    chat = MagicMock(archived_at=None, session_id="new-session", expert_id=None)
+    mock_schedule_turn = AsyncMock()
+    mock_create_session = AsyncMock(return_value=chat)
+
+    with (
+        patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
+        patch(
+            "backend.executor.scheduler.create_chat_session", new=mock_create_session
+        ),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=chat)),
+        patch(
+            f"{_SCHEDULER_PATH}.get_chat_session_metadata", AsyncMock(return_value=chat)
+        ),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    dispatched = mock_schedule_turn.call_args.kwargs
+    assert (dispatched["organization_id"], dispatched["team_id"]) == tenancy
+    if session_id is None:
+        created = mock_create_session.await_args.kwargs
+        assert (created["organization_id"], created["team_id"]) == tenancy
+    orgs.is_active_member.assert_awaited_once_with("user-1", "org-sched", "team-sched")
+    if still_a_member:
+        orgs.resolve_default_tenancy.assert_not_awaited()
+    else:
+        orgs.resolve_default_tenancy.assert_awaited_once_with("user-1")
+
+
+@pytest.mark.asyncio
+async def test_a_follow_up_whose_membership_cannot_be_read_is_not_dispatched(
+    _turn_owners_belong_to_their_org,
+):
+    _turn_owners_belong_to_their_org.is_active_member.side_effect = RuntimeError(
+        "database manager unavailable"
+    )
+    args = _args(session_id=None, organization_id="org-sched", team_id="team-sched")
+    mock_schedule_turn = AsyncMock()
+    mock_create_session = AsyncMock()
+
+    with (
+        patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
+        patch(
+            "backend.executor.scheduler.create_chat_session", new=mock_create_session
+        ),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    mock_create_session.assert_not_awaited()
+    mock_schedule_turn.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -617,7 +772,9 @@ async def test_execute_copilot_turn_skips_but_keeps_schedule_for_inactive_expert
 async def test_explicit_session_skips_but_keeps_schedule_for_inactive_expert(status):
     args = _args(expert_id="expert-1")
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id="expert-1"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(archived_at=None, expert_id="expert-1")
+    )
     mock_self_delete = AsyncMock()
     mock_reschedule = AsyncMock()
 
@@ -653,7 +810,9 @@ async def test_execute_copilot_turn_fails_closed_when_expert_lost_during_creatio
     kept, because this window can't tell reversible archive from deletion;
     the next firing's scope check deletes it iff the expert is truly gone."""
     args = _args(session_id=None, expert_id="expert-1")
-    new_session = MagicMock(session_id="new-session-uuid", expert_id=None)
+    new_session = MagicMock(
+        archived_at=None, session_id="new-session-uuid", expert_id=None
+    )
     mock_create_session = AsyncMock(return_value=new_session)
     mock_schedule_turn = AsyncMock()
     mock_self_delete = AsyncMock()
@@ -739,7 +898,9 @@ async def test_execute_copilot_turn_preserves_legacy_fresh_autopilot_job():
     args = _args(session_id=None)
     payload = args.model_dump(mode="json", exclude={"expert_id"})
     mock_schedule_turn = AsyncMock()
-    new_session = MagicMock(session_id="new-legacy-session", expert_id=None)
+    new_session = MagicMock(
+        archived_at=None, session_id="new-legacy-session", expert_id=None
+    )
     mock_create_session = AsyncMock(return_value=new_session)
     mock_self_delete = AsyncMock()
 
@@ -773,7 +934,9 @@ async def test_execute_copilot_turn_preserves_legacy_fresh_autopilot_job():
 async def test_execute_copilot_turn_dispatches_when_session_exists():
     args = _args()
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id=None))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(archived_at=None, expert_id=None)
+    )
 
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -801,7 +964,9 @@ async def test_execute_copilot_turn_into_an_existing_session_is_not_a_user_turn(
     change the scheduling turn previewed."""
     args = _args()
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id=None))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(archived_at=None, expert_id=None)
+    )
 
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -838,7 +1003,9 @@ async def test_execute_copilot_turn_into_a_fresh_session_stays_a_user_turn():
 async def test_execute_copilot_turn_dispatches_when_expert_scope_matches():
     args = _args(expert_id="expert-1")
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id="expert-1"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(archived_at=None, expert_id="expert-1")
+    )
 
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -857,7 +1024,9 @@ async def test_execute_copilot_turn_dispatches_when_expert_scope_matches():
 async def test_explicit_expert_one_shot_retries_when_lookup_is_unavailable():
     args = _args(expert_id="expert-1")
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id="expert-1"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(archived_at=None, expert_id="expert-1")
+    )
     mock_reschedule = AsyncMock()
 
     with (
@@ -907,7 +1076,7 @@ async def test_expert_cron_does_not_duplicate_retry_when_lookup_is_unavailable()
 async def test_execute_copilot_turn_recovers_legacy_scope_from_owned_session():
     args = _args()
     payload = args.model_dump(mode="json", exclude={"expert_id"})
-    session = MagicMock(expert_id="expert-1")
+    session = MagicMock(archived_at=None, expert_id="expert-1")
     mock_schedule_turn = AsyncMock()
     mock_get_session = AsyncMock(return_value=session)
     mock_self_delete = AsyncMock()
@@ -935,7 +1104,9 @@ async def test_execute_copilot_turn_recovers_legacy_scope_from_owned_session():
 async def test_execute_copilot_turn_rejects_changed_explicit_session_scope():
     args = _args(expert_id="expert-1")
     mock_schedule_turn = AsyncMock()
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id="expert-2"))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(archived_at=None, expert_id="expert-2")
+    )
     mock_self_delete = AsyncMock()
 
     with (
@@ -959,7 +1130,9 @@ async def test_execute_copilot_turn_slot_refusal_reschedules_one_shot(
 ):
     args = _args()  # run_at set → one-shot
     mock_schedule_turn = AsyncMock(side_effect=refusal("busy"))
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id=None))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(archived_at=None, expert_id=None)
+    )
     mock_reschedule = AsyncMock()
 
     with (
@@ -988,7 +1161,9 @@ async def test_execute_copilot_turn_slot_refusal_does_not_reschedule_cron(refusa
     re-fire on the next cron tick."""
     args = _args(run_at=None, cron="* * * * *")  # recurring
     mock_schedule_turn = AsyncMock(side_effect=refusal("busy"))
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id=None))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(archived_at=None, expert_id=None)
+    )
     mock_reschedule = AsyncMock()
 
     with (
@@ -1006,7 +1181,9 @@ async def test_execute_copilot_turn_swallows_generic_exceptions():
     """Non-concurrency errors should be logged but not crash the scheduler."""
     args = _args()
     mock_schedule_turn = AsyncMock(side_effect=RuntimeError("transient queue error"))
-    mock_get_session = AsyncMock(return_value=MagicMock(expert_id=None))
+    mock_get_session = AsyncMock(
+        return_value=MagicMock(archived_at=None, expert_id=None)
+    )
 
     with (
         patch("backend.executor.scheduler.schedule_turn", new=mock_schedule_turn),
@@ -1069,53 +1246,17 @@ async def test_self_delete_switches_off_the_routine_that_lost_the_job():
 
 
 # ---------------------------------------------------------------------------
-# _best_effort_unschedule / _cleanup_old_schedules_without_id
+# _best_effort_unschedule
 # ---------------------------------------------------------------------------
 
 
-def _schedule_info(schedule_id: str | None, job_id: str) -> MagicMock:
-    info = MagicMock()
-    info.schedule_id = schedule_id
-    info.id = job_id
-    return info
-
-
 @pytest.mark.asyncio
-async def test_unschedule_without_id_runs_targeted_graph_cleanup():
-    mock_client = AsyncMock()
-    mock_client.get_execution_schedules.return_value = [
-        _schedule_info(None, "legacy-job"),
-        _schedule_info("sched-9", "valid-job"),
-    ]
-    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=mock_client):
-        await _best_effort_unschedule(None, "graph-1", "user-1", reason="test")
-    # Only the schedule_id-less legacy job is deleted; valid ones survive.
-    mock_client.delete_schedule.assert_awaited_once_with(
-        schedule_id="legacy-job", user_id="user-1"
-    )
-
-
-@pytest.mark.asyncio
-async def test_unschedule_without_id_or_graph_is_a_no_op():
+async def test_unschedule_without_id_is_a_no_op():
     mock_client = AsyncMock()
     with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=mock_client):
-        await _best_effort_unschedule(None, None, "user-1", reason="test")
+        await _best_effort_unschedule(None, "user-1", reason="test")
     mock_client.delete_schedule.assert_not_awaited()
     mock_client.get_execution_schedules.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_cleanup_old_schedules_swallows_per_schedule_delete_errors():
-    mock_client = AsyncMock()
-    mock_client.get_execution_schedules.return_value = [
-        _schedule_info(None, "legacy-1"),
-        _schedule_info(None, "legacy-2"),
-    ]
-    mock_client.delete_schedule.side_effect = [RuntimeError("boom"), None]
-    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=mock_client):
-        # Must not raise, and must still attempt the second delete.
-        await _cleanup_old_schedules_without_id("graph-1", user_id="user-1")
-    assert mock_client.delete_schedule.await_count == 2
 
 
 # ---------------------------------------------------------------------------
@@ -1819,7 +1960,10 @@ def _registered_jobs(
     embedding_backfill = MagicMock(return_value=None)
     at_readiness = []
     with (
-        patch(f"{_SCHEDULER_PATH}.BackgroundScheduler", return_value=mock_scheduler),
+        patch(
+            f"{_SCHEDULER_PATH}.StopSafeBackgroundScheduler",
+            return_value=mock_scheduler,
+        ),
         patch(f"{_SCHEDULER_PATH}.load_dotenv"),
         patch(f"{_SCHEDULER_PATH}.asyncio.new_event_loop", return_value=MagicMock()),
         patch(f"{_SCHEDULER_PATH}.threading.Thread", return_value=MagicMock()),
@@ -2058,6 +2202,58 @@ def test_orphan_sweep_registered_only_when_switched_on(monkeypatch, enabled):
 
     ids = [c.kwargs.get("id") for c in calls]
     assert ids.count("report_orphaned_auth_identities") == int(enabled)
+
+
+@pytest.mark.parametrize(
+    "report, payment", [(True, True), (True, False), (False, True)]
+)
+def test_no_plan_activity_report_registered_only_where_it_can_list_anyone(
+    monkeypatch, set_platform_payment, report, payment
+):
+    monkeypatch.setattr(
+        "backend.data.api_activity.config.no_plan_activity_report_enabled", report
+    )
+    set_platform_payment(payment)
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+
+    ids = [c.kwargs.get("id") for c in calls]
+    assert ids.count("report_no_plan_api_activity") == int(report and payment)
+
+
+def test_no_plan_activity_report_fires_daily_at_a_fixed_utc_time(
+    monkeypatch, set_platform_payment
+):
+    """A cron, so the report runs just after the UTC day it covers ends."""
+    set_platform_payment(True)
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+    (job,) = [c for c in calls if c.kwargs.get("id") == "report_no_plan_api_activity"]
+    trigger = job.args[1]
+
+    restart = datetime(2026, 10, 28, 13, 0, tzinfo=timezone.utc)
+    assert isinstance(trigger, CronTrigger)
+    assert trigger.get_next_fire_time(None, restart) == datetime(
+        2026, 10, 29, 0, 5, tzinfo=timezone.utc
+    )
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_stalled_erasure_check_runs_whether_the_erasure_job_is_on_or_not(
+    monkeypatch, enabled
+):
+    """The erase-account CLI claims requests too, so a stalled erasure is
+    checked for even while the hourly job is off."""
+    monkeypatch.setattr(
+        f"{_SCHEDULER_PATH}.config.account_erasure_sweep_enabled", enabled
+    )
+    calls = _registered_jobs(monkeypatch, interval_hours=6).add_job_calls
+
+    match = [
+        c for c in calls if c.kwargs.get("id") == "report_stalled_account_erasures"
+    ]
+    assert len(match) == 1
+    assert (
+        match[0].kwargs["seconds"] == Config().account_erasure_stall_check_interval_secs
+    )
 
 
 def test_startup_embedding_backfill_defaults_on():
@@ -2604,6 +2800,109 @@ async def test_reschedule_after_cap_keeps_the_routine_behind_the_turn():
     )
 
 
+_FILTERED = CopilotPermissions(
+    tools=["web_fetch", "schedule_followup", "schedule_routine"],
+    tools_exclude=False,
+    blocks=["HTTP Request"],
+    blocks_exclude=False,
+)
+
+
+@pytest.mark.asyncio
+async def test_a_followup_fires_under_the_filter_of_the_turn_that_scheduled_it():
+    """From the tool that sets it, through the job as its store keeps it, to
+    the turn its fire starts."""
+    service = Scheduler(register_system_tasks=False)
+    job = MagicMock(id="job-1", next_run_time=None)
+    job.name = "Check CI"
+    client = MagicMock()
+    client.add_copilot_turn_schedule = AsyncMock(
+        side_effect=lambda **kwargs: service.add_copilot_turn_schedule(**kwargs)
+    )
+    client.get_execution_schedules = AsyncMock(return_value=[])
+    users = MagicMock()
+    users.get_user_by_id = AsyncMock(return_value=MagicMock(timezone="UTC"))
+    session = make_session("user-1")
+    set_execution_context("user-1", session, permissions=_FILTERED)
+    try:
+        with (
+            patch.object(service, "_persist_schedule", return_value=job) as persist,
+            patch(
+                "backend.copilot.tools.schedule_followup.get_scheduler_client",
+                return_value=client,
+            ),
+            patch(
+                "backend.copilot.tools.schedule_followup.user_db", return_value=users
+            ),
+        ):
+            created = await ScheduleFollowupTool()._execute(
+                user_id="user-1",
+                session=session,
+                session_id=session.session_id,
+                message="check CI",
+                delay_seconds=600,
+            )
+    finally:
+        set_execution_context(None, None)
+    assert isinstance(created, ScheduleCreatedResponse)
+
+    stored = persist.call_args.kwargs["job_args"].model_dump(mode="json")
+    schedule_turn = AsyncMock()
+    with (
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+    ):
+        await _execute_copilot_turn(**stored)
+
+    assert schedule_turn.await_args is not None
+    assert schedule_turn.await_args.kwargs["permissions"] == _FILTERED
+
+
+@pytest.mark.asyncio
+async def test_a_routine_fires_under_its_own_filter_and_the_one_it_was_set_under():
+    args = _args(routine_id="routine-1", permissions=_FILTERED)
+    granted = ExpertRoutine(
+        id="routine-1",
+        title="Sweep",
+        prompt="Read the queue.",
+        crons=["0 9 * * 1"],
+        enabled=True,
+        grants_credentials=True,
+    )
+    db = MagicMock()
+    db.get_routine = AsyncMock(return_value=granted)
+    schedule_turn = AsyncMock()
+    session = make_session("user-1")
+
+    with (
+        patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
+        patch(f"{_SCHEDULER_PATH}.schedule_turn", schedule_turn),
+        patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
+    ):
+        await _execute_copilot_turn(**args.model_dump(mode="json"))
+
+    assert schedule_turn.await_args is not None
+    permissions = schedule_turn.await_args.kwargs["permissions"]
+    allowed = permissions.effective_allowed_tools(ALL_TOOL_NAMES)
+    assert "web_fetch" in allowed
+    # Granted, the routine's own filter alone would leave this.
+    assert "bash_exec" not in allowed
+    assert not ROUTINE_SELF_ESCALATION_TOOLS & allowed
+    assert permissions.is_block_allowed("id", "HTTP Request")
+    assert not permissions.is_block_allowed("id", "Send Email")
+
+
+@pytest.mark.asyncio
+async def test_reschedule_after_cap_keeps_the_filter_it_was_set_under():
+    args = _args(cap_retry_count=0, permissions=_FILTERED)
+    mock_client = AsyncMock()
+    with patch(f"{_SCHEDULER_PATH}.get_scheduler_client", return_value=mock_client):
+        await _reschedule_one_shot_after_cap(args)
+
+    kwargs = mock_client.add_copilot_turn_schedule.call_args.kwargs
+    assert kwargs["permissions"] == _FILTERED
+
+
 @pytest.mark.asyncio
 async def test_a_switched_off_routine_does_not_fire_and_its_job_is_removed():
     """Deleting a routine's jobs is best effort, so "off" has to mean
@@ -2650,6 +2949,7 @@ async def test_a_switched_on_routine_still_fires():
     db.get_routine = AsyncMock(return_value=on)
     db.record_routine_fired = AsyncMock()
     session = MagicMock(
+        archived_at=None,
         session_id="session-1",
         expert_id=None,
         metadata=MagicMock(llm_auth_provider=None, llm_credential_id=None),
@@ -2693,11 +2993,13 @@ async def _fire_hourly(session_id: str | None, provider: str) -> dict[str, Async
     mocks = {
         "schedule_turn": AsyncMock(),
         "create_chat_session": AsyncMock(
-            return_value=MagicMock(session_id="new-session", expert_id=None)
+            return_value=MagicMock(
+                archived_at=None, session_id="new-session", expert_id=None
+            )
         ),
         "_self_delete_copilot_turn_schedule": AsyncMock(),
     }
-    session = MagicMock(session_id="session-1", expert_id=None)
+    session = MagicMock(archived_at=None, session_id="session-1", expert_id=None)
     session.metadata.llm_auth_provider = provider
     with (
         patch(
@@ -2813,7 +3115,7 @@ async def test_a_refused_one_shot_routine_is_retried_or_switched_off(
         get_routine=AsyncMock(return_value=routine),
         mark_routine_unscheduled=AsyncMock(),
     )
-    session = MagicMock(session_id="session-1", expert_id=None)
+    session = MagicMock(archived_at=None, session_id="session-1", expert_id=None)
     session.metadata.llm_auth_provider = "platform"
     schedule_turn = AsyncMock()
     args = _args(routine_id="routine-1", **timing)
@@ -2898,7 +3200,7 @@ async def test_a_one_shot_still_over_its_limit_after_waiting_is_dropped(
 async def _fire(args: CopilotTurnJobArgs) -> dict[str, AsyncMock]:
     """Fire *args* into its existing chat, with the dispatch mocked."""
     mocks = {"schedule_turn": AsyncMock()}
-    session = MagicMock(session_id=args.session_id, expert_id=None)
+    session = MagicMock(archived_at=None, session_id=args.session_id, expert_id=None)
     session.metadata.llm_auth_provider = "platform"
     with (
         patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
@@ -3081,7 +3383,7 @@ async def test_a_skipped_one_shot_logs_what_became_of_it(
 ):
     _lookup_fails(owner_gate)
     args = _args(plan_lookup_retry_count=0 if budget_left else _MAX_PLAN_LOOKUP_RETRIES)
-    session = MagicMock(session_id="session-1", expert_id=None)
+    session = MagicMock(archived_at=None, session_id="session-1", expert_id=None)
     session.metadata.llm_auth_provider = "platform"
     with (
         patch(f"{_SCHEDULER_PATH}.get_chat_session", AsyncMock(return_value=session)),
@@ -3139,6 +3441,28 @@ def test_graph_schedule_rejects_blank_names_before_validation_or_persistence(nam
         )
     run.assert_not_called()
     persist.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "existing, registered",
+    [
+        (None, True),
+        (CronTrigger(hour=0, minute=5, timezone=ZoneInfo("UTC")), False),
+        (CronTrigger(hour=3, minute=0, timezone=ZoneInfo("UTC")), True),
+    ],
+    ids=["missing", "unchanged", "changed"],
+)
+def test_an_unchanged_no_plan_report_job_keeps_its_overdue_run(
+    set_platform_payment, existing, registered
+):
+    set_platform_payment(True)
+    sched = Scheduler.__new__(Scheduler)
+    sched.scheduler = MagicMock()
+    sched.scheduler.get_job.return_value = existing and MagicMock(trigger=existing)
+
+    Scheduler._register_no_plan_activity_report(sched)
+
+    assert sched.scheduler.add_job.called == registered
 
 
 class TestPostHogLifecycleSweepRegistration:

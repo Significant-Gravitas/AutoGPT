@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import tempfile
 import typing
@@ -64,6 +65,7 @@ async def get_admin_listings_with_versions(
 @router.post(
     "/submissions/{store_listing_version_id}/review",
     summary="Review Store Submission",
+    responses={409: {"description": "Submission or dependency changed during review"}},
 )
 async def review_submission(
     store_listing_version_id: str,
@@ -81,9 +83,6 @@ async def review_submission(
     Returns:
         StoreSubmissionAdminView with updated review information
     """
-    already_approved = await store_db.check_submission_already_approved(
-        store_listing_version_id=store_listing_version_id,
-    )
     submission = await store_db.review_store_submission(
         store_listing_version_id=store_listing_version_id,
         is_approved=request.is_approved,
@@ -92,10 +91,7 @@ async def review_submission(
         reviewer_id=user_id,
     )
 
-    state_changed = already_approved != request.is_approved
-    # Clear caches whenever approval state changes, since store visibility can change
-    if state_changed:
-        store_cache.clear_all_caches()
+    await asyncio.to_thread(store_cache.forget_store_listings)
     return submission
 
 
@@ -235,5 +231,5 @@ async def review_skill_submission(
         internal_comments=request.internal_comments or "",
     )
     if request.is_approved:
-        store_cache.clear_all_caches()
+        await asyncio.to_thread(store_cache.clear_all_caches)
     return submission
