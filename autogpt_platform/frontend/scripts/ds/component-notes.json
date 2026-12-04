@@ -25,6 +25,7 @@
   "atoms/Select": "Use for a labelled single-choice dropdown from an options list. Not for several choices (use MultiSelect) or a menu of actions (use DropdownMenu).",
   "atoms/Separator": "Use for a thin horizontal or vertical divider line between content.",
   "atoms/Skeleton": "Use for a pulsing placeholder block, sized by className, while content loads. Not for a busy action or button (use LoadingSpinner).",
+  "atoms/SplitButton": "Use for one main action joined to a caret that opens a menu of alternatives, such as adding a workflow to another place. Not for a menu with no main action (use DropdownMenu).",
   "atoms/SwapFade": "Use for swapping one piece of content for another in place, keyed by swapKey, with a blurred cross-fade. Not for a one-time entrance (use FadeIn).",
   "atoms/Switch": "Use for an on/off toggle of a setting. Not for ticking items in a list or form (use Checkbox).",
   "atoms/Text": "Use for all typography: variant sets size and element, plus tone, weight, mono and tabular. Not for a form control's label (use Label).",
