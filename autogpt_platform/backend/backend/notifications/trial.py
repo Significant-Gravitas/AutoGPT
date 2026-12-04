@@ -2,7 +2,7 @@
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 import stripe
 from prisma.enums import NotificationType
@@ -22,6 +22,7 @@ from backend.data.notifications import (
     TrialUpdateData,
 )
 from backend.data.stripe_client import stripe_call, stripe_list_items
+from backend.data.stripe_invoice_payments import payment_failure
 from backend.data.subscription_trial import TrialState
 from backend.notifications.dedupe import claim_once, is_claimed, release_claim
 from backend.notifications.lifecycle_plan import currency_symbol, format_amount
@@ -86,7 +87,12 @@ TRIAL_NOTICE_EVENTS: dict[TrialNoticeKind, PostHogEvent] = {
 }
 
 
-async def notify_trial(subscription: dict, kind: TrialNoticeKind) -> bool:
+async def notify_trial(
+    subscription: dict, kind: TrialNoticeKind, *, failed_invoice: dict | None = None
+) -> bool:
+    """Queue the trial notice and send its event. ``failed_invoice`` is the
+    invoice a ``payment_failed`` notice is about; its event says why it
+    failed."""
     metadata = subscription.get("metadata") or {}
     if not metadata.get("trial_enrollment_id"):
         return False
@@ -132,17 +138,16 @@ async def notify_trial(subscription: dict, kind: TrialNoticeKind) -> bool:
     if kind == "converted":
         await join_paying_audience(user)
     plan = notice_plan(trial, kind, current)
-    _track_billing_event(
-        TRIAL_NOTICE_EVENTS[kind],
-        user_id,
-        {
-            "trial_id": trial.id,
-            "trial_offer_version": trial.offer.version,
-            "subscription_tier": plan.tier,
-            "billing_cycle": plan.cycle,
-            "trial_duration_days": trial.offer.duration_days,
-        },
-    )
+    properties = {
+        "trial_id": trial.id,
+        "trial_offer_version": trial.offer.version,
+        "subscription_tier": plan.tier,
+        "billing_cycle": plan.cycle,
+        "trial_duration_days": trial.offer.duration_days,
+    }
+    if failed_invoice is not None:
+        properties |= await _failure_properties(failed_invoice)
+    _track_billing_event(TRIAL_NOTICE_EVENTS[kind], user_id, properties)
     return True
 
 
@@ -195,7 +200,7 @@ async def on_trial_invoice(invoice: dict, *, paid: bool) -> bool:
         await notify_trial(subscription, "converted")
         return True
     if not paid and trial.converted_at is None:
-        await notify_trial(subscription, "payment_failed")
+        await notify_trial(subscription, "payment_failed", failed_invoice=invoice)
         return True
     return False
 
@@ -423,6 +428,20 @@ async def _publish_notice(
     )
     if not result.success:
         raise RuntimeError(f"Could not queue trial notice: {result.message}")
+
+
+async def _failure_properties(invoice: dict) -> dict[str, Any]:
+    """Why Stripe could not collect the invoice, as event properties. Empty
+    when that cannot be read: the notice is already queued and claimed, so a
+    Stripe error here must not cost the event."""
+    try:
+        failure = await payment_failure(invoice)
+    except Exception:
+        logger.warning(
+            f"Could not read why invoice {invoice.get('id')} failed", exc_info=True
+        )
+        return {}
+    return failure.model_dump(exclude_none=True) if failure else {}
 
 
 def _notice_applies(trial: TrialState, kind: TrialNoticeKind, current: dict) -> bool:
