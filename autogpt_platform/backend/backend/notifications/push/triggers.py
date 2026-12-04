@@ -8,9 +8,11 @@ import logging
 from typing import Literal
 
 from backend.copilot.constants import AUTOPILOT_NAME
+from backend.copilot.db import PaginatedMessages
 from backend.copilot.model import ChatMessage
 from backend.data.db_accessors import chat_db, experts_db
 from backend.notifications.alert_causes import AwaitingReviewCause
+from backend.notifications.dedupe import claim_once
 from backend.notifications.push.compose import (
     ReplyContext,
     compose_approval,
@@ -23,6 +25,12 @@ logger = logging.getLogger(__name__)
 # Enough of a chat's tail to reach the turn's last assistant message past the
 # tool calls that end most turns.
 _TAIL_MESSAGES = 10
+# Older pages read when a turn ends on a long run of tool calls, before giving
+# up on finding its reply.
+_MAX_EARLIER_PAGES = 5
+# Two review syncs for the same queue can run at once and both read the old
+# count; the first to claim the new count sends, the other stays quiet.
+_REVIEW_CLAIM_TTL_SECONDS = 60
 
 
 async def push_chat_finished(
@@ -49,6 +57,9 @@ async def push_review_waiting(
     queue grew: approving one of three does not ring the phone again."""
     try:
         if cause.count <= previous_count:
+            return
+        claim = f"push_review:{user_id}:{cause_key}:{cause.count}"
+        if not await claim_once(claim, _REVIEW_CLAIM_TTL_SECONDS):
             return
         await send_to_user(
             user_id, compose_approval(cause, cause_key, badge=cause.count)
@@ -89,17 +100,39 @@ async def _load_reply_context(
         session_id=session_id,
         sender_name=sender_name,
         status=status,
-        reply_text=_last_reply(page.messages),
+        reply_text=await _last_reply(user_id, page),
         question_text=question.text if question else None,
     )
 
 
-def _last_reply(messages: list[ChatMessage]) -> str | None:
-    """The text of the last assistant message in the latest turn; an earlier
-    turn's reply is never shown as this one's."""
+async def _last_reply(user_id: str, page: PaginatedMessages) -> str | None:
+    """The text of the last assistant message in the latest turn, reading
+    older pages while the turn's tool calls hide it. An earlier turn's reply is
+    never shown as this one's."""
+    for _ in range(_MAX_EARLIER_PAGES + 1):
+        reply, turn_started = _reply_in(page.messages)
+        if reply is not None or turn_started:
+            return reply
+        if not page.has_more or page.oldest_sequence is None:
+            return None
+        earlier = await chat_db().get_chat_messages_paginated(
+            page.session.session_id,
+            limit=_TAIL_MESSAGES,
+            before_sequence=page.oldest_sequence,
+            user_id=user_id,
+        )
+        if earlier is None:
+            return None
+        page = earlier
+    return None
+
+
+def _reply_in(messages: list[ChatMessage]) -> tuple[str | None, bool]:
+    """The newest readable assistant text in `messages`, and whether the
+    turn's opening user message was reached first."""
     for message in reversed(messages):
         if message.role == "user":
-            return None
+            return None, True
         if message.role == "assistant" and message.content:
-            return message.content
-    return None
+            return message.content, False
+    return None, False

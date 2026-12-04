@@ -80,6 +80,15 @@ def alerts(mocker):
         raise_alert_condition=AsyncMock(),
     )
     mocker.patch.object(review_alerts, "alerts_db", db)
+    claimed: set[str] = set()
+
+    async def _claim_once(key: str, _ttl_seconds: int) -> bool:
+        if key in claimed:
+            return False
+        claimed.add(key)
+        return True
+
+    mocker.patch.object(triggers, "claim_once", side_effect=_claim_once)
     return db
 
 
@@ -131,6 +140,21 @@ async def test_a_third_review_after_two_sends_one_message_with_badge_3(
     _seed_waiting(mocker, 3)
 
     await sync_awaiting_review(USER, chat_session_id=SESSION)
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.badge == 3
+
+
+@pytest.mark.asyncio
+async def test_two_syncs_that_read_the_same_old_count_send_once(mocker, alerts, sent):
+    alerts.get_alert_condition.return_value = _condition(1, AlertConditionStatus.SENT)
+    _seed_waiting(mocker, 3)
+
+    await asyncio.gather(
+        sync_awaiting_review(USER, chat_session_id=SESSION),
+        sync_awaiting_review(USER, chat_session_id=SESSION),
+    )
     await _settle()
 
     ((_, message),) = sent
@@ -284,6 +308,35 @@ async def test_an_archived_expert_replies_as_otto(chat, sent, web_push):
 
     ((_, message),) = sent
     assert message.title == "Otto"
+
+
+@pytest.mark.asyncio
+async def test_a_reply_before_a_long_run_of_tool_calls_still_reaches_the_phone(
+    chat, sent, web_push
+):
+    tail = _chat(
+        messages=[
+            ChatMessage(role="assistant" if i % 2 else "tool", content="", sequence=i)
+            for i in range(10, 20)
+        ]
+    )
+    tail.has_more = True
+    tail.oldest_sequence = 10
+    earlier = _chat(
+        messages=[
+            ChatMessage(role="user", content="Check the numbers", sequence=8),
+            ChatMessage(role="assistant", content="All checked.", sequence=9),
+        ]
+    )
+    chat.chats.get_chat_messages_paginated.side_effect = [tail, earlier]
+
+    await AsyncRedisNotificationEventBus().publish(_finished())
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.body == "All checked."
+    older_call = chat.chats.get_chat_messages_paginated.await_args_list[1]
+    assert older_call.kwargs["before_sequence"] == 10
 
 
 @pytest.mark.asyncio
