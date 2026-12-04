@@ -1714,8 +1714,9 @@ class TestExecuteBlockCredentialRejection:
 
         block = TestExecuteBlockCredentialRejection._block(RuntimeError("unused"))
         block.execute = _post
-        creds_manager = MagicMock()
-        creds_manager.get = AsyncMock(side_effect=lambda _u, cid, **_: stored[cid])
+        creds_manager = _credentials_manager(
+            AsyncMock(side_effect=lambda _u, cid: _credential_lease(stored[cid]))
+        )
         workspace = MagicMock()
         workspace.get_or_create_workspace = AsyncMock(return_value=MagicMock(id="ws-1"))
         with (
