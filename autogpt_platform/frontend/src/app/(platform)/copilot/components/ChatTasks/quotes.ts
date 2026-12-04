@@ -41,7 +41,8 @@ interface Located {
  *  It quotes its task's start only when the person has written since the
  *  task started, so it reads as a reply to that earlier message. The task
  *  is the one whose approval was answered, else the newest one started
- *  before the update. A stopped or moved task's chat is a plain chat again. */
+ *  before the update and not finished before it. A stopped or moved
+ *  task's chat is a plain chat again. */
 export function quoteUpdates({
   rows,
   sessionId,
@@ -96,6 +97,19 @@ function startedBefore(
   return created === null || new Date(createdAt).getTime() <= created;
 }
 
+/** A finished task's updates end with the one that finished it: a later
+ *  reply is about something else. */
+function finishedBefore(
+  task: TaskView,
+  row: ChatRow,
+  turnStats?: TurnStatsMap,
+) {
+  if (task.status !== "DONE") return false;
+  const created = rowCreatedAt(row, turnStats);
+  if (!task.finished_at || created === null) return true;
+  return new Date(task.finished_at).getTime() < created;
+}
+
 function pickTask(
   located: Located[],
   rows: ChatRow[],
@@ -112,14 +126,16 @@ function pickTask(
     ),
   );
   if (byAnswer) return byAnswer;
-  return before.reduce<Located | null>(
-    (newest, found) =>
-      !newest ||
-      new Date(found.task.created_at) >= new Date(newest.task.created_at)
-        ? found
-        : newest,
-    null,
-  );
+  return before
+    .filter((found) => !finishedBefore(found.task, rows[index], turnStats))
+    .reduce<Located | null>(
+      (newest, found) =>
+        !newest ||
+        new Date(found.task.created_at) >= new Date(newest.task.created_at)
+          ? found
+          : newest,
+      null,
+    );
 }
 
 /** Whether the person wrote something between the task's start and the

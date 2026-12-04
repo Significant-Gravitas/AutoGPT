@@ -221,17 +221,26 @@ chat never shows tasks.
   messages waits until they are paged in. A handed-out task's pointer card
   follows the reply whose `handoff_to_expert` or `delegate_to_expert` call
   opened the other chat.
-- **Live while a turn runs.** The newest open task takes the running turn's
-  newest to-do list, ticks forward only, the rule the keeper applies after
-  the turn, so the card does not jump when the record catches up. Every open
-  task shows Working while the chat runs. The chat reads its tasks again
-  when a turn ends and every 2 seconds for 25 seconds after, while the
-  keeper writes (there is no push from the keeper yet), and every 30
-  seconds while a handed-out task is open.
-- **Approvals.** A task waiting on approvals shows them in its card through
-  the chat's own approval queue (same request, same answer path, with
-  "always allow" and "let Otto judge"); the chat's queue below leaves out
-  only the cards a shown task card asks for.
+- **Live while a turn runs.** The newest open task takes the latest turn's
+  to-do list (read from the turn's whole reply, even when a follow-up split
+  it on screen), ticks forward only, the rule the keeper applies after the
+  turn. The ticks stay after the turn ends, until the record changes or 25
+  seconds pass, so no step goes back while the keeper writes. An open task
+  shows Working while the chat runs, except one that waits for the person's
+  OK: nothing goes on without it, so it stays their call. The chat reads its
+  tasks again when a turn ends and every 2 seconds for 25 seconds after
+  (there is no push from the keeper yet), and every 30 seconds while a
+  handed-out task is open.
+- **Approvals.** A task waiting on approvals shows them in its card: the
+  ask in a line (the keeper's `waiting_on`, else the first card's
+  headline), then the chat's own approval queue (same request, same answer
+  path, with "always allow" and "let Otto judge"), named for the task, with
+  its Expert asking and buttons that name the action ("Send it", "Don't
+  send any"). The chat's queue below leaves out only the cards a shown task
+  card asks for, waits for the task list before it shows any, and does not
+  read a card that moved into a task card as answered. When the chat has
+  gone on below an asking card, its end says so and offers "Go to the
+  task".
 - **A later update quotes the start.** The server does not mark an
   expert's update, so the chat tells it from the saved rows: an expert reply
   whose turn the person did not start by typing (the row before it is an
@@ -239,16 +248,24 @@ chat never shows tasks.
   it follows another reply directly, as a scheduled turn does) quotes its
   task's start message when the person has written since the task started.
   The task is the one whose approval was answered, else the newest one
-  started before the update. Picking the quote pages older messages in,
+  started before the update and not finished before it. Picking the quote pages older messages in,
   scrolls to the start and marks it and the card for a moment, and moves
   focus to the card.
 - **Moving a task.** A task given to someone else is cancelled and its new
   task begins the moment it closed, so the new owner's pointer takes the old
-  card's place. Where the move is not in the chat's own list, the card reads
-  the task's log once to say who has it now.
+  card's place. A closed card reads the task's log to say why it closed
+  (stopped, given to whom, or cancelled), so a card stale in another tab
+  says what really happened. A task that repeats on a schedule is not
+  offered to anyone else, as the server refuses that move. After any action
+  every task list is read again (both chats' and Home's), and focus goes to
+  the card that shows the outcome when the control that had it is gone.
+- **Tracking.** A plain chat offers no way to track it, as in the
+  prototype; a stopped card offers "Track this chat" again.
 - **Links.** `/copilot?sessionId=<chat>#task-<id>` (Otto's email, Home)
-  scrolls to that card once the chat's tasks are in, showing the card's
-  loading shape until then.
+  scrolls to that card once the chat's tasks are in and the chat has
+  settled, showing the card's loading shape until then. A jump first lets
+  go of the chat's hold on its end, so it is not pulled back down, and
+  marks the card with an outline for a moment.
 
 ## The tasks API
 

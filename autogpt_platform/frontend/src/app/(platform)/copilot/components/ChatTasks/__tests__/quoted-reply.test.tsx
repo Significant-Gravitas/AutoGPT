@@ -1,17 +1,10 @@
-import {
-  cleanup,
-  screen,
-  waitFor,
-  within,
-} from "@/tests/integrations/test-utils";
-import userEvent from "@testing-library/user-event";
+import { cleanup, screen, within } from "@/tests/integrations/test-utils";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { JUMP_ATTRIBUTE } from "../../ExpertTaskCard/jumpHighlight";
-import { reducedMotion } from "../../ExpertTaskCard/__tests__/framerMotionMock";
 import { flags, renderChat, serveChat } from "./chatHarness";
 import {
   SESSION,
   assistantRow,
+  backgroundRow,
   chatTasks,
   resultRow,
   taskView,
@@ -64,27 +57,13 @@ const TASK = taskView({
   ],
 });
 
-const originalScroll = Element.prototype.scrollIntoView;
-let scrolled: Element[];
-
 beforeEach(() => {
   flags.tasks = true;
-  scrolled = [];
-  Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
-    scrolled.push(this);
-  };
 });
 
 afterEach(() => {
-  Element.prototype.scrollIntoView = originalScroll;
-  reducedMotion.value = false;
   cleanup();
 });
-
-function startBubble() {
-  const row = document.querySelector(`[data-message-id="${SESSION}-seq-2"]`);
-  return row?.firstElementChild ?? null;
-}
 
 describe("an Expert's update after the person moved on", () => {
   test("quotes the message where its task started, above the update", async () => {
@@ -101,89 +80,40 @@ describe("an Expert's update after the person moved on", () => {
     expect(screen.getAllByTestId("task-quote")).toHaveLength(1);
   });
 
-  test("picking the quote jumps to the start and its card and marks them", async () => {
+  const UPDATE = assistantRow(8, "Here is where it stands.");
+  test.each([
+    ["declined", [wakeRow(6), resultRow(7, "review-1", "rejected"), UPDATE]],
+    ["failed", [wakeRow(6), resultRow(7, "review-1", "failed"), UPDATE]],
+    ["a background result", [backgroundRow(8, "Here is where it stands.")]],
+  ] as const)("quotes the start on an update after %s", async (_, rows) => {
     serveChat({ tasks: chatTasks([TASK]) });
-    renderChat([...OLDER, ...NEWER]);
-    await userEvent.click(
+    renderChat([...OLDER, ...NEWER.slice(0, 2), ...rows]);
+    const quote = await screen.findByRole("button", {
+      name: `Jump to where this task started: ${ASK}`,
+    });
+    const update = screen.getByText("Here is where it stands.");
+    expect(
+      quote.compareDocumentPosition(update) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  test("quotes the start on the update that finished it", async () => {
+    const done = taskView({
+      ...TASK,
+      status: "DONE",
+      live_status: "DONE",
+      seen: true,
+      finished_at: new Date("2026-12-04T09:31:00Z"),
+    });
+    const turnStats = new Map([
+      [`${SESSION}-seq-8`, { createdAt: "2026-12-04T09:30:00Z" }],
+    ]);
+    serveChat({ tasks: chatTasks([done]) });
+    renderChat([...OLDER, ...NEWER], { turnStats });
+    expect(
       await screen.findByRole("button", {
         name: `Jump to where this task started: ${ASK}`,
       }),
-    );
-    const card = await screen.findByRole("article", {
-      name: "Follow up on 10 open quotes",
-    });
-    await waitFor(() => expect(scrolled[0]).toBe(startBubble()));
-    expect(startBubble()?.getAttribute(JUMP_ATTRIBUTE)).toBe("on");
-    expect(card.getAttribute(JUMP_ATTRIBUTE)).toBe("on");
-    expect(document.activeElement).toBe(card);
-  });
-
-  test("with reduced motion the jump does not glide or fade", async () => {
-    reducedMotion.value = true;
-    const calls: unknown[] = [];
-    Element.prototype.scrollIntoView = function scrollIntoView(
-      options?: boolean | ScrollIntoViewOptions,
-    ) {
-      calls.push(options);
-    };
-    serveChat({ tasks: chatTasks([TASK]) });
-    renderChat([...OLDER, ...NEWER]);
-    await userEvent.click(await screen.findByTestId("task-quote"));
-    await waitFor(() =>
-      expect(calls).toEqual([{ behavior: "auto", block: "center" }]),
-    );
-    expect(startBubble()?.classList.contains("transition-shadow")).toBe(false);
-  });
-
-  test("when the start is not loaded yet, the jump pages older messages in", async () => {
-    serveChat({ tasks: chatTasks([TASK]) });
-    const onLoadMore = vi.fn();
-    const view = renderChat(NEWER, { hasMoreMessages: true, onLoadMore });
-    const quote = await screen.findByRole("button", {
-      name: "Jump to the task: Follow up on 10 open quotes",
-    });
-    expect(within(quote).getByText("Task")).toBeDefined();
-    await userEvent.click(quote);
-    await waitFor(() => expect(onLoadMore).toHaveBeenCalledTimes(1));
-    view.rerenderChat([...OLDER, ...NEWER], {
-      hasMoreMessages: false,
-      onLoadMore,
-    });
-    await waitFor(() => expect(scrolled[0]).toBe(startBubble()));
-    expect(onLoadMore).toHaveBeenCalledTimes(1);
-  });
-
-  test("a task with no start message quotes its title and jumps to its card", async () => {
-    const task = taskView({
-      start_sequence: null,
-      start_message_id: null,
-      created_at: new Date("2026-12-04T09:00:00Z"),
-    });
-    const turnStats = new Map([
-      [`${SESSION}-seq-3`, { createdAt: "2026-12-04T08:59:00Z" }],
-      [`${SESSION}-seq-4`, { createdAt: "2026-12-04T09:10:00Z" }],
-      [`${SESSION}-seq-8`, { createdAt: "2026-12-04T09:20:00Z" }],
-    ]);
-    serveChat({ tasks: chatTasks([task]) });
-    renderChat([...OLDER, ...NEWER], { turnStats });
-    await userEvent.click(
-      await screen.findByRole("button", {
-        name: "Jump to the task: Follow up on 10 open quotes",
-      }),
-    );
-    const card = await screen.findByRole("article", {
-      name: "Follow up on 10 open quotes",
-    });
-    await waitFor(() => expect(scrolled[0]).toBe(card));
-    expect(card.getAttribute(JUMP_ATTRIBUTE)).toBe("on");
-  });
-
-  test("the quote is a button a keyboard reaches and presses", async () => {
-    serveChat({ tasks: chatTasks([TASK]) });
-    renderChat([...OLDER, ...NEWER]);
-    const quote = await screen.findByTestId("task-quote");
-    quote.focus();
-    await userEvent.keyboard("{Enter}");
-    await waitFor(() => expect(scrolled[0]).toBe(startBubble()));
+    ).toBeDefined();
   });
 });

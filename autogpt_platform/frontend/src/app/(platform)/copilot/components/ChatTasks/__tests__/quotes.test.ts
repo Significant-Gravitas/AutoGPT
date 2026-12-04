@@ -3,6 +3,7 @@ import { quoteUpdates } from "../quotes";
 import {
   SESSION,
   assistantRow,
+  backgroundRow,
   resultRow,
   taskView,
   userRow,
@@ -148,5 +149,48 @@ describe("quoteUpdates", () => {
       tasks: [taskView({ start_sequence: 2, status: "CANCELLED" })],
     });
     expect(quotes.size).toBe(0);
+  });
+
+  describe("a finished task", () => {
+    const FINISHED = new Date("2026-12-04T09:30:00Z");
+    const done = taskView({
+      status: "DONE",
+      live_status: "DONE",
+      start_sequence: 2,
+      finished_at: FINISHED,
+    });
+    const rows = [
+      userRow(2, ASK),
+      assistantRow(3, "All 10 are sent."),
+      userRow(4, "Separately, can you research three CRMs?"),
+      assistantRow(5, "Started that research in the background."),
+      backgroundRow(6, "Here is the CRM comparison you asked for."),
+    ];
+
+    test("is not quoted by a later reply about something else", () => {
+      const turnStats = new Map([
+        [`${SESSION}-seq-6`, { createdAt: "2026-12-04T11:00:00Z" }],
+      ]);
+      const quotes = quoteUpdates({
+        rows,
+        sessionId: SESSION,
+        tasks: [done],
+        turnStats,
+      });
+      expect(quotes.size).toBe(0);
+    });
+
+    test("is quoted by the update that finished it", () => {
+      const turnStats = new Map([
+        [`${SESSION}-seq-6`, { createdAt: "2026-12-04T09:29:00Z" }],
+      ]);
+      const quotes = quoteUpdates({
+        rows,
+        sessionId: SESSION,
+        tasks: [done],
+        turnStats,
+      });
+      expect(quotes.get(`${SESSION}-seq-6`)?.task).toBe(done);
+    });
   });
 });

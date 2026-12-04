@@ -91,14 +91,19 @@ export function wakeRow(seq: number) {
   );
 }
 
-export function resultRow(seq: number, reviewId: string) {
+export function resultRow(
+  seq: number,
+  reviewId: string,
+  outcome: "approved" | "rejected" | "failed" = "approved",
+) {
   return userRow(seq, "Sent.", {
-    held_call: {
-      review_id: reviewId,
-      tool_name: "send_email",
-      outcome: "approved",
-    },
+    held_call: { review_id: reviewId, tool_name: "send_email", outcome },
   });
+}
+
+/** A background job's result, which opens the Expert's next turn. */
+export function backgroundRow(seq: number, text: string) {
+  return assistantRow(seq, text, { background_task_stage: "followup" });
 }
 
 export function todoPart(
