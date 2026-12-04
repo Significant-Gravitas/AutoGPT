@@ -3,20 +3,14 @@ import { useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
 import type { JumpToMessage } from "../ChatMessagesContainer/components/VirtualTranscript/useVirtualTranscript";
 import { useTaskJumpHighlight } from "../ExpertTaskCard/useTaskJumpHighlight";
-import { focusQuietly, locateTask, whenOnScreen } from "./jumpTargets";
+import {
+  focusQuietly,
+  nextJumpStep,
+  whenOnScreen,
+  type JumpTarget,
+} from "./jumpTargets";
 import type { TaskPlacement } from "./placement";
 import type { ChatRow } from "./rowFacts";
-
-// A chat keeps at most 2,000 older messages, 50 to a page.
-const MAX_PAGES = 40;
-
-interface Target {
-  view: TaskView;
-  toStart: boolean;
-  pages: number;
-  /** How many rows there were when the last page was asked for. */
-  askedAt: number | null;
-}
 
 interface Args {
   rows: ChatRow[];
@@ -24,6 +18,7 @@ interface Args {
   turnStats?: TurnStatsMap;
   placement: TaskPlacement;
   jumpRef: MutableRefObject<JumpToMessage | null>;
+  releaseScroll: MutableRefObject<(() => void) | null>;
   hasMore: boolean;
   isLoadingMore: boolean;
   onLoadMore?: () => void;
@@ -31,19 +26,14 @@ interface Args {
 
 /** Scrolls to a task's card, and to the message it started from, paging
  *  older messages in until they are there, then marks both for a moment
- *  and moves focus to the card. */
-export function useTaskJump({
-  rows,
-  sessionId,
-  turnStats,
-  placement,
-  jumpRef,
-  hasMore,
-  isLoadingMore,
-  onLoadMore,
-}: Args) {
+ *  and moves focus to the card. The chat lets go of its end first, so new
+ *  content does not pull it back down. */
+export function useTaskJump(args: Args) {
+  const { rows, sessionId, turnStats, placement, jumpRef, releaseScroll } =
+    args;
+  const { hasMore, isLoadingMore, onLoadMore } = args;
   const { jumpTo } = useTaskJumpHighlight();
-  const target = useRef<Target | null>(null);
+  const target = useRef<JumpTarget | null>(null);
   // Bumped by each jump, so the effect below takes it up.
   const [request, setRequest] = useState(0);
   const stopLooking = useRef<() => void>(() => {});
@@ -53,29 +43,27 @@ export function useTaskJump({
   useEffect(() => {
     const current = target.current;
     if (!current) return;
-    const found = locateTask(current.view, {
-      rows,
-      sessionId,
-      turnStats,
-      placement,
+    const where = { rows, sessionId, turnStats, placement };
+    const step = nextJumpStep(current, where, {
+      hasMore,
+      isLoadingMore,
+      canPage: Boolean(onLoadMore),
     });
-    const missing = !found.card || (current.toStart && found.needsStart);
-    if (missing && hasMore && onLoadMore && current.pages < MAX_PAGES) {
-      if (isLoadingMore || current.askedAt === rows.length) return;
-      current.pages += 1;
-      current.askedAt = rows.length;
-      onLoadMore();
-      return;
-    }
+    if (step.kind === "wait") return;
+    if (step.kind === "page") return onLoadMore?.();
     target.current = null;
-    const start = current.toStart ? found.start : null;
-    const rowId = start ?? found.card;
-    if (rowId && rowId !== "trailing") jumpRef.current?.(rowId);
+    releaseScroll.current?.();
+    if (step.rowId && step.rowId !== "trailing") jumpRef.current?.(step.rowId);
     stopLooking.current();
-    stopLooking.current = whenOnScreen(current.view.id, start, (el, card) => {
-      jumpTo([el, card]);
-      focusQuietly(card ?? el);
-    });
+    stopLooking.current = whenOnScreen(
+      current.view.id,
+      step.start,
+      (el, card) => {
+        releaseScroll.current?.();
+        jumpTo([el, card]);
+        focusQuietly(card ?? el);
+      },
+    );
   }, [
     request,
     rows,
@@ -83,6 +71,7 @@ export function useTaskJump({
     turnStats,
     placement,
     jumpRef,
+    releaseScroll,
     hasMore,
     isLoadingMore,
     onLoadMore,

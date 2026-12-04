@@ -710,12 +710,14 @@ export function ChatMessagesContainer({
         enabled={tasksOn}
         sessionId={sessionID ?? ""}
         rows={renderRows}
+        lastMessage={lastMessage}
         turnStats={turnStats}
         chatRunning={
           isTurnBusy ||
           sessionChatStatus === "running" ||
           sessionChatStatus === "queued"
         }
+        settled={settled}
         jumpRef={jumpRef}
         hasMore={!!hasMoreMessages}
         isLoadingMore={!!isLoadingMore}

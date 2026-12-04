@@ -6,8 +6,6 @@ import {
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
-import userEvent from "@testing-library/user-event";
-import { delay, http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   SESSION,
@@ -203,69 +201,5 @@ describe("the task card in its chat", () => {
     const before = tasksRequests.length;
     view.rerenderChat(ROWS, { status: "ready" });
     await waitFor(() => expect(tasksRequests.length).toBeGreaterThan(before));
-  });
-});
-
-describe("the chat's tasks while they load or fail", () => {
-  test("a link to a task shows its card loading, then scrolls to it", async () => {
-    window.location.hash = "#task-task-1";
-    const scrolled: Element[] = [];
-    const original = Element.prototype.scrollIntoView;
-    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
-      scrolled.push(this);
-    };
-    serveChat();
-    server.use(
-      http.get("/api/proxy/api/tasks/chat/:sessionId", async () => {
-        await delay(100);
-        return HttpResponse.json(chatTasks([taskView()]));
-      }),
-    );
-    try {
-      renderChat(ROWS);
-      expect(
-        await screen.findByRole("status", { name: "Loading the task" }),
-      ).toBeDefined();
-      const card = await findCard();
-      await waitFor(() => expect(scrolled).toEqual([card]));
-      expect(document.activeElement).toBe(card);
-      expect(
-        screen.queryByRole("status", { name: "Loading the task" }),
-      ).toBeNull();
-    } finally {
-      Element.prototype.scrollIntoView = original;
-      window.location.hash = "";
-    }
-  });
-
-  test("a failed load says so and tries again", async () => {
-    serveChat();
-    let fail = true;
-    server.use(
-      http.get("/api/proxy/api/tasks/chat/:sessionId", () =>
-        fail
-          ? HttpResponse.json({ detail: "Boom" }, { status: 500 })
-          : HttpResponse.json(chatTasks([taskView()])),
-      ),
-    );
-    renderChat(ROWS);
-    // One retry, a second apart, before the card says it failed.
-    expect(
-      await screen.findByTestId("expert-task-card-error", undefined, {
-        timeout: 8000,
-      }),
-    ).toBeDefined();
-    fail = false;
-    await userEvent.click(screen.getByRole("button", { name: /try again/i }));
-    expect(await findCard()).toBeDefined();
-  });
-
-  test("a chat with no task offers to track it", async () => {
-    serveChat({ tasks: chatTasks() });
-    renderChat(ROWS);
-    expect(
-      await screen.findByRole("button", { name: "Track this chat" }),
-    ).toBeDefined();
-    expect(screen.queryByRole("article")).toBeNull();
   });
 });

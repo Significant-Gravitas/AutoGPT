@@ -40,8 +40,13 @@ export function isClosedTask(view: TaskView) {
   );
 }
 
+export function hasWaitingApproval(view: TaskView) {
+  return (view.approvals ?? []).some((approval) => approval.waiting);
+}
+
 /** What the card shows. While the chat runs a turn an open task is
- *  Working, as the server says once it reads the chat. */
+ *  Working, as the server says once it reads the chat; one that waits for
+ *  the person's OK stays their call, since nothing goes on without it. */
 export function cardStatus(
   view: TaskView,
   chatRunning: boolean,
@@ -49,6 +54,8 @@ export function cardStatus(
   if (view.status === "CANCELLED" || view.live_status === "CANCELLED")
     return "cancelled";
   if (view.status === "DONE") return "done";
+  if (view.status === "NEEDS_YOU" && hasWaitingApproval(view))
+    return "needs_you";
   if (chatRunning || view.live_status === "WORKING") return "working";
   if (view.status === "NEEDS_YOU") return "needs_you";
   if (view.status === "SCHEDULED") return "scheduled";

@@ -1,4 +1,5 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { approveOneLabel, rejectOneLabel } from "../actionWords";
 import type { ApprovalItem } from "../helpers";
 import type { CardStatus } from "./ApprovalCard/ApprovalCard";
 import { ApprovalHeadline } from "./ApprovalHeadline";
@@ -8,6 +9,8 @@ interface Props {
   // Nothing beyond the headline to show, so it can be answered in place.
   bare: boolean;
   status: CardStatus;
+  // The action its buttons name; null says Approve and Reject.
+  verb?: string | null;
   onOpen: () => void;
   onApprove: () => void;
   onReject: () => void;
@@ -17,6 +20,7 @@ export function CompactApprovalLine({
   item,
   bare,
   status,
+  verb = null,
   onOpen,
   onApprove,
   onReject,
@@ -41,7 +45,7 @@ export function CompactApprovalLine({
             disabled={busy}
             onClick={onApprove}
           >
-            Approve
+            {approveOneLabel(verb)}
           </Button>
           <Button
             size="xs"
@@ -51,7 +55,7 @@ export function CompactApprovalLine({
             disabled={busy}
             onClick={onReject}
           >
-            Reject
+            {rejectOneLabel(verb)}
           </Button>
         </div>
       ) : (

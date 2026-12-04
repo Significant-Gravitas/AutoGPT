@@ -33,7 +33,8 @@ export function useChatTasksQuery({ sessionId, enabled, chatRunning }: Args) {
       enabled: enabled && Boolean(sessionId),
       select: okData,
       // A chat whose tasks are off for this person answers 404: no tasks.
-      retry: (count, error) => !isNotFound(error) && count < 1,
+      // Asked once more, as the server's check can time out.
+      retry: 1,
       refetchInterval: (current) => {
         if (Date.now() < followUntil.current) return KEEPER_POLL_MS;
         const data = okData(current.state.data);
@@ -56,8 +57,8 @@ export function useChatTasksQuery({ sessionId, enabled, chatRunning }: Args) {
   return {
     tasks: query.data?.tasks ?? NO_TASKS,
     pointers: query.data?.pointers ?? NO_TASKS,
-    isLoading: query.isLoading,
-    isLoaded: query.isSuccess || notFound,
+    // Answered, or failed for good: a 404 is a chat with no tasks.
+    isLoaded: !query.isPending,
     isError: query.isError && !notFound,
     error: notFound ? null : query.error,
     refetch,

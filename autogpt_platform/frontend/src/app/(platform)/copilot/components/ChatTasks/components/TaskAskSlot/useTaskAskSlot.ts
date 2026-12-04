@@ -5,6 +5,7 @@ import { usePendingReviewsForChatSession } from "@/hooks/usePendingReviews";
 import { useContext } from "react";
 import { isGateReview, toApprovalItem } from "../../../ApprovalQueue/helpers";
 import { CopilotChatActionsContext } from "../../../CopilotChatActionsProvider/useCopilotChatActions";
+import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import {
   approvalKey,
   isOnTaskCard,
@@ -40,7 +41,11 @@ export function useTaskAskSlot(view: TaskView) {
     if (turnFollows) chat?.onBackendTurn?.();
   }
 
+  const waiting = (view.approvals ?? []).find((approval) => approval.waiting);
   return {
+    name: view.expert?.name || AUTOPILOT_NAME,
+    // The keeper's words for what it waits on, else the first card's.
+    askLine: view.waiting_on || waiting?.headline || null,
     items: reviews.map(toApprovalItem),
     reviews,
     answered: (answered ?? []).filter((review) => isOnTaskCard(own, review)),

@@ -142,11 +142,19 @@ export const OTTO_ROWS: ChatRow[] = [
   } as ChatRow,
 ];
 
-/** One approval card of the ten, as the gate saves it. */
-export function storyReview(): PendingHumanReviewModel {
+export const STORY_PEOPLE = [
+  ["story-review", "Dana", "dana@example.com"],
+  ["story-review-2", "Priya", "priya@example.com"],
+  ["story-review-3", "Tom", "tom@example.com"],
+] as const;
+
+/** One of the quote follow-ups waiting to be sent, as the gate saves it. */
+export function storyReview(
+  [id, name, email]: (typeof STORY_PEOPLE)[number] = STORY_PEOPLE[0],
+): PendingHumanReviewModel {
   const node = "copilot-node-gate-send_email";
   return {
-    node_exec_id: `${node}:story-review`,
+    node_exec_id: `${node}:${id}`,
     node_id: node,
     user_id: "story-user",
     session_id: MAX_CHAT,
@@ -156,9 +164,9 @@ export function storyReview(): PendingHumanReviewModel {
     payload: {
       tool: "send_email",
       arguments: {
-        to: ["dana@example.com"],
+        to: [email],
         subject: "Your quote from last week",
-        body: "Hi Dana, I wanted to check you got the quote we sent last Tuesday.",
+        body: `Hi ${name}, I wanted to check you got the quote we sent last Tuesday.`,
       },
       clipped: [],
       fields: [
@@ -166,7 +174,7 @@ export function storyReview(): PendingHumanReviewModel {
         { key: "subject", label: "Subject" },
         { key: "body", label: "Body" },
       ],
-      tool_call_id: "story-call",
+      tool_call_id: `call-${id}`,
       turn: 1,
       mode: "ask_first",
       subject: {
@@ -180,7 +188,7 @@ export function storyReview(): PendingHumanReviewModel {
         "Ask First is on for this chat, so this action needs your approval.",
       reason_kind: "mode",
       chat_rules_allowed: ["allow", "judge"],
-      headline: { ask: "Send email", object: "Dana", object_key: "to" },
+      headline: { ask: "Send email", object: name, object_key: "to" },
     },
     instructions: "send_email",
     editable: false,

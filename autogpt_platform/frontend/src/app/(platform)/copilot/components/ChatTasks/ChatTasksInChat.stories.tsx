@@ -1,21 +1,12 @@
-import {
-  getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler,
-  getGetV2GetPendingReviewsForChatSessionMockHandler,
-} from "@/app/api/__generated__/endpoints/executions/executions.msw";
-import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
-import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
-import {
-  getGetTaskMockHandler,
-  getListChatTasksMockHandler,
-} from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
-import type { ChatTasksResponse } from "@/app/api/__generated__/models/chatTasksResponse";
-import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { Meta, StoryObj } from "@storybook/nextjs";
 import { fn } from "storybook/test";
+import type { ExpertIdentity } from "../../useExpertMap";
 import { ChatMessagesContainer } from "../ChatMessagesContainer/ChatMessagesContainer";
 import { CopilotChatActionsProvider } from "../CopilotChatActionsProvider/CopilotChatActionsProvider";
+import { storyHandlers } from "./chatStoryHandlers";
+import type { ChatRow } from "./rowFacts";
 import {
   MAX,
   MAX_CHAT,
@@ -23,18 +14,27 @@ import {
   MAX_ROWS,
   OTTO_CHAT,
   OTTO_ROWS,
-  ROSTER,
-  storyReview,
   storyTask,
 } from "./chatStoryFixtures";
-import type { ChatRow } from "./rowFacts";
 
-interface Args {
+export interface ChatStoryArgs {
   sessionId: string;
   rows: ChatRow[];
+  /** Whose chat it is; Otto's when left out. */
+  owner?: "max";
 }
 
-function Chat({ sessionId, rows }: Args) {
+const MAX_IDENTITY: ExpertIdentity = {
+  id: MAX.id,
+  name: MAX.name,
+  avatarUrl: MAX.avatar_url,
+  role: MAX.role,
+  jobTitle: "Sales Development Rep",
+  isArchived: false,
+  readOnlyReason: null,
+};
+
+export function ChatStory({ sessionId, rows, owner }: ChatStoryArgs) {
   return (
     <TooltipProvider>
       <CopilotChatActionsProvider onSend={fn()} onBackendTurn={fn()}>
@@ -47,6 +47,7 @@ function Chat({ sessionId, rows }: Args) {
             isLoading={false}
             isTurnSettling={false}
             sessionID={sessionId}
+            expertIdentity={owner === "max" ? MAX_IDENTITY : null}
           />
         </div>
       </CopilotChatActionsProvider>
@@ -54,36 +55,9 @@ function Chat({ sessionId, rows }: Args) {
   );
 }
 
-function handlers(
-  tasks: ChatTasksResponse,
-  reviews: PendingHumanReviewModel[] = [],
-) {
-  return [
-    getGetFeatureFlagsMockHandler({
-      flags: { "expert-tasks": true },
-      configured: true,
-    }),
-    getListChatTasksMockHandler(tasks),
-    getListExpertIdentitiesMockHandler(ROSTER),
-    getGetV2GetPendingReviewsForChatSessionMockHandler(reviews),
-    getGetV2GetAnsweredReviewsWaitingToRunForChatSessionMockHandler([]),
-    getGetTaskMockHandler({
-      ...storyTask({ status: "CANCELLED", live_status: "CANCELLED" }),
-      events: [
-        {
-          id: "e1",
-          kind: "cancelled",
-          data: { reason: "untracked" },
-          created_at: new Date(),
-        },
-      ],
-    }),
-  ];
-}
-
 const meta = {
   title: "Copilot/ChatTasks/In the chat",
-  component: Chat,
+  component: ChatStory,
   parameters: {
     layout: "fullscreen",
     docs: {
@@ -93,54 +67,29 @@ const meta = {
       },
     },
   },
-  args: { sessionId: MAX_CHAT, rows: MAX_ROWS },
+  args: { sessionId: MAX_CHAT, rows: MAX_ROWS, owner: "max" },
+  // The chat the other task stories render in, shared from here.
+  excludeStories: ["ChatStory"],
   // Flags are read once the signed-in user is known.
   beforeEach() {
     useAuthStore.setState({ hasLoadedUser: true, isUserLoading: false });
     return () => useAuthStore.setState({ hasLoadedUser: false });
   },
-} satisfies Meta<typeof Chat>;
+} satisfies Meta<typeof ChatStory>;
 export default meta;
 
 type Story = StoryObj<typeof meta>;
 
 export const Working: Story = {
   parameters: {
-    msw: { handlers: handlers({ tasks: [storyTask()], pointers: [] }) },
-  },
-};
-
-export const NeedsYou: Story = {
-  name: "Your call, with the approval in the card",
-  parameters: {
-    msw: {
-      handlers: handlers(
-        {
-          tasks: [
-            storyTask({
-              status: "NEEDS_YOU",
-              live_status: "NEEDS_YOU",
-              approvals: [
-                {
-                  review_id: storyReview().node_exec_id,
-                  tool_call_id: "story-call",
-                  waiting: true,
-                },
-              ],
-            }),
-          ],
-          pointers: [],
-        },
-        [storyReview()],
-      ),
-    },
+    msw: { handlers: storyHandlers({ tasks: [storyTask()], pointers: [] }) },
   },
 };
 
 export const DoneWithNextStep: Story = {
   parameters: {
     msw: {
-      handlers: handlers({
+      handlers: storyHandlers({
         tasks: [
           storyTask({
             status: "DONE",
@@ -172,7 +121,7 @@ export const QuotedUpdate: Story = {
   args: { rows: MAX_LATER_ROWS },
   parameters: {
     msw: {
-      handlers: handlers({
+      handlers: storyHandlers({
         tasks: [
           storyTask({
             result: { sent: 10 },
@@ -194,7 +143,7 @@ export const QuotedUpdate: Story = {
 export const StoppedTracking: Story = {
   parameters: {
     msw: {
-      handlers: handlers({
+      handlers: storyHandlers({
         tasks: [storyTask({ status: "CANCELLED", live_status: "CANCELLED" })],
         pointers: [],
       }),
@@ -204,10 +153,10 @@ export const StoppedTracking: Story = {
 
 export const HandedToMax: Story = {
   name: "Otto handed it to Max",
-  args: { sessionId: OTTO_CHAT, rows: OTTO_ROWS },
+  args: { sessionId: OTTO_CHAT, rows: OTTO_ROWS, owner: undefined },
   parameters: {
     msw: {
-      handlers: handlers({
+      handlers: storyHandlers({
         tasks: [],
         pointers: [
           storyTask({
@@ -224,9 +173,9 @@ export const HandedToMax: Story = {
 };
 
 export const PlainChat: Story = {
-  name: "A plain chat you can track",
-  args: { sessionId: OTTO_CHAT, rows: OTTO_ROWS.slice(0, 2) },
+  name: "A question stays a chat",
+  args: { sessionId: OTTO_CHAT, rows: OTTO_ROWS.slice(0, 2), owner: undefined },
   parameters: {
-    msw: { handlers: handlers({ tasks: [], pointers: [] }) },
+    msw: { handlers: storyHandlers({ tasks: [], pointers: [] }) },
   },
 };

@@ -11,11 +11,12 @@ interface Props {
   view: TaskView;
 }
 
-/** What the task waits on, in the card: its approval cards in the chat's
- *  own queue, with "always allow" and "let Otto judge" as everywhere. */
+/** What the task waits on, in the card: the ask in a line, then its
+ *  approval cards in the chat's own queue, named for the task, with
+ *  buttons that say what will happen and "always allow" and "let Otto
+ *  judge" as everywhere. */
 export function TaskAskSlot({ view }: Props) {
   const slot = useTaskAskSlot(view);
-  const name = view.expert?.name || "Otto";
 
   if (slot.isError && slot.items.length === 0) {
     return (
@@ -44,19 +45,30 @@ export function TaskAskSlot({ view }: Props) {
   if (slot.items.length === 0 && slot.answered.length === 0) {
     return (
       <Text variant="body" tone="muted" className="mx-1">
-        Already answered. {name} picks it up from here.
+        Already answered. {slot.name} picks it up from here.
       </Text>
     );
   }
   return (
-    <ApprovalQueue
-      items={slot.items}
-      reviews={slot.reviews}
-      answered={slot.answered}
-      expertName={view.expert?.name ?? null}
-      expert={slot.expert}
-      onAnswered={slot.onAnswered}
-      onContinued={slot.onContinued}
-    />
+    <div className="flex flex-col gap-3">
+      {slot.askLine ? (
+        <Text variant="large" weight="medium" className="break-words">
+          {slot.askLine}
+        </Text>
+      ) : null}
+      <ApprovalQueue
+        items={slot.items}
+        reviews={slot.reviews}
+        answered={slot.answered}
+        expertName={view.expert?.name ?? null}
+        expert={slot.expert}
+        forTask={{
+          label: `What ${slot.name} needs for ${view.title}`,
+          asker: slot.name,
+        }}
+        onAnswered={slot.onAnswered}
+        onContinued={slot.onContinued}
+      />
+    </div>
   );
 }

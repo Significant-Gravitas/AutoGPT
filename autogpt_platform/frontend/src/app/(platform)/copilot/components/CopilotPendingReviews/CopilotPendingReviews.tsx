@@ -35,14 +35,24 @@ export function CopilotPendingReviews(props: Props) {
   const { pendingReviews, answeredReviews, refetch } =
     useCopilotPendingReviews(props);
   // With tasks on, a task card asks for its own approvals; the chat's queue
-  // keeps the rest. A run's reviews never sit on a card.
-  const onCards = useChatTasks()?.onCards;
-  const shownHere = (review: PendingHumanReviewModel) =>
-    runs !== null || !isOnTaskCard(onCards, review);
+  // keeps the rest, and waits for the task list so none starts here and
+  // then moves. A run's reviews never sit on a card.
+  const tasks = useChatTasks();
+  const onCards = runs ? undefined : tasks?.onCards;
+  const waitForCards = !runs && tasks !== null && !tasks.isLoaded;
+  function shownHere(review: PendingHumanReviewModel) {
+    return !isOnTaskCard(onCards, review);
+  }
 
-  const heldReviews = pendingReviews
-    .filter((review) => isGateReview(review) && shownHere(review))
+  const gateReviews = waitForCards ? [] : pendingReviews.filter(isGateReview);
+  const heldReviews = gateReviews
+    .filter(shownHere)
     .sort((a, b) => +new Date(a.created_at) - +new Date(b.created_at));
+  const movedAway = new Set(
+    gateReviews
+      .filter((review) => !shownHere(review))
+      .map((review) => review.node_exec_id),
+  );
   const otherReviews = pendingReviews.filter(
     (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
   );
@@ -88,8 +98,13 @@ export function CopilotPendingReviews(props: Props) {
         items={heldReviews.map(toApprovalItem)}
         reviews={heldReviews}
         answered={
-          onCards?.size ? answeredReviews?.filter(shownHere) : answeredReviews
+          waitForCards
+            ? undefined
+            : onCards?.size
+              ? answeredReviews?.filter(shownHere)
+              : answeredReviews
         }
+        movedAway={movedAway}
         expertName={expertName}
         expert={
           expert

@@ -19,11 +19,20 @@ export const flagMock = async (
   };
 };
 
+/** What the chat's scroll area was asked, in order: "release" when it let
+ *  go of its end, "scroll" when something scrolled into view. */
+export const scrollLog: string[] = [];
+
+function stopScroll() {
+  scrollLog.push("release");
+}
+
 export const stickToBottomMock = {
   useStickToBottomContext: () => ({
     scrollRef: {
       current: { scrollHeight: 100, scrollTop: 0, clientHeight: 500 },
     },
+    stopScroll,
   }),
 };
 

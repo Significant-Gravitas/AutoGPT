@@ -8,6 +8,7 @@ import type { ChatTasksResponse } from "@/app/api/__generated__/models/chatTasks
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import { server } from "@/mocks/mock-server";
 import { render } from "@/tests/integrations/test-utils";
+import type { QueryClient } from "@tanstack/react-query";
 import type { ComponentProps } from "react";
 import { vi } from "vitest";
 import { ChatMessagesContainer } from "../../ChatMessagesContainer/ChatMessagesContainer";
@@ -18,7 +19,7 @@ import { SESSION } from "./fixtures";
 // The chat as the task tests see it: the real transcript, cards and queue,
 // with the scroll shell, message bodies and flags stubbed.
 
-export { flags } from "./chatMocks";
+export { flags, scrollLog } from "./chatMocks";
 
 export const tasksRequests: string[] = [];
 
@@ -89,6 +90,7 @@ export function chatProps(
 export function renderChat(
   messages: ChatRow[],
   overrides: Partial<ContainerProps> = {},
+  { queryClient }: { queryClient?: QueryClient } = {},
 ) {
   const view = render(
     <CopilotChatActionsProvider
@@ -97,6 +99,7 @@ export function renderChat(
     >
       <ChatMessagesContainer {...chatProps(messages, overrides)} />
     </CopilotChatActionsProvider>,
+    { queryClient },
   );
   function rerenderChat(
     nextMessages: ChatRow[],

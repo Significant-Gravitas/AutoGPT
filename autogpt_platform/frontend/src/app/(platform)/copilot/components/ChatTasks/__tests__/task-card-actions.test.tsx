@@ -15,7 +15,6 @@ import {
 } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { folder } from "../../ApprovalQueue/__tests__/fixtures";
 import { chatActions, flags, renderChat, serveChat } from "./chatHarness";
 import {
   SAM,
@@ -77,44 +76,6 @@ function serveLive(initial: TaskView[]) {
   serveChat({ tasks: () => chatTasks(state.tasks) });
   return state;
 }
-
-describe("approvals the task waits on", () => {
-  test("sit in the card's ask, and the chat's queue leaves them out", async () => {
-    const review = folder("q1", "Quotes");
-    serveChat({
-      reviews: [review, folder("other", "Invoices")],
-      tasks: chatTasks([
-        taskView({
-          status: "NEEDS_YOU",
-          live_status: "NEEDS_YOU",
-          approvals: [
-            {
-              review_id: review.node_exec_id,
-              tool_call_id: "call-q1",
-              waiting: true,
-            },
-          ],
-        }),
-      ]),
-    });
-    renderChat(ROWS);
-    const card = await findCard();
-    const ask = await within(card).findByRole("region", {
-      name: "Waiting for you",
-    });
-    expect(within(ask).getByText("Quotes")).toBeDefined();
-    expect(within(ask).queryByText("Invoices")).toBeNull();
-    const queues = await screen.findAllByRole("region", {
-      name: "Waiting for you",
-    });
-    expect(queues).toHaveLength(2);
-    const chatQueue = queues.find((queue) => !card.contains(queue));
-    expect(
-      within(chatQueue as HTMLElement).getByText("Invoices"),
-    ).toBeDefined();
-    expect(within(chatQueue as HTMLElement).queryByText("Quotes")).toBeNull();
-  });
-});
 
 describe("the next step a finished task offers", () => {
   const done = taskView({

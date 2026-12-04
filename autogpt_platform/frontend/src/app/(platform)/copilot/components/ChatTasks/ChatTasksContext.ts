@@ -1,6 +1,6 @@
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
-import { createContext, useContext } from "react";
+import { createContext, useContext, type MutableRefObject } from "react";
 import type { ExpertIdentity, ExpertIdentityMap } from "../../useExpertMap";
 import type { TodoItem } from "../TaskProgressBar/helpers";
 import type { TaskPlacement } from "./placement";
@@ -11,7 +11,7 @@ export interface ChatTasksValue {
   compact: boolean;
   /** The chat runs a turn now: open tasks show Working. */
   chatRunning: boolean;
-  /** The running turn's to-do list, for the task it works on. */
+  /** The latest turn's to-do list, for the task it works on. */
   live: { taskId: string; todos: TodoItem[] } | null;
   roster: ExpertIdentityMap;
   /** Hired Experts a task can be given to. */
@@ -20,15 +20,19 @@ export interface ChatTasksValue {
   quotes: Map<string, TaskQuoteInfo>;
   /** Approval cards a task card shows in its ask, as `review:call` keys. */
   onCards: ReadonlySet<string>;
+  /** Tasks whose card asks for an answer above the end of the chat. */
+  asksAbove: TaskView[];
   tasks: TaskView[];
+  /** The list has answered, so the chat's queue knows what cards ask. */
   isLoaded: boolean;
   isError: boolean;
   error: unknown;
   refetch: () => unknown;
   /** The task the page's `#task-<id>` names, while it is still on its way. */
   awaitedTaskId: string | null;
-  /** Nothing in this chat is a task yet, and it can become one. */
-  canTrack: boolean;
+  /** Lets go of the chat's hold on its end, so a jump up stays put. Set by
+   *  the scroll area, which owns that hold. */
+  releaseScroll: MutableRefObject<(() => void) | null>;
   /** Scroll to a task's card, and to where it started with `toStart`. */
   jump: (view: TaskView, toStart: boolean) => void;
 }
