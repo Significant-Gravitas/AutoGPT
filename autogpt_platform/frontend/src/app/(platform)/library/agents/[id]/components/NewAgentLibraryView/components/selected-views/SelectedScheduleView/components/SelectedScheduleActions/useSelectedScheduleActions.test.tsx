@@ -4,6 +4,7 @@ import { getDeleteV1DeleteExecutionScheduleMockHandler } from "@/app/api/__gener
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import * as invalidateSchedules from "@/services/schedules/invalidate-schedules";
 import { act, renderHook, waitFor } from "@/tests/integrations/test-utils";
@@ -83,9 +84,14 @@ describe("useSelectedScheduleActions", () => {
     expect(toastMock).toHaveBeenCalledWith(
       expect.objectContaining({ title: "Schedule deleted" }),
     );
-    // The workflow's own list is read again before the selection moves on.
+    // The workflow's own list, cached in its organization and team, is read
+    // again before the selection moves on.
     expect(refetchSpy).toHaveBeenCalledWith({
-      queryKey: getGetV1ListExecutionSchedulesForAGraphQueryKey("graph-xyz"),
+      queryKey: getTeamScopedQueryKey(
+        getGetV1ListExecutionSchedulesForAGraphQueryKey("graph-xyz"),
+        null,
+        null,
+      ),
     });
     expect(invalidateSpy).toHaveBeenCalledWith(expect.anything());
   });
