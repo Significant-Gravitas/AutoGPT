@@ -95,13 +95,11 @@ describe("the batch", () => {
     await linked("stale-newer", 302, { opened: 1, merged: 0 }, { synced_at: now - 2 * DAY });
     await linked("due", 303, { opened: 1, merged: 0 }, { apply_due_at: now - MINUTE });
     await linked("due-later", 304, { opened: 1, merged: 0 }, { apply_due_at: now + MINUTE });
-    // Dirty rows go least recently synced first, so one that keeps failing
-    // doesn't hold up the rest.
     await linked("dirty-synced-1h", 305, { opened: 1, merged: 0 }, { dirty_since: now - MINUTE, synced_at: now - HOUR });
     await linked("dirty-synced-2h", 306, { opened: 1, merged: 0 }, { dirty_since: now, synced_at: now - 2 * HOUR });
     await linked("fresh", 307, { opened: 1, merged: 0 });
 
-    const batch = await selectBatch(world.env, now, 4);
+    const batch = await selectBatch(world.env, now, 4, { recount: true });
     expect(batch.map((item) => [item.kind, item.row.discord_id])).toEqual([
       ["dirty", "dirty-synced-2h"],
       ["dirty", "dirty-synced-1h"],
@@ -113,6 +111,21 @@ describe("the batch", () => {
     expect(report).toEqual({ members: 4, recounted: 3, applied: 4 });
     expect((await link("stale-newer"))?.synced_at).toBe(now - 2 * DAY);
     expect((await link("stale-older"))?.synced_at).toBe(now);
+  });
+
+  it("keeps one slot for a due role when members with new PRs would fill the batch", async () => {
+    const now = world.clock.now;
+    for (const [index, id] of ["dirty-1", "dirty-2", "dirty-3"].entries()) {
+      await linked(id, 310 + index, { opened: 1, merged: 0 }, { dirty_since: now, synced_at: now - HOUR + index });
+    }
+    await linked("due", 314, { opened: 1, merged: 0 }, { apply_due_at: 0 });
+
+    const batch = await selectBatch(world.env, now, 2, { recount: true });
+
+    expect(batch.map((item) => [item.kind, item.row.discord_id])).toEqual([
+      ["dirty", "dirty-1"],
+      ["due", "due"],
+    ]);
   });
 
   it("caps the batch at what fits in one run's requests", () => {
@@ -180,18 +193,52 @@ describe("recounts", () => {
     expect(world.net.calls.some((call) => decodeURIComponent(call.url).includes("author:user405"))).toBe(false);
   });
 
-  it("retries someone outside the server every run for a day, then daily", async () => {
+  it("checks someone outside the server every run for an hour, then less often, then daily", async () => {
     const now = world.clock.now;
     await linked("ghost", 406, { opened: 1, merged: 0 }, { apply_due_at: 0, linked_at: now });
     world.discord.members.delete("ghost");
+    const dueAfter = async (sinceLinked: number) => {
+      world.clock.now = now + sinceLinked;
+      await env.DB.prepare("UPDATE links SET apply_due_at = 0, synced_at = ?").bind(world.clock.now).run();
+      await runCron(world.env, world.deps);
+      return ((await link("ghost"))?.apply_due_at ?? 0) - world.clock.now;
+    };
 
-    await runCron(world.env, world.deps);
-    expect((await link("ghost"))?.apply_due_at).toBe(now + 4 * MINUTE);
+    expect(await dueAfter(0)).toBe(4 * MINUTE);
+    expect(await dueAfter(50 * MINUTE)).toBe(4 * MINUTE);
+    expect(await dueAfter(2 * HOUR)).toBe(HOUR);
+    expect(await dueAfter(3 * DAY)).toBe(DAY);
+  });
 
-    world.clock.advance(DAY + MINUTE);
-    await env.DB.prepare("UPDATE links SET apply_due_at = 0, synced_at = ?").bind(world.clock.now).run();
-    await runCron(world.env, world.deps);
-    expect((await link("ghost"))?.apply_due_at).toBe(world.clock.now + DAY);
+  it("moves a member whose recount keeps failing to the back, so others are still recounted", async () => {
+    const now = world.clock.now;
+    await linked("failing", 407, { opened: 1, merged: 0 }, { dirty_since: now, synced_at: now - 2 * HOUR });
+    await linked("other", 408, { opened: 1, merged: 0 }, { dirty_since: now, synced_at: now - HOUR }, ["role-opened"]);
+    world.github.users.set(408, { login: "user408", opened: 1, merged: 1 });
+    world.net.on("GET", /^https:\/\/api\.github\.com\/user\/407$/, () => Response.json({ message: "down" }, { status: 502 }));
+    const env1 = { ...world.env, SYNC_BATCH_SIZE: "1" };
+
+    expect(await runCron(env1, world.deps)).toEqual({ members: 1, recounted: 0, applied: 0 });
+    expect(await link("failing")).toMatchObject({ synced_at: now, dirty_since: now });
+
+    world.clock.advance(5 * MINUTE);
+    expect(await runCron(env1, world.deps)).toEqual({ members: 1, recounted: 1, applied: 1 });
+    expect(await link("other")).toMatchObject({ merged_prs: 1, dirty_since: null });
+    expect(world.discord.roles("other")).toEqual(["role-merged"]);
+
+    world.clock.advance(HOUR);
+    await runCron(env1, world.deps);
+    expect((await link("failing"))?.dirty_since).toBeNull();
+  });
+
+  it("still sets a due role when the member's recount fails", async () => {
+    await linked("d1", 409, { opened: 1, merged: 1 }, { dirty_since: world.clock.now, apply_due_at: 0 });
+    world.github.searchFailure = 503;
+
+    const report = await runCron(world.env, world.deps);
+
+    expect(report).toEqual({ members: 1, recounted: 0, applied: 1 });
+    expect(world.discord.roles("d1")).toEqual(["role-merged"]);
   });
 });
 
@@ -221,6 +268,17 @@ describe("the installation token", () => {
     const report = await runCron(world.env, world.deps);
 
     expect(world.discord.roles("d1")).toEqual(["role-merged"]);
-    expect(report).toEqual({ members: 2, recounted: 0, applied: 1 });
+    expect(report).toEqual({ members: 1, recounted: 0, applied: 1 });
+  });
+
+  it("takes only due roles while GitHub is down, so members with new PRs can't block them", async () => {
+    await linked("dirty", 503, { opened: 1, merged: 0 }, { dirty_since: world.clock.now });
+    await linked("due", 504, { opened: 1, merged: 1 }, { apply_due_at: 0 });
+    world.net.on("POST", /\/app\/installations\//, () => Response.json({ message: "down" }, { status: 503 }));
+
+    const report = await runCron({ ...world.env, SYNC_BATCH_SIZE: "1" }, world.deps);
+
+    expect(report).toEqual({ members: 1, recounted: 0, applied: 1 });
+    expect(world.discord.roles("due")).toEqual(["role-merged"]);
   });
 });

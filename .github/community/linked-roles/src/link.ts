@@ -160,20 +160,24 @@ export async function completeLink(
   await recordJoin(env, now, input.entry, join);
   if (join === "banned") return "banned";
 
-  // The link follows GitHub: another Discord account's link to this GitHub
-  // account loses its tier roles before the link moves.
-  const tiers = await getTiers(env);
-  const previous = await getLinkByGitHub(env, github.id);
-  if (previous !== null && previous.discord_id !== input.discordId) {
-    await stripTierRoles(env, deps, previous, tiers, true);
-  }
-
   let counts: { opened: number; merged: number } | null = null;
   try {
     const token = await installationToken(env, deps, MINUTE);
     counts = await countPrs(deps, token, env.GITHUB_REPO, github.login);
   } catch (error) {
     log("link_count_failed", { error: String(error) });
+  }
+
+  // The link follows GitHub: another Discord account's link to this GitHub
+  // account loses its tier roles, right before the link moves. If Discord
+  // won't take them off, the link stays where it is, so no account is left
+  // holding a tier role without a link.
+  const tiers = await getTiers(env);
+  const previous = await getLinkByGitHub(env, github.id);
+  if (previous !== null && previous.discord_id !== input.discordId) {
+    if (!(await stripTierRoles(env, deps, previous, tiers, true))) {
+      throw new Error("the previous account's tier roles couldn't be removed");
+    }
   }
 
   const row = await saveLink(env, {
@@ -226,9 +230,12 @@ async function unlink(env: Env, deps: Deps, discordId: string, accessToken: stri
     }
   }
   const row = await getLinkByDiscord(env, discordId);
+  let rolesRemoved = true;
   if (row !== null) {
-    await stripTierRoles(env, deps, row, await getTiers(env), false);
+    rolesRemoved = await stripTierRoles(env, deps, row, await getTiers(env), false);
+    // The link goes even if a role couldn't be taken off: the member asked
+    // for their data to be deleted, and the page tells them about the role.
     await deleteLink(env, discordId);
   }
-  return unlinkedPage(env, row !== null, CLEAR_SESSION_COOKIE);
+  return unlinkedPage(env, row !== null, rolesRemoved, CLEAR_SESSION_COOKIE);
 }

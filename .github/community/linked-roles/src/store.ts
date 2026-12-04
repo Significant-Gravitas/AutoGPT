@@ -114,6 +114,16 @@ export async function saveCounts(env: Env, discordId: string, update: CountUpdat
     .run();
 }
 
+// After a failed recount the member goes to the back of the queue, so a
+// recount that keeps failing can't take a batch slot every run.
+export async function deferRecount(env: Env, discordId: string, now: number, clearDirty: boolean): Promise<void> {
+  await env.DB.prepare(
+    "UPDATE links SET synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END WHERE discord_id = ?",
+  )
+    .bind(now, clearDirty ? 1 : 0, discordId)
+    .run();
+}
+
 export async function markApplied(env: Env, discordId: string, roleId: string | null): Promise<void> {
   await env.DB.prepare("UPDATE links SET applied_role_id = ?, apply_due_at = NULL WHERE discord_id = ?")
     .bind(roleId, discordId)
@@ -125,28 +135,41 @@ export async function scheduleApply(env: Env, discordId: string, dueAt: number):
 }
 
 // Up to `size` rows: members with new PRs first (least recently synced
-// first), then roles that are due, then members not recounted for a day.
-export async function selectBatch(env: Env, now: number, size: number): Promise<BatchItem[]> {
+// first), then roles that are due, then members not recounted for a day. One
+// slot is kept for a due role, so a busy day of new PRs can't hold every role
+// change back. Without a GitHub token nothing can be recounted, so only due
+// roles are taken, including those of members with new PRs.
+export async function selectBatch(
+  env: Env,
+  now: number,
+  size: number,
+  options: { recount: boolean },
+): Promise<BatchItem[]> {
   const items: BatchItem[] = [];
-  const take = (kind: BatchKind, rows: LinkRow[]) => {
+  const take = (kind: BatchKind, rows: LinkRow[], limit = size) => {
     for (const row of rows) {
-      if (items.length >= size) return;
+      if (items.length >= limit) return;
       if (!items.some((item) => item.row.discord_id === row.discord_id)) items.push({ kind, row });
     }
   };
 
-  const dirty = await env.DB.prepare("SELECT * FROM links WHERE dirty_since IS NOT NULL ORDER BY synced_at LIMIT ?")
-    .bind(size)
-    .all<LinkRow>();
-  take("dirty", dirty.results);
-  if (items.length >= size) return items;
+  if (!options.recount) {
+    const due = await env.DB.prepare("SELECT * FROM links WHERE apply_due_at <= ? ORDER BY apply_due_at LIMIT ?")
+      .bind(now, size)
+      .all<LinkRow>();
+    take("due", due.results);
+    return items;
+  }
 
-  const due = await env.DB.prepare(
-    "SELECT * FROM links WHERE dirty_since IS NULL AND apply_due_at <= ? ORDER BY apply_due_at LIMIT ?",
-  )
-    .bind(now, size - items.length)
-    .all<LinkRow>();
-  take("due", due.results);
+  const [dirty, due] = await env.DB.batch<LinkRow>([
+    env.DB.prepare("SELECT * FROM links WHERE dirty_since IS NOT NULL ORDER BY synced_at LIMIT ?").bind(size),
+    env.DB.prepare(
+      "SELECT * FROM links WHERE dirty_since IS NULL AND apply_due_at <= ? ORDER BY apply_due_at LIMIT ?",
+    ).bind(now, size),
+  ]);
+  const keepSlotForDue = size > 1 && (due?.results.length ?? 0) > 0;
+  take("dirty", dirty?.results ?? [], keepSlotForDue ? size - 1 : size);
+  take("due", due?.results ?? []);
   if (items.length >= size) return items;
 
   const stale = await env.DB.prepare(

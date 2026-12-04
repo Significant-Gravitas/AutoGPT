@@ -1,17 +1,25 @@
 import { applyTier } from "./apply";
 import { HOUR, MINUTE, log, type Deps, type Env } from "./env";
 import { countPrs, installationToken, userById } from "./github";
-import { getTiers, saveCounts, selectBatch, type LinkRow } from "./store";
+import { deferRecount, getTiers, saveCounts, selectBatch, type LinkRow } from "./store";
 
-// Workers Free allows 50 outbound requests per run. One member costs at most
-// 7 (a user lookup, two searches, a member read and up to three role changes),
-// plus one for a token re-mint, so 6 members is the most that fits.
+// Workers Free allows 50 outbound requests per run. A member costs up to 7: a
+// user lookup, two searches, a member read and up to three role changes. With
+// a token re-mint, 6 members fit. Someone given extra tier roles by hand costs
+// one more request for each. If a run goes over the limit, the requests that
+// fail are retried on a later run.
 const MAX_BATCH = 6;
 
 export function batchSize(env: Env): number {
   const configured = Number.parseInt(env.SYNC_BATCH_SIZE, 10);
   if (!Number.isFinite(configured) || configured < 1) return 5;
   return Math.min(configured, MAX_BATCH);
+}
+
+// A webhook's dirty mark lapses after an hour, even if no higher count shows
+// up.
+function dirtyLapsed(row: LinkRow, now: number): boolean {
+  return row.dirty_since !== null && now - row.dirty_since > HOUR;
 }
 
 // Counts only go up: GitHub's search index can lag a merge, and a search that
@@ -28,7 +36,7 @@ async function recount(env: Env, deps: Deps, token: string, row: LinkRow, now: n
     merged = Math.max(merged, counts.merged);
   }
   const rose = opened > row.opened_prs || merged > row.merged_prs;
-  const clearDirty = row.dirty_since !== null && (rose || now - row.dirty_since > HOUR);
+  const clearDirty = row.dirty_since !== null && (rose || dirtyLapsed(row, now));
   await saveCounts(env, row.discord_id, { login, opened, merged, syncedAt: now, clearDirty });
   row.github_login = login;
   row.opened_prs = opened;
@@ -56,17 +64,18 @@ export async function runCron(env: Env, deps: Deps): Promise<CronReport> {
   }
 
   const tiers = await getTiers(env);
-  const batch = await selectBatch(env, now, batchSize(env));
+  const batch = await selectBatch(env, now, batchSize(env), { recount: token !== null });
   const report: CronReport = { members: batch.length, recounted: 0, applied: 0 };
   for (const { kind, row } of batch) {
-    if (kind !== "due") {
-      if (token === null) continue;
+    if (kind !== "due" && token !== null) {
       try {
         await recount(env, deps, token, row, now);
         report.recounted++;
       } catch (error) {
         log("recount_failed", { error: String(error) });
-        continue;
+        await deferRecount(env, row.discord_id, now, dirtyLapsed(row, now));
+        // A role that was already due is still set, from the stored counts.
+        if (row.apply_due_at === null || row.apply_due_at > now) continue;
       }
     }
     if ((await applyTier(env, deps, row, tiers)) === "applied") report.applied++;

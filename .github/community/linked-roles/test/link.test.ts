@@ -201,6 +201,7 @@ describe("linking", () => {
     });
     expect(response.status).toBe(200);
     expect(html).toContain("role arrives within five minutes of joining the server with");
+    expect(html).toContain("If you wait more than an hour, it can take up to a day.");
 
     world.discord.members.set("d8", { roles: [], pending: false });
     world.clock.advance(5 * MINUTE);
@@ -217,7 +218,7 @@ describe("linking", () => {
     const { html } = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d9", githubUserId: 108 });
 
     expect(world.discord.roles("d9")).toEqual([]);
-    expect(html).toContain("Accept the server rules in Discord");
+    expect(html).toContain("arrives within five minutes of accepting the server rules in Discord");
     expect((await allLinks())[0]?.apply_due_at).not.toBeNull();
   });
 
@@ -272,6 +273,28 @@ describe("linking", () => {
     expect(response.status).toBe(200);
     expect(world.discord.roles("dA")).toEqual([BADGE_ROLE]);
     expect(world.discord.roles("dB")).toEqual(["role-merged"]);
+    expect((await allLinks()).map((row) => row.discord_id)).toEqual(["dB"]);
+  });
+
+  it("keeps the link where it is when the old account's tier role can't be taken off", async () => {
+    world.github.users.set(114, { login: "mover", opened: 6, merged: 5 });
+    world.discord.members.set("dA", { roles: [], pending: false });
+    world.discord.members.set("dB", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 114 });
+    world.discord.roleChangeFailure = { status: 500, code: 0 };
+
+    const { response } = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dB", githubUserId: 114 });
+
+    expect(response.status).toBe(500);
+    expect(world.discord.roles("dA")).toEqual(["role-merged-5"]);
+    expect(world.discord.roles("dB")).toEqual([]);
+    expect((await allLinks()).map((row) => row.discord_id)).toEqual(["dA"]);
+
+    world.discord.roleChangeFailure = null;
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dB", githubUserId: 114 });
+
+    expect(world.discord.roles("dA")).toEqual([]);
+    expect(world.discord.roles("dB")).toEqual(["role-merged-5"]);
     expect((await allLinks()).map((row) => row.discord_id)).toEqual(["dB"]);
   });
 
@@ -406,6 +429,19 @@ describe("unlinking", () => {
     expect(world.discord.roles("d30")).toEqual(["unrelated"]);
     expect(await allLinks()).toEqual([]);
     expect(allTokensRevoked(world)).toBe(true);
+  });
+
+  it("deletes the link even when Discord won't take the tier role off, and says so", async () => {
+    world.github.users.set(131, { login: "stuck", opened: 1, merged: 1 });
+    world.discord.members.set("d32", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d32", githubUserId: 131 });
+    world.discord.roleChangeFailure = { status: 500, code: 0 };
+
+    const response = await unlinkThroughWeb(world, "d32");
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Discord wouldn't let us take your contributor role off");
+    expect(await allLinks()).toEqual([]);
   });
 
   it("clears the badge even when the account has no link", async () => {

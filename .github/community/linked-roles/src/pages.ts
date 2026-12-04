@@ -128,19 +128,20 @@ function linkedLine(env: Env, view: LinkedView): string[] {
 
 function tierLine(env: Env, view: LinkedView): string {
   if (view.apply === "deferred") {
-    return "We couldn't count your pull requests just now. Your role arrives within five minutes.";
+    return "We couldn't count your pull requests just now. We'll try again within five minutes, and give you a role if you've opened a pull request.";
   }
   if (view.tierName === null) return "Your first tier role arrives when you open a pull request.";
   const tier = `<strong>${escapeHtml(view.tierName)}</strong>`;
+  const later = "If you wait more than an hour, it can take up to a day.";
   switch (view.apply) {
     case "applied":
       return `Your ${tier} role is already on your account and will update by itself as your PRs merge.`;
     case "screening":
-      return `Accept the server rules in Discord, and your ${tier} role arrives within five minutes.`;
+      return `Your ${tier} role arrives within five minutes of accepting the server rules in Discord. ${later}`;
     case "not_member":
       return view.entry === "linked_role"
-        ? `Your ${tier} role arrives within five minutes of joining the server with ${inviteLink(env)}.`
-        : `Your ${tier} role arrives within five minutes of joining the server.`;
+        ? `Your ${tier} role arrives within five minutes of joining the server with ${inviteLink(env)}. ${later}`
+        : `Your ${tier} role arrives within five minutes of joining the server. ${later}`;
     default:
       return `Your ${tier} role arrives within five minutes.`;
   }
@@ -154,13 +155,16 @@ export function linkedPage(env: Env, view: LinkedView, cookie: string): Response
   return page(env, "You're linked", paragraphs(...linkedLine(env, view), ...counts, tierLine(env, view)), 200, cookie);
 }
 
-export function unlinkedPage(env: Env, hadLink: boolean, cookie: string): Response {
+export function unlinkedPage(env: Env, hadLink: boolean, rolesRemoved: boolean, cookie: string): Response {
+  const badge = "The GitHub Linked badge leaves your profile within a minute.";
   return hadLink
     ? page(
         env,
         "Unlinked",
         paragraphs(
-          "We removed your contributor roles and deleted your link. The GitHub Linked badge leaves your profile within a minute.",
+          rolesRemoved
+            ? `We removed your contributor roles and deleted your link. ${badge}`
+            : `We deleted your link, but Discord wouldn't let us take your contributor role off. A moderator can remove it. ${badge}`,
         ),
         200,
         cookie,
@@ -227,12 +231,12 @@ export function privacyPage(env: Env): Response {
 <li>your GitHub user id and username;</li>
 <li>how many pull requests you've opened and merged;</li>
 <li>the role we gave you;</li>
-<li>when you linked and when we last counted.</li>
+<li>when you linked and when we last checked your pull requests.</li>
 </ul>
 ${paragraphs(
   "What we don't store: Discord or GitHub tokens, email addresses, IP addresses or messages. Your Discord sign-in is used while you link, then revoked.",
   "We count how many people join through the link, without recording who.",
-  "Discord shows a GitHub Linked connection with your GitHub username on your profile. Unlinking clears it.",
+  "Discord shows a GitHub Linked connection with your GitHub username on your profile. It shows the username you had when you linked; link again to update it. Unlinking clears it.",
   `To unlink, go to <a href="/unlink">${escapeHtml(host(env))}/unlink</a> and sign in with Discord. We take off your contributor roles and delete your link.`,
   `The code is open source: <a href="${SOURCE_URL}">.github/community/linked-roles</a>.`,
 )}`,

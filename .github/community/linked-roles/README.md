@@ -62,7 +62,7 @@ pnpm exec wrangler d1 execute autogpt-linked-roles --remote --command \
   "INSERT INTO tiers (role_id, name, min_opened, min_merged) VALUES ('<role id>', '50+ Merged PRs', 1, 50)"
 ```
 
-Changing a threshold is an `UPDATE` and removing a tier is a `DELETE` on the same table. Any change to `tiers` makes every member due for a recheck, and the cron moves them to their new tier from the stored counts within a few hours, without calling GitHub. Members of a deleted tier drop to the next tier down.
+Changing a threshold is an `UPDATE` and removing a tier is a `DELETE` on the same table. Any change to `tiers` makes every member due for a recheck, which uses the stored counts and doesn't call GitHub. The cron rechecks up to 5 members every five minutes (`SYNC_BATCH_SIZE`), about 1,440 a day, so with 1,000 linked members a tier change takes about 17 hours to reach everyone. Members of a deleted tier drop to the next tier down.
 
 ## Setup
 
@@ -147,7 +147,7 @@ If P99 nears the limit, try these in order:
 
 ## Privacy
 
-Stored: Discord user id, GitHub user id and login, the opened and merged PR counts, the role given, and when the member linked and was last counted. A separate table counts joins through the link by day and outcome, with no account ids.
+Stored: Discord user id, GitHub user id and login, the opened and merged PR counts, the role given, and when the member linked and their PRs were last checked. A separate table counts joins through the link by day and outcome, with no account ids.
 
 Not stored: Discord or GitHub tokens, emails, IP addresses or messages.
 
