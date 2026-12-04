@@ -254,9 +254,13 @@ async def test_a_member_still_links_their_own_dms():
         assert (target, label) == (str(_MEMBER_ID), "Link Account")
         assert group.member_lookups == 0
 
-        # A DM link needs no admin role and no Telegram identity to confirm.
+        # A DM link needs no admin role. Like every Telegram link on this
+        # branch it is confirmed with the Telegram identity its sign-in button
+        # attaches: the member's own.
         response = await confirm_user_link_token(
-            _token_of(url), "autogpt-member", body=None
+            _token_of(url),
+            "autogpt-member",
+            body=ConfirmLinkRequest(telegram_auth=_telegram_login(_MEMBER_ID)),
         )
         assert response.success
         [dm_link] = tables.dm_links.rows
