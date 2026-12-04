@@ -1232,6 +1232,7 @@ class CoPilotProcessor:
                                 and error_msg == stream_registry.CANCELLED_MESSAGE
                             ),
                             turn_id=entry.turn_id,
+                            turn_origin=turn.origin,
                         )
                     )
                 except Exception as mark_err:

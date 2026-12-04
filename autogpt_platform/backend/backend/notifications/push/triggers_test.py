@@ -92,8 +92,11 @@ def alerts(mocker):
     return db
 
 
-def _seed_waiting(mocker, count: int) -> None:
-    rows = [MagicMock(createdAt=NOW) for _ in range(count)]
+def _seed_waiting(mocker, count: int, *, first: int = 0) -> None:
+    rows = [
+        MagicMock(nodeExecId=f"review-{i}", createdAt=NOW)
+        for i in range(first, first + count)
+    ]
     mocker.patch.object(
         review_alerts.PendingHumanReview,
         "prisma",
@@ -159,6 +162,21 @@ async def test_two_syncs_that_read_the_same_old_count_send_once(mocker, alerts, 
 
     ((_, message),) = sent
     assert message.badge == 3
+
+
+@pytest.mark.asyncio
+async def test_a_new_review_after_an_approval_rings_again(mocker, alerts, sent):
+    alerts.get_alert_condition.return_value = _condition(2, AlertConditionStatus.SENT)
+    _seed_waiting(mocker, 3)
+    await sync_awaiting_review(USER, chat_session_id=SESSION)
+    await _settle()
+
+    # The newest is approved, then another arrives: back to three.
+    _seed_waiting(mocker, 3, first=1)
+    await sync_awaiting_review(USER, chat_session_id=SESSION)
+    await _settle()
+
+    assert [message.badge for _, message in sent] == [3, 3]
 
 
 @pytest.mark.asyncio
@@ -233,7 +251,10 @@ def chat(mocker):
 
 
 def _finished(
-    status: Literal["completed", "failed"] = "completed", *, cancelled: bool = False
+    status: Literal["completed", "failed"] = "completed",
+    *,
+    cancelled: bool = False,
+    turn_origin: str | None = None,
 ) -> NotificationEvent:
     return NotificationEvent(
         user_id=USER,
@@ -243,6 +264,7 @@ def _finished(
             session_id=SESSION,
             status=status,
             cancelled=cancelled,
+            turn_origin=turn_origin,
         ),
     )
 
@@ -424,6 +446,38 @@ async def test_a_session_an_automation_opened_sends_nothing(chat, sent, web_push
     await _settle()
 
     assert sent == []
+    web_push.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_message_typed_into_a_chat_a_run_opened_still_sends(
+    chat, sent, web_push
+):
+    """An expert's run posts into a thread it opens; the person replies there."""
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        origin="automation",
+        messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished(turn_origin="chat"))
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.body == "Done."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("turn_origin", ["scheduled", "spawned", "automation"])
+async def test_a_turn_nobody_sent_sends_nothing(chat, sent, web_push, turn_origin):
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished(turn_origin=turn_origin))
+    await _settle()
+
+    assert sent == []
+    chat.chats.get_chat_messages_paginated.assert_not_awaited()
     web_push.assert_awaited_once()
 
 

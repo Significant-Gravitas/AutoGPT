@@ -91,7 +91,9 @@ async def sync_awaiting_review(
             data=cause.model_dump(mode="json"),
         )
         task = asyncio.create_task(
-            push_review_waiting(user_id, cause_key, cause, previous_count)
+            push_review_waiting(
+                user_id, cause_key, cause, previous_count, waiting[-1].nodeExecId
+            )
         )
         _push_tasks.add(task)
         task.add_done_callback(_push_tasks.discard)

@@ -70,7 +70,10 @@ class AsyncRedisNotificationEventBus(AsyncRedisEventBus[NotificationEvent]):
             _hold(
                 asyncio.create_task(
                     push_chat_finished(
-                        event.user_id, payload["session_id"], payload["status"]
+                        event.user_id,
+                        payload["session_id"],
+                        payload["status"],
+                        payload.get("turn_origin"),
                     )
                 )
             )
