@@ -43,7 +43,7 @@ PUBLIC_ADDRESS = "93.184.216.34"
 ORIGINS = (
     "https://api.example.com/v1/items?page=2",
     "http://example.com",
-    "https://user:pw@example.com:8443/a/b;p?q#f",
+    "https://user:pw@example.com:8443/a/b;p?q#f",  # pragma: allowlist secret
     "https://xn--bcher-kva.example/x/",
 )
 TRUSTED = ["api.example.com", "https://internal.example:8080"]

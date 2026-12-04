@@ -20,7 +20,7 @@ from fuzz.harness import fuzz, target_imports, text
 with target_imports(__name__, "backend.util.url_redaction"):
     from backend.util.url_redaction import redact_url, redact_urls_in_text
 
-SECRET = "SeCrEtVaLuE4242"
+SECRET = "SeCrEtVaLuE4242"  # pragma: allowlist secret
 PREFIXES = (
     "/api/integrations/webhooks/",
     "/api/integrations/github/webhooks/",
