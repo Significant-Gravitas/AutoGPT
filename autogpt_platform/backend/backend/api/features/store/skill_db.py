@@ -436,7 +436,11 @@ async def get_live_skills(
 
 
 async def install_marketplace_skill(
-    user_id: str, slug: str, *, expert_id: str | None = None
+    user_id: str,
+    slug: str,
+    *,
+    expert_id: str | None = None,
+    count_install: bool = True,
 ) -> skill_model.InstalledSkill:
     """Copy a listing's whole package into *expert_id*'s skill folder, or the
     caller's own library when ``None``.
@@ -445,18 +449,28 @@ async def install_marketplace_skill(
     idempotent and a re-install picks up a newer approved version. The whole
     package is passed, so a file the new version dropped is removed too.
     """
-    [outcome] = await install_marketplace_skills(user_id, [slug], expert_id=expert_id)
+    [outcome] = await install_marketplace_skills(
+        user_id, [slug], expert_id=expert_id, count_installs=count_install
+    )
     if isinstance(outcome, Exception):
         raise outcome
     return outcome
 
 
 async def install_marketplace_skills(
-    user_id: str, slugs: list[str], *, expert_id: str | None = None
+    user_id: str,
+    slugs: list[str],
+    *,
+    expert_id: str | None = None,
+    count_installs: bool = True,
 ) -> list[skill_model.InstalledSkill | Exception]:
     """:func:`install_marketplace_skill` for several listings: one listing
     query, one file query and one locked write, with each slug's outcome
-    returned in order (``NotFoundError`` for one that is not live)."""
+    returned in order (``NotFoundError`` for one that is not live).
+
+    Area starter skills are picked by install count, so their automatic
+    installs pass ``count_installs=False`` to keep the ranking independent.
+    """
     listings = {
         listing.slug: listing
         for listing in await prisma.models.SkillListing.prisma().find_many(
@@ -519,7 +533,7 @@ async def install_marketplace_skills(
     new_ids = [
         listings[slug].id
         for slug, outcome in stored.items()
-        if isinstance(outcome, StoredSkill) and outcome.is_new
+        if count_installs and isinstance(outcome, StoredSkill) and outcome.is_new
     ]
     if new_ids:
         await prisma.models.SkillListing.prisma().update_many(

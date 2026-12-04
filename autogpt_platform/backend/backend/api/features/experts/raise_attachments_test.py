@@ -130,7 +130,13 @@ async def test_install_marketplace_skills_reports_a_broken_install():
     assert [f.reason for f in failures] == ["installation_failed"]
 
 
-async def test_install_marketplace_skills_installs_each_slug_and_skips_library():
+@pytest.mark.parametrize("is_starter", [False, True])
+async def test_install_marketplace_skills_counts_only_explicit_installs(
+    is_starter: bool,
+):
+    marketplace = _hub_skill("seo-playbook").model_copy(
+        update={"is_starter": is_starter}
+    )
     library = raise_attachments.ResolvedSkill(
         attachment=RaiseAttachment(kind="skill", source="library", id="my-skill"),
         name="my-skill",
@@ -141,11 +147,13 @@ async def test_install_marketplace_skills_installs_each_slug_and_skips_library()
         new_callable=AsyncMock,
     ) as install:
         failures = await raise_attachments.install_marketplace_skills(
-            "user-1", "expert-1", [_hub_skill("seo-playbook"), library]
+            "user-1", "expert-1", [marketplace, library]
         )
 
     assert failures == []
-    install.assert_awaited_once_with("user-1", "seo-playbook", expert_id="expert-1")
+    install.assert_awaited_once_with(
+        "user-1", "seo-playbook", expert_id="expert-1", count_install=not is_starter
+    )
 
 
 async def test_resolve_skill_addresses_a_hub_listing_by_slug():

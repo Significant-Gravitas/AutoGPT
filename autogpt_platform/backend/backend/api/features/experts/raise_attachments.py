@@ -63,6 +63,7 @@ class ResolvedSkill(BaseModel):
     attachment: RaiseAttachment
     name: str
     marketplace_slug: str | None = None
+    is_starter: bool = False
 
 
 class ResolvedRaiseAttachments(BaseModel):
@@ -104,7 +105,9 @@ async def resolve_attachments(
             continue
         seen.add(key)
         skills.append(
-            ResolvedSkill(attachment=attachment, name=slug, marketplace_slug=slug)
+            ResolvedSkill(
+                attachment=attachment, name=slug, marketplace_slug=slug, is_starter=True
+            )
         )
     return ResolvedRaiseAttachments(workflows=workflows, skills=skills)
 
@@ -125,7 +128,10 @@ async def install_marketplace_skills(
             continue
         try:
             await skill_db.install_marketplace_skill(
-                user_id, resolved.marketplace_slug, expert_id=expert_id
+                user_id,
+                resolved.marketplace_slug,
+                expert_id=expert_id,
+                count_install=not resolved.is_starter,
             )
         except NotFoundError:
             failed.append(_failure(resolved.attachment, "unavailable"))

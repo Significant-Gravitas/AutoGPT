@@ -1583,8 +1583,9 @@ async def test_raise_expert_installs_a_marketplace_skill(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("explicit", [False, True])
 async def test_raise_expert_in_an_area_starts_with_its_skills_and_a_profile_from_its_name(
-    server: SpinTestServer, hub_listing
+    server: SpinTestServer, hub_listing, explicit: bool
 ):
     """The whole of an area-first create: a name and an area go in, and the
     expert that comes out has the area's skill installed and the job its name
@@ -1616,13 +1617,19 @@ async def test_raise_expert_in_an_area_starts_with_its_skills_and_a_profile_from
             role="Writer",
             voice_preferences=None,
             category="content",
+            attachments=_marketplace_skill(hub_listing.slug) if explicit else None,
         )
         installed = await read_user_skill_with_body(
             owner.id, hub_listing.slug, expert_id=raised.expert.id
         )
 
     assert raised.expert.skills[0] == hub_listing.slug
+    assert raised.expert.skills.count(hub_listing.slug) == 1
     assert installed is not None
+    listing = await prisma.models.SkillListing.prisma().find_unique_or_raise(
+        where={"id": hub_listing.id}
+    )
+    assert listing.installCount == 1_000_000 + int(explicit)
     assert raised.expert.categories == ["content"]
     assert raised.expert.job_title == "Copy Editor"
     assert raised.expert.tagline == "Edits your drafts until they read cleanly."
