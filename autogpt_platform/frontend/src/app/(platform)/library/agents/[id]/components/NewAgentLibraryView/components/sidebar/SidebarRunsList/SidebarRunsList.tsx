@@ -32,7 +32,6 @@ interface Props {
   ) => void;
   onClearSelectedRun?: () => void;
   onItemDeleted?: (deletedID: string) => void;
-  onScheduleDeleted?: (deletedScheduleId: string) => void;
   onTabChange?: (tab: "runs" | "scheduled" | "templates" | "triggers") => void;
   onCountsChange?: (info: {
     runsCount: number;
@@ -50,7 +49,6 @@ export function SidebarRunsList({
   onSelectRun,
   onClearSelectedRun,
   onItemDeleted,
-  onScheduleDeleted,
   onTabChange,
   onCountsChange,
 }: Props) {
@@ -210,7 +208,7 @@ export function SidebarRunsList({
                     agent={agent}
                     selected={selectedRunId === s.id}
                     onClick={() => onSelectRun(s.id, "scheduled")}
-                    onDeleted={() => onScheduleDeleted?.(s.id)}
+                    onDeleted={() => handleItemDeleted(s.id)}
                     onRunCreated={(runID) => onSelectRun(runID, "runs")}
                   />
                 </div>

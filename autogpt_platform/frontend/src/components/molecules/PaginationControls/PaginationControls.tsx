@@ -11,12 +11,15 @@ interface Props {
   currentPage: number;
   totalPages: number;
   pathParam?: string;
+  /** Called with the new page instead of putting it in the URL. */
+  onPageChange?: (page: number) => void;
 }
 
 export function PaginationControls({
   currentPage,
   totalPages,
   pathParam = "page",
+  onPageChange,
 }: Props) {
   const router = useRouter();
   const pathname = usePathname();
@@ -29,6 +32,10 @@ export function PaginationControls({
   }
 
   function handlePageChange(page: number) {
+    if (onPageChange) {
+      onPageChange(page);
+      return;
+    }
     router.push(createPageUrl(page));
   }
 

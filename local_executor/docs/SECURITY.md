@@ -225,7 +225,133 @@ version and the capabilities it offers. See
 [CROSS_PLATFORM.md](CROSS_PLATFORM.md#machine-id) for how the ID is made
 and what gives a computer a new one.
 
+### What the daemon says of itself on this computer
+
+For `autogpt-shim status` and the tray program, the daemon keeps a file in
+its own folder
+([CROSS_PLATFORM.md](CROSS_PLATFORM.md#the-daemons-state-on-this-computer)).
+It holds the daemon's process ID and a random name the daemon makes up
+for each run of itself, whether the computer is signed in, connected or
+paused, since when and why not, whether computer use is on, and whether
+a chat's request is being handled. It holds no token, no
+folder or file name, nothing a chat said or did, and no ID the platform
+knows the computer or the account by. The file and its folder are made
+readable by their owner only (on Windows they take the profile folder's
+permissions). Nothing listens for it: there is no socket or port.
+
+A program that runs as the same account can write the `paused`, `stop` and
+`stop-if-idle` files beside it, and so disconnect the daemon or end it.
+Such a program can already end the daemon's process. None of the files can
+turn a capability on.
+
+The tray program keeps its own setting for computer use beside them
+(`tray.json`), and starts the daemon with `--enable-computer-use` when it
+is on. That file is trusted as the config file is: a program that can
+write it can turn computer use on for the tray program's next start,
+without the question the menu asks, as it could by writing
+`enable_computer_use` into `config.toml`.
+
 ---
+
+## How the Windows app is installed and updated
+
+On Windows the shim can be installed as an app, by a Setup file from a
+platform release, and that app replaces itself with newer versions
+([README](../README.md#the-windows-app)). Velopack (MIT) does both, as
+released and unchanged. What that means for trust:
+
+- **Setup and the app are not signed.** Windows warns a person who
+  downloaded Setup with a browser, and shows no publisher. The release's
+  `autogpt-shim-SHA256SUMS` gives Setup's SHA-256.
+- **An update is as trustworthy as the release it comes from.** The app
+  asks `https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/`
+  for the newest platform release's feed, and then for the package the
+  feed names. What is checked, and by which side:
+  - *The app, before anything is fetched* (`tray/updates.py`,
+    `unlike_ours`): the feed's entry for the whole package has a version
+    above the installed one; a file name that is exactly
+    `AutoGPTLocalPC-<that version>-win-x64-full.nupkg`; a SHA-256 of 64
+    hex digits; and a size above zero. Velopack takes each of these from
+    the feed as it finds it: it joins the name to the feed's address and
+    to the app's `packages` folder, so a name that is an address or a
+    path of its own would take the fetch, or the file, somewhere else,
+    and with no SHA-256 it holds the file to the feed's SHA-1 alone. An
+    entry that fails one of them is not fetched, which is one line in
+    `tray.log`.
+  - *Velopack, on the file it fetched*
+    (`manager.rs`, `verify_package_checksum`): its size and its SHA-256
+    are the feed's. A file that is not is not kept.
+  - *Nothing else.* The feed is not signed, and the package carries no
+    signature of ours. The app sets no rule for the redirects Velopack is
+    answered with (GitHub answers each of these addresses with one), so
+    nothing here holds them to https or to a host.
+
+  So whoever can publish a platform release, or replace a release's
+  files, decides what every installed app becomes at its next look: the
+  same people whose release the install scripts already install from,
+  now without a person running a command first.
+- **Only a newer version, and only a whole package.** The app refuses a
+  version that is not above its own, whatever a feed offers, so a feed
+  can't send it back to an older build. It asks for the whole package
+  alone: that is the file the feed's SHA-256 covers.
+- **It installs for one account, with no administrator.** The app's
+  folder is `%LOCALAPPDATA%\AutoGPTLocalPC`, which that account can
+  write, as it can the folder the install script uses. Another program
+  running as the same account can change either.
+- **What a look sends.** One request to github.com for the feed, whose
+  address carries the installed version, the app's ID and a random ID
+  that Velopack makes for each install. Nothing else leaves the computer
+  for an update.
+- **The `update_source` setting** names another place to look, for
+  testing. Whoever can write this account's config file or environment
+  can point the app at a feed of their own, and so replace the app: as
+  they can by replacing the app's files, which the same account owns. An
+  address must start with `https://`. Anything else that begins as an
+  address does (a scheme and a colon, with two slashes, one or none:
+  `http:/host/feed/`, `https:host/`) is refused as a setting, and so is a
+  value with a control character in it: what is not an https address is
+  handed to Velopack as a folder, and Velopack would fetch from any of
+  those as from an address. A single letter before the colon is a drive.
+- **Removing the app** ends the sign-in for each AutoGPT address the app
+  was started for: it reads what the keychain holds for that address,
+  asks the address to revoke it, within 25 seconds for all of them, and
+  deletes the keychain's entry whether or not an answer came. So removal
+  tries to end the sign-in at AutoGPT, and can't promise it: with no
+  network, or an address that does not answer, this computer's copy is
+  gone and AutoGPT may go on accepting that sign-in until it runs out.
+  `tray.log` says what removal saw, an answer or none, which is not the
+  same as what AutoGPT did: a request can have been taken with its answer
+  lost on the way. Each address has an equal share of the
+  time, so that one that does not answer takes none of the others', and a
+  sign-in is always asked about for a few seconds before its entry goes.
+  Each of the two tokens is sent by itself, so that one request that
+  fails or gets no answer does not keep the other from being sent. It goes by
+  a list the tray program adds to each time it starts
+  (`~/.autogpt-local-executor/tray/sign-ins.json`: the entry's name, the
+  address that revokes and the client ID, and no token), so a config file
+  that was moved, deleted or changed since changes nothing. A start that
+  can't read that list leaves it as it is, and writes its own entry into
+  a file beside it (`sign-ins.<name>.json`), which removal reads with the
+  list. Where removal can't read them, it ends no sign-in, takes nothing
+  of the app's own state away and keeps them, and `tray.log` says so. The tokens are
+  sent only to the address the stored sign-in itself names: a list that
+  names another gets the entry deleted and nothing sent. The sign-in is
+  the account's one for that address on this computer, so an install the
+  command made, for the same account, is signed out of it too.
+
+  Removal ends the app's own programs, and not a shim that runs from
+  another folder. Such a one can be in the middle of a refresh, with the
+  stored sign-in's turn, and write its new pair a moment later. Removal
+  writes nothing to the keychain outside that turn: a pair stored between
+  its look and its delete would go unread, with nobody having asked
+  AutoGPT to end it. So where it does not have the turn within three
+  seconds, it asks AutoGPT at once to revoke what it read, leaves the
+  entry, and waits for the turn with what is left of the 25 seconds. It
+  then reads the keychain again, and what is there is revoked and
+  deleted. Where the turn stays the other program's for all of that
+  time, the entry stays in the keychain, as that program's, and
+  `tray.log` says so and how to end it (`autogpt-shim revoke`, once that
+  program is stopped).
 
 ## Token Security
 

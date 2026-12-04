@@ -46,6 +46,26 @@ export function isInjectedIframeProbe(event: Event) {
   );
 }
 
+// posthog-js warns that reset() dropped a consented visitor's opt-in, since we
+// run with opt_out_capturing_by_default. A sign-out calls reset() and then
+// gives the opt-in straight back (resetAnalyticsIdentity), so the warning
+// fires on every consented sign-out and nothing is lost (BUILDER-9A7).
+const POSTHOG_LOG_PREFIX = "[PostHog.js]";
+const POSTHOG_RESET_CONSENT_WARNING = "reset() cleared the stored consent";
+
+/** True for that console warning, matched on posthog-js's own arguments. */
+export function isPostHogResetConsentWarning(event: Event) {
+  if (event.logger !== "console") return false;
+  const args = event.extra?.arguments;
+  if (!Array.isArray(args)) return false;
+  const [prefix, message] = args;
+  return (
+    prefix === POSTHOG_LOG_PREFIX &&
+    typeof message === "string" &&
+    message.startsWith(POSTHOG_RESET_CONSENT_WARNING)
+  );
+}
+
 /**
  * True for a fetch our code caught after the network dropped ("Failed to
  * fetch", "Load failed", "network error"), or a request it cancelled and

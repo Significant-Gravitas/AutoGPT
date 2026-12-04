@@ -238,9 +238,9 @@ jobs:
             # self-hosted stack (TODO in src/playwright/journeys/README.md).
             playwright_args: --project hosted
             # Pinned inventory of the whole suite, the same on every shard:
-            # 119 tests in 36 files; raise when adding journeys. Each shard's
+            # 124 tests in 36 files; raise when adding journeys. Each shard's
             # own floor is counted at run time ("Count the shard's tests").
-            min_tests: 119
+            min_tests: 124
             embeddings: false
             # Journeys sign up their own users and need no seeded data.
             seed: false
@@ -261,7 +261,7 @@ jobs:
             shard_total: 3
             config: playwright.journeys.config.ts
             playwright_args: --project hosted
-            min_tests: 119
+            min_tests: 124
             embeddings: false
             seed: false
             hosted: true
@@ -274,7 +274,7 @@ jobs:
             shard_total: 3
             config: playwright.journeys.config.ts
             playwright_args: --project hosted
-            min_tests: 119
+            min_tests: 124
             embeddings: false
             seed: false
             hosted: true

@@ -25,8 +25,8 @@ in `HELLO.capabilities` and the platform degrades gracefully.
 | Ubuntu / Debian | arm64 | **Tier 2** | Same code path; not all hardware features tested. |
 | Fedora 39+ / RHEL 9+ | x86_64 | **Tier 2** | Same code path as Ubuntu. Wayland is the default; computer use goes through XWayland. |
 | WSL2 (Ubuntu/Debian on Windows) | x86_64 | **Tier 2** | Treated as Linux. `/mnt/c/...` paths work but cross the Windows/Linux permission boundary; see [WSL2 section](#wsl2). No computer use (no display). |
-| Windows on ARM | arm64 | **Best-effort** | Untested. Python 3.11+ runs natively; cua-driver ships a `win_arm64` wheel. |
-| Other Linux distros (Arch, openSUSE, Alpine, NixOS) | x86_64 / arm64 | **Best-effort** | Should work via pipx. Keychain backend depends on installed Secret Service implementation. |
+| Windows on ARM | arm64 | **Best-effort** | Untested. Python 3.11+ runs natively; cua-driver ships a `win_arm64` wheel. The install script has no build for it and points to pipx. |
+| Other Linux distros (Arch, openSUSE, Alpine, NixOS) | x86_64 / arm64 | **Best-effort** | Should work via the install script on a distro with glibc 2.28 or later, or via pipx. Where the script's build doesn't start, the script says so, changes nothing and points to pipx. Alpine has musl, for which there is no build: the script sends it to pipx, and cua-driver ships no wheel for musl, so no computer use there. Keychain backend depends on installed Secret Service implementation. |
 | FreeBSD, OpenBSD, illumos | any | **Unsupported** | Out of scope. |
 
 **Tier definitions**:
@@ -146,7 +146,7 @@ These looks are part of a listing, so they share its time limit
 | Graceful terminate | `SIGTERM` | `SIGTERM` | `CTRL_BREAK_EVENT` for console apps; `TerminateProcess` for GUI apps | Shim picks per-OS in command runner. |
 | Hard kill | `SIGKILL` | `SIGKILL` | `TerminateJobObject` on the command's job, which every command that runs has | Always available. |
 | Timeout enforcement | `asyncio.timeout` + SIGTERM to the group → SIGKILL to whatever is left of it after 2s, even once the command itself has exited; a cancelled command is stopped the same way | same | `asyncio.timeout` + CTRL_BREAK → wait 2s → end the job, even once the command itself has exited; a cancelled command is stopped the same way | Common timeout sequence; per-OS signal differs. |
-| Process group / job control | `setsid` + kill PGID | same | `CREATE_NEW_PROCESS_GROUP` flag, and a job object per command: the command starts suspended and runs once it is in its job, so every process it starts is in the job; one that can't be put in a job (Windows out of resources, or an unusual restriction on the job the shim runs in) is refused with `INTERNAL_ERROR` before it runs, since its stop could end it alone | So we kill child processes spawned by the command. The job doesn't kill on close: what a command that finished started to outlive it keeps running, as on POSIX, and a program that asks to leave the job (`CREATE_BREAKAWAY_FROM_JOB`) may, as a POSIX one may leave its group. |
+| Process group / job control | `setsid` + kill PGID | same | `CREATE_NEW_PROCESS_GROUP` flag, and a job object per command: the command starts suspended and runs once it is in its job, so every process it starts is in the job; one that can't be put in a job (Windows out of resources, or an unusual restriction on the job the shim runs in) is refused with `INTERNAL_ERROR` before it runs, since its stop could end it alone | So we kill child processes spawned by the command. On Windows the job also ends what it holds when its last handle is closed, which is the shim's, for as long as the command runs: a shim that crashed, or was ended from outside, takes its commands with it (on POSIX they run on). A command that is done is let go of otherwise, the limit taken off first: what it started to outlive it keeps running, as on POSIX. A program that asks to leave the job (`CREATE_BREAKAWAY_FROM_JOB`) may, as a POSIX one may leave its group. |
 
 ### Environment variables
 
@@ -316,14 +316,144 @@ disk or a file in its place doesn't. The exception is a folder the app may
 not open yet on macOS (Files and Folders), a missing permission that exits
 78, so launchd relaunches the shim until it is granted.
 
+#### The tray program (Windows)
+
+The Windows download holds `autogpt-tray.exe`, a windowed program beside
+the console `autogpt-shim.exe` ([README](../README.md#in-the-tray-windows)).
+It keeps the daemon running as a child process, with no console window,
+by the same rules as the task's supervisor: `supervise.supervise` decides
+after each exit for both.
+
+Windows ends the daemon, and all it started, with a tray program that ends
+without having stopped it: one that crashed, or was ended from Task Manager.
+Each daemon the tray program starts is in a job of its own for that
+(`windows_jobs.end_with_this_process`). Once that daemon has ended, however
+it ended, its job is let go. A command it was running has ended with it,
+by the command's own job ([Process control & signals](#process-control--signals)). What is left is what was
+started for a person to keep: an app that computer use opened, a program a
+command started to outlive it. Those run on whatever becomes of the tray
+program, as under the task, and as on Linux and macOS: Quit, or an update,
+closes nobody's document.
+
+A job allows a program to leave that asks to (`CREATE_BREAKAWAY_FROM_JOB`),
+as a command's job does. A sign-in's command is in no such job, so the
+browser it opens never is. What the daemon that runs now has opened by
+computer use still ends with a tray program that crashed or was ended: it
+is the driver's child, and Windows can't tell it from the rest.
+
+| Dimension | Windows | Notes |
+|---|---|---|
+| Start at login | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `AutoGPT Local PC`: the tray program and its options | Set from the menu. It takes the place of the Task Scheduler task: turning it on, and every start of the tray program, ends and deletes `\AutoGPT\Shim` if it is registered, as `autogpt-shim uninstall` does. Windows runs an entry of 260 characters at most: a longer one (a long path to a config file) is refused, and said in a dialog, and a task that is registered is then left in place. |
+| One for an account | A lock file, `~/.autogpt-local-executor/tray/lock` | A second start exits 0. `--quit` asks the running one to quit, through a `stop` file beside the lock. |
+| Its daemon's logs | `%LOCALAPPDATA%\autogpt-local-executor\logs\shim.out.log` and `shim.err.log`, with its own `tray.log` | Task Scheduler keeps no output of a task's program; the tray program writes the daemon's to the files the other OSes' services use. A log past 5 MB is set aside as `<name>.1` when the tray program starts. |
+| What it shows | `~/.autogpt-local-executor/tray/status.json` | The icon, the tooltip and the menu as last drawn: what the build check reads on a desktop with nobody at it. |
+| The sign-ins it was started for | `~/.autogpt-local-executor/tray/sign-ins.json` | For each address the tray program was started for: the keychain entry its sign-in is kept in, the address that revokes it and the client ID, as the token store names them, and the name of the folder that address's daemon keeps its state in. No token. Added to at each start, and read when the app Setup installed is removed. |
+
+The tray program's menu and icon for each state are decided in
+`tray/model.py`, with no OS code, and what the program does in
+`tray/app.py`. `tray/windows.py` is the layer that draws them, through
+`Shell_NotifyIconW` and `TrackPopupMenu`, with no package added. A macOS
+menu bar and a Linux tray are each such a layer, not yet written.
+
+#### The app that Setup installs (Windows)
+
+A platform release also carries the Windows build as an app
+([README](../README.md#the-windows-app)): Setup installs the same folder
+with the tray program as its main program, and the app then updates
+itself. Velopack does the installing and the swapping; the app decides
+when (`tray/updates.py`) and answers Velopack's own starts of it
+(`tray/hooks.py`).
+
+| Dimension | Windows | Notes |
+|---|---|---|
+| Where it is installed | `%LOCALAPPDATA%\AutoGPTLocalPC`: `current\` (the build's folder), `packages\` (the package it was installed from, and one being fetched), `Update.exe` and a small starter, `AutoGPT Local PC.exe` | For one account, with no administrator. `current\` is swapped whole at an update, so its path stays the same: the start-at-login entry names `current\autogpt-tray.exe` and outlives every update. |
+| How Windows knows it | `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AutoGPTLocalPC`, shown as **AutoGPT Local PC**, and `AutoGPT Local PC.lnk` in the Start menu | The ID never changes ([RELEASE_RUNBOOK.md](RELEASE_RUNBOOK.md#the-windows-app)). Nothing is put on the desktop. The name is the one the start-at-login entry has, from one place (`tray/model.py`, `LISTED_AS`, and the packer's title, which a test holds to it): not AutoGPT alone, which AutoGPT's desktop app has for its own shortcut and its own entry in that list. The app's own dialogs and its tooltip say AutoGPT. |
+| Velopack's starts of the app | `autogpt-tray.exe --veloapp-install`, `-obsolete`, `-updated` or `-uninstall`, then a version | Answered before anything of the tray's own start: no lock, no window, no daemon, exit 0. Velopack ends one that runs longer than 30, 15, 15 and 60 seconds. What a moment asks is done only for one of those four names, spelled so, with a version after it. Another name that begins `--veloapp-`, with a version after it, is answered with 0 and nothing done (a moment a later Velopack adds). Anything else is the tray's own start, which refuses an option it doesn't know: `autogpt-tray.exe --veloapp-uninstall` alone removes nothing. |
+| The first start | A note the install leaves, `~/.autogpt-local-executor/tray/first-start`, or Setup's `VELOPACK_FIRSTRUN` in the environment | Setup run with `--silent` starts nothing, so the note is what makes the first start a person makes the first: Start at login is turned on and one dialog says where the icon is and what the Start menu calls the app. |
+| When it looks for a newer version | At its start and about every six hours, at `https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/releases.win-x64.json` | The `update_source` setting names another place, for testing: a folder, or an address that starts with `https://` (any other address is refused, with two slashes after its scheme, one or none). A build made for no release looks nowhere without it. |
+| When a version it fetched goes in | When the daemon the tray program started says that nothing is using this computer: asked through [`stop-if-idle`](#the-daemons-state-on-this-computer), it stops only with no request under way and none for five minutes, and is asked again a minute later otherwise. At once when chosen in the menu, which asks first while a chat is using the computer: by what the daemon had written when it is chosen, and otherwise by the daemon's own answer a moment later, since a chat's request can have begun in between. At the next start for one fetched before the app ended. | What the daemon wrote in `status.json` only tells the tray program when to ask: it is a moment old. With no daemon running there is none to ask. The version is handed over only on the daemon's yes: it ended with the code that says it stopped for the ask, and its last word, where one could be written, gives `idle` as why it stopped and names the ask. A daemon that ended for anything else while it was asked (told to stop, its sign-in taken away, its connection taken by another copy) has said no such thing, and the version waits. Two more things hold a version back, by itself or chosen in the menu, before the daemon is asked anything: a look for a newer version that is under way, which can take as long as a download (the version is tried again a minute later, and what is then handed over is what Velopack says is fetched at that moment); and, for a version that would go in by itself, a dialog of the app's that is up, the first start's from that start on. |
+| While a daemon something else started runs (`autogpt-shim start` in a terminal) | Never by itself, at the start or later. The menu's entry asks first, in words that say the connection will be stopped; on yes that daemon is asked to stop (`stop`) and waited for, for 10 s | The tray program starts its own daemon after the update, as after any. |
+| How it goes in | The tray program hands the package to `Update.exe` and ends, once its daemon has ended and nothing else of the app is running from `%LOCALAPPDATA%\AutoGPTLocalPC` (waited for, for 15 s; with one still there nothing is handed over, and `tray.log` names it) | `Update.exe` ends every program it finds running from that folder (Velopack's `force_stop_package`), swaps `current\`, and starts the tray program with the options it had. |
+| What an update keeps | The sign-in (the keychain), the pause and the computer use switch (`~/.autogpt-local-executor/state/`), start at login (the registry), the logs and the config file | None of them is in the app's folder. |
+| An update that fails half way | `Update.exe` unpacks the new version beside `current\`, renames `current\` aside, and renames the new folder to `current\`. Where that second rename still fails after 30 tries a second apart, it removes the folder it set aside as well as the new one and reports that the app "was left in a broken state" (Velopack 1.2.161, `src/bins/src/commands/apply_windows_impl.rs`: the renames at lines 162 and 175, the removals at 276 to 278). Its start of the app again then names a `current\` that is gone (`apply.rs`, lines 57 to 62) | The install's folder then holds no program, and the Start menu's entry and the start-at-login entry start nothing. A new version that starts and then fails is not put back either: `Update.exe` checks nothing of the program it starts. Velopack is used as released, so nothing in this repository changes either. Setup, opened again, installs over the folder after asking, and everything in the row above is as it was ([README](../README.md#the-windows-app)). |
+| Removal | Windows' list of installed apps, which runs `Update.exe --uninstall` | The app's start for it removes the start-at-login entry, ends the sign-in of each address the app was started for (by `tray/sign-ins.json`, with no config file read: asked of AutoGPT, then deleted from the keychain either way; where another program had that sign-in's turn, the keychain is looked at again once the turn is had, within the same 25 s, and `tray.log` says where it never was) and clears `~/.autogpt-local-executor/tray` and, under `state`, the folder of each address the app was started for (by the same list). A state folder for any other address is another program's daemon's, and stays, with its pause. Where the app's log can't be opened, all of this is done just the same. The logs, the config file, the rest of `~/.autogpt-local-executor` and Velopack's own log (`%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log`) stay. |
+
+Linux keeps the command. macOS has no app yet.
+
+### The daemon's state on this computer
+
+`autogpt-shim start` says where its connection stands in a file other
+programs on the computer read: `autogpt-shim status` prints it. The file
+is `status.json` in `~/.autogpt-local-executor/state/<name>/`
+(`AUTOGPT_SHIM_FALLBACK_DIR` moves the folder), where `<name>` is made
+from the address the daemon connects to, so each deployment has its own.
+
+| File | What it is |
+|---|---|
+| `status.json` | Signed in or not; `starting`, `connecting`, `connected` (and since when), `paused` or `stopped`; why it isn't connected; whether computer use is on; whether a chat's request is being handled, and when the last one ended; the daemon's process and a name it made up for this run of itself (`run`). Replaced in one step when any of that changes, and every 3 s besides. A last word whose reason is `idle` also names the ask the daemon stopped for (`answered`). |
+| `paused` | There while the daemon is paused (`autogpt-shim pause`, `resume`). |
+| `stop` | The process a stop is asked of. The daemon it names ends as it does for SIGTERM, which Windows doesn't have. |
+| `stop-if-idle` | The daemon a stop is asked of only if nothing is using this computer, by its process and the name of its run (a later process can have the same number, and never the same name); how long it must have been left alone (seconds); until when the asker waits (10 s); and a name for the ask itself. The daemon it names decides, from what it knows that moment: no request under way, the machine's own or a chat's, and none that ended within that time. A request counts until it has ended, also one that the connection it came on let go of when it closed (a file on a network folder that has stopped answering, say). And it says no while the sign-in is being refreshed, a chat's connection asking for it or the computer's own, and while a sign-in that was refreshed could not be stored yet: the new sign-in is on its way to the daemon, or in the daemon alone, and a daemon that stopped then would have to be signed in again. It stops as for `stop`, from that same step refuses requests, and says so twice: `start` ends with 79, a code of its own for this, and its last word says that it stopped for this ask (`idle`, `answered`). The code is what makes it a yes, since the last word may not get written (a home folder that stalls, a full disk); the word, where it is there, says which ask. Or it goes on, and says so in `not-idle`. With nobody waiting for the answer, a daemon that ended with 79 is started again. The asker takes the file away when it stops waiting, whatever it was told, and a daemon that starts takes away any it finds: none can be for it. |
+| `not-idle` | The daemon's no to a `stop-if-idle`, by that ask's name. |
+| `lock` | Held by the daemon for as long as it runs. |
+
+A reader believes a phase other than `stopped` only while the file is
+younger than 10 s and the process that wrote it still runs. A daemon that
+died, or hangs, stops writing, and `status` then says `Not running.`
+whatever that phase was. A daemon that stops on purpose writes `stopped`
+and why as its last word, and that is read however old it is: `status`
+gives the reason until the next start writes over it. The daemon's stop
+waits up to two seconds for a write that is under way, and up to two more
+for the last word's own. A last word that takes longer can still land
+before the process ends. Where it never does, the file keeps the phase
+before it, and goes stale as a daemon's that died.
+
+Paused, the daemon closes its connection and its chats' and makes no
+connection, and it keeps running. From the moment the pause is on, no chat
+starts and a request that still reaches the closing connection is refused
+unserved. The pause is the file, so it holds
+across restarts of the daemon and of whatever asked for it, and taking the
+file away connects the daemon again, whatever started it: a terminal,
+launchd, systemd or the Windows task. A daemon that exited to pause would
+need its starter to start it again, and each of those does that another
+way, or (after exit 0) not at all.
+
+The pause holds for as long as the daemon can read its folder. One that
+can't tell at its start whether it is paused (a home folder that isn't up
+yet) looks five more times, a second apart, before it connects, and takes
+the pause at the first look that can tell. A folder that never answers
+holds no pause anything could set or take away, and a computer kept
+unconnected for it would be of no use until someone found out why.
+
+One daemon runs for a deployment at a time. A second `autogpt-shim start`
+finds the lock held, says which process holds it and exits 78 (0 under
+launchd), which no supervisor restarts. Without the lock both connected:
+the platform keeps one connection for each computer, so it ended the
+earlier one, whose daemon then exited 0 and stayed down, until the next
+login started both again. A legacy session (`--session-id`) is a
+connection of its own and takes no lock, and `pause` refuses it: its
+daemon looks for no pause.
+
+The lock is as good as the folder it is in. Where the shim's own folder
+can't be written, or is on a filesystem that takes no file locks (some
+network homes), the daemon says so in its log and runs without one, as it
+did before there was a lock: run one daemon there, or point
+`AUTOGPT_SHIM_FALLBACK_DIR` at a folder on a local disk. The process the
+refusal names is the one the state file names, so it names none when that
+daemon has written no state yet, or when the state there can't be read or
+is too old to be that daemon's word.
+
 ### Packaging & install
 
 | Dimension | macOS | Linux | Windows | Notes |
 |---|---|---|---|---|
-| Primary installer | `pipx` | `pipx` | `pipx` | All paths go through pipx in v0. Until the first PyPI release, install from git, at the revision the deployment's setup card names: `pipx install "git+https://github.com/Significant-Gravitas/autogpt-local-executor.git@<revision>"`. After it, `pipx install autogpt-local-executor==<version>` works too. |
-| Secondary | Homebrew tap (`brew install Significant-Gravitas/tap/autogpt-local-executor`) | distro packages (deb/rpm) — best-effort | Scoop / winget — best-effort | Future. |
-| Signing | Apple Developer ID + notarization for `.pkg` | none (pipx wheels are unsigned) | Authenticode signing for `.exe` wrapper (SmartScreen) | Required if we ship native installers. |
-| Python runtime | 3.11+ via pyenv/pipx-bundled | 3.11+ via distro or pyenv | 3.11+ via python.org or Microsoft Store | Pin to 3.11 minimum in `pyproject.toml`. |
+| Primary installer | `install.sh` | `install.sh` | `install.ps1` | The deployment's own script, at `<its address>/local-pc/`: one command, nothing to install first. It fetches the standalone download of the newest platform release (or of the one `AUTOGPT_SHIM_INSTALL_RELEASE` names), checks it against the SHA-256 that release lists for it, runs it once, and puts it in place: a folder for each build under `~/.local/share/autogpt-local-executor/standalone/` with `~/.local/bin/autogpt-shim` a link to the one in use, and on Windows one folder, `%LOCALAPPDATA%\autogpt-local-executor\autogpt-shim\`. See the [README](../README.md#install-alpha). |
+| Manual installer | `pipx` | `pipx` | `pipx` | For a computer the script has no build for, and for the `hardware` and `local-llm` extras, which are not in the download. From the main repository, at the tag of the platform release the deployment runs: `pipx install "git+https://github.com/Significant-Gravitas/AutoGPT.git@autogpt-platform-beta-v<version>#subdirectory=local_executor"`. The package is not on PyPI. See the [README](../README.md#with-pipx). |
+| Standalone download | `.tar.gz`, Apple silicon and Intel | `.tar.gz`, x86_64 and aarch64, glibc 2.28 or later | `.zip`, x86_64 | What the install script installs: one folder with the shim and its own Python, built for each platform release and attached to it ([RELEASE_RUNBOOK.md](RELEASE_RUNBOOK.md)). It comes with cua-driver for computer use, which on Linux needs glibc 2.31 and a desktop's X11 libraries ([COMPUTER_USE.md](COMPUTER_USE.md#turning-it-on)). No build is made for Linux with musl (Alpine) or for Windows on ARM, and on those the script points to pipx. (Windows on ARM runs the x86_64 build through Windows' own emulation; that is not tried, so the script does not install it there.) |
+| Secondary | Homebrew tap (`brew install Significant-Gravitas/tap/autogpt-local-executor`) | distro packages (deb/rpm) — best-effort | Scoop / winget — best-effort | Future. The Homebrew and Scoop stubs install from PyPI and are on hold. |
+| App | none yet | none: Linux keeps the command | `AutoGPTLocalPC-win-x64-Setup.exe`, x86_64 | A file to download and open, attached to each platform release: it installs the standalone download's folder for one account and the app then keeps itself up to date ([The app that Setup installs](#the-app-that-setup-installs-windows)). |
+| Signing | Ad hoc only. Apple Developer ID + notarization, not set up | none | none. Authenticode, not set up (SmartScreen) | A file fetched by `curl` or PowerShell runs as it is. The Windows Setup is downloaded with a browser, and Windows warns before it opens an unsigned one. |
+| Python runtime | script: the 3.12 inside the download; pipx: 3.11+ via pyenv/pipx-bundled | script: the 3.12 inside the download; pipx: 3.11+ via distro or pyenv | script: the 3.12 inside the download; pipx: 3.11+ via python.org or Microsoft Store | The script never uses the system's Python, or needs one: every script install runs the Python its build was made with. Pin to 3.11 minimum in `pyproject.toml`. |
 
 ### Keychain / credential storage
 
