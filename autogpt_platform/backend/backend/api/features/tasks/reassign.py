@@ -3,8 +3,11 @@
 The new owner gets a chat of their own, handed over from the task's chat (or
 from the chat that handed it out, so that chat's pointer follows the work),
 with a message saying what the task is and where it stands, sent as the
-customer's. The task continues there as a new task with the same title and
-done steps; the old one is cancelled and says where it went.
+customer's. The new chat keeps the old chat's approval mode, tightened by the
+new owner's own default, as a handoff does. The task continues there as a new
+task with the same title and done steps; the old one is cancelled and says
+where it went. A task mid-step, or one that repeats on a schedule, stays: the
+old owner would go on doing it next to the new one.
 """
 
 import logging
@@ -17,7 +20,12 @@ from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from backend.api.features.experts import experts_db
 from backend.api.features.experts.models import Expert
 from backend.copilot import db as chat_db
-from backend.copilot.model import create_chat_session, delete_chat_session
+from backend.copilot.gate import child_autopilot_mode
+from backend.copilot.model import (
+    ChatSession,
+    create_chat_session,
+    delete_chat_session,
+)
 from backend.copilot.tasks.signals import handoff_ref
 from backend.copilot.tools.handoff_rules import OTTO_HANDOFF_SENDER
 from backend.data import expert_tasks
@@ -35,6 +43,8 @@ from .chat_send import send_to_chat
 logger = logging.getLogger(__name__)
 
 _MESSAGE_IDS = uuid.UUID("0b8e6c4e-2f1d-4b7a-9c39-3e5d7f6a1b20")
+_BUSY = frozenset({"running", "queued"})
+_REPEATS = frozenset({"routine", "followup"})
 
 
 async def reassign_task(
@@ -45,9 +55,10 @@ async def reassign_task(
     if not task.is_open:
         raise HTTPException(status_code=409, detail="Only an open task can move.")
     target = await _target(user_id, expert_id, task)
+    old_chat = await _movable_chat(user_id, task)
     owner = await _owner_name(user_id, task.expert_id)
     from_session_id = task.from_session_id or task.session_id
-    chat_id = await _new_chat(user_id, task, target, from_session_id)
+    chat_id = await _new_chat(user_id, task, target, from_session_id, old_chat)
     message_id = str(uuid.uuid5(_MESSAGE_IDS, f"reassign:{task.id}:{target.id}"))
     try:
         await send_to_chat(
@@ -114,12 +125,33 @@ async def _owner_name(user_id: str, expert_id: str | None) -> str:
     return owner.name if owner else "a teammate"
 
 
-async def _new_chat(
-    user_id: str, task: ExpertTask, target: Expert, from_session_id: str
-) -> str:
+async def _movable_chat(user_id: str, task: ExpertTask) -> ChatSession:
+    """The task's chat, when nothing there would keep doing the work: no step
+    running now and no repeat set up for the old owner."""
     old = await chat_db.get_chat_session_metadata(task.session_id)
     if old is None or old.user_id != user_id:
         raise HTTPException(status_code=404, detail="Task not found")
+    if old.chat_status in _BUSY:
+        raise HTTPException(
+            status_code=409,
+            detail="Wait until the current step finishes, then try again.",
+        )
+    links = await expert_tasks.list_task_links(task.id, user_id)
+    if any(link.kind in _REPEATS for link in links):
+        raise HTTPException(
+            status_code=409,
+            detail="This task repeats on a schedule, so it stays with its Expert.",
+        )
+    return ChatSession(**old.model_dump(), messages=[])
+
+
+async def _new_chat(
+    user_id: str,
+    task: ExpertTask,
+    target: Expert,
+    from_session_id: str,
+    old: ChatSession,
+) -> str:
     chat = await create_chat_session(
         user_id,
         dry_run=old.dry_run,
@@ -129,6 +161,9 @@ async def _new_chat(
         delegated_by_expert_id=task.expert_id,
         delegated_by_session_id=from_session_id,
         handed_off_from_expert_id=task.expert_id or OTTO_HANDOFF_SENDER,
+        # As a handoff: an Ask-first chat cannot hand its work to a chat that
+        # runs it unasked.
+        inherited_autopilot_mode=child_autopilot_mode(old, target.autopilot_mode),
     )
     return chat.session_id
 

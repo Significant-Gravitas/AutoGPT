@@ -7,11 +7,17 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 from prisma.enums import ExpertTaskStatus
-from prisma.models import ExpertTask
+from prisma.models import ChatSession, ExpertTask
 
+from backend.copilot import db as chat_db
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_draft
-from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskNextStep
+from backend.data.expert_task_models import (
+    ExpertTaskChanges,
+    ExpertTaskLinkDraft,
+    ExpertTaskNextStep,
+)
+from backend.util.json import SafeJson
 
 from . import next_step, reassign
 
@@ -216,3 +222,69 @@ async def test_give_it_to_someone_else_moves_the_task(
     assert {view["id"] for view in pointers["pointers"]} == {task_id, moved["id"]}
     open_pointers = [v for v in pointers["pointers"] if v["status"] != "CANCELLED"]
     assert [v["id"] for v in open_pointers] == [moved["id"]]
+
+
+async def test_a_moved_task_keeps_its_chats_approval_mode(
+    user_id, client_for, tasks_on, mocker
+):
+    """An Ask-first chat cannot hand its work to a chat that runs it unasked."""
+    max_id = await new_expert(user_id)
+    remy_id = await new_expert(user_id)
+    max_chat = await new_chat(user_id, max_id)
+    await ChatSession.prisma().update(
+        where={"id": max_chat},
+        data={"metadata": SafeJson({"autopilot_mode": "ask_first"})},
+    )
+    task_id = await _task(user_id, max_chat, ExpertTaskStatus.STUCK, expert_id=max_id)
+    mocker.patch.object(reassign, "send_to_chat", new=AsyncMock())
+
+    async with client_for(user_id) as client:
+        response = await client.post(
+            f"/api/tasks/{task_id}/reassign", json={"expert_id": remy_id}
+        )
+
+    assert response.status_code == 200, response.text
+    moved_chat = await chat_db.get_chat_session_metadata(response.json()["session_id"])
+    assert moved_chat is not None
+    assert moved_chat.metadata.autopilot_mode == "ask_first"
+
+
+async def _refused_move(user_id: str, client_for, mocker, *, running=False, link=None):
+    max_id = await new_expert(user_id)
+    remy_id = await new_expert(user_id)
+    max_chat = await new_chat(user_id, max_id)
+    status = ExpertTaskStatus.SCHEDULED if link else ExpertTaskStatus.NEEDS_YOU
+    task_id = await _task(user_id, max_chat, status, expert_id=max_id)
+    if running:
+        await ChatSession.prisma().update(
+            where={"id": max_chat}, data={"chatStatus": "running"}
+        )
+    if link:
+        await expert_tasks.link_task(
+            task_id, user_id, ExpertTaskLinkDraft(kind=link, ref_id=f"{link}-1")
+        )
+    send = mocker.patch.object(reassign, "send_to_chat", new=AsyncMock())
+    chats_before = await ChatSession.prisma().count(where={"userId": user_id})
+    async with client_for(user_id) as client:
+        response = await client.post(
+            f"/api/tasks/{task_id}/reassign", json={"expert_id": remy_id}
+        )
+    assert response.status_code == 409, response.text
+    send.assert_not_awaited()
+    assert await ChatSession.prisma().count(where={"userId": user_id}) == chats_before
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None and task.status == status
+    return response.json()["detail"]
+
+
+async def test_a_task_mid_step_does_not_move(user_id, client_for, tasks_on, mocker):
+    detail = await _refused_move(user_id, client_for, mocker, running=True)
+    assert "current step" in detail
+
+
+@pytest.mark.parametrize("kind", ["routine", "followup"])
+async def test_a_repeating_task_does_not_move(
+    user_id, client_for, tasks_on, mocker, kind
+):
+    detail = await _refused_move(user_id, client_for, mocker, link=kind)
+    assert "repeat" in detail
