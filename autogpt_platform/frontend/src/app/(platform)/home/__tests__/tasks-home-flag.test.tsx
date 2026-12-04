@@ -6,9 +6,19 @@ import { getGetBrainDumpSuggestedTasksMockHandler200 } from "@/app/api/__generat
 import { getListExpertIdentitiesMockHandler } from "@/app/api/__generated__/endpoints/experts/experts.msw";
 import { EmptySession } from "@/app/(platform)/copilot/components/EmptySession/EmptySession";
 import { server } from "@/mocks/mock-server";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
 import { makeDashboard } from "./heldItems";
-import { homeFeed, idea } from "../components/HomeTasksFeed/__fixtures__/feeds";
+import {
+  homeFeed,
+  idea,
+  max,
+  member,
+} from "../components/HomeTasksFeed/__fixtures__/feeds";
 import { serveFeeds } from "./taskFeed";
 
 const flags = vi.hoisted(() => ({ tasks: false }));
@@ -26,7 +36,11 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
     ...actual,
     useGetFlag: (flag: string) =>
       flag === actual.Flag.EXPERT_TASKS ? flags.tasks : false,
-    useFlagStatus: () => ({ enabled: false, ready: true, answered: true }),
+    useFlagStatus: (flag: string) => ({
+      enabled: flag === actual.Flag.EXPERT_TASKS ? flags.tasks : false,
+      ready: true,
+      answered: true,
+    }),
   };
 });
 
@@ -109,6 +123,40 @@ describe("Home with tasks on", () => {
     expect(screen.getByPlaceholderText(/What's your role/)).toBeDefined();
     expect(screen.queryByRole("heading", { name: "Your recap" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "Now & next" })).toBeNull();
+  });
+
+  test("Message Max closes Max's sheet and puts the cursor in the message box, addressed to Max", async () => {
+    flags.tasks = true;
+    server.use(
+      getListExpertIdentitiesMockHandler([
+        {
+          id: "expert-max",
+          name: "Max",
+          role: "Sales",
+          avatar_url: null,
+        } as never,
+      ]),
+    );
+    serveFeeds(
+      homeFeed({ team: [member(max, "ready"), member(null, "ready")] }),
+    );
+    const user = userEvent.setup();
+    renderHome();
+
+    const team = await screen.findByRole("region", { name: "Your team" });
+    await user.click(within(team).getByRole("button", { name: /^Max:/ }));
+    const sheet = await screen.findByRole("dialog", { name: /Max/ });
+    await user.click(
+      within(sheet).getByRole("button", { name: "Message Max" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement?.id).toBe("chat-input-empty"),
+    );
+    expect(
+      screen.getByRole("button", { name: "Sending to Max — change recipient" }),
+    ).toBeDefined();
   });
 
   test("a first visit starts the lead starter through the suggestions", async () => {
