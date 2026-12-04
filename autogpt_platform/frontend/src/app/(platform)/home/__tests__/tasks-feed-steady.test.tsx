@@ -12,7 +12,6 @@ import {
   frankie,
   homeFeed,
   hoursAgo,
-  max,
   taskView,
 } from "../components/HomeTasksFeed/__fixtures__/feeds";
 import { capturePosts, serveFeeds } from "./taskFeed";
@@ -217,7 +216,6 @@ describe("What else needs you, answered on Home", () => {
     title: "Approve the invoice step",
     description: "Max is waiting on your decision.",
     why_it_matters: "The run is paused until you decide.",
-    expert: max,
     primary_action: { label: "Review", href: "/library/runs/run-1" },
     created_at: hoursAgo(1),
     review: {
