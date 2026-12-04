@@ -25,6 +25,8 @@ from backend.copilot.sdk.file_ref import (
     expand_file_refs_in_string,
     parse_file_ref,
 )
+from backend.util.file_content_parser import BINARY_FORMATS
+from backend.util.parquet_rows import MAX_PARQUET_CELLS
 from backend.util.type import coerce_inputs_to_schema
 
 # ---------------------------------------------------------------------------
@@ -1951,6 +1953,55 @@ async def test_bare_ref_parquet_nan_replaced_with_none():
         for cell in row:
             if isinstance(cell, float):
                 assert not math.isnan(cell), f"NaN leaked: {row}"
+
+
+@pytest.mark.skipif(not _has_pyarrow, reason="pyarrow not installed")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fmt", sorted(BINARY_FORMATS))
+async def test_bare_ref_past_its_formats_limit_is_refused(fmt: str):
+    content, refusal = _PAST_THE_LIMIT[fmt]()
+    with patch(
+        "backend.copilot.sdk.file_ref.read_file_bytes",
+        new=AsyncMock(return_value=content),
+    ):
+        with pytest.raises(FileRefExpansionError, match=refusal):
+            await expand_file_refs_in_args(
+                {"data": f"@@agptfile:workspace:///data.{fmt}"},
+                user_id="u1",
+                session=_make_session(),
+            )
+
+
+def _parquet_past_the_cell_limit() -> tuple[bytes, str]:
+    import io
+
+    import pandas as pd
+
+    buf = io.BytesIO()
+    pd.DataFrame({"a": [0] * (MAX_PARQUET_CELLS + 1)}).to_parquet(buf, index=False)
+    return buf.getvalue(), "too large to read"
+
+
+def _xlsx_wider_than_excel_allows() -> tuple[bytes, str]:
+    import io
+
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet["A1"] = "Name"
+    sheet["XFE2"] = "far"
+    buf = io.BytesIO()
+    workbook.save(buf)
+    return buf.getvalue(), "a row of more than 16,384 cells"
+
+
+# Every binary format AutoPilot parses needs a case here.
+_PAST_THE_LIMIT = {
+    "parquet": _parquet_past_the_cell_limit,
+    "xlsx": _xlsx_wider_than_excel_allows,
+}
 
 
 @pytest.mark.asyncio
