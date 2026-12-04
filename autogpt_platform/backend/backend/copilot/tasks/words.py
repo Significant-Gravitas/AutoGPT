@@ -1,20 +1,22 @@
 """The words on a task when no model writes them.
 
-A task needs a title the moment it starts. Until the small-model level writes
-one (and whenever it is off, slow or off-format), the title is the first
-to-do item, else what the customer asked, trimmed. The standing line falls
-back to the step in progress (or what the task waits on), and the result
-line to "Finished" and the files it saved. These read the record only, so a
-card can be worded from them when nothing was written. A line a model writes
-(a title or a finished task's result line) is used only when it passes
-``card_line``; an open task's standing line is always the fallback.
+A task needs a title the moment it starts: the first to-do item, else what
+the customer asked, trimmed. An open task keeps it; only a task closed on its
+first turn may be named by the small-model level. The standing line is the
+step in progress (or what the task waits on), and the result line "Finished"
+and the files it saved. These read the record only, so a card can be worded
+from them when nothing was written. A line a model writes (the title or the
+result line of a closed task) is used only when it passes ``card_line``.
 """
 
+import functools
+import itertools
 import re
 import unicodedata
 from collections.abc import Sequence
 
 from prisma.enums import ExpertTaskStatus
+from publicsuffixlist import PublicSuffixList
 
 from backend.data.expert_task_models import ExpertTaskResult, ExpertTaskStep
 
@@ -40,10 +42,9 @@ _ADDRESS = re.compile(
     rf"(?!(?:{'|'.join(FILE_EXTENSIONS)})\b)[^\W\d_]{{2,63}}\b(?!\.\w)",
     re.IGNORECASE,
 )
-# An ideographic full stop between two characters of an ASCII host name, which
-# a browser reads as a dot ("refunds-desk。com"); one in CJK prose is not.
-# NFKC has already made the halfwidth and fullwidth stops into this one or ".".
-_HOST_STOP = re.compile(r"(?<=[A-Za-z0-9-])\u3002(?=[A-Za-z0-9-])")
+# A browser reads an ideographic full stop as a dot in an address; NFKC makes
+# the halfwidth and vertical ones into this one, and the fullwidth one ".".
+_IDEOGRAPHIC_STOP = "\u3002"
 # Characters a card never shows: controls, invisible format marks (such as a
 # right-to-left override) and halves of a broken pair, which a text column
 # refuses.
@@ -95,19 +96,6 @@ def card_line(text: str, max_chars: int) -> str | None:
     return None if _off_rules(line) else line
 
 
-def _off_rules(line: str) -> bool:
-    """Whether *line* is off the copy rules, marked up or holds an address."""
-    plain = _plain(line)
-    return any(rule.search(plain) for rule in (_OFF_COPY, _MARKUP, _ADDRESS))
-
-
-def _plain(line: str) -> str:
-    """*line* with full-width letters, digits and dots, and an ideographic
-    full stop inside an ASCII host name, read as plain ones, as a browser
-    reads them in an address."""
-    return _HOST_STOP.sub(".", unicodedata.normalize("NFKC", line))
-
-
 def trim_words(text: str, limit: int) -> str:
     """*text*'s first line, at most *limit* characters, cut at a word, without
     the control characters and broken pairs a text column refuses."""
@@ -121,3 +109,63 @@ def trim_words(text: str, limit: int) -> str:
     if space > limit // 2:
         cut = cut[:space].rstrip()
     return f"{cut.rstrip(',.;:')}…"
+
+
+def _off_rules(line: str) -> bool:
+    """Whether *line* is off the copy rules, marked up or holds an address."""
+    plain = _plain(line)
+    rules = (_OFF_COPY, _MARKUP, _ADDRESS)
+    return _holds_domain(plain) or any(rule.search(plain) for rule in rules)
+
+
+def _plain(line: str) -> str:
+    """*line* with full-width letters, digits and dots read as plain ones, and
+    each ideographic full stop a browser would read as a dot made one."""
+    text = unicodedata.normalize("NFKC", line)
+    return "".join(
+        "." if char == _IDEOGRAPHIC_STOP and _reads_as_dot(text, at) else char
+        for at, char in enumerate(text)
+    )
+
+
+def _reads_as_dot(text: str, at: int) -> bool:
+    """Whether the ideographic full stop at *at* is a dot in an address:
+    before a top-level domain ("refunds-desk。com", "例え。jp") or between
+    two digits ("192。168。0。1"). In Japanese or Chinese prose the words
+    after it are almost never a top-level domain alone."""
+    between = text[at - 1 : at] + text[at + 1 : at + 2]
+    if len(between) == 2 and between.isascii() and between.isdigit():
+        return True
+    return _is_top_level_domain(_label_after(text, at))
+
+
+def _holds_domain(text: str) -> bool:
+    """Whether a dot in *text* joins a host name, in any script, to a
+    top-level domain, ASCII or not ("café.com", "refunds-desk.рф")."""
+    return any(
+        char == "."
+        and at > 0
+        and _in_host(text[at - 1])
+        and _is_top_level_domain(_label_after(text, at))
+        for at, char in enumerate(text)
+    )
+
+
+def _label_after(text: str, at: int) -> str:
+    return "".join(itertools.takewhile(_in_host, text[at + 1 :]))
+
+
+def _in_host(char: str) -> bool:
+    """A letter, digit, hyphen or combining mark, which a host name may hold."""
+    return char.isalnum() or char == "-" or unicodedata.category(char)[0] == "M"
+
+
+def _is_top_level_domain(label: str) -> bool:
+    return bool(label) and _public_suffixes().is_public(label.lower())
+
+
+@functools.cache
+def _public_suffixes() -> PublicSuffixList:
+    """The public suffix list shipped in the package; unknown names are not
+    top-level domains."""
+    return PublicSuffixList(accept_unknown=False)

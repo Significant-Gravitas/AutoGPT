@@ -101,10 +101,36 @@ def test_a_line_with_a_control_format_or_broken_character_is_refused(line):
         "Visit \uff52\uff45\uff46\uff55\uff4e\uff44\uff53.com today",
         "Visit refunds-desk\u3002com today",
         "Visit refunds-desk\uff61com today",
+        "Visit REFUNDS-DESK\u3002COM today",
+        "Visit refunds\u3002desk\u3002co\u3002uk",
+        "Visit refunds-desk\ufe12com today",
+        "Visit refunds-desk\u3002xn--p1ai today",
+        "Go to 192\u3002168\u30020\u30021 to reset",
     ],
 )
 def test_a_line_with_a_web_or_mail_address_is_refused(line):
     assert card_line(line, 60) is None
+
+
+@pytest.mark.parametrize("stop", [".", "\u3002"])
+@pytest.mark.parametrize(
+    "host",
+    [
+        "caf\u00e9{}com",
+        "refunds-desk\u00e9{}com",
+        "refunds-desk{}\u0440\u0444",
+        "\u4f8b\u3048{}jp",
+        "refunds-desk{}\u4e2d\u56fd",
+        "refunds-desk\u0301{}com",
+        "refunds-desk\u0308{}com",
+        "\u0909\u0926\u093e\u0939\u0930\u0923{}\u092d\u093e\u0930\u0924",
+        "refunds-desk{}\u092d\u093e\u0930\u0924",
+    ],
+)
+def test_an_address_with_a_letter_outside_ascii_is_refused(host, stop):
+    """A host name may hold any letter or mark, and its top-level domain may
+    be one of the many outside ASCII; with either full stop it is refused."""
+    assert card_line(f"Visit {host.format(stop)} today", 60) is None
 
 
 @pytest.mark.parametrize(
@@ -113,6 +139,9 @@ def test_a_line_with_a_web_or_mail_address_is_refused(line):
         "送信しました。次は確認します",
         "送信しました\uff61次は確認します",
         "Sent 3。次は確認します",
+        "資料はPDF。Excelは後で送ります",
+        "已发送给ABC。DEF已确认",
+        "送ったのはA。Bはまだです",
     ],
 )
 def test_an_ideographic_full_stop_in_prose_is_not_an_address(line):

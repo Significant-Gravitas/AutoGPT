@@ -260,15 +260,22 @@ is "www.", four numbers with dots between, or any dotted name whose last part
 is letters, unless that part is a file name ending on `words.FILE_EXTENSIONS`
 ("plan.pdf" stays). None of those endings is a top-level domain, which a test
 checks against the public suffix list, so "refunds.zip", "notes.md" and a
-name written with full-width dots are refused. An ideographic full stop
-(`。` or `｡`) counts as a dot when the characters on both sides are ASCII
-letters, digits or hyphens, as a browser reads "refunds-desk。com"; between
-other characters, as in Japanese or Chinese prose, it is an ordinary full
-stop. The title stays the first to-do item or the customer's ask, and the
-result line is "Finished" with the names of the files the task saved. A
-model that cannot be asked (switch off, no platform key, allowance spent, an
-error or a timeout) changes nothing. With no platform key the level is off
-and reads nothing, not even the allowance.
+name written with full-width dots are refused. A host name may hold letters
+of any script and combining marks, and a top-level domain may be one outside
+ASCII, so a dot between a letter, digit, hyphen or mark and any top-level
+domain in that list ("café.com", "refunds-desk.рф", "例え.jp") is an address
+too. An ideographic full stop (`。`, `｡` or `︒`), which a browser reads as a
+dot in an address, counts as one before a top-level domain
+("refunds-desk。com", "refunds-desk。中国") or between two digits
+("192。168。0。1"); elsewhere, as in Japanese or Chinese prose, it is an
+ordinary full stop, even between ASCII letters ("資料はPDF。Excelは後で").
+The cost: prose whose words right after `。` are exactly a top-level domain
+("已经发送。中国，日本") is refused and gets the plain line. The title stays
+the first to-do item or the customer's ask, and the result line is
+"Finished" with the names of the files the task saved. A model that cannot
+be asked (switch off, no platform key, allowance spent, an error or a
+timeout) changes nothing. With no platform key the level is off and reads
+nothing, not even the allowance.
 
 Nothing on a card rests on the Expert, or the model, saying it is done. The
 words never set a status: a settled "finished" closes the task only when the
