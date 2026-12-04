@@ -1,13 +1,16 @@
 """Both direct block-execute routes run a block on the caller's stored credentials.
 
-These drive the routes against the real credential store: whose credential a run
-may use is decided there, and a mocked store would decide it for the test.
+These drive the routes against the real credential store, whose credential a run
+may use is decided there, and run each block in a process of its own, as the
+routes do, so a credential has to reach that process to be used.
 """
 
 import asyncio
+import gc
 import time
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
@@ -29,6 +32,9 @@ from backend.blocks.code_executor import ExecuteCodeBlock
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.model import APIKeyCredentials
 from backend.data.user import get_or_create_user
+from backend.executor import block_credentials
+from backend.executor.block_credentials import BlockCredentials
+from backend.executor.direct_block_execution import start_run_parent, stop_run_parent
 from backend.integrations.credentials_store import (
     IntegrationCredentialsStore,
     e2b_credentials,
@@ -58,22 +64,25 @@ def spend(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
 
 
 @pytest.fixture
-def sandbox_keys(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The E2B keys ``ExecuteCodeBlock`` opened a sandbox with."""
-    keys: list[str] = []
+def sandbox_keys(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Where ``ExecuteCodeBlock`` writes each E2B key it opens a sandbox with, from
+    the run's own process."""
+    opened = tmp_path / "sandbox-keys"
+    opened.touch()
 
     async def _execute_code(self, *, api_key: str, **_kwargs):
-        keys.append(api_key)
+        with open(opened, "a") as keys:
+            keys.write(f"{api_key}\n")
         return [], "ok", "", "", None, []
 
     monkeypatch.setattr(ExecuteCodeBlock, "execute_code", _execute_code)
-    return keys
+    return opened
 
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("route", ROUTES)
 async def test_a_block_that_needs_credentials_runs_on_the_callers_stored_credential(
-    route: str, caller: str, spend: AsyncMock, sandbox_keys: list[str]
+    route: str, caller: str, spend: AsyncMock, sandbox_keys: Path
 ):
     credential = await _store_e2b_key(caller)
 
@@ -83,7 +92,7 @@ async def test_a_block_that_needs_credentials_runs_on_the_callers_stored_credent
 
     assert response.status_code == 200, response.text
     assert response.json()["response"] == ["ok"]
-    assert sandbox_keys == [credential.api_key.get_secret_value()]
+    assert sandbox_keys.read_text().split() == [credential.api_key.get_secret_value()]
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -102,7 +111,7 @@ async def test_a_credential_the_caller_cannot_use_is_refused_before_the_charge(
     refusal: str,
     caller: str,
     spend: AsyncMock,
-    sandbox_keys: list[str],
+    sandbox_keys: Path,
 ):
     if credential == "missing":
         block_input = {"code": "print(1)"}
@@ -116,13 +125,13 @@ async def test_a_credential_the_caller_cannot_use_is_refused_before_the_charge(
     assert response.status_code == 400, response.text
     assert refusal in response.json()["detail"]
     spend.assert_not_awaited()
-    assert sandbox_keys == []
+    assert sandbox_keys.read_text() == ""
 
 
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("route", ROUTES)
 async def test_an_expired_stored_key_is_refused_before_the_charge(
-    route: str, caller: str, spend: AsyncMock, sandbox_keys: list[str]
+    route: str, caller: str, spend: AsyncMock, sandbox_keys: Path
 ):
     credential = await _store_e2b_key(caller, expires_at=int(time.time()) - 60)
 
@@ -133,7 +142,7 @@ async def test_an_expired_stored_key_is_refused_before_the_charge(
     assert response.status_code == 400, response.text
     assert "expired" in response.json()["detail"]
     spend.assert_not_awaited()
-    assert sandbox_keys == []
+    assert sandbox_keys.read_text() == ""
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -181,7 +190,7 @@ async def test_a_credential_another_run_holds_answers_409_without_waiting_it_out
     route: str,
     caller: str,
     spend: AsyncMock,
-    sandbox_keys: list[str],
+    sandbox_keys: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
     async def _held_by_another_run(*_args, **_kwargs):
@@ -203,12 +212,46 @@ async def test_a_credential_another_run_holds_answers_409_without_waiting_it_out
 
     assert response.status_code == 409, response.text
     spend.assert_not_awaited()
-    assert sandbox_keys == []
+    assert sandbox_keys.read_text() == ""
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("route", ROUTES)
+async def test_a_credential_the_block_refreshes_as_it_runs_is_refused_before_the_charge(
+    route: str,
+    caller: str,
+    spend: AsyncMock,
+    sandbox_keys: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A provider-runtime OAuth lease lives in the server's process, so the run's
+    process could not keep it."""
+    credential = await _store_e2b_key(caller)
+    lease = MagicMock(release=AsyncMock())
+    acquire = block_credentials.acquire_block_credentials
+
+    async def _leased(*args, **kwargs) -> BlockCredentials:
+        taken = await acquire(*args, **kwargs)
+        taken.exec_kwargs["credential_leases"] = {"credentials": lease}
+        taken.leases.append(lease)
+        return taken
+
+    monkeypatch.setattr(block_credentials, "acquire_block_credentials", _leased)
+
+    response = await _execute(
+        route, caller, ExecuteCodeBlock(), _code_input(credential)
+    )
+
+    assert response.status_code == 400, response.text
+    assert "field 'credentials'" in response.json()["detail"]
+    lease.release.assert_awaited_once()
+    spend.assert_not_awaited()
+    assert sandbox_keys.read_text() == ""
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_an_api_key_that_cannot_build_a_graph_cannot_use_a_stored_credential(
-    caller: str, spend: AsyncMock, sandbox_keys: list[str]
+    caller: str, spend: AsyncMock, sandbox_keys: Path
 ):
     credential = await _store_e2b_key(caller)
 
@@ -223,7 +266,7 @@ async def test_an_api_key_that_cannot_build_a_graph_cannot_use_a_stored_credenti
     assert response.status_code == 403, response.text
     assert "WRITE_GRAPH" in response.json()["detail"]
     spend.assert_not_awaited()
-    assert sandbox_keys == []
+    assert sandbox_keys.read_text() == ""
 
 
 async def _execute(
@@ -254,8 +297,14 @@ async def _execute(
         )
     # Without raise_app_exceptions=False a 500 surfaces as the exception, not a response.
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-    async with httpx.AsyncClient(transport=transport, base_url="http://api") as client:
-        return await client.post(f"/blocks/{block.id}/execute", json=block_input)
+    # Forked here, so the run's process has the blocks as the test patched them.
+    start_run_parent()
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://api") as c:
+            return await c.post(f"/blocks/{block.id}/execute", json=block_input)
+    finally:
+        stop_run_parent()
+        gc.unfreeze()
 
 
 async def _user() -> str:

@@ -241,8 +241,8 @@ async def acquire_direct_block_credentials(
     Raises:
         DirectBlockCredentialsError: A credentials field the block's ``run()``
             requires is empty, or names one of the platform's credentials, one the
-            caller doesn't have, or one of another provider or type. The app
-            answers it with a 400.
+            caller doesn't have, one of another provider or type, or one its
+            provider refreshes while the block runs. The app answers it with a 400.
         CredentialsInUseError: Another run held a credential past
             ``DIRECT_CREDENTIALS_WAIT_SECONDS``. The app answers it with a 409.
     """
@@ -291,6 +291,13 @@ async def acquire_direct_block_credentials(
         raise DirectBlockCredentialsError(
             f"This block needs credentials in field {', '.join(map(repr, unfilled))}: "
             "pass the id, provider and type of one of your stored credentials."
+        )
+    # A lease lives in this process, and the block runs in a process of its own.
+    if leased := list(credentials.exec_kwargs.get("credential_leases", {})):
+        await credentials.release()
+        raise DirectBlockCredentialsError(
+            f"The credentials in field '{leased[0]}' are refreshed by their provider "
+            "while the block runs, which only a workflow run supports."
         )
     return credentials
 
