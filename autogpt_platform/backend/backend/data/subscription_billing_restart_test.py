@@ -1294,6 +1294,44 @@ async def test_a_credit_left_by_a_crash_is_taken_back_once_when_the_retry_gives_
     assert fake.credit_notes[0]["metadata"][CREDIT_TAKEN_BACK_KEY] == "true"
 
 
+@pytest.mark.asyncio
+async def test_a_retry_after_the_credit_was_taken_back_never_resets_on_the_customers_own_credit(
+    fake,
+):
+    """The reset was refused and the restart's credit taken back off the
+    balance, but marking the credit note failed and the record rolled back.
+    The customer already had credit of their own, so the balance still pays
+    a new period: the retry must not count that as the restart's credit and
+    spend it on a reset Stripe now accepts."""
+    _fail_on_3rd_pay_on_9th(fake)
+    fake.balance = -PRICE
+    fake.modify_error = stripe.InvalidRequestError("cannot reset", None)
+    with (
+        patch(
+            "stripe.CreditNote.modify_async",
+            side_effect=stripe.APIConnectionError("update failed"),
+        ),
+        pytest.raises(stripe.APIConnectionError),
+    ):
+        await restart_period_after_late_payment("in_march")
+    row = fake.rows["in_march"]
+    row.paidAt = row.stripeCreditNoteId = row.abandonedAt = None
+    assert [t["amount"] for t in fake.balance_transactions] == [PRICE]
+    assert fake.balance == -PRICE
+
+    fake.idempotent.clear()
+    fake.modify_error = None
+    assert await restart_period_after_late_payment("in_march") == (
+        RestartOutcome.NEEDS_MANUAL_FIX
+    )
+    assert fake.balance == -PRICE
+    assert fake.subscriptions[SUB]["current_period_start"] == _ts(2026, 3, 3)
+    assert len(fake.balance_transactions) == 1
+    (note,) = fake.credit_notes
+    assert note["metadata"][CREDIT_TAKEN_BACK_KEY] == "true"
+    assert fake.rows["in_march"].abandonedAt is not None
+
+
 def test_the_period_start_is_read_from_the_recurring_plan_line_only():
     invoice = {
         "lines": {

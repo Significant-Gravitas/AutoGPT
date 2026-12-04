@@ -364,6 +364,12 @@ async def _credit_late_invoice(
             # An earlier attempt gave up, and its record was rolled back.
             await _abandon(invoice_id, ours["id"], tx)
             return None
+        customer_id = stripe_id(invoice.get("customer"))
+        if ours and await _credit_taken_back(customer_id, invoice_id):
+            # Taken back, but marking the note failed: the balance no longer
+            # holds this credit, so it must not count toward the reset.
+            await _take_back_credit(invoice, customer_id, ours["id"], tx)
+            return None
         if ours:
             credit_note_id = ours["id"]
             await _save_credit_note(invoice_id, credit_note_id, tx)
