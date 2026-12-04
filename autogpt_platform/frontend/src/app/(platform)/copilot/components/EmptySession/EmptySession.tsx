@@ -212,9 +212,6 @@ export function EmptySession({
                   />
                 </div>
               )}
-              {isLocalPCEnabled || newChatExecutionTarget.kind === "local" ? (
-                <ExecutionTargetPicker />
-              ) : null}
               <div
                 {...tourTarget("composer")}
                 className={cn(
