@@ -3,8 +3,9 @@ and the point where a task email has really been sent.
 
 The same shape as the Alert flush (``briefing_runner``): the pass only finds
 the accounts whose task email is due and publishes one unit of work each; the
-work-queue consumer decides, for one account, whether to send and what. With
-tasks off for everyone the pass reads nothing at all. An account gets nothing
+work-queue consumer decides, for one account, whether to send and what. While
+neither tasks flag may exist in PostHog, or there is no PostHog key, and the
+flag is not forced on, the pass reads nothing at all. An account gets nothing
 while tasks are off for it or while the person is writing in a chat, and its
 email waits until its newest task state has been quiet for a while, up to a
 longest wait; then every task state due goes in one email. Each state is told

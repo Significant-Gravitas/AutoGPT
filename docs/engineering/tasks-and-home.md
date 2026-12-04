@@ -149,8 +149,9 @@ email the limit drops is not sent later, and its tasks stay on Home.
 
 - **When.** The scheduler job `send_due_task_updates` runs every
   `TASK_EMAIL_CHECK_INTERVAL_SECS` (5 minutes). While neither `expert-tasks`
-  nor `expert-tasks-test` may exist in PostHog and `FORCE_FLAG_EXPERT_TASKS`
-  is not set, it returns without a query. Otherwise it hands each due account
+  nor `expert-tasks-test` may exist in PostHog (with no PostHog key, as on a
+  self-hosted or local stack, neither can) and `FORCE_FLAG_EXPERT_TASKS` is
+  not set, it returns without a query. Otherwise it hands each due account
   to the notification work queue (`PassWorkKind.TASK_UPDATE`).
 - **Which tasks.** A candidate is `NEEDS_YOU`, or `DONE` with a result not
   seen on Home since it came, in a chat that is not archived, not skipped on

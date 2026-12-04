@@ -7,8 +7,8 @@ before any task query when the answer is no, so with tasks off the product is
 what it was. An answer is kept for a minute per user; any failure reads as off.
 
 The arm is read only while PostHog may define the test group's flag: with no
-such flag nobody can be enrolled, so no query is spent, and deleting the flag
-ends the test group. A read that takes longer than a second and a half reads as
+such flag, or no PostHog key at all, nobody can be enrolled, so no query is
+spent, and deleting the flag ends the test group. A read that takes longer than a second and a half reads as
 off and is asked again next time, so a slow database never holds a turn.
 """
 
@@ -23,6 +23,7 @@ from backend.util.cache import cached
 from backend.util.feature_flag import (
     Flag,
     defined_flag_keys,
+    flags_configured,
     is_feature_enabled,
     is_forced_on,
 )
@@ -79,9 +80,11 @@ async def on_tasks_test_arm(user_id: str | None) -> bool:
 
 def tasks_may_be_on() -> bool:
     """Whether tasks can be on for anyone at all: the flag forced on here, or
-    either flag possibly defined in PostHog. A job over every account asks
-    this first and, on False, spends no query. Never raises: an error reads as
-    "may be on", so a job never skips work it owes."""
+    either flag possibly defined in PostHog. With no PostHog key neither can
+    be, as on a self-hosted or local stack. A job over every account asks
+    this first and, on False, spends no query. Never raises: with a key, an
+    error or definitions not loaded yet read as "may be on", so a job never
+    skips work it owes."""
     if is_forced_on(Flag.EXPERT_TASKS):
         return True
     return _flag_may_exist(Flag.EXPERT_TASKS.value) or _test_flag_may_exist()
@@ -129,8 +132,11 @@ def _test_flag_may_exist() -> bool:
 
 
 def _flag_may_exist(key: str) -> bool:
-    """False only when PostHog's loaded definitions hold no flag *key*."""
+    """False when PostHog has no key, or its loaded definitions hold no flag
+    *key*."""
     try:
+        if not flags_configured():
+            return False
         defined = defined_flag_keys()
     except Exception:
         logger.warning("Could not list the defined flags", exc_info=True)

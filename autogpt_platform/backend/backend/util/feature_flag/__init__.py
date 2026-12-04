@@ -381,6 +381,13 @@ def evaluate_flags_in_memory(flag_keys: list[str], key: str) -> dict[str, Any]:
     }
 
 
+def flags_configured() -> bool:
+    """Whether PostHog has the key a flag read needs. Without it no flag is
+    on for anyone and nobody is in a test group; only an environment
+    override turns a flag on."""
+    return posthog.is_configured()
+
+
 def defined_flag_keys() -> frozenset[str] | None:
     """Every flag PostHog has a definition of, or None if it cannot tell yet.
 
