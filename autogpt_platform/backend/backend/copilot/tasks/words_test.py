@@ -133,6 +133,25 @@ def test_an_address_with_a_letter_outside_ascii_is_refused(host, stop):
     assert card_line(f"Visit {host.format(stop)} today", 60) is None
 
 
+@pytest.mark.parametrize("stop", [".", "\u3002", "\uff61"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "サイトはrefunds-desk{}comです",
+        "予約はrefunds-desk{}comでお願いします",
+        "请访问refunds-desk{}com获取退款",
+        "Visit refunds-desk{}com今日",
+        "Visit refunds-desk{}comです",
+        "詳しくはcafé{}comで確認",
+        "返金はrefunds-desk{}中国で",
+    ],
+)
+def test_an_address_with_words_straight_after_it_is_refused(line, stop):
+    """Japanese and Chinese put no space after an address in a sentence, so
+    the words that follow its top-level domain do not hide it."""
+    assert card_line(line.format(stop), 60) is None
+
+
 @pytest.mark.parametrize(
     "line",
     [
@@ -142,6 +161,9 @@ def test_an_address_with_a_letter_outside_ascii_is_refused(host, stop):
         "資料はPDF。Excelは後で送ります",
         "已发送给ABC。DEF已确认",
         "送ったのはA。Bはまだです",
+        "調べました。世界の動向をまとめます",
+        "サーバー。中国では確認中です",
+        "送信数は3。中国では確認中です",
     ],
 )
 def test_an_ideographic_full_stop_in_prose_is_not_an_address(line):

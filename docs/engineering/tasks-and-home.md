@@ -279,12 +279,20 @@ of any script and combining marks, and a top-level domain may be one outside
 ASCII, so a dot between a letter, digit, hyphen or mark and any top-level
 domain in that list ("café.com", "refunds-desk.рф", "例え.jp") is an address
 too. An ideographic full stop (`。`, `｡` or `︒`), which a browser reads as a
-dot in an address, counts as one before a top-level domain
-("refunds-desk。com", "refunds-desk。中国") or between two digits
-("192。168。0。1"); elsewhere, as in Japanese or Chinese prose, it is an
-ordinary full stop, even between ASCII letters ("資料はPDF。Excelは後で").
-The cost: prose whose words right after `。` are exactly a top-level domain
-("已经发送。中国，日本") is refused and gets the plain line. The title stays
+dot in an address, counts as one between two digits ("192。168。0。1"),
+before a top-level domain alone ("refunds-desk。com", "refunds-desk。中国"),
+and, after a host name whose last letter is not Chinese or Japanese, before a
+top-level domain that words in another script follow straight away
+("refunds-desk。comです", "café。com获取", "refunds-desk。中国で"), because
+Japanese and Chinese put no space after an address in a sentence. Elsewhere,
+as in Japanese or Chinese prose, it is an ordinary full stop, even between
+ASCII letters ("資料はPDF。Excelは後で") or before a word that is a top-level
+domain ("調べました。世界の動向"). The cost: prose whose words right after
+`。` are exactly a top-level domain ("已经发送。中国，日本"), or that has a
+top-level domain and then another script right after a Latin letter or a
+number ("資料はPDF。Appで"), is refused and gets the plain line. A host name
+written in Chinese or Japanese with words straight after its top-level
+domain ("例え。jpで") is not caught. The title stays
 the first to-do item or the customer's ask, and the result line is
 "Finished" with the names of the files the task saved. A model that cannot
 be asked (switch off, no platform key, allowance spent, an error or a

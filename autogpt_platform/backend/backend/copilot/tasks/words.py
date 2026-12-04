@@ -45,6 +45,9 @@ _ADDRESS = re.compile(
 # A browser reads an ideographic full stop as a dot in an address; NFKC makes
 # the halfwidth and vertical ones into this one, and the fullwidth one ".".
 _IDEOGRAPHIC_STOP = "\u3002"
+# Scripts whose prose ends a sentence with that stop, by the first word of a
+# letter's Unicode name ("CJK UNIFIED IDEOGRAPH-4E2D", "HIRAGANA LETTER A").
+_STOP_SCRIPTS = frozenset({"CJK", "HIRAGANA", "KATAKANA", "BOPOMOFO", "IDEOGRAPHIC"})
 # Characters a card never shows: controls, invisible format marks (such as a
 # right-to-left override) and halves of a broken pair, which a text column
 # refuses.
@@ -130,13 +133,57 @@ def _plain(line: str) -> str:
 
 def _reads_as_dot(text: str, at: int) -> bool:
     """Whether the ideographic full stop at *at* is a dot in an address:
-    before a top-level domain ("refunds-desk。com", "例え。jp") or between
-    two digits ("192。168。0。1"). In Japanese or Chinese prose the words
-    after it are almost never a top-level domain alone."""
+    between two digits ("192。168。0。1"), before a top-level domain alone
+    ("refunds-desk。com", "例え。jp"), or, after a host name whose last
+    letter is of a script that ends no sentence with it, before a top-level
+    domain that words in another script follow straight away
+    ("refunds-desk。comです", "café。com获取", "refunds-desk。中国で"):
+    Japanese and Chinese put no space after an address. After Japanese or
+    Chinese prose, a sentence that starts with such a word ("世界の") is not
+    an address."""
     between = text[at - 1 : at] + text[at + 1 : at + 2]
     if len(between) == 2 and between.isascii() and between.isdigit():
         return True
-    return _is_top_level_domain(_label_after(text, at))
+    label = _label_after(text, at)
+    if _is_top_level_domain(label):
+        return True
+    if not (at > 0 and _in_host(text[at - 1])):
+        return False
+    return _script_before(text, at) not in _STOP_SCRIPTS and _is_top_level_domain(
+        _script_head(label)
+    )
+
+
+def _script_before(text: str, at: int) -> str:
+    """The script of the last letter of the host name that ends at *at*;
+    "" when it has none (only digits, say)."""
+    for char in reversed(text[:at]):
+        if not _in_host(char):
+            return ""
+        if script := _script(char):
+            return script
+    return ""
+
+
+def _script_head(label: str) -> str:
+    """*label* up to where its letters change script: "com" of "comです",
+    "中国" of "中国で"."""
+    first = ""
+    for end, char in enumerate(label):
+        script = _script(char)
+        if script and first and script != first:
+            return label[:end]
+        first = first or script
+    return label
+
+
+def _script(char: str) -> str:
+    """A letter's script, as the first word of its Unicode name; "" for a
+    digit, a hyphen, a mark or a modifier letter (such as "ー"), which go
+    with the letters around them."""
+    if unicodedata.category(char) in {"Lm", "Nd", "Pd"} or not char.isalnum():
+        return ""
+    return unicodedata.name(char, "").split(" ", 1)[0]
 
 
 def _holds_domain(text: str) -> bool:
