@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import stat
 import subprocess
@@ -29,6 +30,7 @@ from autogpt_local_executor.daemon import (
     DaemonPreflightError,
     NoSignInError,
     ShimDaemon,
+    TokenRefreshUnavailableError,
 )
 from autogpt_local_executor.local_state import (
     CONNECTED,
@@ -2892,6 +2894,404 @@ async def test_a_refresh_of_the_sign_in_that_is_under_way_holds_the_stop(
         await asyncio.gather(run, *([refreshing] if refreshing else []), return_exceptions=True)
         await daemon._shutdown_children()
         machine.state.close("stopped")
+
+
+# What the keychain holds once a refresh of the sign-in has been answered.
+REFRESHED = "what a refresh stored"
+# What the daemon's log says while its end waits for such an answer, and
+# when it stops waiting.
+WAITS_FOR_THE_ANSWER = "once the sign-in's refresh has been answered"
+STOPS_WITHOUT_IT = "stopping without it"
+
+
+class _Keychain:
+    """The keychain's stand-in: the sign-in it holds, which a refresh
+    replaces."""
+
+    def __init__(self) -> None:
+        self.holds = SIGNED_IN_WITH
+
+    async def get_access_token(self) -> str:
+        return self.holds
+
+
+class _Exchange:
+    """The platform's end of a refresh of the sign-in: each one sent is
+    counted, and is answered when the test says, with a sign-in that the
+    daemon's store then holds."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.sent, self.answered = asyncio.Event(), asyncio.Event()
+        self.times = 0
+        exchange = self
+
+        class Flow:
+            def __init__(self, _config: object, store: Any) -> None:
+                self.store = store
+
+            async def refresh_token(self) -> None:
+                exchange.times += 1
+                exchange.sent.set()
+                await exchange.answered.wait()
+                self.store.holds = REFRESHED
+
+        monkeypatch.setattr(auth, "OAuthFlow", Flow)
+
+
+def _decides_to_stop(stop: str) -> Asked:
+    """What the daemon finds asked of it, for a stop it says yes to."""
+    if stop == "asked for":
+        return Asked(paused=False, stop=True)
+    ask = local_state.IdleStop(quiet=0.0, by=time.time() + 60, id="an-ask")
+    return Asked(paused=False, stop=False, if_idle=ask)
+
+
+STOPS = ["asked for if nothing is using this computer", "asked for"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", STOPS)
+@pytest.mark.parametrize("whose", ["the machine's own", "a chat's"])
+async def test_a_refresh_asked_for_in_the_step_that_decides_to_stop_sends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, whose: str, stop: str
+) -> None:
+    """A connection was refused (401) in the turn of the loop before the
+    daemon looked at what is under way. The refresh is asked for and its
+    task has not run, so it holds no lock, and the daemon says yes to a
+    stop asked for if nothing is using this computer. Begun now, its
+    request would be on its way when the process ends, and the platform
+    replaces the refresh token as it answers: it sends nothing. Its caller
+    is told to try again, and not that the sign-in was refused, which
+    would sign this computer out."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    exchange = _Exchange(monkeypatch)
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    refreshing: asyncio.Future[str | None] | None = None
+    try:
+        await daemon._start_child_session(_a_chat(tmp_path))
+        refreshes = daemon._child_sessions["session-1"].daemon if whose == "a chat's" else daemon
+        refreshing = asyncio.ensure_future(
+            refreshes._get_access_token(refresh_on_fail=True, rejected_token=SIGNED_IN_WITH)
+        )
+        # One turn: the refresh is asked for, and its own task has not run.
+        await asyncio.sleep(0)
+        assert daemon._refreshes and not daemon._token_refresh_lock.locked()
+        assert exchange.times == 0
+
+        await daemon._do_as_asked(machine.state, _decides_to_stop(stop))
+
+        # Nothing held the stop.
+        assert run.cancelling() and daemon._ending
+        assert daemon._stopping_idle == (stop != "asked for")
+        await _until(lambda: refreshing.done() or exchange.times > 0, "the refresh ended")
+        assert exchange.times == 0, "sent under a daemon that is stopping"
+        with pytest.raises(TokenRefreshUnavailableError):
+            await refreshing
+    finally:
+        exchange.answered.set()
+        run.cancel()
+        await asyncio.gather(run, *([refreshing] if refreshing else []), return_exceptions=True)
+        await daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", STOPS)
+async def test_a_refresh_a_chat_asks_for_once_the_daemon_has_decided_to_stop_sends_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """The stop takes a while to reach the chats: the machine's session
+    closes first. A chat's connection that is refused (401) in between asks
+    for a refresh under a daemon that is on its way out, which the stop
+    would cut off with its request sent."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    exchange = _Exchange(monkeypatch)
+
+    async def parked_run(_child: ShimDaemon) -> None:
+        await asyncio.Future()
+
+    monkeypatch.setattr(ShimDaemon, "run", parked_run)
+    run = daemon._run_task = asyncio.ensure_future(asyncio.sleep(3600))
+    refreshing: asyncio.Future[str | None] | None = None
+    try:
+        await daemon._start_child_session(_a_chat(tmp_path))
+        open_chat = daemon._child_sessions["session-1"]
+
+        await daemon._do_as_asked(machine.state, _decides_to_stop(stop))
+
+        # Before anything of the stop has run: the chat is still open.
+        assert run.cancelling() and not open_chat.task.cancelling()
+        refreshing = asyncio.ensure_future(
+            open_chat.daemon._get_access_token(refresh_on_fail=True, rejected_token=SIGNED_IN_WITH)
+        )
+        await _until(lambda: refreshing.done() or exchange.times > 0, "the refresh ended")
+        assert exchange.times == 0, "sent under a daemon that is stopping"
+        with pytest.raises(TokenRefreshUnavailableError):
+            await refreshing
+    finally:
+        exchange.answered.set()
+        run.cancel()
+        await asyncio.gather(run, *([refreshing] if refreshing else []), return_exceptions=True)
+        await daemon._shutdown_children()
+        machine.state.close("stopped")
+
+
+class _Start:
+    """`start` as the command runs it, to its end: with a keychain the
+    machine's daemon signs in from, that daemon for the test to reach, and
+    chats that connect to nothing."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.config = _config(tmp_path)
+        self.where = local_state.folder(self.config)
+        self.keychain = _Keychain()
+        self.platform = _Platform(monkeypatch)
+        self.daemons: list[ShimDaemon] = []
+        self.task: asyncio.Future[int] | None = None
+        run, start = ShimDaemon.run, self
+
+        async def run_the_machines(daemon: ShimDaemon) -> None:
+            if daemon._machine_daemon is not None:
+                await asyncio.Future()
+            start.daemons.append(daemon)
+            await run(daemon)
+
+        def audit(config: ShimConfig) -> AuditWriter:
+            return AuditWriter(config.audit_log_path, b"a" * 32, machine_id="machine-1")
+
+        monkeypatch.setattr(ShimDaemon, "run", run_the_machines)
+        monkeypatch.setattr(ShimDaemon, "_build_audit_writer", staticmethod(audit))
+        monkeypatch.setattr(
+            "autogpt_local_executor.auth.KeychainTokenStore", lambda _config: self.keychain
+        )
+        # In whichever way this one is run: a test that means one sets it.
+        monkeypatch.delenv("AUTOGPT_SHIM_SUPERVISOR", raising=False)
+
+    async def connected(self) -> ShimDaemon:
+        self.task = asyncio.ensure_future(cli._cmd_start(self.config))
+        await self.platform.connected(1)
+        [daemon] = self.daemons
+        return daemon
+
+    async def refreshing(self, whose: str, tmp_path: Path) -> asyncio.Future[str | None]:
+        """A refresh of the sign-in that is under way when this returns,
+        for a connection of the machine's own or of a chat's."""
+        [daemon] = self.daemons
+        refreshes = daemon
+        if whose == "a chat's":
+            await daemon._start_child_session(_a_chat(tmp_path))
+            refreshes = daemon._child_sessions["session-1"].daemon
+        return asyncio.ensure_future(
+            refreshes._get_access_token(refresh_on_fail=True, rejected_token=SIGNED_IN_WITH)
+        )
+
+    def stop(self, how: str) -> None:
+        assert self.task is not None
+        if how == "asked for through its folder":
+            local_state.ask_to_stop(self.where, os.getpid())
+        else:
+            # What `start` has SIGTERM do, and what Ctrl+C does: no signal
+            # is sent here, since Windows has none to send.
+            self.task.cancel()
+
+    async def end(self, *others: asyncio.Future[Any] | None) -> None:
+        """What the loop does as it closes behind `start`: cancel whatever
+        is left."""
+        left = [refresh for daemon in self.daemons for refresh in daemon._refreshes]
+        left += [task for task in (*others, self.task) if task is not None]
+        for task in left:
+            task.cancel()
+        await asyncio.gather(*left, return_exceptions=True)
+
+
+HOW_IT_IS_STOPPED = ["asked for through its folder", "its service manager's signal"]
+# How long the daemon's end waits for a refresh, by what is stopping it.
+REFRESH_END_TIMES = (
+    "REFRESH_END_SECONDS",
+    "LAUNCHD_REFRESH_END_SECONDS",
+    "ASKED_REFRESH_END_SECONDS",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", HOW_IT_IS_STOPPED)
+@pytest.mark.parametrize("whose", ["the machine's own", "a chat's"])
+async def test_a_stop_waits_for_the_answer_to_a_refresh_of_the_sign_in(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    whose: str,
+    how: str,
+) -> None:
+    """The refresh token has been sent and the answer hasn't come when the
+    daemon is stopped: by the tray program, through the state's folder, or
+    by its service manager's signal. The platform may have replaced the
+    token already, and only the answer holds the new sign-in. The task
+    that waits for it is cancelled when `start` returns and the loop
+    closes, so `start` does not return before the answer has come and is
+    stored: the next start then finds a sign-in that is good."""
+    caplog.set_level(logging.INFO, logger=daemon_module.logger.name)
+    start = _Start(tmp_path, monkeypatch)
+    exchange = _Exchange(monkeypatch)
+    # However long the wait may be: a test run that stalls must not use it up.
+    for seconds in REFRESH_END_TIMES:
+        monkeypatch.setattr(daemon_module, seconds, 3600.0)
+    write = local_state.write_file
+    held_at_the_last_word: list[str] = []
+
+    def notes_the_last_word(path: Path, data: bytes) -> None:
+        if path.name == "status.json" and b'"stopped"' in data:
+            held_at_the_last_word.append(start.keychain.holds)
+        write(path, data)
+
+    monkeypatch.setattr(local_state, "write_file", notes_the_last_word)
+    refreshing: asyncio.Future[str | None] | None = None
+    try:
+        await start.connected()
+        refreshing = await start.refreshing(whose, tmp_path)
+        await asyncio.wait_for(exchange.sent.wait(), timeout=30)
+        running = start.task
+        assert running is not None
+
+        start.stop(how)
+
+        await _until(
+            lambda: running.done() or WAITS_FOR_THE_ANSWER in caplog.text,
+            "the daemon stopped, or said that it waits for the answer",
+        )
+        assert not running.done(), "`start` returned with the answer still on its way"
+        assert start.keychain.holds == SIGNED_IN_WITH and held_at_the_last_word == []
+
+        exchange.answered.set()
+
+        assert await asyncio.wait_for(running, timeout=30) == 0
+        assert exchange.times == 1 and STOPS_WITHOUT_IT not in caplog.text
+        assert await asyncio.wait_for(refreshing, timeout=30) == REFRESHED
+    finally:
+        await start.end(refreshing)
+
+    # Stored by the time the daemon said that it had stopped, which is
+    # what whatever waits for it goes by.
+    assert start.keychain.holds == REFRESHED and held_at_the_last_word == [REFRESHED]
+    last = local_state.read(start.where)
+    assert last is not None and (last.phase, last.why, last.live) == (STOPPED, "stopped", False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("how", "supervisor", "bound"),
+    [
+        ("asked for through its folder", None, "ASKED_REFRESH_END_SECONDS"),
+        ("its service manager's signal", None, "REFRESH_END_SECONDS"),
+        ("its service manager's signal", "systemd", "REFRESH_END_SECONDS"),
+        ("its service manager's signal", "launchd", "LAUNCHD_REFRESH_END_SECONDS"),
+    ],
+)
+async def test_a_refresh_that_is_never_answered_holds_a_stop_only_for_its_time(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    how: str,
+    supervisor: str | None,
+    bound: str,
+) -> None:
+    """A platform that took the request and went quiet must not keep this
+    computer's connection from stopping. The wait has the time an exchange
+    may take, and less where whatever stops the daemon ends its process
+    sooner: launchd, and the tray program, which asks through the state's
+    folder. Past it the daemon stops, as it did without the wait."""
+    caplog.set_level(logging.INFO, logger=daemon_module.logger.name)
+    start = _Start(tmp_path, monkeypatch)
+    exchange = _Exchange(monkeypatch)
+    if supervisor is not None:
+        monkeypatch.setenv("AUTOGPT_SHIM_SUPERVISOR", supervisor)
+    # Only the time that is this stop's is short: with another's, the stop
+    # would be held for an hour.
+    for seconds in REFRESH_END_TIMES:
+        monkeypatch.setattr(daemon_module, seconds, 0.05 if seconds == bound else 3600.0)
+    refreshing: asyncio.Future[str | None] | None = None
+    try:
+        await start.connected()
+        refreshing = await start.refreshing("the machine's own", tmp_path)
+        await asyncio.wait_for(exchange.sent.wait(), timeout=30)
+        running = start.task
+        assert running is not None
+
+        start.stop(how)
+
+        assert await asyncio.wait_for(running, timeout=30) == 0
+        # It waited, for its time and no longer, and said what that may cost.
+        assert WAITS_FOR_THE_ANSWER in caplog.text
+        assert f"not answered within 0.05 s; {STOPS_WITHOUT_IT}" in caplog.text
+        assert "`autogpt-shim auth` then has to be run again" in caplog.text
+        assert exchange.times == 1 and not refreshing.done()
+        assert start.keychain.holds == SIGNED_IN_WITH
+    finally:
+        await start.end(refreshing)
+
+    last = local_state.read(start.where)
+    assert last is not None and (last.phase, last.why, last.live) == (STOPPED, "stopped", False)
+
+
+@pytest.mark.asyncio
+async def test_a_stop_with_no_refresh_under_way_waits_for_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """One that was answered before the stop came is nothing to wait for."""
+    caplog.set_level(logging.INFO, logger=daemon_module.logger.name)
+    start = _Start(tmp_path, monkeypatch)
+    exchange = _Exchange(monkeypatch)
+    exchange.answered.set()
+    refreshing: asyncio.Future[str | None] | None = None
+    try:
+        daemon = await start.connected()
+        refreshing = await start.refreshing("the machine's own", tmp_path)
+        assert await asyncio.wait_for(refreshing, timeout=30) == REFRESHED
+        assert not daemon._refreshes
+        running = start.task
+        assert running is not None
+
+        start.stop("asked for through its folder")
+
+        assert await asyncio.wait_for(running, timeout=30) == 0
+        assert WAITS_FOR_THE_ANSWER not in caplog.text
+    finally:
+        await start.end(refreshing)
+
+
+def test_the_wait_for_a_refresh_fits_inside_what_ends_the_daemons_process() -> None:
+    """Each of them ends the process the hard way when its time is up, and
+    the answer is lost then just the same: the wait has to be over first,
+    with time left for the rest of the stop. The service managers' times
+    are their defaults, which stand for as long as the entries `install`
+    writes name no other."""
+    from autogpt_local_executor.tray import app
+
+    templates = Path(daemon_module.__file__).parent / "templates"
+    unit = (templates / "systemd.service.template").read_text(encoding="utf-8")
+    agent = (templates / "launchd.plist.template").read_text(encoding="utf-8")
+
+    # A terminal, and systemd (TimeoutStopSec, 90 s): an exchange's whole time.
+    assert daemon_module.REFRESH_END_SECONDS == auth.EXCHANGE_SECONDS
+    assert "TimeoutStopSec" not in unit and daemon_module.REFRESH_END_SECONDS < 90
+    # launchd (ExitTimeOut, 20 s).
+    assert "ExitTimeOut" not in agent and daemon_module.LAUNCHD_REFRESH_END_SECONDS < 20
+    # The tray program, from its first ask, which the daemon sees a tick later.
+    asked = local_state.TICK_SECONDS + daemon_module.ASKED_REFRESH_END_SECONDS
+    assert asked < app.STOP_SECONDS
+    # And never longer than where nothing ends the process.
+    assert (
+        daemon_module.ASKED_REFRESH_END_SECONDS
+        < daemon_module.LAUNCHD_REFRESH_END_SECONDS
+        < daemon_module.REFRESH_END_SECONDS
+    )
 
 
 # ── The command line ─────────────────────────────────────────────────────────
