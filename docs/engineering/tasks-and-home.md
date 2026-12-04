@@ -155,8 +155,12 @@ email the limit drops is not sent later, and its tasks stay on Home.
 - **Which tasks.** A candidate is `NEEDS_YOU`, or `DONE` with a result not
   seen on Home since it came, in a chat that is not archived, not skipped on
   Home since it entered its state, entered within `TASK_EMAIL_LOOKBACK_HOURS`
-  (48). A state is entered at the task's latest `status_changed` event, or its
-  creation; a skip, a seen mark or any other write does not move it.
+  (48). A state is entered at the task's latest `status_changed` or
+  `needs_you` event, or its creation. Level 1 logs `needs_you` when a task
+  starts needing the person and again each time it waits on something else
+  (a second approval, a question after an approval), so a new ask has its own
+  quiet period and lookback, and a skip on Home covers only the ask it saw. A
+  seen mark or any other write does not move it.
 - **Per account.** An account is due once its newest candidate entered its
   state `TASK_EMAIL_QUIET_SECS` (10 minutes) ago, or its oldest one has waited
   `TASK_EMAIL_MAX_WAIT_SECS` (30 minutes) past that; every candidate of the

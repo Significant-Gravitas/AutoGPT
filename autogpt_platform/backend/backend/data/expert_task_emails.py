@@ -5,10 +5,13 @@ A task is a candidate when it needs the person, or finished with a result they
 have not seen on Home, in a chat that is not archived, not skipped on Home
 since it entered that state, and no ``email_sent`` event since it entered the
 state names the state. A state is entered at the task's latest
-``status_changed`` event, or its creation; a skip, a seen mark or any other
-write does not move it. The state key is status plus what the task waits on,
-or plus the result's summary, as a fingerprint worked out in the query, so the
-reader and the writer of ``email_sent`` can never disagree on it.
+``status_changed`` or ``needs_you`` event, or its creation: level 1 logs
+``needs_you`` when a task starts needing the person and again each time it
+waits on something else, so a new ask has its own date and its own quiet
+period, lookback and skip. A seen mark or any other write does not move it.
+The state key is status plus what the task waits on, or plus the result's
+summary, as a fingerprint worked out in the query, so the reader and the
+writer of ``email_sent`` can never disagree on it.
 
 An account is due when its newest candidate entered its state a quiet period
 ago, or its oldest one has waited past the quiet period plus the longest wait:
@@ -30,7 +33,9 @@ from backend.data.expert_task_models import ExpertTaskResult
 from backend.util.json import SafeJson
 
 EMAIL_SENT = "email_sent"
-STATUS_CHANGED = "status_changed"
+# The events a task enters a state with: a new status, or a new ask while it
+# needs the person (level 1 logs ``needs_you`` with each).
+_ENTERED = "('status_changed', 'needs_you')"
 
 _AT = "::timestamptz AT TIME ZONE 'UTC'"
 _STATE_KEY = """md5(t.status::text || ':' || CASE WHEN t.status = 'NEEDS_YOU'
@@ -51,7 +56,7 @@ CROSS JOIN LATERAL (
   SELECT coalesce(max(c."createdAt"), t."createdAt") AS at,
     coalesce(max(c.seq), 0) AS seq
   FROM {{schema_prefix}}"ExpertTaskEvent" c
-  WHERE c."taskId" = t.id AND c.kind = '{STATUS_CHANGED}'
+  WHERE c."taskId" = t.id AND c.kind IN {_ENTERED}
 ) entry
 WHERE t.status IN ('NEEDS_YOU', 'DONE')
   AND t."updatedAt" > ($1{_AT}) AND entry.at > ($1{_AT})

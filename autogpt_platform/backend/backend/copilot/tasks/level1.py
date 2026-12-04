@@ -14,7 +14,9 @@ Rules, first match wins (DESIGN section 4):
 8. otherwise WORKING ("is it finished?" is level 2's to answer).
 
 With nothing new in the chat, nothing changes: a second run of the same turn
-writes nothing. Steps take the Expert's to-do ticks forward only.
+writes nothing. Steps take the Expert's to-do ticks forward only. Entering a
+status logs ``status_changed``; a task that needs the person and now waits on
+something else logs ``needs_you`` again, so the new ask has a date too.
 """
 
 from collections.abc import Sequence
@@ -189,7 +191,7 @@ def _status_events(
     now: datetime,
 ) -> list[ExpertTaskEventDraft]:
     if decision.status == facts.status:
-        return []
+        return _new_ask_events(facts, decision, turn_id)
     fields["status"] = decision.status
     if decision.status in _CLOSED:
         fields["finished_at"] = now
@@ -208,6 +210,17 @@ def _status_events(
     if entered is not None:
         events.append(_event(entered, turn_id, waiting_on=decision.waiting_on))
     return events
+
+
+def _new_ask_events(
+    facts: TaskFacts, decision: Level1Decision, turn_id: str | None
+) -> list[ExpertTaskEventDraft]:
+    """A task that still needs the person, now for something else, is logged
+    as needing them again: the event dates the new ask, as entering the
+    status dates the first one."""
+    if decision.status != S.NEEDS_YOU or decision.waiting_on == facts.waiting_on:
+        return []
+    return [_event("needs_you", turn_id, waiting_on=decision.waiting_on)]
 
 
 def _result(before: ExpertTaskResult | None, rows: RowFacts) -> ExpertTaskResult | None:

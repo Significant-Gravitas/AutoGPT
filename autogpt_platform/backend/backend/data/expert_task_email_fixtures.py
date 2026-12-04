@@ -75,6 +75,23 @@ async def enter(
     )
 
 
+async def ask_again(task_id: str, user_id: str, waiting_on: str) -> None:
+    """A task that needs the person, now for something else, written as
+    level 1 writes it: no new status, a ``needs_you`` event, now."""
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    if task is None:
+        raise ValueError(f"No task {task_id}")
+    await expert_tasks.update_expert_task(
+        task_id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(waiting_on=waiting_on),
+        events=[
+            ExpertTaskEventDraft(kind="needs_you", data={"waiting_on": waiting_on})
+        ],
+    )
+
+
 async def move_back(task_id: str, at: datetime) -> None:
     """Date the task and every event of it at *at*."""
     await ExpertTask.prisma().update(

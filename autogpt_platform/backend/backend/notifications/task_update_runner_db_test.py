@@ -10,6 +10,9 @@ import pytest_asyncio
 from prisma.enums import ExpertTaskStatus, NotificationType
 from prisma.models import ChatMessage
 
+from backend.copilot.tasks.facts import RowFacts, TaskFacts
+from backend.copilot.tasks.level1 import derive, task_changes
+from backend.data import expert_tasks
 from backend.data.expert_task_email_fixtures import enter, move_back, task_in
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
 from backend.data.expert_task_models import ExpertTaskResult
@@ -142,6 +145,82 @@ async def test_tasks_due_minutes_apart_go_out_in_one_email(user_id, queued):
 
     [email] = _emails(queued)
     assert [t.title for t in email.data.tasks] == ["A", "B"]
+
+
+async def _keeper_finds_approvals_waiting(
+    task_id: str, user_id: str, waiting: int
+) -> None:
+    """The keeper's write after a turn that parked another approval on the
+    task, through level 1 as the keeper makes it."""
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    facts = TaskFacts(
+        outcome="completed",
+        paused=False,
+        archived=False,
+        question_open=False,
+        waiting_approvals=waiting,
+        scheduled=False,
+        status=task.status,
+        steps=task.steps,
+        result=task.result,
+        waiting_on=task.waiting_on,
+        rows=RowFacts(fresh=True),
+    )
+    decision = derive(facts)
+    assert decision is not None
+    changes, events = task_changes(
+        facts,
+        decision,
+        turn_id="turn-2",
+        last_sequence=task.last_sequence + 1,
+        now=datetime.now(UTC),
+    )
+    assert await expert_tasks.update_expert_task(
+        task_id,
+        user_id,
+        expected_version=task.version,
+        changes=changes,
+        events=events,
+    )
+
+
+async def test_another_approval_on_a_told_task_waits_its_own_quiet_period(
+    user_id, queued
+):
+    """Approvals parked minutes apart on a task already emailed are not one
+    email each: each new ask is a state entered then, and the account waits
+    for its newest state, a task that started waiting meanwhile included."""
+    first = await _task(
+        user_id,
+        S.NEEDS_YOU,
+        title="First",
+        waiting_on="Your OK on 1 action",
+        entered_minutes_ago=60,
+    )
+    assert await _send(user_id) is True
+    second = await _task(
+        user_id,
+        S.NEEDS_YOU,
+        title="Second",
+        waiting_on="Your answer",
+        entered_minutes_ago=1,
+        origin_ref="call-2",
+    )
+
+    await _keeper_finds_approvals_waiting(first, user_id, 2)
+    assert await _send(user_id, datetime.now(UTC)) is False
+    await _keeper_finds_approvals_waiting(first, user_id, 3)
+    later = datetime.now(UTC)
+    assert await _send(user_id, later) is False
+
+    assert await _send(user_id, later + timedelta(minutes=11)) is True
+    assert await _send(user_id, later + timedelta(minutes=12)) is False
+    emails = _emails(queued)
+    assert len(emails) == 2
+    assert set(emails[1].data.task_ids) == {first, second}
+    told = {t.title: t.waiting_on for t in emails[1].data.tasks}
+    assert told == {"First": "Your OK on 3 actions", "Second": "Your answer"}
 
 
 async def test_several_tasks_go_in_one_email_most_urgent_first(user_id, queued):

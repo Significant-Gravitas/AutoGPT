@@ -12,7 +12,13 @@ from prisma.enums import ExpertTaskStatus
 from prisma.models import ChatMessage, ChatSession, ExpertTask, ExpertTaskEvent
 
 from backend.data import expert_task_emails, expert_tasks
-from backend.data.expert_task_email_fixtures import enter, move_back, task_in, window
+from backend.data.expert_task_email_fixtures import (
+    ask_again,
+    enter,
+    move_back,
+    task_in,
+    window,
+)
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
 from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskResult
 
@@ -28,8 +34,10 @@ async def user_id() -> AsyncIterator[str]:
         yield created
 
 
-async def _task(user_id: str, status: ExpertTaskStatus, **fields) -> str:
-    return await task_in(user_id, status, now=_NOW, **fields)
+async def _task(
+    user_id: str, status: ExpertTaskStatus, *, now: datetime = _NOW, **fields
+) -> str:
+    return await task_in(user_id, status, now=now, **fields)
 
 
 async def _due(user_id: str, now: datetime = _NOW):
@@ -200,19 +208,71 @@ async def test_an_emailed_state_is_not_due_until_it_changes(user_id):
     assert events[-1].kind == "email_sent"
     assert events[-1].data == {"state_key": due.state_key, "status": "NEEDS_YOU"}
 
-    task = await expert_tasks.get_expert_task(task_id, user_id)
-    assert task is not None
-    await expert_tasks.update_expert_task(
-        task_id,
-        user_id,
-        expected_version=task.version,
-        changes=ExpertTaskChanges(waiting_on="The refund amount and the order"),
-        events=[],
-    )
+    await ask_again(task_id, user_id, "The refund amount and the order")
+    asked = datetime.now(UTC)
 
-    [again] = await _due(user_id)
+    assert await _due(user_id, asked) == []
+    [again] = await _due(user_id, asked + timedelta(minutes=11))
     assert again.task_id == task_id
     assert again.state_key != due.state_key
+
+
+async def test_a_new_ask_waits_out_its_own_quiet_period_and_holds_the_account(
+    user_id,
+):
+    """A told task now waiting on something else is a state entered now: it
+    does not make the account due through the longest wait, and it waits for
+    a task that entered its state a minute ago, then both go in one email."""
+    told = await _task(
+        user_id,
+        S.NEEDS_YOU,
+        waiting_on="Your OK on 1 action",
+        entered_minutes_ago=60,
+    )
+    await _record(user_id, await _due(user_id))
+    settling = await _task(
+        user_id,
+        S.NEEDS_YOU,
+        waiting_on="Your answer",
+        entered_minutes_ago=1,
+        origin_ref="call-2",
+        now=datetime.now(UTC),
+    )
+
+    await ask_again(told, user_id, "Your OK on 2 actions")
+    asked = datetime.now(UTC)
+
+    assert await _due(user_id, asked) == []
+    assert await _due(user_id, asked + timedelta(minutes=5)) == []
+    due = await _due(user_id, asked + timedelta(minutes=11))
+    assert {d.task_id for d in due} == {told, settling}
+
+
+@pytest.mark.parametrize("since", ["skipped", "before the lookback"])
+async def test_a_new_ask_is_due_though_the_one_before_was_skipped_or_old(
+    user_id, since
+):
+    """Home's skip and the lookback cover the ask they saw; a new approval or
+    question on the same task is news, and only this email tells it."""
+    entered = 60 if since == "skipped" else 60 * 49
+    task_id = await _task(
+        user_id,
+        S.NEEDS_YOU,
+        waiting_on="Your OK on 1 action",
+        entered_minutes_ago=entered,
+    )
+    if since == "skipped":
+        skipped = datetime.now(UTC) - timedelta(minutes=30)
+        await ExpertTask.prisma().update(
+            where={"id": task_id}, data={"skippedAt": skipped}
+        )
+
+    await ask_again(task_id, user_id, "Your OK on 2 actions")
+    asked = datetime.now(UTC)
+
+    assert await _due(user_id, asked) == []
+    [due] = await _due(user_id, asked + timedelta(minutes=11))
+    assert (due.task_id, due.waiting_on) == (task_id, "Your OK on 2 actions")
 
 
 async def test_a_state_left_and_entered_again_is_due_again(user_id):
