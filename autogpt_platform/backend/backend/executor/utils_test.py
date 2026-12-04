@@ -363,6 +363,7 @@ def test_merge_execution_input():
     "linked_pin,conflicting_default,expected",
     [
         ("input_#_a", "input_#_a_$_0", {"a": 42}),
+        ("input_#_a_$_0", "input_#_a", {"a": [42]}),
         ("input_#_a", "input_#_a_#_b", {"a": 42}),
         ("input_#_a_#_b", "input_#_a", {"a": {"b": 42}}),
     ],
