@@ -4,6 +4,8 @@ from logging import getLogger
 from typing import Any
 from urllib.parse import quote, urlencode
 
+from pydantic import ValidationError
+
 from backend.sdk import BaseModel, Credentials, Requests
 
 logger = getLogger(__name__)
@@ -1102,17 +1104,37 @@ async def list_webhook_payloads(
         headers={"Authorization": credentials.auth_header()},
     )
     try:
-        logger.info(f"Response: {response.json()}")
-        return ListWebhookPayloadsResponse(
-            payloads=response.json().get("payloads", []),
-            cursor=response.json().get("cursor"),
-            might_have_more=response.json().get("might_have_more") == "True",
-            payloadFormat=response.json().get("payloadFormat", "v0"),
+        data = response.json()
+        result = ListWebhookPayloadsResponse(
+            payloads=data.get("payloads", []),
+            cursor=data.get("cursor"),
+            might_have_more=data.get("might_have_more") == "True",
+            payloadFormat=data.get("payloadFormat", "v0"),
         )
+        logger.info(
+            "Retrieved Airtable webhook payloads for base_id=%s webhook_id=%s "
+            "(payload_count=%d, has_cursor=%s, might_have_more=%s)",
+            base_id,
+            webhook_id,
+            len(result.payloads),
+            result.cursor is not None,
+            result.might_have_more,
+        )
+        return result
+    except ValidationError as e:
+        error_details = "; ".join(
+            f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
+            for err in e.errors(include_input=False)
+        )
+        raise ValueError(
+            f"Failed to validate webhook payloads response for webhook {webhook_id}: "
+            f"{error_details}"
+        ) from None
     except Exception as e:
         raise ValueError(
-            f"Failed to validate webhook payloads response: {e}\nResponse: {response.json()}"
-        )
+            f"Failed to validate webhook payloads response for webhook {webhook_id}: "
+            f"{type(e).__name__}"
+        ) from None
 
 
 class OAuthAuthorizeRequest(BaseModel):
