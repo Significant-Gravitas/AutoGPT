@@ -10,8 +10,9 @@ interface Props extends ChatTasksArgs {
 
 /** The chat's tasks for everything inside the transcript: the cards after
  *  their rows, the quotes above updates, and the approval queue, which
- *  leaves out what a card already asks. Mounted only while tasks are on, so
- *  with them off the chat makes no task request at all. */
+ *  leaves out what a card already asks. Always mounted, so the chat keeps
+ *  its place when the flag answers; while tasks are off it provides
+ *  nothing and asks for nothing. */
 export function ChatTasksProvider({ children, ...args }: Props) {
   const value = useChatTasksState(args);
   return <ChatTasksContext value={value}>{children}</ChatTasksContext>;

@@ -5,7 +5,7 @@ import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { CheckListIcon } from "@hugeicons/core-free-icons";
 import { ExpertTaskCardError } from "../../../ExpertTaskCard/components/ExpertTaskCardError/ExpertTaskCardError";
 import { ExpertTaskCardSkeleton } from "../../../ExpertTaskCard/components/ExpertTaskCardSkeleton/ExpertTaskCardSkeleton";
-import { useChatTasks } from "../../ChatTasksContext";
+import { useChatTasks, type ChatTasksValue } from "../../ChatTasksContext";
 import { useTaskActions } from "../../useTaskActions";
 import { PlacedCards } from "../PlacedCards/PlacedCards";
 
@@ -14,8 +14,11 @@ import { PlacedCards } from "../PlacedCards/PlacedCards";
  *  a task, the way to track it. */
 export function ChatTasksTrailer() {
   const tasks = useChatTasks();
+  return tasks ? <Trailer tasks={tasks} /> : null;
+}
+
+function Trailer({ tasks }: { tasks: ChatTasksValue }) {
   const actions = useTaskActions();
-  if (!tasks) return null;
   const { placement, awaitedTaskId, isError, error, canTrack } = tasks;
 
   return (

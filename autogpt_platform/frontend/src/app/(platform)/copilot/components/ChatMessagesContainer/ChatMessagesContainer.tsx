@@ -541,11 +541,8 @@ export function ChatMessagesContainer({
         expert={isLastAssistant ? expertIdentity : undefined}
       />
     );
-    return tasksOn ? (
-      <TaskRowFrame rowId={message.id}>{row}</TaskRowFrame>
-    ) : (
-      row
-    );
+    // Renders the row alone while tasks are off.
+    return <TaskRowFrame rowId={message.id}>{row}</TaskRowFrame>;
   }
 
   const thread = (
@@ -611,7 +608,7 @@ export function ChatMessagesContainer({
               jumpRef={jumpRef}
             />
           )}
-          {tasksOn && <ChatTasksTrailer />}
+          <ChatTasksTrailer />
           {showPendingSend && pendingSend && (
             <PendingUploadMessage
               pendingSend={pendingSend}
@@ -709,27 +706,24 @@ export function ChatMessagesContainer({
   // instead of in each host. Read-only viewers receive saved answers only.
   return (
     <PendingAnswerContexts messages={allMessages} readOnly={readOnly}>
-      {tasksOn && sessionID ? (
-        <ChatTasksProvider
-          sessionId={sessionID}
-          rows={renderRows}
-          turnStats={turnStats}
-          chatRunning={
-            isTurnBusy ||
-            sessionChatStatus === "running" ||
-            sessionChatStatus === "queued"
-          }
-          jumpRef={jumpRef}
-          hasMore={!!hasMoreMessages}
-          isLoadingMore={!!isLoadingMore}
-          onLoadMore={onLoadMore}
-          compact={isCompact}
-        >
-          {thread}
-        </ChatTasksProvider>
-      ) : (
-        thread
-      )}
+      <ChatTasksProvider
+        enabled={tasksOn}
+        sessionId={sessionID ?? ""}
+        rows={renderRows}
+        turnStats={turnStats}
+        chatRunning={
+          isTurnBusy ||
+          sessionChatStatus === "running" ||
+          sessionChatStatus === "queued"
+        }
+        jumpRef={jumpRef}
+        hasMore={!!hasMoreMessages}
+        isLoadingMore={!!isLoadingMore}
+        onLoadMore={onLoadMore}
+        compact={isCompact}
+      >
+        {thread}
+      </ChatTasksProvider>
     </PendingAnswerContexts>
   );
 }

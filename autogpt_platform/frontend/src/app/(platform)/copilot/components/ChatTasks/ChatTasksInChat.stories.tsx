@@ -10,6 +10,8 @@ import {
 } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
 import type { ChatTasksResponse } from "@/app/api/__generated__/models/chatTasksResponse";
 import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pendingHumanReviewModel";
+import { TooltipProvider } from "@/components/atoms/Tooltip/BaseTooltip";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { Meta, StoryObj } from "@storybook/nextjs";
 import { fn } from "storybook/test";
 import { ChatMessagesContainer } from "../ChatMessagesContainer/ChatMessagesContainer";
@@ -34,18 +36,20 @@ interface Args {
 
 function Chat({ sessionId, rows }: Args) {
   return (
-    <CopilotChatActionsProvider onSend={fn()} onBackendTurn={fn()}>
-      <div className="flex h-screen flex-col bg-canvas">
-        <ChatMessagesContainer
-          messages={rows}
-          status="ready"
-          error={undefined}
-          isLoading={false}
-          isTurnSettling={false}
-          sessionID={sessionId}
-        />
-      </div>
-    </CopilotChatActionsProvider>
+    <TooltipProvider>
+      <CopilotChatActionsProvider onSend={fn()} onBackendTurn={fn()}>
+        <div className="flex h-screen flex-col bg-canvas">
+          <ChatMessagesContainer
+            messages={rows}
+            status="ready"
+            error={undefined}
+            isLoading={false}
+            isTurnSettling={false}
+            sessionID={sessionId}
+          />
+        </div>
+      </CopilotChatActionsProvider>
+    </TooltipProvider>
   );
 }
 
@@ -89,6 +93,11 @@ const meta = {
     },
   },
   args: { sessionId: MAX_CHAT, rows: MAX_ROWS },
+  // Flags are read once the signed-in user is known.
+  beforeEach() {
+    useAuthStore.setState({ hasLoadedUser: true, isUserLoading: false });
+    return () => useAuthStore.setState({ hasLoadedUser: false });
+  },
 } satisfies Meta<typeof Chat>;
 export default meta;
 

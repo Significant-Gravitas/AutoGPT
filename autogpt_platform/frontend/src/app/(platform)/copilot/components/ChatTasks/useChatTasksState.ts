@@ -1,6 +1,5 @@
 import type { MutableRefObject } from "react";
 import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
-import { useExpertMap } from "../../useExpertMap";
 import type { JumpToMessage } from "../ChatMessagesContainer/components/VirtualTranscript/useVirtualTranscript";
 import { getLatestTaskList } from "../TaskProgressBar/helpers";
 import type { ChatTasksValue } from "./ChatTasksContext";
@@ -12,8 +11,11 @@ import { isTypedRow, type ChatRow } from "./rowFacts";
 import { useChatTasksQuery } from "./useChatTasksQuery";
 import { useTaskHash } from "./useTaskHash";
 import { useTaskJump } from "./useTaskJump";
+import { useTaskTeam } from "./useTaskTeam";
 
 export interface ChatTasksArgs {
+  /** Tasks are on and the chat is the person's own. */
+  enabled: boolean;
   sessionId: string;
   /** Every row the chat has loaded, in order. */
   rows: ChatRow[];
@@ -27,10 +29,12 @@ export interface ChatTasksArgs {
   compact: boolean;
 }
 
-export function useChatTasksState(args: ChatTasksArgs): ChatTasksValue {
-  const { sessionId, rows, turnStats, chatRunning, hasMore } = args;
-  const query = useChatTasksQuery({ sessionId, enabled: true, chatRunning });
-  const { expertsById, activeExperts } = useExpertMap();
+/** The chat's tasks for its cards and quotes; null while tasks are off,
+ *  which asks for nothing. */
+export function useChatTasksState(args: ChatTasksArgs): ChatTasksValue | null {
+  const { enabled, sessionId, rows, turnStats, chatRunning, hasMore } = args;
+  const query = useChatTasksQuery({ sessionId, enabled, chatRunning });
+  const { roster, team } = useTaskTeam(enabled);
   const { tasks, pointers } = query;
 
   const placement = placeTasks({
@@ -44,6 +48,7 @@ export function useChatTasksState(args: ChatTasksArgs): ChatTasksValue {
   const quotes = quoteUpdates({ rows, sessionId, tasks, turnStats });
   const jump = useTaskJump({ ...args, placement });
   const awaitedTaskId = useTaskHash({
+    enabled,
     sessionId,
     isLoaded: query.isLoaded && rows.length > 0,
     views: [...tasks, ...pointers],
@@ -54,13 +59,14 @@ export function useChatTasksState(args: ChatTasksArgs): ChatTasksValue {
   const liveTask = chatRunning ? openTasks.at(-1) : undefined;
   const todos = liveTask ? getLatestTaskList(lastAnswer(rows)) : [];
 
+  if (!enabled) return null;
   return {
     sessionId,
     compact: args.compact,
     chatRunning,
     live: liveTask && todos.length > 0 ? { taskId: liveTask.id, todos } : null,
-    roster: expertsById,
-    team: activeExperts,
+    roster,
+    team,
     placement,
     quotes,
     onCards: approvalsOnCards(tasks, placement.shown, chatRunning),

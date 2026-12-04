@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 const HASH_RE = /^#task-(.+)$/;
 
 interface Args {
+  enabled: boolean;
   sessionId: string;
   isLoaded: boolean;
   views: TaskView[];
@@ -13,11 +14,18 @@ interface Args {
 /** `/copilot?sessionId=<chat>#task-<id>`, as Otto's email and Home link a
  *  task: once the chat's tasks are in, scroll to that card, once. Returns
  *  the task still being waited for, so the chat can show it loading. */
-export function useTaskHash({ sessionId, isLoaded, views, jump }: Args) {
+export function useTaskHash({
+  enabled,
+  sessionId,
+  isLoaded,
+  views,
+  jump,
+}: Args) {
   const [taskId, setTaskId] = useState<string | null>(null);
   const handled = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     function read() {
       setTaskId(readTaskHash());
       handled.current = null;
@@ -25,7 +33,7 @@ export function useTaskHash({ sessionId, isLoaded, views, jump }: Args) {
     read();
     window.addEventListener("hashchange", read);
     return () => window.removeEventListener("hashchange", read);
-  }, [sessionId]);
+  }, [enabled, sessionId]);
 
   useEffect(() => {
     if (!taskId || !isLoaded || handled.current === taskId) return;
