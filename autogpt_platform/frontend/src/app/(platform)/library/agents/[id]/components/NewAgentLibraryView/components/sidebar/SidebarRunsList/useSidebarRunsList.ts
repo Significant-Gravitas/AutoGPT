@@ -95,14 +95,17 @@ export function useSidebarRunsList({
     {
       request: getTenantRequestInit(organizationId, teamId),
       query: {
-        queryKey: getTeamScopedQueryKey(
-          getGetV1ListGraphExecutionsQueryKey(graphId, {
-            page: 1,
-            page_size: 20,
-          }),
-          organizationId,
-          teamId,
-        ),
+        // The organization and team come before the page, so a refresh of
+        // this workflow's runs in its organization and team, which names no
+        // page, still matches the list.
+        queryKey: [
+          ...getTeamScopedQueryKey(
+            getGetV1ListGraphExecutionsQueryKey(graphId),
+            organizationId,
+            teamId,
+          ),
+          { page: 1, page_size: 20 },
+        ],
         enabled: !!graphId,
         refetchOnWindowFocus: false,
         getNextPageParam: getPaginationNextPageNumber,
