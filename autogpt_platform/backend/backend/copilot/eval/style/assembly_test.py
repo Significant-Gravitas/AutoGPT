@@ -119,16 +119,26 @@ async def test_expert_suffix_is_the_production_rendering():
 async def test_user_prefix_is_the_production_first_turn_context():
     """``build_expert_context`` (DB-backed) and the pure renderers must emit
     the same workflow and teammate blocks, for an expert and for Otto."""
-    roster = _installed(roster_experts(), load_fixtures())
+    # Read in the chat's organization and team, where the roster is hired.
+    roster = [
+        expert.model_copy(update={"organization_id": "org-1", "team_id": "team-1"})
+        for expert in _installed(roster_experts(), load_fixtures())
+    ]
     max_ = next(e for e in roster if e.name == "Max")
     db = MagicMock()
     db.get_expert = AsyncMock(return_value=max_)
     db.list_experts = AsyncMock(return_value=roster)
+    db.resolve_private_expert_tenancy = AsyncMock(return_value=("org-1", "team-1"))
+    scope = {"organization_id": "org-1", "team_id": "team-1"}
     with (
         patch("backend.copilot.expert_context.experts_db", MagicMock(return_value=db)),
     ):
-        assert await build_expert_context("user", max_.id) == user_prefix(max_, roster)
-        assert await build_expert_context("user", None) == user_prefix(None, roster)
+        assert await build_expert_context("user", max_.id, **scope) == user_prefix(
+            max_, roster
+        )
+        assert await build_expert_context("user", None, **scope) == user_prefix(
+            None, roster
+        )
     assert "Lead Finder (Local Businesses)" in user_prefix(max_, roster)
     assert (
         "Maria" in user_prefix(max_, roster)
