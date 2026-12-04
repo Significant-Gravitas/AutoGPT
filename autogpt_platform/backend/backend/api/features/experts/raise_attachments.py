@@ -1,6 +1,7 @@
 """Validate and install raise-flow workflow/skill attachments."""
 
 import logging
+from collections.abc import Sequence
 
 import prisma.errors
 import prisma.models
@@ -62,6 +63,7 @@ class ResolvedSkill(BaseModel):
     attachment: RaiseAttachment
     name: str
     marketplace_slug: str | None = None
+    is_starter: bool = False
 
 
 class ResolvedRaiseAttachments(BaseModel):
@@ -70,7 +72,7 @@ class ResolvedRaiseAttachments(BaseModel):
 
     @property
     def skill_names(self) -> list[str]:
-        return [skill.name for skill in self.skills]
+        return list(dict.fromkeys(skill.name for skill in self.skills))
 
     @property
     def library_skill_names(self) -> list[str]:
@@ -78,9 +80,12 @@ class ResolvedRaiseAttachments(BaseModel):
 
 
 async def resolve_attachments(
-    user_id: str, attachments: list[RaiseAttachment]
+    user_id: str,
+    attachments: list[RaiseAttachment],
+    *,
+    starter_skill_slugs: Sequence[str] = (),
 ) -> ResolvedRaiseAttachments:
-    """Pre-check every attachment. Raises if any item is not attachable."""
+    """Validate explicit attachments and add live catalog picks for installation."""
     workflows: list[ResolvedWorkflow] = []
     skills: list[ResolvedSkill] = []
     seen: set[tuple[str, str, str]] = set()
@@ -93,6 +98,20 @@ async def resolve_attachments(
             workflows.append(await _resolve_workflow(user_id, attachment))
             continue
         skills.append(await _resolve_skill(user_id, attachment))
+    explicit_skill_names = {skill.name for skill in skills}
+    for slug in starter_skill_slugs:
+        if slug in explicit_skill_names:
+            continue
+        attachment = RaiseAttachment(kind="skill", source="marketplace", id=slug)
+        key = _dedupe_key(attachment)
+        if key in seen:
+            continue
+        seen.add(key)
+        skills.append(
+            ResolvedSkill(
+                attachment=attachment, name=slug, marketplace_slug=slug, is_starter=True
+            )
+        )
     return ResolvedRaiseAttachments(workflows=workflows, skills=skills)
 
 
@@ -112,7 +131,10 @@ async def install_marketplace_skills(
             continue
         try:
             await skill_db.install_marketplace_skill(
-                user_id, resolved.marketplace_slug, expert_id=expert_id
+                user_id,
+                resolved.marketplace_slug,
+                expert_id=expert_id,
+                count_install=not resolved.is_starter,
             )
         except NotFoundError:
             failed.append(_failure(resolved.attachment, "unavailable"))

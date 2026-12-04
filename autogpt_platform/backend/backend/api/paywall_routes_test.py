@@ -339,6 +339,8 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/email/mailerlite/webhook",
     "GET /api/email/unsubscribe",
     "POST /api/email/unsubscribe",
+    # A read-only preview of marketplace skills. Creating the expert checks the paywall.
+    "GET /api/experts/starter-skills",
     "GET /api/experts/templates",
     "GET /api/feature-flags",
     "GET /api/integrations/providers",

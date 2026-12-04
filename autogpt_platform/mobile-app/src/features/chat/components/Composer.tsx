@@ -31,7 +31,7 @@ export function Composer({
   onStop,
   isBusy,
   isDisabled,
-  placeholder = "Ask Otto anything",
+  placeholder = "Ask anything",
   onAttach,
   attachments = [],
   onRemoveAttachment,

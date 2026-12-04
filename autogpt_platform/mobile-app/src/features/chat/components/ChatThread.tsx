@@ -9,6 +9,7 @@ import type { SessionDetail } from "@/lib/api/chat";
 import { tapSend, tapStop } from "@/lib/haptics";
 import { createStyles, spacing, type } from "@/lib/theme";
 
+import { composerPlaceholder } from "../composerPlaceholder";
 import { groupTurns } from "../turns";
 import { useAttachments } from "../useAttachments";
 import { useChatThread } from "../useChatThread";
@@ -22,9 +23,11 @@ interface Props {
   detail: SessionDetail;
   /** The detail came from the cache, so the thread checks the server on mount. */
   isCached: boolean;
+  /** Who the chat is with; null until their name has loaded. */
+  recipientName: string | null;
 }
 
-export function ChatThread({ sessionID, detail, isCached }: Props) {
+export function ChatThread({ sessionID, detail, isCached, recipientName }: Props) {
   const {
     messages,
     status,
@@ -111,6 +114,7 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
           ) : null}
           {line ? <Text style={styles.error}>{line}</Text> : null}
           <Composer
+            placeholder={composerPlaceholder(recipientName)}
             onSend={handleSend}
             onStop={handleStop}
             isBusy={isBusy}

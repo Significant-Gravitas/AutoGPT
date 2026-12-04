@@ -8626,6 +8626,32 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/experts/starter-skills": {
+      "get": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "List Starter Skills",
+        "description": "Each area an expert can be created in, with the skills it starts with.",
+        "operationId": "list_expert_starter_skills",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": { "$ref": "#/components/schemas/AreaStarterSkills" },
+                  "type": "array",
+                  "title": "Response List Expert Starter Skills"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/experts/templates": {
       "get": {
         "tags": ["v2", "experts", "experts"],
@@ -22223,6 +22249,33 @@
         "required": ["answer", "documents", "success"],
         "title": "ApiResponse"
       },
+      "AreaStarterSkills": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "marketing",
+              "sales",
+              "finance",
+              "support",
+              "operations",
+              "research",
+              "content",
+              "development",
+              "general"
+            ],
+            "title": "Category"
+          },
+          "skills": {
+            "items": { "$ref": "#/components/schemas/MarketplaceSkill" },
+            "type": "array",
+            "title": "Skills"
+          }
+        },
+        "type": "object",
+        "required": ["category", "skills"],
+        "title": "AreaStarterSkills"
+      },
       "AssignPodRequest": {
         "properties": {
           "pod_id": {
@@ -25362,7 +25415,28 @@
             "type": "array",
             "maxItems": 20,
             "title": "Attachments"
-          }
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "marketing",
+                  "sales",
+                  "finance",
+                  "support",
+                  "operations",
+                  "research",
+                  "content",
+                  "development",
+                  "general"
+                ]
+              },
+              { "type": "null" }
+            ],
+            "title": "Category"
+          },
+          "kickoff": { "type": "boolean", "title": "Kickoff", "default": false }
         },
         "type": "object",
         "required": ["name"],
