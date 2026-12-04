@@ -2,15 +2,17 @@ import io
 import json
 import subprocess
 import sys
-from datetime import datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from backend.util import json as backend_json
 from backend.util import parquet_rows
 from backend.util.parquet_rows import MAX_PARQUET_CELLS, read_parquet_rows
 
@@ -144,6 +146,41 @@ def test_the_child_refuses_rows_it_runs_out_of_memory_encoding(
 
     assert parquet_rows._child_main() == parquet_rows._EXIT_TOO_LARGE
     assert stdout.getvalue() == b""
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        Decimal("1.10"),
+        Decimal("12"),
+        pd.Timedelta(seconds=1.5),
+        date(2026, 1, 2),
+        time(3, 4, 5, 6),
+        pd.Timestamp("2026-01-02T03:04:05.123456789"),
+        pd.Timestamp("2026-01-02T03:04:05.5", tz="Europe/Amsterdam"),
+        b"ab",
+    ],
+)
+def test_a_cell_value_takes_the_form_the_backends_json_gives_it(value: object):
+    assert parquet_rows._json_value(value) == json.loads(backend_json.dumps(value))
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [
+        (np.array([1, 2]), [1, 2]),
+        (
+            np.array(["2026-01-02T03:04:05.123456789"], dtype="datetime64[ns]"),
+            [pd.Timestamp("2026-01-02T03:04:05.123456789")],
+        ),
+        (pd.NaT, None),
+        (pd.Interval(0, 1), "(0, 1]"),
+    ],
+)
+def test_a_cell_value_the_backends_json_cannot_write_still_has_a_form(
+    value: object, expected: object
+):
+    assert parquet_rows._json_value(value) == expected
 
 
 def test_the_child_exits_without_interpreter_teardown():
