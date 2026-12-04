@@ -13,10 +13,11 @@ from fuzz.network import offline
 
 ROOT = Path(__file__).parent
 HARNESSES = sorted(path.stem.removeprefix("fuzz_") for path in ROOT.glob("fuzz_*.py"))
-# An optional name, then a quoted value of printable ASCII and \\, \" or \xNN
-# escapes, as libFuzzer's ParseDictionaryFile reads one.
+# An optional name, then a quoted value of printable ASCII other than " and \,
+# or the escapes \\, \" and \xNN, as libFuzzer's ParseDictionaryFile reads one.
+# A backslash can only start an escape, so the match never backtracks.
 DICTIONARY_ENTRY = re.compile(
-    r'(?:\w+\s*=\s*)?"(?:[ !#-\[\]-~]|\\[\\"]|\\x[0-9A-Fa-f]{2})+"'
+    r'(?:\w+\s*=\s*)?"(?:[\x20\x21\x23-\x5b\x5d-\x7e]|\\(?:[\\"]|x[0-9A-Fa-f]{2}))+"'
 )
 # Git for Windows refuses to check out a path with a device name, whatever its
 # extension, or with one of these characters.
