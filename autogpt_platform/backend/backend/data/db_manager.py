@@ -148,6 +148,7 @@ from backend.data.execution import (
     get_latest_node_execution,
     get_node_execution,
     get_node_executions,
+    get_schedules_run_since,
     mark_node_executions_moderated,
     set_execution_kv_data,
     update_graph_execution_start_time,
@@ -409,6 +410,7 @@ class DatabaseManager(AppService):
     get_child_graph_executions = _(get_child_graph_executions)
     get_graph_executions = _(get_graph_executions)
     get_graph_executions_count = _(get_graph_executions_count)
+    get_schedules_run_since = _(get_schedules_run_since)
     get_graph_execution = _(get_graph_execution)
     get_graph_execution_meta = _(get_graph_execution_meta)
     create_graph_execution = _(create_graph_execution)
@@ -797,6 +799,7 @@ class DatabaseManager(AppService):
     # preview step uses to refuse a change that could never land.
     list_templates = _(experts_db.list_templates)
     get_template = _(experts_db.get_template)
+    get_held_template = _(experts_db.get_held_template)
     with_bundled_skills = _(experts_db.with_bundled_skills)
     hire_expert = _(experts_db.hire_expert)
     # A hire made in Otto's chat has no page to send its kickoff.
@@ -1042,6 +1045,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_graph_execution = d.get_graph_execution
     get_graph_execution_meta = d.get_graph_execution_meta
     get_graph_executions = d.get_graph_executions
+    get_schedules_run_since = d.get_schedules_run_since
     get_node_execution = d.get_node_execution
     get_node_executions = d.get_node_executions
     update_graph_execution_stats = d.update_graph_execution_stats
@@ -1398,6 +1402,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_expert_credentials = d.list_expert_credentials
     list_templates = d.list_templates
     get_template = d.get_template
+    get_held_template = d.get_held_template
     with_bundled_skills = d.with_bundled_skills
     hire_expert = d.hire_expert
     start_expert_kickoff = d.start_expert_kickoff

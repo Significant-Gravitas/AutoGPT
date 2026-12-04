@@ -1,6 +1,7 @@
 import { isLargeScreen, useBreakpoint } from "@/lib/hooks/useBreakpoint";
 import { useIsHydrated } from "@/lib/hooks/useIsHydrated";
 import { useState } from "react";
+import { useReturnFocus } from "./useReturnFocus";
 
 type Args = {
   controlled:
@@ -40,6 +41,8 @@ export function useDialogInternal({ controlled, forceOpen = false }: Args) {
   const isHeld = open || isContentMounted;
   const isLgScreenUp = isHeld ? (openedAsLarge ?? isLargeNow) : isLargeNow;
 
+  const { handleCloseAutoFocus } = useReturnFocus(open, isContentMounted);
+
   async function handleOpen() {
     if (controlled) {
       await controlled.set(true);
@@ -60,6 +63,7 @@ export function useDialogInternal({ controlled, forceOpen = false }: Args) {
     isOpen: open,
     handleOpen,
     handleClose,
+    handleCloseAutoFocus,
     isLgScreenUp,
     setIsContentMounted,
   };

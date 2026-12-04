@@ -1,7 +1,16 @@
+---
+description: Create, get, update and delete comments on Todoist tasks and projects.
+layout:
+  description:
+    visible: false
+---
+
 # Todoist Comments
 <!-- MANUAL: file_description -->
 Blocks for creating and managing comments on Todoist tasks and projects.
 <!-- END MANUAL -->
+
+[Todoist on AutoGPT](https://agpt.co/integrations/todoist/)
 
 ## Todoist Create Comment
 

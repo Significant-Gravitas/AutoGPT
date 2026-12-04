@@ -1,7 +1,16 @@
+---
+description: Send messages to Slack channels, direct messages and threads with a Slack bot token.
+layout:
+  description:
+    visible: false
+---
+
 # Slack Blocks
 <!-- MANUAL: file_description -->
 Blocks for sending messages to Slack channels, direct messages, and threads using a Slack Bot Token.
 <!-- END MANUAL -->
+
+[Slack on AutoGPT](https://agpt.co/integrations/slack/)
 
 ## Send Slack Message
 

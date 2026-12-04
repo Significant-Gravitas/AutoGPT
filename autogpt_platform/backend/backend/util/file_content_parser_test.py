@@ -7,6 +7,7 @@ import zipfile
 from unittest.mock import patch
 
 import pytest
+import yaml
 
 from backend.util import file_content_parser
 from backend.util.file_content_parser import (
@@ -303,6 +304,13 @@ class TestParseYaml:
     def test_scalar_stays_as_string(self):
         result = parse_file_content("hello world", "yaml")
         assert result == "hello world"
+
+    def test_malformed_yaml_scalar(self, malformed_yaml_scalar: str) -> None:
+        assert (
+            parse_file_content(malformed_yaml_scalar, "yaml") == malformed_yaml_scalar
+        )
+        with pytest.raises(yaml.YAMLError, match="YAML file"):
+            parse_file_content(malformed_yaml_scalar, "yaml", strict=True)
 
     def test_invalid_yaml_fallback(self):
         content = ":\n  :\n    invalid: - -"
