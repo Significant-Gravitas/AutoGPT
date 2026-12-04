@@ -42,13 +42,16 @@ from .ledger import PlatformLedger
 from .provider import FakeProvider
 from .replies import GREETING
 from .trial_account import usage_state_of
+from .workspace_leases import granted_leases
 
 
 @pytest.fixture(autouse=True)
 def _paying_user(monkeypatch: pytest.MonkeyPatch) -> None:
     """A user on a paid plan with no experts and memory off, none of it under
     test, and no background work a cancelled turn would stop."""
-    store = MagicMock(get_subscription_trial=AsyncMock(return_value=None))
+    store = MagicMock(
+        get_subscription_trial=AsyncMock(return_value=None), **granted_leases()
+    )
     monkeypatch.setattr(db_accessors, "credit_db", lambda: store)
     usage = MagicMock(
         get_usage_activation_state=AsyncMock(

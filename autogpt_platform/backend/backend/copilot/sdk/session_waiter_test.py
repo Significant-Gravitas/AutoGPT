@@ -66,6 +66,12 @@ def mock_session_lookup():
                 record_chat_session_turn=AsyncMock(return_value=True)
             ),
         ),
+        # The dispatch holds a live lease on the chat's workspace; no database
+        # manager runs here to grant one.
+        patch(
+            "backend.copilot.sdk.session_waiter.live_resource_lease",
+            _allow_live_resource_lease,
+        ),
     ):
         yield lookup
 

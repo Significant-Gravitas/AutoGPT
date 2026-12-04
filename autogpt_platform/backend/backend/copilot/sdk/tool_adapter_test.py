@@ -425,6 +425,7 @@ def _make_mock_tool(
     tool = MagicMock()
     tool.name = name
     tool.parameters = {"properties": {}, "required": []}
+    tool.model_parameters = {"properties": {}, "required": []}
     tool.execute = AsyncMock(
         return_value=StreamToolOutputAvailable(
             toolCallId="test-id",

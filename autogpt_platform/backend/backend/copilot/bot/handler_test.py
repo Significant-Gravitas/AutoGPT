@@ -1050,7 +1050,7 @@ class TestBatching:
                 new=_allow_live_access,
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
@@ -1112,7 +1112,7 @@ class TestBatching:
                 new=_allow_live_access,
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,
@@ -1166,7 +1166,7 @@ class TestBatching:
                 new=_allow_live_access,
             ),
             patch(
-                "backend.copilot.bot.handler.asyncio.sleep",
+                "backend.copilot.bot.turn_stream.sleep",
                 new=AsyncMock(),
             ),
             _capture_handler_tasks() as captured,

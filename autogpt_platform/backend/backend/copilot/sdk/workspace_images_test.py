@@ -16,6 +16,7 @@ from backend.copilot.tool_image import MAX_IMAGE_BYTES
 from backend.copilot.tools import workspace_files
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.transcript_builder import TranscriptBuilder
+from backend.data import db_accessors
 from backend.util.tool_call_loop import LLMLoopResponse, LLMToolCall
 
 
@@ -43,6 +44,17 @@ def workspace(monkeypatch, png_bytes):
     )
     monkeypatch.setattr(
         workspace_files, "get_workspace_manager", AsyncMock(return_value=manager)
+    )
+    # Each tool call holds a live lease on the chat's workspace, which the
+    # database manager grants; none runs in these tests.
+    monkeypatch.setattr(
+        db_accessors,
+        "credit_db",
+        lambda: SimpleNamespace(
+            acquire_live_resource_lease=AsyncMock(return_value="lease-1"),
+            release_live_resource_lease=AsyncMock(return_value=True),
+            is_live_resource_lease_active=AsyncMock(return_value=True),
+        ),
     )
     monkeypatch.setattr(BaseTool, "_gate", AsyncMock(return_value=(None, None)))
     monkeypatch.setattr(BaseTool, "_released_read", AsyncMock(return_value=None))

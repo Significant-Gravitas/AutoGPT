@@ -1065,7 +1065,12 @@ class TestExecuteAsyncAclose:
             ChatMessage(role=role, content=content) for role, content in history
         ]
         entry = _make_entry().model_copy(
-            update={"message": message, "is_user_message": is_user_message}
+            update={
+                "message": message,
+                "is_user_message": is_user_message,
+                "organization_id": "personal-org",
+                "team_id": "personal-team",
+            }
         )
         expert_store = MagicMock()
         expert_store.check_private_expert = AsyncMock(
@@ -1797,6 +1802,13 @@ class TestExpertTurnsCheckTheirExpert:
         return session
 
     @staticmethod
+    def _entry() -> CoPilotExecutionEntry:
+        """The turn, queued in the chat's workspace."""
+        return _make_entry().model_copy(
+            update={"organization_id": "personal-org", "team_id": "personal-team"}
+        )
+
+    @staticmethod
     def _store(check) -> MagicMock:
         store = MagicMock()
         store.check_private_expert = AsyncMock(side_effect=check)
@@ -1853,8 +1865,15 @@ class TestExpertTurnsCheckTheirExpert:
             patch("backend.copilot.expert_context.experts_db", return_value=store),
             patch("backend.copilot.executor.processor.EXPERT_SETUP_POLL_SECONDS", 0),
         ):
+            # The turn was queued in the chat's workspace.
+            entry = _make_entry().model_copy(
+                update={
+                    "organization_id": session.organization_id,
+                    "team_id": session.team_id,
+                }
+            )
             await CoPilotProcessor()._execute_async(
-                _make_entry(), threading.Event(), MagicMock(), _make_log()
+                entry, threading.Event(), MagicMock(), _make_log()
             )
 
     @pytest.mark.asyncio
@@ -2049,7 +2068,7 @@ class TestExpertTurnsCheckTheirExpert:
             ),
         ):
             await CoPilotProcessor()._execute_async(
-                _make_entry(), threading.Event(), MagicMock(), _make_log()
+                self._entry(), threading.Event(), MagicMock(), _make_log()
             )
 
         assert store.check_private_expert.await_args_list == [
@@ -2069,7 +2088,7 @@ class TestExpertTurnsCheckTheirExpert:
             "output",
             "billing charged",
         ]
-        allowance_check.assert_awaited_once_with("user-1")
+        allowance_check.assert_awaited_once_with("user-1", "personal-org")
         credit_check.assert_awaited_once()
         assert credit_check.await_args.kwargs["organization_id"] == "personal-org"
         assert credit_check.await_args.kwargs["team_id"] == "personal-team"
@@ -2214,7 +2233,7 @@ class TestExpertTurnsCheckTheirExpert:
         ):
             try:
                 await CoPilotProcessor()._execute_async(
-                    _make_entry(), threading.Event(), MagicMock(), _make_log()
+                    self._entry(), threading.Event(), MagicMock(), _make_log()
                 )
             except ExpertSessionUnavailableError as error:
                 refused = error
@@ -2231,7 +2250,7 @@ class TestExpertTurnsCheckTheirExpert:
             [],
         ), change
         assert store.check_private_expert.await_count == 2
-        allowance_check.assert_awaited_once_with("user-1")
+        allowance_check.assert_awaited_once_with("user-1", "personal-org")
         credit_check.assert_awaited_once()
 
 

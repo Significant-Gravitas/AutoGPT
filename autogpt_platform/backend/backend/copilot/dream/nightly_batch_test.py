@@ -326,7 +326,7 @@ async def test_expert_scope_reaches_both_submitters_and_the_owner_pays(trigger):
             "u", expert_id="expert-1", trigger=trigger
         )
 
-    budget.assert_awaited_once_with("u")
+    budget.assert_awaited_once_with("u", org_id=None)
     dream_spy.assert_awaited_once_with(
         "u", expert_id="expert-1", organization_id=None, trigger=trigger
     )

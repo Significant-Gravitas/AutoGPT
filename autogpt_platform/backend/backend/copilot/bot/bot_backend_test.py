@@ -187,19 +187,22 @@ class TestStreamChat:
         api._client.start_chat_turn = AsyncMock(return_value=handle)
         api._client.is_platform_link_owner = AsyncMock(side_effect=[True, False])
         queue: asyncio.Queue = asyncio.Queue()
-        await queue.put(StreamTextDelta(id="1", delta="first"))
+        await queue.put((None, StreamTextDelta(id="1", delta="first")))
         await queue.put(
-            StreamToolOutputAvailable(
-                toolCallId="tool-1",
-                toolName="connect_integration",
-                output='{"type":"setup_requirements","message":"secret"}',
+            (
+                None,
+                StreamToolOutputAvailable(
+                    toolCallId="tool-1",
+                    toolName="connect_integration",
+                    output='{"type":"setup_requirements","message":"secret"}',
+                ),
             )
         )
         setup = AsyncMock()
 
         with (
             patch(
-                "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_session",
+                "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_turn",
                 new=AsyncMock(return_value=queue),
             ),
             patch(
@@ -228,7 +231,7 @@ class TestStreamChat:
         handle = ChatTurnHandle(session_id="sess", turn_id="turn", user_id="u1")
         api._client.start_chat_turn = AsyncMock(return_value=handle)
         queue: asyncio.Queue = asyncio.Queue()
-        await queue.put(StreamFinish())
+        await queue.put((None, StreamFinish()))
         delivery_started = asyncio.Event()
         allow_delivery = asyncio.Event()
 
@@ -238,7 +241,7 @@ class TestStreamChat:
 
         with (
             patch(
-                "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_session",
+                "backend.copilot.bot.bot_backend.stream_registry.subscribe_to_turn",
                 new=AsyncMock(return_value=queue),
             ),
             patch(

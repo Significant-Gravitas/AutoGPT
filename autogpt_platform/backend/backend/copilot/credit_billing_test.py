@@ -861,6 +861,6 @@ async def test_a_tool_past_what_the_turn_holds_holds_more_and_runs(credits, wall
     turn = await _billed(credits, balance=500)
     async with credit_billing(turn):
         await record_credit_billed_cost("user-1", 1_000_000)
-        assert await tool_spend_refusal("user-1") is None
+        assert await tool_spend_refusal("user-1", None) is None
         assert turn.held_credits == 201
     assert wallet.debits == [100]
