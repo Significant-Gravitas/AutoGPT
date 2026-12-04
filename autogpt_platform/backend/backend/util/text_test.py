@@ -4,6 +4,7 @@ import asyncio
 import os
 import resource
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import jinja2
@@ -137,14 +138,9 @@ def test_padding_width_cap(monkeypatch, method, value):
         ("s|indent(width)", {"s": "a\nb", "width": 7}),
         ("s|indent(width, first=true)", {"s": "a", "width": 7}),
         ("s|indent(width)", {"s": "a\nb", "width": "." * 7}),
-        ("s|indent(width)", {"s": "a\nb\nc", "width": "...."}),
-        ("s|indent(4, blank=true)", {"s": "a\n\n"}),
         ("s|map('center', width)|list", {"s": ["a"], "width": 7}),
         ("s|batch(9, '.')|list", {"s": [1]}),
         ("s|slice(7)|list", {"s": []}),
-        ("s|join('....')", {"s": ["a", "b", "c"]}),
-        ("s|wordwrap(1, wrapstring='....')", {"s": "abc"}),
-        ("s|replace('a', '.....', 2)", {"s": "aaa"}),
     ],
 )
 def test_filter_size_cap(monkeypatch, expression, values):
@@ -156,9 +152,34 @@ def test_filter_size_cap(monkeypatch, expression, values):
 
 
 @pytest.mark.parametrize(
+    ("filter_call", "value", "growth"),
+    [
+        ("indent('....')", "a\nb\nc", 8),
+        ("indent(4, blank=true)", "a\n\n", 8),
+        ("join('....')", ["a", "b", "c"], 8),
+        ("wordwrap(1, wrapstring='....')", "abc", 8),
+        ("replace('a', '.....', 2)", "aaa", 8),
+        ("join('.......')", ["a", "b"], 7),
+        ("wordwrap(1, wrapstring='.......')", "ab", 7),
+        ("replace('a', '........', 1)", "aaa", 7),
+    ],
+)
+def test_filter_character_budget(monkeypatch, filter_call, value, growth):
+    source = "{{ s|" + filter_call + " }}"
+    template = text._build_environment(False).from_string(source)
+    monkeypatch.setattr(text, "MAX_RENDER_OUTPUT", growth)
+    assert template.render(s=value) == jinja2.Template(source).render(s=value)
+    monkeypatch.setattr(text, "MAX_RENDER_OUTPUT", growth - 1)
+    name = filter_call.split("(")[0]
+    with pytest.raises(OverflowError, match=rf"{name}.*{growth} characters"):
+        template.render(s=value)
+
+
+@pytest.mark.parametrize(
     ("expression", "values"),
     [
         ("s|center(6)", {"s": "a"}),
+        ("s|center(-7)", {"s": "a"}),
         ("s|indent('...', first=true)", {"s": Markup("a\r\nb\n\n")}),
         ("s|indent(3, blank=true)", {"s": "a\u2028\n"}),
         ("s|indent(-7)", {"s": "a\nb"}),
@@ -170,6 +191,7 @@ def test_filter_size_cap(monkeypatch, expression, values):
         ("s|wordwrap(90)", {"s": "a"}),
         ("s|truncate(90)", {"s": "a"}),
         ("s|replace('b', '....', 2)", {"s": "abb"}),
+        ("s|replace('a', '..', -1)", {"s": "aaa"}),
     ],
 )
 def test_filter_size_boundary(monkeypatch, expression, values):
@@ -183,20 +205,45 @@ def test_filter_size_boundary(monkeypatch, expression, values):
 
 
 @pytest.mark.parametrize(
-    "expression, values",
+    "expression, values, growth",
     [
         (
             "rows|join('&', attribute='v')",
             {"rows": [{"v": "a"}, {"v": "b"}, {"v": Markup("c")}]},
+            10,
         ),
-        ("s|replace('a', '&')", {"s": Markup("aaa")}),
+        ("s|replace('a', '&')", {"s": Markup("aaa")}, 12),
+        ("s|replace('<', '....')", {"s": Markup("&lt;&lt;&lt;")}, 0),
+        ("s|replace('<', '....')", {"s": Markup("<<<")}, 9),
     ],
 )
-def test_filter_counts_escaped_growth(monkeypatch, expression, values):
-    monkeypatch.setattr(text, "MAX_SEQUENCE_REPEAT", 6)
-    template = text._build_environment(True).from_string("{{ " + expression + " }}")
-    with pytest.raises(OverflowError, match="too large"):
-        template.render(values)
+def test_filter_counts_escaped_growth(monkeypatch, expression, values, growth):
+    source = "{{ " + expression + " }}"
+    template = text._build_environment(True).from_string(source)
+    monkeypatch.setattr(text, "MAX_RENDER_OUTPUT", growth)
+    assert template.render(values) == jinja2.Environment(autoescape=True).from_string(
+        source
+    ).render(values)
+    if growth:
+        monkeypatch.setattr(text, "MAX_RENDER_OUTPUT", growth - 1)
+        with pytest.raises(OverflowError, match=rf"{growth} characters"):
+            template.render(values)
+
+
+@pytest.mark.parametrize(
+    "expression, values",
+    [
+        ("rows|join(', ')", {"rows": [f"row {i}" for i in range(6000)]}),
+        ("doc|indent(4)", {"doc": "document line\n" * 3500}),
+        ("doc|replace('\\n', '<br>')", {"doc": "document line\n" * 4000}),
+        ("doc|wordwrap(10, wrapstring='<br>')", {"doc": "word wrap " * 4000}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_document_filters_match_jinja(fmt, expression, values):
+    source = "{{ " + expression + " }}"
+    expected = jinja2.Template(source).render(values)
+    assert await fmt.format_string(source, values) == expected
 
 
 def test_large_tuple_repeat_blocked(fmt: TextFormatter):
@@ -292,6 +339,16 @@ async def test_huge_percent_operator_width_blocked(fmt: TextFormatter):
 @pytest.mark.asyncio
 async def test_str_format_pads_within_the_cap(fmt: TextFormatter):
     assert await fmt.format_string("{{ '{:5}'.format(1) }}") == "    1"
+
+
+@pytest.mark.asyncio
+async def test_datetime_format_spec(fmt: TextFormatter):
+    assert (
+        await fmt.format_string(
+            "{{ '{:%Y-%m-%d}'.format(d) }}", {"d": datetime(2025, 7, 15)}
+        )
+        == "2025-07-15"
+    )
 
 
 @pytest.mark.asyncio
@@ -801,11 +858,17 @@ async def test_the_output_cap_is_exact(fmt: TextFormatter):
 
 @LINUX_ONLY
 @pytest.mark.parametrize(
-    "oversized",
-    ["tilde concatenation", "a loop's literal text", "center filter"],
+    "oversized, error",
+    [
+        ("tilde concatenation", REFUSED),
+        ("a loop's literal text", REFUSED),
+        ("a slice taken every iteration", "out of memory"),
+    ],
 )
 @pytest.mark.asyncio
-async def test_the_limits_hold_for_an_autoescaping_formatter(oversized: str):
+async def test_the_limits_hold_for_an_autoescaping_formatter(
+    oversized: str, error: str
+):
     # `TextFormatter()` escapes by default, and Jinja joins and emits through
     # a different pair of functions when it does
     escaping = TextFormatter()
@@ -813,8 +876,10 @@ async def test_the_limits_hold_for_an_autoescaping_formatter(oversized: str):
         await escaping.format_string("a<b{{ c }}{{ d ~ e }}", {"c": "<i>", "d": "&"})
         == "a<b&lt;i&gt;&amp;"
     )
-    with pytest.raises(ValueError, match=REFUSED):
-        await escaping.format_string(OVERSIZED_TEMPLATES[oversized], timeout=3)
+    with pytest.raises(ValueError, match=error):
+        await escaping.format_string(
+            OVERSIZED_TEMPLATES[oversized], SAMPLE_VALUES, timeout=3
+        )
 
 
 @LINUX_ONLY

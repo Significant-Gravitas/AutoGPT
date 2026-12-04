@@ -67,9 +67,9 @@ REMOVED_FILTERS = frozenset({"pprint", "tojson", "urlize", "xmlattr"})
 # width and a precision that are digits or "*", a length modifier and the
 # conversion type, e.g. "-12.4f" -> ("12", "4", "f"); "*d" -> ("*", "", "d")
 _PERCENT_CONVERSION = re.compile(r"[-+ #0]*(\*|\d*)(?:\.(\*|\d*))?[hlL]?([\s\S])")
-# The size fields of one str.format() spec, with any fill character, e.g.
-# "<12.4f" -> ("12", "4"). A type's own spec language (a datetime's "%Y")
-# doesn't match and isn't checked.
+# Match the size fields with any fill character and any single trailing type
+# character, e.g. "<12.4f" -> ("12", "4"). Custom specs such as a datetime's
+# "%Y-%m-%d" are interpreted by the value's own formatter.
 _FORMAT_SPEC_SIZES = re.compile(
     r"^(?:[\s\S]?[<>=^])?[-+ ]?z?#?0?(\d*)[,_]?(?:\.(\d+))?[\s\S]?\Z"
 )
@@ -154,7 +154,15 @@ def _check_repeat_size(size: int) -> None:
         )
 
 
+def _check_filter_growth(name: str, characters: int) -> None:
+    if characters > MAX_RENDER_OUTPUT:
+        raise OverflowError(
+            f"{name} insertion too large ({characters} characters, max {MAX_RENDER_OUTPUT})"
+        )
+
+
 def _checked_center(value: str, width: int = 80) -> str:
+    """Jinja do_center with a bounded field width."""
     width = index(width)
     _check_field_size(max(width, 0), None)
     return do_center(value, width)
@@ -163,21 +171,23 @@ def _checked_center(value: str, width: int = 80) -> str:
 def _checked_indent(
     s: str, width: int | str = 4, first: bool = False, blank: bool = False
 ) -> str:
+    """Jinja do_indent with bounded width and total indentation."""
     width = width if isinstance(width, str) else index(width)
     size = len(width) if isinstance(width, str) else max(width, 0)
     _check_field_size(size, None)
-    if size * (len(s) + 1) > MAX_SEQUENCE_REPEAT:
+    if size * (len(s) + 1) > MAX_RENDER_OUTPUT:
         # Jinja appends a newline before splitlines, including for a trailing CR.
         lines = iter((s + "\n").splitlines())
         next(lines)
         padded = int(bool(first)) + sum(1 for line in lines if blank or line)
-        _check_repeat_size(size * padded)
+        _check_filter_growth("indent", size * padded)
     return do_indent(s, width, first, blank)
 
 
 def _checked_batch(
     value: Iterable[Any], linecount: int, fill_with: Any = None
 ) -> Iterator[list[Any]]:
+    """Jinja do_batch with bounded padding of the last row."""
     for row in do_batch(value, linecount):
         if fill_with is not None and len(row) < linecount:
             _check_repeat_size(linecount)
@@ -188,6 +198,7 @@ def _checked_batch(
 def _checked_slice(
     value: Sequence[Any], slices: int, fill_with: Any = None
 ) -> Iterator[list[Any]]:
+    """Jinja do_slice with a bounded slice count."""
     _check_repeat_size(slices)
     return sync_do_slice(value, slices, fill_with)
 
@@ -201,16 +212,17 @@ def _checked_wordwrap(
     wrapstring: str | None = None,
     break_on_hyphens: bool = True,
 ) -> str:
+    """Jinja do_wordwrap with bounded wrap-string insertions."""
     # Newlines only occur at wrap boundaries in do_wordwrap's result.
     wrapped = do_wordwrap(
         environment, s, width, break_long_words, "\n", break_on_hyphens
     )
     separator = environment.newline_sequence if wrapstring is None else wrapstring
     if type(separator) is str and separator == "\n":
+        if len(wrapped) > MAX_RENDER_OUTPUT:
+            _check_filter_growth("wordwrap", wrapped.count("\n"))
         return wrapped
-    boundaries = wrapped.count("\n")
-    if boundaries > 1:
-        _check_repeat_size(len(separator) * boundaries)
+    _check_filter_growth("wordwrap", len(separator) * wrapped.count("\n"))
     return separator.join(wrapped.split("\n"))
 
 
@@ -221,6 +233,7 @@ def _checked_join(
     d: str = "",
     attribute: str | int | None = None,
 ) -> str:
+    """Jinja do_join with bounded delimiter insertions."""
     delimiter_width = len(soft_str(d))
     if not delimiter_width:
         return sync_do_join(eval_ctx, value, d, attribute)
@@ -235,8 +248,7 @@ def _checked_join(
             if may_escape and hasattr(item, "__html__"):
                 width = len(escape(d))
                 may_escape = False
-            if separators > 1:
-                _check_repeat_size(width * separators)
+            _check_filter_growth("join", width * separators)
             yield item
 
     return sync_do_join(eval_ctx, items(), d)
@@ -246,7 +258,7 @@ def _checked_join(
 def _checked_replace(
     eval_ctx: EvalContext, s: str, old: str, new: str, count: int | None = None
 ) -> str:
-    # Apply Jinja's coercions before measuring the text Python will repeat.
+    """Jinja do_replace with bounded replacement growth."""
     if eval_ctx.autoescape:
         if hasattr(old, "__html__") or (
             hasattr(new, "__html__") and not hasattr(s, "__html__")
@@ -256,17 +268,16 @@ def _checked_replace(
             s = soft_str(s)
         old, new = soft_str(old), soft_str(new)
         if isinstance(s, Markup):
+            # MarkupSafe 3.0.3 searches for old literally and escapes new.
             new = s.escape(new)
     else:
         s, old, new = str(s), str(old), str(new)
     count = -1 if count is None else index(count)
     growth = len(new) - len(old)
-    if growth > 0 and count not in (0, 1):
-        matches = s.count(old)
-        if count >= 0:
-            matches = min(matches, count)
-        if matches > 1:
-            _check_repeat_size(growth * matches)
+    max_matches = len(s) + 1 if count < 0 else count
+    if growth > 0 and growth * max_matches > MAX_RENDER_OUTPUT:
+        matches = min(max_matches, str.count(s, old))
+        _check_filter_growth("replace", growth * matches)
     return s.replace(old, new, count)
 
 
