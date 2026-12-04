@@ -2,10 +2,12 @@
 fetched and the client stored, when a new client is counted, how long a
 refusal stands, and when a stored copy stands in for a host that's down."""
 
+from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import HTTPException
 from prisma.enums import APIKeyPermission
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
@@ -20,10 +22,14 @@ from backend.api.features.oauth_client_metadata_test_helpers import (
     CALLBACK,
     CLIENT_ID,
     USER,
+    VERIFIED_CLIENT_ID,
     metadata_document,
     oauth_app,
 )
 from backend.data.auth.oauth import OAuthApplicationInfo
+
+# The real count, which _patch_lookup replaces with a stub.
+COUNT_NEW_CLIENT = oauth_client_metadata._count_new_client
 
 
 @pytest.mark.asyncio
@@ -146,7 +152,54 @@ async def test_only_a_client_id_no_row_has_yet_counts_against_the_user(
 
     await find_metadata_document_client(CLIENT_ID, USER)
 
-    assert count.await_args_list == ([] if stored else [((USER,),)])
+    assert count.await_args_list == ([] if stored else [((USER, CLIENT_ID),)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("client_id", [VERIFIED_CLIENT_ID, CLIENT_ID])
+async def test_a_used_up_shared_limit_still_lets_a_verified_hosts_client_in(
+    monkeypatch: pytest.MonkeyPatch, client_id: str
+):
+    """About 50 accounts can use up the shared limit on new clients for the
+    hour. A new client on a verified host is still fetched and stored, and
+    counted against its user; any other new client gets the limit's 429."""
+    fetch = _patch_lookup(
+        monkeypatch,
+        enabled=True,
+        stored=None,
+        fetched=(
+            metadata_document(
+                client_id=client_id, redirect_uris=["http://localhost/callback"]
+            ),
+            600,
+        ),
+    )
+    monkeypatch.setattr(oauth_client_metadata, "_count_new_client", COUNT_NEW_CLIENT)
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        ["claude.ai", "chatgpt.com"],
+    )
+    per_user = SimpleNamespace(check=AsyncMock(return_value=object()))
+    used_up = HTTPException(status_code=429, detail="Rate limit exceeded")
+    overall = SimpleNamespace(check=AsyncMock(side_effect=used_up))
+    monkeypatch.setattr(oauth_client_metadata, "_per_user_limiter", per_user)
+    monkeypatch.setattr(oauth_client_metadata, "_overall_limiter", overall)
+    save = AsyncMock(return_value=oauth_app(owner_id=None, client_id=client_id))
+    monkeypatch.setattr(oauth_client_metadata, "save_metadata_document_client", save)
+    monkeypatch.setattr(oauth_client_metadata, "mark_fresh", AsyncMock())
+
+    if client_id == VERIFIED_CLIENT_ID:
+        app = await find_metadata_document_client(client_id, USER)
+        assert app is not None and app.client_id == client_id
+        fetch.assert_awaited_once_with(client_id)
+    else:
+        with pytest.raises(HTTPException) as error:
+            await find_metadata_document_client(client_id, USER)
+        assert error.value.status_code == 429
+        fetch.assert_not_awaited()
+        save.assert_not_awaited()
+    per_user.check.assert_awaited_once_with(USER)
 
 
 @pytest.mark.asyncio
