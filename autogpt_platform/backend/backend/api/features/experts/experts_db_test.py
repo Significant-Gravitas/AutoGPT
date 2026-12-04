@@ -2839,7 +2839,8 @@ async def test_seed_roster_exposes_two_voice_samples_per_template(
     await _load_roster_store_assets()
     await seed.seed_roster(list(fixture_roster.values()))
     ids = await _seeded_template_ids_of(fixture_roster)
-    seeded = {t.name: t for t in await experts_db.list_templates() if t.id in ids}
+    # The seed writes drafts too, and list_templates hides them.
+    seeded = {t.name: t for t in await experts_db.list_all_templates() if t.id in ids}
     for entry in fixture_roster.values():
         template = seeded[entry["name"]]
         assert len(template.voice_samples) == 2
@@ -3773,7 +3774,8 @@ async def test_seed_roster_round_trip(
     first_ids = await _seeded_template_ids_of(fixture_roster)
     assert len(first_ids) == len(fixture_roster)
 
-    templates = await experts_db.list_templates()
+    # The seed writes drafts too, and list_templates hides them.
+    templates = await experts_db.list_all_templates()
     seeded = {t.name: t for t in templates if t.id in first_ids}
     assert {e["name"] for e in fixture_roster.values()} == set(seeded)
     for entry in fixture_roster.values():
@@ -3789,7 +3791,7 @@ async def test_seed_roster_round_trip(
     second_ids = await _seeded_template_ids_of(fixture_roster)
     assert first_ids == second_ids
 
-    templates_after = await experts_db.list_templates()
+    templates_after = await experts_db.list_all_templates()
     seeded_after = [t for t in templates_after if t.id in second_ids]
     assert len(seeded_after) == len(fixture_roster)
 
@@ -3822,7 +3824,8 @@ async def test_seed_roster_archives_a_retired_template(
     for archived in (retired, legacy):
         row = await prisma.models.Expert.prisma().find_unique(where={"id": archived.id})
         assert row is not None and row.isArchived
-    listed = {t.id for t in await experts_db.list_templates()}
+    # The seed writes drafts too, and list_templates hides them.
+    listed = {t.id for t in await experts_db.list_all_templates()}
     assert retired.id not in listed
     assert legacy.id not in listed
     assert set(ids) <= listed
@@ -4123,9 +4126,10 @@ async def test_roster_preloads_resolve_and_hire_installs_cleanly(
         assert await seed._resolve_active_version_id(slug) == version_id, slug
 
     await seed.seed_roster(list(fixture_roster.values()))
+    # The seed writes drafts too, and list_templates hides them.
     template_ids = await _seeded_template_ids_of(fixture_roster)
     templates = {
-        t.name: t for t in await experts_db.list_templates() if t.id in template_ids
+        t.name: t for t in await experts_db.list_all_templates() if t.id in template_ids
     }
     for entry in fixture_roster.values():
         expected_versions = {expected[p["slug"]] for p in entry["preloads"]}
@@ -4137,9 +4141,11 @@ async def test_roster_preloads_resolve_and_hire_installs_cleanly(
 
     # Fresh users keep every hire below the active-expert cap. Reusing fixture
     # users would also make hire_expert return old copies and skip preloads.
-    results = await _hire_roster_and_assert_preloads(
-        fixture_roster, templates, expected
-    )
+    # Drafts are hired the way staff hire them, with every flag on.
+    with patch.object(visibility, "is_flag_key_enabled", AsyncMock(return_value=True)):
+        results = await _hire_roster_and_assert_preloads(
+            fixture_roster, templates, expected
+        )
 
     # Each hire schedules exactly the cadences its template declares.
     for persona, entry in fixture_roster.items():
@@ -6535,7 +6541,8 @@ async def test_seed_roster_files_every_template_under_a_canonical_category(
     await _load_roster_store_assets()
     await seed.seed_roster(list(fixture_roster.values()))
     ids = await _seeded_template_ids_of(fixture_roster)
-    seeded = {t.name: t for t in await experts_db.list_templates() if t.id in ids}
+    # The seed writes drafts too, and list_templates hides them.
+    seeded = {t.name: t for t in await experts_db.list_all_templates() if t.id in ids}
 
     for entry in fixture_roster.values():
         assert seeded[entry["name"]].categories == entry["categories"]
