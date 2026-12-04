@@ -42,45 +42,42 @@ export function useTaskJump({
   isLoadingMore,
   onLoadMore,
 }: Args) {
-  const { highlight } = useTaskJumpHighlight();
-  const [target, setTarget] = useState<Target | null>(null);
+  const { jumpTo } = useTaskJumpHighlight();
+  const target = useRef<Target | null>(null);
+  // Bumped by each jump, so the effect below takes it up.
+  const [request, setRequest] = useState(0);
   const stopLooking = useRef<() => void>(() => {});
 
   useEffect(() => () => stopLooking.current(), []);
 
   useEffect(() => {
-    if (!target) return;
-    const found = locateTask(target.view, {
+    const current = target.current;
+    if (!current) return;
+    const found = locateTask(current.view, {
       rows,
       sessionId,
       turnStats,
       placement,
     });
-    const missing = !found.card || (target.toStart && found.needsStart);
-    if (missing && hasMore && onLoadMore && target.pages < MAX_PAGES) {
-      if (isLoadingMore || target.askedAt === rows.length) return;
-      setTarget({ ...target, pages: target.pages + 1, askedAt: rows.length });
+    const missing = !found.card || (current.toStart && found.needsStart);
+    if (missing && hasMore && onLoadMore && current.pages < MAX_PAGES) {
+      if (isLoadingMore || current.askedAt === rows.length) return;
+      current.pages += 1;
+      current.askedAt = rows.length;
       onLoadMore();
       return;
     }
-    setTarget(null);
-    const rowId = (target.toStart ? found.start : null) ?? found.card;
+    target.current = null;
+    const start = current.toStart ? found.start : null;
+    const rowId = start ?? found.card;
     if (rowId && rowId !== "trailing") jumpRef.current?.(rowId);
     stopLooking.current();
-    stopLooking.current = whenOnScreen(
-      target.view.id,
-      target.toStart ? found.start : null,
-      (start, card) => {
-        (start ?? card)?.scrollIntoView({
-          block: "center",
-          behavior: scrollBehavior(),
-        });
-        highlight([start, card]);
-        focusQuietly(card ?? start);
-      },
-    );
+    stopLooking.current = whenOnScreen(current.view.id, start, (el, card) => {
+      jumpTo([el, card]);
+      focusQuietly(card ?? el);
+    });
   }, [
-    target,
+    request,
     rows,
     sessionId,
     turnStats,
@@ -89,15 +86,11 @@ export function useTaskJump({
     hasMore,
     isLoadingMore,
     onLoadMore,
-    highlight,
+    jumpTo,
   ]);
 
   return function jump(view: TaskView, toStart: boolean) {
-    setTarget({ view, toStart, pages: 0, askedAt: null });
+    target.current = { view, toStart, pages: 0, askedAt: null };
+    setRequest((count) => count + 1);
   };
-}
-
-function scrollBehavior(): ScrollBehavior {
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-  return reduce?.matches ? "auto" : "smooth";
 }

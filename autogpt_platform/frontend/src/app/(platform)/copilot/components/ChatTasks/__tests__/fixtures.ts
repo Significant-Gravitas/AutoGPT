@@ -82,14 +82,22 @@ export function assistantRow(seq: number, text: string, metadata?: unknown) {
 }
 
 export function wakeRow(seq: number) {
-  return userRow(seq, "I answered an action that was waiting for my approval.", {
-    held_calls_answered: true,
-  });
+  return userRow(
+    seq,
+    "I answered an action that was waiting for my approval.",
+    {
+      held_calls_answered: true,
+    },
+  );
 }
 
 export function resultRow(seq: number, reviewId: string) {
   return userRow(seq, "Sent.", {
-    held_call: { review_id: reviewId, tool_name: "send_email", outcome: "approved" },
+    held_call: {
+      review_id: reviewId,
+      tool_name: "send_email",
+      outcome: "approved",
+    },
   });
 }
 
@@ -101,7 +109,7 @@ export function todoPart(
     toolCallId: "todo-live",
     state: "input-available",
     input: { todos },
-  };
+  } as ChatRow["parts"][number];
 }
 
 export function handoffRow(seq: number, childSession: string) {

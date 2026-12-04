@@ -5,7 +5,11 @@ import { usePendingReviewsForChatSession } from "@/hooks/usePendingReviews";
 import { useContext } from "react";
 import { isGateReview, toApprovalItem } from "../../../ApprovalQueue/helpers";
 import { CopilotChatActionsContext } from "../../../CopilotChatActionsProvider/useCopilotChatActions";
-import { approvalKey, isOnTaskCard, useChatTasks } from "../../ChatTasksContext";
+import {
+  approvalKey,
+  isOnTaskCard,
+  useChatTasks,
+} from "../../ChatTasksContext";
 
 /** The approval cards this task waits on, read from the chat's own queue
  *  (the same request the queue makes), answered the way the queue answers
@@ -16,7 +20,9 @@ export function useTaskAskSlot(view: TaskView) {
   const own = new Set(
     (view.approvals ?? [])
       .filter((approval) => approval.waiting)
-      .map((approval) => approvalKey(approval.review_id, approval.tool_call_id)),
+      .map((approval) =>
+        approvalKey(approval.review_id, approval.tool_call_id),
+      ),
   );
   const pending = usePendingReviewsForChatSession(view.session_id);
   const { data: answered } =

@@ -3,6 +3,7 @@
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { ExpertTaskCard } from "../../../ExpertTaskCard/ExpertTaskCard";
 import { taskCardId } from "../../helpers";
+import { useSeenWhenShown } from "../../useSeenWhenShown";
 import { TaskAskSlot } from "../TaskAskSlot/TaskAskSlot";
 import { useChatTaskCard } from "./useChatTaskCard";
 
@@ -14,8 +15,9 @@ interface Props {
  *  approvals it waits on. */
 export function ChatTaskCard({ view }: Props) {
   const card = useChatTaskCard(view);
+  const seenRef = useSeenWhenShown(card.unseenResult, card.onSeen);
   return (
-    <div ref={card.seenRef} className="flex w-full">
+    <div ref={seenRef} className="flex w-full">
       <ExpertTaskCard
         id={taskCardId(view.id)}
         title={view.title}

@@ -28,7 +28,9 @@ export const stickToBottomMock = {
 };
 
 export const conversationMock = {
-  Conversation: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  Conversation: ({ children }: { children: ReactNode }) => (
+    <div>{children}</div>
+  ),
   ConversationContent: ({ children }: { children: ReactNode }) => (
     <div>{children}</div>
   ),
@@ -44,4 +46,3 @@ export const chainMock = {
 };
 
 export const actionsMock = { AssistantMessageActions: () => null };
-

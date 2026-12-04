@@ -140,7 +140,10 @@ function replyEnd(rows: ChatRow[], index: number) {
 }
 
 /** After the last row saved by the time the task began. */
-function timeAnchor(view: TaskView, args: Args): string | "trailing" | "hidden" {
+function timeAnchor(
+  view: TaskView,
+  args: Args,
+): string | "trailing" | "hidden" {
   const { rows, turnStats, hasMore } = args;
   const began = new Date(view.created_at).getTime();
   let found = -1;

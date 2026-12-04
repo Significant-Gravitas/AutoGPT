@@ -16,7 +16,6 @@ import {
   teammatesFor,
 } from "../../helpers";
 import { useCancelInfo } from "../../useCancelInfo";
-import { useSeenWhenShown } from "../../useSeenWhenShown";
 import { useTaskActions } from "../../useTaskActions";
 
 /** The card's props, from the task record and what is true right now: the
@@ -31,9 +30,10 @@ export function useChatTaskCard(view: TaskView) {
   const status = cardStatus(view, chatRunning);
   const live = tasks?.live?.taskId === view.id ? tasks.live.todos : null;
   const person = personOf(view.expert, roster);
-  const cancel = useCancelInfo(view, status === "cancelled" && !stopped, roster);
-  const seenRef = useSeenWhenShown(status === "done" && !view.seen, () =>
-    actions.markSeen(view),
+  const cancel = useCancelInfo(
+    view,
+    status === "cancelled" && !stopped,
+    roster,
   );
 
   function handleStopTracking() {
@@ -47,7 +47,9 @@ export function useChatTaskCard(view: TaskView) {
   }
 
   function handleOpenFile(fileId: string) {
-    const file = view.result?.files?.find((candidate) => candidate.id === fileId);
+    const file = view.result?.files?.find(
+      (candidate) => candidate.id === fileId,
+    );
     openArtifact({
       id: fileId,
       title: file?.name ?? "File",
@@ -63,7 +65,6 @@ export function useChatTaskCard(view: TaskView) {
   const cancelReason = stopped ? "untracked" : cancel.reason;
 
   return {
-    seenRef,
     person,
     status,
     steps: overlayLiveSteps(recordSteps(view.steps), live),
@@ -89,6 +90,8 @@ export function useChatTaskCard(view: TaskView) {
     onOpenFile: handleOpenFile,
     onReassign: handleReassign,
     onStopTracking: handleStopTracking,
+    unseenResult: status === "done" && !view.seen,
+    onSeen: () => actions.markSeen(view),
     onTrack:
       cancelReason === "untracked" && !hasOpenTask
         ? actions.trackChat

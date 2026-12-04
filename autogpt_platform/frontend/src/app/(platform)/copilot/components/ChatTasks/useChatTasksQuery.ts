@@ -2,7 +2,7 @@ import { useListChatTasks } from "@/app/api/__generated__/endpoints/tasks/tasks"
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { okData } from "@/app/api/helpers";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { isClosedTask } from "./helpers";
 
 // The keeper reads the chat after each turn, within its 20 s budget; follow
@@ -24,7 +24,8 @@ interface Args {
  *  ends, then every few seconds while the keeper may still be writing, and
  *  now and then while a handed-out task is open. */
 export function useChatTasksQuery({ sessionId, enabled, chatRunning }: Args) {
-  const [followUntil, setFollowUntil] = useState<number | null>(null);
+  // Until when to follow the keeper, read by the poll after each answer.
+  const followUntil = useRef(0);
   const wasRunning = useRef(chatRunning);
 
   const query = useListChatTasks(sessionId, {
@@ -34,8 +35,7 @@ export function useChatTasksQuery({ sessionId, enabled, chatRunning }: Args) {
       // A chat whose tasks are off for this person answers 404: no tasks.
       retry: (count, error) => !isNotFound(error) && count < 1,
       refetchInterval: (current) => {
-        if (followUntil !== null && Date.now() < followUntil)
-          return KEEPER_POLL_MS;
+        if (Date.now() < followUntil.current) return KEEPER_POLL_MS;
         const data = okData(current.state.data);
         const openPointer = data?.pointers.some((view) => !isClosedTask(view));
         return openPointer ? POINTER_POLL_MS : false;
@@ -48,18 +48,9 @@ export function useChatTasksQuery({ sessionId, enabled, chatRunning }: Args) {
     const ended = wasRunning.current && !chatRunning;
     wasRunning.current = chatRunning;
     if (!ended || !enabled) return;
-    setFollowUntil(Date.now() + KEEPER_FOLLOW_MS);
+    followUntil.current = Date.now() + KEEPER_FOLLOW_MS;
     refetch();
   }, [chatRunning, enabled, refetch]);
-
-  useEffect(() => {
-    if (followUntil === null) return;
-    const timer = setTimeout(
-      () => setFollowUntil(null),
-      Math.max(0, followUntil - Date.now()),
-    );
-    return () => clearTimeout(timer);
-  }, [followUntil]);
 
   const notFound = isNotFound(query.error);
   return {

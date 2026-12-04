@@ -158,6 +158,28 @@ export const StoppedTracking: Story = {
     status: "cancelled",
     cancelReason: "untracked",
     steps: berlinSteps(2),
+    onTrack: fn(),
+  },
+};
+
+export const Scheduled: Story = {
+  args: {
+    title: "Daily digest of new orders",
+    status: "scheduled",
+    nextRun: "Dec 8, 9:00 AM",
+    steps: [
+      { name: "Collect yesterday's orders", state: "done" },
+      { name: "Send the digest", state: "done" },
+    ],
+  },
+};
+
+export const GivenToSomeoneElse: Story = {
+  args: {
+    status: "cancelled",
+    cancelReason: "reassigned",
+    movedTo: { name: "Remy", chatHref: "/copilot?sessionId=remy#task-2" },
+    steps: berlinSteps(2),
   },
 };
 

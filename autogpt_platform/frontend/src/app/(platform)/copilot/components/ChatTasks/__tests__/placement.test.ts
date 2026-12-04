@@ -49,7 +49,11 @@ describe("placeTasks", () => {
 
   test("a start older than the loaded messages waits until they load", () => {
     const task = taskView({ start_sequence: 0 });
-    const placement = place({ rows: ROWS.slice(2), tasks: [task], hasMore: true });
+    const placement = place({
+      rows: ROWS.slice(2),
+      tasks: [task],
+      hasMore: true,
+    });
     expect(placement.after.size).toBe(0);
     expect(placement.trailing).toEqual([]);
     expect(placement.shown.has(task.id)).toBe(false);
@@ -71,8 +75,13 @@ describe("placeTasks", () => {
   });
 
   test("a task started by the person's saved row id is found by that id", () => {
-    const task = taskView({ start_sequence: null, start_message_id: "db-row-2" });
-    const turnStats = new Map([[`${SESSION}-seq-2`, { rawMessageId: "db-row-2" }]]);
+    const task = taskView({
+      start_sequence: null,
+      start_message_id: "db-row-2",
+    });
+    const turnStats = new Map([
+      [`${SESSION}-seq-2`, { rawMessageId: "db-row-2" }],
+    ]);
     const placement = place({ tasks: [task], turnStats });
     expect(placement.after.get(`${SESSION}-seq-3`)).toHaveLength(1);
   });
@@ -121,8 +130,19 @@ describe("placeTasks", () => {
     const first = new Date("2026-12-04T10:00:00Z");
     const second = new Date("2026-12-04T11:00:00Z");
     const pointers = [
-      taskView({ id: "p1", session_id: "chat-child", status: "CANCELLED", finished_at: first }),
-      taskView({ id: "p2", session_id: "chat-b", status: "CANCELLED", created_at: first, finished_at: second }),
+      taskView({
+        id: "p1",
+        session_id: "chat-child",
+        status: "CANCELLED",
+        finished_at: first,
+      }),
+      taskView({
+        id: "p2",
+        session_id: "chat-b",
+        status: "CANCELLED",
+        created_at: first,
+        finished_at: second,
+      }),
       taskView({ id: "p3", session_id: "chat-c", created_at: second }),
     ];
     const rows = [handoffRow(1, "chat-child")];
@@ -133,6 +153,8 @@ describe("placeTasks", () => {
       pointers,
       hasMore: false,
     });
-    expect(placement.after.get(`${OTTO_SESSION}-seq-1`)?.map((c) => c.view.id)).toEqual(["p3"]);
+    expect(
+      placement.after.get(`${OTTO_SESSION}-seq-1`)?.map((c) => c.view.id),
+    ).toEqual(["p3"]);
   });
 });

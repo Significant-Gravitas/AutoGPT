@@ -23,81 +23,77 @@ export function useTaskActions() {
   const track = useTrackChat();
   const nextStep = useAnswerNextStep();
   const seen = useMarkTaskSeen();
-  const refetch = () => tasks?.refetch();
 
-  async function reassignTask(view: TaskView, expertId: string, name: string) {
+  /** Runs `action`, says so when it fails, then reads the tasks again. */
+  async function act(
+    action: () => Promise<unknown>,
+    failure: (error: unknown) => { title: string; description: string },
+  ) {
     try {
-      await reassign.mutateAsync({
-        taskId: view.id,
-        data: { expert_id: expertId },
-      });
-      toast({ title: `${name} has the task now.`, variant: "success" });
+      await action();
     } catch (error) {
-      toast({
+      toast({ ...failure(error), variant: "destructive" });
+    }
+    tasks?.refetch();
+  }
+
+  function reassignTask(view: TaskView, expertId: string, name: string) {
+    return act(
+      async () => {
+        await reassign.mutateAsync({
+          taskId: view.id,
+          data: { expert_id: expertId },
+        });
+        toast({ title: `${name} has the task now.`, variant: "success" });
+      },
+      (error) => ({
         title: `Couldn't give it to ${name}`,
         description: reassignErrorText(error, view),
-        variant: "destructive",
-      });
-    } finally {
-      refetch();
-    }
+      }),
+    );
   }
 
-  async function stopTracking(view: TaskView) {
-    try {
-      await stop.mutateAsync({ taskId: view.id });
-    } catch (error) {
-      toast({
+  function stopTracking(view: TaskView) {
+    return act(
+      () => stop.mutateAsync({ taskId: view.id }),
+      (error) => ({
         title: "Couldn't stop tracking this task",
         description: actionErrorText(error),
-        variant: "destructive",
-      });
-    } finally {
-      refetch();
-    }
+      }),
+    );
   }
 
-  async function trackChat() {
+  function trackChat() {
     if (!tasks) return;
-    try {
-      await track.mutateAsync({ data: { session_id: tasks.sessionId } });
-    } catch (error) {
-      toast({
+    return act(
+      () => track.mutateAsync({ data: { session_id: tasks.sessionId } }),
+      (error) => ({
         title: "Couldn't track this chat",
         description: actionErrorText(error),
-        variant: "destructive",
-      });
-    } finally {
-      refetch();
-    }
+      }),
+    );
   }
 
-  async function answerNextStep(view: TaskView, accept: boolean) {
-    try {
-      const response = await nextStep.mutateAsync({
-        taskId: view.id,
-        data: { accept },
-      });
-      if (response.status === 200 && response.data.turn_started)
-        chat?.onBackendTurn?.();
-    } catch (error) {
-      toast({
+  function answerNextStep(view: TaskView, accept: boolean) {
+    return act(
+      async () => {
+        const response = await nextStep.mutateAsync({
+          taskId: view.id,
+          data: { accept },
+        });
+        if (response.status === 200 && response.data.turn_started)
+          chat?.onBackendTurn?.();
+      },
+      (error) => ({
         title: "Couldn't answer that",
         description: actionErrorText(error),
-        variant: "destructive",
-      });
-    } finally {
-      refetch();
-    }
+      }),
+    );
   }
 
-  async function markSeen(view: TaskView) {
-    try {
-      await seen.mutateAsync({ taskId: view.id });
-      refetch();
-    } catch {
-      // Seen only keeps Home tidy; the card shows the result either way.
-    }
+  function markSeen(view: TaskView) {
+    // Seen only keeps Home tidy; the card shows the result either way.
+    seen.mutate({ taskId: view.id }, { onSuccess: () => tasks?.refetch() });
   }
 
   function retry() {
@@ -112,7 +108,6 @@ export function useTaskActions() {
     markSeen,
     retry: chat ? retry : undefined,
     isTracking: track.isPending,
-    isStopping: stop.isPending,
     isAnsweringNextStep: nextStep.isPending,
   };
 }

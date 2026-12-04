@@ -22,11 +22,13 @@ import { flags, renderChat, serveChat, tasksRequests } from "./chatHarness";
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) =>
   (await import("./chatMocks")).flagMock(importOriginal as never),
 );
-vi.mock("use-stick-to-bottom", async () =>
-  (await import("./chatMocks")).stickToBottomMock,
+vi.mock(
+  "use-stick-to-bottom",
+  async () => (await import("./chatMocks")).stickToBottomMock,
 );
-vi.mock("@/components/organisms/Conversation/Conversation", async () =>
-  (await import("./chatMocks")).conversationMock,
+vi.mock(
+  "@/components/organisms/Conversation/Conversation",
+  async () => (await import("./chatMocks")).conversationMock,
 );
 vi.mock(
   "../../ChatMessagesContainer/components/ChainMessageParts",
@@ -95,17 +97,48 @@ describe("the task card in its chat", () => {
   });
 
   test.each([
-    [{ status: "NEEDS_YOU", live_status: "NEEDS_YOU", waiting_on: "Which list should I use?" }, "Status: Your call, step 3 of 4", "Which list should I use?"],
-    [{ status: "STUCK", live_status: "STUCK", waiting_on: "9 sent, 1 failed." }, "Status: Stuck", "9 sent, 1 failed."],
-    [{ status: "SCHEDULED", live_status: "SCHEDULED", next_run_at: new Date("2026-12-08T09:00:00Z") }, "Status: Scheduled", null],
-    [{ status: "CANCELLED", live_status: "CANCELLED" }, "Status: Cancelled", null],
-  ] as const)("shows %o as its own state", async (overrides, statusLine, line) => {
-    serveChat({ tasks: chatTasks([taskView({ ...overrides })]) });
-    renderChat(ROWS);
-    const card = await findCard();
-    expect(within(card).getByText(statusLine)).toBeDefined();
-    if (line) expect(within(card).getByText(line)).toBeDefined();
-  });
+    [
+      {
+        status: "NEEDS_YOU",
+        live_status: "NEEDS_YOU",
+        waiting_on: "Which list should I use?",
+      },
+      "Status: Your call, step 3 of 4",
+      "Which list should I use?",
+    ],
+    [
+      {
+        status: "STUCK",
+        live_status: "STUCK",
+        waiting_on: "9 sent, 1 failed.",
+      },
+      "Status: Stuck",
+      "9 sent, 1 failed.",
+    ],
+    [
+      {
+        status: "SCHEDULED",
+        live_status: "SCHEDULED",
+        next_run_at: new Date("2026-12-08T09:00:00Z"),
+      },
+      "Status: Scheduled",
+      null,
+    ],
+    [
+      { status: "CANCELLED", live_status: "CANCELLED" },
+      "Status: Cancelled",
+      null,
+    ],
+  ] as const)(
+    "shows %o as its own state",
+    async (overrides, statusLine, line) => {
+      serveChat({ tasks: chatTasks([taskView({ ...overrides })]) });
+      renderChat(ROWS);
+      const card = await findCard();
+      expect(within(card).getByText(statusLine)).toBeDefined();
+      if (line) expect(within(card).getByText(line)).toBeDefined();
+    },
+  );
 
   test("a finished task shows its result and is marked seen once shown", async () => {
     const seen: string[] = [];

@@ -24,7 +24,9 @@ describe("quoteUpdates", () => {
     ];
     const task = taskView({
       start_sequence: 2,
-      approvals: [{ review_id: "review-1", tool_call_id: "call-1", waiting: false }],
+      approvals: [
+        { review_id: "review-1", tool_call_id: "call-1", waiting: false },
+      ],
     });
     const quotes = quoteUpdates({ rows, sessionId: SESSION, tasks: [task] });
     expect([...quotes.keys()]).toEqual([`${SESSION}-seq-8`]);
@@ -113,7 +115,9 @@ describe("quoteUpdates", () => {
       id: "quotes",
       start_sequence: 2,
       created_at: new Date("2026-12-04T09:00:00Z"),
-      approvals: [{ review_id: "review-quotes", tool_call_id: "c", waiting: false }],
+      approvals: [
+        { review_id: "review-quotes", tool_call_id: "c", waiting: false },
+      ],
     });
     const berlin = taskView({
       id: "berlin",
