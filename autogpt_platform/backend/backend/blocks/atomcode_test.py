@@ -218,3 +218,43 @@ async def test_a_failed_install_still_reports_the_sandbox_id(sandbox_stubs):
 
     assert "Failed to install AtomCode" in out["error"]
     assert out["sandbox_id"] == "sb-new"
+
+
+async def test_a_reconnected_sandbox_reports_its_id(sandbox_stubs):
+    """The reconnect path captures the box id right after the connect, so a
+    resumed session keeps reporting the sandbox it ran in."""
+    block = AtomCodeBlock()
+    sandbox_stubs.sandbox_id = "sb-old"
+    out = {}
+    with (
+        patch(f"{M}.BaseAsyncSandbox") as cls,
+        patch(f"{M}.connect_sandbox", AsyncMock(return_value=sandbox_stubs)),
+    ):
+        cls.get_info = AsyncMock(
+            return_value=AsyncMock(
+                metadata={
+                    "service": "autogpt-platform",
+                    "autogpt_owner": "user:user-a",
+                    "autogpt_kind": "atomcode",
+                    "autogpt_source": "block",
+                    "autogpt_env": "dev",
+                    "autogpt_user": "user-a",
+                }
+            )
+        )
+        async for name, value in block.run(
+            block.Input(
+                e2b_credentials=TEST_E2B_CREDENTIALS_INPUT,
+                atomcode_credentials=TEST_ATOMCODE_CREDENTIALS_INPUT,
+                prompt="hi",
+                sandbox_id="sb-old",
+                dispose_sandbox=False,
+            ),
+            e2b_credentials=AsyncMock(api_key=AsyncMock(get_secret_value=lambda: "k")),
+            atomcode_credentials=TEST_ATOMCODE_CREDENTIALS,
+            execution_context=ExecutionContext(user_id="user-a"),
+        ):
+            out[name] = value
+
+    assert out["response"] == "Created index.html"
+    assert out["sandbox_id"] == "sb-old"
