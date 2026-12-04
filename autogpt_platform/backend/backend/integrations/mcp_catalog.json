@@ -750,6 +750,21 @@
     }
   },
   {
+    "name": "mcp_higgsfield",
+    "display_name": "Higgsfield",
+    "description": "Generate images and videos with Higgsfield's AI models.",
+    "mcp_server": {
+      "server_url": "https://mcp.higgsfield.ai/mcp",
+      "documentation_url": "https://higgsfield.ai/creator-hub/help-center/integrations/what-is-higgsfield-mcp",
+      "setup_instructions": "Sign in with your Higgsfield account. Every generation spends credits from your Higgsfield plan at standard rates, including on Unlimited plans.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "higgsfield"
+    }
+  },
+  {
     "name": "mcp_hubspot",
     "display_name": "HubSpot",
     "description": "Search and manage CRM records, activities, and marketing content.",
