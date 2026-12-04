@@ -138,3 +138,32 @@ time. Levels 2 and 3 are seams in `keeper.py` that change nothing yet.
 An expert reset cancels the open tasks of the chats it archives
 (`reset._cancel_tasks`, best effort, tasks on only); the keeper also cancels a
 task whose chat is archived.
+
+### The packet
+
+Levels 2 and 3 read one packet per task (`backend/copilot/tasks/packet.py`,
+with its parts and caps in `packet_fit.py`). It is built from the rows the
+keeper already read, never from another read of the chat, and it looks at
+no more than the newest 300 of them. It has three parts:
+
+1. The record: title, status, the standing line written last turn, what it
+   waits on, and a window of steps: the one in progress and the next few.
+   Finished steps collapse to a count ("12 of 30 done").
+2. The latest messages: the last few the customer or the expert wrote, each
+   trimmed, plus the customer's last ask when it is not one of them.
+3. This turn's actions, one short line each: the tool called and what came
+   back ("called send_email -> ok", "the customer declined send_email").
+
+Each part has a share of one byte cap. Over its share a part drops what is
+oldest or furthest away first, then shortens what is left; the newest
+message and the step in progress are shortened but never dropped, so a
+3-step task and a 300-step task give packets of the same size. Tool
+arguments and outputs, file contents and code blocks never go in, and a line
+shaped like a secret (the test the Sentry scrubber uses) is replaced by
+`[withheld]`.
+
+Its settings, all in the chat config: `CHAT_TASK_KEEPER_PACKET_MAX_BYTES`
+(default 12,000 bytes, at most 24,000 so a Jev call is never cut),
+`CHAT_TASK_KEEPER_STEP_WINDOW` (6 steps after the one in progress),
+`CHAT_TASK_KEEPER_MESSAGE_COUNT` (4), `CHAT_TASK_KEEPER_MESSAGE_MAX_CHARS`
+(600) and `CHAT_TASK_KEEPER_ACTION_MAX_CHARS` (160).
