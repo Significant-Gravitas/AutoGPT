@@ -7,21 +7,24 @@ alert is re-derived from the live count every time the queue changes — so
 approving the last item resolves the condition instead of leaving a stale alert
 behind.
 
-With tasks on for the person, a chat approval an open task holds is left out:
-Otto's task email tells them about it, so the chat alert would be a second
-email for the same thing. The keeper links an approval to its task when the
-turn that parked it ends, after the alert was raised, so
+With tasks on for the person, a chat approval a task asks them for (one that
+needs them, NEEDS_YOU) is left out: Otto's task email tells them about it, so
+the chat alert would be a second email for the same thing. The keeper links
+an approval to its task when the turn that parked it ends, after the alert
+was raised, and writes the task's status after that, so
 ``sync_chat_review_alert`` re-derives a chat's alert afterwards without ever
-raising it anew, and says to hold it back while the keeper may still link one
-of its approvals: a card parked lately that no task has, in a chat whose
-keeper gives cards to tasks, in a row the keeper has not read yet.
+raising it anew, and says to hold it back while the keeper may still get to
+one of its approvals: a card parked lately, in a row the keeper has not read
+yet, that no task has (in a chat whose keeper gives cards to tasks) or that a
+task holds without asking for it yet. A card whose task's write was lost is
+told by the alert once that hold is over.
 """
 
 import logging
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
-from prisma.enums import AlertCause, ReviewStatus
+from prisma.enums import AlertCause, ExpertTaskStatus, ReviewStatus
 from prisma.models import ChatMessage, PendingHumanReview
 from prisma.types import PendingHumanReviewWhereInput
 from pydantic import BaseModel, ValidationError
@@ -209,8 +212,11 @@ async def _task_of_each(
 
 
 def _untold(task: ExpertTask | None) -> bool:
-    """An approval no open task holds is the chat alert's to tell."""
-    return task is None or not task.is_open
+    """An approval is the chat alert's to tell unless a task asks the person
+    for it: Otto's task email tells a task's cards only while it needs them.
+    A task that holds a card it does not ask for (its keeper's write was lost)
+    leaves the card to the alert."""
+    return task is None or task.status != ExpertTaskStatus.NEEDS_YOU
 
 
 async def _keeper_may_link(
@@ -218,11 +224,24 @@ async def _keeper_may_link(
     session_id: str,
     linked: list[tuple[PendingHumanReview, ExpertTask | None]],
 ) -> bool:
-    """Whether the keeper may still give one of the chat's approvals to a
-    task: a card the gate parked for a call within ``KEEPER_LINK_HOLD`` that
-    no task has yet, in a chat whose keeper gives cards to tasks, in a row
-    the keeper has not read yet."""
-    calls = _calls_no_task_has(linked)
+    """Whether the keeper may still hand one of the chat's untold approvals to
+    the task email: a card the gate parked for a call within
+    ``KEEPER_LINK_HOLD``, in a row the keeper has not read yet, that an open
+    task holds but does not ask for yet, or that no task has yet in a chat
+    whose keeper gives cards to tasks."""
+    parked_since = datetime.now(UTC) - KEEPER_LINK_HOLD
+    recent = [
+        (task, call_id)
+        for review, task in linked
+        if review.createdAt > parked_since
+        and _untold(task)
+        and (call_id := _tool_call_id(review))
+    ]
+    for task, call_id in recent:
+        if task is not None and task.is_open:
+            if not await _read_past(session_id, call_id, task.last_sequence):
+                return True
+    calls = [call_id for task, call_id in recent if task is None]
     if not calls or not await _keeper_gives_cards_to_tasks(user_id, session_id):
         return False
     read_up_to = await expert_tasks_db().chat_task_watermark(session_id, user_id)
@@ -230,21 +249,6 @@ async def _keeper_may_link(
         if not await _read_past(session_id, call_id, read_up_to):
             return True
     return False
-
-
-def _calls_no_task_has(
-    linked: list[tuple[PendingHumanReview, ExpertTask | None]],
-) -> list[str]:
-    """The parked calls of the cards parked within ``KEEPER_LINK_HOLD`` that
-    no task has."""
-    parked_since = datetime.now(UTC) - KEEPER_LINK_HOLD
-    return [
-        call_id
-        for review, task in linked
-        if task is None
-        and review.createdAt > parked_since
-        and (call_id := _tool_call_id(review))
-    ]
 
 
 async def _keeper_gives_cards_to_tasks(user_id: str, session_id: str) -> bool:

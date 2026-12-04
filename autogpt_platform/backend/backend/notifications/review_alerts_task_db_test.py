@@ -415,6 +415,42 @@ async def test_a_card_the_keeper_read_past_without_a_task_is_told(
     assert (await _flush(user_id) is not None) is told
 
 
+@pytest.mark.parametrize("read_up_to, told", [(4, True), (3, False)])
+async def test_a_card_a_task_holds_without_asking_for_it_is_told_by_the_alert(
+    user_id, read_up_to, told
+):
+    """A task that holds a card but does not need the person (its keeper's
+    write was lost, or a scheduler read failed) is not one Otto's task email
+    tells. Until the keeper has read past the card's row it may still write
+    the task, so the alert waits; after that the alert tells the card."""
+    chat = await new_chat(user_id)
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": chat,
+            "role": "tool",
+            "toolCallId": "call-1",
+            "content": "{}",
+            "sequence": 4,
+        }
+    )
+    review = await _waiting_review(user_id, chat, "call-1")
+    await _task_holding(user_id, chat, review, "call-1", ExpertTaskStatus.WORKING)
+    [task] = await expert_tasks.list_chat_tasks(chat, user_id)
+    await expert_tasks.update_expert_task(
+        task.id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(last_sequence=read_up_to),
+        events=[],
+    )
+    with _tasks(on=True):
+        await review_alerts.sync_awaiting_review(user_id, chat_session_id=chat)
+    await _raised_minutes_ago(user_id, chat, 11)
+    await _parked_minutes_ago(review, 11)
+
+    assert (await _flush(user_id) is not None) is told
+
+
 async def _condition_raised(user_id: str, n: int) -> str:
     """A condition of another cause, raised now."""
     row = await alerts_data.raise_alert_condition(

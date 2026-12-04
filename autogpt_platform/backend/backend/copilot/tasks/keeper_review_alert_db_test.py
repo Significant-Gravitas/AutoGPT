@@ -6,12 +6,13 @@ card leaves the alert alone, and a failure there never fails the run."""
 
 import logging
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 from prisma.enums import AlertConditionStatus, ExpertTaskStatus
-from prisma.models import AlertCondition
+from prisma.models import AlertCondition, PendingHumanReview
 
 from backend.copilot.tasks import approvals, keeper
 from backend.copilot.tasks.approval_links_db_test import _park
@@ -106,4 +107,39 @@ async def test_a_failed_alert_sync_is_logged_and_the_task_is_kept(
     links = await expert_tasks.list_task_links(task.id, user_id)
     assert [link.ref_id for link in links] == ["review-Invoice 1"]
     assert "review alert" in caplog.text
+    assert await _alert_status(user_id, chat_id) == AlertConditionStatus.PENDING
+
+
+async def test_a_card_whose_task_never_asked_for_it_is_left_to_the_alert(
+    user_id, mocker
+):
+    """The keeper gives the card to a task, then its write fails: the task
+    holds the card but never asks for it, so the task email cannot tell it.
+    The chat's alert is held while a later run may still write the task,
+    then told."""
+    chat_id = await _parked_chat(user_id)
+    real = expert_tasks.update_expert_task
+    calls = {"n": 0}
+
+    async def fail_once(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ConnectionError("database manager restarting")
+        return await real(*args, **kwargs)
+
+    mocker.patch.object(expert_tasks, "update_expert_task", side_effect=fail_once)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert (task.status, task.last_sequence) == (ExpertTaskStatus.WORKING, 0)
+    assert await expert_tasks.list_task_links(task.id, user_id)
+    assert await _alert_status(user_id, chat_id) == AlertConditionStatus.PENDING
+    assert await review_alerts.sync_chat_review_alert(user_id, chat_id) is True
+
+    await PendingHumanReview.prisma().update_many(
+        where={"chatSessionId": chat_id},
+        data={"createdAt": datetime.now(UTC) - 2 * review_alerts.KEEPER_LINK_HOLD},
+    )
+    assert await review_alerts.sync_chat_review_alert(user_id, chat_id) is False
     assert await _alert_status(user_id, chat_id) == AlertConditionStatus.PENDING
