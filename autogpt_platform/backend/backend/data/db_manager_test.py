@@ -38,6 +38,7 @@ from .dream_pass_models import (
     DreamPassUpdate,
     DreamPhaseOutputs,
 )
+from .expert_task_emails import TaskEmailDue
 from .expert_task_models import (
     ExpertTask,
     ExpertTaskChanges,
@@ -130,6 +131,10 @@ _EXPERT_TASK_METHODS = (
     "update_task_link_state",
     "list_task_links",
     "find_task_by_link",
+    "list_task_email_users",
+    "list_due_task_emails",
+    "record_task_emails_sent",
+    "sent_chat_message_since",
 )
 
 
@@ -462,3 +467,27 @@ def test_an_older_database_manager_reads_an_executors_sub_graph_check() -> None:
         "graph_version": 1,
         "is_sub_graph": True,
     }
+
+
+def test_task_email_records_survive_the_rpc_round_trip() -> None:
+    """The notification service reads due task states and writes the record
+    that they were emailed over this RPC: both must arrive as they left."""
+    due = TaskEmailDue(
+        task_id="t1",
+        user_id="u1",
+        session_id="s1",
+        title="Plan the trip",
+        status=ExpertTaskStatus.DONE,
+        expert_name=None,
+        waiting_on=None,
+        result=ExpertTaskResult(summary="Booked", files=[]),
+        updated_at=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+        state_key="abc",
+    )
+    assert TaskEmailDue.model_validate(to_dict(due)) == due
+
+    manager = DatabaseManager()
+    endpoint = manager._create_fastapi_endpoint(manager.record_task_emails_sent)
+    body = inspect.signature(endpoint).parameters["body"].annotation
+    sent = body.model_validate(to_dict({"user_id": "u1", "sent": [due.sent()]}))
+    assert sent.sent == [due.sent()]
