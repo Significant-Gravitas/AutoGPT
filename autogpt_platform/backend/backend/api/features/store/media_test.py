@@ -12,6 +12,7 @@ from backend.util.settings import Settings
 from . import exceptions as store_exceptions
 from . import local_media
 from . import media as store_media
+from . import submission_media
 
 
 @pytest.fixture
@@ -235,6 +236,25 @@ async def test_local_storage_keeps_general_limit_with_only_public_bucket(
     result = await store_media.upload_media("test-user", test_file)
 
     assert result.startswith("/api/store/submissions/media/test-user/images/")
+
+
+async def test_a_local_upload_returns_the_url_the_private_read_check_rebuilds(
+    local_storage_settings,
+):
+    """`submission_media.can_read` finds the submission by rebuilding this URL
+    from the path, so an upload that returns any other form hides an
+    organization's own media from its members."""
+    test_file = fastapi.UploadFile(
+        filename="cover.png",
+        file=io.BytesIO(b"\x89PNG\r\n\x1a\ncover"),
+        headers=starlette.datastructures.Headers({"content-type": "image/png"}),
+    )
+
+    uploaded = await store_media.upload_media(
+        "test-user", test_file, use_file_name=True
+    )
+
+    assert uploaded == submission_media.url("test-user", "images", "cover.png")
 
 
 @pytest.mark.parametrize("filename", ["agent_graph-1.jpeg", "agent_graph-1.jpg"])

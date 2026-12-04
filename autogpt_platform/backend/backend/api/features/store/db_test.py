@@ -2150,9 +2150,13 @@ async def test_reject_does_not_publish_media(mocker, public_media_bucket, review
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_approve_does_nothing_with_media_when_the_bucket_is_unset(
+async def test_approve_does_nothing_with_media_when_publishing_is_off(
     mocker, review_mocks
 ):
+    mocker.patch(
+        "backend.api.features.store.db.public_media.publishing_enabled",
+        return_value=False,
+    )
     publish = _publish_mock(mocker, return_value={})
 
     result = await _review(is_approved=True)
