@@ -82,11 +82,18 @@ async def test_refresh_token_concurrent_rotation_mints_one_family(mocker):
         userId="user-1",
         scopes=[APIKeyPermission.READ_GRAPH],
         revokedAt=None,
+        familyId="family-1",
+        familyRevokedAt=None,
         expiresAt=datetime.now(timezone.utc) + timedelta(days=1),
     )
     delegate = _racing_delegate(token)
+    # No token of the family was revoked before the rotation.
+    delegate.find_first = AsyncMock(return_value=None)
     model = mocker.patch.object(oauth, "PrismaOAuthRefreshToken")
     model.prisma.return_value = delegate
+    # The loser's replay revokes the family's access tokens too.
+    access_tokens = mocker.patch.object(oauth, "PrismaOAuthAccessToken")
+    access_tokens.prisma.return_value.update_many = AsyncMock(return_value=0)
     mocker.patch.object(oauth, "transaction", _transaction_factory())
     mocker.patch.object(oauth, "is_user_banned", AsyncMock(return_value=False))
     create_access = mocker.patch.object(

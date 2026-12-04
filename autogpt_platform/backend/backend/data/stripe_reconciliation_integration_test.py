@@ -108,7 +108,7 @@ async def test_admin_grant_survives_opening_billing_and_the_sweep(
     assert await get_user_tier(comped_user_id) == SubscriptionTier.PRO
 
     # 2. The user opens Settings > Billing, which requests a portal link.
-    assert await UserCredit.create_billing_portal_session(comped_user_id) is None
+    assert await UserCredit().create_billing_portal_session(comped_user_id) is None
     customer_create.assert_not_awaited()
     portal_create.assert_not_awaited()
     user = await get_user_by_id(comped_user_id)

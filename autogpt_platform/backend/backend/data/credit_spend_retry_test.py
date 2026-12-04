@@ -66,6 +66,8 @@ async def test_a_spend_is_charged_once_when_the_top_up_check_fails(
 async def test_a_team_spend_is_charged_once_when_its_ledger_write_fails(
     team_org_id: str, monkeypatch: pytest.MonkeyPatch
 ):
+    # An organization's spend is free where credits are off.
+    monkeypatch.setattr(credit.settings.config, "enable_credit", True)
     monkeypatch.setattr(
         OrgCreditTransactionActions,
         "create",

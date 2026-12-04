@@ -8,6 +8,7 @@ import pytest_asyncio
 from prisma.enums import APIKeyPermission, APIKeyStatus
 from prisma.models import APIKey, User
 
+from backend.api.features.orgs.db import create_org
 from backend.data.auth.api_key import (
     create_api_key,
     revoke_api_key,
@@ -59,9 +60,11 @@ async def test_every_unrevoked_key_of_the_user_is_revoked(users: tuple[str, str]
     active_id, active_plaintext = await _new_key(user_id)
     suspended_id, _ = await _new_key(user_id)
     await suspend_api_key(suspended_id, user_id)
-    # An org-owned key still acts as the member who created it.
+    # An org-owned key still acts as the member who created it, who must be a
+    # member of the org.
+    org = await create_org("Key revoke", f"key-revoke-{uuid4().hex[:8]}", user_id)
     org_key_id, org_plaintext = await _new_key(
-        user_id, organization_id=str(uuid4()), owner_type="ORG"
+        user_id, organization_id=org.id, owner_type="ORG"
     )
     bystander_key_id, bystander_plaintext = await _new_key(bystander_id)
 
