@@ -281,6 +281,9 @@ def test_a_public_client_with_an_allowed_redirect_is_accepted(redirect_uri: str)
         ("Claude", CLAUDE_CALLBACK),
         ("Claude (autogpt)", CLAUDE_CALLBACK),
         ("ChatGPT", "https://chatgpt.com/connector_platform_oauth_redirect"),
+        # An app on the user's device backs any name, as loopback does: the
+        # consent page names the app it sends them to.
+        ("Claude", "cursor://anysphere.cursor-mcp/oauth/callback"),
         # A name counts only as a word, adjacent words or, if long, the start
         # of a word: not inside one, nor across a word's end.
         ("Motto Notes", WEBSITE),

@@ -217,8 +217,13 @@ def _reads_as(words: list[str], spelling: str) -> bool:
     if len(spelling) > 4 and any(_starts_with(word, spelling) for word in words):
         return True
     for start in range(len(words)):
-        places = {(0, 0)}
+        places, read = {(0, 0)}, 0
         for word in words[start:]:
+            # An extra letter for each of the name's at most, so reading
+            # stays short however long the text.
+            read += len(word)
+            if read > 2 * len(spelling):
+                break
             places = _read_on(places, word, spelling)
             if not places:
                 break
@@ -229,7 +234,7 @@ def _reads_as(words: list[str], spelling: str) -> bool:
 
 def _starts_with(word: str, spelling: str) -> bool:
     places = {(0, 0)}
-    for char in word:
+    for char in word[: 2 * len(spelling)]:
         places = _read_on(places, char, spelling)
         if any(at == len(spelling) for at, _ in places):
             return True

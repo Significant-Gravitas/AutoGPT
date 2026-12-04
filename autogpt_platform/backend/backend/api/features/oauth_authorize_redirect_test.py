@@ -71,6 +71,7 @@ async def test_deny_refuses_an_app_that_sends_users_to_a_blocked_host(
         await oauth.deny_authorization(deny, "user")
 
     assert error.value.status_code == 400
+    assert error.value.detail == "Invalid or inactive OAuth client"
 
 
 @pytest.mark.asyncio

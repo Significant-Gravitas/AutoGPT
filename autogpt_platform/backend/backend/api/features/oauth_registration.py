@@ -1,4 +1,4 @@
-"""Dynamic client registration (RFC 7591), off unless the instance enables it.
+"""Dynamic client registration (RFC 7591), on unless the instance turns it off.
 
 MCP clients register themselves when they aren't given a client ID. Anyone can
 call this, so it registers public clients only: no secret, PKCE with S256, and
