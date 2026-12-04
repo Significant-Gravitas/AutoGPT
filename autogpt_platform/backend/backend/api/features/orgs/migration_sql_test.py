@@ -10,11 +10,16 @@ from backend.data.org_migration import ensure_personal_org
 
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def server():
-    await prisma.connect()
+    """Postgres only. A test that ran earlier in the session may have started
+    the real server, which connected the client and disconnects it."""
+    connected_here = not prisma.is_connected()
+    if connected_here:
+        await prisma.connect()
     try:
         yield None
     finally:
-        await prisma.disconnect()
+        if connected_here and prisma.is_connected():
+            await prisma.disconnect()
 
 
 _SEARCH_PATH_FUNCTIONS = {
