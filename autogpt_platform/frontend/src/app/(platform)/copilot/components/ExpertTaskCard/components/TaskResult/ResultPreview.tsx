@@ -5,52 +5,46 @@ interface Props {
   preview: ExpertTaskPreview;
 }
 
-/** A few rows of what was made, like the start of a spreadsheet. */
+/** A few rows of what was made, like the start of a spreadsheet. Columns
+ *  when the card is wide; on a phone each row's other cells sit under its
+ *  name. */
 export function ResultPreview({ preview }: Props) {
   return (
-    <div className="rounded-xl bg-surface-muted px-4 py-1.5">
-      <table className="w-full table-fixed border-collapse">
-        <caption className="sr-only">Preview</caption>
-        <tbody>
-          {preview.rows.map((row, rowIndex) => (
-            <tr
-              key={`${rowIndex}-${row[0] ?? ""}`}
-              className="border-t border-separator first:border-t-0"
+    <div className="@container rounded-xl bg-surface-muted px-4 py-1.5">
+      <ul aria-label="Preview" className="flex flex-col">
+        {preview.rows.map((row, rowIndex) => {
+          const [name, ...rest] = row;
+          return (
+            <li
+              key={`${rowIndex}-${name ?? ""}`}
+              className="flex flex-col gap-x-3 border-t border-separator py-2 first:border-t-0 @md:flex-row"
             >
-              {row.map((cell, cellIndex) =>
-                cellIndex === 0 ? (
-                  <th
+              <Text
+                as="span"
+                variant="body"
+                weight="medium"
+                tone="primary"
+                className="break-words @md:w-2/5 @md:shrink-0"
+              >
+                {name}
+              </Text>
+              <span className="flex flex-wrap gap-x-3 @md:contents">
+                {rest.map((cell, cellIndex) => (
+                  <Text
                     key={cellIndex}
-                    scope="row"
-                    className="py-2 pr-3 text-left align-top"
+                    as="span"
+                    variant="body"
+                    tone="secondary"
+                    className="min-w-0 break-words @md:flex-1"
                   >
-                    <Text
-                      as="span"
-                      variant="body"
-                      weight="medium"
-                      tone="primary"
-                      className="break-words"
-                    >
-                      {cell}
-                    </Text>
-                  </th>
-                ) : (
-                  <td key={cellIndex} className="py-2 pr-3 align-top last:pr-0">
-                    <Text
-                      as="span"
-                      variant="body"
-                      tone="secondary"
-                      className="break-words"
-                    >
-                      {cell}
-                    </Text>
-                  </td>
-                ),
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+                    {cell}
+                  </Text>
+                ))}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
       {preview.more ? (
         <Text variant="small" tone="muted" className="mt-1 mb-1.5">
           {preview.more}

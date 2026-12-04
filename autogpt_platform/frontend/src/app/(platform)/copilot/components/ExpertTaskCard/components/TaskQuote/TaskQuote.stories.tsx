@@ -8,7 +8,7 @@ const meta = {
   component: TaskQuote,
   tags: ["autodocs"],
   parameters: {
-    layout: "padded",
+    layout: "fullscreen",
     docs: {
       description: {
         component:

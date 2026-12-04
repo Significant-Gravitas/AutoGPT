@@ -16,7 +16,7 @@ const meta = {
   title: "Copilot/ExpertTaskCard/States",
   component: ExpertTaskCard,
   parameters: {
-    layout: "padded",
+    layout: "fullscreen",
     docs: {
       description: {
         component:

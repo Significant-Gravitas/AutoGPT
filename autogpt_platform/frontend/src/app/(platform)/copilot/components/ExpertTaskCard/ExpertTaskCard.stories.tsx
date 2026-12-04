@@ -20,7 +20,7 @@ const meta = {
   component: ExpertTaskCard,
   tags: ["autodocs"],
   parameters: {
-    layout: "padded",
+    layout: "fullscreen",
     docs: {
       description: {
         component:

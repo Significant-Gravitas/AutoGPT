@@ -36,7 +36,7 @@ export function TaskQuote({
       aria-label={label}
       data-testid="task-quote"
       className={cn(
-        "flex w-full max-w-xl flex-col gap-0.5 rounded-lg border-l-2 border-border-strong bg-fill-subtle px-2.5 py-1.5 text-left transition-colors duration-fast ease-out hover:bg-fill-soft focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface focus-visible:outline-none motion-reduce:transition-none",
+        "flex w-full max-w-xl flex-col gap-0.5 rounded-lg border-l-2 border-border-strong bg-surface-hover px-2.5 py-1.5 text-left transition-colors duration-fast ease-out hover:bg-surface-active focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-offset-2 focus-visible:ring-offset-surface focus-visible:outline-none motion-reduce:transition-none",
         className,
       )}
     >

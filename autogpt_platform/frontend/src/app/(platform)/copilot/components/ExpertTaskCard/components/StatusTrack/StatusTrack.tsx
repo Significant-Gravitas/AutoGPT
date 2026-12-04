@@ -38,7 +38,7 @@ export function StatusTrack({ status }: Props) {
                   ? (CURRENT_BAR[status] ?? "bg-action")
                   : isPast
                     ? "bg-action"
-                    : "bg-fill-soft",
+                    : "bg-surface-active",
               )}
             />
             <Text

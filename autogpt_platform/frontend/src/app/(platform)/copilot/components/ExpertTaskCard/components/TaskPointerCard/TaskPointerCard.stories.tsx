@@ -9,7 +9,7 @@ const meta = {
   component: TaskPointerCard,
   tags: ["autodocs"],
   parameters: {
-    layout: "padded",
+    layout: "fullscreen",
     docs: {
       description: {
         component:
