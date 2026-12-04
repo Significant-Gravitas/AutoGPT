@@ -92,7 +92,10 @@ async def test_search_in_logs_stops_at_the_maximum_number_of_matches(
 
 
 @pytest.mark.asyncio
-async def test_search_in_logs_running_out_of_time_past_the_cap_returns_it_cut(mocker):
+@pytest.mark.parametrize("extra, cut", [(0, False), (1, True)])
+async def test_search_in_logs_running_out_of_time_past_the_cap_keeps_the_capped_result(
+    mocker, extra, cut
+):
     # The deadline read and the first MAX_MATCHED_LINES searches see time left.
     mocker.patch(
         "backend.blocks.github.ci.monotonic",
@@ -100,15 +103,16 @@ async def test_search_in_logs_running_out_of_time_past_the_cap_returns_it_cut(mo
             [0.0] * (MAX_MATCHED_LINES + 1), repeat(SEARCH_TIMEOUT_SECONDS)
         ),
     )
+    line = "x" * (MAX_MATCHED_LINE_LENGTH + extra)
     check_run = {
         "name": "lint",
-        "output_text": "\n".join(["a"] * (MAX_MATCHED_LINES + 2)),
+        "output_text": "\n".join([line] * (MAX_MATCHED_LINES + 2)),
     }
 
     matched, truncated = await GithubGetCIResultsBlock.search_in_logs([check_run], ".")
 
     assert len(matched) == MAX_MATCHED_LINES
-    assert truncated
+    assert truncated is cut
 
 
 @pytest.mark.asyncio

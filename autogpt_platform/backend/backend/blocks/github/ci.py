@@ -307,10 +307,11 @@ class GithubGetCIResultsBlock(Block):
                         }
                     )
         except ValueError:
-            # Out of time looking past the cap: the capped result stands, flagged as cut.
+            # Out of time looking past the cap: the capped result stands, and no
+            # match past it was seen.
             if len(matched_lines) < MAX_MATCHED_LINES:
                 raise
-            return matched_lines, True
+            return matched_lines, truncated
 
         return matched_lines, truncated
 
