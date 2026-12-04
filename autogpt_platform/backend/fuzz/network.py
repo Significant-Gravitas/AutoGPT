@@ -1,3 +1,5 @@
+"""Keeps the harnesses offline: target code that tries the network fails."""
+
 import socket
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager

@@ -29,7 +29,9 @@ with target_imports(__name__, "backend.util.json"):
         nesting_depth,
     )
 
-# backend/executor/input_depth.py's; corpus_test.py checks they agree.
+# Copied from backend/executor/input_depth.py rather than imported: that module
+# imports backend.data.execution and its Prisma models, which this harness
+# would then load and bundle. corpus_test.py checks the two agree.
 MAX_STORED_JSON_DEPTH = 127
 # Deep enough to pass the stored depth, shallow enough to build by recursion.
 MAX_BUILT_DEPTH = MAX_STORED_JSON_DEPTH + 16

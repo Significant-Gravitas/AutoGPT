@@ -8,9 +8,10 @@ cd "$(dirname "$0")/.."
 backend_dir="$PWD"
 python3 -c 'import sys; assert (3, 11) <= sys.version_info[:2] < (3, 14), sys.version'
 # Install the locked dependencies into that python3, with the Poetry that
-# wrote the lock file, from a venv of its own.
+# wrote the lock file (its first line names it), from a venv of its own.
+poetry_version=$(sed -n '1s/.*by Poetry \([0-9][0-9.]*\).*/\1/p' poetry.lock)
 python3 -m venv "$WORK/poetry"
-"$WORK/poetry/bin/pip" install --no-cache-dir poetry==2.5.1
+"$WORK/poetry/bin/pip" install --no-cache-dir "poetry==${poetry_version:?no Poetry version in poetry.lock}"
 builder_prefix=$(python3 -c 'import sys; print(sys.prefix)')
 VIRTUAL_ENV="$builder_prefix" "$WORK/poetry/bin/poetry" install --only main --no-interaction
 export PYTHONPATH="$backend_dir:$backend_dir/../autogpt_libs${PYTHONPATH:+:$PYTHONPATH}"
