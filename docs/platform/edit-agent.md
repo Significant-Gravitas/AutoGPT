@@ -1,5 +1,5 @@
 ---
-description: Edit an agent in AutoGPT, your own or one from the Marketplace, by opening it from the builder's Monitor tab with the pencil icon and saving the changes.
+description: Edit an agent you built in AutoGPT by opening it from the builder's Monitor tab with the pencil icon, changing its blocks and settings, and saving it.
 layout:
   description:
     visible: false
