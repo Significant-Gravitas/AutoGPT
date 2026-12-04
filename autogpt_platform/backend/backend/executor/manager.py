@@ -10,6 +10,7 @@ from collections.abc import Coroutine
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from time import sleep
 from typing import TYPE_CHECKING, Any, Awaitable, Literal, Optional, TypeVar, cast
 
 from pika.adapters.blocking_connection import BlockingChannel
@@ -290,7 +291,8 @@ def _record_execution_failure(
 # Terminal conditions the platform already understands. Anything outside this
 # set is treated as an unexpected failure and pages via Discord, so a known
 # business outcome left out of it produces a spurious "Unknown Graph Execution
-# Error" alert with a stack trace.
+# Error" alert with a stack trace. A run one of these ends bills the requests
+# it cuts off mid-call, as a stop does (see _cleanup_graph_execution).
 KNOWN_GRAPH_EXECUTION_ERRORS = (
     InsufficientBalanceError,
     ModerationError,
@@ -547,7 +549,8 @@ async def execute_node(
     graph_version = data.graph_version
     node_exec_id = data.node_exec_id
     node_id = data.node_id
-    node_block = node.block
+    # A run keeps its stats on the instance, so it gets one of its own.
+    node_block = node.new_block()
     execution_context = data.execution_context
     creds_manager = execution_processor.creds_manager
 
@@ -562,7 +565,7 @@ async def execute_node(
     )
 
     if node_block.disabled:
-        raise ValueError(f"Block {node_block.id} is disabled and cannot be executed")
+        raise ValueError(node_block.disabled_message())
 
     input_model = cast(type[BlockSchema], node_block.input_schema)
     _drop_unused_credentials(node, data.inputs)
@@ -1007,7 +1010,7 @@ class ExecutionProcessor:
                     f"Couldn't keep the run's lock while holding this worker for "
                     f"stopped nodes {running}"
                 )
-            time.sleep(1)
+            sleep(1)
             # A block that never returns keeps its worker for good: keep saying so
             if time.monotonic() - warned >= STOPPED_NODE_WARNING_SECONDS:
                 warned = time.monotonic()
@@ -1813,7 +1816,7 @@ class ExecutionProcessor:
                         and (running_node_execution or running_node_evaluation)
                     ):
                         cluster_lock.refresh()
-                        time.sleep(0.1)
+                        sleep(0.1)
 
             # loop done --------------------------------------------------
 
@@ -1916,10 +1919,11 @@ class ExecutionProcessor:
         This method is decorated with @error_logged(swallow=True) to ensure cleanup
         never fails in the finally block.
         """
-        # Cancel and wait for all node executions to complete. Only a stop
-        # request ends a run TERMINATED, and its nodes are billed for the
-        # requests it cuts off (see billing.bills_stop_estimate).
-        stop_requested = execution_status == ExecutionStatus.TERMINATED
+        # Requests cut off mid-call are billed when the user ended the run: a stop,
+        # or a known error such as an unaffordable node (billing.bills_stop_estimate).
+        stop_requested = execution_status == ExecutionStatus.TERMINATED or isinstance(
+            error, KNOWN_GRAPH_EXECUTION_ERRORS
+        )
         for node_id, inflight_exec in running_node_execution.items():
             if inflight_exec.is_done():
                 continue
@@ -2103,7 +2107,7 @@ class ExecutionManager(AppProcess):
         self.run_thread.start()
 
         while True:
-            time.sleep(1e5)
+            sleep(1e5)
 
     @continuous_retry()
     def _consume_execution_cancel(self):
@@ -2575,7 +2579,7 @@ class ExecutionManager(AppProcess):
                             if lock := self._execution_locks.get(graph_exec_id):
                                 lock.refresh()
 
-                    time.sleep(wait_interval)
+                    sleep(wait_interval)
                     waited += wait_interval
 
                 if self.active_graph_runs:

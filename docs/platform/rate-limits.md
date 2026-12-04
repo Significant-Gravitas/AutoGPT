@@ -28,11 +28,11 @@ Every message you send to Otto or an Expert uses part of your chat allowance, me
 - **Counted per:** account.
 - **On AutoGPT Cloud**, each plan has its own allowance, which can change without a new release. The **Usage limits** popover in the chat shows how much of each window you have used and when it resets.
 - **Free trial:** a trial has one allowance for the whole trial instead, to use at any pace. It doesn't reset, and it can't be reset with credits.
-- **What counts:** chat messages, tasks you continue, replies read aloud in voice mode, and messages to Otto from chat apps you've linked, such as Telegram or Discord. Messages answered through your own connected ChatGPT or Microsoft 365 Copilot account don't count.
-- **What you see:** the chat says you've reached your daily or weekly usage limit and when it resets, and your message isn't sent. You can have a paused task resume, or a message send, when the allowance comes back. The API answers `429`, with the window and its reset time in the response body.
+- **What counts:** chat messages, tasks you continue, replies read aloud in voice mode, messages to Otto from chat apps you've linked, such as Telegram or Discord, and starting a computer's desktop from a chat or an Expert's page, which counts the running time it gives the computer, at about $0.08 an hour. Messages answered through your own connected ChatGPT or Microsoft 365 Copilot account don't count.
+- **What you see:** the chat says you've reached your daily or weekly usage limit and when it resets, and your message isn't sent. You can have a paused task resume, or a message send, when the allowance comes back. The API answers `429`, with the window and its reset time in the response body. Starting a computer's desktop is refused with `429` and the same message.
 - **Reset with credits:** when the daily window is used up and the weekly one isn't, you can spend $5.00 of credits to reset the daily window, up to 5 times per UTC day. A sixth attempt is refused with `429`.
 
-**Self-hosting:** set `CHAT_DAILY_COST_LIMIT_MICRODOLLARS` and `CHAT_WEEKLY_COST_LIMIT_MICRODOLLARS` on the backend, in microdollars (1 USD = `1000000`). The defaults are `2500000` and `5000000`. A negative value such as `-1` removes that window's limit, and `0` allows nothing. The [single-container image](single-container.md#autopilot-spend-caps) sets both to `-1`. Resets with credits need the credit system on (`ENABLE_CREDIT=true`). `CHAT_RATE_LIMIT_RESET_COST` sets the price of a reset in cents (`500`; `0` turns resets off), and `CHAT_MAX_DAILY_RESETS` the number per UTC day (`5`; `0` means no limit).
+**Self-hosting:** set `CHAT_DAILY_COST_LIMIT_MICRODOLLARS` and `CHAT_WEEKLY_COST_LIMIT_MICRODOLLARS` on the backend, in microdollars (1 USD = `1000000`). The defaults are `2500000` and `5000000`. A negative value such as `-1` removes that window's limit, and `0` allows nothing. The [single-container image](single-container.md#autopilot-spend-caps) sets both to `-1`. Resets with credits need the credit system on (`ENABLE_CREDIT=true`). `CHAT_RATE_LIMIT_RESET_COST` sets the price of a reset in cents (`500`; `0` turns resets off), and `CHAT_MAX_DAILY_RESETS` the number per UTC day (`5`; `0` means no limit). `CHAT_E2B_DESKTOP_USD_PER_HOUR` sets what a desktop's running time counts at (`0.08`; `0` counts none).
 
 ### Tasks running at once
 
@@ -105,8 +105,10 @@ Sub-workflows, the workflows a run starts as one of its steps, count toward the 
 
 You can have up to 200 schedules, paused ones included. A new one past that is refused with a message saying you have reached the most one account can have; delete one to add another. If creating a schedule from a workflow's schedule dialog, in the library or the builder, gets no answer, trying again with the same details in the same tab returns the schedule the first try made instead of counting a second one. If your browser blocks site storage, that holds only until the page reloads.
 
-- **Counted per:** account.
-- **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`).
+Each schedule stores at most 1 MiB of inputs, measured as JSON (for a follow-up Otto set up, its message), and at most 10,000 items in them, where every list item, object field and plain value counts as one. A larger one is refused when it is created or edited, with a message saying it is too large or has too many items. Your schedules and your organization's may also store at most 64 MiB together, each string counted at the size the server holds it in and every other value as 64 bytes; a new schedule or an edit that would go past that is refused with a message saying how much they would store.
+
+- **Counted per:** account for the number of schedules; schedule for its size; account and its organization together for what they store.
+- **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`), `MAX_SCHEDULE_PAYLOAD_BYTES` (default `1048576`), `MAX_SCHEDULE_PAYLOAD_VALUES` (default `10000`) and `MAX_SCHEDULE_STORAGE_BYTES` (default `67108864`).
 
 ### Generated workflow images
 
@@ -248,6 +250,8 @@ Requests to the authentication API under `/api/auth/` are limited per IP address
 
 Each path counts on its own. A path allows that many requests in a row, and starts counting again once a whole window has passed since the last request it let through. Past the limit, the answer is `429` with `{"message":"Too many requests. Please try again later."}` and an `X-Retry-After` header in seconds.
 
+Opening an admin page reads your role from your signed session cookie and counts toward none of these. Once that cookie has expired (it lasts five minutes), the frontend asks `/get-session` on your behalf, and that request is counted the same way as your own, by your IP address, when the authentication API can tell it. Where it can't (behind a proxy not listed in `TRUSTED_PROXIES`, or on a direct install whose browsers send no `X-Forwarded-For`), every visitor's lookups share one count; see [Client IP Addresses](client-ip.md). If that lookup is refused, for example past this limit, the admin page sends you to Home until a lookup is allowed again.
+
 These limits apply to production builds of the frontend and aren't configurable. On a self-hosted install behind a reverse proxy, see [Client IP Addresses](client-ip.md).
 
 ## Closing your account
@@ -291,7 +295,34 @@ The deprecated v1 has no limit across all calls. Instead, its endpoints share tw
 
 ### Running a block on its own
 
-Running one block directly, through v1's `POST /blocks/{block_id}/execute` or the same path in the Platform's own API, allows 4 runs at once per account on each of the Platform's servers. A fifth is refused with `429` and "You already have 4 blocks running. Wait for one to finish, then try again." Not configurable.
+Running one block directly, through v1's `POST /blocks/{block_id}/execute` or the same path in the Platform's own API, allows 4 runs at once per account on each of the Platform's servers. A fifth is refused with `429` and "You already have 4 blocks running. Wait for one to finish, then try again." Each server runs at most 32 such runs at once, from all accounts; past that, a run is refused with `503` and "Block execution is temporarily unavailable; please try again later." A run may take 300 seconds, or longer for a block whose own work takes longer: 30 minutes for the AI text, music and video blocks, Claude Code, code execution, Replicate and crawls, and for blocks that wait on longer work, the time they allow themselves (up to 3 hours 5 minutes for Exa, 6 hours 5 minutes for AutoPilot). It gets `504` after that. A run may also use 1 GB of memory and return 32 MB of output (`400` past either). Not configurable.
+
+### MCP clients registering themselves
+
+MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) at `POST /api/oauth/register`, unless an install sets `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`. Registrations there are limited:
+
+| Limit                     | Counted per       |
+| ------------------------- | ----------------- |
+| 10 registrations an hour  | IP address        |
+| 500 registrations an hour | everyone together |
+
+- Each hour starts on the clock hour. A request counts whether or not it registers a client, so one refused for its client metadata counts too.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header.
+- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. Neither limit is configurable.
+
+### MCP clients identified by a metadata document
+
+When a client identifies itself with a [Client ID Metadata Document](integrating/oauth-guide.md), unless an install sets `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=false`, a client ID this server hasn't seen before is fetched from the client's site and stored, and those are limited:
+
+| Limit                   | Counted per                                  |
+| ----------------------- | -------------------------------------------- |
+| 10 new clients an hour  | signed-in user                               |
+| 500 new clients an hour | everyone together, except on a verified host |
+
+- A client ID on a verified host (`OAUTH_VERIFIED_CLIENT_HOSTS`, by default claude.ai and chatgpt.com) counts only against its user. Only that host can publish a document there, so accounts working together can't use up the shared limit to keep Claude or ChatGPT out.
+- Each hour starts on the clock hour. A new client ID counts whether or not its document can be used, so one that fails counts too. Fetching a stored client's document again, once its copy is stale, doesn't count. When a new client's host can't be reached, the same answer comes back for a minute without counting again.
+- The count happens when the consent page or the setup wizard opens, or when the user authorizes. When it can't be made, because Redis is unavailable, the new client is refused with `503`.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header. Neither limit is configurable.
 
 ## Not on this page
 

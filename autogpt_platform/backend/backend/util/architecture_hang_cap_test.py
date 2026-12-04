@@ -34,6 +34,7 @@ import pytest
 import backend.util.architecture_hang_cap_scan_test as reader
 import backend.util.architecture_wall_clock_bounds_test as bounds
 import backend.util.architecture_wall_clock_scan_test as scan
+from backend.util.architecture_test import _parsed, _source
 
 # Pre-existing short caps: "<path> -> how many the file has". Burn this down;
 # do not add to it. A count above it fails the rule, a count below it fails
@@ -506,9 +507,12 @@ def _scan(
         for path in sorted(root.rglob("*.py")):
             if "__pycache__" in path.parts or not bounds._is_test_module(path):
                 continue
+            source = _source(path)
+            if not reader.may_cap(source):
+                continue
             module_package = ".".join([package, *path.relative_to(root).parts[:-1]])
             rel = path.relative_to(base).as_posix()
-            caps = reader.hang_caps(path.read_text(encoding="utf-8"), module_package)
+            caps = reader.hang_caps(source, module_package, _parsed(path))
             found += [
                 (rel, line, seconds)
                 for line, seconds, reason in caps

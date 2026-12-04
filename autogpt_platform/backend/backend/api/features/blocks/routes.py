@@ -23,6 +23,7 @@ from starlette.status import (
 )
 
 from backend.api.model import CloudStorageUploadResponse
+from backend.api.utils.json_body import json_body_response
 from backend.blocks import get_block, get_blocks
 from backend.blocks._base import AnyBlockSchema
 from backend.copilot.rate_limit import enforce_payment_paywall
@@ -34,10 +35,9 @@ from backend.executor.block_credentials import acquire_direct_block_credentials
 from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
-    DirectBlockExecutionSlot,
     DirectBlockExecutionTimeoutError,
     claim_direct_block_execution_slot,
-    run_block_off_loop,
+    run_block_in_child,
 )
 from backend.monitoring.instrumentation import record_block_execution
 from backend.util.cache import cached
@@ -124,6 +124,7 @@ async def get_graph_blocks() -> Response:
     summary="Execute graph block",
     tags=["blocks"],
     dependencies=[Depends(enforce_payment_paywall)],
+    response_model=CompletedBlockOutput,
     responses={
         402: {"description": "Subscription required (NO_TIER user, paywall on)"},
     },
@@ -133,12 +134,13 @@ async def execute_graph_block(
     data: BlockInput,
     user_id: Annotated[str, Security(get_user_id)],
     ctx: Annotated[RequestContext, Security(get_request_context)],
-) -> CompletedBlockOutput:
+    response: Response,
+) -> Response:
     obj = get_block(block_id)
     if not obj:
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
     if obj.disabled:
-        raise HTTPException(status_code=403, detail=f"Block #{block_id} is disabled.")
+        raise HTTPException(status_code=403, detail=obj.disabled_message())
 
     user = await get_user_by_id(user_id)
     if not user:
@@ -161,7 +163,7 @@ async def execute_graph_block(
 
         with slot:
             return await _run_direct_block(
-                obj, data, user_id, user.timezone, slot, credentials.exec_kwargs
+                obj, data, user_id, user.timezone, response, credentials.exec_kwargs
             )
     finally:
         await credentials.release()
@@ -172,9 +174,9 @@ async def _run_direct_block(
     data: BlockInput,
     user_id: str,
     user_timezone: str,
-    slot: DirectBlockExecutionSlot,
+    response: Response,
     credentials: dict[str, Any],
-) -> CompletedBlockOutput:
+) -> Response:
     try:
         await execution_utils.charge_for_direct_block_execution(
             user_id=user_id, block=obj, input_data=data, source="internal"
@@ -192,14 +194,12 @@ async def _run_direct_block(
 
     start_time = time.time()
     try:
-        output = await run_block_off_loop(
-            obj.execute(
-                data,
-                user_id=user_id,
-                execution_context=execution_context,
-                **credentials,
-            ),
-            slot,
+        output = await run_block_in_child(
+            obj,
+            data,
+            user_id=user_id,
+            execution_context=execution_context,
+            **credentials,
         )
 
         # Record successful block execution with duration
@@ -209,12 +209,19 @@ async def _run_direct_block(
             block_type=block_type, status="success", duration=duration
         )
 
-        return output
+        return json_body_response(output, response)
     except DirectBlockExecutionTimeoutError as e:
         duration = time.time() - start_time
         block_type = obj.__class__.__name__
         record_block_execution(block_type=block_type, status="error", duration=duration)
         raise HTTPException(status_code=HTTP_504_GATEWAY_TIMEOUT, detail=str(e)) from e
+    except DirectBlockExecutionBusyError as e:
+        duration = time.time() - start_time
+        block_type = obj.__class__.__name__
+        record_block_execution(block_type=block_type, status="error", duration=duration)
+        raise HTTPException(
+            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+        ) from e
     except Exception:
         # Record failed block execution
         duration = time.time() - start_time
