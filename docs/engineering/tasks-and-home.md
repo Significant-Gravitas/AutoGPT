@@ -217,8 +217,9 @@ Only an answer at or above the floor counts, read from the probability of the
 chosen answer (not Jev's overall confidence). Unsure, a timeout, an error, no
 `TYPESAFE_API_KEY` or the switch off change nothing: level 1's decision
 stands. A sure "finished" closes a task only when level 1 has it working,
-the turn completed and no step failed; with an approval waiting, a question
-open, a schedule set or a failure, it is refused and logged. It is refused
+the turn completed, its schedule could be checked and no step failed; with
+an approval waiting, a question open, a schedule set or unknown, or a
+failure, it is refused and logged. It is refused
 too while Jev is as sure a step in the window is not done. "Started" never
 starts a task; it leaves a `hint` event. A step only moves forward, from to
 do or in progress to done; a done step is never reopened and a failed one is

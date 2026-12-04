@@ -80,6 +80,11 @@ async def test_a_sure_finished_closes_a_task_the_facts_allow(jev):
         ),
         (make_decision(status=S.STUCK), {"outcome": "failed"}, "the task is STUCK"),
         (
+            make_decision(reason="schedule_unknown"),
+            {"scheduled": None},
+            "its schedule could not be checked",
+        ),
+        (
             make_decision(status=S.SCHEDULED),
             {"scheduled": True},
             "the task is SCHEDULED",
@@ -272,6 +277,27 @@ async def test_ticking_the_last_open_steps_finishes_a_task_the_facts_allow(jev):
         S.DONE,
         "jev_steps_done",
     )
+
+
+async def test_ticking_the_last_steps_never_closes_a_task_whose_schedule_is_unknown(
+    jev,
+):
+    """Level 1 keeps a task open when the schedule check failed (it may still
+    be set to run); Jev's ticks move the steps but never close it."""
+    decision = make_decision(
+        reason="schedule_unknown", steps=steps(("Find", "done"), ("Send", "doing"))
+    )
+
+    outcome = await _check(
+        {"turn": choice("advanced", 0.9), "step_2": choice("done", 0.9)},
+        decision=decision,
+        jev=jev,
+        scheduled=None,
+    )
+
+    assert outcome is not None
+    assert outcome.decision.status == S.WORKING
+    assert [step.state for step in outcome.decision.steps] == ["done", "done"]
 
 
 async def test_an_unsure_finished_on_a_task_the_ticks_closed_asks_nothing_more(jev):

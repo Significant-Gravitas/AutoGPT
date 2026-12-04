@@ -166,6 +166,8 @@ def finish_refusal(decision: Level1Decision, facts: TaskFacts) -> str | None:
         return f"the task is {decision.status.value}"
     if facts.outcome != "completed":
         return f"the turn was {facts.outcome}"
+    if facts.scheduled is None:
+        return "its schedule could not be checked"
     if any(step.state == "failed" for step in decision.steps):
         return "a step failed"
     return None
