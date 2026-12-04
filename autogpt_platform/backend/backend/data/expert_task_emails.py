@@ -10,12 +10,12 @@ starts needing the person and again each time it is asked something new (an
 approval parked, a question asked, another kind of ask), so a new ask has its
 own date and its own quiet period, lookback, skip and email. A change that
 asks nothing new (fewer approvals left), a seen mark or any other write does
-not move it, and is not told again; nor is an ask for approval cards that
-are all answered by the time it is due, when the task is back in the state
-its latest email told (``_TOLD_BEFORE``). The state key is status plus what
-the task waits on, or plus the result's summary, as a fingerprint worked out
-in the query: the email is recorded only for the state its worker read, if
-that is still the task's current one.
+not move it, and is not told again; nor is an ask holding nothing the task's
+latest email did not tell: its cards all answered, or the question that
+email told, back from behind an approval (``_TOLD_BEFORE``). The state key
+is status plus what the task waits on and when its open question was asked,
+or plus the result's summary, as a fingerprint worked out in the query: the
+email is recorded only for the state its worker read, if still current.
 
 An account is due when its newest candidate entered its state a quiet period
 ago, or its oldest one has waited past the quiet period plus the longest wait:
@@ -42,18 +42,19 @@ EMAIL_SENT = "email_sent"
 _ENTERED = "('status_changed', 'needs_you')"
 
 _AT = "::timestamptz AT TIME ZONE 'UTC'"
-_STATE_KEY = """md5(t.status::text || ':' || CASE WHEN t.status = 'NEEDS_YOU'
-    THEN coalesce(t."waitingOn", '') ELSE coalesce(t.result->>'summary', '') END)"""
+# The chat's open question, by when it was asked: asking again, or anew, moves
+# it; an approval hiding it does not.
+_QUESTION_AT = "s.metadata->'pending_question'->>'asked_at'"
+_STATE_KEY = f"""md5(t.status::text || ':' || CASE WHEN t.status = 'NEEDS_YOU'
+    THEN coalesce(t."waitingOn", '') || ':' || coalesce({_QUESTION_AT}, '')
+    ELSE coalesce(t.result->>'summary', '') END)"""
 
-# More approval cards, then fewer, before the email was due: the latest ask
-# was opened for cards (level 1 saves their review ids on ``needs_you``), no
-# card an ask since the task's latest email was opened for still waits, and
-# the task is back in the state that email told. Nothing new to tell.
+# Nothing new since the task's latest email: no card an ask since then was
+# opened for still waits, and the latest ask was opened for cards (so every
+# card left waited when that email went), or the task waits on the very
+# question that email told.
 _TOLD_BEFORE = f"""coalesce((
-  SELECT {_STATE_KEY} = sent.data->>'state_key'
-    AND jsonb_typeof(latest.data->'review_ids') = 'array'
-    AND latest.data->'review_ids' <> '[]'::jsonb
-    AND NOT EXISTS (
+  SELECT NOT EXISTS (
       SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" ask
       CROSS JOIN LATERAL jsonb_array_elements_text(
         CASE WHEN jsonb_typeof(ask.data->'review_ids') = 'array'
@@ -62,6 +63,10 @@ _TOLD_BEFORE = f"""coalesce((
         ON r."nodeExecId" = card.review_id
       WHERE ask."taskId" = t.id AND ask.kind = 'needs_you' AND ask.seq > sent.seq
         AND r."userId" = t."userId" AND r.status = 'WAITING')
+    AND ((jsonb_typeof(latest.data->'review_ids') = 'array'
+        AND latest.data->'review_ids' <> '[]'::jsonb)
+      OR (t.status = 'NEEDS_YOU' AND {_QUESTION_AT} IS NOT NULL
+        AND {_STATE_KEY} = sent.data->>'state_key'))
   FROM {{schema_prefix}}"ExpertTaskEvent" sent
   JOIN {{schema_prefix}}"ExpertTaskEvent" latest
     ON latest."taskId" = t.id AND latest.seq = entry.seq

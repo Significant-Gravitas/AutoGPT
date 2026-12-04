@@ -2,7 +2,7 @@
 email reads it, turn by turn against the real Postgres: each new card is told
 once, a card answered and another parked in one turn is told, and an ask
 that only shrinks, or grows and shrinks back before the email, is not told
-again."""
+again, however it shrinks after."""
 
 from collections.abc import AsyncIterator
 
@@ -96,3 +96,42 @@ async def test_an_untold_card_is_told_when_a_later_one_is_answered(user_id):
     await turn_ends(user_id, chat_id, 4, [await approve(chat_id, 9, "c3")])
 
     assert await emailed(user_id) == [ONE]
+
+
+async def test_a_told_card_left_after_a_grow_and_shrink_is_not_told_again(user_id):
+    """Two cards told in one email, one answered. A third parked and answered
+    before the email was due: the task waits on a card the email told."""
+    chat_id = await new_chat(user_id)
+    cards = [
+        *await card(user_id, chat_id, 1, "c1"),
+        *await card(user_id, chat_id, 3, "c2"),
+    ]
+    await turn_ends(user_id, chat_id, 1, [user_row(0, "Email the venues"), *cards])
+    assert await emailed(user_id) == [TWO]
+
+    await turn_ends(user_id, chat_id, 2, [await approve(chat_id, 5, "c2")])
+    third = await card(user_id, chat_id, 7, "c3")
+    await turn_ends(user_id, chat_id, 3, [user_row(6, "And the florist"), *third])
+    await turn_ends(user_id, chat_id, 4, [await approve(chat_id, 9, "c3")])
+
+    assert await emailed(user_id) == []
+
+
+async def test_a_grow_and_shrink_stays_told_when_the_ask_shrinks_again(user_id):
+    """A third card parked and answered after the email that told two: not
+    told, and still not told once one of the two is answered too."""
+    chat_id = await new_chat(user_id)
+    cards = [
+        *await card(user_id, chat_id, 1, "c1"),
+        *await card(user_id, chat_id, 3, "c2"),
+    ]
+    await turn_ends(user_id, chat_id, 1, [user_row(0, "Email the venues"), *cards])
+    assert await emailed(user_id) == [TWO]
+
+    third = await card(user_id, chat_id, 6, "c3")
+    await turn_ends(user_id, chat_id, 2, [user_row(5, "And the florist"), *third])
+    await turn_ends(user_id, chat_id, 3, [await approve(chat_id, 8, "c3")])
+    assert await emailed(user_id) == []
+
+    await turn_ends(user_id, chat_id, 4, [await approve(chat_id, 9, "c1")])
+    assert await emailed(user_id) == []

@@ -45,6 +45,8 @@ TurnOutcome = Literal["completed", "failed", "cancelled"]
 
 # The user-row metadata key an answered approval's result carries (gate/held.py).
 _HELD_KEY = "held_call"
+# Where a message another session sent came from (``sent_from_metadata``).
+_SENT_FROM_KEY = "from_session_id"
 
 
 class HeldAnswer(BaseModel):
@@ -207,12 +209,20 @@ def _files(calls: Sequence[ToolCall]) -> list[ExpertTaskFile]:
 def _question_asked(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> bool:
     """A question (or a credential request, which leaves one open) asked in
     rows the person wrote in, so the one before was answered. Asked again in
-    a turn they did not start (a schedule, a subtask's follow-up), it is the
-    same ask: the open question is cleared on any user-role turn."""
+    a turn they did not start (a schedule, a subtask's follow-up, another
+    session's message), it is the same ask: the open question is cleared on
+    any user-role turn."""
     asked = any(
         call.result_type in QUESTION_TYPES and call.went_through for call in calls
     )
-    return asked and any(is_typed_by_customer(row) for row in rows)
+    return asked and any(_written_by_person(row) for row in rows)
+
+
+def _written_by_person(row: ChatMessage) -> bool:
+    """A row the person wrote here: typed, and not a message another session
+    sent (``is_typed_by_customer`` takes that one, so a handed-over chat's
+    task starts from it)."""
+    return is_typed_by_customer(row) and not (row.metadata or {}).get(_SENT_FROM_KEY)
 
 
 def _sign_in_needed(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> bool:

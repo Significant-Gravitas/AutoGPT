@@ -169,8 +169,9 @@ email the limit drops is not sent later, and its tasks stay on Home.
   only the ask it saw. Fewer approvals left to answer asks nothing new and
   logs nothing; nor does a seen mark or any other write. Nor does a question
   asked again in a turn the person did not start (a schedule, a subtask's
-  follow-up): the open question is cleared on any user-role turn, so only a
-  message the person wrote shows that they answered it.
+  follow-up, a message another session sent with `message_session`): the
+  open question is cleared on any user-role turn, so only a message the
+  person wrote shows that they answered it.
 - **Per account.** An account is due once its newest candidate entered its
   state `TASK_EMAIL_QUIET_SECS` (10 minutes) ago, or its oldest one has waited
   `TASK_EMAIL_MAX_WAIT_SECS` (30 minutes) past that; every candidate of the
@@ -180,13 +181,16 @@ email the limit drops is not sent later, and its tasks stay on Home.
 - **Once per state.** A task is told about once each time it enters a state
   (a new status, or a new ask as above): an `email_sent` event after that
   entry means it was told. So a new ask is told even in the same words, and
-  an ask that only shrinks is not told again. Nor is one that grew and
-  shrank back before the email was due: when the latest ask was opened for
-  approval cards, no card an ask since the task's latest email was opened
-  for still waits, and the task is back in the state that email told, it is
-  told already. The state is the status plus what the task waits on, or
-  plus the result's summary, fingerprinted in the query
-  (`backend/data/expert_task_emails.py`). Before the email is queued the
+  an ask that only shrinks is not told again. Nor is an ask that holds
+  nothing the task's latest email did not tell, however it grew and shrank
+  since: no card an ask since that email was opened for still waits, and
+  either the latest ask was opened for approval cards (so every card left
+  was waiting when that email went) or the task waits on the very question
+  that email told, back after an approval hid it. A question is known by
+  when it was asked: asking it again, or anew, gives it a new time. The
+  state is the status plus what the task waits on and when its open
+  question was asked, or plus the result's summary, fingerprinted in the
+  query (`backend/data/expert_task_emails.py`). Before the email is queued the
   tasks are locked and read again, and an `email_sent` event is written only
   for a state that is still the task's current one and still due; the email
   is built from what that read returns. A failed publish loses that email

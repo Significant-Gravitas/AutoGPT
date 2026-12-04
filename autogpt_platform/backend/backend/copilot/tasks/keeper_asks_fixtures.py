@@ -18,6 +18,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     held_result,
     save_rows,
     tool_row,
+    user_row,
 )
 from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tasks.signals import APPROVAL_TYPE, QUESTION_TYPE
@@ -56,16 +57,22 @@ async def card(
 
 async def approve(chat_id: str, sequence: int, call_id: str) -> ChatMessage:
     """The person approves the card; its result reaches the chat."""
-    review = review_id(chat_id, call_id)
-    await PendingHumanReview.prisma().update(
-        where={"nodeExecId": review}, data={"status": ReviewStatus.APPROVED}
-    )
+    await approve_in_table(chat_id, call_id)
     return held_result(
         sequence,
-        review_id=review,
+        review_id=review_id(chat_id, call_id),
         tool_call_id=call_id,
         outcome="approved",
         succeeded=True,
+    )
+
+
+async def approve_in_table(chat_id: str, call_id: str) -> None:
+    """The person approves the card in the review table; its result is held
+    back from the chat for now (as while a question is open)."""
+    await PendingHumanReview.prisma().update(
+        where={"nodeExecId": review_id(chat_id, call_id)},
+        data={"status": ReviewStatus.APPROVED},
     )
 
 
@@ -90,6 +97,14 @@ async def grant_request(chat_id: str, sequence: int, call_id: str) -> list[ChatM
             {"type": ResponseType.CREDENTIAL_GRANT_REQUESTED.value, "message": "?"},
         ),
     ]
+
+
+async def reply(chat_id: str, sequence: int, text: str) -> ChatMessage:
+    """The person writes in the chat, which clears the open question."""
+    await ChatSession.prisma().update(
+        where={"id": chat_id}, data={"metadata": SafeJson({})}
+    )
+    return user_row(sequence, text)
 
 
 async def turn_ends(
