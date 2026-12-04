@@ -150,6 +150,9 @@ class ResponseType(str, Enum):
     EXPERT_CHANGE_PROPOSED = "expert_change_proposed"
     EXPERT_CHANGE_APPLIED = "expert_change_applied"
     TEAM_ROSTER = "team_roster"
+    # Tasks (only while tasks are on for the user)
+    NEXT_STEP_OFFERED = "next_step_offered"
+    TEAM_TASKS = "team_tasks"
     EXPERT_CHAT_LIST = "expert_chat_list"
     EXPERT_CHAT_TRANSCRIPT = "expert_chat_transcript"
     EXPERT_ONBOARDING = "expert_onboarding"
@@ -735,6 +738,38 @@ class TeamRosterResponse(ToolResponseBase):
 
     type: ResponseType = ResponseType.TEAM_ROSTER
     experts: list[TeamExpertInfo] = Field(default_factory=list)
+
+
+class NextStepOfferedResponse(ToolResponseBase):
+    """The next step stored on the task; the card shows it under the reply."""
+
+    type: ResponseType = ResponseType.NEXT_STEP_OFFERED
+    task_id: str
+    button: str
+    cron: str | None = None
+
+
+class TeamTaskInfo(BaseModel):
+    """One task row returned by ``list_team_tasks``: the record, never the chat."""
+
+    task_id: str
+    title: str
+    status: str
+    expert_id: str | None = None
+    expert_name: str
+    waiting_on: str | None = None
+    standing: str | None = None
+    steps_done: int = 0
+    steps_total: int = 0
+    updated_at: datetime
+    finished_at: datetime | None = None
+
+
+class TeamTasksResponse(ToolResponseBase):
+    """The team's open tasks and those finished lately, newest change first."""
+
+    type: ResponseType = ResponseType.TEAM_TASKS
+    tasks: list[TeamTaskInfo] = Field(default_factory=list)
 
 
 class ExpertChatSummary(BaseModel):
