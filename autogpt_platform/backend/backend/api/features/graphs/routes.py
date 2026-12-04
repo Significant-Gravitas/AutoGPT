@@ -16,7 +16,9 @@ from backend.api.features.graphs.model import (
 )
 from backend.api.features.library import db as library_db
 from backend.api.features.library import model as library_model
-from backend.api.live_auth import live_dependency
+from backend.api.live_auth import (
+    live_dependency,
+)
 from backend.api.live_auth import (
     requires_live_resource_permission as requires_resource_permission,
 )

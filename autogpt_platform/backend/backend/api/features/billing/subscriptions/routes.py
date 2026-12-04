@@ -7,7 +7,6 @@ from urllib.parse import urlparse
 import stripe
 from autogpt_libs.auth import get_request_context, get_user_id, requires_user
 from autogpt_libs.auth.models import RequestContext
-from autogpt_libs.auth.permissions import OrgAction
 from fastapi import (
     APIRouter,
     Depends,
@@ -24,9 +23,6 @@ from typing_extensions import Optional
 from backend.api.features.billing.client_country import ClientCountry
 from backend.api.features.billing.credits_rate_limit import (
     enforce_subscription_status_rate_limit,
-)
-from backend.api.live_auth import (
-    requires_live_org_permission as requires_org_permission,
 )
 from backend.copilot.rate_limit import get_tier_multipliers
 from backend.data import checkout_audience

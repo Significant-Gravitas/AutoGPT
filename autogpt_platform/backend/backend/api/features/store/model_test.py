@@ -1,9 +1,15 @@
 import datetime
 from unittest.mock import MagicMock
 
+import pydantic
 import pytest
 
 from . import model as store_model
+from .model import (
+    SUB_HEADING_MAX_LENGTH,
+    StoreSubmissionEditRequest,
+    StoreSubmissionRequest,
+)
 
 
 def _listing_version(
@@ -66,15 +72,6 @@ def test_admin_view_from_listing_version_surfaces_owning_org() -> None:
     assert submission.organization_id == "org-42"
     assert submission.team_id == "team-7"
 
-
-import pydantic
-import pytest
-
-from .model import (
-    SUB_HEADING_MAX_LENGTH,
-    StoreSubmissionEditRequest,
-    StoreSubmissionRequest,
-)
 
 SUBMISSION_MODELS = [StoreSubmissionRequest, StoreSubmissionEditRequest]
 
