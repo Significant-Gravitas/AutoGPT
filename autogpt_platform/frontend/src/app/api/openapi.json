@@ -30979,6 +30979,12 @@
             "type": "array",
             "title": "Cards"
           },
+          "attention": {
+            "items": { "$ref": "#/components/schemas/HomeAttentionItem" },
+            "type": "array",
+            "title": "Attention",
+            "description": "What else needs the customer, as the old Home's rows: approvals and questions no card shows, paused Experts, credits."
+          },
           "team": {
             "items": { "$ref": "#/components/schemas/TeamMemberState" },
             "type": "array",
