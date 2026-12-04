@@ -1,4 +1,5 @@
 import sys
+from collections.abc import Callable
 from typing import Any
 
 # ---------------------------------------------------------------------------
@@ -91,11 +92,77 @@ def _truncate_value(value: Any, str_limit: int, list_limit: int) -> Any:
     return value
 
 
+def _trim_dict_entries(value: Any, limit: int, measure: Callable[[Any], int]) -> Any:
+    """Budget for each child's smallest representation before restoring entries."""
+    if measure(value) <= limit:
+        return value
+
+    omitted: dict[int, tuple[dict, str]] = {}
+
+    def compact(node: Any) -> Any:
+        if isinstance(node, list):
+            return [compact(child) for child in node]
+        if not isinstance(node, dict) or not node:
+            return node
+
+        entries = {k: compact(v) for k, v in node.items()}
+        marker = "… (omitted keys)"
+        suffix = 1
+        while marker in entries:
+            marker = f"… (omitted keys {suffix})"
+            suffix += 1
+        summary = {marker: len(entries)}
+        if measure(entries) <= measure(summary):
+            return entries
+        omitted[id(summary)] = entries, marker
+        return summary
+
+    result = compact(value)
+    remaining = limit - measure(result)
+
+    def restore(node: Any) -> None:
+        nonlocal remaining
+        if remaining <= 0:
+            return
+        if isinstance(node, list):
+            for child in node:
+                restore(child)
+        if not isinstance(node, dict):
+            return
+
+        if id(node) in omitted:
+            entries, marker = omitted[id(node)]
+            budget = remaining + measure(node)
+            size = measure(entries)
+            if size > budget:
+                # A singleton's braces cost as much as an entry separator.
+                # Discard the largest entries first, breaking ties from the end.
+                costs = {k: measure({k: v}) for k, v in entries.items()}
+                for key in sorted(reversed(costs), key=costs.__getitem__, reverse=True):
+                    del entries[key]
+                    size -= costs[key]
+                    dropped = len(costs) - len(entries)
+                    if size + measure({marker: dropped}) <= budget:
+                        break
+                entries[marker] = len(costs) - len(entries)
+            node.clear()
+            node.update(entries)
+            remaining = budget - measure(node)
+        for child in node.values():
+            restore(child)
+
+    restore(result)
+    return result
+
+
 def truncate(value: Any, size_limit: int) -> Any:
     """
     Truncate the given value (recursively) so that its string representation
     does not exceed size_limit characters. Uses binary search to find the
-    largest str_limit and list_limit that fit.
+    largest str_limit and list_limit that fit. As a last resort, omit dict
+    entries. If the remaining structure and omission markers still exceed
+    the budget, return that minimum representation (keeping a dict intact
+    when its marker would be at least as large).
     """
 
     if size_limit < 0:
@@ -155,6 +222,8 @@ def truncate(value: Any, size_limit: int) -> Any:
 
     # If nothing fits, fall back to the most aggressive truncation
     if best is None:
-        best = _truncate_value(value, STR_MIN, LIST_MIN)
+        best = _trim_dict_entries(
+            _truncate_value(value, STR_MIN, LIST_MIN), size_limit, measure
+        )
 
     return best
