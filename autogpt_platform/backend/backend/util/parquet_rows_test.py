@@ -131,6 +131,21 @@ def test_the_child_refuses_rows_over_its_json_limit(monkeypatch: pytest.MonkeyPa
     assert stdout.getvalue() == b""
 
 
+def test_the_child_refuses_rows_it_runs_out_of_memory_encoding(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    class Unencodable(str):
+        def encode(self, *args, **kwargs) -> bytes:
+            raise MemoryError
+
+    unencodable = SimpleNamespace(dumps=lambda *_, **__: Unencodable())
+    monkeypatch.setattr(parquet_rows, "json", unencodable)
+    _, stdout = _child_in_process(monkeypatch, _parquet(pd.DataFrame({"a": [1]})))
+
+    assert parquet_rows._child_main() == parquet_rows._EXIT_TOO_LARGE
+    assert stdout.getvalue() == b""
+
+
 def test_the_child_exits_without_interpreter_teardown():
     # Teardown can hang in pyarrow's thread pool, so the child must be gone before atexit runs.
     probe = (

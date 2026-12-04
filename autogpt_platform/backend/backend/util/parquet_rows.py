@@ -112,16 +112,15 @@ def _child_main() -> int:
         if max(rows * metadata.num_columns, values) > MAX_PARQUET_CELLS:
             return _EXIT_TOO_LARGE
         # json writes floats exactly and raises MemoryError at the cap.
-        table = json.dumps(
+        output = json.dumps(
             pd.read_parquet(io.BytesIO(content)).to_dict(orient="split", index=False),
             default=_json_value,
-        )
+        ).encode()
     except MemoryError:
         return _EXIT_TOO_LARGE
     except Exception as e:
         sys.stderr.write(str(e)[:_MAX_ERROR_CHARS])
         return _EXIT_UNREADABLE
-    output = table.encode()
     if len(output) > MAX_PARQUET_JSON_BYTES:
         return _EXIT_TOO_LARGE
     sys.stdout.buffer.write(output)
