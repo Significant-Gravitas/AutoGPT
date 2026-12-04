@@ -562,20 +562,30 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
     """
     owner_user_id = await resolve_chat_owner(request)
 
-    async def start_linked_turn() -> ChatTurnHandle:
-        # Gate before touching the session / enqueue so a refused turn neither
-        # persists a message nor runs the LLM.
-        denial = await evaluate_turn_gate(owner_user_id)
-        if denial is not None:
-            logger.info(
-                "Bot chat turn denied (%s) for user ...%s",
-                denial.reason,
-                owner_user_id[-8:],
-            )
-            return ChatTurnHandle(
-                session_id="", turn_id="", user_id=owner_user_id, denial=denial
-            )
+    # Gate before touching the session / enqueue so a refused turn neither
+    # persists a message nor runs the LLM.
+    denial = await evaluate_turn_gate(owner_user_id)
+    if denial is not None:
+        logger.info(
+            "Bot chat turn denied (%s) for user ...%s",
+            denial.reason,
+            owner_user_id[-8:],
+        )
+        return ChatTurnHandle(
+            session_id="", turn_id="", user_id=owner_user_id, denial=denial
+        )
 
+    # The message is stored and run as the engines read it, the same as a
+    # message sent from the web app; one that can't be is refused before any
+    # session is touched.
+    message, denial = _normalise_bot_message(request.message)
+    if denial is not None:
+        return ChatTurnHandle(
+            session_id="", turn_id="", user_id=owner_user_id, denial=denial
+        )
+    request = request.model_copy(update={"message": message})
+
+    async def start_linked_turn() -> ChatTurnHandle:
         # Bot turns share the owner's in-flight cap with every other turn source.
         inflight_cap = get_inflight_turn_limit()
         inflight = await count_inflight_turns(owner_user_id)
@@ -616,16 +626,6 @@ async def start_chat_turn(request: BotChatRequest) -> ChatTurnHandle:
             user_id=owner_user_id,
             notice=notice,
         )
-
-    # The message is stored and run as the engines read it, the same as a
-    # message sent from the web app; one that can't be is refused before any
-    # session is touched.
-    message, denial = _normalise_bot_message(request.message)
-    if denial is not None:
-        return ChatTurnHandle(
-            session_id="", turn_id="", user_id=owner_user_id, denial=denial
-        )
-    request = request.model_copy(update={"message": message})
 
     async with _live_platform_link(
         request.platform.value,
