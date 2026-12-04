@@ -10,7 +10,8 @@ These go through the real store, library and executor service.
 
 import asyncio
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from pydantic import BaseModel
 import backend.util.json
 from backend.api.features.library import db as library_db
 from backend.api.features.library.db import add_store_agent_to_library
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.store import db as store_db
 from backend.api.model import CreateGraph
 from backend.blocks.agent import NO_WORKFLOW_TO_RUN, AgentExecutorBlock
@@ -44,6 +46,7 @@ from backend.data.graph import (
     copy_graph,
     create_graph,
     get_graph,
+    get_sub_graphs,
     graph_owner_id,
 )
 from backend.data.user import get_or_create_user
@@ -76,16 +79,16 @@ async def test_a_listing_runs_none_of_its_installers_own_workflows(
     server: SpinTestServer,
 ):
     author, installer, other_creator = [await _new_user() for _ in range(3)]
-    authors_own = await create_graph(_labelled_echo("author"), author)
-    others = await create_graph(_labelled_echo("other"), other_creator)
+    authors_own = await _create(_labelled_echo("author"), author)
+    others = await _create(_labelled_echo("other"), other_creator)
     await _publish(others, other_creator, reviewer_id=author)
-    installers = await create_graph(_labelled_echo("installer"), installer)
+    installers = await _create(_labelled_echo("installer"), installer)
     await _publish(installers, installer, reviewer_id=author)
-    installers_draft = await create_graph(
+    installers_draft = await _create(
         _labelled_echo("installer-draft", graph_id=installers.id, version=2),
         installer,
     )
-    listing = await create_graph(
+    listing = await _create(
         _workflow_running(
             {
                 "from_author": authors_own,
@@ -96,9 +99,7 @@ async def test_a_listing_runs_none_of_its_installers_own_workflows(
         ),
         author,
     )
-    # Approved as a listing could be before submission and review checked the
-    # sub-workflows it runs.
-    with patch.object(store_db, "foreign_sub_graph_refs", AsyncMock(return_value=[])):
+    with _before_the_sub_workflow_checks():
         listing_version_id = await _publish(listing, author, reviewer_id=other_creator)
     await add_store_agent_to_library(
         store_listing_version_id=listing_version_id, user_id=installer
@@ -154,29 +155,29 @@ async def test_a_listing_may_run_only_its_creators_or_published_workflows(
     server: SpinTestServer,
 ):
     author, other_creator = [await _new_user() for _ in range(2)]
-    authors_own = await create_graph(_labelled_echo("author"), author)
-    others = await create_graph(_labelled_echo("other"), other_creator)
+    authors_own = await _create(_labelled_echo("author"), author)
+    others = await _create(_labelled_echo("other"), other_creator)
     others_version_id = await _publish(others, other_creator, reviewer_id=author)
-    others_draft = await create_graph(
+    others_draft = await _create(
         _labelled_echo("other-draft", graph_id=others.id, version=2), other_creator
     )
 
     with pytest.raises(PreconditionFailed, match=f"#{others.id} v2"):
         await _submit(
-            await create_graph(
+            await _create(
                 _workflow_running({"a": authors_own, "b": others_draft}), author
             ),
             author,
         )
 
     await _publish(
-        await create_graph(_workflow_running({"a": authors_own, "b": others}), author),
+        await _create(_workflow_running({"a": authors_own, "b": others}), author),
         author,
         reviewer_id=other_creator,
     )
 
     pending = await _submit(
-        await create_graph(_workflow_running({"a": authors_own, "b": others}), author),
+        await _create(_workflow_running({"a": authors_own, "b": others}), author),
         author,
     )
     await _review(others_version_id, reviewer_id=author, approve=False)
@@ -208,6 +209,9 @@ class _Listing(BaseModel):
 
     author: str
     installer: str
+    # The installer's workspace, which they act in and their copies go to.
+    installer_organization_id: str
+    installer_team_id: str | None
     others: GraphModel
     installers: GraphModel
     sub_workflows: dict[str, GraphModel]
@@ -228,7 +232,10 @@ async def test_a_copy_of_a_listing_runs_none_of_its_copiers_own_workflows(
     listing = await _a_listing_naming_the_installers_workflows()
 
     copy = await library_db.fork_library_agent(
-        listing.library_agent_id, listing.installer
+        listing.library_agent_id,
+        listing.installer,
+        listing.installer_organization_id,
+        listing.installer_team_id,
     )
     graph_exec = await server.agent_server.test_execute_graph(
         user_id=listing.installer,
@@ -279,13 +286,22 @@ async def test_a_copy_of_a_listing_runs_none_of_its_copiers_own_workflows(
 
 async def _duplicate(listing: _Listing, server: SpinTestServer) -> str:
     copy = await library_db.fork_library_agent(
-        listing.library_agent_id, listing.installer
+        listing.library_agent_id,
+        listing.installer,
+        listing.installer_organization_id,
+        listing.installer_team_id,
     )
     return copy.graph_id
 
 
 async def _copy_for_a_team(listing: _Listing, server: SpinTestServer) -> str:
-    copy = await copy_graph(listing.graph.id, listing.graph.version, listing.installer)
+    copy = await copy_graph(
+        listing.graph.id,
+        listing.graph.version,
+        listing.installer,
+        organization_id=listing.installer_organization_id,
+        team_id=listing.installer_team_id,
+    )
     return copy.id
 
 
@@ -303,7 +319,12 @@ async def _save_an_edit(listing: _Listing, server: SpinTestServer) -> str:
     """Save an edit of the listing, as Otto does, which makes it a copy."""
     edited = _workflow_running(listing.sub_workflows)
     edited.id = listing.graph.id
-    copy, _ = await library_db.update_graph_in_library(edited, listing.installer)
+    copy, _ = await library_db.update_graph_in_library(
+        edited,
+        listing.installer,
+        organization_id=listing.installer_organization_id,
+        team_id=listing.installer_team_id,
+    )
     assert copy.forked_from_id == listing.graph.id
     return copy.id
 
@@ -311,9 +332,19 @@ async def _save_an_edit(listing: _Listing, server: SpinTestServer) -> str:
 async def _save_as_a_new_workflow(listing: _Listing, server: SpinTestServer) -> str:
     """Save the listing's JSON, as Otto's tools hand it out, as a new workflow,
     as Otto does when it makes the user their own version of one."""
-    agent_json = await get_agent_as_json(listing.library_agent_id, listing.installer)
+    agent_json = await get_agent_as_json(
+        listing.library_agent_id,
+        listing.installer,
+        listing.installer_organization_id,
+        listing.installer_team_id,
+    )
     assert agent_json is not None and agent_json["id"] == listing.graph.id
-    saved, _ = await save_agent_to_library(agent_json, listing.installer)
+    saved, _ = await save_agent_to_library(
+        agent_json,
+        listing.installer,
+        organization_id=listing.installer_organization_id,
+        team_id=listing.installer_team_id,
+    )
     return saved.id
 
 
@@ -379,10 +410,10 @@ async def test_every_copy_of_a_listing_blanks_its_copiers_own_workflows(
 async def test_an_edited_copy_keeps_the_sub_workflows_its_editor_added(
     server: SpinTestServer,
     _library_side_effects,
-    save: Callable[[Graph, str], Awaitable[tuple[GraphModel, object]]],
+    save: Callable[..., Awaitable[tuple[GraphModel, object]]],
 ):
     listing = await _a_listing_naming_the_installers_workflows()
-    installers_other = await create_graph(
+    installers_other = await _create(
         _labelled_echo("installer-other"), listing.installer
     )
     edited = _workflow_running(
@@ -393,7 +424,12 @@ async def test_an_edited_copy_keeps_the_sub_workflows_its_editor_added(
     )
     edited.id = listing.graph.id
 
-    copy, _ = await save(edited, listing.installer)
+    copy, _ = await save(
+        edited,
+        listing.installer,
+        organization_id=listing.installer_organization_id,
+        team_id=listing.installer_team_id,
+    )
 
     assert copy.id != listing.graph.id
     assert _sub_workflow_feeding(copy, "from_installer").input_default["graph_id"] == ""
@@ -411,16 +447,19 @@ async def test_a_workflow_of_ones_own_keeps_its_sub_workflows(
     saving its JSON as a new workflow with Otto, and uploading its exported
     file, which carries a copy of that one to run."""
     owner = await _new_user()
-    own = await create_graph(_labelled_echo("own"), owner)
+    organization_id, team_id = await _workspace(owner)
+    own = await _create(_labelled_echo("own"), owner)
 
     saved = await server.agent_server.test_create_graph(
         CreateGraph(graph=_workflow_running({"mine": own}), source="builder"), owner
     )
     assert _sub_workflow_feeding(saved, "mine").input_default["graph_id"] == own.id
 
-    agent_json = await get_agent_as_json(saved.id, owner)
+    agent_json = await get_agent_as_json(saved.id, owner, organization_id, team_id)
     assert agent_json is not None and agent_json["id"] == saved.id
-    resaved, _ = await save_agent_to_library(agent_json, owner)
+    resaved, _ = await save_agent_to_library(
+        agent_json, owner, organization_id=organization_id, team_id=team_id
+    )
     assert resaved.id != saved.id
     assert _sub_workflow_feeding(resaved, "mine").input_default["graph_id"] == own.id
 
@@ -439,33 +478,37 @@ async def test_a_workflow_of_ones_own_keeps_its_sub_workflows(
 
 async def _a_listing_naming_the_installers_workflows() -> _Listing:
     author, installer, other_creator = [await _new_user() for _ in range(3)]
-    others = await create_graph(_labelled_echo("other"), other_creator)
+    others = await _create(_labelled_echo("other"), other_creator)
     await _publish(others, other_creator, reviewer_id=author)
-    installers = await create_graph(_labelled_echo("installer"), installer)
+    installers = await _create(_labelled_echo("installer"), installer)
     await _publish(installers, installer, reviewer_id=author)
     sub_workflows = {
-        "from_author": await create_graph(_labelled_echo("author"), author),
+        "from_author": await _create(_labelled_echo("author"), author),
         "from_other_creator": others,
         "from_installer": installers,
-        "from_installer_draft": await create_graph(
+        "from_installer_draft": await _create(
             _labelled_echo("installer-draft", graph_id=installers.id, version=2),
             installer,
         ),
-        "via_authors_relay": await create_graph(
+        "via_authors_relay": await _create(
             _workflow_running({"result": installers}), author
         ),
     }
-    graph = await create_graph(_workflow_running(sub_workflows), author)
-    # Approved as a listing could be before submission and review checked the
-    # sub-workflows it runs.
-    with patch.object(store_db, "foreign_sub_graph_refs", AsyncMock(return_value=[])):
+    graph = await _create(_workflow_running(sub_workflows), author)
+    with _before_the_sub_workflow_checks():
         version_id = await _publish(graph, author, reviewer_id=other_creator)
+    installer_organization_id, installer_team_id = await _workspace(installer)
     library_agent = await add_store_agent_to_library(
-        store_listing_version_id=version_id, user_id=installer
+        store_listing_version_id=version_id,
+        user_id=installer,
+        organization_id=installer_organization_id,
+        team_id=installer_team_id,
     )
     return _Listing(
         author=author,
         installer=installer,
+        installer_organization_id=installer_organization_id,
+        installer_team_id=installer_team_id,
         others=others,
         installers=installers,
         sub_workflows=sub_workflows,
@@ -480,6 +523,35 @@ async def _new_user() -> str:
         {"sub": str(uuid4()), "email": f"sub-workflows-{uuid4()}@example.com"}
     )
     return user.id
+
+
+async def _workspace(user_id: str) -> tuple[str, str | None]:
+    """The user's personal organization and its default team, where they work:
+    their workflows are saved there, and Marketplace workflows they add go
+    there."""
+    organization_id, team_id = await get_user_default_team(user_id)
+    assert organization_id is not None
+    return organization_id, team_id
+
+
+async def _create(graph: Graph, user_id: str) -> GraphModel:
+    """Save *graph* as one of the user's workflows, in their workspace."""
+    organization_id, team_id = await _workspace(user_id)
+    return await create_graph(
+        graph, user_id, organization_id=organization_id, team_id=team_id
+    )
+
+
+@contextmanager
+def _before_the_sub_workflow_checks() -> Iterator[None]:
+    """Submit and approve a listing as one could be before submission and review
+    checked the sub-workflows it runs: that each is its creator's or published,
+    and that all of them are its creator's, in the workspace it is saved in."""
+    with (
+        patch.object(store_db, "foreign_sub_graph_refs", AsyncMock(return_value=[])),
+        patch.object(store_db, "_get_exact_store_subgraphs", get_sub_graphs),
+    ):
+        yield
 
 
 def _labelled_echo(label: str, graph_id: str | None = None, version: int = 1) -> Graph:
@@ -609,6 +681,8 @@ async def _submit(graph: GraphModel, user_id: str) -> str:
         description=graph.description,
         categories=["testing"],
         image_urls=["https://example.com/image.jpg"],
+        organization_id=graph.organization_id,
+        team_id_restriction=graph.team_id,
     )
     assert submission.listing_version_id is not None
     return submission.listing_version_id
