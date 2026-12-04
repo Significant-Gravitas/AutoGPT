@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth import get_request_context
 from pydantic import SecretStr
 
 from backend.api.features.integrations.router import router
@@ -57,10 +58,11 @@ def _make_github_oauth2_cred(
 
 
 @pytest.fixture(autouse=True)
-def setup_auth(mock_jwt_user):
+def setup_auth(mock_jwt_user, personal_request_context):
     from autogpt_libs.auth.jwt_utils import get_jwt_payload
 
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = personal_request_context
     yield
     app.dependency_overrides.clear()
 

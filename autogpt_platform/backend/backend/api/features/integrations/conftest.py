@@ -1,8 +1,10 @@
 """Override session-scoped fixtures so unit tests run without the server."""
 
+from collections.abc import Callable
 from unittest.mock import MagicMock
 
 import pytest
+from autogpt_libs.auth.models import RequestContext
 
 
 @pytest.fixture(scope="session")
@@ -17,3 +19,24 @@ def resume_after_reconnect(mocker) -> MagicMock:
     return mocker.patch(
         "backend.api.features.integrations.router.resume_after_reconnect_in_background"
     )
+
+
+@pytest.fixture
+def personal_request_context(test_user_id: str) -> Callable[[], RequestContext]:
+    """The caller acting without an organization header, in their personal
+    scope: connections made there need no live membership row."""
+
+    def context() -> RequestContext:
+        return RequestContext(
+            user_id=test_user_id,
+            org_id=None,
+            team_id=None,
+            is_org_owner=True,
+            is_org_admin=True,
+            is_org_billing_manager=False,
+            is_team_admin=False,
+            is_team_billing_manager=False,
+            seat_status="ACTIVE",
+        )
+
+    return context

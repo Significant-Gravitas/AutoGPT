@@ -1,15 +1,19 @@
-"""The shared delete-then-revoke path behind credential deletion.
+"""The shared revoke-and-delete path behind credential deletion.
 
 The DELETE route and account deletion both go through
-`delete_and_revoke_credentials`, so its order matters on its own: the local
-copy goes first, then the token is revoked at the provider.
+`delete_and_revoke_credentials`, so its order matters on its own. It holds a
+lease on the credentials while it removes their webhooks, revokes the token
+at the provider and then deletes the stored copy.
 """
 
+import asyncio
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import fastapi
 import fastapi.testclient
 import pytest
+from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
 from pydantic import SecretStr
 
@@ -17,7 +21,7 @@ from backend.api.features.integrations.router import (
     delete_and_revoke_credentials,
     router,
 )
-from backend.data.model import APIKeyCredentials, OAuth2Credentials
+from backend.data.model import APIKeyCredentials, Credentials, OAuth2Credentials
 from backend.integrations.providers import ProviderName
 from backend.util.exceptions import NeedConfirmation
 from backend.util.request import HTTPClientError
@@ -31,10 +35,62 @@ client = fastapi.testclient.TestClient(app)
 
 
 @pytest.fixture
-def authenticated(mock_jwt_user):
+def authenticated(mock_jwt_user, personal_request_context):
     app.dependency_overrides[get_jwt_payload] = mock_jwt_user["get_jwt_payload"]
+    app.dependency_overrides[get_request_context] = personal_request_context
     yield
     app.dependency_overrides.clear()
+
+
+@asynccontextmanager
+async def _unlocked(*_args, **_kwargs):
+    yield
+
+
+@pytest.fixture(autouse=True)
+def nothing_attached(mocker):
+    """No webhooks unless a test adds some; a webhook's graph is locked while
+    the credentials go, which these tests hold open."""
+    mocker.patch(f"{ROUTER}.get_all_webhooks_by_creds", new=AsyncMock(return_value=[]))
+    mocker.patch(f"{ROUTER}.agent_graph_attachment_mutation_barrier", _unlocked)
+
+
+async def _never_fails() -> None:
+    await asyncio.Event().wait()
+
+
+def _held(manager: MagicMock, creds: Credentials) -> MagicMock:
+    """The credentials under the lease the deletion takes: deleting the stored
+    copy goes through it, and it is released afterwards."""
+    lease = MagicMock(credentials=creds)
+    lease.wait_for_failure = _never_fails
+    lease.validate = AsyncMock()
+    lease.delete = AsyncMock()
+    lease.release = AsyncMock()
+    manager.acquire_lease = AsyncMock(return_value=lease)
+    return lease
+
+
+def _hook(*, in_use: bool) -> MagicMock:
+    """A webhook in the caller's personal scope. In use, it triggers a node of
+    one of the caller's workflows."""
+    nodes = [MagicMock(id="node-1", graph_id="graph-1", graph_version=1)]
+    return MagicMock(
+        id="hook-1",
+        organization_id=None,
+        team_id=None,
+        triggered_nodes=nodes if in_use else [],
+        triggered_presets=[],
+    )
+
+
+def _workflows_owned_by(user_id: str):
+    """The workflow behind a webhook's node, read to find the scope it lives in."""
+    graph = MagicMock(userId=user_id, organizationId=None, teamId=None)
+    return patch(
+        f"{ROUTER}.PrismaAgentGraph",
+        **{"prisma.return_value.find_unique": AsyncMock(return_value=graph)},
+    )
 
 
 def _oauth2_cred(provider: str = "github") -> OAuth2Credentials:
@@ -50,7 +106,9 @@ def _oauth2_cred(provider: str = "github") -> OAuth2Credentials:
 
 
 @pytest.mark.asyncio
-async def test_oauth2_tokens_are_revoked_after_the_local_delete():
+async def test_oauth2_tokens_are_revoked_before_the_stored_copy_is_deleted():
+    """Under the lease, so a revocation that raises leaves the copy to retry
+    with."""
     creds = _oauth2_cred()
     handler = MagicMock()
     handler.revoke_tokens = AsyncMock(return_value=True)
@@ -61,44 +119,46 @@ async def test_oauth2_tokens_are_revoked_after_the_local_delete():
         patch(f"{ROUTER}.creds_manager") as manager,
         patch(f"{ROUTER}._get_provider_oauth_handler", return_value=handler),
     ):
-        manager.delete = AsyncMock()
+        lease = _held(manager, creds)
         order = MagicMock()
-        order.attach_mock(manager.delete, "delete")
         order.attach_mock(handler.revoke_tokens, "revoke_tokens")
+        order.attach_mock(lease.delete, "delete")
 
         revoked = await delete_and_revoke_credentials(
             USER_ID, creds, ProviderName.GITHUB, force=True
         )
 
     assert revoked is True
+    manager.acquire_lease.assert_awaited_once_with(USER_ID, "cred-oauth", refresh=False)
     remove_webhooks.assert_awaited_once_with(
         USER_ID, creds, True, skip_failed_prunes=False
     )
-    manager.delete.assert_awaited_once_with(USER_ID, "cred-oauth")
     handler.revoke_tokens.assert_awaited_once_with(creds)
-    assert [name for name, _, _ in order.mock_calls] == ["delete", "revoke_tokens"]
+    assert [name for name, _, _ in order.mock_calls] == ["revoke_tokens", "delete"]
+    lease.release.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_webhooks_in_use_need_confirmation_and_nothing_is_deleted():
     creds = _oauth2_cred()
-    in_use = MagicMock(triggered_nodes=[MagicMock()], triggered_presets=[])
     with (
         patch(
             f"{ROUTER}.get_all_webhooks_by_creds",
-            new=AsyncMock(return_value=[in_use]),
+            new=AsyncMock(return_value=[_hook(in_use=True)]),
         ),
+        _workflows_owned_by(USER_ID),
         patch(f"{ROUTER}.creds_manager") as manager,
         patch(f"{ROUTER}._get_provider_oauth_handler") as get_handler,
     ):
-        manager.delete = AsyncMock()
+        lease = _held(manager, creds)
         with pytest.raises(NeedConfirmation):
             await delete_and_revoke_credentials(
                 USER_ID, creds, ProviderName.GITHUB, force=False
             )
 
-    manager.delete.assert_not_awaited()
+    lease.delete.assert_not_awaited()
     get_handler.assert_not_called()
+    lease.release.assert_awaited_once()
 
 
 def _hook_the_provider_refuses_to_delete() -> MagicMock:
@@ -114,12 +174,12 @@ def _hook_the_provider_refuses_to_delete() -> MagicMock:
 @pytest.mark.asyncio
 async def test_skipping_failed_prunes_still_deletes_and_revokes():
     creds = _oauth2_cred()
-    hook = MagicMock(id="hook-1", triggered_nodes=[], triggered_presets=[])
     handler = MagicMock()
     handler.revoke_tokens = AsyncMock(return_value=True)
     with (
         patch(
-            f"{ROUTER}.get_all_webhooks_by_creds", new=AsyncMock(return_value=[hook])
+            f"{ROUTER}.get_all_webhooks_by_creds",
+            new=AsyncMock(return_value=[_hook(in_use=False)]),
         ),
         patch(
             f"{ROUTER}.get_webhook_manager",
@@ -128,14 +188,14 @@ async def test_skipping_failed_prunes_still_deletes_and_revokes():
         patch(f"{ROUTER}.creds_manager") as manager,
         patch(f"{ROUTER}._get_provider_oauth_handler", return_value=handler),
     ):
-        manager.delete = AsyncMock()
+        lease = _held(manager, creds)
 
         revoked = await delete_and_revoke_credentials(
             USER_ID, creds, ProviderName.GITHUB, force=True, skip_failed_prunes=True
         )
 
     assert revoked is True
-    manager.delete.assert_awaited_once_with(USER_ID, "cred-oauth")
+    lease.delete.assert_awaited_once()
     handler.revoke_tokens.assert_awaited_once_with(creds)
 
 
@@ -143,10 +203,10 @@ async def test_skipping_failed_prunes_still_deletes_and_revokes():
 @pytest.mark.asyncio
 async def test_the_disconnect_route_still_stops_on_a_prune_error(force: bool):
     creds = _oauth2_cred()
-    hook = MagicMock(id="hook-1", triggered_nodes=[], triggered_presets=[])
     with (
         patch(
-            f"{ROUTER}.get_all_webhooks_by_creds", new=AsyncMock(return_value=[hook])
+            f"{ROUTER}.get_all_webhooks_by_creds",
+            new=AsyncMock(return_value=[_hook(in_use=False)]),
         ),
         patch(
             f"{ROUTER}.get_webhook_manager",
@@ -155,13 +215,13 @@ async def test_the_disconnect_route_still_stops_on_a_prune_error(force: bool):
         patch(f"{ROUTER}.creds_manager") as manager,
         patch(f"{ROUTER}._get_provider_oauth_handler") as get_handler,
     ):
-        manager.delete = AsyncMock()
+        lease = _held(manager, creds)
         with pytest.raises(HTTPClientError):
             await delete_and_revoke_credentials(
                 USER_ID, creds, ProviderName.GITHUB, force=force
             )
 
-    manager.delete.assert_not_awaited()
+    lease.delete.assert_not_awaited()
     get_handler.assert_not_called()
 
 
@@ -178,14 +238,15 @@ async def test_an_api_key_is_deleted_with_nothing_to_revoke():
         patch(f"{ROUTER}.creds_manager") as manager,
         patch(f"{ROUTER}._get_provider_oauth_handler") as get_handler,
     ):
-        manager.delete = AsyncMock()
+        lease = _held(manager, creds)
 
         revoked = await delete_and_revoke_credentials(
             USER_ID, creds, ProviderName.OPENAI, force=False
         )
 
     assert revoked is None
-    manager.delete.assert_awaited_once_with(USER_ID, "cred-key")
+    manager.acquire_lease.assert_awaited_once_with(USER_ID, "cred-key", refresh=False)
+    lease.delete.assert_awaited_once()
     get_handler.assert_not_called()
 
 
@@ -200,7 +261,7 @@ async def test_device_code_credentials_are_revoked_with_the_device_handler():
         patch(f"{ROUTER}.DEVICE_HANDLERS_BY_NAME", {"stripe_link": device_handler_cls}),
         patch(f"{ROUTER}._get_provider_oauth_handler") as get_handler,
     ):
-        manager.delete = AsyncMock()
+        _held(manager, creds)
 
         revoked = await delete_and_revoke_credentials(
             USER_ID, creds, ProviderName("stripe_link"), force=True
@@ -222,7 +283,7 @@ async def test_mcp_credentials_are_revoked_with_a_handler_from_their_metadata():
         patch(f"{ROUTER}.create_mcp_oauth_handler", return_value=handler) as create_mcp,
         patch(f"{ROUTER}._get_provider_oauth_handler") as get_handler,
     ):
-        manager.delete = AsyncMock()
+        _held(manager, creds)
 
         revoked = await delete_and_revoke_credentials(
             USER_ID, creds, ProviderName.MCP, force=True
@@ -235,18 +296,19 @@ async def test_mcp_credentials_are_revoked_with_a_handler_from_their_metadata():
 
 
 def test_route_still_asks_for_confirmation_when_webhooks_are_in_use(
-    authenticated: None,
+    authenticated: None, test_user_id: str
 ):
-    in_use = MagicMock(triggered_nodes=[MagicMock()], triggered_presets=[])
+    creds = _oauth2_cred()
     with (
         patch(
             f"{ROUTER}.get_all_webhooks_by_creds",
-            new=AsyncMock(return_value=[in_use]),
+            new=AsyncMock(return_value=[_hook(in_use=True)]),
         ),
+        _workflows_owned_by(test_user_id),
         patch(f"{ROUTER}.creds_manager") as manager,
     ):
-        manager.store.get_creds_by_id = AsyncMock(return_value=_oauth2_cred())
-        manager.delete = AsyncMock()
+        manager.store.get_creds_by_id = AsyncMock(return_value=creds)
+        lease = _held(manager, creds)
 
         resp = client.delete("/github/credentials/cred-oauth")
 
@@ -257,7 +319,7 @@ def test_route_still_asks_for_confirmation_when_webhooks_are_in_use(
         "message": "Some webhooks linked to these credentials are still in use "
         "by a workflow",
     }
-    manager.delete.assert_not_awaited()
+    lease.delete.assert_not_awaited()
 
 
 def test_route_reports_the_provider_revocation_result(
@@ -276,7 +338,7 @@ def test_route_reports_the_provider_revocation_result(
         ) as get_handler,
     ):
         manager.store.get_creds_by_id = AsyncMock(return_value=creds)
-        manager.delete = AsyncMock()
+        lease = _held(manager, creds)
 
         resp = client.delete("/github/credentials/cred-oauth?force=true")
 
@@ -285,7 +347,10 @@ def test_route_reports_the_provider_revocation_result(
     remove_webhooks.assert_awaited_once_with(
         test_user_id, creds, True, skip_failed_prunes=False
     )
-    manager.delete.assert_awaited_once_with(test_user_id, "cred-oauth")
+    manager.acquire_lease.assert_awaited_once_with(
+        test_user_id, "cred-oauth", refresh=False
+    )
+    lease.delete.assert_awaited_once()
     get_handler.assert_called_once_with(ProviderName.GITHUB)
     handler.revoke_tokens.assert_awaited_once_with(creds)
 
@@ -323,13 +388,16 @@ def test_route_deletes_a_pasted_mcp_token_with_nothing_to_revoke(
         patch(f"{ROUTER}.creds_manager") as manager,
     ):
         manager.store.get_creds_by_id = AsyncMock(return_value=creds)
-        manager.delete = AsyncMock()
+        lease = _held(manager, creds)
 
         resp = client.delete("/mcp/credentials/cred-mcp")
 
     assert resp.status_code == 200
     assert resp.json() == {"deleted": True, "revoked": None}
-    manager.delete.assert_awaited_once_with(test_user_id, "cred-mcp")
+    manager.acquire_lease.assert_awaited_once_with(
+        test_user_id, "cred-mcp", refresh=False
+    )
+    lease.delete.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -355,13 +423,13 @@ async def test_an_mcp_oauth_grant_without_a_refresh_token_is_still_revoked(
         patch(f"{ROUTER}.creds_manager") as manager,
         patch(f"{ROUTER}.create_mcp_oauth_handler", return_value=handler) as create_mcp,
     ):
-        manager.delete = AsyncMock()
+        lease = _held(manager, creds)
 
         revoked = await delete_and_revoke_credentials(
             USER_ID, creds, ProviderName.MCP, force=True
         )
 
     assert revoked is True
-    manager.delete.assert_awaited_once_with(USER_ID, "cred-mcp")
+    lease.delete.assert_awaited_once()
     create_mcp.assert_called_once_with(creds)
     handler.revoke_tokens.assert_awaited_once_with(creds)
