@@ -945,6 +945,8 @@ class CoPilotProcessor:
                     return
                 if pause is not None and credit_turn is None:
                     log.info(f"Turn not started: the {pause.reason} limit is used up")
+                    # The task keeper reads the chat's task as paused, too.
+                    paused = True
                     await _refuse_turn(entry, session, pause, scheduled_watch, surface)
                     if (entry.message_metadata or {}).get("background_task_id"):
                         # The finally block persists this as the subtask's failure.

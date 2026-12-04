@@ -196,3 +196,24 @@ async def test_in_the_executor_the_keeper_waits_until_the_turn_has_left():
 
     assert order == ["marked", "kept"]
     keeper.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_refused_at_the_allowance_is_paused():
+    """The turn never ran: it ends on the pause marker, so the keeper must
+    hear it paused, or the task reads as working with nothing asking the
+    person."""
+    keeper = AsyncMock()
+    pause = TurnPause(reason="weekly", started=False)
+
+    with (
+        _turn_runs([], keeper, []),
+        patch(f"{_PROC}.refusal_for", AsyncMock(return_value=pause)),
+        patch(f"{_PROC}.bill_to_credits", AsyncMock(return_value=None)),
+        patch(f"{_PROC}.record_refusal", AsyncMock()),
+        patch(f"{_PROC}.stream_registry.publish_chunk", AsyncMock()),
+    ):
+        await _run(_entry(llm_auth_provider="platform"))
+
+    [turn_end] = keeper.await_args.args
+    assert (turn_end.outcome, turn_end.paused) == ("completed", True)
