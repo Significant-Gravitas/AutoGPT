@@ -7,7 +7,7 @@ import type {
   HomeTasksView,
 } from "./types";
 
-/** The Expert sheet and the finished-work sheet, one open at a time. */
+/** The Expert sheet, the finished-work sheet and the scheduled sheet. */
 export function useHomeSheets(
   view: HomeTasksView,
   open: HomeTaskCardView[],
@@ -15,6 +15,7 @@ export function useHomeSheets(
 ) {
   const [memberKey, setMemberKey] = useState<string | null>(null);
   const [isFinishedOpen, setIsFinishedOpen] = useState(false);
+  const [isScheduledOpen, setIsScheduledOpen] = useState(false);
 
   const member =
     view.team.find((item) => expertKey(item.expert) === memberKey) ?? null;
@@ -42,5 +43,8 @@ export function useHomeSheets(
     isFinishedOpen,
     setIsFinishedOpen,
     openFinished,
+    isScheduledOpen,
+    setIsScheduledOpen,
+    openScheduled: () => setIsScheduledOpen(true),
   };
 }

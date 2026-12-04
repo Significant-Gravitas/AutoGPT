@@ -7,6 +7,7 @@ import { expertKey } from "../../helpers";
 import { getTeamSummary, sortTeam } from "../../teamHelpers";
 import type { HomeTaskExpertView, HomeTeamMemberView } from "../../types";
 import { TEAM_CELL_CLASS, TeamMemberButton } from "./TeamMemberButton";
+import { useTeamScroll } from "./useTeamScroll";
 
 const ROOM_FOR_ADD = 6;
 
@@ -18,6 +19,7 @@ interface Props {
 /** "Your team": everyone's face with one state line, needs-you first. */
 export function TeamRow({ team, onOpenMember }: Props) {
   const headingId = useId();
+  const scroll = useTeamScroll(team.length);
   return (
     <section aria-labelledby={headingId} className="mt-7">
       <div className="flex items-baseline gap-2.5 px-0.5">
@@ -28,31 +30,51 @@ export function TeamRow({ team, onOpenMember }: Props) {
           {getTeamSummary(team)}
         </Text>
       </div>
-      <ul className="-mx-2 mt-1 flex gap-0.5 overflow-x-auto pb-1 @min-[580px]:grid @min-[580px]:grid-cols-[repeat(auto-fit,minmax(6rem,1fr))] @min-[580px]:overflow-visible">
-        {sortTeam(team).map((member) => (
-          <li key={expertKey(member.expert)} className="flex min-w-0 shrink-0">
-            <TeamMemberButton
-              member={member}
-              onOpen={() => onOpenMember(member.expert)}
-            />
-          </li>
-        ))}
-        {team.length < ROOM_FOR_ADD ? (
-          <li className="flex min-w-0 shrink-0">
-            <NextLink href="/team" className={TEAM_CELL_CLASS}>
-              <span className="mb-1.5 grid size-11 place-items-center rounded-full border border-dashed border-border-strong">
-                <Icon icon={PlusSignIcon} size={18} tone="muted" aria-hidden />
-              </span>
-              <Text as="span" variant="body" weight="medium" tone="secondary">
-                Add an Expert
-              </Text>
-              <Text as="span" variant="body-sm" tone="muted">
-                From the Team page
-              </Text>
-            </NextLink>
-          </li>
+      <div className="relative -mx-2 mt-1">
+        <ul
+          ref={scroll.ref}
+          className="flex snap-x gap-0.5 overflow-x-auto pb-1 @min-[580px]:grid @min-[580px]:grid-cols-[repeat(auto-fit,minmax(6rem,1fr))] @min-[580px]:overflow-visible"
+        >
+          {sortTeam(team).map((member) => (
+            <li
+              key={expertKey(member.expert)}
+              className="flex min-w-0 shrink-0"
+            >
+              <TeamMemberButton
+                member={member}
+                onOpen={() => onOpenMember(member.expert)}
+              />
+            </li>
+          ))}
+          {team.length < ROOM_FOR_ADD ? (
+            <li className="flex min-w-0 shrink-0">
+              <NextLink href="/team" className={TEAM_CELL_CLASS}>
+                <span className="mb-1.5 grid size-11 place-items-center rounded-full border border-dashed border-border-strong">
+                  <Icon
+                    icon={PlusSignIcon}
+                    size={18}
+                    tone="muted"
+                    aria-hidden
+                  />
+                </span>
+                <Text as="span" variant="body" weight="medium" tone="secondary">
+                  Add an Expert
+                </Text>
+                <Text as="span" variant="body-sm" tone="muted">
+                  From the Team page
+                </Text>
+              </NextLink>
+            </li>
+          ) : null}
+        </ul>
+        {scroll.hasMore ? (
+          <div
+            aria-hidden
+            data-testid="team-more"
+            className="pointer-events-none absolute inset-y-0 right-0 w-14 bg-gradient-to-l from-canvas to-transparent @min-[580px]:hidden"
+          />
         ) : null}
-      </ul>
+      </div>
     </section>
   );
 }

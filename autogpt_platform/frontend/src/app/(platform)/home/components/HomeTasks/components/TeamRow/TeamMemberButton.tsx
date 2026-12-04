@@ -10,7 +10,7 @@ interface Props {
 }
 
 export const TEAM_CELL_CLASS =
-  "flex w-[7.5rem] min-w-0 shrink-0 flex-col items-start gap-0.5 rounded-2xl p-2.5 text-left transition-colors duration-fast hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none motion-reduce:transition-none @min-[580px]:w-full";
+  "flex w-[6.5rem] min-w-0 shrink-0 snap-start flex-col items-start gap-0.5 rounded-2xl p-2.5 text-left transition-colors duration-fast hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none motion-reduce:transition-none @min-[580px]:w-full";
 
 /** One teammate: face, name and the one line that says where they are. */
 export function TeamMemberButton({ member, onOpen }: Props) {

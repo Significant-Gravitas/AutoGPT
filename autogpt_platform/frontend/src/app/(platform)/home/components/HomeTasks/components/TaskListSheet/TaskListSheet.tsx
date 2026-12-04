@@ -1,0 +1,79 @@
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from "@/components/molecules/Sheet/Sheet";
+import { Text } from "@/components/atoms/Text/Text";
+import type { HomeTaskExpertView } from "../../types";
+import { useSheetSide } from "../../useSheetSide";
+import { SheetRow } from "../SheetParts/SheetRow";
+
+interface Row {
+  id: string;
+  expert: HomeTaskExpertView;
+  title: string;
+  line: string;
+  when?: string;
+}
+
+interface Props<T extends Row> {
+  isOpen: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  /** Read to screen readers when the sheet opens. */
+  description: string;
+  /** Said when the list is empty. */
+  empty: string;
+  rows: T[];
+  onOpenRow?: (row: T) => void;
+}
+
+/** A list of tasks one click from Home: finished work, or what runs on a
+ *  schedule. Each row is a task's face, title, its line and when. */
+export function TaskListSheet<T extends Row>({
+  isOpen,
+  onOpenChange,
+  title,
+  description,
+  empty,
+  rows,
+  onOpenRow,
+}: Props<T>) {
+  const sheet = useSheetSide();
+  return (
+    <Sheet open={isOpen} onOpenChange={onOpenChange}>
+      <SheetContent
+        side={sheet.side}
+        className={
+          sheet.isPhone
+            ? "flex max-h-[85dvh] w-full flex-col"
+            : "flex w-full flex-col sm:max-w-[28.75rem]"
+        }
+      >
+        <div className="pr-8">
+          <SheetTitle>{title}</SheetTitle>
+          <SheetDescription className="sr-only">{description}</SheetDescription>
+        </div>
+        <div className="-mx-2 flex min-h-0 flex-1 flex-col divide-y divide-separator overflow-y-auto px-1">
+          {rows.length ? (
+            rows.map((row) => (
+              <SheetRow
+                key={row.id}
+                expert={row.expert}
+                title={row.title}
+                line={row.line}
+                end={row.when}
+                onOpen={onOpenRow ? () => onOpenRow(row) : undefined}
+              />
+            ))
+          ) : (
+            <Text variant="body-md" tone="secondary" className="mx-1 my-2">
+              {empty}
+            </Text>
+          )}
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}

@@ -13,6 +13,7 @@ import type {
   HomeTaskCardView,
   HomeTeamMemberView,
 } from "../../types";
+import { useSheetSide } from "../../useSheetSide";
 import { AskCard } from "../AskCard/AskCard";
 import { ExpertFace } from "../ExpertByline/ExpertByline";
 import { SheetRow, SheetSection } from "../SheetParts/SheetRow";
@@ -39,10 +40,18 @@ export function ExpertSheet({
   const asks = cards.filter((card) => card.kind !== "result");
   const results = cards.filter((card) => card.kind === "result");
   const isFree = !asks.length && !results.length && !scheduled.length;
+  const sheet = useSheetSide();
 
   return (
     <Sheet open={Boolean(member)} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent className="flex w-full flex-col sm:max-w-[28.75rem]">
+      <SheetContent
+        side={sheet.side}
+        className={
+          sheet.isPhone
+            ? "flex max-h-[85dvh] w-full flex-col"
+            : "flex w-full flex-col sm:max-w-[28.75rem]"
+        }
+      >
         {expert ? (
           <>
             <div className="flex items-center gap-3 pr-8">

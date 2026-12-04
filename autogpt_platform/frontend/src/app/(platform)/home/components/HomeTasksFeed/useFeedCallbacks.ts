@@ -103,5 +103,9 @@ export function useFeedCallbacks({
       const done = feed?.finished?.find((item) => item.id === task.id);
       if (done) openChat(done.session_id);
     },
+    onOpenScheduledTask(task) {
+      const repeat = feed?.scheduled?.find((item) => item.id === task.id);
+      if (repeat) openChat(repeat.session_id);
+    },
   };
 }

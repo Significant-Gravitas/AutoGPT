@@ -12,8 +12,8 @@ import { StepDots } from "../CardStepper/StepDots";
 import { Confirmation } from "../Confirmation/Confirmation";
 import { CurrentCard } from "../CurrentCard/CurrentCard";
 import { ExpertSheet } from "../ExpertSheet/ExpertSheet";
-import { FinishedLink } from "../FinishedSheet/FinishedLink";
-import { FinishedSheet } from "../FinishedSheet/FinishedSheet";
+import { TaskListSheet } from "../TaskListSheet/TaskListSheet";
+import { WorkLinks } from "../TaskListSheet/WorkLinks";
 import { QuietDayCard } from "../QuietDayCard/QuietDayCard";
 import { StarterSection } from "../StarterCard/StarterSection";
 import { TeamRow } from "../TeamRow/TeamRow";
@@ -103,9 +103,11 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
       {attention}
       <TeamRow team={team} onOpenMember={sheets.openMember} />
       {showStarter ? null : (
-        <FinishedLink
-          count={view.finishedThisWeek}
-          onOpen={sheets.openFinished}
+        <WorkLinks
+          finished={view.finishedThisWeek}
+          scheduled={view.scheduled.length}
+          onOpenFinished={sheets.openFinished}
+          onOpenScheduled={sheets.openScheduled}
         />
       )}
       <ExpertSheet
@@ -116,11 +118,23 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
         onClose={sheets.closeMember}
         onMessage={sheets.messageMember}
       />
-      <FinishedSheet
+      <TaskListSheet
         isOpen={sheets.isFinishedOpen}
         onOpenChange={sheets.setIsFinishedOpen}
-        finished={view.finished}
-        onOpenTask={callbacks.onOpenFinishedTask}
+        title="Finished this week"
+        description="Tasks your team finished this week"
+        empty="Nothing finished this week yet."
+        rows={view.finished}
+        onOpenRow={callbacks.onOpenFinishedTask}
+      />
+      <TaskListSheet
+        isOpen={sheets.isScheduledOpen}
+        onOpenChange={sheets.setIsScheduledOpen}
+        title="Always on"
+        description="Repeating tasks. One row each, however often they run."
+        empty="Nothing repeats yet."
+        rows={view.scheduled}
+        onOpenRow={callbacks.onOpenScheduledTask}
       />
     </div>
   );

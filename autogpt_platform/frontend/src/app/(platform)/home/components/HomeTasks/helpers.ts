@@ -76,6 +76,20 @@ export function getHeading(
       line: `${names} ${verb} working. You'll get a message when something needs you.`,
     };
   }
+  if (view.scheduled.length > 0) {
+    const count = view.scheduled.length;
+    const runs = plural(count, "always-on task runs", "always-on tasks run");
+    return {
+      title: "You're clear",
+      line: `Nothing needs you. ${runs} on ${count === 1 ? "its" : "their"} own.`,
+    };
+  }
+  if (view.finishedThisWeek > 0) {
+    return {
+      title: "You're clear",
+      line: `Nothing needs you. Your team finished ${plural(view.finishedThisWeek, "task", "tasks")} this week.`,
+    };
+  }
   return {
     title: "You're clear",
     line: "Nothing needs you. Give the team a task whenever you're ready.",

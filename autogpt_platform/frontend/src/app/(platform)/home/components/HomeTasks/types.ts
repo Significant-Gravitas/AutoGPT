@@ -225,6 +225,7 @@ export interface HomeTasksCallbacks {
   onMessageExpert?: (expertId: string | null) => void;
   onOpenFinished?: () => void;
   onOpenFinishedTask?: (task: HomeFinishedTaskView) => void;
+  onOpenScheduledTask?: (task: HomeScheduledTaskView) => void;
   onAcceptStarter: (starter: HomeTaskStarterView) => void;
 }
 
