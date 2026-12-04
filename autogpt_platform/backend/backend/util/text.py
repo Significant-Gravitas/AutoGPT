@@ -11,10 +11,11 @@ import subprocess
 import sys
 import threading
 import types
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import update_wrapper
 from multiprocessing.connection import Connection
+from operator import index
 from typing import Any
 
 from jinja2 import BaseLoader, Template
@@ -54,7 +55,7 @@ _PERCENT_CONVERSION = re.compile(r"[-+ #0]*(\*|\d*)(?:\.(\*|\d*))?[hlL]?([\s\S])
 # "<12.4f" -> ("12", "4"). A type's own spec language (a datetime's "%Y")
 # doesn't match and isn't checked.
 _FORMAT_SPEC_SIZES = re.compile(
-    r"^(?:[\s\S]?[<>=^])?[-+ ]?z?#?0?(\d*)[,_]?(?:\.(\d+))?[a-zA-Z%]?$"
+    r"^(?:[\s\S]?[<>=^])?[-+ ]?z?#?0?(\d*)[,_]?(?:\.(\d+))?[\s\S]?\Z"
 )
 
 
@@ -523,6 +524,15 @@ class _RestrictedEnvironment(SandboxedEnvironment):
         *args,
         **kwargs,
     ):
+        if (
+            args
+            and isinstance(__obj, (types.MethodType, types.BuiltinMethodType))
+            and isinstance(__obj.__self__, (str, bytes, bytearray))
+            and __obj.__name__ in ("ljust", "rjust", "center", "zfill")
+        ):
+            width = index(args[0])
+            _check_field_size(max(width, 0), None)
+            args = (width, *args[1:])
         # Intercept pow() to cap the exponent
         if __obj is pow and len(args) >= 2:
             base, exp = args[0], args[1]
@@ -548,18 +558,16 @@ class _RestrictedEnvironment(SandboxedEnvironment):
                 raise OverflowError(
                     f"Base too large for exponentiation (max {MAX_EXPONENT})"
                 )
-        # Intercept sequence repetition via * (strings, lists, tuples)
         if operator == "*":
-            if isinstance(left, (str, list, tuple)) and isinstance(right, int):
-                if len(left) * right > MAX_SEQUENCE_REPEAT:
-                    raise OverflowError(
-                        f"Sequence repeat too large (max {MAX_SEQUENCE_REPEAT} items)"
-                    )
-            if isinstance(right, (str, list, tuple)) and isinstance(left, int):
-                if len(right) * left > MAX_SEQUENCE_REPEAT:
-                    raise OverflowError(
-                        f"Sequence repeat too large (max {MAX_SEQUENCE_REPEAT} items)"
-                    )
+            sequence, count = (right, left) if isinstance(left, int) else (left, right)
+            if (
+                isinstance(count, int)
+                and isinstance(sequence, Sequence)
+                and len(sequence) * count > MAX_SEQUENCE_REPEAT
+            ):
+                raise OverflowError(
+                    f"Sequence repeat too large (max {MAX_SEQUENCE_REPEAT} items)"
+                )
         return super().call_binop(context, operator, left, right)
 
 

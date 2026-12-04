@@ -105,6 +105,31 @@ def test_large_list_repeat_blocked(fmt: TextFormatter):
         asyncio.run(fmt.format_string("{{ [0] * 999999999 }}"))
 
 
+@pytest.mark.parametrize("expression", ["value * n", "n * value"])
+@pytest.mark.parametrize("value", [b"ab", bytearray(b"ab")])
+def test_binary_repeat_cap(monkeypatch, expression, value):
+    monkeypatch.setattr(text, "MAX_SEQUENCE_REPEAT", 6)
+    template = text._build_environment(False).from_string(
+        "{{ (" + expression + ")|length }}"
+    )
+    assert template.render(value=value, n=3) == "6"
+    with pytest.raises(OverflowError, match="Sequence repeat too large"):
+        template.render(value=value, n=4)
+
+
+@pytest.mark.parametrize("method", ["ljust", "rjust", "center", "zfill"])
+@pytest.mark.parametrize("value", ["1", b"1", Markup("1")])
+def test_padding_width_cap(monkeypatch, method, value):
+    monkeypatch.setattr(text, "MAX_FORMAT_FIELD_SIZE", 6)
+    template = text._build_environment(False).from_string(
+        "{{ value." + method + "(width)|length }}"
+    )
+    assert template.render(value=value, width=6) == "6"
+    assert template.render(value=value, width=-7) == "1"
+    with pytest.raises(OverflowError, match="Format field too large"):
+        template.render(value=value, width=7)
+
+
 def test_large_tuple_repeat_blocked(fmt: TextFormatter):
     with pytest.raises((ValueError, OverflowError)):
         asyncio.run(fmt.format_string("{{ (0,) * 999999999 }}"))
@@ -216,6 +241,14 @@ async def test_huge_str_format_precision_blocked(fmt: TextFormatter):
 async def test_huge_nested_str_format_width_blocked(fmt: TextFormatter):
     with pytest.raises((ValueError, OverflowError)):
         await fmt.format_string("{{ '{:{w}}'.format(1, w=" + TOO_WIDE + ") }}")
+
+
+@pytest.mark.parametrize("field", ["7", "{}", ".7", ".{}"])
+def test_format_field_cap_with_nul_type(monkeypatch, field):
+    monkeypatch.setattr(text, "MAX_FORMAT_FIELD_SIZE", 6)
+    template = text._build_environment(False).from_string("{{ fmt.format(value, 7) }}")
+    with pytest.raises(OverflowError, match="Format field too large"):
+        template.render(fmt="{:" + field + "\x00}", value=1.5)
 
 
 @pytest.mark.asyncio
