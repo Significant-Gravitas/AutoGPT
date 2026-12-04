@@ -156,8 +156,6 @@ def _env(
             f"{_PROPOSAL_MODULE}.get_chat_session",
             AsyncMock(return_value=make_session(_USER, organization_id="saved-org")),
         ),
-        patch(f"{_HIRE_MODULE}.get_redis_async", shared_redis),
-        patch(f"{_RAISE_MODULE}.get_redis_async", shared_redis),
         patch(f"{_CONFIRM_MODULE}.expert_kickoff_db", MagicMock(return_value=db)),
         patch(f"{_PARK_MODULE}.get_redis_async", shared_redis),
         patch(f"{_UPDATE_MODULE}.get_redis_async", shared_redis),
