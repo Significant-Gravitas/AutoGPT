@@ -36478,6 +36478,8 @@
           "expert_change_proposed",
           "expert_change_applied",
           "team_roster",
+          "next_step_offered",
+          "team_tasks",
           "expert_chat_list",
           "expert_chat_transcript",
           "expert_onboarding",

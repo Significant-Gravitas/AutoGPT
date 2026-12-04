@@ -3683,7 +3683,7 @@ class TestBaselineExpertsAuthorization:
         _, task_rules = await _run_baseline_until_experts_gate(
             user_id="user-1", tasks_on=tasks_on
         )
-        task_rules.assert_called_once_with(tasks_on)
+        task_rules.assert_called_once_with(tasks_on, otto=True)
 
 
 class TestBaselineToolExecutorForwardsDisabledGroups:

@@ -171,3 +171,32 @@ turn). A card parked in a later turn never joins an older group.
   waits, so when the chat and Home answer the same card together exactly one
   lands. The same answer twice reads as one; a different one is refused, and
   the page that lost shows "Answered elsewhere".
+
+## What the expert sees
+
+- **The task record, every turn.** `backend/copilot/tasks/context.py`
+  builds an `<expert_task>` block from the chat's open tasks (newest first):
+  title, status, a window of steps (the one in progress and the next few;
+  finished ones are only counted), where it stands, what it waits on and what
+  it came to so far. It is at most 2,000 characters. Both engines add it to
+  the turn's `<budget_status>` prefix, so every turn gets it (a schedule, an
+  approval's wake and "Keep going" included) and no saved row or transcript
+  keeps a copy: a compaction cannot take the expert's place away. A chat with
+  no open task, or tasks off, adds nothing and reads no task. The tag is
+  server-injected only; a typed copy is stripped.
+- **The task notes.** With tasks on, the system prompt gains `TASK_NOTES`: the
+  word is "task"; write the plan as a to-do list, do the work, ask when
+  blocked; the platform keeps the status; carry on with the open task when the
+  person comes back; when a task finishes, call `offer_next_step` instead of
+  ending the reply with an offer. Otto's chats also get: hand ongoing work to
+  an expert with `handoff_to_expert`, and answer "what is the team doing" with
+  `list_team_tasks`. With tasks off the prompt is unchanged.
+- **Two tools, declared only while tasks are on.** `offer_next_step(ask,
+  button, title, prompt, cron?)` stores the one next step on the chat's open
+  task (or the one that just finished), version-checked, with a
+  `next_step_offered` event; a step the person already answered is not
+  replaced. `list_team_tasks()` lists every open task and those finished in
+  the last week, with whose each is, from the task records only; it is Otto's,
+  never an expert's. Both are in their own tool groups (`tasks`,
+  `team_tasks`), stay out of the capability catalog, and are not offered to
+  external MCP clients.

@@ -111,7 +111,7 @@ def _section(task: ExpertTask, step_window: int) -> str:
 
 
 def _steps_line(steps: Sequence[ExpertTaskStep], step_window: int) -> str:
-    """"12 of 30 done. Now: X. Next: A; B; and 3 more." Finished steps are
+    """ "12 of 30 done. Now: X. Next: A; B; and 3 more." Finished steps are
     only counted, so a long list costs the same as a short one."""
     done = sum(step.state == "done" for step in steps)
     line = f"{done} of {len(steps)} done."

@@ -47,7 +47,7 @@ class OfferNextStepTool(BaseTool):
         return (
             "When a task finishes, offer the user one next step as a card with a "
             "button, instead of ending your reply with an offer. Call once per "
-            "task. `button` says exactly what happens on a click (\"Yes, every "
+            'task. `button` says exactly what happens on a click ("Yes, every '
             'Monday"). Give `cron` to set it up as a repeat; leave it out for a '
             "one-time step."
         )
@@ -133,7 +133,16 @@ def _next_step(args: dict[str, Any]) -> tuple[ExpertTaskNextStep | None, str]:
             validate_cron(cron, "UTC")
         except ValueError:
             return None, f"`cron` must be a 5-field cron expression, not {cron!r}."
-    return ExpertTaskNextStep(**fields, cron=cron), ""
+    return (
+        ExpertTaskNextStep(
+            ask=fields["ask"],
+            button=fields["button"],
+            title=fields["title"],
+            prompt=fields["prompt"],
+            cron=cron,
+        ),
+        "",
+    )
 
 
 async def _task_for(user_id: str, session_id: str) -> ExpertTask | None:

@@ -37,6 +37,9 @@ def _tasks_off(mocker):
         "backend.copilot.tools.handoff_to_expert",
         "backend.copilot.tasks.keeper",
         "backend.copilot.tasks.wake_line",
+        "backend.copilot.tasks.context",
+        "backend.copilot.tools.offer_next_step",
+        "backend.copilot.tools.list_team_tasks",
     ):
         mocker.patch(
             f"{module}.tasks_enabled", new=mocker.AsyncMock(return_value=False)

@@ -187,6 +187,7 @@ from ..prompting import (
     get_sdk_supplement,
     get_task_supplement,
 )
+from ..tasks.context import build_task_block
 from ..tasks.gating import tasks_enabled
 from ..response_model import (
     StreamBaseResponse,
@@ -5800,7 +5801,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         chat_platform_supplement = get_chat_platform_supplement(
             session.metadata.source_platform
         )
-        task_supplement = get_task_supplement(tasks_on)
+        task_supplement = get_task_supplement(tasks_on, otto=session.expert_id is None)
         # Append the builder-session block (graph id+name + full building
         # guide) AFTER the shared supplements so the system prompt is
         # byte-identical across turns of the same builder session — Claude's
@@ -6488,6 +6489,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # Same rule: true of this turn only, so never in ``current_message``.
         if use_e2b and not is_local_pc:
             budget_status += await build_sandbox_replaced_notice(session_id)
+        # The chat's open task, every turn while tasks are on ("" otherwise),
+        # so a compaction never costs the Expert its place. Same rule.
+        budget_status += await build_task_block(user_id, session_id)
 
         matched_skills_notice = (
             await build_matched_skills_notice(

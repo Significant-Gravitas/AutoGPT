@@ -64,7 +64,6 @@ from .hire_expert import HireExpertTool
 from .list_agent_triggers import ListAgentTriggersTool
 from .list_team import ListTeamTool
 from .list_team_tasks import ListTeamTasksTool
-from .offer_next_step import OfferNextStepTool
 from .manage_folders import (
     CreateFolderTool,
     DeleteFolderTool,
@@ -82,6 +81,7 @@ from .manage_schedules import (
 )
 from .message_session import MessageSessionTool
 from .models import ErrorResponse
+from .offer_next_step import OfferNextStepTool
 from .platform_info import PlatformInfoTool
 from .raise_expert import RaiseExpertTool
 from .render_ui import RenderUITool
