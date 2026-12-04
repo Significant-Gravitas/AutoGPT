@@ -82,6 +82,12 @@ class _Run:
             get_node=AsyncMock(return_value=self.node),
             upsert_execution_output=AsyncMock(),
             get_node_execution=AsyncMock(return_value=None),
+            # The node runs, and writes its outputs, under live access to the
+            # run's workspace.
+            has_live_resource_access=AsyncMock(return_value=True),
+            acquire_live_resource_lease=AsyncMock(return_value="lease-1"),
+            release_live_resource_lease=AsyncMock(return_value=True),
+            is_live_resource_lease_active=AsyncMock(return_value=True),
         )
         wallet = MagicMock(spend_credits=AsyncMock(side_effect=self.spend))
         return [

@@ -529,6 +529,10 @@ async def _run_queued(
     db = MagicMock()
     db.upsert_execution_output = AsyncMock()
     db.get_node_execution = AsyncMock(return_value=None)
+    # Each output is written under a live lease on the run's workspace.
+    db.acquire_live_resource_lease = AsyncMock(return_value="lease-1")
+    db.release_live_resource_lease = AsyncMock(return_value=True)
+    db.is_live_resource_lease_active = AsyncMock(return_value=True)
     processor = ExecutionProcessor()
     processor.creds_manager = MagicMock()
 

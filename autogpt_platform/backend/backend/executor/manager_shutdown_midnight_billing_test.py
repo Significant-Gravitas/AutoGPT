@@ -51,6 +51,12 @@ NODE_EXEC_ID = "node-exec-1"
 INPUT_TOKENS = 1_000_000
 
 
+@pytest.fixture(autouse=True)
+def _credits_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With credits off a node settles nothing (``billing_disabled_test``)."""
+    monkeypatch.setattr(billing.settings.config, "enable_credit", True)
+
+
 def _utc(*parts: int) -> datetime:
     return datetime(*parts, tzinfo=timezone.utc)
 
@@ -178,6 +184,12 @@ class _Node:
             upsert_execution_output=AsyncMock(),
             get_node_execution=AsyncMock(return_value=None),
             log_platform_cost=AsyncMock(side_effect=self.log_cost),
+            # The node runs, and writes its outputs, under live access to the
+            # run's workspace.
+            has_live_resource_access=AsyncMock(return_value=True),
+            acquire_live_resource_lease=AsyncMock(return_value="lease-1"),
+            release_live_resource_lease=AsyncMock(return_value=True),
+            is_live_resource_lease_active=AsyncMock(return_value=True),
         )
         return [
             patch.object(llm_models, "_today", self.clock.today),

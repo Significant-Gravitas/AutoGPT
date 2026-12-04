@@ -45,6 +45,11 @@ async def _run_failing_with(error: Exception) -> tuple[ExecutionStatus, MagicMoc
     db_client = MagicMock(
         upsert_execution_output=AsyncMock(),
         get_node_execution=AsyncMock(return_value=None),
+        # The node's error output is written under a live lease on its
+        # workspace.
+        acquire_live_resource_lease=AsyncMock(return_value="lease-1"),
+        release_live_resource_lease=AsyncMock(return_value=True),
+        is_live_resource_lease_active=AsyncMock(return_value=True),
     )
     with (
         patch(
