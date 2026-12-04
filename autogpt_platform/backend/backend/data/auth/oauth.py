@@ -21,10 +21,11 @@ from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from autogpt_libs.api_key.keysmith import APIKeySmith
 from prisma.enums import APIKeyPermission as APIPermission
+from prisma.errors import UniqueViolationError
 from prisma.models import OAuthAccessToken as PrismaOAuthAccessToken
 from prisma.models import OAuthApplication as PrismaOAuthApplication
 from prisma.models import OAuthAuthorizationCode as PrismaOAuthAuthorizationCode
@@ -426,8 +427,65 @@ async def register_public_client(
     return OAuthApplicationInfo.from_db(app)
 
 
+async def save_metadata_document_client(
+    client_id: str,
+    name: str,
+    redirect_uris: list[str],
+    grant_types: list[str],
+    scopes: list[APIPermission],
+) -> OAuthApplicationInfo:
+    """Store a client that identifies itself with a Client ID Metadata
+    Document: its client ID is the document's URL, it has no owner and no
+    secret, and its row follows the document each time it's fetched. An app
+    with an owner under the same client ID, which an admin can register while
+    the document is being fetched, is left as it is and returned."""
+    updated = await PrismaOAuthApplication.prisma().update_many(
+        where={"clientId": client_id, "ownerId": None},
+        data={
+            "name": name,
+            "redirectUris": redirect_uris,
+            "grantTypes": grant_types,
+            "scopes": scopes,
+        },
+    )
+    if not updated:
+        try:
+            await PrismaOAuthApplication.prisma().create(
+                data={
+                    "id": str(uuid.uuid4()),
+                    "clientId": client_id,
+                    "name": name,
+                    "redirectUris": redirect_uris,
+                    "grantTypes": grant_types,
+                    "scopes": scopes,
+                    "isPublic": True,
+                }
+            )
+        except UniqueViolationError:
+            pass  # Created meanwhile: an admin's app, or another fetch's row.
+    app = await PrismaOAuthApplication.prisma().find_unique_or_raise(
+        where={"clientId": client_id}
+    )
+    return OAuthApplicationInfo.from_db(app)
+
+
+# An app's private-use scheme is a reverse domain name (RFC 8252 §7.1), so it
+# carries a dot. These MCP clients use one without. Any other dotless scheme
+# could be one the browser runs itself, and the consent page navigates to the
+# redirect URI, so javascript: would run in its own origin; or it could be the
+# operating system's (ms-msdt:, search-ms:).
+APP_SCHEMES_WITHOUT_A_DOT = frozenset({"cursor"})
+# A dotted scheme names its app after a domain the app's maker owns, so one
+# under these makers' names belongs to the operating system: a Settings pane,
+# the camera.
+OS_SCHEME_PREFIXES = ("com.apple.", "x-apple.", "microsoft.", "windows.")
+MAX_REDIRECT_URI_LENGTH = 2048
+
+
 def is_safe_oauth_redirect_uri(redirect_uri: str) -> bool:
-    if not redirect_uri or len(redirect_uri) > 2048:
+    """A redirect URI an app may register: https to any host, http on the
+    loopback interface, or a desktop app's private-use scheme."""
+    if not redirect_uri or len(redirect_uri) > MAX_REDIRECT_URI_LENGTH:
         return False
     if any(
         char.isspace() or char == "\\" or ord(char) < 32 or ord(char) == 127
@@ -442,31 +500,90 @@ def is_safe_oauth_redirect_uri(redirect_uri: str) -> bool:
     except ValueError:
         return False
 
-    if (
-        parsed.fragment
-        or parsed.username is not None
-        or parsed.password is not None
-        or not host
-    ):
+    if parsed.fragment or parsed.username is not None or parsed.password is not None:
         return False
-    if parsed.scheme == "https":
-        return True
-    if parsed.scheme != "http":
+    if parsed.scheme in ("http", "https"):
+        # Only here does a browser resolve the host, so only here must it be
+        # spelled one way. An app's link may name any host it likes.
+        if not host or not is_canonical_host(host):
+            return False
+        return parsed.scheme == "https" or is_loopback_host(host)
+    return _is_app_scheme(parsed.scheme) and bool(parsed.netloc or parsed.path)
+
+
+# Browsers keep an underscore as it is, so it's no other spelling of a host.
+_LABEL = r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?"
+_CANONICAL_HOST = re.compile(rf"(?:{_LABEL}\.)*{_LABEL}")
+
+
+def is_canonical_host(host: str) -> bool:
+    """A host spelled the one way a browser reaches it: lowercase ASCII labels
+    (an international name in its xn-- form), or an IP address as the browser
+    writes it. Other spellings of the same host, percent-encoded, in Unicode,
+    with a trailing dot, or an address such as 127.1 or 2130706433, would slip
+    past checks that compare host names."""
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        # The URL Standard reads a host whose last label is a number as IPv4.
+        if re.fullmatch(r"[0-9]+|0x[0-9a-f]*", host.rsplit(".", 1)[-1]):
+            return False
+        return bool(_CANONICAL_HOST.fullmatch(host))
+    # An IPv4 address mapped into IPv6 is that IPv4 address by another name.
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped:
         return False
+    return str(address) == host
+
+
+def is_loopback_host(host: str) -> bool:
     if host == "localhost":
         return True
-
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
 
 
+def _is_app_scheme(scheme: str) -> bool:
+    if not re.fullmatch(r"[a-z][a-z0-9+.-]*", scheme):
+        return False
+    if scheme.startswith(OS_SCHEME_PREFIXES):
+        return False
+    return "." in scheme or scheme in APP_SCHEMES_WITHOUT_A_DOT
+
+
 def validate_redirect_uri(app: OAuthApplicationInfo, redirect_uri: str) -> bool:
-    """Validate that a redirect URI is safe and exactly registered."""
-    return (
-        is_safe_oauth_redirect_uri(redirect_uri) and redirect_uri in app.redirect_uris
+    """Validate that a redirect URI is safe and registered: exactly, or, for
+    http on the loopback interface, on any port (RFC 8252 §7.3), as a native
+    app listens wherever it can. Claude Code's metadata document lists its loopback
+    redirects without one."""
+    return is_safe_oauth_redirect_uri(redirect_uri) and is_registered_redirect_uri(
+        app.redirect_uris, redirect_uri
     )
+
+
+def is_registered_redirect_uri(registered: list[str], redirect_uri: str) -> bool:
+    """Whether the URI is one of these: exactly, or, for http on the loopback
+    interface, on any port."""
+    if redirect_uri in registered:
+        return True
+    presented = _without_loopback_port(redirect_uri)
+    return presented is not None and any(
+        _without_loopback_port(uri) == presented for uri in registered
+    )
+
+
+def _without_loopback_port(uri: str) -> Optional[str]:
+    """A loopback http URI with its port removed, else None."""
+    try:
+        parts = urlsplit(uri)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if parts.scheme != "http" or not host or not is_loopback_host(host):
+        return None
+    netloc = f"[{host}]" if ":" in host else host
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
 
 
 def validate_scopes(

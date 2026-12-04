@@ -17,6 +17,7 @@ import {
 import {
   chatStreamCount,
   expectChatSettled,
+  FOLLOW_UP_REFUSED_AS_TURN_ENDS,
   finishedChatStreams,
   recordChatStreams,
 } from "./copilot-chat";
@@ -57,6 +58,8 @@ const TWO_TURN_TEST_TIMEOUT = 150_000;
 const REDO_CHECK_TIMEOUT = 5_000;
 
 test.describe("copilot connect card journey", () => {
+  // The card sends its follow-up as Otto's turn ends, which the queue can refuse.
+  test.use({ expectedResponses: [FOLLOW_UP_REFUSED_AS_TURN_ENDS] });
   test.beforeAll(requireScriptedModel);
 
   test("Otto asks for an API key on one connect card, the user adds it there, and the chat carries on by itself and runs the step once with that key", async ({
@@ -212,6 +215,12 @@ test.describe("copilot connect card journey", () => {
       }
     },
   );
+});
+
+test.describe("copilot connect card journey, cancelled", () => {
+  // The card sends nothing, and the next message goes once the chat has
+  // settled, so a 409 from the queue stays unexpected here.
+  test.beforeAll(requireScriptedModel);
 
   test("cancelling the key on the card saves nothing and sends nothing: the chat stays where Otto said it needs the key, nothing is left running, and the next message is answered", async ({
     page,

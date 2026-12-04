@@ -540,6 +540,24 @@ typing-inspection==0.4.5 \
     # via
     #   pydantic
     #   pydantic-settings
+velopack==1.2.161 ; sys_platform == 'win32' \
+    --hash=sha256:07d52ce91d04162f0a573c61937ed568c2df688d85e385f697c939131fabfd21 \
+    --hash=sha256:214109df03fc516260c8bda891b9c5b21d9afa7415474098ac1f3e1388c3eb97 \
+    --hash=sha256:282daa783ed832a6be5924371f705bb5a8e0073b54927010c47c75b5771d93dd \
+    --hash=sha256:29c578e85bd9610ba34bd700d7c92f5d334affa7e1fd8c9a0f62b8397f473fbb \
+    --hash=sha256:2b47a7a44148903df93cb7bb8daab132c56e885f666e7ad922c65bac6f2ec878 \
+    --hash=sha256:3a85b4a39c7644d06dafa44bd197d1e88d429f3f05ead57031552cf17ffcf36e \
+    --hash=sha256:42037d40744b18e9c56dbc0ea9eb9ae03840cdbcff9b4d2e2a323ff65f5dd531 \
+    --hash=sha256:5d410ff340fb1346a38a96a7617633983be1bbefbdba9def0b8c1545dec06856 \
+    --hash=sha256:65aed6c86886836bb569f75cf15560ca2276f636860b426cc255480a39a150c4 \
+    --hash=sha256:7202b9542e0844f64266d657652ba6fdfc85d5ba6aa1486877fac32d8fe3f585 \
+    --hash=sha256:7a9603a68ad0a1e401aec0a3393ed745f6f2bacd6fff0cac778a5a445435fe15 \
+    --hash=sha256:beb7655e1ad42f1fe3d9dcbf2694fb255b13d0131ea03579bbe55ba3accd9b85 \
+    --hash=sha256:c2e2e16cda8fb2d17ce8a054c179013eb7f8a26146fc8eed43316d053e8398e0 \
+    --hash=sha256:c42ceb4ded31edc94dee92d80e6298e3e8af5100d5c28f49938bdb550d947011 \
+    --hash=sha256:cb5b4a0333d446fb8307bf650ca0da982926ff9f78aa85b7dd68668982379c6f \
+    --hash=sha256:f9b5232918ef4057ad360668f5c2d4a6117a29c9d23dddf9735319f32e7715c6
+    # via -r packaging/standalone/requirements.in
 websockets==17.4 \
     --hash=sha256:00ad98e4bb0df7a6711c645eec16d5a9fdf99f0692bd4f5b6cb85a68677ba8df \
     --hash=sha256:0132e3cbd3f5cfc1ec77588961b302d72a02e2603b82c2c23fd5fb59dc4fa206 \

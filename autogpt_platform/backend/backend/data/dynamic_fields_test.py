@@ -1,3 +1,4 @@
+from itertools import chain, permutations
 from typing import Any
 
 import pytest
@@ -15,6 +16,7 @@ from backend.data.dynamic_fields import (
     merge_execution_input,
     parse_execution_output,
 )
+from backend.util.mock import MockObject
 
 
 @pytest.mark.parametrize(
@@ -166,6 +168,53 @@ def test_merge_execution_input_padding_budget_fits_one_maximal_index():
 def test_merge_execution_input_caps_total_list_padding(data: dict[str, Any]):
     with pytest.raises(ValueError, match="padding exceeds"):
         merge_execution_input(data)
+
+
+@pytest.mark.parametrize("prefix", ["v", "v_#_child"])
+def test_last_pin_sets_the_container_kind_in_every_order(prefix: str):
+    pins = [(prefix + "_@_a", 1), (prefix + "_#_b", 2), (prefix + "_$_1", 3)]
+    for order in chain(permutations(pins, 2), permutations(pins)):
+        result = merge_execution_input(dict(order))["v"]
+        if prefix != "v":
+            result = result["child"]
+        last = order[-1]
+        if last == pins[0]:
+            assert isinstance(result, MockObject)
+            assert vars(result) == {"a": 1}
+        elif last == pins[1]:
+            assert result == {"b": 2}
+        else:
+            assert result == [None, 3]
+
+
+@pytest.mark.parametrize(
+    "nested_pin,terminal,nested_result",
+    [("v_#_a_$_0", "text", [2]), ("v_#_a_#_b", 1, {"b": 2})],
+)
+def test_last_pin_sets_the_terminal_or_nested_value(
+    nested_pin, terminal, nested_result
+):
+    pins = [("v_#_a", terminal), (nested_pin, 2)]
+    for order in permutations(pins):
+        result = merge_execution_input(dict(order))["v"]
+        assert result == {"a": terminal if order[-1] == pins[0] else nested_result}
+
+
+@pytest.mark.parametrize(
+    "over_budget",
+    [f"v_$_0_#_items_$_{MAX_DYNAMIC_LIST_INDEX}", "v_$_1000_$_10000"],
+)
+def test_save_and_merge_agree_on_nested_list_padding(over_budget: str):
+    for inner in (MAX_DYNAMIC_LIST_INDEX - 2, MAX_DYNAMIC_LIST_INDEX - 1):
+        pin = f"v_$_0_#_items_$_{inner}"
+        assert_safe_pin_name(pin)
+        assert merge_execution_input({pin: 1})["v"][0]["items"][inner] == 1
+
+    with pytest.raises(ValueError, match="padding exceeds"):
+        merge_execution_input({over_budget: None})
+    with pytest.raises(ValueError, match="padding exceeds") as exc:
+        assert_safe_pin_name(over_budget)
+    assert over_budget in str(exc.value)
 
 
 def test_parse_execution_output_reads_instance_data_only():

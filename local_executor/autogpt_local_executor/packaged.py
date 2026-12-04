@@ -132,6 +132,13 @@ def _beside(name: str) -> str:
     return os.path.join(folder, name + os.path.splitext(this)[1])
 
 
+def installed_in() -> str:
+    """The folder an app's installer put this build into: the one above
+    the folder its programs are in. On Windows, Setup installs the build
+    as that folder's `current`, beside its updater."""
+    return os.path.dirname(os.path.dirname(os.path.realpath(sys.executable)))
+
+
 def script(name: str) -> str:
     """The text of SCRIPTS[name]."""
     module, constant, _arguments = SCRIPTS[name]
@@ -467,6 +474,7 @@ __all__ = [
     "SCRIPTS",
     "SELF_CHECK",
     "TRAY_NAME",
+    "installed_in",
     "is_packaged",
     "main",
     "release",
