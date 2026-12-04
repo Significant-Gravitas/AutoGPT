@@ -1,10 +1,11 @@
 """A catalog checkout for readers that run outside a deploy: the expert
 style eval and roster-wide tests need the roster without publishing it.
 
-``SKILLS_CATALOG_PATH`` wins. Otherwise the configured ref is resolved to a
-commit and downloaded once into the local cache, keyed by that commit, so a
-second reader in the same session pays nothing. The resolution itself is
-one GitHub API call, made once per process: a roster-wide test file would
+``SKILLS_CATALOG_PATH`` wins, and with no repo or ref configured the reader
+gets the bundled catalog. A configured ref is resolved to a commit and
+downloaded once into the local cache, keyed by that commit, so a second
+reader in the same session pays nothing. The resolution itself is one
+GitHub API call, made once per process: a roster-wide test file would
 otherwise make one per test, which the unauthenticated rate limit CI
 runners share does not survive.
 """
@@ -16,6 +17,7 @@ from .skill_catalog_release import (
     DEFAULT_CATALOG_REF,
     DEFAULT_CATALOG_REPO,
     CatalogSource,
+    bundled_catalog,
     fetch_catalog,
     github_headers,
     local_revision,
@@ -36,8 +38,12 @@ def catalog_checkout() -> CatalogSource:
         return CatalogSource(
             repository=f"file:{root}", revision=local_revision(root), root=root
         )
-    repo = os.environ.get("SKILLS_CATALOG_REPO") or DEFAULT_CATALOG_REPO
-    ref = os.environ.get("SKILLS_CATALOG_REF") or DEFAULT_CATALOG_REF
+    repo = os.environ.get("SKILLS_CATALOG_REPO")
+    ref = os.environ.get("SKILLS_CATALOG_REF")
+    if not (repo or ref):
+        return bundled_catalog()
+    repo = repo or DEFAULT_CATALOG_REPO
+    ref = ref or DEFAULT_CATALOG_REF
     known = _resolved.get((repo, ref))
     if known is not None and known.root.is_dir():
         return known

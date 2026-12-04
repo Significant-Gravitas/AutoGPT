@@ -95,15 +95,11 @@ class OnlyCodeload(httpx.HTTPTransport):
 
 @pytest.fixture(autouse=True)
 def _download_from_github(monkeypatch: pytest.MonkeyPatch) -> None:
-    # CI points the backend's tests at a checkout; this file downloads. A
-    # token picks the route, so each test sets its own rather than CI's.
-    for name in (
-        "SKILLS_CATALOG_PATH",
-        "SKILLS_CATALOG_REPO",
-        "SKILLS_CATALOG_REF",
-        "GITHUB_TOKEN",
-    ):
+    # Naming a repo is what makes resolve_catalog download instead of using
+    # the bundled catalog. A token picks the route, so each test sets its own.
+    for name in ("SKILLS_CATALOG_PATH", "SKILLS_CATALOG_REF", "GITHUB_TOKEN"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SKILLS_CATALOG_REPO", REPO)
     monkeypatch.setenv("SKILLS_CATALOG_TOKEN", "test-token")
 
 

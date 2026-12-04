@@ -12,8 +12,9 @@ import {
   FormMessage,
 } from "@/components/molecules/Form/Form";
 
-import type { CreateAPIKeyFormValues } from "../schema";
-import { PermissionsCheckboxGroup } from "./PermissionsCheckboxGroup";
+import { PermissionsCheckboxGroup } from "@/components/molecules/PermissionsCheckboxGroup/PermissionsCheckboxGroup";
+
+import { PERMISSION_GROUPS, type CreateAPIKeyFormValues } from "../schema";
 
 interface Props {
   form: UseFormReturn<CreateAPIKeyFormValues>;
@@ -69,6 +70,10 @@ export function CreateAPIKeyForm({ form, onSubmit, isPending }: Props) {
           <FormItem>
             <FormControl>
               <PermissionsCheckboxGroup
+                label="Permissions"
+                description="A key can only do what your own account is allowed to do in this organization. Ticking a permission never adds access you don’t already have."
+                idPrefix="api-key"
+                groups={PERMISSION_GROUPS}
                 value={field.value}
                 onChange={field.onChange}
               />

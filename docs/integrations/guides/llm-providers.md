@@ -4,13 +4,4 @@ There are several providers that AutoGPT users can use for running inference wit
 
 ## Llama API
 
-Llama API is a Meta-hosted API service that helps you integrate Llama models quickly and efficiently. Using OpenAI compatibility endpoints, you can easily access the power of Llama models without the need for complex setup or configuration!
-
-Join the [waitlist](https://llama.developer.meta.com/?utm_source=partner-autogpt&utm_medium=readme) to get access!
-
-Try the Llama API provider by selecting any of the following LLM Model names from the AI blocks:
-
-* Llama-4-Scout-17B-16E-Instruct-FP8
-* Llama-4-Maverick-17B-128E-Instruct-FP8
-* Llama-3.3-8B-Instruct
-* Llama-3-70B-Instruct
+Meta closed the Llama API on 6 July 2026, so its models (`Llama-4-Scout-17B-16E-Instruct-FP8`, `Llama-4-Maverick-17B-128E-Instruct-FP8`, `Llama-3.3-8B-Instruct` and `Llama-3.3-70B-Instruct`) can no longer be chosen in the AI blocks. To use a Meta model, choose **Muse Ember**, **Muse Spark** or **Muse Wonder**, or **Llama 4 Scout** or **Llama 4 Maverick**, which run through OpenRouter.

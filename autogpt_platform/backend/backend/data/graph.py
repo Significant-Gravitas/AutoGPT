@@ -49,6 +49,7 @@ from backend.data.llm_registry.llm_models import is_llm_model_field
 from backend.data.tenancy import get_user_team_ids, visibility_filter
 from backend.integrations.providers import ProviderName
 from backend.util import type as type_utils
+from backend.util.cron import normalize_recommended_schedule
 from backend.util.exceptions import (
     BlockDisabledError,
     GraphInUseError,
@@ -62,11 +63,7 @@ from backend.util.json import SafeJson, dumps
 from backend.util.models import Pagination
 from backend.util.request import parse_url
 from backend.util.text import split_camelcase
-from backend.util.text_limits import (
-    MAX_CRON_LENGTH,
-    MAX_GRAPH_NAME_LENGTH,
-    MAX_INSTRUCTIONS_LENGTH,
-)
+from backend.util.text_limits import MAX_GRAPH_NAME_LENGTH, MAX_INSTRUCTIONS_LENGTH
 
 from .block import BlockInput
 from .db import BaseDbModel, execute_raw_with_schema, query_raw_with_schema, transaction
@@ -302,7 +299,6 @@ GRAPH_TEXT_MAX_LENGTHS = {
     "name": MAX_GRAPH_NAME_LENGTH,
     "description": MAX_INSTRUCTIONS_LENGTH,
     "instructions": MAX_INSTRUCTIONS_LENGTH,
-    "recommended_schedule_cron": MAX_CRON_LENGTH,
 }
 
 
@@ -1114,8 +1110,7 @@ class GraphModel(Graph, GraphMeta):
 
             if block.disabled:
                 raise BlockDisabledError(
-                    f"Block {node.block_id} is disabled and cannot be used in workflows",
-                    block_id=node.block_id,
+                    block.disabled_message(), block_id=node.block_id
                 )
 
             node_input_mask = (
@@ -2858,6 +2853,13 @@ async def __create_graph(
                     f"Graph {field_name} is too long: "
                     f"at most {max_length} characters are allowed"
                 )
+        # Whoever adds the workflow sees its recommended schedule, so keep it
+        # only when the scheduler itself would accept it. A bad one is dropped
+        # rather than refused, so workflows already stored with one can still
+        # be forked, copied and installed.
+        g.recommended_schedule_cron = normalize_recommended_schedule(
+            g.recommended_schedule_cron
+        )
 
     # Reject unsafe dynamic pin names before anything is written, so no save
     # path (route, fork, copy, copilot) can persist one. The use-site guards in

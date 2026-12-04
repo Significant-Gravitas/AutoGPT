@@ -75,10 +75,9 @@ from backend.util.posthog_events import PostHogEvent
 from backend.util.test import SpinTestServer
 
 # Everything below that names a catalog expert or reads its content checks a
-# rule the catalog must always meet, never the catalog's current copy: the
-# roster lives in Significant-Gravitas/skills-catalog, CI reads its main as
-# prod does, and pinning exact titles, timings, roles or lists here broke this
-# suite on every catalog edit. The catalog's own check validates the content.
+# rule the catalog must always meet, never the catalog's current copy: pinning
+# exact titles, timings, roles or lists here would turn every catalog edit into
+# an edit of this suite. The catalog's own check validates the content.
 SKILLS_ONLY_ROSTER = ("Devon", "Riley", "Jordan")
 OPERATIONS_EXPERTS = ("Harper", "Vera", "Ellis")
 FINANCE_AND_ANALYTICS_EXPERTS = ("Mina", "Theo", "Quinn")
@@ -253,11 +252,10 @@ async def absorb_a_stale_event_loop(server: SpinTestServer):
 
 @functools.cache
 def _load_catalog_roster() -> tuple[Path, tuple[seed.RosterEntry, ...]] | str:
-    """The shipped roster from the skills catalog checkout, loaded once.
+    """The shipped roster from the skills catalog, loaded once.
 
-    Returns the checkout root and its entries, or why it could not be read:
-    the catalog is a separate repository, so a run without it (offline, or a
-    ref from before the roster moved there) skips the roster tests rather
+    Returns the catalog root and its entries, or why it could not be read, so
+    a run pointed at a catalog it cannot read skips the roster tests rather
     than erroring.
     """
     try:
