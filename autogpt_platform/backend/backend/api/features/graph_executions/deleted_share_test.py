@@ -7,7 +7,8 @@ small in-memory stand-in for the four Prisma tables involved, so they pin
 behaviour rather than the shape of a query.
 """
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -17,7 +18,13 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from prisma.enums import SharedVia
-from prisma.models import AgentGraphExecution, ChatLinkedShare, SharedExecutionFile
+from prisma.models import (
+    AgentGraphExecution,
+    AlertCondition,
+    ChatLinkedShare,
+    SharedExecutionFile,
+    UserWorkspaceFile,
+)
 from starlette.responses import Response
 
 import backend.data.db as db_module
@@ -101,6 +108,26 @@ class _FakeShareDb:
             side_effect=lambda where: self._remove(self.links, where)
         )
         return client
+
+    def workspace_file_client(self) -> MagicMock:
+        client = MagicMock()
+        client.find_first = AsyncMock(
+            side_effect=lambda where: _workspace_file(where["id"])
+        )
+        return client
+
+    async def lock_shared_run(
+        self, _query: str, share_token: str
+    ) -> list[dict[str, str]]:
+        """What a download's ``SELECT ... FOR SHARE`` reads: the run a live,
+        undeleted share token names."""
+        return [
+            {"id": row["id"]}
+            for row in self.executions.values()
+            if row["shareToken"] == share_token
+            and row["isShared"]
+            and not row["isDeleted"]
+        ]
 
     def _execution_view(self, row: dict[str, Any]) -> dict[str, Any]:
         links = [
@@ -198,30 +225,50 @@ def _matches(row: dict[str, Any] | None, where: dict[str, Any]) -> bool:
 
 
 class _TxStub:
+    """A transaction over the fake, whose raw lock reads the shared run."""
+
+    def __init__(self, db: _FakeShareDb) -> None:
+        self._db = db
+
     async def __aenter__(self) -> object:
-        return object()
+        return SimpleNamespace(
+            query_raw=AsyncMock(side_effect=self._db.lock_shared_run)
+        )
 
     async def __aexit__(self, *args: object) -> None:
         return None
 
 
-def _workspace_file(file_id: str) -> WorkspaceFile:
+def _workspace_file(file_id: str) -> UserWorkspaceFile:
     now = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    return WorkspaceFile(
+    return UserWorkspaceFile.model_construct(
         id=file_id,
-        workspace_id="ws-1",
-        created_at=now,
-        updated_at=now,
+        workspaceId="ws-1",
+        createdAt=now,
+        updatedAt=now,
         name="report.pdf",
         path="/report.pdf",
-        storage_path="local://uploads/report.pdf",
-        mime_type="application/pdf",
-        size_bytes=4,
+        storagePath="local://uploads/report.pdf",
+        mimeType="application/pdf",
+        sizeBytes=4,
         checksum=None,
-        is_deleted=False,
-        deleted_at=None,
+        isDeleted=False,
+        deletedAt=None,
+        folderId=None,
         metadata={},
+        organizationId=None,
+        teamId=None,
+        sessionId=None,
+        executionId=None,
+        scopeResolved=True,
+        isUserGlobalConfig=False,
+        isInternal=False,
     )
+
+
+@asynccontextmanager
+async def _unlocked(*_args: Any, **_kwargs: Any) -> AsyncIterator[None]:
+    yield
 
 
 async def _download_response(file: WorkspaceFile, *, inline: bool = False) -> Response:
@@ -238,11 +285,24 @@ def fake_db() -> Iterator[_FakeShareDb]:
         patch.object(SharedExecutionFile, "prisma", return_value=fake.file_client()),
         patch.object(ChatLinkedShare, "prisma", return_value=fake.link_client()),
         patch.object(
-            db_module, "prisma", MagicMock(tx=MagicMock(return_value=_TxStub()))
+            UserWorkspaceFile, "prisma", return_value=fake.workspace_file_client()
         ),
+        patch.object(
+            db_module,
+            "prisma",
+            MagicMock(tx=MagicMock(side_effect=lambda *_, **__: _TxStub(fake))),
+        ),
+        # No alert watches these runs, which a delete would resolve.
+        patch.object(
+            AlertCondition,
+            "prisma",
+            return_value=MagicMock(find_many=AsyncMock(return_value=[])),
+        ),
+        # A delete takes its workflow's attachment lock, an advisory lock in
+        # the database, which the fake has none of.
         patch(
-            "backend.api.features.graph_executions.routes.get_workspace_file_by_id",
-            new=AsyncMock(side_effect=_workspace_file),
+            "backend.data.execution.agent_graph_attachment_mutation_barrier",
+            _unlocked,
         ),
         patch(
             "backend.api.features.graph_executions.routes.create_file_download_response",

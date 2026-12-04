@@ -129,6 +129,27 @@ def workflow_visible_in_the_request_org(mocker: pytest_mock.MockFixture) -> None
     )
 
 
+@pytest.fixture(autouse=True)
+def workflow_in_the_callers_library(mocker: pytest_mock.MockFixture) -> None:
+    """Before they act, the write and delete routes read the workflow's
+    versions in the request's org, and the run route its library entry there,
+    from the database; here each workflow has one active version in the org's
+    home, in the caller's library. A test that needs other answers patches
+    its own."""
+    mocker.patch(
+        "backend.api.features.graphs.routes.graph_db.get_graph_all_versions",
+        new=AsyncMock(return_value=[Mock(is_active=True, team_id=None)]),
+    )
+
+    async def entry_in_the_requested_scope(**kwargs: Any) -> Mock:
+        return Mock(team_id=kwargs.get("team_id_restriction"))
+
+    mocker.patch(
+        "backend.api.features.graphs.routes.library_db.get_library_agent_by_graph_id",
+        new=AsyncMock(side_effect=entry_in_the_requested_scope),
+    )
+
+
 def _execution_meta() -> execution_db.GraphExecutionMeta:
     return execution_db.GraphExecutionMeta(
         id="exec-1",

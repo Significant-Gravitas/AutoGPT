@@ -113,6 +113,17 @@ async def _build_world(users: list[str], orgs: list[str]) -> World:
         organization_id=org.id,
         team_id=team.id,
     )
+    # A run is only created for a workflow in its owner's library.
+    await prisma.libraryagent.create(
+        data={
+            "userId": owner,
+            "agentGraphId": graph.id,
+            "agentGraphVersion": graph.version,
+            "isCreatedByUser": True,
+            "organizationId": org.id,
+            "teamId": team.id,
+        }
+    )
     return World(
         org=org.id,
         team=team.id,

@@ -533,7 +533,9 @@ def test_an_experts_chat_review_names_the_expert() -> None:
     assert item.title == "Gmail Send"
     assert item.description == "Issa is waiting for your approval."
     assert item.expert is not None and item.expert.name == "Issa"
-    assert item.primary_action.href == "/copilot?sessionId=abc"
+    assert item.primary_action.href == (
+        "/copilot?organizationId=__personal__&teamId=__org_home__&sessionId=abc"
+    )
 
 
 def test_a_workflow_review_without_a_name_still_says_workflow() -> None:
@@ -587,7 +589,9 @@ def test_a_held_call_reads_as_its_card_on_home() -> None:
     assert item.preview == "Color: blue"
     assert item.primary_action is not None
     assert item.primary_action.label == "Open chat"
-    assert item.primary_action.href == "/copilot?sessionId=s1"
+    assert item.primary_action.href == (
+        "/copilot?organizationId=__personal__&teamId=__org_home__&sessionId=s1"
+    )
 
 
 @pytest.mark.parametrize(

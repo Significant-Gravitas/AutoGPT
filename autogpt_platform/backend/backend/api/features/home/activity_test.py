@@ -142,7 +142,8 @@ def test_active_tasks_map_status_and_cap_the_list() -> None:
     assert tasks[0].title == "Inbox triage"
     assert tasks[0].expert is None
     assert tasks[0].link == (
-        "/library/agents/library-agent?activeTab=runs&activeItem=running"
+        "/library/agents/library-agent?organizationId=__personal__"
+        "&teamId=__org_home__&activeTab=runs&activeItem=running"
     )
 
 
@@ -212,11 +213,13 @@ def test_active_tasks_resolve_same_graph_by_exact_tenant() -> None:
     assert [(task.title, task.link) for task in tasks] == [
         (
             "Team A agent",
-            "/library/agents/library-a?activeTab=runs&activeItem=run-a",
+            "/library/agents/library-a?organizationId=org-1&teamId=team-a"
+            "&activeTab=runs&activeItem=run-a",
         ),
         (
             "Team B agent",
-            "/library/agents/library-b?activeTab=runs&activeItem=run-b",
+            "/library/agents/library-b?organizationId=org-1&teamId=team-b"
+            "&activeTab=runs&activeItem=run-b",
         ),
     ]
 
