@@ -89,7 +89,6 @@ export function useSelectedTriggerView({
   const applySaved = useSeedPresetForm({
     presetID: triggerId,
     preset: query.data,
-    schemasLoaded: [!!inputSchema, !!triggerConfigSchema],
     seed: seedForm,
   });
 

@@ -86,7 +86,6 @@ export function useSelectedTemplateView({
   const applySaved = useSeedPresetForm({
     presetID: templateId,
     preset: query.data,
-    schemasLoaded: [!!inputSchema, !!triggerConfigSchema],
     seed: seedForm,
   });
 

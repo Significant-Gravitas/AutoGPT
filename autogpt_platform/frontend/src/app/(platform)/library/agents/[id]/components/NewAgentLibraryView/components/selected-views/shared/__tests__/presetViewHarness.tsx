@@ -54,9 +54,8 @@ export function preset(id: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
-// Each read answers with a new `updated_at`, as a real re-read does, so the
-// query hands the view a new object holding the same stored inputs. Reads
-// after the first `answered` wait until `release` is called.
+// Each read returns a new object with a new `updated_at`, as a real re-read
+// does. Reads after the first `answered` wait until `release` is called.
 export function respondWithPresets({
   stored = () => ({}),
   answered = Infinity,
