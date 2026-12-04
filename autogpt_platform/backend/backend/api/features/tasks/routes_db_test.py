@@ -147,7 +147,7 @@ async def test_an_empty_feed_is_quick_and_offers_an_idea(user_id, client_for, ta
     assert feed["idea"] is not None and feed["idea"]["ask"].startswith("Want me to")
     assert feed["finished_this_week"] == 0
     assert [row["state"] for row in feed["team"]] == ["ready"]
-    assert took < 10
+    assert took < 2
 
 
 async def test_fifty_open_items_come_back_with_a_fixed_number_of_reads(
@@ -176,16 +176,35 @@ async def test_fifty_open_items_come_back_with_a_fixed_number_of_reads(
     ]
 
     async with client_for(user_id) as client:
+        started = time.monotonic()
         response = await client.get("/api/tasks/home")
+        took = time.monotonic() - started
 
     feed = response.json()
     assert response.status_code == 200
+    assert took < 2
     assert len(feed["cards"]) == 50
+    assert feed["attention"] == []
     assert all(len(card["approvals"]) == 1 for card in feed["cards"])
     assert [spy.call_count for spy in spies] == [1, 1, 1]
     assert not any(spy.called for spy in per_task)
     max_row = next(row for row in feed["team"] if row["expert"])
     assert max_row["needs_you"] == 50 == feed["summary"]["needs_you"]
+
+
+async def test_the_oldest_asks_stay_on_home_however_many_tasks_repeat(
+    user_id, client_for, tasks_on, mocker
+):
+    """Open tasks are read newest first under a cap; asks are read apart, so
+    a pile of scheduled repeats never pushes the oldest ask off Home."""
+    mocker.patch.object(sources, "OPEN_LIMIT", 2)
+    oldest_ask = await _task(user_id, ExpertTaskStatus.STUCK)
+    repeats = [await _task(user_id, ExpertTaskStatus.SCHEDULED) for _ in range(3)]
+    async with client_for(user_id) as client:
+        feed = (await client.get("/api/tasks/home")).json()
+    assert [card["task"]["id"] for card in feed["cards"]] == [oldest_ask]
+    assert len(feed["scheduled"]) == 2
+    assert {view["id"] for view in feed["scheduled"]} <= set(repeats)
 
 
 async def _park(user_id: str, chat: str, task_id: str, review_id: str) -> None:

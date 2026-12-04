@@ -58,6 +58,20 @@ async def get_task_chats(
     return {row.id: _task_chat(row) for row in rows}
 
 
+async def list_waiting_tasks(user_id: str, *, limit: int = 500) -> list[ExpertTask]:
+    """The user's tasks that wait on them (needs you, stuck), the longest
+    waiting first, so a cap drops the newest, never the oldest ask."""
+    rows = await prisma.models.ExpertTask.prisma().find_many(
+        where={
+            "userId": user_id,
+            "status": {"in": [ExpertTaskStatus.NEEDS_YOU, ExpertTaskStatus.STUCK]},
+        },
+        order=[{"lastTurnAt": "asc"}, {"createdAt": "asc"}],
+        take=limit,
+    )
+    return [ExpertTask.from_db(row) for row in rows]
+
+
 async def list_finished_tasks(user_id: str, *, limit: int = 20) -> list[ExpertTask]:
     """The user's done tasks, the most recently finished first."""
     rows = await prisma.models.ExpertTask.prisma().find_many(

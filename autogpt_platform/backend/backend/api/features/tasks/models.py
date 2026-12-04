@@ -8,6 +8,7 @@ from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
+from backend.api.features.home.models import HomeAttentionItem
 from backend.data.expert_task_models import (
     ExpertTaskNextStep,
     ExpertTaskResult,
@@ -158,6 +159,11 @@ class TrialReceipt(BaseModel):
 
 class HomeFeed(BaseModel):
     cards: list[HomeTaskCard] = Field(default_factory=list)
+    attention: list[HomeAttentionItem] = Field(
+        default_factory=list,
+        description="What else needs the customer, as the old Home's rows: "
+        "approvals and questions no card shows, paused Experts, credits.",
+    )
     team: list[TeamMemberState] = Field(default_factory=list)
     summary: HomeFeedSummary
     idea: HomeIdea | None = None

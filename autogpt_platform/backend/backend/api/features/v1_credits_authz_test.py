@@ -509,6 +509,11 @@ ORG_BALANCE_UNGATED: dict[str, str] = {
         "with no route-level gate and this entry stays; removing it turns this "
         "test red"
     ),
+    "get_home_feed": (
+        "the new Home's feed reads the same rows through "
+        "home.service.build_attention_items, which calls _get_credits: the "
+        "same in-service MANAGE_BILLING gate as get_home_dashboard above"
+    ),
 }
 
 # How deep the walk below follows calls. ``/home`` reaches the credit model

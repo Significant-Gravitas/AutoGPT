@@ -1,7 +1,8 @@
 import asyncio
 import logging
+from collections.abc import Awaitable
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
 from autogpt_libs.auth.models import RequestContext
@@ -34,8 +35,9 @@ from backend.util.clients import get_scheduler_client
 from backend.util.settings import Settings
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
+from .attention import compose_attention_items
 from .compose import compose_home_dashboard
-from .models import HomeDashboardResponse
+from .models import HomeAttentionItem, HomeDashboardResponse
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -46,6 +48,7 @@ _WORK_EVENT_LIMIT = 200
 # Enough of a user id to correlate log lines for one user without writing the
 # whole identifier into logs that are retained and widely readable.
 _LOG_ID_CHARS = 12
+T = TypeVar("T")
 
 
 class HomeSourceData(BaseModel):
@@ -110,6 +113,49 @@ async def build_home_dashboard(
         paused_chats=data.paused_chats,
         schedules_unavailable=data.schedules_unavailable,
     )
+
+
+async def build_attention_items(
+    *, user_id: str, ctx: RequestContext | None, now: datetime
+) -> list[HomeAttentionItem]:
+    """The dashboard's "Needs you" rows alone, for the new Home, which shows
+    them beside its task cards. Every read is fail-soft: one that breaks costs
+    its rows, never the page. Schedules feed only the out-of-credits row, so
+    they are read only when credits are out."""
+    experts, reviews, credits_balance, questions, paused_chats = await asyncio.gather(
+        _or_none(experts_db.list_experts(user_id), "experts", user_id),
+        _or_none(
+            review_db.get_pending_reviews_for_user(
+                user_id, page=1, page_size=_REVIEW_LIMIT
+            ),
+            "approvals",
+            user_id,
+        ),
+        _get_credits(user_id=user_id, ctx=ctx),
+        _get_pending_questions(user_id=user_id),
+        _get_paused_chats(user_id=user_id),
+    )
+    out_of_credits = credits_balance is not None and credits_balance <= 0
+    schedules = await _get_schedules(user_id=user_id) if out_of_credits else None
+    return compose_attention_items(
+        now=now,
+        experts=[e for e in experts or [] if not e.is_template and not e.is_archived],
+        reviews=reviews or [],
+        schedules=schedules or [],
+        credits_balance=credits_balance,
+        questions=questions,
+        paused_chats=paused_chats,
+    )
+
+
+async def _or_none(read: Awaitable[T], what: str, user_id: str) -> T | None:
+    try:
+        return await read
+    except Exception:
+        logger.warning(
+            "Home could not load %s for user %s", what, user_id[:_LOG_ID_CHARS]
+        )
+        return None
 
 
 async def _persisted_briefing(

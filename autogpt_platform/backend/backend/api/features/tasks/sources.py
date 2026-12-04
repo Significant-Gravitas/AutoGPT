@@ -1,24 +1,26 @@
 """Reads behind the tasks API, in bulk: a fixed number of queries whatever the
 number of tasks. The task reads themselves must succeed; the rest (approval
-cards, schedules, ideas, names) cost their part of a card when they fail,
-never the page."""
+cards, schedules, ideas, names, the old Home's rows) cost their part of the
+page when they fail, never the page."""
 
 import asyncio
 import logging
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 
+from autogpt_libs.auth.models import RequestContext
 from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.api.features.home.helpers import parse_datetime
+from backend.api.features.home.models import HomeAttentionItem
+from backend.api.features.home.service import build_attention_items
 from backend.api.features.onboarding_dump import suggested_tasks
 from backend.data import expert_task_reads, expert_tasks
 from backend.data import human_review as review_db
 from backend.data.expert_task_models import (
-    OPEN_STATUSES,
     ExpertTask,
     ExpertTaskEvent,
     ExpertTaskLink,
@@ -35,7 +37,10 @@ logger = logging.getLogger(__name__)
 settings = Settings()
 
 OPEN_LIMIT = 100
+"""Working and scheduled tasks, newest first; asks are read apart."""
+WAITING_LIMIT = 500
 FINISHED_LIMIT = 50
+_UNASKING = [ExpertTaskStatus.WORKING, ExpertTaskStatus.SCHEDULED]
 _WEEK = timedelta(days=7)
 _LOG_ID_CHARS = 12
 
@@ -47,33 +52,60 @@ class _People(BaseModel):
     """Those still on the team, in the order they joined."""
 
 
-async def load_home_feed(user_id: str, now: datetime) -> HomeFeed:
-    """The Home feed: open tasks, the newest finished, and who is on the team.
-    Ideas are read only on a quiet day, when the feed has no card."""
-    open_tasks, finished, week, people = await asyncio.gather(
-        expert_tasks.list_expert_tasks(
-            user_id, statuses=sorted(OPEN_STATUSES), limit=OPEN_LIMIT
-        ),
-        expert_task_reads.list_finished_tasks(user_id, limit=FINISHED_LIMIT),
-        expert_task_reads.count_finished_tasks(user_id, now - _WEEK),
-        _people(user_id),
-    )
-    inputs = await load_inputs(user_id, [*open_tasks, *finished], people.experts)
+class _FeedReads(BaseModel):
+    open_tasks: list[ExpertTask]
+    finished: list[ExpertTask]
+    finished_this_week: int
+    people: _People
+    attention: list[HomeAttentionItem]
+
+
+async def load_home_feed(
+    user_id: str, now: datetime, ctx: RequestContext | None = None
+) -> HomeFeed:
+    """The Home feed: open tasks, the newest finished, who is on the team and
+    what else needs the customer. Ideas are read only on a quiet day."""
+    reads = await _read_feed(user_id, now, ctx)
+    tasks = [*reads.open_tasks, *reads.finished]
+    inputs = await load_inputs(user_id, tasks, reads.people.experts)
 
     def compose(ideas: list[HomeIdea]) -> HomeFeed:
         return compose_home_feed(
-            open_tasks=open_tasks,
-            finished_tasks=finished,
-            finished_this_week=week,
+            open_tasks=reads.open_tasks,
+            finished_tasks=reads.finished,
+            finished_this_week=reads.finished_this_week,
             inputs=inputs,
-            roster=people.roster,
+            roster=reads.people.roster,
             ideas=ideas,
+            attention=reads.attention,
         )
 
     feed = compose([])
-    if feed.cards:
+    if feed.cards or feed.attention:
         return feed
-    return compose(await _ideas(user_id, people.experts))
+    return compose(await _ideas(user_id, reads.people.experts))
+
+
+async def _read_feed(
+    user_id: str, now: datetime, ctx: RequestContext | None
+) -> _FeedReads:
+    """Asks are read apart from working and scheduled tasks, so however many
+    repeats pile up, no ask drops off Home."""
+    waiting, unasking, finished, week, people, attention = await asyncio.gather(
+        expert_task_reads.list_waiting_tasks(user_id, limit=WAITING_LIMIT),
+        expert_tasks.list_expert_tasks(user_id, statuses=_UNASKING, limit=OPEN_LIMIT),
+        expert_task_reads.list_finished_tasks(user_id, limit=FINISHED_LIMIT),
+        expert_task_reads.count_finished_tasks(user_id, now - _WEEK),
+        _people(user_id),
+        build_attention_items(user_id=user_id, ctx=ctx, now=now),
+    )
+    return _FeedReads(
+        open_tasks=[*waiting, *unasking],
+        finished=finished,
+        finished_this_week=week,
+        people=people,
+        attention=attention,
+    )
 
 
 async def load_views(user_id: str, tasks: Sequence[ExpertTask]) -> list[TaskView]:

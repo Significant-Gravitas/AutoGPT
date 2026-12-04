@@ -45,8 +45,11 @@ async def tasks_user(user_id: str = Security(get_user_id)) -> str:
 
 
 @router.get("/home", operation_id="get_home_feed")
-async def get_home_feed(user_id: str = Security(tasks_user)) -> HomeFeed:
-    return await load_home_feed(user_id, datetime.now(UTC))
+async def get_home_feed(
+    user_id: str = Security(tasks_user),
+    ctx: RequestContext = Security(get_request_context),
+) -> HomeFeed:
+    return await load_home_feed(user_id, datetime.now(UTC), ctx)
 
 
 @router.get("/chat/{session_id}", operation_id="list_chat_tasks")

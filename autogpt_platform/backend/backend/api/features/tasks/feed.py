@@ -1,21 +1,23 @@
 """The Home feed, composed from what ``sources`` read. Pure: no I/O, no clock.
 
 Cards come first (``cards.py``), then the team row that counts them
-(``team.py``), the finished and scheduled lists, and on a quiet day (nothing
-needs the customer and nothing new) one idea to start, with more behind
-"Another idea".
+(``team.py``), what else needs the customer (the old Home's rows, without the
+approvals and questions a card already shows), the finished and scheduled
+lists, and on a quiet day (nothing needs the customer and nothing new) one
+idea to start, with more behind "Another idea".
 """
 
 from collections.abc import Sequence
 
 from prisma.enums import ExpertTaskStatus
 
+from backend.api.features.home.models import HomeAttentionItem
 from backend.api.features.onboarding_dump.models import SuggestedTask
 from backend.data.expert_task_models import ExpertTask
 
 from .card_copy import idea_ask
 from .cards import compose_cards
-from .models import HomeFeed, HomeIdea, TaskExpert, TaskView
+from .models import HomeFeed, HomeIdea, HomeTaskCard, TaskExpert, TaskView
 from .team import compose_team, summarize
 from .views import ViewInputs, task_view
 
@@ -31,15 +33,18 @@ def compose_home_feed(
     inputs: ViewInputs,
     roster: Sequence[TaskExpert],
     ideas: Sequence[HomeIdea],
+    attention: Sequence[HomeAttentionItem] = (),
 ) -> HomeFeed:
     views = {
         task.id: task_view(task, inputs) for task in [*open_tasks, *finished_tasks]
     }
     open_views = [views[task.id] for task in open_tasks]
     cards = compose_cards(open_tasks, finished_tasks, views, inputs)
-    quiet = not cards
+    rows = not_on_cards(attention, cards)
+    quiet = not cards and not rows
     return HomeFeed(
         cards=cards,
+        attention=rows,
         team=compose_team(roster, cards, open_views),
         summary=summarize(cards, open_views),
         idea=ideas[0] if quiet and ideas else None,
@@ -48,6 +53,18 @@ def compose_home_feed(
         finished=[views[task.id] for task in finished_tasks[:FINISHED_SHOWN]],
         scheduled=_scheduled(open_views),
     )
+
+
+def not_on_cards(
+    attention: Sequence[HomeAttentionItem], cards: Sequence[HomeTaskCard]
+) -> list[HomeAttentionItem]:
+    """The rows no card already asks: an approval that is a part of a card,
+    or a chat's question that a card shows, is left out."""
+    shown = {f"approval-{part.review_id}" for card in cards for part in card.approvals}
+    shown |= {
+        f"question-{card.task.session_id}" for card in cards if card.kind == "question"
+    }
+    return [item for item in attention if item.id not in shown]
 
 
 def to_ideas(
