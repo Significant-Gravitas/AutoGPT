@@ -431,7 +431,9 @@ finds the request unsent.
 The wait has a limit, by what is stopping the daemon. Where something ends
 the process after a set time, that time runs from the stop, so what the
 stop has taken by then (requests cancelled, chats stopped) comes off the
-wait, down to none:
+wait, down to none. For a service manager's signal the stop is counted,
+and refreshes stop being sent, from the signal itself: `start` says the
+run is ending as it comes, before the cancel has closed the session.
 
 | Stopped by | The answer is waited for | Why |
 |---|---|---|

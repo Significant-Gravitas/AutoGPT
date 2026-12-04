@@ -889,6 +889,12 @@ class ShimDaemon:
                 _RETRY_MAY_BE_REFUSED,
             )
 
+    def ending(self) -> None:
+        """Said by whatever is about to cancel the run from outside
+        (`start`, on its service manager's signal): it is ending from now.
+        The cancel itself is only seen once the session has closed."""
+        self._end_from_here()
+
     def _end_from_here(self) -> None:
         """The run is ending, from now: a stop was taken, or its clean-up
         began. The first of them is the one that counts."""
@@ -1615,7 +1621,11 @@ class ShimDaemon:
                     # no exchange is sent.
                     current_token = await self._read_access_token()
                     if (
-                        rejected_token is not None
+                        # Not where a pair waits to be stored: the way out
+                        # below would leave it waiting, and a daemon that
+                        # is ending has no later refresh to store it in.
+                        not self._holding_unsaved_tokens()
+                        and rejected_token is not None
                         and current_token is not None
                         and current_token != rejected_token
                     ):

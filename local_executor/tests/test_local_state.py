@@ -3168,9 +3168,10 @@ async def test_a_pair_that_waits_to_be_stored_is_stored_though_nothing_may_be_se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("refused", [SIGNED_IN_WITH, "an-older-access-token"])
 @pytest.mark.parametrize("pair", ["this sign-in's", "an earlier sign-in's"])
 async def test_a_daemon_that_is_ending_still_stores_a_pair_that_waits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pair: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pair: str, refused: str
 ) -> None:
     """The keychain could not take the new pair when its exchange was
     answered, and holds a refresh token that is used up. A refresh asked
@@ -3187,7 +3188,10 @@ async def test_a_daemon_that_is_ending_still_stores_a_pair_that_waits(
     try:
         daemon._end_from_here()
 
-        refreshing = daemon._get_access_token(refresh_on_fail=True, rejected_token=SIGNED_IN_WITH)
+        # Whichever token the connection was refused with: one that is not
+        # the stored one must not take the way out that leaves the pair
+        # waiting.
+        refreshing = daemon._get_access_token(refresh_on_fail=True, rejected_token=refused)
         if pair == "this sign-in's":
             assert await asyncio.wait_for(refreshing, timeout=30) == REFRESHED
             assert store.holds == REFRESHED and store.unsaved_refresh is None
@@ -3438,6 +3442,47 @@ async def test_a_stop_with_no_refresh_under_way_waits_for_none(
         assert WAITS_FOR_THE_ANSWER not in caplog.text
     finally:
         await start.end(refreshing)
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="asyncio has no signal handlers on Windows, and `start` sets none there",
+)
+async def test_a_service_managers_signal_ends_the_run_before_its_session_has_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The signal cancels the run, and the cancel is only seen once the
+    session has closed, which takes as long as its requests take to be let
+    go. A chat's refresh asked for in between would be sent under a daemon
+    that is on its way out, and the service manager's time, which runs
+    from the signal, would be counted from too late. So `start` says the
+    run is ending as the signal comes."""
+    import signal
+
+    start = _Start(tmp_path, monkeypatch)
+    try:
+        daemon = await start.connected()
+        running = start.task
+        assert running is not None and not daemon._ending
+        before_the_cancel: list[bool] = []
+        end = ShimDaemon._end_from_here
+
+        def ends(ending: ShimDaemon) -> None:
+            before_the_cancel.append(running.cancelling() == 0)
+            end(ending)
+
+        monkeypatch.setattr(ShimDaemon, "_end_from_here", ends)
+        # `start` took the signal over, or sending it would end the tests.
+        assert signal.getsignal(signal.SIGTERM) is not signal.SIG_DFL
+
+        os.kill(os.getpid(), signal.SIGTERM)
+
+        assert await asyncio.wait_for(running, timeout=30) == 0
+        assert before_the_cancel[0], "said only once the cancel had closed the session"
+        assert daemon._ending
+    finally:
+        await start.end()
 
 
 @pytest.mark.parametrize(
