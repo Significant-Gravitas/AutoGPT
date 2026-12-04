@@ -1,10 +1,16 @@
+from itertools import chain, repeat
 from unittest import mock
 
 import pytest
 
 from backend.blocks.github import ci
 from backend.blocks.github._auth import TEST_CREDENTIALS, TEST_CREDENTIALS_INPUT
-from backend.blocks.github.ci import SEARCH_TIMEOUT_SECONDS, GithubGetCIResultsBlock
+from backend.blocks.github.ci import (
+    MAX_MATCHED_LINE_LENGTH,
+    MAX_MATCHED_LINES,
+    SEARCH_TIMEOUT_SECONDS,
+    GithubGetCIResultsBlock,
+)
 from backend.util.user_regex import MAX_PATTERN_LENGTH
 
 CHECK_RUNS = [
@@ -45,7 +51,9 @@ class _Clock:
 
 @pytest.mark.asyncio
 async def test_search_in_logs_finds_matching_lines_with_context():
-    matched = await GithubGetCIResultsBlock.search_in_logs(CHECK_RUNS, r"ERROR:")
+    matched, truncated = await GithubGetCIResultsBlock.search_in_logs(
+        CHECK_RUNS, r"ERROR:"
+    )
 
     assert matched == [
         {
@@ -55,6 +63,85 @@ async def test_search_in_logs_finds_matching_lines_with_context():
             "context": ["starting", "error: unused import", "done"],
         }
     ]
+    assert not truncated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "lines_per_run, last_match, cut",
+    [
+        ([MAX_MATCHED_LINES], ("run-0", MAX_MATCHED_LINES), False),
+        ([MAX_MATCHED_LINES + 1], ("run-0", MAX_MATCHED_LINES), True),
+        ([MAX_MATCHED_LINES - 3, 10], ("run-1", 3), True),
+    ],
+)
+async def test_search_in_logs_stops_at_the_maximum_number_of_matches(
+    mocker, lines_per_run, last_match, cut
+):
+    mocker.patch("backend.blocks.github.ci.monotonic", _Clock().monotonic)
+    check_runs = [
+        {"name": f"run-{i}", "output_text": "\n".join(["a"] * count)}
+        for i, count in enumerate(lines_per_run)
+    ]
+
+    matched, truncated = await GithubGetCIResultsBlock.search_in_logs(check_runs, ".")
+
+    assert len(matched) == MAX_MATCHED_LINES
+    assert (matched[-1]["check_name"], matched[-1]["line_number"]) == last_match
+    assert truncated is cut
+
+
+@pytest.mark.asyncio
+async def test_search_in_logs_running_out_of_time_past_the_cap_flags_the_capped_result(
+    mocker,
+):
+    # The deadline read and the first MAX_MATCHED_LINES searches see time left.
+    mocker.patch(
+        "backend.blocks.github.ci.monotonic",
+        side_effect=chain(
+            [0.0] * (MAX_MATCHED_LINES + 1), repeat(SEARCH_TIMEOUT_SECONDS)
+        ),
+    )
+    check_run = {
+        "name": "lint",
+        "output_text": "\n".join(["a"] * (MAX_MATCHED_LINES + 2)),
+    }
+
+    matched, truncated = await GithubGetCIResultsBlock.search_in_logs([check_run], ".")
+
+    assert len(matched) == MAX_MATCHED_LINES
+    assert truncated
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra, cut", [(0, False), (1, True)])
+async def test_search_in_logs_truncates_long_lines_and_their_context(
+    mocker, extra, cut
+):
+    mocker.patch("backend.blocks.github.ci.monotonic", _Clock().monotonic)
+    line = "x" * (MAX_MATCHED_LINE_LENGTH + extra)
+    check_run = {"name": "lint", "output_text": "\n".join([line] * 3)}
+
+    matched, truncated = await GithubGetCIResultsBlock.search_in_logs([check_run], "x")
+
+    capped = "x" * MAX_MATCHED_LINE_LENGTH
+    assert [match["line"] for match in matched] == [capped] * 3
+    assert matched[1]["context"] == [capped] * 3
+    assert truncated is cut
+
+
+@pytest.mark.asyncio
+async def test_search_in_logs_flags_a_cut_context_line(mocker):
+    mocker.patch("backend.blocks.github.ci.monotonic", _Clock().monotonic)
+    long_line = "x" * (MAX_MATCHED_LINE_LENGTH + 1)
+    check_run = {"name": "lint", "output_text": "\n".join([long_line, "error"])}
+
+    matched, truncated = await GithubGetCIResultsBlock.search_in_logs(
+        [check_run], "error"
+    )
+
+    assert [match["line"] for match in matched] == ["error"]
+    assert truncated
 
 
 @pytest.mark.asyncio
