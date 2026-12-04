@@ -9,6 +9,7 @@ Dynamic fields allow graphs to connect complex data structures using special del
 
 import copy
 import json
+from collections.abc import Iterable
 from typing import Any
 
 from backend.util.mock import MockObject
@@ -247,9 +248,9 @@ def assert_safe_pin_name(name: str, *, is_output: bool = False) -> None:
     Raise ValueError if a (possibly flattened) pin name encodes an unsafe
     dynamic path. Called where a pin name is stored so one never persists, and
     a backstop for the use-site guards in `_assign`/`parse_execution_output`.
-    At save time the padding budget covers this input pin alone. At execution
-    the merge counts list growth across the node's whole input. Output
-    selectors read existing slots.
+    At save time use `assert_safe_node_input_pins` for a node's full set of
+    input pins so the shared list-padding budget matches `merge_execution_input`.
+    Output selectors read existing slots.
     """
     delim, pos = _next_delim(name)
     if delim is None:
@@ -268,6 +269,43 @@ def assert_safe_pin_name(name: str, *, is_output: bool = False) -> None:
                     padding.spend(index + 1)
                 except ValueError as exc:
                     raise ValueError(f"{exc} in pin name {name!r}") from exc
+
+
+def assert_safe_node_input_pins(pin_names: Iterable[str]) -> None:
+    """
+    Validate all input pin names belonging to a single node under one shared
+    list-padding budget, matching `merge_execution_input` at execution time.
+
+    Distinct lists on the same node share `MAX_DYNAMIC_LIST_PADDING`, while
+    multiple pins targeting the same list container only pay for that list's
+    maximum required length.
+    """
+    padding = _PaddingBudget()
+    list_lengths: dict[tuple[Any, ...], int] = {}
+
+    for name in pin_names:
+        assert_safe_pin_name(name)
+        delim, pos = _next_delim(name)
+        if delim is None:
+            continue
+        tokens = _tokenise_bounded(name[pos:])
+        if tokens is None:
+            continue
+        base = name[:pos]
+        path_prefix: list[Any] = [base]
+        for d, ident in tokens:
+            if d == LIST_SPLIT:
+                index = _parse_list_index(ident)
+                list_key = tuple(path_prefix)
+                prev_len = list_lengths.get(list_key, 0)
+                needed = index + 1
+                if needed > prev_len:
+                    try:
+                        padding.spend(needed - prev_len)
+                    except ValueError as exc:
+                        raise ValueError(f"{exc} in pin name {name!r}") from exc
+                    list_lengths[list_key] = needed
+            path_prefix.append((d, ident))
 
 
 def _next_delim(s: str) -> tuple[str | None, int]:

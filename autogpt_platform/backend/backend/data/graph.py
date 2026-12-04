@@ -69,6 +69,7 @@ from .block import BlockInput
 from .db import BaseDbModel, execute_raw_with_schema, query_raw_with_schema, transaction
 from .dynamic_fields import (
     DICT_SPLIT,
+    assert_safe_node_input_pins,
     assert_safe_pin_name,
     is_tool_pin,
     sanitize_pin_name,
@@ -2874,12 +2875,14 @@ async def __create_graph(
     # path (route, fork, copy, copilot) can persist one. The use-site guards in
     # dynamic_fields stay the backstop for names already in the DB.
     for g in graphs:
-        for node in g.nodes:
-            for pin_name in node.input_default:
-                assert_safe_pin_name(pin_name)
+        node_input_pins: dict[str, list[str]] = {
+            node.id: list(node.input_default.keys()) for node in g.nodes
+        }
         for link in g.links:
             assert_safe_pin_name(link.source_name, is_output=True)
-            assert_safe_pin_name(link.sink_name)
+            node_input_pins.setdefault(link.sink_id, []).append(link.sink_name)
+        for pin_names in node_input_pins.values():
+            assert_safe_node_input_pins(pin_names)
 
     # A graph ID has one owner: refuse anyone else's, and number the version
     # after the latest stored one.

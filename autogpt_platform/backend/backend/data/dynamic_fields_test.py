@@ -217,6 +217,27 @@ def test_save_and_merge_agree_on_nested_list_padding(over_budget: str):
     assert over_budget in str(exc.value)
 
 
+def test_save_and_merge_agree_on_node_wide_list_padding():
+    from backend.data.dynamic_fields import assert_safe_node_input_pins
+
+    # Two pins into the same list only pay for the max length of that list.
+    same_list = ["v_$_6000", "v_$_6001"]
+    assert_safe_node_input_pins(same_list)
+    assert len(merge_execution_input({pin: 1 for pin in same_list})["v"]) == 6002
+
+    # Separate lists on the same node share one padding budget across the node.
+    for over_budget_pins in (
+        ["v_$_6000", "w_$_6000"],
+        ["v_$_0_#_items_$_6000", "v_$_1_#_items_$_6000"],
+    ):
+        for pin in over_budget_pins:
+            assert_safe_pin_name(pin)
+        with pytest.raises(ValueError, match="padding exceeds"):
+            merge_execution_input({pin: 1 for pin in over_budget_pins})
+        with pytest.raises(ValueError, match="padding exceeds"):
+            assert_safe_node_input_pins(over_budget_pins)
+
+
 def test_parse_execution_output_reads_instance_data_only():
     class Model(BaseModel):
         field: str = "visible"
