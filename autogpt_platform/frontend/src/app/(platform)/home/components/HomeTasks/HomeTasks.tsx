@@ -1,0 +1,44 @@
+"use client";
+
+import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { HomeTasksSkeleton } from "./components/HomeTasksSkeleton/HomeTasksSkeleton";
+import { HomeTasksContent } from "./components/HomeTasksContent/HomeTasksContent";
+import type { HomeTasksCallbacks, HomeTasksView } from "./types";
+
+interface Props extends HomeTasksCallbacks {
+  view: HomeTasksView | null;
+  status?: "loading" | "error" | "ready";
+  onRetry?: () => void;
+}
+
+/** Home under the message box: one card at a time, the team, finished work.
+ *  Presentational: the data layer maps the feed onto `view` and wires the
+ *  callbacks. The section is a size container, so the card's two panes
+ *  follow Home's own width, not the window's. */
+export function HomeTasks({
+  view,
+  status = "ready",
+  onRetry,
+  ...callbacks
+}: Props) {
+  return (
+    <section
+      aria-label="Your tasks"
+      className="@container relative px-4 pt-6 pb-8 text-left sm:px-6"
+    >
+      <div className="relative mx-auto w-full max-w-[60rem]">
+        {status === "loading" ? (
+          <HomeTasksSkeleton />
+        ) : status === "error" || !view ? (
+          <ErrorCard
+            context="your tasks"
+            httpError={{ message: "Your tasks could not be loaded" }}
+            onRetry={onRetry}
+          />
+        ) : (
+          <HomeTasksContent view={view} callbacks={callbacks} />
+        )}
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,119 @@
+import { BubbleChatIcon } from "@hugeicons/core-free-icons";
+import { Button } from "@/components/atoms/Button/Button";
+import { Text } from "@/components/atoms/Text/Text";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+} from "@/components/molecules/Sheet/Sheet";
+import type {
+  HomeScheduledTaskView,
+  HomeTaskCardHandlers,
+  HomeTaskCardView,
+  HomeTeamMemberView,
+} from "../../types";
+import { AskCard } from "../AskCard/AskCard";
+import { ExpertFace } from "../ExpertByline/ExpertByline";
+import { SheetRow, SheetSection } from "../SheetParts/SheetRow";
+
+interface Props {
+  member: HomeTeamMemberView | null;
+  cards: HomeTaskCardView[];
+  scheduled: HomeScheduledTaskView[];
+  handlers: HomeTaskCardHandlers;
+  onClose: () => void;
+  onMessage: () => void;
+}
+
+/** One teammate's tasks: what needs you, new results, what is scheduled. */
+export function ExpertSheet({
+  member,
+  cards,
+  scheduled,
+  handlers,
+  onClose,
+  onMessage,
+}: Props) {
+  const expert = member?.expert;
+  const asks = cards.filter((card) => card.kind !== "result");
+  const results = cards.filter((card) => card.kind === "result");
+  const isFree = !asks.length && !results.length && !scheduled.length;
+
+  return (
+    <Sheet open={Boolean(member)} onOpenChange={(open) => !open && onClose()}>
+      <SheetContent className="flex w-full flex-col sm:max-w-[28.75rem]">
+        {expert ? (
+          <>
+            <div className="flex items-center gap-3 pr-8">
+              <ExpertFace expert={expert} size={44} />
+              <div className="min-w-0">
+                <SheetTitle>{expert.name}</SheetTitle>
+                <SheetDescription>{expert.role}</SheetDescription>
+              </div>
+            </div>
+            <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-1">
+              {asks.map((card) => (
+                <div
+                  key={card.id}
+                  className="border-b border-separator pb-5 last:border-b-0"
+                >
+                  <AskCard card={card} handlers={handlers} variant="compact" />
+                </div>
+              ))}
+              {results.length ? (
+                <SheetSection title="New">
+                  {results.map((card) => (
+                    <SheetRow
+                      key={card.id}
+                      expert={card.expert}
+                      title={card.ask}
+                      line={card.result?.summary ?? ""}
+                      onOpen={() => handlers.openInChat(card)}
+                    />
+                  ))}
+                </SheetSection>
+              ) : null}
+              {member?.state === "working" && member.line ? (
+                <SheetSection title="Working now">
+                  <SheetRow
+                    expert={expert}
+                    title={member.line}
+                    line="Working on it now"
+                  />
+                </SheetSection>
+              ) : null}
+              {scheduled.length ? (
+                <SheetSection title="Always on">
+                  {scheduled.map((task) => (
+                    <SheetRow
+                      key={task.id}
+                      expert={task.expert}
+                      title={task.title}
+                      line={task.line}
+                      end={task.when}
+                    />
+                  ))}
+                </SheetSection>
+              ) : null}
+              {isFree ? (
+                <Text variant="body-md" tone="secondary">
+                  {`${expert.name} is free. Hand over a task below.`}
+                </Text>
+              ) : null}
+            </div>
+            <div className="border-t border-separator pt-4">
+              <Button
+                className="w-full"
+                leadingIcon={BubbleChatIcon}
+                onClick={onMessage}
+              >
+                {`Message ${expert.name}`}
+              </Button>
+            </div>
+          </>
+        ) : null}
+      </SheetContent>
+    </Sheet>
+  );
+}

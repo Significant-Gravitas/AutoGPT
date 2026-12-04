@@ -1,0 +1,112 @@
+import {
+  AlertCircleIcon,
+  CheckmarkCircle02Icon,
+  Loading03Icon,
+} from "@hugeicons/core-free-icons";
+import type { IconSvgElement } from "@hugeicons/react";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { Text } from "@/components/atoms/Text/Text";
+import type { Tone } from "@/components/styles/tones";
+import type { HomeTaskStep, HomeTaskStepState } from "../../types";
+import { PaneNote, PaneTitle } from "../PreviewPane/PreviewPaper";
+import { getStepWindow } from "./helpers";
+
+interface Props {
+  title: string;
+  steps: HomeTaskStep[];
+  note?: string;
+  /** A plan not started yet: every step reads at full strength. */
+  plan?: boolean;
+}
+
+const STEP_LOOK: Record<
+  HomeTaskStepState,
+  { icon: IconSvgElement; iconTone: Tone; tone: Tone; label: string }
+> = {
+  done: {
+    icon: CheckmarkCircle02Icon,
+    iconTone: "success",
+    tone: "body",
+    label: "Done",
+  },
+  doing: {
+    icon: Loading03Icon,
+    iconTone: "info",
+    tone: "primary",
+    label: "In progress",
+  },
+  failed: {
+    icon: AlertCircleIcon,
+    iconTone: "error",
+    tone: "primary",
+    label: "Stopped here",
+  },
+  todo: {
+    icon: CheckmarkCircle02Icon,
+    iconTone: "disabled",
+    tone: "subtle",
+    label: "Not started",
+  },
+};
+
+/** The Expert's own to-do list, with the step that stopped marked. */
+export function StepsPane({ title, steps, note, plan = false }: Props) {
+  const view = getStepWindow(steps);
+  return (
+    <div className="flex flex-col">
+      <PaneTitle>{title}</PaneTitle>
+      {steps.length === 0 ? (
+        <Text variant="body-md" tone="muted" className="mt-2">
+          No to-do list for this task yet.
+        </Text>
+      ) : (
+        <ul className="mt-2 flex flex-col gap-2.5">
+          {view.doneBefore > 0 ? (
+            <StepCount>{`${view.doneBefore} earlier steps done`}</StepCount>
+          ) : null}
+          {view.steps.map((step, index) => (
+            <StepRow key={`${index}-${step.name}`} step={step} plan={plan} />
+          ))}
+          {view.after > 0 ? (
+            <StepCount>{`${view.after} more steps after these`}</StepCount>
+          ) : null}
+        </ul>
+      )}
+      <PaneNote>{note}</PaneNote>
+    </div>
+  );
+}
+
+function StepRow({ step, plan }: { step: HomeTaskStep; plan: boolean }) {
+  const look = STEP_LOOK[step.state];
+  return (
+    <li className="flex gap-2.5">
+      <Icon
+        icon={look.icon}
+        size={16}
+        tone={look.iconTone}
+        className="mt-0.5 shrink-0"
+        aria-hidden
+      />
+      <Text
+        as="span"
+        variant="body-md"
+        tone={plan ? "body" : look.tone}
+        className="min-w-0 break-words"
+      >
+        {step.name}
+        {plan ? null : <span className="sr-only">{`, ${look.label}`}</span>}
+      </Text>
+    </li>
+  );
+}
+
+function StepCount({ children }: { children: string }) {
+  return (
+    <li className="pl-6">
+      <Text as="span" variant="body-sm" tone="muted">
+        {children}
+      </Text>
+    </li>
+  );
+}

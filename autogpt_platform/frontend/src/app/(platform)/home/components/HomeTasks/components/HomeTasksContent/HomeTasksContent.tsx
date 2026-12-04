@@ -1,0 +1,109 @@
+import { useId } from "react";
+import { Text } from "@/components/atoms/Text/Text";
+import { getHeading } from "../../helpers";
+import type { HomeTasksCallbacks, HomeTasksView } from "../../types";
+import { useCardQueue } from "../../useCardQueue";
+import { useHomeSheets } from "../../useHomeSheets";
+import { CardStack } from "../CardStack/CardStack";
+import { CardStepper } from "../CardStepper/CardStepper";
+import { StepDots } from "../CardStepper/StepDots";
+import { Confirmation } from "../Confirmation/Confirmation";
+import { CurrentCard } from "../CurrentCard/CurrentCard";
+import { ExpertSheet } from "../ExpertSheet/ExpertSheet";
+import { FinishedLink } from "../FinishedSheet/FinishedLink";
+import { FinishedSheet } from "../FinishedSheet/FinishedSheet";
+import { QuietDayCard } from "../QuietDayCard/QuietDayCard";
+import { StarterSection } from "../StarterCard/StarterSection";
+import { TeamRow } from "../TeamRow/TeamRow";
+
+interface Props {
+  view: HomeTasksView;
+  callbacks: HomeTasksCallbacks;
+}
+
+export function HomeTasksContent({ view, callbacks }: Props) {
+  const headingId = useId();
+  const queue = useCardQueue(view.cards, callbacks);
+  const sheets = useHomeSheets(view, queue.open, callbacks);
+  const heading = getHeading(view, queue.open);
+  const current = queue.current;
+  const showStarter = !current && Boolean(view.starter?.starters.length);
+  const stepProps = {
+    open: queue.open,
+    currentId: current?.id ?? "",
+    doneCount: queue.doneCount,
+    isSkipped: queue.isSkipped,
+    onSelect: queue.select,
+  };
+
+  return (
+    <div>
+      <header className="mb-3.5 flex flex-wrap items-end justify-between gap-x-3.5 gap-y-3 px-0.5">
+        <div className="min-w-0 flex-1 basis-56">
+          <Text id={headingId} as="h2" variant="h4" tone="primary">
+            {heading.title}
+          </Text>
+          <Text
+            variant="body-md"
+            tone="secondary"
+            className="mt-0.5 text-pretty"
+          >
+            {heading.line}
+          </Text>
+        </div>
+        {current ? <CardStepper {...stepProps} /> : null}
+      </header>
+      <Confirmation text={queue.confirmation} />
+      {current ? (
+        <CardStack
+          cardKey={current.id}
+          behind={Math.min(queue.open.length - 1, 2)}
+        >
+          <CurrentCard
+            key={current.id}
+            card={current}
+            handlers={queue.handlers}
+            isSkipped={queue.isSkipped(current)}
+            canSkip={queue.open.length > 1}
+            stepDots={<StepDots {...stepProps} />}
+            autoFocus={queue.focusId === current.id}
+          />
+        </CardStack>
+      ) : showStarter && view.starter ? (
+        <StarterSection
+          starters={view.starter}
+          onStart={callbacks.onAcceptStarter}
+        />
+      ) : view.idea ? (
+        <div className="mb-4 rounded-3xl @min-[580px]:max-w-[35rem]">
+          <QuietDayCard
+            idea={view.idea}
+            onStart={callbacks.onStartIdea}
+            onAnother={callbacks.onAnotherIdea}
+          />
+        </div>
+      ) : null}
+      <TeamRow team={view.team} onOpenMember={sheets.openMember} />
+      {showStarter ? null : (
+        <FinishedLink
+          count={view.finishedThisWeek}
+          onOpen={sheets.openFinished}
+        />
+      )}
+      <ExpertSheet
+        member={sheets.member}
+        cards={sheets.memberCards}
+        scheduled={sheets.memberScheduled}
+        handlers={queue.handlers}
+        onClose={sheets.closeMember}
+        onMessage={sheets.messageMember}
+      />
+      <FinishedSheet
+        isOpen={sheets.isFinishedOpen}
+        onOpenChange={sheets.setIsFinishedOpen}
+        finished={view.finished}
+        onOpenTask={callbacks.onOpenFinishedTask}
+      />
+    </div>
+  );
+}
