@@ -3,6 +3,8 @@
 import { Button } from "@/components/atoms/Button/Button";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { CheckListIcon } from "@hugeicons/core-free-icons";
+import { useContext } from "react";
+import { CopilotChatActionsContext } from "../../../CopilotChatActionsProvider/useCopilotChatActions";
 import { ExpertTaskCardError } from "../../../ExpertTaskCard/components/ExpertTaskCardError/ExpertTaskCardError";
 import { ExpertTaskCardSkeleton } from "../../../ExpertTaskCard/components/ExpertTaskCardSkeleton/ExpertTaskCardSkeleton";
 import { useChatTasks, type ChatTasksValue } from "../../ChatTasksContext";
@@ -19,7 +21,10 @@ export function ChatTasksTrailer() {
 
 function Trailer({ tasks }: { tasks: ChatTasksValue }) {
   const actions = useTaskActions();
-  const { placement, awaitedTaskId, isError, error, canTrack } = tasks;
+  // The builder's chat edits a workflow; it is never a task of its own.
+  const surface = useContext(CopilotChatActionsContext)?.chatSurface;
+  const { placement, awaitedTaskId, isError, error } = tasks;
+  const canTrack = tasks.canTrack && surface !== "builder";
 
   return (
     <>
