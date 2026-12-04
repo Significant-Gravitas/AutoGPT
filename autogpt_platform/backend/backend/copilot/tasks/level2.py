@@ -54,8 +54,7 @@ TURN_QUESTION = Choice(
     criteria={
         "started": "it began a different piece of work, not part of this task",
         "advanced": "it moved this task forward but did not finish it",
-        "finished": "this turn's actions show all the task asked for was "
-        "delivered",
+        "finished": "this turn's actions show all the task asked for was " "delivered",
         "none": "it did not change this task, or it cannot be told",
     },
 )

@@ -183,9 +183,7 @@ async def _keep(turn: TurnEnd) -> None:
     waiting_ids = {review.node_exec_id for review in waiting}
     focus = await focus_task(read, open_tasks)
     for task in open_tasks:
-        await keep_task(
-            turn, read, task, waiting_review_ids=waiting_ids, focus=focus
-        )
+        await keep_task(turn, read, task, waiting_review_ids=waiting_ids, focus=focus)
 
 
 async def _set_link_states(task: ExpertTask, decision: Level1Decision) -> None:

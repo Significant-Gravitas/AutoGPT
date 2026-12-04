@@ -91,7 +91,7 @@ async def run_levels(
         return LevelsResult(decision=decision)
     if focus != task.id or not level2.enabled():
         return LevelsResult(decision=decision)
-    packet = build_packet(_as_decided(task, decision), read.rows, _limits())
+    packet = build_packet(as_decided(task, decision), read.rows, _limits())
     answers = await level2.check_task(packet)
     if answers is None:
         return LevelsResult(decision=decision)
@@ -99,7 +99,7 @@ async def run_levels(
     return LevelsResult(decision=outcome.decision, events=outcome.events)
 
 
-def _as_decided(task: ExpertTask, decision: Level1Decision) -> ExpertTask:
+def as_decided(task: ExpertTask, decision: Level1Decision) -> ExpertTask:
     """*task* as level 1 left it, for its packet."""
     return task.model_copy(
         update={

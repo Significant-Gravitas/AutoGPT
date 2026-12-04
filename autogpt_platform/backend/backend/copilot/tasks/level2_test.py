@@ -114,7 +114,11 @@ async def test_a_sure_finished_closes_a_task_the_facts_allow(jev):
             "the task is NEEDS_YOU",
         ),
         (make_decision(status=S.STUCK), {"outcome": "failed"}, "the task is STUCK"),
-        (make_decision(status=S.SCHEDULED), {"scheduled": True}, "the task is SCHEDULED"),
+        (
+            make_decision(status=S.SCHEDULED),
+            {"scheduled": True},
+            "the task is SCHEDULED",
+        ),
         (make_decision(), {"outcome": "cancelled"}, "the turn was cancelled"),
         (
             make_decision(steps=steps(("Send", "failed"), ("Log", "todo"))),
@@ -152,7 +156,9 @@ async def test_finished_is_refused_while_an_approval_is_open(jev):
 async def test_unsure_changes_nothing_and_asks_level_3_to_settle(jev):
     decision = make_decision()
 
-    outcome = await _check({"turn": choice("finished", 0.5)}, decision=decision, jev=jev)
+    outcome = await _check(
+        {"turn": choice("finished", 0.5)}, decision=decision, jev=jev
+    )
 
     assert outcome is not None and outcome.decision == decision
     assert outcome.settle

@@ -133,7 +133,8 @@ one), acts on signals, then per open task runs level 1 (`level1.py`, from the
 facts in `facts.py`) and writes once with the version check. A lost write is
 read again once; a run that a newer one has read past gives up. Rows already
 read never count twice, so a run that fires twice changes nothing the second
-time. Levels 2 and 3 are seams in `keeper.py` that change nothing yet.
+time. Levels 2 and 3 run between level 1 and the write (`levels.py`); with
+both off, or unavailable, the keeper is level 1 alone.
 
 An expert reset cancels the open tasks of the chats it archives
 (`reset._cancel_tasks`, best effort, tasks on only); the keeper also cancels a
@@ -167,3 +168,36 @@ Its settings, all in the chat config: `CHAT_TASK_KEEPER_PACKET_MAX_BYTES`
 `CHAT_TASK_KEEPER_STEP_WINDOW` (6 steps after the one in progress),
 `CHAT_TASK_KEEPER_MESSAGE_COUNT` (4), `CHAT_TASK_KEEPER_MESSAGE_MAX_CHARS`
 (600) and `CHAT_TASK_KEEPER_ACTION_MAX_CHARS` (160).
+
+### Level 2: Jev checks each turn
+
+`backend/copilot/tasks/level2.py` asks Jev typed questions about one task in
+one call, on its packet: what the turn did to the task (`started`,
+`advanced`, `finished` or `none`), and for each step in the window whether it
+is `done`, `not_done` or `cannot_tell`. With more than one open task in a
+chat, a first call on the titles alone asks which task the turn was about;
+only that task is checked, and "none" or an unsure pick checks none.
+
+Only an answer at or above the floor counts, read from the probability of the
+chosen answer (not Jev's overall confidence). Unsure, a timeout, an error, no
+`TYPESAFE_API_KEY` or the switch off change nothing: level 1's decision
+stands. A sure "finished" closes a task only when level 1 has it working,
+the turn completed and no step failed; with an approval waiting, a question
+open, a schedule set or a failure, it is refused and logged. "Started" never
+starts a task; it leaves a `hint` event. A step only moves forward, from to
+do or in progress to done; a done step is never reopened and a failed one is
+left to level 1. If those ticks leave every step done on a task that may
+close, it is done, as level 1's rule 7 would have it. Each answer is a
+`keeper_decision` event at level 2 with its probability, and a status level 2
+sets is credited to level 2 in the decision summary.
+
+Settings: `CHAT_TASK_KEEPER_JEV_ENABLED` (default on, and off without a
+key), `CHAT_TASK_KEEPER_JEV_TIMEOUT_S` (2 seconds, plus half a second
+outside), `CHAT_TASK_KEEPER_JEV_MIN_PROBABILITY` (0.6) and
+`CHAT_TASK_KEEPER_JEV_MODEL` (unset uses the gate's pinned Jev version). The
+keeper logs its settings once per process, at its first run with an open
+task. The journeys stack turns this level off.
+
+`keeper_transcripts.py` holds a fixed set of made-up chats with the answer
+Jev should give for each; `level2_transcripts_test.py` replays them with Jev
+stubbed, and the same set can be run against the real service by hand.

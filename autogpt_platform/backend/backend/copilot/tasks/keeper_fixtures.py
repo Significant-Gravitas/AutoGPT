@@ -74,7 +74,7 @@ def make_facts(**changes: Any) -> TaskFacts:
         "steps": steps(("Find the venues", "doing"), ("Email them", "todo")),
         "result": None,
         "waiting_on": None,
-        "rows": RowFacts(fresh=True, **rows),
+        "rows": RowFacts.model_validate({"fresh": True} | rows),
     }
     return TaskFacts.model_validate(base | changes)
 
