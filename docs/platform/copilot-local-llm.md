@@ -1,3 +1,10 @@
+---
+description: Run AutoPilot chat on a self-hosted AutoGPT without cloud API keys by pointing CHAT_BASE_URL at Ollama, vLLM or another OpenAI-compatible endpoint.
+layout:
+  description:
+    visible: false
+---
+
 # Running AutoPilot on a self-hosted LLM
 
 > **Important**: This page covers the **AutoPilot chat path** — the

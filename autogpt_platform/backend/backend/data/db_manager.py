@@ -51,6 +51,7 @@ from backend.data import graph as graph_db
 from backend.data import (
     human_review,
     memory_schedule,
+    mobile_push_device,
     onboarding,
     org_credit,
     platform_cost,
@@ -142,6 +143,7 @@ DB_ENDPOINT_MODULES: tuple[ModuleType, ...] = (
     graph_db,
     human_review,
     memory_schedule,
+    mobile_push_device,
     onboarding,
     org_credit,
     platform_cost,
@@ -372,6 +374,7 @@ class DatabaseManagerClient(AppServiceClient):
     get_user_email_by_id = _(user.get_user_email_by_id)
 
     # Alerts
+    get_alert_condition = _(alerts.get_alert_condition)
     raise_alert_condition = _(alerts.raise_alert_condition)
     resolve_alert_condition = _(alerts.resolve_alert_condition)
     count_scheduled_agents = _(briefing_data.count_scheduled_agents)
@@ -511,6 +514,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_user_notification_preference = _(user.get_user_notification_preference)
 
     # ============ Alerts ============ #
+    get_alert_condition = _(alerts.get_alert_condition)
     raise_alert_condition = _(alerts.raise_alert_condition)
     resolve_alert_condition = _(alerts.resolve_alert_condition)
     count_scheduled_agents = _(briefing_data.count_scheduled_agents)
@@ -664,6 +668,14 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     increment_push_fail_count = _(push_subscription.increment_push_fail_count)
     cleanup_failed_push_subscriptions = _(
         push_subscription.cleanup_failed_push_subscriptions
+    )
+    register_mobile_push_device = _(mobile_push_device.register_mobile_push_device)
+    get_deliverable_mobile_push_devices = _(
+        mobile_push_device.get_deliverable_mobile_push_devices
+    )
+    delete_mobile_push_device = _(mobile_push_device.delete_mobile_push_device)
+    delete_mobile_push_devices_by_token = _(
+        mobile_push_device.delete_mobile_push_devices_by_token
     )
 
     # ============ Subscription Reconciliation ============ #

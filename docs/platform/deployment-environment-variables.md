@@ -1,3 +1,10 @@
+---
+description: Serve a Docker Compose AutoGPT install to other machines with its secrets, public URLs, an HTTPS reverse proxy, sign-up limits and OAuth callback URLs.
+layout:
+  description:
+    visible: false
+---
+
 # Deployment Environment Variables
 
 This page is for running the Docker Compose stack from

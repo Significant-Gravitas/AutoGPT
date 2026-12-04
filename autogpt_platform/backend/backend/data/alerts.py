@@ -141,6 +141,20 @@ async def raise_alert_condition(
 
 
 @db_endpoint
+async def get_alert_condition(user_id: str, cause_key: str) -> AlertConditionDTO | None:
+    """The condition stored under `cause_key`, whatever its status."""
+    try:
+        row = await AlertCondition.prisma().find_unique(
+            where={"userId_causeKey": {"userId": user_id, "causeKey": cause_key}}
+        )
+        return AlertConditionDTO.from_db(row) if row else None
+    except Exception as e:
+        raise DatabaseError(
+            f"Failed to get alert condition {cause_key} for user {user_id}: {e}"
+        ) from e
+
+
+@db_endpoint
 async def resolve_alert_condition(user_id: str, cause_key: str) -> bool:
     """Mark a condition fixed. Returns whether a live row was cleared.
 

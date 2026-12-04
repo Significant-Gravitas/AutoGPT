@@ -1,3 +1,10 @@
+---
+description: What's new in Otto, your Experts and the AutoGPT Platform, release by release, with each update's highlights and a link to its full notes.
+layout:
+  description:
+    visible: false
+---
+
 # Changelog
 
 What's new in Otto, your Experts and the AutoGPT Platform. We ship updates regularly and document everything here.

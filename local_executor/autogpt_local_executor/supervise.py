@@ -51,6 +51,15 @@ SUPERVISE_OPTION = "--supervise"
 # Exit codes after which the daemon isn't started again, as in the systemd
 # unit (`Restart=on-failure` with `RestartPreventExitStatus=77 78`).
 STOP_CODES = frozenset({0, 77, 78})
+# What `start` ends with when it stopped because it was asked to if
+# nothing was using this computer, and nothing was
+# (local_state.ask_to_stop_if_idle). It is the daemon's yes, which its
+# asker reads here as well as in the daemon's last word: that word may not
+# get written (a home folder that stalls, a full disk), and a yes that was
+# only there left the asker with a daemon that had stopped, no word of
+# why, and nothing started in its place. Not a stop code: where nobody
+# waits for the answer, the daemon is started again.
+IDLE_STOP = 79
 # The pause before the first try, systemd's RestartSec. It doubles after
 # each run that ended sooner than SETTLED_SECONDS, up to the longest, so a
 # daemon that can't stay up isn't started in a tight loop; one that ran
@@ -231,6 +240,7 @@ def run_supervised(arguments: Sequence[str]) -> int:
 
 __all__ = [
     "FIRST_PAUSE_SECONDS",
+    "IDLE_STOP",
     "LONGEST_PAUSE_SECONDS",
     "SETTLED_SECONDS",
     "STOP_CODES",
