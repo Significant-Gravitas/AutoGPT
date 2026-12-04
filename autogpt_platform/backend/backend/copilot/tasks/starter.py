@@ -3,7 +3,7 @@
 Two entry points, for the API and onboarding to call:
 
 - ``start_starter_task``: a starter task picked on Home or in onboarding,
-  already sent to its chat as a message.
+  sent to its chat as a message.
 - ``track_chat``: "track this chat" on a chat that is not a task yet.
 
 Both answer None, reading and writing nothing, while tasks are off.
@@ -41,10 +41,15 @@ async def start_starter_task(
     """Record the starter task a person started in *session_id*.
 
     Contract:
-    - Call it once the starter's message has been sent to the chat (in
-      onboarding, after ``suggested_tasks.update_suggested_tasks`` sees a row
-      newly become ``sent`` with a ``session_id``). It records the task; it
-      sends nothing and starts no turn.
+    - Call it once the chat exists (in onboarding, when
+      ``suggested_tasks.update_suggested_tasks`` sees a row newly become
+      ``sent`` with a ``session_id``). It records the task; it sends nothing
+      and starts no turn.
+    - The task's start is the chat's first typed message. Called before that
+      message is saved (onboarding marks the row sent as soon as the chat
+      exists), ``start_message_id`` and ``start_sequence`` are None until the
+      keeper's first run after the chat's first turn fills them in
+      (``start.with_start_message``).
     - One per chat: keyed ``(session_id, "starter")``, so calling it again
       returns the task the first call started.
     - *title* names the task (the prompt, trimmed, when it is blank);

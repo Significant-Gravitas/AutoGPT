@@ -123,6 +123,19 @@ now has its own tool group (`handoff`). Otto's handoffs record
 `handed_off_from_expert_id = "otto"`, so the receiving chat reads as handed
 over: its questions reach Home and Otto cannot poll it.
 
+## Starter tasks
+
+Onboarding knows tasks through one call, `start_starter_task` in
+`backend/copilot/tasks/starter.py`, which `update_suggested_tasks` makes
+(through `onboarding_dump/starter_tasks.py`) when a suggested task newly
+becomes sent with a chat, often before the chat's first message is saved, in
+which case the keeper's first run fills in the task's start message. It needs
+the user, that chat, the task's title and prompt, the Expert the chat is with
+(None for Otto) and where it was started, and it answers the chat's one
+starter task, the same task on every call. Tasks must be on for the user: with
+tasks off it reads and writes nothing and answers None, so onboarding stays
+exactly as it was.
+
 ## The keeper
 
 `keep_tasks_after_turn(TurnEnd)` in `backend/copilot/tasks/keeper.py` is

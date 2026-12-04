@@ -191,6 +191,9 @@ class ExpertTaskChanges(BaseModel):
     seen_at: datetime | None = None
     finished_at: datetime | None = None
     last_turn_at: datetime | None = None
+    start_message_id: str | None = None
+    """For a task recorded before the message that started it was saved."""
+    start_sequence: int | None = None
     clear: frozenset[ExpertTaskClearable] = frozenset()
 
     @model_validator(mode="after")
