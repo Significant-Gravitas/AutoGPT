@@ -106,6 +106,7 @@ export interface CreateExpertBody {
 
 interface ExpertResult {
   expert: Expert;
+  failed_attachments?: { kind: "skill" | "workflow"; id: string }[];
 }
 
 /** A refused create or hire; a 409 names the limit it hit in `code` and `limit`. */

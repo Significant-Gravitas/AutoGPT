@@ -147,7 +147,15 @@ async def test_most_installed_ranks_an_area_by_installs_and_caps_the_list():
         await prisma.models.SkillListing.prisma().update(
             where={"id": listing.id}, data={"installCount": installs}
         )
-    await _make_listing("pending-one", approved=False, categories=["marketing"])
+    pending = await _make_listing(
+        "pending-one",
+        approved=False,
+        has_approved_version=True,
+        categories=["marketing"],
+    )
+    await prisma.models.SkillListing.prisma().update(
+        where={"id": pending.id}, data={"installCount": 100}
+    )
 
     in_area = await skill_db.get_most_installed_skills(category="marketing", limit=2)
     overall = await skill_db.get_most_installed_skills(category=None, limit=2)

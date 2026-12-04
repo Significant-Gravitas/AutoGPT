@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Literal, cast
 from zoneinfo import ZoneInfo
 
+import httpx
 import prisma.enums
 import prisma.errors
 import prisma.models
@@ -1683,25 +1684,31 @@ async def _write_drafted_profile(
 ) -> prisma.models.Expert:
     """Write the profile only if the expert still matches the draft's input."""
     client = prisma.models.Expert.prisma()
-    await client.update_many(
-        where={
-            "id": expert.id,
-            "name": expert.name,
-            "identity": expert.identity,
-            "tagline": expert.tagline,
-            "jobTitle": expert.jobTitle,
-            "isArchived": False,
-        },
-        data={
-            "jobTitle": expert.jobTitle or profile.job_title,
-            "tagline": expert.tagline or profile.tagline,
-            "identity": profile.identity,
-        },
-    )
-    return (
-        await client.find_unique(where={"id": expert.id}, include=_WORKFLOW_INCLUDE)
-        or expert
-    )
+    try:
+        await client.update_many(
+            where={
+                "id": expert.id,
+                "name": expert.name,
+                "identity": expert.identity,
+                "tagline": expert.tagline,
+                "jobTitle": expert.jobTitle,
+                "isArchived": False,
+            },
+            data={
+                "jobTitle": expert.jobTitle or profile.job_title,
+                "tagline": expert.tagline or profile.tagline,
+                "identity": profile.identity,
+            },
+        )
+        return (
+            await client.find_unique(where={"id": expert.id}, include=_WORKFLOW_INCLUDE)
+            or expert
+        )
+    except (prisma.errors.PrismaError, httpx.HTTPError):
+        logger.warning(
+            f"Could not save the drafted profile for expert #{expert.id}", exc_info=True
+        )
+        return expert
 
 
 async def _copy_library_skills(

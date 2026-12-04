@@ -1686,6 +1686,39 @@ async def test_raise_expert_in_an_area_keeps_the_default_identity_when_no_profil
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_keeps_its_skills_if_the_profile_write_fails(
+    server: SpinTestServer,
+    hub_listing,
+):
+    owner = await _create_seed_user()
+    await prisma.models.SkillListing.prisma().update(
+        where={"id": hub_listing.id}, data={"installCount": 1_000_000}
+    )
+    drafted = DraftedProfile(
+        job_title="Copy Editor", tagline="Edits drafts.", identity="Edit drafts."
+    )
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(experts_db.raise_profile, "draft_profile", return_value=drafted),
+        patch(
+            "prisma.actions.ExpertActions.update_many",
+            side_effect=prisma.errors.PrismaError("Profile write failed"),
+        ),
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id, "Red Pen", None, None, category="content"
+        )
+        installed = await read_user_skill_with_body(
+            owner.id, hub_listing.slug, expert_id=raised.expert.id
+        )
+
+    assert raised.expert.identity == experts_db._raised_identity("Red Pen")
+    assert hub_listing.slug in raised.expert.skills
+    assert installed is not None
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_raise_expert_keeps_instructions_edited_during_the_profile_draft(
     server: SpinTestServer,
 ):

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { router, useNavigation, type Href } from "expo-router";
 import { useRef, useState } from "react";
+import { Alert } from "react-native";
 
 import { firstChatAfterHire } from "@/features/marketplace/openExpertChat";
 import { avatarSource } from "@/features/team/helpers";
@@ -37,6 +38,7 @@ export function useCreateExpert() {
   const isCreatingRef = useRef(false);
   const navigation = useNavigation();
   const avatarPath = defaultAvatarPath(family, name);
+  const skills = starterSkillsFor(starterSkills.data, family);
 
   function close() {
     if (router.canGoBack()) router.back();
@@ -67,6 +69,12 @@ export function useCreateExpert() {
     try {
       const result = await createExpert(createExpertBody({ name, family }));
       expertID = result.expert?.id;
+      const failedSkillNames = result.failed_attachments
+        ?.filter((attachment) => attachment.kind === "skill")
+        .map(({ id }) => skills.find((skill) => skill.slug === id)?.title ?? id);
+      if (failedSkillNames?.length && navigation.isFocused()) {
+        Alert.alert("Some starter skills weren’t added", failedSkillNames.join("\n"));
+      }
       await queryClient.invalidateQueries({ queryKey: expertKeys.list });
       await openChatWith(expertID);
     } catch (caught) {
@@ -89,7 +97,7 @@ export function useCreateExpert() {
     setName,
     family,
     setFamily,
-    skills: starterSkillsFor(starterSkills.data, family),
+    skills,
     previewSource: avatarSource({ avatar_url: avatarPath }),
     previewTint: expertTint({ avatarUrl: avatarPath, categories: [family] }),
     canCreate: canCreate(name),
