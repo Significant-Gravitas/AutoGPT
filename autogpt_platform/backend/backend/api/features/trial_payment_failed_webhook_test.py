@@ -138,6 +138,7 @@ def test_a_declined_trial_conversion_tells_posthog_why(
         event["properties"].items()
         >= {
             "trial_id": trial.id,
+            "payment_kind": "trial_conversion",
             "failure_reason": "insufficient_funds",
             "failure_code": "card_declined",
             "decline_code": "insufficient_funds",

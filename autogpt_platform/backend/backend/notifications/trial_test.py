@@ -11,6 +11,7 @@ from backend.data.notifications import NotificationResult
 from backend.data.stripe_invoice_payments import PaymentFailure
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import AcceptedTrialOffer
+from backend.notifications import payment_failed_event
 from backend.notifications import trial as notices
 from backend.notifications.renderer import EmailUrls, render
 
@@ -507,9 +508,9 @@ async def test_payment_failed_event_says_why_the_charge_failed(
             "queue_notification_async",
             AsyncMock(return_value=NotificationResult(success=True)),
         ),
-        patch.object(notices, "payment_failure", read_failure),
+        patch.object(payment_failed_event, "payment_failure", read_failure),
         patch.object(notices, "_track_billing_event") as track,
-        caplog.at_level("WARNING", logger=notices.logger.name),
+        caplog.at_level("WARNING", logger=payment_failed_event.logger.name),
     ):
         assert await notices.notify_trial(raw, "payment_failed", failed_invoice=invoice)
     read_failure.assert_awaited_once_with(invoice)
@@ -518,13 +519,14 @@ async def test_payment_failed_event_says_why_the_charge_failed(
     reason = {k: v for k, v in properties.items() if k not in _TRIAL_PROPERTIES}
     if stripe_answers:
         assert reason == {
+            "payment_kind": "trial_conversion",
             "failure_reason": "insufficient_funds",
             "failure_code": "card_declined",
             "decline_code": "insufficient_funds",
             "card_funding": "prepaid",
         }
     else:
-        assert reason == {}
+        assert reason == {"payment_kind": "trial_conversion"}
         assert "Could not read why invoice in_1 failed" in caplog.text
     assert set(_TRIAL_PROPERTIES) <= set(properties)
 
