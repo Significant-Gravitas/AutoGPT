@@ -3,7 +3,7 @@ from typing import Annotated
 from autogpt_libs.auth import get_optional_user_id
 from fastapi import APIRouter, Query, Security
 
-from backend.copilot.tasks.gating import tasks_enabled
+from backend.copilot.tasks.gating import on_tasks_test_arm
 from backend.util.feature_flag.frontend import (
     FrontendFlag,
     FrontendFlagValues,
@@ -28,7 +28,8 @@ async def get_feature_flags(
     answer = await evaluate_frontend_flags(user_id, visitor_id)
     # A user on the "on" arm of the tasks test group gets tasks as the flag
     # gives them, so the page reads one switch and never an experiment arm.
+    # Only the stored arm is read here: the flag itself was just evaluated.
     tasks = FrontendFlag.EXPERT_TASKS
-    if user_id and answer.flags.get(tasks) is not True and await tasks_enabled(user_id):
+    if answer.flags.get(tasks) is not True and await on_tasks_test_arm(user_id):
         answer.flags[tasks] = True
     return answer

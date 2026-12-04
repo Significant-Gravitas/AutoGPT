@@ -117,6 +117,26 @@ async def test_the_dev_override_turns_it_on(monkeypatch, mocker):
     arm.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    "arm, expected",
+    [("on", True), ("control", False), (None, False), (ConnectionError(), False)],
+)
+async def test_the_arm_alone_is_read_without_the_flag(mocker, arm, expected):
+    """What `/api/feature-flags` adds to its own reading of the flag."""
+    flag = _flag(mocker, True)
+    _stored_arm(mocker, arm)
+
+    assert await gating.on_tasks_test_arm(USER) is expected
+    flag.assert_not_awaited()
+
+
+async def test_no_user_has_no_arm(mocker):
+    arm = _stored_arm(mocker, "on")
+
+    assert await gating.on_tasks_test_arm(None) is False
+    arm.assert_not_awaited()
+
+
 async def test_with_the_flag_off_a_task_hook_never_runs(mocker):
     """Flag off: every hook returns before its first task query."""
     _flag(mocker, False)

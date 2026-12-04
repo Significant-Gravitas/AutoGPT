@@ -52,16 +52,34 @@ async def run_task_hook(
         return default
 
 
+async def on_tasks_test_arm(user_id: str | None) -> bool:
+    """Whether the user's stored ``expert-tasks-test`` arm is "on", without
+    reading the flag. Never raises: an error reads as off."""
+    if not user_id:
+        return False
+    try:
+        return await _read_on_arm(user_id) is True
+    except Exception:
+        logger.warning("Could not read the tasks test arm; off", exc_info=True)
+        return False
+
+
 def clear_tasks_enabled_cache() -> None:
     """Forget every kept answer, so the next read asks again."""
     _read_tasks_enabled.cache_clear()
+    _read_on_arm.cache_clear()
+
+
+# None is never kept: the arm could not be read, so the next call asks again.
+@cached(maxsize=10_000, ttl_seconds=_KEEP_ANSWER_SECONDS, cache_none=False)
+async def _read_tasks_enabled(user_id: str) -> bool | None:
+    if await is_feature_enabled(Flag.EXPERT_TASKS, user_id, default=False):
+        return True
+    return await _read_on_arm(user_id)
 
 
 @cached(maxsize=10_000, ttl_seconds=_KEEP_ANSWER_SECONDS, cache_none=False)
-async def _read_tasks_enabled(user_id: str) -> bool | None:
-    # None (not kept): the arm could not be read, so the next call asks again.
-    if await is_feature_enabled(Flag.EXPERT_TASKS, user_id, default=False):
-        return True
+async def _read_on_arm(user_id: str) -> bool | None:
     try:
         assignment = await experiments_db().get_experiment_assignment(
             user_id, Experiment.EXPERT_TASKS
