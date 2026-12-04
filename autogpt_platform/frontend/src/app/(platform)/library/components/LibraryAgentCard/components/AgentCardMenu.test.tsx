@@ -54,10 +54,10 @@ describe.each([
     );
 
     expect(
-      await screen.findByRole("menuitem", { name: "Edit agent" }),
+      await screen.findByRole("menuitem", { name: "Edit workflow" }),
     ).toBeDefined();
     expect(
-      screen.getByRole("menuitem", { name: "Delete agent" }),
+      screen.getByRole("menuitem", { name: "Delete workflow" }),
     ).toBeDefined();
     expect(
       screen.queryByRole("menuitem", { name: "Share with a team" }),
@@ -65,7 +65,7 @@ describe.each([
     expect(screen.queryByTestId("share-agent-dialog")).toBeNull();
   });
 
-  it("retains the team sharing entry when enabled", async () => {
+  it("offers no team sharing while teams are hidden, even when enabled", async () => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
     render(<Menu agent={agent} />);
     fireEvent.pointerDown(
@@ -76,7 +76,10 @@ describe.each([
     );
 
     expect(
-      await screen.findByRole("menuitem", { name: "Share with a team" }),
+      await screen.findByRole("menuitem", { name: "Edit workflow" }),
     ).toBeDefined();
+    expect(
+      screen.queryByRole("menuitem", { name: "Share with a team" }),
+    ).toBeNull();
   });
 });

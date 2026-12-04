@@ -5,7 +5,6 @@ import {
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import {
   CreateSurface,
-  getLastUsedTeam,
   setLastUsedTeam,
 } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
@@ -64,30 +63,20 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("ReadOnlyBanner duplicate into team", () => {
-  it("forks the agent with the picked team as the X-Team-Id header", async () => {
+  it("offers no team to duplicate into while teams are hidden, even with rollout on", async () => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
-    let sentTeamHeader: string | null = null;
-    const forkSpy = vi.fn();
-    server.use(
-      getPostV2ForkLibraryAgentMockHandler((info) => {
-        forkSpy();
-        sentTeamHeader = info.request.headers.get(TEAM_HEADER_NAME);
-        return { ...LIB_AGENT, id: "lib-2", graph_id: "graph-2" };
-      }),
-    );
 
     renderBanner();
 
-    const combo = await screen.findByRole("combobox", {
-      name: "Duplicate into team",
+    const duplicateBtn = await screen.findByRole("button", {
+      name: /Duplicate/,
     });
-    fireEvent.click(combo);
-    fireEvent.click(await screen.findByRole("option", { name: "Growth" }));
-
-    fireEvent.click(screen.getByRole("button", { name: /Duplicate/ }));
-
-    await waitFor(() => expect(forkSpy).toHaveBeenCalledTimes(1));
-    expect(sentTeamHeader).toBe(TEAM.id);
+    await waitFor(() =>
+      expect(duplicateBtn.hasAttribute("disabled")).toBe(false),
+    );
+    expect(
+      screen.queryByRole("combobox", { name: "Duplicate into team" }),
+    ).toBeNull();
   });
 
   it("forks without a team header when Organization is kept", async () => {
@@ -154,6 +143,5 @@ describe("ReadOnlyBanner duplicate into team", () => {
 
     await waitFor(() => expect(forkSpy).toHaveBeenCalledTimes(1));
     expect(sentTeamHeader).toBe(personalTeam.id);
-    expect(getLastUsedTeam("org-1", CreateSurface.BuilderDuplicate)).toBeNull();
   });
 });

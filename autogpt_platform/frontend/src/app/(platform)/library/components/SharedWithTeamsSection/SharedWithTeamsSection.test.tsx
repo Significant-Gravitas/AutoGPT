@@ -94,7 +94,7 @@ describe("SharedWithTeamsSection", () => {
       await screen.findByTestId("shared-with-teams-section"),
     ).toBeDefined();
     expect(screen.getByText("Ops Copilot")).toBeDefined();
-    expect(screen.getByText("Growth")).toBeDefined();
+    // Team badges render nothing while teams are hidden.
     expect(screen.getByText(/Can run · latest version/)).toBeDefined();
   });
 

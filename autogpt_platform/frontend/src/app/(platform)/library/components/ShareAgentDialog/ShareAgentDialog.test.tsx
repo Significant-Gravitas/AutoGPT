@@ -17,9 +17,17 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ShareAgentDialog } from "./ShareAgentDialog";
 
-// happy-dom can't render Radix Dialog portals — mock the molecule so the
-// dialog body renders inline regardless of open/media-query state.
-function MockDialog({ children }: { children: ReactNode }) {
+// happy-dom can't render Radix Dialog portals — mock the molecule so an open
+// dialog's body renders inline regardless of media-query state. A closed one,
+// such as the plan activation dialog the test providers mount, shows nothing.
+function MockDialog({
+  children,
+  controlled,
+}: {
+  children: ReactNode;
+  controlled?: { isOpen: boolean };
+}) {
+  if (controlled && !controlled.isOpen) return null;
   return <div role="dialog">{children}</div>;
 }
 function MockDialogContent({ children }: { children: ReactNode }) {
@@ -262,9 +270,9 @@ describe("ShareAgentDialog", () => {
 
     renderDialog();
 
-    // Row renders with the team badge and capability/version summary.
+    // Row renders with its capability/version summary. Team badges render
+    // nothing while teams are hidden.
     expect(await screen.findByTestId("share-grant-row")).toBeDefined();
-    expect(screen.getByText("Growth")).toBeDefined();
     expect(screen.getByText(/Can run · v3/)).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
