@@ -4,13 +4,13 @@ its delivery receipts that removes phones Apple or Google no longer know."""
 import logging
 import time
 from asyncio import sleep
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, TypeVar
 
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from backend.data.mobile_push_device import MobilePushDeviceDTO
+from backend.data.mobile_push_device import DeadPushToken, MobilePushDeviceDTO
 from backend.data.redis_client import get_redis_async
 from backend.notifications.push.models import ExpoReceipts, ExpoTickets, PushMessage
 from backend.util.clients import get_database_manager_async_client
@@ -94,12 +94,13 @@ async def check_receipts() -> int:
         TICKETS_KEY, "-inf", now - RECEIPT_MAX_AGE.total_seconds()
     )
     # The client decodes responses, so every member is already a str.
-    members = [
-        str(member)
-        for member in await redis.zrangebyscore(
-            TICKETS_KEY, "-inf", now - RECEIPT_DELAY.total_seconds()
+    sent_at = {
+        str(member): datetime.fromtimestamp(float(score), timezone.utc)
+        for member, score in await redis.zrangebyscore(
+            TICKETS_KEY, "-inf", now - RECEIPT_DELAY.total_seconds(), withscores=True
         )
-    ]
+    }
+    members = list(sent_at)
     removed = 0
     db = get_database_manager_async_client()
     async with _new_client() as client:
@@ -109,10 +110,16 @@ async def check_receipts() -> int:
             if checked is None:
                 # Kept for the next run, until RECEIPT_MAX_AGE drops them.
                 continue
-            answered, dead_tokens = checked
-            if dead_tokens:
+            answered, dead = checked
+            if dead:
                 removed += await db.delete_mobile_push_devices_by_token(
-                    sorted(set(dead_tokens))
+                    [
+                        DeadPushToken(
+                            expo_push_token=member.partition("|")[2],
+                            sent_at=sent_at[member],
+                        )
+                        for member in dead
+                    ]
                 )
             # Only after the phones are gone: a failed delete leaves the
             # tickets for the next run. Receipts Expo has not written yet stay
@@ -135,6 +142,7 @@ async def _send(user_id: str, message: PushMessage, access_token: str) -> int:
         return 0
     accepted: dict[str, str] = {}
     dead_tokens: list[str] = []
+    sent_at = datetime.now(timezone.utc)
     async with _new_client() as client:
         for start in range(0, len(devices), SEND_CHUNK):
             chunk = devices[start : start + SEND_CHUNK]
@@ -146,7 +154,9 @@ async def _send(user_id: str, message: PushMessage, access_token: str) -> int:
                 continue
             _read_tickets(answer, chunk, accepted, dead_tokens)
     if dead_tokens:
-        await db.delete_mobile_push_devices_by_token(dead_tokens)
+        await db.delete_mobile_push_devices_by_token(
+            [DeadPushToken(expo_push_token=t, sent_at=sent_at) for t in dead_tokens]
+        )
     if accepted:
         await _remember_tickets(accepted)
     return len(accepted)
@@ -191,8 +201,8 @@ async def _remember_tickets(accepted: dict[str, str]) -> None:
 async def _check_chunk(
     client: httpx.AsyncClient, members: list[str], access_token: str
 ) -> tuple[list[str], list[str]] | None:
-    """The members Expo answered for and the tokens whose receipt says the
-    phone is gone, or None when Expo did not answer."""
+    """The members Expo answered for and those whose receipt says the phone
+    is gone, or None when Expo did not answer."""
     members_by_ticket = {member.partition("|")[0]: member for member in members}
     answer = await _post(
         client,
@@ -204,15 +214,15 @@ async def _check_chunk(
     if answer is None:
         return None
     answered: list[str] = []
-    dead_tokens: list[str] = []
+    dead: list[str] = []
     for ticket_id, receipt in answer.data.items():
         member = members_by_ticket.get(ticket_id)
         if member is None:
             continue
         answered.append(member)
         if receipt.error == DEVICE_NOT_REGISTERED:
-            dead_tokens.append(member.partition("|")[2])
-    return answered, dead_tokens
+            dead.append(member)
+    return answered, dead
 
 
 async def _post(

@@ -32,9 +32,14 @@ class FakeDevices:
     async def upsert(self, where, data):
         row = self.rows.get(where["expoPushToken"])
         if row is None:
-            row = SimpleNamespace(id=f"row-{len(self.rows)}", **data["create"])
+            row = SimpleNamespace(
+                id=f"row-{len(self.rows)}",
+                updatedAt=datetime.now(timezone.utc),
+                **data["create"],
+            )
             self.rows[row.expoPushToken] = row
             return row
+        row.updatedAt = datetime.now(timezone.utc)
         update = dict(data["update"])
         row.userId = update.pop("User")["connect"]["id"]
         row.authSessionId = update.pop("AuthSession")["connect"]["id"]
@@ -81,7 +86,13 @@ class FakeDevices:
             ]
         else:
             doomed = [
-                token for token in self.rows if token in where["expoPushToken"]["in"]
+                token
+                for token, row in self.rows.items()
+                if any(
+                    token == dead["expoPushToken"]
+                    and row.updatedAt < dead["updatedAt"]["lt"]
+                    for dead in where["OR"]
+                )
             ]
         for token in doomed:
             del self.rows[token]

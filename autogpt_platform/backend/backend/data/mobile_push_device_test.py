@@ -10,6 +10,7 @@ import pytest
 
 from backend.data.mobile_push_device import (
     MAX_DEVICES_PER_USER,
+    DeadPushToken,
     delete_mobile_push_device,
     delete_mobile_push_devices_by_token,
     get_deliverable_mobile_push_devices,
@@ -286,6 +287,27 @@ async def test_dead_tokens_are_deleted_and_counted(devices):
             USER_A, SESSION_A, token, "ios", "0.3.0", True
         )
 
-    assert await delete_mobile_push_devices_by_token(["token-1", "token-3"]) == 2
+    sent_at = datetime.now(timezone.utc) + timedelta(seconds=1)
+    assert (
+        await delete_mobile_push_devices_by_token(
+            [
+                DeadPushToken(expo_push_token="token-1", sent_at=sent_at),
+                DeadPushToken(expo_push_token="token-3", sent_at=sent_at),
+            ]
+        )
+        == 2
+    )
     assert list(devices.rows) == ["token-2"]
     assert await delete_mobile_push_devices_by_token([]) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_phone_registered_again_after_the_push_keeps_its_row(devices):
+    """A reinstalled iPhone can get its old token back before the receipt
+    of a push sent to the old install says the token is gone."""
+    sent_at = datetime.now(timezone.utc) - timedelta(minutes=15)
+    await register_mobile_push_device(USER_A, SESSION_A, TOKEN, "ios", "0.3.0", True)
+
+    dead = DeadPushToken(expo_push_token=TOKEN, sent_at=sent_at)
+    assert await delete_mobile_push_devices_by_token([dead]) == 0
+    assert TOKEN in devices.rows

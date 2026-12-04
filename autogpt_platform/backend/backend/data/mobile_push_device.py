@@ -191,10 +191,26 @@ async def delete_mobile_push_device(user_id: str, expo_push_token: str) -> None:
     )
 
 
-async def delete_mobile_push_devices_by_token(expo_push_tokens: list[str]) -> int:
-    """Delete the rows of tokens Expo reported as no longer registered."""
-    if not expo_push_tokens:
+class DeadPushToken(BaseModel):
+    """A token Expo reported gone, and when the push that found out went."""
+
+    expo_push_token: str
+    sent_at: datetime
+
+
+async def delete_mobile_push_devices_by_token(dead: list[DeadPushToken]) -> int:
+    """Delete the rows of tokens Expo reported as no longer registered.
+
+    A row registered again after that push went stays: a reinstalled iPhone
+    can get its old token back, and the new registration is live.
+    """
+    if not dead:
         return 0
     return await MobilePushDevice.prisma().delete_many(
-        where={"expoPushToken": {"in": expo_push_tokens}}
+        where={
+            "OR": [
+                {"expoPushToken": d.expo_push_token, "updatedAt": {"lt": d.sent_at}}
+                for d in dead
+            ]
+        }
     )

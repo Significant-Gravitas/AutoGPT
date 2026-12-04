@@ -214,9 +214,9 @@ async def test_a_dead_token_in_the_ticket_is_removed(access_token, db, redis, ex
 
     assert await expo_sender.send_to_user(USER_ID, _message()) == 1
 
-    db.delete_mobile_push_devices_by_token.assert_awaited_once_with(
-        ["ExponentPushToken[token-1]"]
-    )
+    [dead] = db.delete_mobile_push_devices_by_token.await_args.args[0]
+    assert dead.expo_push_token == "ExponentPushToken[token-1]"
+    assert abs(dead.sent_at.timestamp() - time.time()) < 60
     assert await redis.zrange(expo_sender.TICKETS_KEY, 0, -1) == [
         "ticket-a|ExponentPushToken[token-0]"
     ]
@@ -314,9 +314,11 @@ async def test_receipts_remove_dead_tokens_and_keep_unanswered_tickets(
         "ok-ticket",
         "pending-ticket",
     ]
-    db.delete_mobile_push_devices_by_token.assert_awaited_once_with(
-        ["ExponentPushToken[dead]"]
-    )
+    db.delete_mobile_push_devices_by_token.assert_awaited_once()
+    [dead] = db.delete_mobile_push_devices_by_token.await_args.args[0]
+    assert dead.expo_push_token == "ExponentPushToken[dead]"
+    # The time the push went, so a phone registered since keeps its row.
+    assert abs(dead.sent_at.timestamp() - (now - 30 * 60)) < 1
     assert await redis.zrange(expo_sender.TICKETS_KEY, 0, -1) == [
         "pending-ticket|ExponentPushToken[pending]",
         "fresh-ticket|ExponentPushToken[fresh]",
