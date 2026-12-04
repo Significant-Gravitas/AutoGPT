@@ -1314,8 +1314,12 @@ def test_get_live_submission_reads_the_callers_listing_in_their_org(
 
     assert response.status_code == 200
     assert response.json() == (live.model_dump(mode="json") if live else None)
+    # In the org and team the request acts in (its org home here).
     lookup.assert_called_once_with(
-        user_id=test_user_id, graph_id="graph-1", organization_id=TEST_ORG_ID
+        user_id=test_user_id,
+        graph_id="graph-1",
+        organization_id=TEST_ORG_ID,
+        team_id=None,
     )
 
 

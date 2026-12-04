@@ -1713,6 +1713,19 @@ async def test_edit_store_submission_refuses_one_reviewed_since_its_check(mocker
     mocker.patch.object(
         prisma.models.StoreListingVersion, "prisma", return_value=mock_client
     )
+    # The edit runs under the creator's live access to the graph, with the
+    # version's row locked, in one transaction.
+    mocker.patch.object(
+        db, "live_agent_graph_access_barrier", side_effect=_allowed_graph_barrier
+    )
+    mocker.patch.object(db, "_lock_store_row", AsyncMock(return_value=True))
+    mocker.patch(
+        "backend.api.features.store.db.transaction",
+        return_value=AsyncMock(
+            __aenter__=AsyncMock(return_value=mocker.MagicMock()),
+            __aexit__=AsyncMock(return_value=False),
+        ),
+    )
 
     with pytest.raises(store_exceptions.InvalidOperationError):
         await db.edit_store_submission(

@@ -67,14 +67,20 @@ async def test_rejection_of_a_submission_deleted_during_review(server, monkeypat
         live, pending = await seed_listing(graph_id, owner, [APPROVED, PENDING])
         versions = prisma.models.StoreListingVersion.prisma()
         read = type(versions).find_unique
+        # Once: the delete reads the version the same way, and must not
+        # re-enter the hook.
+        deleted = False
 
         async def delete_after_read(actions, **kwargs):
+            nonlocal deleted
             version = await read(actions, **kwargs)
             if (
-                version
+                not deleted
+                and version
                 and version.id == pending
                 and "AgentGraph" in kwargs.get("include", {})
             ):
+                deleted = True
                 await store_db.delete_store_submission_or_raise(owner, pending)
             return version
 
@@ -243,18 +249,27 @@ async def test_approval_refuses_a_submission_replaced_during_review(
     try:
         live, pending = await seed_listing(graph_id, owner, [APPROVED, PENDING])
         get_sub_graphs = store_db.get_sub_graphs
+        # Once: the replacement's own submission reads sub-graphs too, and
+        # must not re-enter the hook.
+        replaced = False
 
         async def replace_after_review_read(graph):
-            await submit(owner, graph_id)
-            if delete_replaced:
-                await store_db.delete_store_submission_or_raise(owner, pending)
+            nonlocal replaced
+            if not replaced:
+                replaced = True
+                await submit(owner, graph_id)
+                if delete_replaced:
+                    await store_db.delete_store_submission_or_raise(owner, pending)
             return await get_sub_graphs(graph)
 
         embedding = AsyncMock()
         monkeypatch.setattr(store_db, "ensure_embedding", embedding)
+        # A replaced submission is a conflict; a removed one is no longer
+        # there to approve when the review reads it again.
+        refused = NotFoundError if delete_replaced else ConflictError
         with monkeypatch.context() as overlap:
             overlap.setattr(store_db, "get_sub_graphs", replace_after_review_read)
-            with pytest.raises(ConflictError):
+            with pytest.raises(refused):
                 await approve(pending, owner)
 
         versions = prisma.models.StoreListingVersion.prisma()

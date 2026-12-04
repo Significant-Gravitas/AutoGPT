@@ -80,7 +80,13 @@ async def test_store_subgraphs_reject_nested_mixed_tenant_reference(mocker) -> N
 async def test_submission_rejects_mixed_tenant_subgraph_before_write(mocker) -> None:
     graph = _graph_with_refs("parent", 1, [("child", 2)])
     graph.User = MagicMock(Profile=MagicMock())
-    graph_client = MagicMock(find_first=AsyncMock(return_value=graph))
+    # The child is the creator's own, so the check for sub-workflows that are
+    # neither theirs nor published passes; the tenant check is what refuses.
+    child = _graph_with_refs("child", 2, [])
+    graph_client = MagicMock(
+        find_first=AsyncMock(return_value=graph),
+        find_many=AsyncMock(return_value=[child]),
+    )
     version_client = MagicMock(create=AsyncMock())
     member_client = MagicMock(find_first=AsyncMock(return_value=MagicMock()))
     mocker.patch("prisma.models.AgentGraph.prisma", return_value=graph_client)

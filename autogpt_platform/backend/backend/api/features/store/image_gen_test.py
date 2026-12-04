@@ -2,13 +2,10 @@ import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
-import httpx
 import pytest
 from PIL import Image
-from pydantic import SecretStr
 
 from backend.api.features.store import image_gen
-from backend.blocks.ideogram import IdeogramModelBlock
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -31,32 +28,30 @@ def _provider_jpeg() -> bytes:
 
 
 @pytest.fixture
-def providers(monkeypatch: pytest.MonkeyPatch) -> tuple[AsyncMock, Mock, AsyncMock]:
-    """Both providers stubbed at their boundary, answering a JPEG, plus the
-    daily cap's counter. Returns the Ideogram and Replicate calls and the
+def providers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[AsyncMock, AsyncMock, AsyncMock]:
+    """Both generations stubbed where they call Replicate, answering a JPEG,
+    plus the daily cap's counter. Returns the v1 and v2 calls and the
     counter."""
-    ideogram = AsyncMock(return_value="https://ideogram.example/image.jpg")
-    replicate = Mock(return_value="https://replicate.example/image.jpg")
-    monkeypatch.setattr(IdeogramModelBlock, "run_once", ideogram)
-    monkeypatch.setattr(
-        image_gen, "ReplicateClient", Mock(return_value=Mock(run=replicate))
-    )
-    download = AsyncMock(return_value=httpx.Response(200, content=_provider_jpeg()))
-    monkeypatch.setattr(image_gen, "Requests", Mock(return_value=Mock(get=download)))
+    v1 = AsyncMock(side_effect=lambda **_: io.BytesIO(_provider_jpeg()))
+    v2 = AsyncMock(side_effect=lambda **_: io.BytesIO(_provider_jpeg()))
+    monkeypatch.setattr(image_gen, "_generate_agent_image_v1", v1)
+    monkeypatch.setattr(image_gen, "_generate_agent_image_v2", v2)
     counter = AsyncMock(return_value=1)
     monkeypatch.setattr(image_gen, "get_redis_async", AsyncMock())
     monkeypatch.setattr(image_gen, "incr_with_ttl", counter)
-    return ideogram, replicate, counter
+    return v1, v2, counter
 
 
 def _configure_providers(
     monkeypatch: pytest.MonkeyPatch, use_v2: bool, api_key: str
 ) -> None:
+    """Both generations run on Replicate, so its key is the configuration."""
     monkeypatch.setattr(
         image_gen.settings.config, "use_agent_image_generation_v2", use_v2
     )
     monkeypatch.setattr(image_gen.settings.secrets, "replicate_api_key", api_key)
-    monkeypatch.setattr(image_gen.ideogram_credentials, "api_key", SecretStr(api_key))
 
 
 @pytest.mark.asyncio
@@ -64,21 +59,21 @@ def _configure_providers(
 async def test_missing_provider_configuration_uses_local_image(
     monkeypatch: pytest.MonkeyPatch,
     graph: SimpleNamespace,
-    providers: tuple[AsyncMock, Mock, AsyncMock],
+    providers: tuple[AsyncMock, AsyncMock, AsyncMock],
     use_v2: bool,
 ) -> None:
-    ideogram, replicate, counter = providers
+    v1, v2, counter = providers
     _configure_providers(monkeypatch, use_v2, api_key="")
     local_image = io.BytesIO(b"local-image")
     generate_local = Mock(return_value=local_image)
     monkeypatch.setattr(image_gen, "generate_local_agent_image", generate_local)
 
-    result = await image_gen.generate_agent_image(graph, "user-1")  # type: ignore[arg-type]
+    result = await image_gen.generate_agent_image(graph, "user-1")
 
     assert result is local_image
     generate_local.assert_called_once_with(graph)
-    ideogram.assert_not_awaited()
-    replicate.assert_not_called()
+    v1.assert_not_awaited()
+    v2.assert_not_awaited()
     # Drawing locally spends no provider key, so it leaves the daily cap alone.
     counter.assert_not_awaited()
 
@@ -88,25 +83,22 @@ async def test_missing_provider_configuration_uses_local_image(
 async def test_configured_provider_is_used_without_local_fallback(
     monkeypatch: pytest.MonkeyPatch,
     graph: SimpleNamespace,
-    providers: tuple[AsyncMock, Mock, AsyncMock],
+    providers: tuple[AsyncMock, AsyncMock, AsyncMock],
     use_v2: bool,
 ) -> None:
-    ideogram, replicate, counter = providers
+    v1, v2, counter = providers
     _configure_providers(monkeypatch, use_v2, api_key="configured")
     generate_local = Mock()
     monkeypatch.setattr(image_gen, "generate_local_agent_image", generate_local)
 
-    result = await image_gen.generate_agent_image(graph, "user-1")  # type: ignore[arg-type]
+    result = await image_gen.generate_agent_image(graph, "user-1")
 
     assert result.getvalue() == _provider_jpeg()
     generate_local.assert_not_called()
     counter.assert_awaited_once()
-    if use_v2:
-        ideogram.assert_awaited_once()
-        replicate.assert_not_called()
-    else:
-        replicate.assert_called_once()
-        ideogram.assert_not_awaited()
+    used, unused = (v2, v1) if use_v2 else (v1, v2)
+    used.assert_awaited_once()
+    unused.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -114,18 +106,18 @@ async def test_configured_provider_is_used_without_local_fallback(
 async def test_configured_provider_failure_does_not_use_local_fallback(
     monkeypatch: pytest.MonkeyPatch,
     graph: SimpleNamespace,
-    providers: tuple[AsyncMock, Mock, AsyncMock],
+    providers: tuple[AsyncMock, AsyncMock, AsyncMock],
     use_v2: bool,
 ) -> None:
-    ideogram, replicate, _ = providers
+    v1, v2, _ = providers
     _configure_providers(monkeypatch, use_v2, api_key="configured")
     generate_local = Mock()
     monkeypatch.setattr(image_gen, "generate_local_agent_image", generate_local)
-    ideogram.side_effect = RuntimeError("provider unavailable")
-    replicate.side_effect = RuntimeError("provider unavailable")
+    v1.side_effect = RuntimeError("provider unavailable")
+    v2.side_effect = RuntimeError("provider unavailable")
 
     with pytest.raises(RuntimeError, match="provider unavailable"):
-        await image_gen.generate_agent_image(graph, "user-1")  # type: ignore[arg-type]
+        await image_gen.generate_agent_image(graph, "user-1")
 
     generate_local.assert_not_called()
 

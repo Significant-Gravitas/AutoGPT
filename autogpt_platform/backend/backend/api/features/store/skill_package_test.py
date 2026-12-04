@@ -15,7 +15,9 @@ from unittest.mock import AsyncMock, patch
 import prisma.models
 import pytest
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot.context import set_execution_context
+from backend.copilot.db import create_chat_session
 from backend.copilot.model import ChatSession
 from backend.copilot.tools.skills import (
     ReadSkillResponse,
@@ -134,12 +136,16 @@ async def _drop_our_listings() -> None:
 async def expert(creator: str) -> str:
     """A real row, because the workspace scope an expert session runs under is
     resolved from it and fails closed when it is missing."""
+    # It works in the organization and team saved on its row.
+    organization_id, team_id = await get_user_default_team(creator)
     row = await prisma.models.Expert.prisma().create(
         data={
             "ownerUserId": creator,
             "name": "Nova",
             "role": "",
             "identity": "I'm Nova, raised by you.",
+            "organizationId": organization_id,
+            "teamId": team_id,
         }
     )
     return row.id
@@ -165,7 +171,23 @@ async def test_a_published_package_survives_install_into_an_expert(
     await _publish(creator, setup_admin_user)
     await skill_db.install_marketplace_skill(creator, SLUG, expert_id=expert)
 
-    session = ChatSession.new(creator, dry_run=False, expert_id=expert)
+    # The expert's chat, stored in the team it works in: the workspace reads a
+    # session's scope from its row.
+    organization_id, team_id = await get_user_default_team(creator)
+    session = ChatSession.new(
+        creator,
+        dry_run=False,
+        expert_id=expert,
+        organization_id=organization_id,
+        team_id=team_id,
+    )
+    await create_chat_session(
+        session.session_id,
+        creator,
+        organization_id=organization_id,
+        team_id=team_id,
+        expert_id=expert,
+    )
     # The workspace scope comes from the executing turn, never from a tool
     # argument, so the read tools see nothing without one.
     set_execution_context(creator, session)
