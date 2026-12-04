@@ -1,0 +1,85 @@
+"""A task as the API shows it when the saved record has no words for it yet:
+the plain standing line of an open task and the plain result line of a
+finished one, worded from the record as the keeper words them. Pure."""
+
+import pytest
+
+from backend.copilot.tasks.keeper_fixtures import steps
+from backend.data.expert_task_models import ExpertTaskFile, ExpertTaskResult
+
+from .feed_fixtures import NOW, S, compose, task_row
+from .views import ViewInputs, task_view
+
+_TRIP = steps(("Find flights", "done"), ("Book the hotel", "doing"), ("Pack", "todo"))
+_FILES = [ExpertTaskFile(id="f1", name="report.md")]
+
+
+def _view(**fields):
+    return task_view(task_row("t", **fields), ViewInputs())
+
+
+@pytest.mark.parametrize(
+    "status, waiting_on, standing",
+    [
+        (S.WORKING, None, "Book the hotel"),
+        (S.SCHEDULED, None, "Book the hotel"),
+        (S.STUCK, None, "Book the hotel"),
+        (S.NEEDS_YOU, "Your OK on 1 action", "Waiting on you: Your OK on 1 action"),
+    ],
+)
+def test_an_open_task_with_no_standing_line_shows_the_plain_one(
+    status, waiting_on, standing
+):
+    view = _view(status=status, steps=_TRIP, waiting_on=waiting_on)
+
+    assert view.standing == standing
+
+
+def test_a_stored_standing_line_is_shown_as_it_is():
+    view = _view(status=S.WORKING, steps=_TRIP, standing="Waiting on the venue")
+
+    assert view.standing == "Waiting on the venue"
+
+
+@pytest.mark.parametrize("status", [S.DONE, S.CANCELLED])
+def test_a_closed_task_shows_no_standing_line(status):
+    assert _view(status=status, steps=_TRIP).standing is None
+
+
+@pytest.mark.parametrize(
+    "result, summary",
+    [
+        (None, "Finished"),
+        (ExpertTaskResult(files=_FILES, sent=2), "Finished: report.md"),
+        (ExpertTaskResult(summary="Booked the hotel in Lisbon"), None),
+    ],
+)
+def test_a_finished_task_with_no_result_line_shows_the_plain_one(result, summary):
+    view = _view(status=S.DONE, finished_at=NOW, result=result)
+
+    assert view.result is not None
+    assert view.result.summary == (summary or "Booked the hotel in Lisbon")
+    assert view.result.sent == (result.sent if result else 0)
+    assert view.result.files == (result.files if result else [])
+
+
+@pytest.mark.parametrize("status", [S.WORKING, S.STUCK, S.CANCELLED])
+def test_an_unfinished_task_gets_no_result_line(status):
+    view = _view(status=status, result=ExpertTaskResult(sent=1))
+
+    assert view.result == ExpertTaskResult(sent=1)
+    assert _view(status=status).result is None
+
+
+def test_a_result_card_with_only_the_plain_line_still_asks_in_first_person():
+    plain = task_row("plain", S.DONE, finished_at=NOW, result=None)
+    told = task_row(
+        "told", S.DONE, finished_at=NOW, result=ExpertTaskResult(summary="All set")
+    )
+
+    cards = {card.task.id: card for card in compose([], finished=[plain, told]).cards}
+
+    assert cards["plain"].ask == "I finished “Task plain”."
+    assert cards["plain"].task.result is not None
+    assert cards["plain"].task.result.summary == "Finished"
+    assert cards["told"].ask == "All set"

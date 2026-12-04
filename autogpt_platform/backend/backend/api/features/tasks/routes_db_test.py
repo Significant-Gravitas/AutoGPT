@@ -248,3 +248,27 @@ async def test_a_running_chat_shows_working_not_a_card(user_id, client_for, task
     assert feed["cards"] == [] and feed["summary"]["working"] == 1
     assert detail["status"] == "NEEDS_YOU" and detail["live_status"] == "WORKING"
     assert [event["kind"] for event in detail["events"]] == ["created"]
+
+
+async def test_an_old_task_row_with_no_words_reads_with_the_plain_ones(
+    user_id, client_for, tasks_on
+):
+    """A row saved before the keeper wrote a standing or a result line, on
+    the chat card, the task page and Home, with nothing written back."""
+    working = await _task(user_id, ExpertTaskStatus.WORKING)
+    done = await _task(user_id, ExpertTaskStatus.DONE)
+    stored = await expert_tasks.get_expert_task(working, user_id)
+    assert stored is not None
+    async with client_for(user_id) as client:
+        chat = (await client.get(f"/api/tasks/chat/{stored.session_id}")).json()
+        finished = (await client.get(f"/api/tasks/{done}")).json()
+        feed = (await client.get("/api/tasks/home")).json()
+
+    assert chat["tasks"][0]["standing"] == "Find flights"
+    assert finished["standing"] is None
+    assert finished["result"]["summary"] == "Finished"
+    [card] = [card for card in feed["cards"] if card["task"]["id"] == done]
+    assert card["ask"] == "I finished “Plan the trip”."
+    for task_id in (working, done):
+        row = await expert_tasks.get_expert_task(task_id, user_id)
+        assert row is not None and row.standing is None and row.result is None

@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.tasks.approvals import result_line
 from backend.copilot.tasks.level1 import PAUSED, QUESTION
+from backend.copilot.tasks.words import fallback_result
 from backend.copilot.turn_pause import PauseReason, TurnPause
 from backend.data.expert_task_models import ExpertTask
 
@@ -93,8 +94,11 @@ def approvals_ask(ask: str, parts: list[ApprovalPart]) -> str:
 
 
 def result_ask(view: TaskView) -> str:
-    if view.result is not None and view.result.summary:
-        return view.result.summary
+    """The result line a model wrote; the plain one ("Finished", and the
+    files) is no ask, so the Expert says what they finished."""
+    summary = view.result.summary if view.result is not None else ""
+    if summary and summary != fallback_result(view.result):
+        return summary
     return f"I finished “{view.title}”."
 
 

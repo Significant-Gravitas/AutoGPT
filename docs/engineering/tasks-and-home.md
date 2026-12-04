@@ -404,6 +404,15 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   handed out, for the pointer card), `GET /{task_id}` (one task and its newest
   50 events), `GET /home` (the feed). A task's `live_status` shows WORKING
   while its chat runs a turn, and CANCELLED when its chat was archived.
+- **Plain words.** A record with no words yet reads with the ones the keeper
+  writes (`views.shown_standing`, `views.shown_result`): an open task with no
+  standing line (a row from before the keeper wrote one) shows
+  `words.fallback_standing`, and a DONE task with no result line shows
+  `words.fallback_result` ("Finished" and the files it saved), its counts
+  kept. Nothing is written back. A closed task has no standing line, and only
+  a DONE task gets a result line. Home's result card asks with a line a model
+  wrote; with only the plain line it says "I finished “<title>”.", and the
+  files and counts go under it.
 - **The feed in a fixed number of reads.** Open tasks (at most 100), the 50
   newest finished, the week's finished count, the team, then in bulk: every
   task's links, every task's chat (status, archived, open question), the

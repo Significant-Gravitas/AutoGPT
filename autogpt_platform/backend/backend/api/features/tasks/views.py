@@ -1,6 +1,9 @@
 """A task as the chat card and Home show it, from the saved record plus what
 is true right now: whether its chat runs a turn, whether its approvals still
-wait. Pure: every input is read beforehand, in bulk."""
+wait. A record with no words yet (a row from before the keeper wrote them,
+or one the small model did not word) reads with the plain ones the keeper
+writes (``copilot/tasks/words.py``). Pure: every input is read beforehand,
+in bulk."""
 
 from datetime import datetime
 
@@ -8,11 +11,13 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
+from backend.copilot.tasks.words import fallback_result, fallback_standing
 from backend.data.expert_task_models import (
     OPEN_STATUSES,
     ExpertTask,
     ExpertTaskEvent,
     ExpertTaskLink,
+    ExpertTaskResult,
 )
 from backend.data.expert_task_reads import TaskChat
 
@@ -52,9 +57,9 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
         steps=task.steps,
         steps_done=sum(step.state == "done" for step in task.steps),
         steps_total=len(task.steps),
-        standing=task.standing,
+        standing=shown_standing(task),
         waiting_on=task.waiting_on,
-        result=task.result,
+        result=shown_result(task),
         next_step=task.next_step,
         approvals=[
             _approval_view(link, inputs.reviews)
@@ -86,6 +91,26 @@ def task_detail(
             for event in events
         ],
     )
+
+
+def shown_standing(task: ExpertTask) -> str | None:
+    """The stored standing line; an open task with none shows the plain one
+    the keeper writes for it (the step in progress, or what it waits on). A
+    closed task has none."""
+    if task.standing or task.status not in OPEN_STATUSES:
+        return task.standing
+    return fallback_standing(task.steps, task.status, task.waiting_on)
+
+
+def shown_result(task: ExpertTask) -> ExpertTaskResult | None:
+    """The stored result; a finished task with no result line shows the plain
+    one ("Finished" and the files it saved), its counts kept."""
+    if task.status != ExpertTaskStatus.DONE:
+        return task.result
+    if task.result is not None and task.result.summary:
+        return task.result
+    result = task.result or ExpertTaskResult()
+    return result.model_copy(update={"summary": fallback_result(task.result)})
 
 
 def live_status(task: ExpertTask, chat: TaskChat | None) -> ExpertTaskStatus:
