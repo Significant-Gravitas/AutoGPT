@@ -1,0 +1,122 @@
+"""Saved chat rows for tests of tasks, shaped the way both engines save them.
+
+An assistant row carries its tool calls as ``{"id", "type": "function",
+"function": {"name", "arguments": <JSON string>}}``; the tool row answers by
+``tool_call_id`` with the tool's JSON (or the CLI's plain text for
+``TodoWrite`` in the SDK engine).
+"""
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from backend.copilot.model import ChatMessage
+
+BASE_TIME = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
+
+
+def at(sequence: int) -> datetime:
+    """A creation time that grows with the sequence, one second apart."""
+    return BASE_TIME + timedelta(seconds=sequence)
+
+
+def user_row(sequence: int, text: str, **metadata: Any) -> ChatMessage:
+    return ChatMessage(
+        id=f"msg-{sequence}",
+        role="user",
+        content=text,
+        sequence=sequence,
+        created_at=at(sequence),
+        metadata=metadata or None,
+    )
+
+
+def assistant_row(sequence: int, text: str = "", **metadata: Any) -> ChatMessage:
+    return ChatMessage(
+        id=f"msg-{sequence}",
+        role="assistant",
+        content=text,
+        sequence=sequence,
+        created_at=at(sequence),
+        metadata=metadata or None,
+    )
+
+
+def call_row(
+    sequence: int, call_id: str, name: str, args: dict[str, Any]
+) -> ChatMessage:
+    """An assistant row making one tool call."""
+    return ChatMessage(
+        id=f"msg-{sequence}",
+        role="assistant",
+        content="",
+        sequence=sequence,
+        created_at=at(sequence),
+        tool_calls=[
+            {
+                "id": call_id,
+                "type": "function",
+                "function": {"name": name, "arguments": json.dumps(args)},
+            }
+        ],
+    )
+
+
+def tool_row(sequence: int, call_id: str, result: dict[str, Any] | str) -> ChatMessage:
+    return ChatMessage(
+        id=f"msg-{sequence}",
+        role="tool",
+        content=result if isinstance(result, str) else json.dumps(result),
+        tool_call_id=call_id,
+        sequence=sequence,
+        created_at=at(sequence),
+    )
+
+
+def todos(*items: tuple[str, str]) -> dict[str, Any]:
+    """``TodoWrite`` arguments: ``(content, status)`` pairs."""
+    return {
+        "todos": [
+            {"content": content, "activeForm": content, "status": status}
+            for content, status in items
+        ]
+    }
+
+
+def todo_call(
+    sequence: int, call_id: str, *items: tuple[str, str]
+) -> list[ChatMessage]:
+    """A ``TodoWrite`` call and its (baseline) answer."""
+    return [
+        call_row(sequence, call_id, "TodoWrite", todos(*items)),
+        tool_row(
+            sequence + 1,
+            call_id,
+            {"type": "todo_write", "message": "Task list updated.", "todos": []},
+        ),
+    ]
+
+
+def held_result(
+    sequence: int,
+    *,
+    review_id: str,
+    tool_call_id: str,
+    outcome: str,
+    succeeded: bool | None = None,
+    tool_name: str = "send_email",
+) -> ChatMessage:
+    """The user row the gate writes when an answered approval resolves."""
+    held: dict[str, Any] = {
+        "review_id": review_id,
+        "tool_name": tool_name,
+        "tool_call_id": tool_call_id,
+        "outcome": outcome,
+    }
+    if succeeded is not None:
+        held["succeeded"] = succeeded
+    return user_row(
+        sequence,
+        f'<held_call_result tool="{tool_name}">ok</held_call_result>',
+        held_call=held,
+    )
