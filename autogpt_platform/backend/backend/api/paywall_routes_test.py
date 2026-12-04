@@ -113,6 +113,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/internal/platform-linking/user-links",
     "DELETE /api/internal/platform-linking/user-links/{link_id}",
     "POST /api/internal/platform-linking/user-tokens/{token}/confirm",
+    # A phone registers and leaves like a browser's Web Push subscription.
+    "DELETE /api/internal/push/devices",
+    "POST /api/internal/push/devices",
     "POST /api/internal/push/subscribe",
     "POST /api/internal/push/unsubscribe",
     "GET /api/internal/store/profile",

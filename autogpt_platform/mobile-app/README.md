@@ -19,12 +19,13 @@ An Expo Router app for iOS and Android that talks to the same web app and backen
 - **Team:** the experts you have hired; tap one to chat. Create a new expert from the header, or hire one from the Marketplace. Long-press an expert here, or tap the gear in their chat panel, to manage them: name and instructions, weekly budget, approval mode (when that is turned on for your account), Reset (back to how they were the day you hired or created them) and Fire.
 - **Marketplace:** "Hire an expert" shows your team first, with an open seat for each area nobody covers, then the experts grouped by area (uncovered areas first) and a search by job or name; hire with the + on a row or from an expert's page (their area, first skills and all skills), and the new expert says hello in their first chat.
 - **Settings:** a native screen reached from your avatar at the bottom of the drawer: your account, your plan (read only), appearance, help and legal links, sign out and delete account. Notifications sets the email briefing, alerts and your time zone (with an offer to use the phone's). Memory shows what Otto knows about your work and its recent memories; forget one, or erase all. "Share usage data" turns usage analytics on or off.
+- **Push:** on a phone, a notification when a reply is ready or something waits on your approval; tapping it opens what it is about. Once you send the first message of a new chat, a sheet says what push is for before the phone asks; it shows only once. Settings → Notifications has a Push group: turn push on or off for this phone, and choose whether the lock screen shows what a message says. If the phone's settings block notifications, the group says so and opens them.
 - **Usage analytics:** Home asks once whether you'll share usage data, and nothing goes to PostHog until you allow it. A build without `EXPO_PUBLIC_POSTHOG_KEY` never asks.
 - **Themes:** light and dark, following the phone's setting.
 
 ## What it does not do
 
-Sign-up, onboarding, buying or changing a plan, adding credits, Apple sign-in on Android, push notifications, choosing a model, pausing a single routine, uploading or generating an expert's picture, and deleting or uploading files from the Files page.
+Sign-up, onboarding, buying or changing a plan, adding credits, Apple sign-in on Android, choosing a model, pausing a single routine, uploading or generating an expert's picture, and deleting or uploading files from the Files page.
 
 ## Run it
 
@@ -66,6 +67,20 @@ Apple's or Google's own sheet, or Microsoft's sign-in page in the browser sheet,
 Sign-ins open in the phone's own browser sheet (never a WebView, which Google refuses) and come back to `autogpt-app://integrations/oauth`. That needs a web app whose `/auth/integrations/oauth_callback` and `/auth/integrations/mcp_callback` routes send sign-ins started from the app back to it; with an older web app the sheet stays on its own page until you close it. Keys, logins and MCP tokens need no web change.
 
 On iOS the system asks before every sign-in whether the app may use the web app's domain; that prompt can't be changed. On Android, Expo Go can't receive these links, so test sign-ins in a development build (`npx expo run:android`). A sign-in on a physical phone comes back to the web app's address, so `localhost` only works on a simulator.
+
+### Push setup
+
+Push needs a development or store build on a real phone. A simulator gets no push token, so the app shows no push settings there.
+
+- **iOS:** run `eas credentials` and add an APNs key for the app.
+- **Android (not done yet, required):** Android push goes through Firebase, and the repo has no Firebase setup. Until someone does these steps, push works on iOS only: on Android the app hides the push sheet and the Push group, and never asks for permission. They appear once `googleServicesFile` is set.
+  1. Create or pick the Firebase project for `co.agpt.autogpt.app` and download its `google-services.json`.
+  2. Add `"googleServicesFile": "./google-services.json"` under `expo.android` in `app.json`. Don't add it before the file exists: a path to a missing file breaks Android builds.
+  3. Get the file to EAS builds. The two usual ways are to commit it next to `app.json`, or to upload it as a file environment variable in EAS and point `googleServicesFile` at that variable (which then means an `app.config` file, since `app.json` can't read variables). Check Expo's guide at https://docs.expo.dev/push-notifications/fcm-credentials/ before choosing.
+  4. Upload the project's FCM v1 service account key in the Expo dashboard, under the project's credentials.
+- **Backend:** set `EXPO_PUSH_ACCESS_TOKEN`. Without it the backend sends nothing.
+
+The newest registration owns a phone's token, so the app registers again each time it opens. That way the account signed in on the phone in hand gets its pushes.
 
 ## Environment
 

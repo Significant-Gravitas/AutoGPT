@@ -668,13 +668,14 @@ async def get_private_submission_media(
     user: autogpt_libs.auth.User = Security(autogpt_libs.auth.requires_user),
 ) -> fastapi.Response:
     """
-    Serve a user's private media to them, to members of an organization they
-    share, and to admins. Anyone else gets a 404, as if it did not exist.
+    Serve a user's private media to them, to admins, and to members of an
+    organization whose own submission shows this file. Anyone else gets a 404,
+    as if it did not exist.
     """
     content_type = local_media.content_type_for_filename(filename)
     if content_type is None:
         raise NotFoundError("Media not found")
-    if not await submission_media.can_read(user, owner_user_id):
+    if not await submission_media.can_read(user, owner_user_id, media_type, filename):
         raise NotFoundError("Media not found")
     try:
         metadata = await submission_media.metadata(owner_user_id, media_type, filename)

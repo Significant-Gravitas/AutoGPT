@@ -1136,6 +1136,7 @@ async def mark_session_completed(
     error_code: str | None = None,
     skip_error_publish: bool = False,
     turn_id: str = "",
+    turn_origin: str | None = None,
 ) -> bool:
     """Mark a session as completed, then publish StreamFinish.
 
@@ -1161,6 +1162,8 @@ async def mark_session_completed(
             published to the stream (e.g. via stream_and_publish).
         turn_id: The finishing turn. When given, a session whose meta already
             belongs to a later turn is left alone.
+        turn_origin: What started the turn, passed on with the completion
+            notification so a phone push can skip turns nobody sent.
 
     Returns:
         True if session was newly marked completed, False if already completed/failed
@@ -1334,6 +1337,8 @@ async def mark_session_completed(
                             event="session_completed",
                             session_id=session_id,
                             status=status,
+                            cancelled=error_message == CANCELLED_MESSAGE,
+                            turn_origin=turn_origin,
                         ),
                     )
                 )
