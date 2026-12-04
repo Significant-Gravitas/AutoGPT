@@ -36,7 +36,6 @@ export function useLibraryUploadAgentDialog(options?: {
           const graph = data as GraphModel;
           window.location.href = getBuilderHref({
             graphId: graph.id,
-            graphVersion: graph.version,
             organizationId: graph.organization_id ?? null,
             teamId: graph.team_id ?? null,
           });
