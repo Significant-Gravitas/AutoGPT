@@ -1896,6 +1896,9 @@ model ExpertTaskLink {
 model ExpertTaskEvent {
   id        String     @id @default(uuid())
   createdAt DateTime   @default(now())
+  // Write order: events of one write share a timestamp, and a task's writes
+  // are serialized by its version, so this orders a task's events exactly.
+  seq       Int        @default(autoincrement())
   taskId    String
   Task      ExpertTask @relation(fields: [taskId], references: [id], onDelete: Cascade)
   // Soft: the task's owner, for per-user reads without a join.

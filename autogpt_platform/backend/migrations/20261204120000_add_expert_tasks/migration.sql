@@ -57,6 +57,7 @@ CREATE TABLE "ExpertTaskLink" (
 CREATE TABLE "ExpertTaskEvent" (
     "id" TEXT NOT NULL,
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "seq" SERIAL NOT NULL,
     "taskId" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
     "kind" TEXT NOT NULL,
