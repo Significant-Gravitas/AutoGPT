@@ -143,26 +143,35 @@ task whose chat is archived.
 
 `NotificationType.TASK_UPDATE` (templates `task_update.*`, product stream) is
 one email from Otto when tasks need the person or have a result, never for
-progress. It follows the Alerts switch, the daily cap on product email and the
-unsubscribe link, as the Alert does.
+progress. It follows the Alerts switch and the unsubscribe link, as the Alert
+does, and it shares the daily limit on product email with its siblings: an
+email the limit drops is not sent later, and its tasks stay on Home.
 
 - **When.** The scheduler job `send_due_task_updates` runs every
-  `TASK_EMAIL_CHECK_INTERVAL_SECS` (5 minutes), finds the accounts with a due
-  task and hands each to the notification work queue
-  (`PassWorkKind.TASK_UPDATE`). A task is due when it is `NEEDS_YOU`, or
-  `DONE` with a result not yet seen on Home, in a chat that is not archived,
-  unchanged for `TASK_EMAIL_QUIET_SECS` (10 minutes) and changed within
-  `TASK_EMAIL_LOOKBACK_HOURS` (48). Nothing is sent while tasks are off for the
+  `TASK_EMAIL_CHECK_INTERVAL_SECS` (5 minutes). While neither `expert-tasks`
+  nor `expert-tasks-test` may exist in PostHog and `FORCE_FLAG_EXPERT_TASKS`
+  is not set, it returns without a query. Otherwise it hands each due account
+  to the notification work queue (`PassWorkKind.TASK_UPDATE`).
+- **Which tasks.** A candidate is `NEEDS_YOU`, or `DONE` with a result not
+  seen on Home since it came, in a chat that is not archived, not skipped on
+  Home since it entered its state, entered within `TASK_EMAIL_LOOKBACK_HOURS`
+  (48). A state is entered at the task's latest `status_changed` event, or its
+  creation; a skip, a seen mark or any other write does not move it.
+- **Per account.** An account is due once its newest candidate entered its
+  state `TASK_EMAIL_QUIET_SECS` (10 minutes) ago, or its oldest one has waited
+  `TASK_EMAIL_MAX_WAIT_SECS` (30 minutes) past that; every candidate of the
+  account then goes in one email. Nothing is sent while tasks are off for the
   account, or while the person wrote in one of their chats within
   `TASK_EMAIL_ACTIVE_SECS` (10 minutes).
 - **Once per state.** The state is the status plus what the task waits on, or
   plus the result's summary, fingerprinted in the query
-  (`backend/data/expert_task_emails.py`). An `email_sent` event with that key
-  is written under a lock on the task rows before the email is queued. A state
-  is told about once each time the task enters it: an `email_sent` counts
-  until the task's next `status_changed` event, so a changed state, or the
-  same question asked again after an answer, is told about again. A failed
-  publish loses that email rather than risk a second one.
+  (`backend/data/expert_task_emails.py`). Before the email is queued the tasks
+  are locked and read again, and an `email_sent` event is written only for a
+  state that is still the task's current one and still due; the email is built
+  from what that read returns. A state is told about once each time the task
+  enters it, so a changed state, or the same question asked again after an
+  answer, is told about again. A failed publish loses that email rather than
+  risk a second one.
 - **What it says.** Tasks that need the person first, then results, oldest
   first within each; at most `TASK_EMAIL_MAX_TASKS` (5) are listed and the rest
   counted. With one task the button opens its chat at its card; with several,
@@ -172,10 +181,15 @@ unsubscribe link, as the Alert does.
   `task-<task id>` as its element id.
 - **Chat approvals.** With tasks on, the chat's awaiting-review alert leaves
   out approvals an open task holds (`find_task_by_link`). The keeper links an
-  approval after the alert was raised, so the alert engine re-derives each chat
-  alert right before an alert email goes out. With tasks off the alert is as it
-  was.
+  approval after the alert was raised, so the alert engine and the Briefing
+  re-derive each chat alert among their conditions first
+  (`review_alerts.sync_chat_review_alert`, which resolves the alert or
+  refreshes its count and never raises it anew). The keeper should call the
+  same function, through the DatabaseManager (`sync_chat_review_alert`), at
+  the end of `keeper._keep` once a turn's approvals are linked. With tasks off
+  the alert is as it was.
 - **Previews.** `task-update-needs-you`, `task-update-ready-with-file` and
   `task-update-three-at-once` in `backend/notifications/design_system_fixtures.py`.
-- **Analytics.** `task_update_runner.on_task_email_queued` runs once per email
-  with the tasks it covers: the place for `expert_task_email_sent`.
+- **Analytics.** `task_update_runner.on_task_email_sent` runs in the consumer
+  once a task email has really been sent, with the ids of every task it told
+  about (`TaskUpdateData.task_ids`): the place for `expert_task_email_sent`.

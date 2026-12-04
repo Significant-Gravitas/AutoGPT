@@ -26,7 +26,7 @@
 {% if copy.files_line(first) %}{% call ui.para() %}{{ copy.files_line(first) }}{% endcall %}{% endif %}
 {{ ui.cta(copy.action(first), first.url) }}
 {% else %}
-{% call ui.para() %}Hi {{ first_name | default('there', true) }}, in this order:{% endcall %}
+{% call ui.para() %}Hi {{ first_name | default('there', true) }}, {{ copy.intro_line() }}{% endcall %}
         <tr><td style="padding:18px 0 0;">
           <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFF">
             {%- for t in tasks %}

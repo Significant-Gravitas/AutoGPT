@@ -62,6 +62,14 @@
 {%- endif -%}
 {%- endmacro -%}
 
+{#- What a list of several tasks holds, before the list. -#}
+{%- macro intro_line() -%}
+{%- if needs_count and ready_count -%}here's what needs you and what's ready, most urgent first:
+{%- elif needs_count -%}here's what needs you, most urgent first:
+{%- else -%}here's what's ready:
+{%- endif -%}
+{%- endmacro -%}
+
 {%- macro more_line() -%}
 {%- if more_count -%}And {{ more_count }} more on Home.{%- endif -%}
 {%- endmacro -%}

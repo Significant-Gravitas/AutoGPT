@@ -21,7 +21,7 @@ The result: {{ first.summary }}
 
 {{ copy.action(first) }}: {{ first.url }}
 {% else %}
-Hi {{ first_name | default('there', true) }}, in this order:
+Hi {{ first_name | default('there', true) }}, {{ copy.intro_line() }}
 
 {% for t in tasks %}
 {{ loop.index }}. {{ copy.heading(t) }}

@@ -126,3 +126,24 @@ def test_words_from_the_record_are_escaped():
     assert "<b>Plan</b>" not in email.html
     assert "&lt;b&gt;Plan&lt;/b&gt; &amp; go" in email.html
     assert email.subject == "Max needs you: <b>Plan</b> & go"
+
+
+@pytest.mark.parametrize(
+    "kinds, intro",
+    [
+        (
+            ["needs_you", "ready"],
+            "Hi Sam, here's what needs you and what's ready, most urgent first:",
+        ),
+        (["needs_you", "needs_you"], "Hi Sam, here's what needs you, most urgent first:"),
+        (["ready", "ready"], "Hi Sam, here's what's ready:"),
+    ],
+)
+def test_several_tasks_are_introduced_by_what_they_are(kinds, intro):
+    email = _render(
+        TaskUpdateData(tasks=[_task(kind=kind, title=f"T{i}") for i, kind in enumerate(kinds)])
+    )
+
+    assert intro in email.text
+    assert intro in email.html
+    assert "in this order" not in email.text
