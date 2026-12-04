@@ -95,3 +95,46 @@ Processes without Prisma (the copilot executor) call them through
 `db_accessors.expert_tasks_db()`, which uses the database manager without
 retries. A chat without a task has no rows and the chat's own reads and writes
 never touch these tables.
+
+## What starts a task
+
+`backend/copilot/tasks/signals.py` finds the signals in a chat's saved rows
+after a turn (the SDK engine's `TodoWrite` never runs our tool, so the rows are
+the one place every signal shows up). A signal is a tool call with a saved,
+non-error answer: `TodoWrite`; `schedule_routine` switching a routine on or
+`schedule_followup` creating a schedule; an approval card, an open question or
+a sign-in the expert waits on; `handoff_to_expert` or `delegate_to_expert`.
+`backend/copilot/tasks/start.py` acts on them:
+
+- A chat with an open task ties the signal's link to that task; a new task
+  starts only when none in the chat is open. "Done" never starts one.
+- A task keeps the newest message the person typed at or before the signal,
+  and its first title is the first to-do item, else that message, trimmed.
+- A handoff starts the task in the child chat, keyed `handoff:<from chat>`, so
+  whichever chat's keeper sees it first creates it and the other finds it. A
+  delegation keeps the task in the asking chat, linked to the child chat; a
+  delegated thread or subtask starts no task of its own.
+- Starter tasks and "track this chat" are explicit calls in
+  `backend/copilot/tasks/starter.py` (`start_starter_task`, `track_chat`).
+
+With tasks on, the system prompt gains `TASK_NOTES` (both engines; off, the
+prompt is unchanged) and a plain Otto chat may use `handoff_to_expert`, which
+now has its own tool group (`handoff`). Otto's handoffs record
+`handed_off_from_expert_id = "otto"`, so the receiving chat reads as handed
+over: its questions reach Home and Otto cannot poll it.
+
+## The keeper
+
+`keep_tasks_after_turn(TurnEnd)` in `backend/copilot/tasks/keeper.py` is
+registered in `processor._run_turn` right after the turn is marked done and
+runs once the turn has left the executor. It reads at most 300 rows after the
+chat's reading point (a chat with no task only lets this turn's rows start
+one), acts on signals, then per open task runs level 1 (`level1.py`, from the
+facts in `facts.py`) and writes once with the version check. A lost write is
+read again once; a run that a newer one has read past gives up. Rows already
+read never count twice, so a run that fires twice changes nothing the second
+time. Levels 2 and 3 are seams in `keeper.py` that change nothing yet.
+
+An expert reset cancels the open tasks of the chats it archives
+(`reset._cancel_tasks`, best effort, tasks on only); the keeper also cancels a
+task whose chat is archived.
