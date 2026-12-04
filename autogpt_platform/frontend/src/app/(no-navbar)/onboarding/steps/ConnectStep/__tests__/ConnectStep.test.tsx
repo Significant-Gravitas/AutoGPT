@@ -197,8 +197,7 @@ function connectionListsSettled() {
       queryKey: getGetV2ListChatConnectionsQueryKey(),
     }) ?? [];
   return (
-    lists.length > 0 &&
-    lists.every((list) => list.state.fetchStatus === "idle")
+    lists.length > 0 && lists.every((list) => list.state.fetchStatus === "idle")
   );
 }
 
