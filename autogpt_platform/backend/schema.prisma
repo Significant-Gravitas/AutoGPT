@@ -1573,6 +1573,12 @@ model Expert {
   SourceTemplate   Expert?  @relation("ExpertFromTemplate", fields: [sourceTemplateId], references: [id])
   HiredCopies      Expert[] @relation("ExpertFromTemplate")
 
+  // Template-only, written by every catalog publish and never copied to a
+  // hire: a draft shows only to staff (the `expert-drafts` flag), and an access
+  // flag shows the template only to users that PostHog flag is on for.
+  isDraft    Boolean @default(false)
+  accessFlag String?
+
   isArchived Boolean @default(false)
 
   // Weekly credit guardrail: null = platform default from config.

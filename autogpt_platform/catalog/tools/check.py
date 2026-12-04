@@ -50,12 +50,16 @@ EXPERT_FIELDS = {
     "bio", "identity", "voice_preferences", "voice_samples", "boundaries",
     "day_one", "preloads", "routines", "skills",
 }
+OPTIONAL_EXPERT_FIELDS = {"status", "access_flag"}
+EXPERT_STATUSES = ("live", "draft")
 ROUTINE_FIELDS = {"key", "title", "prompt", "crons", "asks", "session_mode"}
 
 _FRONTMATTER_RE = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.DOTALL)
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+# The characters PostHog allows in a feature flag key.
+_FLAG_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
 # A markdown link that climbs out of the directory it is written in. Fine
 # when it lands on another file of the same package (upstream layouts put
 # references/ beside tools/ and link across), an error when it leaves the
@@ -246,11 +250,18 @@ def _check_expert(
     label: str, stem: str, data: dict, slugs: set[str], errors: list[str]
 ) -> None:
     missing = sorted(EXPERT_FIELDS - set(data))
-    extra = sorted(str(k) for k in set(data) - EXPERT_FIELDS)
+    extra = sorted(str(k) for k in set(data) - EXPERT_FIELDS - OPTIONAL_EXPERT_FIELDS)
     if missing:
         errors.append(f"{label}: missing fields {missing}")
     if extra:
         errors.append(f"{label}: unknown fields {extra}")
+    if "status" in data and data["status"] not in EXPERT_STATUSES:
+        errors.append(f"{label}: status must be one of {list(EXPERT_STATUSES)}")
+    access_flag = data.get("access_flag")
+    if access_flag is not None and not (
+        isinstance(access_flag, str) and _FLAG_KEY_RE.fullmatch(access_flag)
+    ):
+        errors.append(f"{label}: access_flag must be a PostHog flag key or null")
 
     key = data.get("key")
     if not isinstance(key, str) or not _KEY_RE.match(key):
