@@ -8,13 +8,13 @@ setup_test_user, and setup_admin_user are defined in the parent conftest.py
 import asyncio
 import pickle
 import uuid
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from prisma.enums import SubscriptionTier
 from pytest_snapshot.plugin import Snapshot
 
-from backend.api.features import oauth_registration
+from backend.api.features import oauth_client_metadata, oauth_registration
 from backend.api.utils.rate_limit import RateLimiter
 from backend.copilot.rate_limit import is_user_paywalled as _REAL_IS_USER_PAYWALLED
 from backend.data.pro_activation import UsageActivationState
@@ -76,15 +76,27 @@ class _RunsInProcess:
 def fresh_registration_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     """OAuth client registrations count per address for an hour; limits of the
     test's own keep reruns from reaching the cap."""
+    _fresh_limiters(monkeypatch, oauth_registration, "_per_ip_limiter")
+
+
+@pytest.fixture
+def fresh_metadata_document_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """New metadata-document clients count per user for an hour, likewise."""
+    _fresh_limiters(monkeypatch, oauth_client_metadata, "_per_user_limiter")
+
+
+def _fresh_limiters(
+    monkeypatch: pytest.MonkeyPatch, module: ModuleType, per_caller: str
+) -> None:
     run = uuid.uuid4().hex
-    for name in ("_per_ip_limiter", "_overall_limiter"):
-        limiter: RateLimiter = getattr(oauth_registration, name)
+    for name in (per_caller, "_overall_limiter"):
+        limiter: RateLimiter = getattr(module, name)
         fresh = RateLimiter(
             f"{limiter.name}:test:{run}",
             max_requests=limiter.max_requests,
             window_seconds=limiter.window_seconds,
         )
-        monkeypatch.setattr(oauth_registration, name, fresh)
+        monkeypatch.setattr(module, name, fresh)
 
 
 @pytest.fixture

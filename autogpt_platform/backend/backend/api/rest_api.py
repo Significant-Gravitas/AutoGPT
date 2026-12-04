@@ -12,7 +12,7 @@ from autogpt_libs.auth import add_auth_responses_to_openapi
 from autogpt_libs.auth import verify_settings as verify_auth_settings
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
-from mcp.shared.auth import OAuthMetadata, ProtectedResourceMetadata
+from mcp.shared.auth import ProtectedResourceMetadata
 
 import backend.api.features.account_deletion.routes as account_deletion_routes
 import backend.api.features.admin.access_block_admin_routes
@@ -23,6 +23,7 @@ import backend.api.features.admin.diagnostics_admin_routes
 import backend.api.features.admin.execution_analytics_routes
 import backend.api.features.admin.impersonation_admin_routes
 import backend.api.features.admin.memory_admin_routes
+import backend.api.features.admin.oauth_admin_routes
 import backend.api.features.admin.platform_cost_routes
 import backend.api.features.admin.rate_limit_admin_routes
 import backend.api.features.admin.store_admin_routes
@@ -127,6 +128,7 @@ from .features.integrations.router import router as integrations_router
 from .features.integrations.sign_in_connection import sign_in_connection_router
 from .features.oauth_metadata import (
     WELL_KNOWN_AUTHORIZATION_SERVER_PATH,
+    AuthorizationServerMetadata,
     authorization_server_metadata,
 )
 from .features.oauth_registration import register_client
@@ -513,6 +515,11 @@ app.include_router(
     prefix="/api",
 )
 app.include_router(
+    backend.api.features.admin.oauth_admin_routes.router,
+    tags=["v2", "admin"],
+    prefix="/api/oauth",
+)
+app.include_router(
     backend.api.features.admin.user_admin_routes.router,
     tags=["admin"],
     prefix="/api",
@@ -709,7 +716,7 @@ async def mcp_protected_resource_metadata() -> ProtectedResourceMetadata:
     # Absent members are left out: Claude Code rejects a null URL.
     response_model_exclude_none=True,
 )
-async def oauth_authorization_server_metadata() -> OAuthMetadata:
+async def oauth_authorization_server_metadata() -> AuthorizationServerMetadata:
     """RFC 8414 discovery for the OAuth provider, at the issuer the MCP
     server's resource metadata names."""
     return authorization_server_metadata(
