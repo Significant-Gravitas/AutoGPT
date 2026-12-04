@@ -45,7 +45,7 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
   return (
     <div>
       <header className="mb-3.5 flex flex-wrap items-end justify-between gap-x-3.5 gap-y-3 px-0.5">
-        <div className="min-w-0 flex-1 basis-56">
+        <div className="min-w-0 flex-1 basis-48">
           <Text
             id={headingId}
             tabIndex={-1}
@@ -131,7 +131,8 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
         isOpen={sheets.isScheduledOpen}
         onOpenChange={sheets.setIsScheduledOpen}
         title="Always on"
-        description="Repeating tasks. One row each, however often they run."
+        description="Repeating tasks, with when each runs next"
+        note="Repeating tasks. One row each, however often they run."
         empty="Nothing repeats yet."
         rows={view.scheduled}
         onOpenRow={callbacks.onOpenScheduledTask}

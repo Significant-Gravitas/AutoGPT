@@ -23,6 +23,8 @@ interface Props<T extends Row> {
   title: string;
   /** Read to screen readers when the sheet opens. */
   description: string;
+  /** Shown under the title when the list needs saying what it is. */
+  note?: string;
   /** Said when the list is empty. */
   empty: string;
   rows: T[];
@@ -37,6 +39,7 @@ export function TaskListSheet<T extends Row>({
   title,
   description,
   empty,
+  note,
   rows,
   onOpenRow,
 }: Props<T>) {
@@ -53,7 +56,9 @@ export function TaskListSheet<T extends Row>({
       >
         <div className="pr-8">
           <SheetTitle>{title}</SheetTitle>
-          <SheetDescription className="sr-only">{description}</SheetDescription>
+          <SheetDescription className={note ? undefined : "sr-only"}>
+            {note ?? description}
+          </SheetDescription>
         </div>
         <div className="-mx-2 flex min-h-0 flex-1 flex-col divide-y divide-separator overflow-y-auto px-1">
           {rows.length ? (

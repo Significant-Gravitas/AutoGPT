@@ -8,7 +8,8 @@ import { EmptySession } from "@/app/(platform)/copilot/components/EmptySession/E
 import { server } from "@/mocks/mock-server";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { makeDashboard } from "./heldItems";
-import { homeFeed, idea, serveFeeds } from "./taskFeed";
+import { homeFeed, idea } from "../components/HomeTasksFeed/__fixtures__/feeds";
+import { serveFeeds } from "./taskFeed";
 
 const flags = vi.hoisted(() => ({ tasks: false }));
 

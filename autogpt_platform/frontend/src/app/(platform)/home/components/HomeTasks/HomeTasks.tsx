@@ -28,7 +28,7 @@ export function HomeTasks({
   return (
     <section
       aria-label="Your tasks"
-      className="@container relative px-4 pt-6 pb-8 text-left sm:px-6"
+      className="@container relative px-4 pt-6 pb-8 text-left sm:px-5"
     >
       <div className="relative mx-auto w-full max-w-[60rem]">
         {status === "loading" ? (

@@ -5,16 +5,15 @@ import { renderTasksFeed } from "./renderTasksFeed";
 import {
   NOW,
   approvalsCard,
-  capturePosts,
   emailPart,
   frankie,
   homeFeed,
   max,
   member,
   remy,
-  serveFeeds,
   taskView,
-} from "./taskFeed";
+} from "../components/HomeTasksFeed/__fixtures__/feeds";
+import { capturePosts, serveFeeds } from "./taskFeed";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),

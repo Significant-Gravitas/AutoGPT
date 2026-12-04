@@ -54,8 +54,7 @@ export function toApprovalsView(parts: ApprovalPart[], expertName: string) {
           sections: [
             {
               title: `What ${expertName} will ${verbLower}`,
-              meta: headlineText(single.item),
-              paragraphs: paragraphsOf(single.long),
+              ...previewOf(read[0].part, single),
             },
           ],
         }
@@ -83,12 +82,13 @@ function toPart(
     read?.item.headline.object ||
     part.headline ||
     `Item ${index + 1}`;
-  const other = read?.short.find((field) => field.text !== title)?.text;
+  // What every part shares is in the card's facts, so a row's second line
+  // is the next thing that differs, else how its text opens.
   const opening = read ? paragraphsOf(read.long)[0] : undefined;
   return {
     id: part.review_id,
     title,
-    subtitle: telling[1]?.text ?? other ?? opening,
+    subtitle: telling[1]?.text ?? opening,
     preview: previewOf(part, read),
   };
 }

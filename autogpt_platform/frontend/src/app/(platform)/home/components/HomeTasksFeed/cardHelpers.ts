@@ -33,8 +33,11 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
   switch (card.kind) {
     case "approvals": {
       const view = toApprovalsView(card.approvals ?? [], expert.name);
+      const parts = view.group.parts.length;
       return {
         ...base,
+        // A short step label, as the prototype's "10 emails".
+        label: parts > 1 ? `${parts} ${view.group.noun.many}` : base.label,
         approvals: view.group,
         facts: [...view.facts, ...(base.facts ?? [])],
         note: view.note,

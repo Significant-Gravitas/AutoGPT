@@ -10,6 +10,10 @@ import { TEAM_CELL_CLASS, TeamMemberButton } from "./TeamMemberButton";
 import { useTeamScroll } from "./useTeamScroll";
 
 const ROOM_FOR_ADD = 6;
+// From 580 px of Home the row shares the width, up to a cell's natural
+// size, so two teammates sit left and six fill the row.
+const CELL_ITEM_CLASS =
+  "flex min-w-0 shrink-0 @min-[580px]:max-w-40 @min-[580px]:min-w-24 @min-[580px]:flex-1 @min-[580px]:basis-0";
 
 interface Props {
   team: HomeTeamMemberView[];
@@ -33,13 +37,10 @@ export function TeamRow({ team, onOpenMember }: Props) {
       <div className="relative -mx-2 mt-1">
         <ul
           ref={scroll.ref}
-          className="flex snap-x gap-0.5 overflow-x-auto pb-1 @min-[580px]:grid @min-[580px]:grid-cols-[repeat(auto-fit,minmax(6rem,1fr))] @min-[580px]:overflow-visible"
+          className="flex snap-x gap-0.5 overflow-x-auto pb-1 @min-[580px]:flex-wrap @min-[580px]:overflow-visible"
         >
           {sortTeam(team).map((member) => (
-            <li
-              key={expertKey(member.expert)}
-              className="flex min-w-0 shrink-0"
-            >
+            <li key={expertKey(member.expert)} className={CELL_ITEM_CLASS}>
               <TeamMemberButton
                 member={member}
                 onOpen={() => onOpenMember(member.expert)}
@@ -47,7 +48,7 @@ export function TeamRow({ team, onOpenMember }: Props) {
             </li>
           ))}
           {team.length < ROOM_FOR_ADD ? (
-            <li className="flex min-w-0 shrink-0">
+            <li className={CELL_ITEM_CLASS}>
               <NextLink href="/team" className={TEAM_CELL_CLASS}>
                 <span className="mb-1.5 grid size-11 place-items-center rounded-full border border-dashed border-border-strong">
                   <Icon

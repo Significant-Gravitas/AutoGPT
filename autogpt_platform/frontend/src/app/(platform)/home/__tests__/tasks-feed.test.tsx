@@ -9,7 +9,6 @@ import {
   NOW,
   approvalsCard,
   askCard,
-  capturePosts,
   emailPart,
   frankie,
   homeFeed,
@@ -17,9 +16,9 @@ import {
   max,
   member,
   remy,
-  serveFeeds,
   taskView,
-} from "./taskFeed";
+} from "../components/HomeTasksFeed/__fixtures__/feeds";
+import { capturePosts, serveFeeds } from "./taskFeed";
 
 const push = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({
