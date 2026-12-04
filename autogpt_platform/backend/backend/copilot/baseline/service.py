@@ -1,4 +1,4 @@
-"""Baseline LLM fallback â€” OpenAI-compatible streaming with tool calling.
+"""Baseline LLM fallback — OpenAI-compatible streaming with tool calling.
 
 Used when ``CHAT_USE_CLAUDE_AGENT_SDK=false``, e.g. as a fallback when the
 Claude Agent SDK / Anthropic API is unavailable.  Routes through any
@@ -274,7 +274,7 @@ def _pause_counted_box(sandbox: Any, session_id: str, expert_id: str | None) -> 
 # so the model is forced to produce text and always finishes naturally.
 _LAST_ITERATION_HINT = (
     "You have reached the tool-call budget for this turn. Do not call any "
-    "more tools â€” produce a final text response summarizing what you did, "
+    "more tools — produce a final text response summarizing what you did, "
     "what remains, and how the user can continue the work in the next turn."
 )
 
@@ -289,7 +289,7 @@ def _silent_finish_fallback_events(
     """Wrap a fallback notice (or ``None``) into the matching wire events.
 
     Shared by the budget-exhausted and natural-finish-empty branches so the
-    event sequencing stays identical â€” only the message text differs.
+    event sequencing stays identical — only the message text differs.
     """
     if notice is None:
         return [], ""
@@ -306,7 +306,7 @@ def _budget_exhausted_notice_text(terminal_round_text: str) -> str | None:
     """Return the fallback notice when a budget-exhausted turn produced no
     visible text, or ``None`` when the model already summarised itself.
 
-    ``terminal_round_text`` is the text added by the *final* round only â€”
+    ``terminal_round_text`` is the text added by the *final* round only —
     earlier-round chatter shouldn't mask a silent final round.
     """
     if terminal_round_text.strip():
@@ -383,11 +383,11 @@ def _extract_usage_cost(usage: CompletionUsage) -> float | None:
     object when the request body includes ``usage: {"include": True}``.
     The OpenAI SDK's typed ``CompletionUsage`` does not declare it, so we
     read it off ``model_extra`` (the pydantic v2 container for extras) to
-    keep the access fully typed â€” no ``getattr``.
+    keep the access fully typed — no ``getattr``.
 
     Returns ``None`` when the field is absent, explicitly null,
     non-numeric, non-finite, or negative. Invalid values (including
-    present-but-null) are logged here â€” they indicate a provider bug
+    present-but-null) are logged here — they indicate a provider bug
     worth chasing; plain absences are silent so the caller can dedupe
     the "missing cost" warning per stream.
     """
@@ -515,7 +515,7 @@ async def _resolve_baseline_model(
     """Pick the model for the baseline path based on the per-request tier.
 
     Delegates to :func:`copilot.model_router.resolve_model_route` so the
-    ``(fast, tier)`` cell resolves LD â†’ registry cell â†’ env.  ``None`` tier
+    ``(fast, tier)`` cell resolves LD → registry cell → env.  ``None`` tier
     maps to ``"standard"``.  The routing source rides along so persisted
     assistant messages can be stamped for product-intelligence segmentation.
     """
@@ -532,7 +532,7 @@ class _BaselineStreamState:
     """
 
     model: str = ""
-    # Which routing layer picked ``model`` â€” stamped onto persisted assistant
+    # Which routing layer picked ``model`` — stamped onto persisted assistant
     # messages for product-intelligence segmentation. The baseline path only
     # ever produces "ld" | "catalog" | "env" ("fallback" is SDK-only, marking
     # a CLI 529-overload swap); typed as the shared RoutingSource superset.
@@ -558,7 +558,7 @@ class _BaselineStreamState:
     pending_events: asyncio.Queue[StreamBaseResponse | None] = field(
         default_factory=asyncio.Queue
     )
-    # Mirror of every event put on ``pending_events`` â€” kept for unit tests that
+    # Mirror of every event put on ``pending_events`` — kept for unit tests that
     # inspect post-hoc what was emitted.  Not consumed by production code.
     emitted_events: list[StreamBaseResponse] = field(default_factory=list)
     assistant_text: str = ""
@@ -579,7 +579,7 @@ class _BaselineStreamState:
     # generate one warning per streaming call.
     cost_missing_logged: bool = False
     thinking_stripper: _ThinkingStripper = field(default_factory=_ThinkingStripper)
-    # MUTATE in place only â€” ``__post_init__`` hands this list reference to
+    # MUTATE in place only — ``__post_init__`` hands this list reference to
     # ``BaselineReasoningEmitter`` so reasoning rows can be appended as
     # deltas stream in.  Reassigning (``state.session_messages = [...]``)
     # would silently detach the emitter from the new list.
@@ -594,7 +594,7 @@ class _BaselineStreamState:
     _flushed_assistant_text_len: int = 0
     # Memoised system-message dict with cache_control applied.  The system
     # prompt is static within a session, so we build it once on the first
-    # LLM round and reuse the same dict on subsequent rounds â€” avoiding
+    # LLM round and reuse the same dict on subsequent rounds — avoiding
     # an O(N) dict-copy of the growing ``messages`` list on every tool-call
     # iteration.  ``None`` means "not yet computed" (or the first message
     # wasn't a system role, so no marking applies).
@@ -605,7 +605,7 @@ class _BaselineStreamState:
 
     def __post_init__(self) -> None:
         # Wire the reasoning emitter to ``session_messages`` so it can
-        # append ``role="reasoning"`` rows as reasoning streams in â€” the
+        # append ``role="reasoning"`` rows as reasoning streams in — the
         # frontend's ``convertChatSessionToUiMessages`` relies on these
         # rows to render the Reasoning collapse after the AI SDK's
         # stream-end hydrate swaps in the DB-backed message list.
@@ -627,7 +627,7 @@ async def _refresh_follow_up_warm_context(
     """Fill in warm context on a follow-up user turn (SECRT-2378).
 
     Returns the refreshed block, or ``warm_ctx`` UNCHANGED whenever the
-    refresh yields nothing â€” fall back, never overwrite. Called after the
+    refresh yields nothing — fall back, never overwrite. Called after the
     pending fold, so the query is the combined message (a queued substantive
     request paired with a short "ok" must still drive recall), and scoped by
     ``expert_id``, ``organization_id`` and ``team_id`` to the same graphs the
@@ -665,7 +665,7 @@ def _emit(state: "_BaselineStreamState", event: StreamBaseResponse) -> None:
 
     Single helper so every streaming producer (LLM stream loop, tool executor,
     conversation updater) posts to the same single-consumer queue.  The mirror
-    list is read-only from production code â€” it exists so unit tests can assert
+    list is read-only from production code — it exists so unit tests can assert
     on the full sequence emitted during one call.
     """
     state.pending_events.put_nowait(event)
@@ -675,7 +675,7 @@ def _emit(state: "_BaselineStreamState", event: StreamBaseResponse) -> None:
 def _emit_all(
     state: "_BaselineStreamState", events: Iterable[StreamBaseResponse]
 ) -> None:
-    """Queue *events* in order â€” convenience for emitter batches."""
+    """Queue *events* in order — convenience for emitter batches."""
     for event in events:
         _emit(state, event)
 
@@ -690,7 +690,7 @@ def _is_anthropic_model(model: str) -> bool:
 
     False for ``openai/gpt-4o``, ``google/gemini-2.5-pro``, ``xai/grok-4``
     etc.  Moonshot is False here too even though Moonshot's
-    Anthropic-compat endpoint honours ``cache_control`` â€” use
+    Anthropic-compat endpoint honours ``cache_control`` — use
     :func:`_supports_prompt_cache_markers` for the cache-gating decision,
     which also allows Moonshot routes.  This function stays scoped to
     "genuinely Anthropic" so callers that need the stricter check (e.g.
@@ -703,14 +703,14 @@ def _is_anthropic_model(model: str) -> bool:
 def _supports_prompt_cache_markers(model: str) -> bool:
     """Return True when *model* accepts Anthropic-style ``cache_control``.
 
-    Superset of :func:`_is_anthropic_model` â€” also allows Moonshot
+    Superset of :func:`_is_anthropic_model` — also allows Moonshot
     (``moonshotai/*``), whose OpenRouter Anthropic-compat endpoint
     honours the marker and empirically lifts cache hit rate on
     continuation turns from near-zero (Moonshot's own automatic prefix
     cache, which drifts readily) to the 60-95% Anthropic ballpark.
 
     OpenAI / Grok / Gemini still 400 on ``cache_control``, so this
-    function returns False for those providers â€” add new vendors here
+    function returns False for those providers — add new vendors here
     only after verifying their endpoint accepts the field.
     """
     return _is_anthropic_model(model) or is_moonshot_model(model)
@@ -753,7 +753,7 @@ def _mark_tools_with_cache_control(
     Marking the last tool is a cache breakpoint that covers the whole tool
     schema block as a cacheable prefix segment.  Extracted from
     :func:`_mark_system_message_with_cache_control` so callers can precompute
-    the marked tool list once per session â€” the tool set is static within a
+    the marked tool list once per session — the tool set is static within a
     request and the ~43 dict-copies would otherwise run on every LLM round
     in the tool-call loop.
 
@@ -776,8 +776,8 @@ def _build_cached_system_message(
     """Return a copy of *system_message* with ``cache_control`` applied.
 
     Anthropic's cache uses prefix-match with up to 4 explicit breakpoints.
-    Combined with the last-tool marker this gives two cache segments â€” the
-    system block alone, and system+all-tools â€” so requests that share only
+    Combined with the last-tool marker this gives two cache segments — the
+    system block alone, and system+all-tools — so requests that share only
     the system prefix still get a partial cache hit.
 
     The system message is rebuilt via spread (``{**original, ...}``) so any
@@ -785,7 +785,7 @@ def _build_cached_system_message(
     Non-Anthropic models silently ignore the markers.
 
     Returns the original dict (shallow-copied) unchanged when the content
-    shape is unsupported (missing / non-string / empty) â€” callers should
+    shape is unsupported (missing / non-string / empty) — callers should
     splice it into the message list as-is in that case.
     """
     sys_copy = dict(system_message)
@@ -813,7 +813,7 @@ def _split_user_message_after_skills_block(
     ``</available_skills>\\n\\n`` boundary.
 
     Returns a two-block content array suitable for an Anthropic-style
-    user message â€” the first block carries the static skill index (any
+    user message — the first block carries the static skill index (any
     server-injected blocks that precede it land in the same prefix) and
     is tagged with ``cache_control: ephemeral`` so the prefix bytes are
     cached PER-USER across that user's turns.  The skill index is stable
@@ -822,14 +822,14 @@ def _split_user_message_after_skills_block(
 
     Returns ``None`` when there is no ``</available_skills>`` boundary
     to split on (no skills configured for this user, or the block was
-    not injected) â€” callers then fall back to passing the message
+    not injected) — callers then fall back to passing the message
     string through unchanged.
     """
     match = _AVAILABLE_SKILLS_BOUNDARY_RE.match(content)
     if not match:
         return None
     prefix, suffix = match.group(1), match.group(2)
-    # Always emit at least one block â€” when the suffix is empty (rare:
+    # Always emit at least one block — when the suffix is empty (rare:
     # the user typed nothing after the auto-injected skill index) drop
     # the empty trailing block since Anthropic 400s on zero-length text.
     blocks: list[dict[str, Any]] = [
@@ -851,12 +851,12 @@ def _apply_skills_cache_breakpoint(
     AFTER the ``<available_skills>`` block in the first user message
     that carries one.
 
-    Per-user-stable bytes â€” the skill index + any other server-injected
-    prefix blocks â€” sit in their own cached prefix.  Only call this when
+    Per-user-stable bytes — the skill index + any other server-injected
+    prefix blocks — sit in their own cached prefix.  Only call this when
     the model accepts ``cache_control`` (``_supports_prompt_cache_markers``).
 
     When no user message carries a ``</available_skills>`` boundary the
-    list is returned as-is (with identity-preserved entries â€” the system
+    list is returned as-is (with identity-preserved entries — the system
     memoisation in :func:`_baseline_llm_caller` depends on the first
     entry being the cached dict reference).  Only the one message that
     needs the breakpoint is replaced with a shallow copy that carries
@@ -869,30 +869,30 @@ def _apply_skills_cache_breakpoint(
             continue
         content = msg.get("content")
         if not isinstance(content, str):
-            # Already a content-block list, or a non-string payload â€”
+            # Already a content-block list, or a non-string payload —
             # leave alone so we don't double-mark.
             continue
         blocks = _split_user_message_after_skills_block(content)
         if blocks is None:
             continue
         # Only the first user message carrying ``<available_skills>``
-        # is split â€” that's where ``inject_user_context`` writes it
+        # is split — that's where ``inject_user_context`` writes it
         # (first turn).  Later user turns won't have the block.
         target_index = idx
         target_blocks = blocks
         break
     if target_index is None or target_blocks is None:
-        # Nothing to mark â€” preserve caller's list identity AND inner
+        # Nothing to mark — preserve caller's list identity AND inner
         # dict references so a memoised system dict at messages[0]
         # keeps its `is` identity (test_baseline_llm_caller_memoises_
         # cached_system_message relies on this).  ``cast`` narrows
-        # Mapping â†’ dict for Pyright without runtime conversion;
+        # Mapping → dict for Pyright without runtime conversion;
         # entries are already dicts at runtime
         # (built by ``_build_messages_for_llm``).
         return cast(list[dict[str, Any]], list(messages))
     # Targeted shallow copy: only the message that needs the breakpoint
     # is replaced.  Other entries (including a memoised system dict)
-    # keep their original identity â€” same identity-preservation rule
+    # keep their original identity — same identity-preservation rule
     # as the no-target branch above.
     cached_messages: list[dict[str, Any]] = cast(list[dict[str, Any]], list(messages))
     new_msg = dict(messages[target_index])
@@ -909,7 +909,7 @@ def _prepend_skills_notice_to_current_message(
     Reverse scan so the notice lands on the current turn's user message,
     not an older one when pending messages were drained. Mutates in place
     (mirrors the builder-context prepend just below the call site) and is
-    query-only â€” callers must not copy this into the persisted transcript.
+    query-only — callers must not copy this into the persisted transcript.
     No-op for an empty notice.
     """
     if not notice:
@@ -998,8 +998,8 @@ async def _baseline_llm_caller(
             extra_headers = None
         typed_messages = cast(list[ChatCompletionMessageParam], final_messages)
         # The wire format must match the endpoint ``main_client_credentials``
-        # actually dialed â€” ``baseline_provider`` is the shared truth for both
-        # (local â†’ openrouter_active â†’ anthropic). Keying on
+        # actually dialed — ``baseline_provider`` is the shared truth for both
+        # (local → openrouter_active → anthropic). Keying on
         # ``transport.name == "openrouter"`` would send direct-Anthropic shape
         # to an OpenRouter endpoint in subscription mode with OR creds present,
         # where ``transport.name`` is ``"subscription"`` but the baseline client
@@ -1010,7 +1010,7 @@ async def _baseline_llm_caller(
         if baseline_provider == "local":
             # Local backends govern their own context window at launch (e.g.
             # OLLAMA_CONTEXT_LENGTH); Otto reads it back at runtime for
-            # compaction (see local_context_probe). Send no extra_body â€” skip
+            # compaction (see local_context_probe). Send no extra_body — skip
             # the OpenRouter ``usage.include`` extension and reasoning params,
             # which stricter local backends reject outright.
             pass
@@ -1097,14 +1097,14 @@ async def _baseline_llm_caller(
                             _extract_cache_creation_tokens(ptd)
                         )
                     cost = _extract_usage_cost(chunk.usage)
-                    # Rate-card recovery covers direct-Anthropic mode â€”
+                    # Rate-card recovery covers direct-Anthropic mode —
                     # Anthropic's OpenAI-compat endpoint doesn't emit OR's
                     # ``usage.cost`` extension, so the rate card is what
                     # produces a cost number on that path. Local
                     # (Ollama/vLLM) transports also lack ``usage.cost`` but
                     # ``compute_anthropic_cost_usd`` returns None for any
                     # non-Anthropic slug, so the recovery is a no-op for
-                    # local â€” skip it explicitly so the intent is clear and
+                    # local — skip it explicitly so the intent is clear and
                     # we don't burn a rate-card lookup per usage chunk.
                     direct_mode = baseline_provider == "anthropic"
                     if cost is None and direct_mode:
@@ -1127,10 +1127,10 @@ async def _baseline_llm_caller(
                         and "cost" not in (chunk.usage.model_extra or {})
                         and not state.cost_missing_logged
                     ):
-                        # OR with cost field absent â€” warn once so monitoring catches persistent misses.
+                        # OR with cost field absent — warn once so monitoring catches persistent misses.
                         logger.warning(
                             "[Baseline] usage chunk missing cost (model=%s, "
-                            "prompt=%s, completion=%s) â€” rate-limit will "
+                            "prompt=%s, completion=%s) — rate-limit will "
                             "skip this call",
                             state.model,
                             chunk.usage.prompt_tokens,
@@ -1226,7 +1226,7 @@ async def _baseline_llm_caller(
         # Close open blocks on both normal and exception paths so the
         # frontend always sees matched start/end pairs.  An exception mid
         # ``async for chunk in response`` would otherwise leave reasoning
-        # and/or text unterminated and only ``StreamFinishStep`` emitted â€”
+        # and/or text unterminated and only ``StreamFinishStep`` emitted —
         # the Reasoning / Text collapses would never finalise.
         _emit_all(state, state.reasoning_emitter.close())
         # Flush any buffered text held back by the thinking stripper.
@@ -1510,7 +1510,7 @@ def _mutate_openai_messages(
 ) -> None:
     """Append assistant / tool-result entries to the OpenAI message list.
 
-    This is the side-effect boundary for the next LLM call â€” no transcript
+    This is the side-effect boundary for the next LLM call — no transcript
     mutation happens here.
     """
     if tool_results:
@@ -1606,7 +1606,7 @@ def _record_turn_to_transcript(
         for tr in tool_results:
             # Record tool result to transcript AFTER the assistant tool_use
             # block to maintain correct Anthropic API ordering:
-            # assistant(tool_use) â†’ user(tool_result)
+            # assistant(tool_use) → user(tool_result)
             transcript_builder.append_tool_result(
                 tool_use_id=tr.tool_call_id,
                 content=(
@@ -1742,13 +1742,13 @@ def _humanize_baseline_error(e: Exception) -> str:
     """Map a raw streaming exception to a user-facing message.
 
     A connection error under the local transport almost always means the
-    operator's LLM backend (Ollama/vLLM/â€¦) isn't running â€” say so, instead of
+    operator's LLM backend (Ollama/vLLM/…) isn't running — say so, instead of
     surfacing a bare "Connection error.".
     """
     if isinstance(e, APIConnectionError) and config.effective_transport == "local":
         return (
             f"Can't reach the local LLM backend at {config.base_url}. Make sure "
-            "your model server is running â€” for Ollama, start it with "
+            "your model server is running — for Ollama, start it with "
             "`ollama serve` (or check CHAT_BASE_URL)."
         )
     return str(e) or type(e).__name__
@@ -1767,7 +1767,7 @@ def should_upload_transcript(user_id: str | None, upload_safe: bool) -> bool:
     """Return ``True`` when the caller should upload the final transcript.
 
     Uploads require a logged-in user (for the storage key) *and* a safe
-    upload signal from ``_load_prior_transcript`` â€” i.e. GCS does not hold a
+    upload signal from ``_load_prior_transcript`` — i.e. GCS does not hold a
     newer version that we'd be overwriting.
     """
     return bool(user_id) and upload_safe
@@ -1819,7 +1819,7 @@ def _append_gap_to_builder(
                     content=msg.content or "",
                 )
             else:
-                # Malformed tool message â€” no tool_call_id to link to an
+                # Malformed tool message — no tool_call_id to link to an
                 # assistant tool_use block.  Skip to avoid an unmatched
                 # tool_result entry in the builder (which would confuse --resume).
                 logger.warning(
@@ -1838,7 +1838,7 @@ async def _load_prior_transcript(
     Returns a tuple of (upload_safe, transcript_download):
     - ``upload_safe`` is ``True`` when it is safe to upload at the end of this
       turn.  Upload is suppressed only for **download errors** (unknown GCS
-      state) â€” missing and invalid files return ``True`` because there is
+      state) — missing and invalid files return ``True`` because there is
       nothing in GCS worth protecting against overwriting.
     - ``transcript_download`` is a ``TranscriptDownload`` with str content
       (pre-decoded and stripped) when available, or ``None`` when no valid
@@ -1851,11 +1851,11 @@ async def _load_prior_transcript(
         )
     except Exception as e:
         logger.warning("[Baseline] Session restore failed: %s", e)
-        # Unknown GCS state â€” be conservative, skip upload.
+        # Unknown GCS state — be conservative, skip upload.
         return False, None
 
     if restore is None:
-        logger.debug("[Baseline] No CLI session available â€” will upload fresh")
+        logger.debug("[Baseline] No CLI session available — will upload fresh")
         # Nothing in GCS worth keeping (no file, or one the restore would
         # not resume from): allow upload, with the session's history so far
         # in the builder so the upload covers every turn, not just this one.
@@ -1898,7 +1898,7 @@ async def _load_prior_transcript(
     # Hole-fill: when the cap engaged AND the windowed view starts above the
     # transcript watermark, the sequences in between live in DB but neither
     # the transcript nor the loaded gap.  Persisting them to the builder here
-    # (so the next-turn upload includes them) closes the loop â€” without this,
+    # (so the next-turn upload includes them) closes the loop — without this,
     # detect_gap on every subsequent turn would re-discover the same hole.
     hole: list[ChatMessage] = []
     if restore.message_count > 0:
@@ -1990,7 +1990,7 @@ async def _upload_final_transcript(
     except asyncio.TimeoutError:
         # Upload is still running in _background_tasks; we just stopped waiting.
         logger.info(
-            "[Baseline] Transcript upload exceeded %ss wait â€” continuing as background task",
+            "[Baseline] Transcript upload exceeded %ss wait — continuing as background task",
             _TRANSCRIPT_UPLOAD_TIMEOUT_S,
         )
     except Exception as upload_err:
@@ -2169,16 +2169,16 @@ async def stream_chat_completion_baseline(
                 session_id,
             )
             # NOTE: combine + per-row persist both happen *after*
-            # ``inject_user_context`` below â€” see the comment near that
+            # ``inject_user_context`` below — see the comment near that
             # call for the ordering rationale.  At this point ``message``
             # is still the original turn-starting send.
 
         # Select model based on the per-request tier toggle (standard / advanced).
-        # The path (fast vs extended_thinking) is already decided â€” we're in the
+        # The path (fast vs extended_thinking) is already decided — we're in the
         # baseline (fast) path; ``mode`` is accepted for logging parity only.
         # Normalize immediately so EVERY downstream helper (E2B context,
         # ``_compress_session_messages``, the streaming caller) sees the
-        # transport-correct slug â€” otherwise compaction in direct-Anthropic
+        # transport-correct slug — otherwise compaction in direct-Anthropic
         # mode silently falls back to the non-LLM path because the OR slug
         # would be rejected by the direct client.  Pass the baseline-side
         # ``config`` so monkeypatch fixtures targeting this module's
@@ -2285,7 +2285,7 @@ async def stream_chat_completion_baseline(
         else:
             prompt_task = _build_system_prompt(None)
 
-        # Run download + prompt build concurrently â€” both are independent I/O
+        # Run download + prompt build concurrently — both are independent I/O
         # on the request critical path.  Use the pre-drain count so pending
         # messages drained at turn start don't spuriously trigger a transcript
         # load on an actual first turn.
@@ -2313,7 +2313,7 @@ async def stream_chat_completion_baseline(
         # message's content (see the turn-start drain above), so the single
         # ``transcript_builder.append_user`` call below records the combined
         # text in the transcript. Do NOT also append drained items
-        # individually here â€” on the ``transcript_download is None`` path
+        # individually here — on the ``transcript_download is None`` path
         # that would produce N separate pending entries plus the combined
         # entry, duplicating the pending content in the JSONL uploaded for
         # the next turn's ``--resume``.
@@ -2370,7 +2370,7 @@ async def stream_chat_completion_baseline(
         )
         # Append the builder-session block (graph id+name + full building guide)
         # AFTER the shared supplements so the system prompt is byte-identical
-        # across turns of the same builder session â€” Claude's prompt cache keeps
+        # across turns of the same builder session — Claude's prompt cache keeps
         # the ~20KB guide warm for the whole session.  Empty string for
         # non-builder sessions keeps the cross-user cache hot.
         builder_session_suffix = await build_builder_system_prompt_suffix(session)
@@ -2394,12 +2394,12 @@ async def stream_chat_completion_baseline(
         # Use the pre-drain count so pending messages drained at turn start
         # don't prevent warm context injection on an actual first turn.
         # Stored here but injected into the user message (not the system prompt)
-        # after openai_messages is built â€” keeps system prompt static for caching.
+        # after openai_messages is built — keeps system prompt static for caching.
         warm_ctx: str | None = None
         if graphiti_enabled and user_id and _pre_drain_msg_count <= 1:
             warm_ctx = await _fetch_graphiti_context(user_id, session, message)
         # NOTE: the follow-up-turn refresh (SECRT-2378) runs after the pending
-        # drain â€” see ``_refresh_follow_up_warm_context`` below for why.
+        # drain — see ``_refresh_follow_up_warm_context`` below for why.
 
         # Context path: transcript content (compacted, isCompactSummary preserved) +
         # gap (DB messages after watermark) + current user turn.
@@ -2456,7 +2456,7 @@ async def stream_chat_completion_baseline(
         if should_inject_user_context:
             user_message_for_transcript = strip_user_context_tags(turn_text)
             # Mirror the SDK path's "model knows about budget" behaviour by
-            # injecting a per-turn ``<budget_context>`` block â€” the baseline
+            # injecting a per-turn ``<budget_context>`` block — the baseline
             # path has no equivalent of the SDK CLI's native
             # ``max_budget_usd`` running-cost reminder, so this is the only
             # signal the model gets about how much USD spend headroom the
@@ -2467,7 +2467,7 @@ async def stream_chat_completion_baseline(
                 default_weekly_cost_limit=config.weekly_cost_limit_microdollars,
                 org_id=session.organization_id,
             )
-            # Per-session follow-up awareness â€” gives the baseline model the
+            # Per-session follow-up awareness — gives the baseline model the
             # current session_id + pending follow-up summary on its first turn
             # so "cancel that" / "what did I schedule" works without a
             # round-trip to ``list_schedules``.  Lands in the per-turn user
@@ -2482,7 +2482,7 @@ async def stream_chat_completion_baseline(
                     team_id=session.team_id,
                     expert_id=session.expert_id,
                 )
-            # Skill index â€” same content/contract as the SDK path.  Failures
+            # Skill index — same content/contract as the SDK path.  Failures
             # here MUST NOT block the turn; log and proceed with empty index.
             skills_ctx = ""
             try:
@@ -2493,7 +2493,7 @@ async def stream_chat_completion_baseline(
                 )
             except Exception:
                 logger.exception(
-                    "[skills] failed to build skills_ctx â€” proceeding without it"
+                    "[skills] failed to build skills_ctx — proceeding without it"
                 )
             prefixed = await inject_user_context(
                 understanding,
@@ -2555,11 +2555,11 @@ async def stream_chat_completion_baseline(
         # model's current-turn input AND persist each pending message as
         # its own raw-text user row.  Three things to keep in sync:
         #
-        #  1. ``openai_messages`` (what the model sees this round) â€” append
+        #  1. ``openai_messages`` (what the model sees this round) — append
         #     each pending as a separate user entry, matching the mid-turn
         #     drain pattern below.
-        #  2. ``message`` and ``user_message_for_transcript`` â€” combine.
-        #  3. ``session.messages`` + DB â€” one raw row per pending via
+        #  2. ``message`` and ``user_message_for_transcript`` — combine.
+        #  3. ``session.messages`` + DB — one raw row per pending via
         #     ``persist_pending_as_user_rows(transcript_builder=None)``.
         #
         # Order matters: persist must run after inject so inject targets
@@ -2567,7 +2567,7 @@ async def stream_chat_completion_baseline(
         if drained_at_start_pending:
             # Persist FIRST.  Only fold pending into the model's prompt
             # (``message`` for transcript fallback + ``openai_messages`` for
-            # the live LLM call) when persistence succeeded â€” if the helper
+            # the live LLM call) when persistence succeeded — if the helper
             # rolled back and re-queued the pending into Redis, leaving
             # those untouched ensures the NEXT turn's drain doesn't
             # double-combine (re-queued pending + combined-from-this-turn)
@@ -2608,7 +2608,7 @@ async def stream_chat_completion_baseline(
                     _add_message_text(msg, matched_skills_notice, prepend=False)
                 break
 
-    # Live budget, every turn â€” the first-turn ``<budget_context>`` above is
+    # Live budget, every turn — the first-turn ``<budget_context>`` above is
     # stale from turn two onward and says nothing about the tree. After the
     # pending fold so it lands on the message the model reads last, and never
     # on ``user_message_for_transcript``: that would persist one stale figure
@@ -2656,11 +2656,11 @@ async def stream_chat_completion_baseline(
     # Inject the per-turn ``<builder_context>`` prefix when the session is
     # bound to a graph via ``metadata.builder_graph_id``.  Runs on every
     # user turn (not just the first) so the LLM always sees the live graph
-    # snapshot â€” if the user edits the graph between turns, the next turn
+    # snapshot — if the user edits the graph between turns, the next turn
     # carries the updated nodes/links. Only version + nodes + links here;
     # the static guide + graph id live in the system prompt via
     # ``build_builder_system_prompt_suffix`` (session-stable, prompt-cached).
-    # Prepended AFTER any <user_context>/<env_context> blocks â€” same trust
+    # Prepended AFTER any <user_context>/<env_context> blocks — same trust
     # tier as those server-injected prefixes. Not persisted to the
     # transcript: the snapshot is stale-by-definition after the turn ends.
     if is_user_message and session.metadata.builder_graph_id:
@@ -2671,7 +2671,7 @@ async def stream_chat_completion_baseline(
                     _add_message_text(msg, builder_block, prepend=True)
                     break
 
-    # Skill-drift notice â€” same query-only contract as the builder block
+    # Skill-drift notice — same query-only contract as the builder block
     # above: prepended to the live model input, never to
     # ``user_message_for_transcript``, so the persisted history keeps the
     # session-start baseline the next turn diffs against. On the first
@@ -2693,8 +2693,8 @@ async def stream_chat_completion_baseline(
             skills_notice = ""
         _prepend_skills_notice_to_current_message(openai_messages, skills_notice)
         # NOTE: keep the helper above in sync with _maybe_prepend_skills_update
-        # in sdk/service.py â€” both engines share the query-only contract.
-        # Already-seen capability record (SECRT-2791) â€” same contract, see
+        # in sdk/service.py — both engines share the query-only contract.
+        # Already-seen capability record (SECRT-2791) — same contract, see
         # _maybe_prepend_seen_capabilities in sdk/service.py.
         _prepend_skills_notice_to_current_message(
             openai_messages, build_seen_capabilities_notice(session)
@@ -2846,7 +2846,7 @@ async def stream_chat_completion_baseline(
     # _baseline_llm_caller) avoids re-copying ~43 tool dicts on every LLM
     # round of the tool-call loop.
     #
-    # Applies to Anthropic AND Moonshot routes â€” OpenAI/Grok/Gemini 400
+    # Applies to Anthropic AND Moonshot routes — OpenAI/Grok/Gemini 400
     # on the unknown ``cache_control`` field inside tool definitions, so
     # the gate stays narrow (see :func:`_supports_prompt_cache_markers`).
     if _supports_prompt_cache_markers(active_model):
@@ -2922,7 +2922,7 @@ async def stream_chat_completion_baseline(
     # ``session`` is reassigned after each mid-turn ``persist_session_safe``
     # call (``upsert_chat_session`` returns a fresh ``model_copy``).  Holding
     # the object via ``partial(session=session)`` would pin tool executions
-    # to the *original* object â€” any post-persist ``session.successful_agent_runs``
+    # to the *original* object — any post-persist ``session.successful_agent_runs``
     # mutation from a run_agent tool call would then land on the stale copy
     # and be lost on the final persist.  Wrap in a 1-element holder and read
     # the current binding lazily so the executor always sees the latest session.
@@ -2959,7 +2959,7 @@ async def stream_chat_completion_baseline(
     loop_result_holder: list[Any] = [None]
     loop_task: asyncio.Task[None] | None = None
     # Length of ``state.assistant_text`` at the end of the last non-final
-    # yield â€” used as an anchor by the budget-exhausted fallback to check
+    # yield — used as an anchor by the budget-exhausted fallback to check
     # whether the *terminal* round produced any visible text, not the whole
     # turn. Without this, earlier-round chatter would suppress a fallback
     # that should fire.
@@ -2978,7 +2978,7 @@ async def stream_chat_completion_baseline(
 
     async def _run_tool_call_loop() -> None:
         # Read/write the current session via ``_session_holder`` so this
-        # closure doesn't need to ``nonlocal session`` â€” pyright can't narrow
+        # closure doesn't need to ``nonlocal session`` — pyright can't narrow
         # the outer ``session: ChatSession | None`` through a nested scope,
         # but the holder is typed non-optional after the preflight guard
         # above.
@@ -2996,7 +2996,7 @@ async def stream_chat_completion_baseline(
             ):
                 loop_result_holder[0] = loop_result
                 # Engine switch requested (enter_agent_building_mode): end
-                # the loop at this iteration boundary â€” the round's tool
+                # the loop at this iteration boundary — the round's tool
                 # results are already folded into the conversation, so the
                 # tool-call rows persist and the processor's derived
                 # building-mode signal holds. The processor dispatches the
@@ -3004,7 +3004,7 @@ async def stream_chat_completion_baseline(
                 if engine_switch.is_pending(session_id):
                     logger.info(
                         f"[Baseline] Engine switch pending for "
-                        f"{session_id[:12]} â€” ending tool loop"
+                        f"{session_id[:12]} — ending tool loop"
                     )
                     break
                 # Inject any messages the user queued while the turn was
@@ -3042,7 +3042,7 @@ async def stream_chat_completion_baseline(
                         # rounds into session.messages BEFORE appending the pending
                         # user message.  ``_baseline_conversation_updater`` only
                         # records assistant+tool rounds into ``state.session_messages``
-                        # â€” they are normally batch-flushed in the finally block.
+                        # — they are normally batch-flushed in the finally block.
                         # Without this in-order flush, the mid-loop pending user
                         # message lands before the preceding round's assistant/tool
                         # entries, producing chronologically-wrong session.messages
@@ -3102,7 +3102,7 @@ async def stream_chat_completion_baseline(
                         # newer title to Redis, it returns ``session.model_copy``).
                         # Keep ``_session_holder`` in sync so subsequent tool rounds
                         # executed via ``_bound_tool_executor`` see the fresh session
-                        # â€” any tool-side mutations on the stale object would be
+                        # — any tool-side mutations on the stale object would be
                         # discarded when the new one is persisted in the ``finally``.
                         _session_holder[0] = current_session
 
@@ -3150,7 +3150,7 @@ async def stream_chat_completion_baseline(
                         if checkpoint is not None:
                             _emit(state, checkpoint)
         finally:
-            # Always post the sentinel so the outer consumer exits â€” even if
+            # Always post the sentinel so the outer consumer exits — even if
             # ``tool_call_loop`` raised.  ``_baseline_llm_caller``'s own
             # finally block has already pushed ``StreamReasoningEnd`` /
             # ``StreamTextEnd`` / ``StreamFinishStep`` at this point, so the
@@ -3165,7 +3165,7 @@ async def stream_chat_completion_baseline(
             if evt is None:
                 break
             yield evt
-        # Sentinel received â€” surface any exception the inner task hit.
+        # Sentinel received — surface any exception the inner task hit.
         await loop_task
         loop_result = loop_result_holder[0]
         # Budget was reached when iterations hit the configured cap. This
@@ -3175,7 +3175,7 @@ async def stream_chat_completion_baseline(
         #   - ``finished_naturally=False``: a non-compliant model still
         #     emitted tool calls despite the empty tool list, so the loop
         #     fell through the ``while`` guard
-        # Either way, we check the terminal round's text contribution â€” an
+        # Either way, we check the terminal round's text contribution — an
         # empty one means the user got no explanation and we need to emit
         # the fallback notice.
         budget_reached = bool(
@@ -3196,7 +3196,7 @@ async def stream_chat_completion_baseline(
                 yield evt
             state.assistant_text += fallback_text
         elif loop_result and loop_result.finished_naturally:
-            # mirrors SDK's empty_completion surface â€” prevents blank bubble on thinking-only turns
+            # mirrors SDK's empty_completion surface — prevents blank bubble on thinking-only turns
             terminal_round_text = state.assistant_text[text_len_before_final_round[0] :]
             fallback_events, fallback_text = (
                 _build_natural_finish_empty_fallback_events(
@@ -3234,7 +3234,7 @@ async def stream_chat_completion_baseline(
             )
         # Drain any queued tail events (reasoning/text close + finish step)
         # that ``_baseline_llm_caller``'s finally block pushed before the
-        # sentinel arrived â€” without this the frontend would be missing the
+        # sentinel arrived — without this the frontend would be missing the
         # matching end / finish parts for the partial round.
         while not state.pending_events.empty():
             evt = state.pending_events.get_nowait()
@@ -3303,7 +3303,7 @@ async def stream_chat_completion_baseline(
         # turn starts with a clean scratch buffer even if one of the
         # awaited cleanup steps below (usage persistence, session upsert,
         # transcript upload) raises.  The buffer is a process-local scratch
-        # set â€” if we leak it into the next turn the guide-read guard would
+        # set — if we leak it into the next turn the guide-read guard would
         # observe a phantom in-flight call and skip its gate, so this must
         # run unconditionally.
         session.clear_inflight_tool_calls()
@@ -3481,13 +3481,13 @@ async def stream_chat_completion_baseline(
 
     # Yield usage and finish AFTER try/finally (not inside finally).
     # PEP 525 prohibits yielding from finally in async generators during
-    # aclose() â€” doing so raises RuntimeError on client disconnect.
+    # aclose() — doing so raises RuntimeError on client disconnect.
     # On GeneratorExit the client is already gone, so unreachable yields
     # are harmless; on normal completion they reach the SSE stream.
     if final_checkpoint is not None:
         yield final_checkpoint
     if state.turn_prompt_tokens > 0 or state.turn_completion_tokens > 0:
-        # Report uncached prompt tokens to match what was billed â€” both
+        # Report uncached prompt tokens to match what was billed — both
         # cache_read and cache_creation are excluded so the three
         # buckets emitted on ``StreamUsage`` are disjoint and the
         # frontend can sum them without double-counting cache writes.
@@ -3525,7 +3525,7 @@ def _engine_switch_finish_events(session_id: str) -> "list[StreamBaseResponse]":
     Emitted right before StreamFinish so the frontend learns the engine
     changed (StreamModeChanged) and narrates the handoff (StreamStatus)
     exactly once, at the turn boundary where the baseline loop stopped.
-    There is no mode picker to flip any more â€” the client uses this only to
+    There is no mode picker to flip any more — the client uses this only to
     widen its post-finish refetch window, since a switch takes longer to
     settle.
     """
@@ -3533,5 +3533,5 @@ def _engine_switch_finish_events(session_id: str) -> "list[StreamBaseResponse]":
         return []
     return [
         StreamModeChanged(mode="extended_thinking"),
-        StreamStatus(message="Switching engines for agent buildingâ€¦"),
+        StreamStatus(message="Switching engines for agent building…"),
     ]
