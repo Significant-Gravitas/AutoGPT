@@ -141,22 +141,15 @@ def asks(needed: WordsNeeded) -> str:
     return "Write these fields:\n" + "\n".join(named)
 
 
-@attributed_usage
 async def write_words(
-    *, user_id: str, task: ExpertTask, packet: TaskPacket, needed: WordsNeeded
+    task: ExpertTask, packet: TaskPacket, needed: WordsNeeded
 ) -> KeeperWords | None:
     """The model's words for *task*: empty ones when it answered off-format,
     None when it could not be asked or did not answer."""
     try:
-        if refusal := await platform_spend_refusal(user_id, surface="background"):
-            logger.info(f"Task keeper: no words for {task.id[:8]} ({refusal})")
-            return None
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": _user_message(packet, needed)},
-        ]
         return await asyncio.wait_for(
-            _complete(task, messages), timeout=config.task_keeper_llm_timeout_s + 1
+            _ask_model(user_id=task.user_id, task=task, packet=packet, needed=needed),
+            timeout=config.task_keeper_llm_timeout_s + 1,
         )
     except InferenceError as e:
         if e.usage is None:
@@ -198,6 +191,21 @@ def apply(
         standing=standing if standing != task.standing else None,
         events=events,
     )
+
+
+@attributed_usage
+async def _ask_model(
+    *, user_id: str, task: ExpertTask, packet: TaskPacket, needed: WordsNeeded
+) -> KeeperWords | None:
+    """One call, once the user's allowance allows it."""
+    if refusal := await platform_spend_refusal(user_id, surface="background"):
+        logger.info(f"Task keeper: no words for {task.id[:8]} ({refusal})")
+        return None
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": _user_message(packet, needed)},
+    ]
+    return await _complete(task, messages)
 
 
 async def _complete(task: ExpertTask, messages: list[dict[str, str]]) -> KeeperWords:

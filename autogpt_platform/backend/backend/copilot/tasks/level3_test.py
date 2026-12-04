@@ -10,9 +10,11 @@ import pytest
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 
 from backend.copilot.inference.context import InferenceError
-from backend.copilot.tasks import level3, levels
+from backend.copilot.tasks import level2, level3, levels
 from backend.copilot.tasks.keeper_fixtures import (
     USAGE,
+    choice,
+    jev_result,
     make_decision,
     make_facts,
     make_task,
@@ -146,7 +148,8 @@ async def _hang(*_args, **_kwargs):
 
 
 @pytest.mark.parametrize(
-    "failure", ["no key", "refused", "call failed", "hang", "switched off"]
+    "failure",
+    ["no key", "refused", "lookup failed", "call failed", "hang", "switched off"],
 )
 async def test_a_model_that_cannot_answer_changes_nothing(small_model, mocker, failure):
     small_model.return_value = words_reply(standing="Emails going out")
@@ -156,6 +159,11 @@ async def test_a_model_that_cannot_answer_changes_nothing(small_model, mocker, f
     elif failure == "refused":
         refusal = AsyncMock(return_value="No usage allowance for this right now.")
         mocker.patch.object(level3, "platform_spend_refusal", refusal)
+    elif failure == "lookup failed":
+        mocker.patch(
+            "backend.copilot.trial_cost_context.get_ready_usage_state",
+            AsyncMock(side_effect=RuntimeError("database down")),
+        )
     elif failure == "call failed":
         small_model.side_effect = InferenceError("HTTP 500")
     elif failure == "hang":
@@ -178,3 +186,27 @@ def test_the_instructions_follow_the_copy_rules():
     for word in ("agent", "graph", "copilot", "autopilot", " job"):
         assert word not in text.lower()
     assert "does not show that it is" in text
+
+
+@pytest.mark.parametrize("broken", ["level 2", "level 3"])
+async def test_an_error_inside_one_level_never_costs_the_others(
+    jev, small_model, mocker, broken
+):
+    jev.return_value = jev_result({"turn": choice("advanced", 0.9)})
+    small_model.return_value = words_reply(standing="Emails going out")
+    if broken == "level 2":
+        mocker.patch.object(level2, "apply", side_effect=KeyError("a bug"))
+    else:
+        mocker.patch.object(level3, "apply", side_effect=KeyError("a bug"))
+    task = make_task(steps=steps(("Send", "doing")), last_sequence=1)
+    decision = make_decision(steps=steps(("Send", "doing")))
+
+    result = await run_levels_on(task=task, decision=decision, focus=task.id)
+
+    assert result.decision == decision
+    if broken == "level 2":
+        assert result.standing == "Emails going out"
+        assert all(event.level != 2 for event in result.events)
+    else:
+        assert (result.title, result.standing) == (None, None)
+        assert {event.level for event in result.events} == {2}

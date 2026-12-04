@@ -69,12 +69,17 @@ async def focus_task(read: ChatRead, open_tasks: Sequence[ExpertTask]) -> str | 
         return None
     if len(open_tasks) == 1:
         return open_tasks[0].id
-    turn = build_turn(
-        read.rows,
-        after_sequence=min(task.last_sequence for task in open_tasks),
-        limits=PacketLimits.from_config(config),
-    )
-    return await level2.pick_task({task.id: task.title for task in open_tasks}, turn)
+    try:
+        turn = build_turn(
+            read.rows,
+            after_sequence=min(task.last_sequence for task in open_tasks),
+            limits=PacketLimits.from_config(config),
+        )
+        titles = {task.id: task.title for task in open_tasks}
+        return await level2.pick_task(titles, turn)
+    except Exception:
+        logger.exception("Task keeper: could not tell which task; level 2 skips")
+        return None
 
 
 async def run_levels(
@@ -90,8 +95,16 @@ async def run_levels(
     run (``focus_task``)."""
     if decision is None or decision.status == ExpertTaskStatus.CANCELLED:
         return LevelsResult(decision=decision)
-    checked = await _with_jev(turn_id, read, task, facts, decision, focus)
-    return await _with_words(turn_id, read, task, facts, checked)
+    try:
+        checked = await _with_jev(turn_id, read, task, facts, decision, focus)
+    except Exception:
+        logger.exception(f"Task {task.id[:8]}: level 2 failed; level 1 stands")
+        checked = level2.Level2Outcome(decision=decision, events=[])
+    try:
+        return await _with_words(turn_id, read, task, facts, checked)
+    except Exception:
+        logger.exception(f"Task {task.id[:8]}: level 3 failed; it changes nothing")
+        return LevelsResult(decision=checked.decision, events=checked.events)
 
 
 def as_decided(task: ExpertTask, decision: Level1Decision) -> ExpertTask:
@@ -143,9 +156,7 @@ async def _with_words(
     packet = build_packet(
         as_decided(task, checked.decision), read.rows, PacketLimits.from_config(config)
     )
-    words = await level3.write_words(
-        user_id=task.user_id, task=task, packet=packet, needed=needed
-    )
+    words = await level3.write_words(task, packet, needed)
     if words is None:
         return result
     outcome = level3.apply(

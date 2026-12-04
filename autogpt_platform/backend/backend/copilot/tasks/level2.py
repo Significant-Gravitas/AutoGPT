@@ -54,7 +54,8 @@ TURN_QUESTION = Choice(
     criteria={
         "started": "it began a different piece of work, not part of this task",
         "advanced": "it moved this task forward but did not finish it",
-        "finished": "this turn's actions show all the task asked for was " "delivered",
+        "finished": "the record and this turn's actions show all the task "
+        "asked for is now delivered",
         "none": "it did not change this task, or it cannot be told",
     },
 )
@@ -180,7 +181,8 @@ def _step_question(step: PacketStep) -> Choice:
     return Choice(
         instructions=f"Is step {step.number} of the task ({step.name}) done now?",
         criteria={
-            "done": "the actions or messages show this step was carried out",
+            "done": "what was done shows this step was carried out, not only "
+            "the Expert saying so",
             "not_done": "it has not been carried out yet",
             "cannot_tell": "the facts do not say",
         },

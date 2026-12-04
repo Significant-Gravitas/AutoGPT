@@ -131,18 +131,18 @@ def build_turn(
     return fit_turn(turn, limits.max_bytes)
 
 
-def clean(text: str, max_chars: int) -> str:
-    """*text* made safe (``safe_text``) and trimmed to *max_chars*. Only a
+def _clean(text: str, max_chars: int) -> str:
+    """*text* made safe (``_safe_text``) and trimmed to *max_chars*. Only a
     bounded head of it is read; the word the bound cuts through is dropped,
     so no part of a secret is kept unread."""
     bound = max_chars * 4
     if len(text) > bound:
         head = text[:bound].rsplit(None, 1)
         text = head[0] if len(head) > 1 else WITHHELD
-    return trim_words(safe_text(text), max_chars)
+    return trim_words(_safe_text(text), max_chars)
 
 
-def safe_text(text: str) -> str:
+def _safe_text(text: str) -> str:
     """*text* on one line, without code blocks, URL credentials or any line
     shaped like a secret."""
     text = _CODE_BLOCK.sub("[code]", text)
@@ -161,14 +161,14 @@ def _record(task: ExpertTask, limits: PacketLimits) -> PacketRecord:
         after = [(n, step) for n, step in open_steps if n > current[0]]
         window = [current, *after[: limits.step_window]]
     return PacketRecord(
-        title=clean(task.title, _FIELD_CHARS),
+        title=_clean(task.title, _FIELD_CHARS),
         status=task.status,
         standing=_field(task.standing),
         waiting_on=_field(task.waiting_on),
         done=len(numbered) - len(open_steps),
         total=len(numbered),
         window=[
-            PacketStep(number=n, name=clean(s.name, _FIELD_CHARS), state=s.state)
+            PacketStep(number=n, name=_clean(s.name, _FIELD_CHARS), state=s.state)
             for n, s in window
         ],
         later=len(open_steps) - len(window),
@@ -176,7 +176,7 @@ def _record(task: ExpertTask, limits: PacketLimits) -> PacketRecord:
 
 
 def _field(text: str | None) -> str | None:
-    return clean(text, _FIELD_CHARS) if text else None
+    return _clean(text, _FIELD_CHARS) if text else None
 
 
 def _messages(
@@ -207,7 +207,7 @@ def _message(row: ChatMessage, limits: PacketLimits) -> PacketMessage | None:
         who, text = "expert", row.content or ""
     else:
         return None
-    text = clean(text, limits.message_max_chars)
+    text = _clean(text, limits.message_max_chars)
     return PacketMessage(who=who, text=text) if text else None
 
 
@@ -223,7 +223,7 @@ def _actions(rows: Sequence[ChatMessage], limits: PacketLimits) -> list[str]:
 
 
 def _call_line(call: ToolCall) -> str:
-    name = clean(call.name, _NAME_CHARS) or "a tool"
+    name = _clean(call.name, _NAME_CHARS) or "a tool"
     if call.name == TODO_TOOL:
         planned = todo_steps(call.args)
         done = sum(step.state == "done" for step in planned)
@@ -255,14 +255,14 @@ def _detail(result: dict[str, Any] | None) -> str:
         return ""
     for key in _DETAIL_KEYS:
         value = result.get(key)
-        if isinstance(value, str) and (text := clean(value, _DETAIL_CHARS)):
+        if isinstance(value, str) and (text := _clean(value, _DETAIL_CHARS)):
             return f": {text}"
     return ""
 
 
 def _file_name(result: dict[str, Any]) -> str:
     name = result.get("name") or result.get("file_id") or "a file"
-    return clean(str(name), _NAME_CHARS)
+    return _clean(str(name), _NAME_CHARS)
 
 
 def _held_line(row: ChatMessage) -> str | None:
@@ -274,5 +274,5 @@ def _held_line(row: ChatMessage) -> str | None:
     if outcome == "approved" and held.get("succeeded") is False:
         outcome = "failed"
     template = _HELD_LINES.get(outcome)
-    tool = clean(str(held.get("tool_name") or "an action"), _NAME_CHARS)
+    tool = _clean(str(held.get("tool_name") or "an action"), _NAME_CHARS)
     return template.format(tool=tool) if template else None
