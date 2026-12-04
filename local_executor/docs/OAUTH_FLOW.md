@@ -256,9 +256,17 @@ platform's [public-client support](#public-client-support-a-platform-prerequisit
 - A session stopped while its refresh waits for the token endpoint (a chat's
   session detached, say) doesn't drop the answer: the refresh runs on in a
   task of its own, holding the refresh lock and the turn, and stores the new
-  pair. A shim that exits meanwhile loses it, as it does a pair it kept and
-  hadn't stored yet, and an answer that never arrives (a timeout after the
-  platform rotated the token), and then needs `autogpt-shim auth`.
+  pair.
+- A shim that is stopped while a refresh waits for the token endpoint waits
+  for the answer before it exits, and stores the new pair: for 30 s at most,
+  the time an exchange has, and for less where what stops it ends the
+  process sooner (10 s under launchd, 5 s for the tray program's stop: see
+  [What a stop waits for](CROSS_PLATFORM.md#what-a-stop-waits-for)). Once
+  the shim is stopping, a refresh that has sent nothing sends nothing, and
+  is left to the next start. A shim whose process is ended at once (the
+  Windows task's end, a kill) loses the answer, as it does one that never
+  arrives (a timeout after the platform rotated the token) and a pair it
+  kept and hadn't stored yet, and then needs `autogpt-shim auth`.
 - An answer that never arrives is retried all the same, with the token the
   keychain holds: the shim can't tell a request the platform never took,
   whose retry succeeds, from one it took, whose retry the platform refuses
