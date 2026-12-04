@@ -108,7 +108,9 @@ def is_skipped(task: ExpertTask) -> bool:
     return task.last_turn_at is None or task.skipped_at >= task.last_turn_at
 
 
-def expert_of(expert_id: str | None, experts: dict[str, TaskExpert]) -> TaskExpert | None:
+def expert_of(
+    expert_id: str | None, experts: dict[str, TaskExpert]
+) -> TaskExpert | None:
     return experts.get(expert_id) if expert_id else None
 
 

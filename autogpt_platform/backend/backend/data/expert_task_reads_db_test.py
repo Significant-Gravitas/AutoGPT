@@ -52,9 +52,7 @@ async def test_links_of_many_tasks_come_back_by_task(user_id, other_user_id):
             task.id, user_id, ExpertTaskLinkDraft(kind="approval", ref_id=ref)
         )
 
-    links = await expert_task_reads.list_links_for_tasks(
-        [first.id, second.id], user_id
-    )
+    links = await expert_task_reads.list_links_for_tasks([first.id, second.id], user_id)
 
     assert [link.ref_id for link in links[first.id]] == ["r1", "r2"]
     assert [link.ref_id for link in links[second.id]] == ["r3"]
@@ -85,9 +83,7 @@ async def test_task_chats_say_whether_each_runs_and_skip_other_users(
         },
     )
 
-    chats = await expert_task_reads.get_task_chats(
-        user_id, [running, archived, theirs]
-    )
+    chats = await expert_task_reads.get_task_chats(user_id, [running, archived, theirs])
 
     assert set(chats) == {running, archived}
     assert chats[running].chat_status == "running"

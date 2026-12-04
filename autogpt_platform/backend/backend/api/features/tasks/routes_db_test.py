@@ -2,7 +2,6 @@
 reaches, skip, the empty feed and a busy one."""
 
 import time
-from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.routing import APIRoute
@@ -120,10 +119,6 @@ async def test_skip_sends_the_card_to_the_back_and_keeps_it(
 ):
     older = await _task(user_id)
     newer = await _task(user_id)
-    await ExpertTask.prisma().update(
-        where={"id": older},
-        data={"updatedAt": datetime.now(UTC) - timedelta(days=1)},
-    )
     async with client_for(user_id) as client:
         before = (await client.get("/api/tasks/home")).json()
         skipped = await client.post(f"/api/tasks/{older}/skip")
@@ -176,7 +171,8 @@ async def test_fifty_open_items_come_back_with_a_fixed_number_of_reads(
         for name in ("list_links_for_tasks", "get_task_chats")
     ] + [mocker.spy(sources.review_db, "get_reviews_by_node_exec_ids")]
     per_task = [
-        mocker.spy(expert_tasks, name) for name in ("get_expert_task", "list_task_links")
+        mocker.spy(expert_tasks, name)
+        for name in ("get_expert_task", "list_task_links")
     ]
 
     async with client_for(user_id) as client:

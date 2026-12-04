@@ -15,7 +15,9 @@ from backend.data.expert_task_models import (
 )
 
 HomeCardKind = Literal["approvals", "question", "stuck", "result", "setup"]
-TeamMemberStateName = Literal["needs_you", "working", "new_result", "scheduled", "ready"]
+TeamMemberStateName = Literal[
+    "needs_you", "working", "new_result", "scheduled", "ready"
+]
 
 
 class TaskExpert(BaseModel):

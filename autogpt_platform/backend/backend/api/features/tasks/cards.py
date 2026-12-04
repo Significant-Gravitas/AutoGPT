@@ -50,7 +50,7 @@ def _needs_cards(
     task: ExpertTask, view: TaskView, inputs: ViewInputs, asked_in: set[str]
 ) -> list[HomeTaskCard]:
     if view.live_status == S.STUCK:
-        return [_card("stuck", view, card_copy.stuck_ask(task), task.updated_at)]
+        return [_card("stuck", view, card_copy.stuck_ask(task), _waiting_since(task))]
     if view.live_status != S.NEEDS_YOU:
         return []
     cards = _approval_cards(task, view, inputs)
@@ -60,12 +60,14 @@ def _needs_cards(
     if question and claims and task.session_id not in asked_in:
         asked_in.add(task.session_id)
         asked_at = chat.question_asked_at if chat is not None else None
-        cards.append(_card("question", view, question, asked_at or task.updated_at))
+        cards.append(
+            _card("question", view, question, asked_at or _waiting_since(task))
+        )
     elif not cards and task.waiting_on == SIGN_IN:
-        cards.append(_card("setup", view, card_copy.SETUP_ASK, task.updated_at))
+        cards.append(_card("setup", view, card_copy.SETUP_ASK, _waiting_since(task)))
     elif not cards:
         ask = card_copy.waiting_ask(task.waiting_on)
-        cards.append(_card("question", view, ask, task.updated_at))
+        cards.append(_card("question", view, ask, _waiting_since(task)))
     return cards
 
 
@@ -75,7 +77,9 @@ def _approval_cards(
     groups: defaultdict[str, list[ApprovalPart]] = defaultdict(list)
     asks: dict[str, str] = {}
     for link in inputs.links.get(task.id, []):
-        review = waiting_review(link, inputs.reviews) if link.kind == "approval" else None
+        review = (
+            waiting_review(link, inputs.reviews) if link.kind == "approval" else None
+        )
         if review is None:
             continue
         key = approval_group_key(task.id, link)
@@ -168,6 +172,12 @@ def _in_order(
         *(card for card in ranked if card.skipped),
         *(card for card in newest if card.skipped),
     ]
+
+
+def _waiting_since(task: ExpertTask) -> datetime:
+    """When the task last moved: its last turn. A skip or a "seen" changes the
+    record but not this, so they never reorder Home by themselves."""
+    return task.last_turn_at or task.created_at
 
 
 def _owner(card: HomeTaskCard) -> str:

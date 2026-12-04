@@ -51,9 +51,7 @@ async def test_a_chat_lists_its_tasks_and_the_ones_it_handed_out(
     otto_chat = await new_chat(user_id)
     max_chat = await new_chat(user_id, expert)
     own = await _task(user_id, otto_chat)
-    handed = await _task(
-        user_id, max_chat, from_session_id=otto_chat, expert_id=expert
-    )
+    handed = await _task(user_id, max_chat, from_session_id=otto_chat, expert_id=expert)
     async with client_for(user_id) as client:
         response = await client.get(f"/api/tasks/chat/{otto_chat}")
     body = response.json()
@@ -65,7 +63,7 @@ async def test_a_chat_lists_its_tasks_and_the_ones_it_handed_out(
 async def test_track_seen_and_stop_tracking(user_id, client_for, tasks_on):
     chat = await new_chat(user_id)
     async with client_for(user_id) as client:
-        tracked = (await client.post("/api/tasks/track", json={"session_id": chat}))
+        tracked = await client.post("/api/tasks/track", json={"session_id": chat})
         again = await client.post("/api/tasks/track", json={"session_id": chat})
         task_id = tracked.json()["id"]
         seen = await client.post(f"/api/tasks/{task_id}/seen")
@@ -99,7 +97,9 @@ async def test_yes_without_a_cadence_sends_the_step_once(
     send = mocker.patch.object(next_step, "send_to_chat", new=AsyncMock())
 
     async with client_for(user_id) as client:
-        first = await client.post(f"/api/tasks/{task_id}/next-step", json={"accept": True})
+        first = await client.post(
+            f"/api/tasks/{task_id}/next-step", json={"accept": True}
+        )
         second = await client.post(
             f"/api/tasks/{task_id}/next-step", json={"accept": True}
         )
@@ -123,7 +123,9 @@ async def test_a_failed_send_offers_the_step_again(
     task_id = await _task(user_id, await new_chat(user_id), ExpertTaskStatus.DONE)
     await _offer(user_id, task_id)
     mocker.patch.object(
-        next_step, "send_to_chat", new=AsyncMock(side_effect=HTTPException(status_code=429, detail="limit"))
+        next_step,
+        "send_to_chat",
+        new=AsyncMock(side_effect=HTTPException(status_code=429, detail="limit")),
     )
     async with client_for(user_id) as client:
         response = await client.post(

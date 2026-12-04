@@ -65,7 +65,9 @@ async def test_a_free_chat_starts_a_turn(chat, mocker):
 
 
 @pytest.mark.parametrize("in_flight, refused", [(True, False), (False, True)])
-async def test_a_busy_chat_takes_it_as_the_next_message(chat, mocker, in_flight, refused):
+async def test_a_busy_chat_takes_it_as_the_next_message(
+    chat, mocker, in_flight, refused
+):
     mocker.patch.object(
         chat_send, "schedule_chat_turn", new=AsyncMock(return_value=None)
     )

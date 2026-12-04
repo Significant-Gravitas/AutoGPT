@@ -206,3 +206,52 @@ turn). A card parked in a later turn never joins an older group.
   never an expert's. Both are in their own tool groups (`tasks`,
   `team_tasks`), stay out of the capability catalog, and are not offered to
   external MCP clients.
+
+## The tasks API
+
+`backend/api/features/tasks/`, mounted at `/api/tasks`. Every route answers
+404 while tasks are off for the user, before any task is read, and reaches only
+the user's own tasks and chats: another user's id reads as missing. Home's
+existing `/api/home` dashboard is a separate route and is unchanged.
+
+- **Reads.** `GET /chat/{session_id}` (the chat's tasks and the tasks it
+  handed out, for the pointer card), `GET /{task_id}` (one task and its newest
+  50 events), `GET /home` (the feed). A task's `live_status` shows WORKING
+  while its chat runs a turn, and CANCELLED when its chat was archived.
+- **The feed in a fixed number of reads.** Open tasks (at most 100), the 50
+  newest finished, the week's finished count, the team, then in bulk: every
+  task's links, every task's chat (status, archived, open question), the
+  waiting approval cards that are linked, and the scheduler only when a task is
+  scheduled. Ideas are read only when the feed has no card. A feed of 50 open
+  tasks makes the same reads as one with a single task.
+- **Cards.** One card per ask: grouped approvals (same task, same subject,
+  same park turn; never across tasks), a question, a sign-in (`setup`), a
+  stuck task, a new result. Order: what needs the person, the card holding up
+  the most other waiting items first (approvals behind an open question in the
+  same chat; the expert's other tasks waiting on a sign-in), then the oldest;
+  then new results, newest first; skipped cards last, still shown and marked.
+  A task whose chat runs a turn asks nothing.
+- **Skip** marks the task and sends its card to the back until its chat's
+  next turn; the task still waits and nothing else about it changes.
+- **The team row** has Otto and each hired expert with one state (needs you,
+  working, new result, scheduled with the next run, ready), counted from the
+  same cards and tasks, so the row and the cards agree.
+- **Quiet day.** With no card, the feed carries one idea (the first open
+  suggested task, asked in the expert's voice) and up to three more behind
+  "Another idea".
+- **Acts.** `skip`, `seen`, `stop-tracking` (cancelled, reason "untracked"),
+  `track` (a chat becomes a TRACKED task), `reassign` (a new chat for the
+  other expert, handed over from the task's chat or from the chat that handed
+  it out, so that chat's pointer follows the work; a message saying where the
+  task stands is sent there as the person's; done steps carry over; the old
+  task is cancelled with a `reassigned` event), `next-step`. Each is one
+  version-checked write with its event.
+- **The next step.** Yes with a cadence: a routine for the same expert,
+  switched on and pinned to the chat, and a new SCHEDULED task linked to it.
+  Yes without one: the step's prompt is sent to the same chat the way the chat
+  API sends a message (same admission; a running turn takes it as the next
+  message; at the running cap it waits in the turn queue) and a new STARTER
+  task records it. The answer is claimed once on the task, so a double click
+  starts one thing; when starting it fails the step is offered again.
+- **Not yet.** `receipt` stays null until the trial receipt lands. Approval
+  cards that belong to no task are not on the tasks feed.

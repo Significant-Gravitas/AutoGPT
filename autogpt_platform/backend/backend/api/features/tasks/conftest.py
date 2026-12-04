@@ -18,7 +18,6 @@ from backend.data.expert_task_fixtures import task_user
 from . import routes
 
 
-
 @pytest_asyncio.fixture(loop_scope="session")
 async def user_id() -> AsyncIterator[str]:
     async with task_user() as created:

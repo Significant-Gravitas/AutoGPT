@@ -11,6 +11,8 @@ the claim is given back and the step is offered again.
 
 import logging
 import uuid
+from collections.abc import Awaitable
+from typing import TypeVar
 
 from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
@@ -30,10 +32,12 @@ from backend.data.expert_task_models import (
 )
 from backend.util.exceptions import RoutineNotFoundError
 
-from .actions import TaskWrite, own_task, write_task
+from .actions import own_task, write_task
 from .chat_send import send_to_chat
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 NEXT_REF_PREFIX = "next:"
 # The step's message id is derived from the task, so a resend is the same row.
@@ -162,7 +166,7 @@ async def _start_now(
     return NextStepResult(task=task, next_task=next_task, turn_started=True)
 
 
-async def _released_on_failure(user_id: str, task: ExpertTask, work):
+async def _released_on_failure(user_id: str, task: ExpertTask, work: Awaitable[T]) -> T:
     """Run *work*; when it fails, offer the step again and re-raise."""
     try:
         return await work
@@ -176,11 +180,13 @@ async def _release(user_id: str, task_id: str) -> None:
         step = task.next_step
         if step is None or step.state != "accepted":
             return None
-        return ExpertTaskChanges(next_step=step.model_copy(update={"state": "offered"})), []
+        return (
+            ExpertTaskChanges(next_step=step.model_copy(update={"state": "offered"})),
+            [],
+        )
 
-    release: TaskWrite = offer_again
     try:
-        await write_task(user_id, task_id, release)
+        await write_task(user_id, task_id, offer_again)
     except Exception:
         logger.warning(f"Task {task_id[:8]}: could not offer the next step again")
 

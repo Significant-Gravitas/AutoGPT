@@ -120,7 +120,9 @@ def _feed(tasks, *, finished=(), links=None, reviews=(), chats=None, ideas=()):
     every = [*tasks, *finished]
     inputs = ViewInputs(
         links=links or {},
-        chats={t.session_id: chats.get(t.session_id, _chat(t.session_id)) for t in every},
+        chats={
+            t.session_id: chats.get(t.session_id, _chat(t.session_id)) for t in every
+        },
         reviews={review.node_exec_id: review for review in reviews},
         experts={"max": MAX, "remy": REMY},
     )
@@ -152,7 +154,9 @@ def test_needs_you_first_by_what_it_holds_up_then_oldest_then_results():
         reviews=[_review("r1", 1), _review("r2", 1)],
         chats={
             "shared": _chat(
-                "shared", question="Which list?", question_asked_at=NOW - timedelta(hours=1)
+                "shared",
+                question="Which list?",
+                question_asked_at=NOW - timedelta(hours=1),
             )
         },
     )
@@ -217,9 +221,13 @@ def test_a_skipped_card_goes_to_the_back_and_stays_marked():
 
 def test_a_turn_after_the_skip_brings_the_card_back():
     task = _task(
-        "t", S.STUCK, age_hours=40, skipped_at=NOW - timedelta(hours=2), last_turn_at=NOW
+        "t",
+        S.STUCK,
+        age_hours=40,
+        skipped_at=NOW - timedelta(hours=2),
+        last_turn_at=NOW - timedelta(hours=1),
     )
-    other = _task("new", S.STUCK, age_hours=1)
+    other = _task("new", S.STUCK, age_hours=0)
 
     feed = _feed([task, other])
 

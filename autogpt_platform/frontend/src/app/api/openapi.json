@@ -19981,6 +19981,341 @@
         }
       }
     },
+    "/api/tasks/chat/{session_id}": {
+      "get": {
+        "tags": ["tasks", "private"],
+        "summary": "List Chat Tasks",
+        "operationId": "list_chat_tasks",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Session Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ChatTasksResponse" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/home": {
+      "get": {
+        "tags": ["tasks", "private"],
+        "summary": "Get Home Feed",
+        "operationId": "get_home_feed",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HomeFeed" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/tasks/track": {
+      "post": {
+        "tags": ["tasks", "private"],
+        "summary": "Track Chat",
+        "operationId": "track_chat",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TrackChatRequest" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskView" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
+    "/api/tasks/{task_id}": {
+      "get": {
+        "tags": ["tasks", "private"],
+        "summary": "Get Task",
+        "operationId": "get_task",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Task Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskDetail" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}/next-step": {
+      "post": {
+        "tags": ["tasks", "private"],
+        "summary": "Next Step",
+        "operationId": "answer_next_step",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Task Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NextStepAnswer" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NextStepAnswerResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}/reassign": {
+      "post": {
+        "tags": ["tasks", "private"],
+        "summary": "Reassign",
+        "operationId": "reassign_task",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Task Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ReassignTaskRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskView" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}/seen": {
+      "post": {
+        "tags": ["tasks", "private"],
+        "summary": "Mark Task Seen",
+        "operationId": "mark_task_seen",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Task Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskView" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}/skip": {
+      "post": {
+        "tags": ["tasks", "private"],
+        "summary": "Skip Task",
+        "operationId": "skip_task",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Task Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskView" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{task_id}/stop-tracking": {
+      "post": {
+        "tags": ["tasks", "private"],
+        "summary": "Stop Tracking Task",
+        "operationId": "stop_tracking_task",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Task Id" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskView" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/transfers": {
       "get": {
         "tags": ["v2", "transfers", "transfers"],
@@ -21897,6 +22232,52 @@
         "required": ["answer", "documents", "success"],
         "title": "ApiResponse"
       },
+      "ApprovalLinkView": {
+        "properties": {
+          "review_id": { "type": "string", "title": "Review Id" },
+          "tool_call_id": { "type": "string", "title": "Tool Call Id" },
+          "tool": { "type": "string", "title": "Tool", "default": "" },
+          "headline": { "type": "string", "title": "Headline", "default": "" },
+          "state": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "State",
+            "description": "\"waiting\", \"approved\", \"rejected\", \"expired\", \"closed\", \"unknown\" or \"failed\"."
+          },
+          "waiting": {
+            "type": "boolean",
+            "title": "Waiting",
+            "description": "Its card still waits for an answer now."
+          }
+        },
+        "type": "object",
+        "required": ["review_id", "tool_call_id", "waiting"],
+        "title": "ApprovalLinkView",
+        "description": "One approval the task asked for."
+      },
+      "ApprovalPart": {
+        "properties": {
+          "review_id": { "type": "string", "title": "Review Id" },
+          "tool_call_id": { "type": "string", "title": "Tool Call Id" },
+          "tool": { "type": "string", "title": "Tool", "default": "" },
+          "headline": { "type": "string", "title": "Headline", "default": "" },
+          "review": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/PendingHumanReviewModel" },
+              { "type": "null" }
+            ],
+            "description": "The card as the approval queue renders it."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": ["review_id", "tool_call_id", "created_at"],
+        "title": "ApprovalPart",
+        "description": "One approval inside a grouped approvals card."
+      },
       "AssignPodRequest": {
         "properties": {
           "pod_id": {
@@ -23596,6 +23977,25 @@
         "type": "object",
         "title": "ChatShareStateResponse",
         "description": "Surfaces the chat's current share state so the modal can open\nin the right mode (share-vs-revoke) without an extra round-trip.\n\nThe three counts power the consent-disclosure block above the\ntoggle so the owner sees exactly what they're about to expose.\nThey reflect live state — sharing is live (not snapshot-at-enable),\nso these numbers are also a lower bound for what subsequent\nviewers will see if more messages / runs / files land before\nrevocation."
+      },
+      "ChatTasksResponse": {
+        "properties": {
+          "tasks": {
+            "items": { "$ref": "#/components/schemas/TaskView" },
+            "type": "array",
+            "title": "Tasks",
+            "description": "The tasks living in this chat."
+          },
+          "pointers": {
+            "items": { "$ref": "#/components/schemas/TaskView" },
+            "type": "array",
+            "title": "Pointers",
+            "description": "Tasks this chat handed to another chat."
+          }
+        },
+        "type": "object",
+        "required": ["tasks", "pointers"],
+        "title": "ChatTasksResponse"
       },
       "ChatTransportResponse": {
         "properties": {
@@ -28296,6 +28696,95 @@
         "title": "ExpertSoulUpdatedResponse",
         "description": "Response for the two-step Soul edit tools.\n\nCarries the diff so the model must surface exactly what changed. ``applied``\nis False for the update_expert_soul preview (nothing written yet; the\none-time ``confirmation_id`` references the stored proposal) and True once\nconfirm_expert_soul_update saves the edit."
       },
+      "ExpertTaskFile": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" }
+        },
+        "type": "object",
+        "required": ["id", "name"],
+        "title": "ExpertTaskFile"
+      },
+      "ExpertTaskNextStep": {
+        "properties": {
+          "ask": { "type": "string", "title": "Ask" },
+          "button": { "type": "string", "title": "Button" },
+          "title": { "type": "string", "title": "Title" },
+          "prompt": { "type": "string", "title": "Prompt" },
+          "cron": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Cron"
+          },
+          "state": {
+            "type": "string",
+            "enum": ["offered", "accepted", "declined"],
+            "title": "State",
+            "default": "offered"
+          }
+        },
+        "type": "object",
+        "required": ["ask", "button", "title", "prompt"],
+        "title": "ExpertTaskNextStep"
+      },
+      "ExpertTaskOrigin": {
+        "type": "string",
+        "enum": [
+          "TODO_LIST",
+          "SCHEDULE",
+          "WAITING",
+          "HANDOFF",
+          "STARTER",
+          "TRACKED"
+        ],
+        "title": "ExpertTaskOrigin"
+      },
+      "ExpertTaskResult": {
+        "properties": {
+          "summary": { "type": "string", "title": "Summary", "default": "" },
+          "files": {
+            "items": { "$ref": "#/components/schemas/ExpertTaskFile" },
+            "type": "array",
+            "title": "Files"
+          },
+          "sent": { "type": "integer", "title": "Sent", "default": 0 },
+          "not_sent": { "type": "integer", "title": "Not Sent", "default": 0 },
+          "failed": { "type": "integer", "title": "Failed", "default": 0 },
+          "unconfirmed": {
+            "type": "integer",
+            "title": "Unconfirmed",
+            "default": 0
+          },
+          "to_check": { "type": "integer", "title": "To Check", "default": 0 }
+        },
+        "type": "object",
+        "title": "ExpertTaskResult"
+      },
+      "ExpertTaskStatus": {
+        "type": "string",
+        "enum": [
+          "WORKING",
+          "NEEDS_YOU",
+          "SCHEDULED",
+          "DONE",
+          "STUCK",
+          "CANCELLED"
+        ],
+        "title": "ExpertTaskStatus"
+      },
+      "ExpertTaskStep": {
+        "properties": {
+          "name": { "type": "string", "title": "Name" },
+          "state": {
+            "type": "string",
+            "enum": ["todo", "doing", "done", "failed"],
+            "title": "State",
+            "default": "todo"
+          }
+        },
+        "type": "object",
+        "required": ["name"],
+        "title": "ExpertTaskStep"
+      },
       "ExpertTemplate": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -30483,6 +30972,79 @@
         "required": ["id", "name", "role", "avatar_url"],
         "title": "HomeExpert"
       },
+      "HomeFeed": {
+        "properties": {
+          "cards": {
+            "items": { "$ref": "#/components/schemas/HomeTaskCard" },
+            "type": "array",
+            "title": "Cards"
+          },
+          "team": {
+            "items": { "$ref": "#/components/schemas/TeamMemberState" },
+            "type": "array",
+            "title": "Team"
+          },
+          "summary": { "$ref": "#/components/schemas/HomeFeedSummary" },
+          "idea": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HomeIdea" },
+              { "type": "null" }
+            ]
+          },
+          "other_ideas": {
+            "items": { "$ref": "#/components/schemas/HomeIdea" },
+            "type": "array",
+            "title": "Other Ideas",
+            "description": "More ideas behind \"Another idea\"."
+          },
+          "finished_this_week": {
+            "type": "integer",
+            "title": "Finished This Week",
+            "default": 0
+          },
+          "finished": {
+            "items": { "$ref": "#/components/schemas/TaskView" },
+            "type": "array",
+            "title": "Finished"
+          },
+          "scheduled": {
+            "items": { "$ref": "#/components/schemas/TaskView" },
+            "type": "array",
+            "title": "Scheduled"
+          },
+          "receipt": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TrialReceipt" },
+              { "type": "null" }
+            ]
+          }
+        },
+        "type": "object",
+        "required": ["summary"],
+        "title": "HomeFeed"
+      },
+      "HomeFeedSummary": {
+        "properties": {
+          "needs_you": {
+            "type": "integer",
+            "title": "Needs You",
+            "description": "Cards that need the customer."
+          },
+          "new_results": {
+            "type": "integer",
+            "title": "New Results",
+            "description": "Result cards."
+          },
+          "working": {
+            "type": "integer",
+            "title": "Working",
+            "description": "Tasks working now."
+          }
+        },
+        "type": "object",
+        "required": ["needs_you", "new_results", "working"],
+        "title": "HomeFeedSummary"
+      },
       "HomeHeadline": {
         "properties": {
           "ask": { "type": "string", "title": "Ask" },
@@ -30494,6 +31056,37 @@
         "type": "object",
         "required": ["ask"],
         "title": "HomeHeadline"
+      },
+      "HomeIdea": {
+        "properties": {
+          "suggested_task_id": {
+            "type": "string",
+            "title": "Suggested Task Id"
+          },
+          "title": { "type": "string", "title": "Title" },
+          "prompt": { "type": "string", "title": "Prompt" },
+          "ask": { "type": "string", "title": "Ask" },
+          "why": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Why"
+          },
+          "icon": { "type": "string", "title": "Icon", "default": "sparkle" },
+          "expert": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskExpert" },
+              { "type": "null" }
+            ],
+            "description": "Who would do it; null is Otto."
+          },
+          "expert_template_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Expert Template Id"
+          }
+        },
+        "type": "object",
+        "required": ["suggested_task_id", "title", "prompt", "ask", "expert"],
+        "title": "HomeIdea",
+        "description": "One suggested task to start on a quiet day."
       },
       "HomeRecentWork": {
         "properties": {
@@ -30616,6 +31209,54 @@
         "type": "object",
         "required": ["id", "category", "event_type", "title", "occurred_at"],
         "title": "HomeRecentWorkItem"
+      },
+      "HomeTaskCard": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id",
+            "description": "Stable while the ask stands."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["approvals", "question", "stuck", "result", "setup"],
+            "title": "Kind"
+          },
+          "task": { "$ref": "#/components/schemas/TaskView" },
+          "expert": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskExpert" },
+              { "type": "null" }
+            ],
+            "description": "Who asks; null is Otto."
+          },
+          "ask": { "type": "string", "title": "Ask" },
+          "why_now": { "type": "string", "title": "Why Now", "default": "" },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "skipped": {
+            "type": "boolean",
+            "title": "Skipped",
+            "default": false
+          },
+          "holds": {
+            "type": "integer",
+            "title": "Holds",
+            "description": "How many other waiting items this one holds up.",
+            "default": 0
+          },
+          "approvals": {
+            "items": { "$ref": "#/components/schemas/ApprovalPart" },
+            "type": "array",
+            "title": "Approvals"
+          }
+        },
+        "type": "object",
+        "required": ["id", "kind", "task", "expert", "ask", "created_at"],
+        "title": "HomeTaskCard"
       },
       "HomeTeamSummary": {
         "properties": {
@@ -33049,6 +33690,39 @@
         "required": ["message"],
         "title": "NeedLoginResponse",
         "description": "Response when login is needed."
+      },
+      "NextStepAnswer": {
+        "properties": { "accept": { "type": "boolean", "title": "Accept" } },
+        "type": "object",
+        "required": ["accept"],
+        "title": "NextStepAnswer"
+      },
+      "NextStepAnswerResponse": {
+        "properties": {
+          "task": {
+            "$ref": "#/components/schemas/TaskView",
+            "description": "The task that offered the step."
+          },
+          "next_task": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskView" },
+              { "type": "null" }
+            ],
+            "description": "The task a yes started."
+          },
+          "routine_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Routine Id"
+          },
+          "turn_started": {
+            "type": "boolean",
+            "title": "Turn Started",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": ["task"],
+        "title": "NextStepAnswerResponse"
       },
       "NightlyBatchResult": {
         "properties": {
@@ -35912,6 +36586,19 @@
         "required": ["user_id", "started_at"],
         "title": "RatificationResult",
         "description": "Structured outcome of a single ratification pass.\n\nSurfaced via the scheduler wrapper so admin / future metrics can\nread promotion vs. supersession counts without re-scanning Graphiti."
+      },
+      "ReassignTaskRequest": {
+        "properties": {
+          "expert_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Expert Id"
+          }
+        },
+        "type": "object",
+        "required": ["expert_id"],
+        "title": "ReassignTaskRequest"
       },
       "RebuildResult": {
         "properties": {
@@ -39754,6 +40441,282 @@
         "title": "TaskDecompositionResponse",
         "description": "Response for decompose_goal tool — shows the plan to the user."
       },
+      "TaskDetail": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "title": { "type": "string", "title": "Title" },
+          "status": { "$ref": "#/components/schemas/ExpertTaskStatus" },
+          "live_status": {
+            "$ref": "#/components/schemas/ExpertTaskStatus",
+            "description": "The status with WORKING shown while the task's chat runs a turn."
+          },
+          "origin": { "$ref": "#/components/schemas/ExpertTaskOrigin" },
+          "expert": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskExpert" },
+              { "type": "null" }
+            ],
+            "description": "Who does it; null is Otto."
+          },
+          "session_id": { "type": "string", "title": "Session Id" },
+          "from_session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Session Id"
+          },
+          "start_message_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Start Message Id"
+          },
+          "start_sequence": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Start Sequence"
+          },
+          "steps": {
+            "items": { "$ref": "#/components/schemas/ExpertTaskStep" },
+            "type": "array",
+            "title": "Steps"
+          },
+          "steps_done": {
+            "type": "integer",
+            "title": "Steps Done",
+            "default": 0
+          },
+          "steps_total": {
+            "type": "integer",
+            "title": "Steps Total",
+            "default": 0
+          },
+          "standing": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Standing"
+          },
+          "waiting_on": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Waiting On"
+          },
+          "result": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ExpertTaskResult" },
+              { "type": "null" }
+            ]
+          },
+          "next_step": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ExpertTaskNextStep" },
+              { "type": "null" }
+            ]
+          },
+          "approvals": {
+            "items": { "$ref": "#/components/schemas/ApprovalLinkView" },
+            "type": "array",
+            "title": "Approvals"
+          },
+          "skipped": {
+            "type": "boolean",
+            "title": "Skipped",
+            "description": "Skipped on Home, still waiting.",
+            "default": false
+          },
+          "seen": { "type": "boolean", "title": "Seen", "default": false },
+          "next_run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Next Run At",
+            "description": "A scheduled task's next run, when known."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "finished_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Finished At"
+          },
+          "events": {
+            "items": { "$ref": "#/components/schemas/TaskEventView" },
+            "type": "array",
+            "title": "Events"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "live_status",
+          "origin",
+          "expert",
+          "session_id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "TaskDetail"
+      },
+      "TaskEventView": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "kind": { "type": "string", "title": "Kind" },
+          "level": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Level"
+          },
+          "data": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Data"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": ["id", "kind", "created_at"],
+        "title": "TaskEventView"
+      },
+      "TaskExpert": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "name": { "type": "string", "title": "Name" },
+          "role": { "type": "string", "title": "Role" },
+          "avatar_url": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Avatar Url"
+          }
+        },
+        "type": "object",
+        "required": ["id", "name", "role"],
+        "title": "TaskExpert"
+      },
+      "TaskView": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "title": { "type": "string", "title": "Title" },
+          "status": { "$ref": "#/components/schemas/ExpertTaskStatus" },
+          "live_status": {
+            "$ref": "#/components/schemas/ExpertTaskStatus",
+            "description": "The status with WORKING shown while the task's chat runs a turn."
+          },
+          "origin": { "$ref": "#/components/schemas/ExpertTaskOrigin" },
+          "expert": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskExpert" },
+              { "type": "null" }
+            ],
+            "description": "Who does it; null is Otto."
+          },
+          "session_id": { "type": "string", "title": "Session Id" },
+          "from_session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Session Id"
+          },
+          "start_message_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Start Message Id"
+          },
+          "start_sequence": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Start Sequence"
+          },
+          "steps": {
+            "items": { "$ref": "#/components/schemas/ExpertTaskStep" },
+            "type": "array",
+            "title": "Steps"
+          },
+          "steps_done": {
+            "type": "integer",
+            "title": "Steps Done",
+            "default": 0
+          },
+          "steps_total": {
+            "type": "integer",
+            "title": "Steps Total",
+            "default": 0
+          },
+          "standing": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Standing"
+          },
+          "waiting_on": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Waiting On"
+          },
+          "result": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ExpertTaskResult" },
+              { "type": "null" }
+            ]
+          },
+          "next_step": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ExpertTaskNextStep" },
+              { "type": "null" }
+            ]
+          },
+          "approvals": {
+            "items": { "$ref": "#/components/schemas/ApprovalLinkView" },
+            "type": "array",
+            "title": "Approvals"
+          },
+          "skipped": {
+            "type": "boolean",
+            "title": "Skipped",
+            "description": "Skipped on Home, still waiting.",
+            "default": false
+          },
+          "seen": { "type": "boolean", "title": "Seen", "default": false },
+          "next_run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Next Run At",
+            "description": "A scheduled task's next run, when known."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "finished_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "live_status",
+          "origin",
+          "expert",
+          "session_id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "TaskView"
+      },
       "TeamMemberResponse": {
         "properties": {
           "id": { "type": "string", "title": "Id" },
@@ -39785,6 +40748,55 @@
           "joined_at"
         ],
         "title": "TeamMemberResponse"
+      },
+      "TeamMemberState": {
+        "properties": {
+          "expert": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskExpert" },
+              { "type": "null" }
+            ],
+            "description": "null is Otto."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "needs_you",
+              "working",
+              "new_result",
+              "scheduled",
+              "ready"
+            ],
+            "title": "State"
+          },
+          "needs_you": {
+            "type": "integer",
+            "title": "Needs You",
+            "description": "Cards from this member.",
+            "default": 0
+          },
+          "new_results": {
+            "type": "integer",
+            "title": "New Results",
+            "default": 0
+          },
+          "working": { "type": "integer", "title": "Working", "default": 0 },
+          "scheduled": {
+            "type": "integer",
+            "title": "Scheduled",
+            "default": 0
+          },
+          "next_run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Next Run At"
+          }
+        },
+        "type": "object",
+        "required": ["expert", "state"],
+        "title": "TeamMemberState"
       },
       "TeamResponse": {
         "properties": {
@@ -40659,6 +41671,19 @@
         "title": "TokenResponse",
         "description": "OAuth 2.0 token response"
       },
+      "TrackChatRequest": {
+        "properties": {
+          "session_id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Session Id"
+          }
+        },
+        "type": "object",
+        "required": ["session_id"],
+        "title": "TrackChatRequest"
+      },
       "TrajectoryStep": {
         "properties": {
           "seq": { "type": "integer", "title": "Seq", "default": 0 },
@@ -40880,6 +41905,21 @@
         "type": "object",
         "required": ["amount_due", "currency", "payment_url"],
         "title": "TrialPaymentDue"
+      },
+      "TrialReceipt": {
+        "properties": {
+          "ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Ends At"
+          },
+          "finished": { "type": "integer", "title": "Finished", "default": 0 },
+          "scheduled": { "type": "integer", "title": "Scheduled", "default": 0 }
+        },
+        "type": "object",
+        "required": ["ends_at"],
+        "title": "TrialReceipt",
+        "description": "The trial-end receipt; stays null until SECRT-3923."
       },
       "TrialRejectionReason": {
         "type": "string",

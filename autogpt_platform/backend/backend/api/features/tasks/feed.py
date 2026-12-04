@@ -32,7 +32,9 @@ def compose_home_feed(
     roster: Sequence[TaskExpert],
     ideas: Sequence[HomeIdea],
 ) -> HomeFeed:
-    views = {task.id: task_view(task, inputs) for task in [*open_tasks, *finished_tasks]}
+    views = {
+        task.id: task_view(task, inputs) for task in [*open_tasks, *finished_tasks]
+    }
     open_views = [views[task.id] for task in open_tasks]
     cards = compose_cards(open_tasks, finished_tasks, views, inputs)
     quiet = not cards
@@ -75,5 +77,8 @@ def _scheduled(open_views: Sequence[TaskView]) -> list[TaskView]:
     # The next to run first; one whose next run is unknown after those.
     return sorted(
         scheduled,
-        key=lambda view: (view.next_run_at is None, view.next_run_at or view.created_at),
+        key=lambda view: (
+            view.next_run_at is None,
+            view.next_run_at or view.created_at,
+        ),
     )

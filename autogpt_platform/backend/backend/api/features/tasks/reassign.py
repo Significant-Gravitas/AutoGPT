@@ -151,7 +151,9 @@ async def _close_old(user_id: str, task: ExpertTask, moved: ExpertTask) -> None:
             "to_expert_id": moved.expert_id,
         }
         return (
-            ExpertTaskChanges(status=ExpertTaskStatus.CANCELLED, finished_at=moved.created_at),
+            ExpertTaskChanges(
+                status=ExpertTaskStatus.CANCELLED, finished_at=moved.created_at
+            ),
             [
                 ExpertTaskEventDraft(kind="reassigned", data=moved_to),
                 ExpertTaskEventDraft(
