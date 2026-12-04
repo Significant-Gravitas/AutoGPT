@@ -27,10 +27,9 @@ export function PermissionsCheckboxGroup({
 }: Props) {
   const labelID = `${idPrefix}-permissions-label`;
   const descriptionID = `${idPrefix}-permissions-description`;
-  const groupDescribedBy =
-    [description ? descriptionID : undefined, describedBy]
-      .filter(Boolean)
-      .join(" ") || undefined;
+  const groupDescribedBy = description
+    ? [descriptionID, describedBy].filter(Boolean).join(" ")
+    : describedBy;
 
   function toggle(permission: APIKeyPermission) {
     if (value.includes(permission)) {
