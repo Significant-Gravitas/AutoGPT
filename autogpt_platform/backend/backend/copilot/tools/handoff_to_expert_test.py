@@ -877,6 +877,8 @@ class TestExpertToolGate:
             "delegation",
             "expert_resources",
             "handoff",
+            "tasks",
+            "team_tasks",
         ]
         for expert_id in (None, "expert-a"):
             assert (
@@ -892,6 +894,8 @@ class TestExpertToolGate:
         assert expert_tool_disabled_groups(experts_enabled=True, expert_id=None) == [
             "experts",
             "handoff",
+            "tasks",
+            "team_tasks",
         ]
 
     def test_with_tasks_on_a_plain_session_may_hand_off(self) -> None:
@@ -899,11 +903,20 @@ class TestExpertToolGate:
             experts_enabled=True, expert_id=None, tasks_enabled=True
         ) == ["experts"]
 
-    @pytest.mark.parametrize("tasks_enabled", [False, True])
-    def test_expert_session_loses_staffing_tools(self, tasks_enabled) -> None:
-        assert expert_tool_disabled_groups(
-            experts_enabled=True, expert_id="expert-a", tasks_enabled=tasks_enabled
-        ) == ["expert_admin"]
+    @pytest.mark.parametrize(
+        "tasks_enabled, expected",
+        [
+            (False, ["expert_admin", "tasks", "team_tasks"]),
+            (True, ["expert_admin", "team_tasks"]),
+        ],
+    )
+    def test_expert_session_loses_staffing_tools(self, tasks_enabled, expected) -> None:
+        assert (
+            expert_tool_disabled_groups(
+                experts_enabled=True, expert_id="expert-a", tasks_enabled=tasks_enabled
+            )
+            == expected
+        )
 
 
 class TestExecuteToolEnforcesDisabledGroups:

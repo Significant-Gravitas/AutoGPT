@@ -336,8 +336,14 @@ from ._test_data import make_session
 #     dev 40072102bf                              83,394 (92 tools)
 #     + desktop_browser                +1,653     85,047 (93 tools)
 #     + headroom                         +300     85,347
+# Raised for the task tools (SECRT-3912), offer_next_step and list_team_tasks.
+# Both are declared only while tasks are on, so no session's wire budget moves
+# while they are off. Measured on this branch:
+#     branch before the tools                     85,307
+#     + offer_next_step, list_team_tasks +1,263   86,570
+#     + headroom                         +300     86,870
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 85_347
+_CHAR_BUDGET = 86_870
 
 
 @pytest.fixture(scope="module")

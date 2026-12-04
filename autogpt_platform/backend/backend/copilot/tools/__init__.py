@@ -63,6 +63,8 @@ from .handoff_to_expert import HandoffToExpertTool
 from .hire_expert import HireExpertTool
 from .list_agent_triggers import ListAgentTriggersTool
 from .list_team import ListTeamTool
+from .list_team_tasks import ListTeamTasksTool
+from .offer_next_step import OfferNextStepTool
 from .manage_folders import (
     CreateFolderTool,
     DeleteFolderTool,
@@ -238,6 +240,10 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
     "grant_expert_credential": GrantExpertCredentialTool(),
     "revoke_expert_credential": RevokeExpertCredentialTool(),
     "request_credential_grant": RequestCredentialGrantTool(),
+    # Tasks, declared only while tasks are on for the user: the one next step
+    # a finished task offers, and Otto's read of the team's task records.
+    "offer_next_step": OfferNextStepTool(),
+    "list_team_tasks": ListTeamTasksTool(),
 }
 
 # Export individual tool instances for backwards compatibility
@@ -257,7 +263,14 @@ DEFERRED_TOOL_NAMES: frozenset[str] = frozenset(TOOL_REGISTRY) - EAGER_CORE
 # a new group by extending ``ToolGroup`` and registering its members in
 # ``TOOL_GROUPS`` below.
 ToolGroup = Literal[
-    "graphiti", "experts", "expert_admin", "delegation", "expert_resources", "handoff"
+    "graphiti",
+    "experts",
+    "expert_admin",
+    "delegation",
+    "expert_resources",
+    "handoff",
+    "tasks",
+    "team_tasks",
 ]
 
 TOOL_GROUPS: dict[str, ToolGroup] = {
@@ -313,12 +326,28 @@ TOOL_GROUPS: dict[str, ToolGroup] = {
     "request_credential_grant": "experts",
     # Team reads require an authenticated owner.
     "list_team": "delegation",
+    # Only while tasks are on for the user; the team's task records are the
+    # owner's view, so only Otto reads them.
+    "offer_next_step": "tasks",
+    "list_team_tasks": "team_tasks",
 }
+
+# Groups declared only while tasks are on for the user.
+TASK_TOOL_GROUPS: tuple[ToolGroup, ...] = ("tasks", "team_tasks")
 
 
 # The capability registry indexes this registry; hand it over now that both
-# exist (the registry package cannot import them without a cycle).
-configure_tools(TOOL_REGISTRY, TOOL_GROUPS)
+# exist (the registry package cannot import them without a cycle). The task
+# tools stay out of it: they are declared directly while tasks are on, and a
+# catalog every session searches must read as it did while they are off.
+configure_tools(
+    {
+        name: tool
+        for name, tool in TOOL_REGISTRY.items()
+        if TOOL_GROUPS.get(name) not in TASK_TOOL_GROUPS
+    },
+    TOOL_GROUPS,
+)
 
 
 def expert_tool_disabled_groups(
@@ -330,13 +359,25 @@ def expert_tool_disabled_groups(
     split follows the session role: an expert session loses the staffing
     tools (``expert_admin``), a plain Otto session loses the
     expert-session tools (``experts``) and, unless tasks are on for the
-    user, ``handoff``.
+    user, ``handoff``. The task tools are hidden while tasks are off, and
+    the team's task records (``team_tasks``) from an expert session.
     """
     if not experts_enabled:
-        return ["experts", "expert_admin", "delegation", "expert_resources", "handoff"]
-    if expert_id:
-        return ["expert_admin"]
-    return ["experts"] if tasks_enabled else ["experts", "handoff"]
+        return [
+            "experts",
+            "expert_admin",
+            "delegation",
+            "expert_resources",
+            "handoff",
+            *TASK_TOOL_GROUPS,
+        ]
+    if not tasks_enabled:
+        task_groups: list[ToolGroup] = list(TASK_TOOL_GROUPS)
+        return [
+            *(["expert_admin"] if expert_id else ["experts", "handoff"]),
+            *task_groups,
+        ]
+    return ["expert_admin", "team_tasks"] if expert_id else ["experts"]
 
 
 # The tools ``autopilot_session_guard`` refuses off an interactive origin:
