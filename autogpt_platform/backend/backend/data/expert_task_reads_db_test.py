@@ -9,6 +9,7 @@ import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
 from prisma.models import ChatSession, ExpertTask
 
+from backend.copilot import db as chat_db
 from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
@@ -91,9 +92,35 @@ async def test_task_chats_say_whether_each_runs_and_skip_other_users(
     assert not chats[running].archived
     assert chats[running].question == "Which city?"
     assert chats[running].question_asked_at == asked
+    # A question stored before options were kept reads with none.
+    assert chats[running].question_options == []
+    assert chats[running].question_allow_multiple is False
     assert chats[archived].archived
     assert chats[archived].chat_status == "idle"
     assert chats[archived].question is None
+
+
+@pytest.mark.parametrize("allow_multiple", [False, True])
+async def test_a_chats_question_comes_with_the_options_it_offered(
+    user_id, allow_multiple
+):
+    chat = await new_chat(user_id)
+    asked = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+    await chat_db.set_session_pending_question(
+        chat,
+        user_id,
+        "Which headline?",
+        asked,
+        options=["Deadlines", "Thank you"],
+        allow_multiple=allow_multiple,
+    )
+
+    chats = await expert_task_reads.get_task_chats(user_id, [chat])
+
+    assert chats[chat].question == "Which headline?"
+    assert chats[chat].question_asked_at == asked
+    assert chats[chat].question_options == ["Deadlines", "Thank you"]
+    assert chats[chat].question_allow_multiple is allow_multiple
 
 
 async def test_finished_tasks_newest_first_and_counted_since(user_id, other_user_id):

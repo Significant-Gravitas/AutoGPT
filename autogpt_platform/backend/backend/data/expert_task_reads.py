@@ -10,8 +10,9 @@ from typing import Any
 
 import prisma.models
 from prisma.enums import ExpertTaskStatus
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
+from backend.copilot.model import PendingQuestion
 from backend.data.expert_task_models import ExpertTask, ExpertTaskLink
 
 
@@ -27,6 +28,9 @@ class TaskChat(BaseModel):
     question: str | None = None
     """The question the chat asked and still waits on, if any."""
     question_asked_at: datetime | None = None
+    question_options: list[str] = Field(default_factory=list)
+    """The choices that question offered; empty when it offered none."""
+    question_allow_multiple: bool = False
 
 
 async def list_links_for_tasks(
@@ -103,21 +107,18 @@ def _task_chat(row: prisma.models.ChatSession) -> TaskChat:
         archived=row.archivedAt is not None,
         question=question.text if question else None,
         question_asked_at=question.asked_at if question else None,
+        question_options=question.options if question else [],
+        question_allow_multiple=question.allow_multiple if question else False,
     )
 
 
-class _PendingQuestion(BaseModel):
-    text: str
-    asked_at: datetime
-
-
-def _pending_question(metadata: Any) -> _PendingQuestion | None:
+def _pending_question(metadata: Any) -> PendingQuestion | None:
     """The chat's open question, read off its metadata; None when there is
     none or it does not parse."""
     raw = metadata.get("pending_question") if isinstance(metadata, dict) else None
     if not isinstance(raw, dict):
         return None
     try:
-        return _PendingQuestion.model_validate(raw)
+        return PendingQuestion.model_validate(raw)
     except ValidationError:
         return None

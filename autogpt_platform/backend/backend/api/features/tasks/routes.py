@@ -15,12 +15,14 @@ from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_models import ExpertTask
 
 from . import actions
+from .answer import answer_question
 from .models import (
     ChatTasksResponse,
     HomeFeed,
     NextStepAnswer,
     NextStepAnswerResponse,
     ReassignTaskRequest,
+    TaskAnswerRequest,
     TaskDetail,
     TaskView,
     TrackChatRequest,
@@ -112,6 +114,21 @@ async def reassign(
 ) -> TaskView:
     moved = await reassign_task(user_id, task_id, request.expert_id, ctx)
     return await _view(user_id, moved)
+
+
+@router.post("/{task_id}/answer", operation_id="answer_task_question")
+async def answer_task_question(
+    task_id: str,
+    request: TaskAnswerRequest,
+    user_id: str = Security(tasks_user),
+    ctx: RequestContext = Security(get_request_context),
+) -> TaskView:
+    """Answer the task's question with one of the choices it offered: the
+    pick goes to the chat as the person's answer."""
+    task = await answer_question(
+        user_id, task_id, option=request.option, asked_at=request.asked_at, ctx=ctx
+    )
+    return await _view(user_id, task)
 
 
 @router.post("/{task_id}/next-step", operation_id="answer_next_step")

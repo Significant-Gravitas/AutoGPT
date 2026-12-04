@@ -1125,16 +1125,26 @@ PENDING_QUESTION_LIMIT = 10
 
 
 async def set_session_pending_question(
-    session_id: str, user_id: str, text: str, asked_at: datetime
+    session_id: str,
+    user_id: str,
+    text: str,
+    asked_at: datetime,
+    *,
+    options: list[str] | None = None,
+    allow_multiple: bool = False,
 ) -> None:
-    """Record the question this session is waiting on the user to answer.
+    """Record the question this session is waiting on the user to answer,
+    with the *options* it offered when it is one question with choices.
 
     Writes the one key rather than the whole ``metadata`` blob: session
     metadata is otherwise immutable after creation, and a concurrent turn
     must not be able to clobber unrelated flags by round-tripping a stale
     copy of it. Scoped to *user_id* so a caller can never mark another
-    user's session.
+    user's session. A question without options is stored as it always was.
     """
+    question: dict[str, object] = {"text": text, "asked_at": asked_at.isoformat()}
+    if options:
+        question |= {"options": options, "allow_multiple": allow_multiple}
     await db.execute_raw_with_schema(
         'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
         "COALESCE(\"metadata\", '{{}}'::jsonb) || "
@@ -1142,7 +1152,7 @@ async def set_session_pending_question(
         'WHERE "id" = $1 AND "userId" = $2',
         session_id,
         user_id,
-        dumps({"text": text, "asked_at": asked_at.isoformat()}),
+        dumps(question),
     )
 
 

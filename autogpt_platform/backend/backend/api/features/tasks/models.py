@@ -118,6 +118,14 @@ class HomeTaskCard(BaseModel):
         default=0, description="How many other waiting items this one holds up."
     )
     approvals: list[ApprovalPart] = Field(default_factory=list)
+    options: list[str] = Field(
+        default_factory=list,
+        description="A question card's choices, as the chat asked it; empty "
+        "when it is answered in words.",
+    )
+    allow_multiple: bool = Field(
+        default=False, description="Several of `options` may be picked."
+    )
 
 
 class TeamMemberState(BaseModel):
@@ -178,6 +186,15 @@ class HomeFeed(BaseModel):
 
 class TrackChatRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=64)
+
+
+class TaskAnswerRequest(BaseModel):
+    option: str = Field(
+        min_length=1, max_length=2000, description="The choice picked, as offered."
+    )
+    asked_at: datetime = Field(
+        description="When the question was asked: the question card's created_at."
+    )
 
 
 class ReassignTaskRequest(BaseModel):

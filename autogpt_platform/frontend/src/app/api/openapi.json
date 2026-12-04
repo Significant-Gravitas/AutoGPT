@@ -20113,6 +20113,52 @@
         }
       }
     },
+    "/api/tasks/{task_id}/answer": {
+      "post": {
+        "tags": ["tasks", "private"],
+        "summary": "Answer",
+        "description": "Answer the task's question with one of the choices it offered: the\npick goes to the chat as the person's answer.",
+        "operationId": "answer_task_question",
+        "security": [{ "HTTPBearerJWT": [] }],
+        "parameters": [
+          {
+            "name": "task_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "title": "Task Id" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TaskAnswerRequest" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TaskView" }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/tasks/{task_id}/next-step": {
       "post": {
         "tags": ["tasks", "private"],
@@ -31258,6 +31304,18 @@
             "items": { "$ref": "#/components/schemas/ApprovalPart" },
             "type": "array",
             "title": "Approvals"
+          },
+          "options": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Options",
+            "description": "A question card's choices, as the chat asked it; empty when it is answered in words."
+          },
+          "allow_multiple": {
+            "type": "boolean",
+            "title": "Allow Multiple",
+            "description": "Several of `options` may be picked.",
+            "default": false
           }
         },
         "type": "object",
@@ -34910,6 +34968,16 @@
             "type": "string",
             "format": "date-time",
             "title": "Asked At"
+          },
+          "options": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Options"
+          },
+          "allow_multiple": {
+            "type": "boolean",
+            "title": "Allow Multiple",
+            "default": false
           }
         },
         "type": "object",
@@ -40413,6 +40481,26 @@
         "required": ["type", "columns", "rows"],
         "title": "TableBlock",
         "description": "Rows of exact values, when nothing more visual fits."
+      },
+      "TaskAnswerRequest": {
+        "properties": {
+          "option": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Option",
+            "description": "The choice picked, as offered."
+          },
+          "asked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asked At",
+            "description": "When the question was asked: the question card's created_at."
+          }
+        },
+        "type": "object",
+        "required": ["option", "asked_at"],
+        "title": "TaskAnswerRequest"
       },
       "TaskDecompositionResponse": {
         "properties": {

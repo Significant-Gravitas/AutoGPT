@@ -28,6 +28,11 @@ _TASK_ROUTES = (
     ("post", "/api/tasks/{id}/stop-tracking", None),
     ("post", "/api/tasks/{id}/reassign", {"expert_id": "someone"}),
     ("post", "/api/tasks/{id}/next-step", {"accept": True}),
+    (
+        "post",
+        "/api/tasks/{id}/answer",
+        {"option": "Yes", "asked_at": "2026-12-03T09:30:00+00:00"},
+    ),
 )
 
 

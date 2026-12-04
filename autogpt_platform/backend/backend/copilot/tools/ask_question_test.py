@@ -465,6 +465,72 @@ async def test_asking_parks_the_question_on_the_session(
     assert db.set_session_pending_question.await_args.args[1] == session.user_id
 
 
+@pytest.mark.parametrize(
+    "allow_multiple, parked_multiple", [(False, False), (True, True)]
+)
+@pytest.mark.asyncio
+async def test_one_question_parks_its_options_so_home_can_offer_them(
+    tool: AskQuestionTool,
+    session: ChatSession,
+    allow_multiple: bool,
+    parked_multiple: bool,
+):
+    db = MagicMock()
+    db.set_session_pending_question = AsyncMock()
+    with patch(
+        "backend.copilot.tools.ask_question.chat_db", MagicMock(return_value=db)
+    ):
+        await tool._execute(
+            user_id=None,
+            session=session,
+            questions=[
+                {
+                    "question": "Which headline?",
+                    "options": [" Deadlines ", "Thank you"],
+                    "allow_multiple": allow_multiple,
+                }
+            ],
+        )
+
+    parked = session.metadata.pending_question
+    assert parked is not None
+    assert parked.options == ["Deadlines", "Thank you"]
+    assert parked.allow_multiple is parked_multiple
+    assert db.set_session_pending_question.await_args.kwargs == {
+        "options": ["Deadlines", "Thank you"],
+        "allow_multiple": parked_multiple,
+    }
+
+
+@pytest.mark.asyncio
+async def test_several_questions_park_no_options(
+    tool: AskQuestionTool, session: ChatSession
+):
+    """One pick cannot answer two questions, so Home sends them to the chat."""
+    db = MagicMock()
+    db.set_session_pending_question = AsyncMock()
+    with patch(
+        "backend.copilot.tools.ask_question.chat_db", MagicMock(return_value=db)
+    ):
+        await tool._execute(
+            user_id=None,
+            session=session,
+            questions=[
+                {"question": "Which day?", "options": ["Monday", "Friday"]},
+                {"question": "Which time?", "options": ["9:00", "17:00"]},
+            ],
+        )
+
+    parked = session.metadata.pending_question
+    assert parked is not None
+    assert parked.text == "Which day?; Which time?"
+    assert parked.options == [] and parked.allow_multiple is False
+    assert db.set_session_pending_question.await_args.kwargs == {
+        "options": [],
+        "allow_multiple": False,
+    }
+
+
 @pytest.mark.asyncio
 async def test_a_failed_write_never_costs_the_user_the_question(
     tool: AskQuestionTool, session: ChatSession

@@ -3,6 +3,8 @@ quiet day offers. Pure: no database, no clock."""
 
 from datetime import timedelta
 
+import pytest
+
 from backend.data.expert_task_models import ExpertTaskResult
 
 from .feed_fixtures import (
@@ -170,3 +172,35 @@ def test_an_expert_whose_name_did_not_load_still_owns_their_cards():
     assert owners["o"] is None
     rows = {row.expert.id if row.expert else "otto": row for row in feed.team}
     assert rows["max"].needs_you == 1 and rows["otto"].needs_you == 1
+
+
+@pytest.mark.parametrize("allow_multiple", [False, True])
+def test_a_question_card_offers_the_options_the_chat_asked_with(allow_multiple):
+    task = task_row("q", S.NEEDS_YOU, waiting_on="Your answer")
+    feed = compose(
+        [task],
+        chats={
+            "chat-q": chat_row(
+                "chat-q",
+                question="Which headline?",
+                question_options=["Deadlines", "Thank you"],
+                question_allow_multiple=allow_multiple,
+            )
+        },
+    )
+
+    [card] = feed.cards
+    assert card.kind == "question" and card.ask == "Which headline?"
+    assert card.options == ["Deadlines", "Thank you"]
+    assert card.allow_multiple is allow_multiple
+
+
+def test_an_ask_in_words_offers_no_options():
+    """Only the chat's own question has options; a pause or a plain wait
+    is answered in the chat."""
+    task = task_row("w", S.NEEDS_YOU, waiting_on="The client's reply")
+
+    [card] = compose([task]).cards
+
+    assert card.kind == "question"
+    assert card.options == [] and card.allow_multiple is False

@@ -134,6 +134,11 @@ class PendingQuestion(BaseModel):
 
     text: str
     asked_at: datetime
+    options: list[str] = Field(default_factory=list)
+    """The choices the question offered, when it was one question with
+    choices; empty otherwise. Home offers them as buttons."""
+    allow_multiple: bool = False
+    """Several of ``options`` may be picked."""
 
 
 class ChatSessionMetadata(BaseModel):
