@@ -3,17 +3,20 @@
 Each read runs in a fresh interpreter started with ``python -m`` (never a fork of
 the calling process) that refuses a file of more than ``MAX_PARQUET_CELLS`` cells
 or values, caps its data segment at ``PARQUET_READ_MEMORY_BYTES`` past what its
-imports hold, and is killed after ``PARQUET_READ_TIMEOUT_SECONDS``. It answers
-with an exit code and at most ``MAX_PARQUET_JSON_BYTES`` of rows as JSON, never a
-pickle, and receives only the environment variables in ``CHILD_ENV_ALLOWLIST``.
+imports and the file hold, and is killed after ``PARQUET_READ_TIMEOUT_SECONDS``.
+It answers with an exit code and at most ``MAX_PARQUET_JSON_BYTES`` of rows as
+JSON, never a pickle, and receives only the environment variables in
+``CHILD_ENV_ALLOWLIST``.
 """
 
+import datetime
+import decimal
 import io
 import json
 import os
 import subprocess
 import sys
-from typing import Any, cast
+from typing import Any
 
 if sys.platform != "win32":
     import resource
@@ -40,6 +43,7 @@ _EXIT_OK = 0
 _EXIT_TOO_LARGE = 3
 _EXIT_UNREADABLE = 4
 _MAX_ERROR_CHARS = 500
+_ARROW_THREADS = 2
 
 
 def read_parquet_rows(content: bytes) -> list[list[Any]]:
@@ -63,7 +67,8 @@ def read_parquet_rows(content: bytes) -> list[list[Any]]:
             f"Parquet file took longer than {PARQUET_READ_TIMEOUT_SECONDS}s to read"
         ) from e
     if done.returncode == _EXIT_OK:
-        table = json.loads(done.stdout)
+        # A missing float, and an infinity, arrive as NaN or Infinity.
+        table = json.loads(done.stdout, parse_constant=lambda _: None)
         return [table["columns"], *table["data"]]
     if done.returncode == _EXIT_TOO_LARGE:
         raise ValueError(
@@ -106,19 +111,12 @@ def _child_main() -> int:
         )
         if max(rows * metadata.num_columns, values) > MAX_PARQUET_CELLS:
             return _EXIT_TOO_LARGE
-        # With no path given, to_json returns the text.
-        table = cast(
-            str,
-            pd.read_parquet(io.BytesIO(content)).to_json(
-                orient="split",
-                index=False,
-                date_format="iso",
-                double_precision=15,
-                default_handler=str,
-            ),
+        # json writes floats exactly and raises MemoryError at the cap.
+        table = json.dumps(
+            pd.read_parquet(io.BytesIO(content)).to_dict(orient="split", index=False),
+            default=_json_value,
         )
-    # The JSON encoder raises OverflowError when its buffer cannot grow.
-    except (MemoryError, OverflowError):
+    except MemoryError:
         return _EXIT_TOO_LARGE
     except Exception as e:
         sys.stderr.write(str(e)[:_MAX_ERROR_CHARS])
@@ -135,6 +133,12 @@ def _limit_memory(in_use: int) -> None:
     # Set only where it is enforced and VmData can be read.
     if sys.platform != "linux":
         return
+    import pyarrow as pa
+
+    # Each Arrow worker's 8 MiB stack counts against the cap, and Arrow's pools
+    # otherwise take a worker per core of the host.
+    pa.set_cpu_count(_ARROW_THREADS)
+    pa.set_io_thread_count(_ARROW_THREADS)
     _, hard = resource.getrlimit(resource.RLIMIT_DATA)
     limit = in_use + PARQUET_READ_MEMORY_BYTES
     if hard != resource.RLIM_INFINITY:
@@ -150,6 +154,31 @@ def _data_in_use() -> int:
         return next(
             int(line.split()[1]) * 1024 for line in status if line.startswith("VmData:")
         )
+
+
+def _json_value(value: Any) -> Any:
+    """A cell value json cannot write (a list, decimal, date, time, duration, missing
+    value or bytes), in the form backend.util.json gives it; anything else as text."""
+    import numpy as np
+    import pandas as pd
+
+    if isinstance(value, np.ndarray):
+        # tolist() would turn nanosecond datetimes into integers.
+        return pd.Series(value).tolist() if value.dtype.kind in "mM" else value.tolist()
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    if pd.isna(value):
+        return None
+    if isinstance(value, decimal.Decimal):
+        exponent = value.as_tuple().exponent
+        if isinstance(exponent, int) and exponent >= 0:
+            return int(value)
+        return float(value)
+    if isinstance(value, datetime.timedelta):
+        return value.total_seconds()
+    if isinstance(value, (datetime.date, datetime.time)):
+        return value.isoformat()
+    return str(value)
 
 
 if __name__ == "__main__":

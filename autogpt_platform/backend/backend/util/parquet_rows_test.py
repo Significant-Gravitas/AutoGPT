@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 from datetime import datetime
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pandas as pd
@@ -20,19 +21,24 @@ def test_a_table_comes_back_as_rows_with_iso_dates():
             pd.DataFrame(
                 {
                     "name": ["Ada", None],
-                    "score": [1.5, float("nan")],
-                    "seen": [datetime(2026, 1, 2, 3, 4, 5), datetime(2026, 1, 3)],
+                    "score": [1.23e-14, float("nan")],
+                    "seen": [
+                        datetime(2026, 1, 2, 3, 4, 5, 123456),
+                        datetime(2026, 1, 3),
+                    ],
                     "tags": [["a", "b"], []],
+                    "price": [Decimal("1.10"), None],
+                    "took": [pd.Timedelta(seconds=1.5), None],
                 }
             )
         )
     )
 
-    assert rows[0] == ["name", "score", "seen", "tags"]
-    assert rows[1][:2] == ["Ada", 1.5]
-    assert rows[1][2].startswith("2026-01-02T03:04:05")
-    assert rows[1][3] == ["a", "b"]
-    assert rows[2][:2] == [None, None]
+    assert rows == [
+        ["name", "score", "seen", "tags", "price", "took"],
+        ["Ada", 1.23e-14, "2026-01-02T03:04:05.123456", ["a", "b"], 1.1, 1.5],
+        [None, None, "2026-01-03T00:00:00", [], None, None],
+    ]
 
 
 def test_a_table_over_the_cell_limit_is_refused():
@@ -71,6 +77,7 @@ def test_the_child_gets_only_the_allowed_environment(
     assert set(seen) <= set(parquet_rows.CHILD_ENV_ALLOWLIST)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="the cap is set only on Linux")
 def test_the_memory_cap_holds_in_a_fresh_process():
     allocate = (
         "from backend.util import parquet_rows as p\n"
@@ -142,6 +149,32 @@ def test_the_child_exits_without_interpreter_teardown():
     assert done.returncode == parquet_rows._EXIT_OK
     assert json.loads(done.stdout) == {"columns": ["a"], "data": [[1], [2]]}
     assert b"teardown ran" not in done.stderr
+
+
+def test_a_read_fits_the_memory_cap_on_a_host_with_many_cores():
+    # Arrow sizes its thread pool to the host's cores, and each thread's stack
+    # counts against the cap.
+    probe = (
+        "import pyarrow, runpy;"
+        "pyarrow.set_cpu_count(128);"
+        "runpy.run_module('backend.util.parquet_rows', run_name='__main__')"
+    )
+    buf = io.BytesIO()
+    pq.write_table(
+        pa.table({f"c{i}": [i % 10] * 2000 for i in range(400)}),
+        buf,
+        row_group_size=100,
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", probe],
+        input=buf.getvalue(),
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+
+    assert done.returncode == parquet_rows._EXIT_OK, done.stderr
+    assert len(json.loads(done.stdout)["data"]) == 2000
 
 
 def _child_in_process(
