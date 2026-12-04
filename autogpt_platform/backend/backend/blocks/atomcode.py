@@ -358,6 +358,9 @@ class AtomCodeBlock(Block):
                     api_key=e2b_api_key,
                     timeout=timeout,
                 )
+                # Captured right after the connect so a retained box keeps
+                # reporting its id, including when a later step fails.
+                sandbox_id = sandbox.sandbox_id
             else:
                 sandbox = await create_sandbox(
                     BaseAsyncSandbox,
