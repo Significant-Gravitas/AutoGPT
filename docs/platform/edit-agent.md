@@ -1,3 +1,10 @@
+---
+description: Edit an agent in AutoGPT, your own or one from the Marketplace, by opening it from the builder's Monitor tab with the pencil icon and saving the changes.
+layout:
+  description:
+    visible: false
+---
+
 # **How to Edit an Agent in AutoGPT**
 
 ## **Overview**

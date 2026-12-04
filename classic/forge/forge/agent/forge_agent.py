@@ -52,7 +52,7 @@ class ForgeAgent(ProtocolAgent, BaseAgent):
     There is a great paper surveying the agent landscape: https://arxiv.org/abs/2308.11432
     Which I would highly recommend reading as it will help you understand the possibilities.
 
-    ForgeAgent provides component support; https://docs.agpt.co/classic/forge/components/introduction/
+    ForgeAgent provides component support; https://agpt.co/docs/classic/forge/component-agent-introduction
     Using Components is a new way of building agents that is more flexible and easier to extend.
     Components replace some agent's logic and plugins with a more modular and composable system.
     """  # noqa: E501
@@ -84,7 +84,7 @@ class ForgeAgent(ProtocolAgent, BaseAgent):
         # There are NO components added by default in the BaseAgent
         # You can create your own components or add existing ones
         # Built-in components:
-        #   https://docs.agpt.co/classic/forge/components/built-in-components/
+        #   https://agpt.co/docs/classic/forge/component-agent-introduction/built-in-components
 
         # System component provides "finish" command and adds some prompt information
         self.system = SystemComponent()
@@ -121,7 +121,7 @@ class ForgeAgent(ProtocolAgent, BaseAgent):
     async def execute_step(self, task_id: str, step_request: StepRequestBody) -> Step:
         """
         Preffered method to add agent logic is to add custom components:
-        https://docs.agpt.co/classic/forge/components/creating-components/
+        https://agpt.co/docs/classic/forge/component-agent-introduction/creating-components
 
         Outdated tutorial on how to add custom logic:
         https://aiedge.medium.com/autogpt-forge-e3de53cc58ec
