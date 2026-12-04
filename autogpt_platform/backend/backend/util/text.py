@@ -199,7 +199,8 @@ def _checked_slice(
     value: Sequence[Any], slices: int, fill_with: Any = None
 ) -> Iterator[list[Any]]:
     """Jinja do_slice with a bounded slice count."""
-    _check_repeat_size(slices)
+    if slices > MAX_SEQUENCE_REPEAT:
+        raise OverflowError(f"slice count too large (max {MAX_SEQUENCE_REPEAT})")
     return sync_do_slice(value, slices, fill_with)
 
 
@@ -219,6 +220,8 @@ def _checked_wordwrap(
     )
     separator = environment.newline_sequence if wrapstring is None else wrapstring
     if type(separator) is str and separator == "\n":
+        # Each newline contributes one separator character. Count them only
+        # when the whole string is large enough to exceed the budget.
         if len(wrapped) > MAX_RENDER_OUTPUT:
             _check_filter_growth("wordwrap", wrapped.count("\n"))
         return wrapped
@@ -268,7 +271,7 @@ def _checked_replace(
             s = soft_str(s)
         old, new = soft_str(old), soft_str(new)
         if isinstance(s, Markup):
-            # MarkupSafe 3.0.3 searches for old literally and escapes new.
+            # Markup.replace searches for old literally and escapes new.
             new = s.escape(new)
     else:
         s, old, new = str(s), str(old), str(new)

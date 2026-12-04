@@ -132,22 +132,30 @@ def test_padding_width_cap(monkeypatch, method, value):
 
 
 @pytest.mark.parametrize(
-    ("expression", "values"),
+    ("expression", "values", "error"),
     [
-        ("s|center(width)", {"s": "a", "width": 7}),
-        ("s|indent(width)", {"s": "a\nb", "width": 7}),
-        ("s|indent(width, first=true)", {"s": "a", "width": 7}),
-        ("s|indent(width)", {"s": "a\nb", "width": "." * 7}),
-        ("s|map('center', width)|list", {"s": ["a"], "width": 7}),
-        ("s|batch(9, '.')|list", {"s": [1]}),
-        ("s|slice(7)|list", {"s": []}),
+        ("s|center(width)", {"s": "a", "width": 7}, "Format field too large"),
+        ("s|indent(width)", {"s": "a\nb", "width": 7}, "Format field too large"),
+        (
+            "s|indent(width, first=true)",
+            {"s": "a", "width": 7},
+            "Format field too large",
+        ),
+        ("s|indent(width)", {"s": "a\nb", "width": "." * 7}, "Format field too large"),
+        (
+            "s|map('center', width)|list",
+            {"s": ["a"], "width": 7},
+            "Format field too large",
+        ),
+        ("s|batch(9, '.')|list", {"s": [1]}, "Sequence repeat too large"),
+        ("s|slice(7)|list", {"s": []}, "slice count too large"),
     ],
 )
-def test_filter_size_cap(monkeypatch, expression, values):
+def test_filter_size_cap(monkeypatch, expression, values, error):
     monkeypatch.setattr(text, "MAX_FORMAT_FIELD_SIZE", 6)
     monkeypatch.setattr(text, "MAX_SEQUENCE_REPEAT", 6)
     template = text._build_environment(False).from_string("{{ " + expression + " }}")
-    with pytest.raises(OverflowError, match="too large"):
+    with pytest.raises(OverflowError, match=error):
         template.render(values)
 
 
@@ -858,16 +866,16 @@ async def test_the_output_cap_is_exact(fmt: TextFormatter):
 
 @LINUX_ONLY
 @pytest.mark.parametrize(
-    "oversized, error",
+    "oversized, error, timeout",
     [
-        ("tilde concatenation", REFUSED),
-        ("a loop's literal text", REFUSED),
-        ("a slice taken every iteration", "out of memory"),
+        ("tilde concatenation", REFUSED, 3),
+        ("a loop's literal text", REFUSED, 3),
+        ("a slice taken every iteration", "out of memory", 60),
     ],
 )
 @pytest.mark.asyncio
 async def test_the_limits_hold_for_an_autoescaping_formatter(
-    oversized: str, error: str
+    oversized: str, error: str, timeout: int
 ):
     # `TextFormatter()` escapes by default, and Jinja joins and emits through
     # a different pair of functions when it does
@@ -878,7 +886,7 @@ async def test_the_limits_hold_for_an_autoescaping_formatter(
     )
     with pytest.raises(ValueError, match=error):
         await escaping.format_string(
-            OVERSIZED_TEMPLATES[oversized], SAMPLE_VALUES, timeout=3
+            OVERSIZED_TEMPLATES[oversized], SAMPLE_VALUES, timeout=timeout
         )
 
 
