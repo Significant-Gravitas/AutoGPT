@@ -38,7 +38,8 @@ function Chat({ sessionId, rows }: Args) {
   return (
     <TooltipProvider>
       <CopilotChatActionsProvider onSend={fn()} onBackendTurn={fn()}>
-        <div className="flex h-screen flex-col bg-canvas">
+        {/* Undoes the preview's padding, so phones see the chat edge to edge. */}
+        <div className="-m-8 flex h-screen flex-col bg-canvas">
           <ChatMessagesContainer
             messages={rows}
             status="ready"

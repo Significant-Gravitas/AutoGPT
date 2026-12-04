@@ -207,8 +207,13 @@ describe("the task card in its chat", () => {
 });
 
 describe("the chat's tasks while they load or fail", () => {
-  test("a link to a task shows its card loading until it comes", async () => {
+  test("a link to a task shows its card loading, then scrolls to it", async () => {
     window.location.hash = "#task-task-1";
+    const scrolled: Element[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoView(this: Element) {
+      scrolled.push(this);
+    };
     serveChat();
     server.use(
       http.get("/api/proxy/api/tasks/chat/:sessionId", async () => {
@@ -216,17 +221,21 @@ describe("the chat's tasks while they load or fail", () => {
         return HttpResponse.json(chatTasks([taskView()]));
       }),
     );
-    renderChat(ROWS);
-    expect(
-      await screen.findByRole("status", { name: "Loading the task" }),
-    ).toBeDefined();
-    expect(await findCard()).toBeDefined();
-    await waitFor(() =>
+    try {
+      renderChat(ROWS);
+      expect(
+        await screen.findByRole("status", { name: "Loading the task" }),
+      ).toBeDefined();
+      const card = await findCard();
+      await waitFor(() => expect(scrolled).toEqual([card]));
+      expect(document.activeElement).toBe(card);
       expect(
         screen.queryByRole("status", { name: "Loading the task" }),
-      ).toBeNull(),
-    );
-    window.location.hash = "";
+      ).toBeNull();
+    } finally {
+      Element.prototype.scrollIntoView = original;
+      window.location.hash = "";
+    }
   });
 
   test("a failed load says so and tries again", async () => {
