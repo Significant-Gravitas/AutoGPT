@@ -73,8 +73,11 @@ async def sync_awaiting_review(
         first = await _QueueEnd.prisma().find_first(
             where=where, order={"createdAt": "asc"}
         )
-        if not count or newest is None or first is None:
+        if not count:
             await alerts_db.resolve_alert_condition(user_id, cause_key)
+            return
+        # The queue moved between reads; the sync that moved it re-derives the alert.
+        if newest is None or first is None:
             return
 
         oldest = first.createdAt
