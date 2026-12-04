@@ -200,9 +200,14 @@ export function useCardQueue(
     sheetHandlers: handlersFor(true),
     focusFor,
     /** A stepper chip keeps focus on itself; a pick from the list of all
-     *  cards, whose trigger may leave with the card, takes it to the card. */
+     *  cards, whose trigger may leave with the card, takes it to the card.
+     *  Picking the card already in front changes nothing, focus included. */
     select(id: string, { focusCard = false } = {}) {
-      setFront({ id, focus: focusCard ? { id, mode: "always" } : null });
+      setFront((prev) =>
+        prev.id === id
+          ? prev
+          : { id, focus: focusCard ? { id, mode: "always" } : null },
+      );
     },
     isSkipped: (card: HomeTaskCardView) =>
       Boolean(card.skipped) || skipped.includes(card.id),

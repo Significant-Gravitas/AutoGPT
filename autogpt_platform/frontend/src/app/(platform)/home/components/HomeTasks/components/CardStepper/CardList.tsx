@@ -29,20 +29,22 @@ export function CardList({
   onSelect,
 }: Props) {
   const [isOpen, setIsOpen] = useState(false);
-  const picked = useRef(false);
+  const movedCard = useRef(false);
   const total = doneCount + open.length;
 
   function pick(id: string) {
-    picked.current = true;
+    movedCard.current = id !== currentId;
     onSelect(id);
     setIsOpen(false);
   }
 
-  // After a pick, focus goes to the picked card, not back to the trigger
-  // (on a phone the trigger leaves with the card it sat on).
+  // A pick that brings another card to the front gives focus to that card,
+  // not back to the trigger (on a phone the trigger leaves with the card it
+  // sat on). Picking the card already in front changes nothing, so focus
+  // goes back to the trigger, which stays.
   function onCloseAutoFocus(event: Event) {
-    if (!picked.current) return;
-    picked.current = false;
+    if (!movedCard.current) return;
+    movedCard.current = false;
     event.preventDefault();
   }
 

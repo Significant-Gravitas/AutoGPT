@@ -164,6 +164,76 @@ describe("Focus follows the person's step", () => {
     await waitFor(() => expect(document.activeElement).toBe(heading));
   });
 
+  test("picking another card from +N puts focus on that card", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    await user.click(
+      screen.getByRole("button", { name: "2 more cards. See all" }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Card 5 of 5: Blog post",
+      }),
+    );
+
+    const heading = await screen.findByRole("heading", {
+      name: "OK to publish the December gift guide on your blog?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
+  test("picking the card already in front from the phone's list gives focus back to the list's button", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    await user.click(
+      screen.getByRole("button", { name: "Card 1 of 5. See all" }),
+    );
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Card 2 of 5: Refund",
+      }),
+    );
+    const heading = await screen.findByRole("heading", {
+      name: "OK to refund Brightline Studio $240?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+
+    const dots = screen.getByRole("button", { name: "Card 2 of 5. See all" });
+    await user.click(dots);
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: "Card 2 of 5: Refund",
+      }),
+    );
+
+    await waitFor(() => expect(document.activeElement).toBe(dots));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  test("after an answer, picking the card in front from +N gives focus back to +N", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    await user.click(screen.getByRole("button", { name: "Send all 10" }));
+    const heading = await screen.findByRole("heading", {
+      name: "OK to refund Brightline Studio $240?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+
+    const more = screen.getByRole("button", { name: /more cards?\. See all/ });
+    await user.click(more);
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", {
+        name: /: Refund$/,
+      }),
+    );
+
+    await waitFor(() => expect(document.activeElement).toBe(more));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   test("picking a starter from the list puts focus on it in the card", async () => {
     const user = userEvent.setup();
     renderHomeTasks(firstVisit);
