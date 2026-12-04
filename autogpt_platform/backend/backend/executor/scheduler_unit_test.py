@@ -3000,12 +3000,15 @@ async def _fire_while(
     during_the_fire: Callable[[], None],
     *,
     store: _JobStore | None = None,
+    while_creating_the_chat: bool = False,
 ) -> dict[str, AsyncMock]:
     """Fire *args* and run *during_the_fire* inside the awaits between the
-    fire's first read of the routine and the start of its run."""
+    fire's first read of the routine and the start of its run: before the
+    fresh chat is created, or while it is being created."""
 
     async def _owner_acts(*_args, **_kwargs) -> bool:
-        during_the_fire()
+        if not while_creating_the_chat:
+            during_the_fire()
         return False
 
     users_chat = MagicMock(
@@ -3019,6 +3022,13 @@ async def _fire_while(
         "create_chat_session": AsyncMock(return_value=users_chat),
         "self_delete": AsyncMock(),
     }
+    if while_creating_the_chat:
+
+        async def _create_while_owner_acts(*_args, **_kwargs):
+            during_the_fire()
+            return users_chat
+
+        mocks["create_chat_session"].side_effect = _create_while_owner_acts
     service = MagicMock(scheduler=store or _JobStore())
     with (
         patch(f"{_SCHEDULER_PATH}.experts_db", return_value=db),
@@ -3071,6 +3081,32 @@ async def test_a_routine_switched_off_while_it_fires_does_not_start_its_run(
     mocks["create_chat_session"].assert_not_awaited()
     mocks["schedule_turn"].assert_not_awaited()
     mocks["self_delete"].assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["switch_off", "pause"])
+async def test_a_routine_stopped_while_its_chat_is_created_does_not_start_its_run(
+    stop,
+):
+    """Creating the fresh chat awaits too. Stopping the routine during it
+    must still keep the turn from being dispatched."""
+    db = MagicMock(record_routine_fired=AsyncMock())
+    db.get_routine = AsyncMock(return_value=_routine())
+    store = _JobStore()
+
+    def _switch_off() -> None:
+        db.get_routine.return_value = _routine(enabled=False)
+
+    mocks = await _fire_while(
+        _args(routine_id="routine-1", session_id=None, run_at=None, cron="0 9 * * *"),
+        db,
+        _switch_off if stop == "switch_off" else store.pause,
+        store=store,
+        while_creating_the_chat=True,
+    )
+
+    mocks["create_chat_session"].assert_awaited_once()
+    mocks["schedule_turn"].assert_not_awaited()
 
 
 @pytest.mark.asyncio

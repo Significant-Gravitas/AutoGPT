@@ -796,6 +796,11 @@ async def _execute_copilot_turn(**kwargs):
                         routine.id[:12],
                         exc_info=True,
                     )
+            # Creating the chat and recording the thread both await, and the
+            # owner can stop the routine during either. Check once more so a
+            # stopped routine never dispatches; the new chat is left in place.
+            if await _routine_stopped_since_fire(args):
+                return
             # Nothing can be forged in a chat that has never existed before:
             # its ``origin="automation"`` refuses the staffing tools outright,
             # so no proposal can be parked here to approve. Persist the opener
