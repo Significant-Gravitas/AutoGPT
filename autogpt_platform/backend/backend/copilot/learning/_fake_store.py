@@ -510,9 +510,13 @@ class FakeLearningStore:
         ]
         return sorted(rows, key=lambda r: r.created_at, reverse=True)[:limit]
 
-    async def summarize_learning(self, user_id: str) -> LearningRunSummary:
-        pending = self._pending(user_id)
-        reviews = await self.list_reviews(user_id, limit=500)
+    async def summarize_learning(
+        self, user_id: str, *, owner_key: str | None = None
+    ) -> LearningRunSummary:
+        pending = await self.list_pending_sources(
+            user_id, limit=500, owner_key=owner_key
+        )
+        reviews = await self.list_reviews(user_id, limit=500, owner_key=owner_key)
         return LearningRunSummary(
             pending_sources=len(pending),
             oldest_pending_at=min((s.updated_at for s in pending), default=None),
