@@ -1,5 +1,6 @@
 import { QueryCache, QueryClient } from "@tanstack/react-query";
 
+import { resetAnalytics } from "@/lib/analytics/client";
 import { billingKeys } from "@/lib/api/billing";
 import { chatKeys } from "@/lib/api/chat";
 import { ApiError, onPlanRequired } from "@/lib/api/client";
@@ -7,6 +8,7 @@ import { expertKeys } from "@/lib/api/experts";
 import { SignedOutError } from "@/lib/auth/errors";
 import { confirmSession, endSession } from "@/lib/auth/nativeSession";
 import { clearAccessToken } from "@/lib/auth/token";
+import { clearDeliveredNotifications } from "@/lib/deliveredNotifications";
 import { PERSIST_MAX_AGE_MS, queryPersister } from "@/lib/queryPersist";
 import { clearSharedFiles } from "@/lib/sharedFiles";
 
@@ -79,6 +81,8 @@ async function clearSession() {
   queryClient.clear();
   void queryPersister.removeClient();
   clearSharedFiles();
+  clearDeliveredNotifications();
+  resetAnalytics();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), SIGN_OUT_TIMEOUT_MS);
   try {

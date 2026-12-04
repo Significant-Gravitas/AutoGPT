@@ -27,7 +27,8 @@ from typing import Any, Literal, TypeVar
 
 from pydantic import ValidationError
 
-from .. import platform_info
+from .. import packaged, platform_info
+from ..audit import _fallback_path
 from ..protocol import ComputerDriverInfo, ErrorCode
 from .catalog import REVIEWED_DRIVER_VERSION, policy_document, same_minor
 from .mcp_client import McpClosedError, McpError, StdioMcpClient
@@ -66,8 +67,18 @@ def computer_use_install(platform: str | None = None) -> str:
     was `pipx install --force` on the repository with no revision, which
     replaced the shim with whatever was on the default branch; `pipx
     install` without --force does nothing for a package pipx already has.
-    docs/COMPUTER_USE.md says the same, and tests/test_install_hint.py
-    holds the hint to it.
+
+    `pipx inject` has a --force of its own, which is about the packages it
+    is given and never the shim, and the hint gives it. Without it pipx
+    leaves a package the environment already has as it is, whatever its
+    version, and exits 0: a driver of another version, which the shim
+    refuses, was still there after the hint. With it pipx has each named
+    package installed whatever is there (pip's --force-reinstall), so one
+    that was already as named is fetched and installed once more, which
+    takes a moment. The driver, named by its exact version, comes back the
+    same; the macOS packages, named by their least version, can come back
+    as a newer release. docs/COMPUTER_USE.md says the same, and
+    tests/test_install_hint.py holds the hint to it, with pipx itself.
 
     Double quotes, which cmd.exe, PowerShell and POSIX shells all take
     (the text has no $, backtick or !, and `>` and `=` inside them are
@@ -76,11 +87,39 @@ def computer_use_install(platform: str | None = None) -> str:
     packages: tuple[str, ...] = COMPUTER_USE_PACKAGES
     if (sys.platform if platform is None else platform) == "darwin":
         packages += COMPUTER_USE_PACKAGES_MACOS
-    return "pipx inject autogpt-local-executor " + " ".join(f'"{package}"' for package in packages)
+    return "pipx inject --force autogpt-local-executor " + " ".join(
+        f'"{package}"' for package in packages
+    )
 
 
 # The hint for the computer this runs on.
 COMPUTER_USE_INSTALL = computer_use_install()
+# Where docs/COMPUTER_USE.md says how to turn computer use on, for a
+# message read on a computer that has the download and not the docs.
+COMPUTER_USE_GUIDE = (
+    "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/docs/"
+    "COMPUTER_USE.md#turning-it-on"
+)
+# For a packaged shim (packaged.py), which comes with its driver
+# (scripts/build_standalone.py, add_driver) and has no environment to add
+# packages to: the driver is missing only from a download that was unpacked
+# in part, or changed since. However the download got onto the computer,
+# putting it there again brings the driver back. Worded to follow "not
+# installed" in each place that says it.
+COMPUTER_USE_PACKAGED = (
+    f"{DRIVER_NAME} {REVIEWED_DRIVER_VERSION} comes inside this download of the local "
+    "executor and is missing from it: install this download again, or name a driver "
+    f"with `cua_driver_path` in config.toml ({COMPUTER_USE_GUIDE})"
+)
+
+
+def without_the_driver(on_a_python: str) -> str:
+    """What to tell a person whose shim found no cua-driver: `on_a_python`,
+    the caller's words for an install that packages can be added to, or
+    COMPUTER_USE_PACKAGED for a packaged shim."""
+    return COMPUTER_USE_PACKAGED if packaged.is_packaged() else on_a_python
+
+
 START_TIMEOUT_SECONDS = 30.0
 LIST_TIMEOUT_SECONDS = 30.0
 # A driver that keeps stopping is given up on until the window has passed.
@@ -103,19 +142,20 @@ LATE_ANSWER_SECONDS = 60.0
 
 # The cua settings (CUA*) the driver may inherit from the shim's environment:
 # the ones cua's own SDK hands a driver it embeds (cua-driver-sdk's
-# `allowed_environment_name`: logging, the driver's home, accessibility and
-# Wayland switches, input pacing), and an administrator's managed policy,
-# which can only narrow what the driver allows. cua-driver reads well over a
-# hundred others, and among them some turn a protection off
+# `allowed_environment_name`: logging, accessibility and Wayland switches,
+# input pacing), but for the driver's home, and an administrator's managed
+# policy, which can only narrow what the driver allows. cua-driver reads
+# well over a hundred others, and among them some turn a protection off
 # (CUA_DRIVER_BROWSER_NO_SANDBOX, CUA_DRIVER_DISABLE_KEY_FOCUS_GUARD), open a
-# port (CUA_DRIVER_RS_MCP_HTTP_PORT), move what the driver owns
-# (CUA_DRIVER_BROWSER_PROFILE_ROOT), approve on the person's behalf
+# port (CUA_DRIVER_RS_MCP_HTTP_PORT), approve on the person's behalf
 # (CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS, a capability manifest) or exist
-# for cua's own tests. Those never reach the shim's driver.
+# for cua's own tests. Those never reach the shim's driver. Nor do the ones
+# that say where a driver keeps what it owns (DRIVER_STATE_SETTINGS, CUA_HOME
+# and CUA_DRIVER_HOME): a value the person set is for their own cua-driver,
+# and would point the shim's at that one's folder.
 _INHERITED_CUA_SETTINGS = frozenset(
     {
         "CUA_LOG",
-        "CUA_DRIVER_RS_HOME",
         "CUA_DRIVER_RS_ENABLE_WAYLAND",
         "CUA_DRIVER_RS_DISABLE_A11Y_ADVERTISE",
         "CUA_DRIVER_RS_A11Y_ADVERTISE_MODE",
@@ -129,6 +169,36 @@ _INHERITED_CUA_SETTINGS = frozenset(
 
 # The shim's own settings, its configuration and the keychain passphrase.
 _SHIM_SETTINGS_PREFIX = "AUTOGPT_SHIM_"
+
+# The folder of the shim's driver, inside the shim's own
+# (driver_state_folder).
+DRIVER_STATE_FOLDER = "cua-driver"
+# The settings cua-driver 0.38 takes for where it keeps what it owns, which
+# the shim sets, each to a place in that folder (driver_state_settings).
+# Without one, the driver uses the place a cua-driver the person installed
+# themselves uses, under their home folder:
+#
+# - CUA_DRIVER_RS_HOME: the Computer History store, whose `admission.json`
+#   every `mcp` start reads, the extensions, the release channel and the
+#   skills (`~/.cua-driver`, and for the store the OS's own place for an
+#   app's state).
+# - CUA_DRIVER_TELEMETRY_HOME: the telemetry identity, its lock files and
+#   the markers of what was reported (`~/.cua-driver`). With this one unset
+#   the driver also moves an older install's identity out of
+#   `~/.cua-driver-rs`, under a lock file it makes in `~/.cua-driver`, and
+#   with telemetry off as well: its `doctor` looks for an identity, and
+#   looking for one runs the move.
+# - CUA_DRIVER_BROWSER_PROFILE_ROOT: the profiles of the browsers the driver
+#   launches (`browser_prepare`). A profile made by name there would be
+#   shared with the person's own driver, sign-ins and all.
+# - CUA_DRIVER_CURSOR_THEME_DIR: the installed cursor themes. The shim's
+#   driver uses the one built into it; this keeps it so.
+DRIVER_STATE_SETTINGS = (
+    "CUA_DRIVER_RS_HOME",
+    "CUA_DRIVER_TELEMETRY_HOME",
+    "CUA_DRIVER_BROWSER_PROFILE_ROOT",
+    "CUA_DRIVER_CURSOR_THEME_DIR",
+)
 
 Runtime = Literal["direct", "service"]
 
@@ -297,16 +367,70 @@ def driver_argv(binary: Path, runtime: Runtime, platform: str | None = None) -> 
     return argv
 
 
+def driver_state_folder() -> Path | None:
+    """Where the shim's driver keeps what cua-driver keeps from one run to
+    the next: `cua-driver` in the shim's own folder, the one that holds the
+    machine ID's stored value (AUTOGPT_SHIM_FALLBACK_DIR, by default
+    ~/.autogpt-local-executor). That folder is no part of an install, so the
+    driver's outlives a reinstall and an update of the shim, and the setting
+    that moves the shim's folder moves the driver's with it.
+
+    An absolute path: the driver refuses a relative one for its cursor
+    themes, and on Linux it starts in the person's home folder, where a
+    relative one would name another place than it does for the shim.
+
+    None when no home folder can be named for the account, which the shim's
+    own folder is named by. Nothing here looks at the disk. The driver makes
+    the folder the first time it keeps something there."""
+    try:
+        return _fallback_path().with_name(DRIVER_STATE_FOLDER).absolute()
+    except RuntimeError:
+        return None
+
+
+def driver_state_settings() -> dict[str, str]:
+    """DRIVER_STATE_SETTINGS, each with its place in the shim's driver's
+    folder (driver_state_folder), for the driver's environment.
+
+    The driver's home and its telemetry's are one folder, as they are for a
+    cua-driver a person installs (`~/.cua-driver`). The browser profiles and
+    the cursor themes, which such a driver keeps elsewhere, have a folder
+    each inside it.
+
+    Empty when the folder can't be named: the account has no home folder
+    Python can find. A shim that connects never gets that far, since its
+    start needs the same folder for the machine ID. `doctor` can, and its
+    driver then runs with cua-driver's own places, as it did before the
+    shim set any."""
+    folder = driver_state_folder()
+    if folder is None:
+        return {}
+    return {
+        "CUA_DRIVER_RS_HOME": str(folder),
+        "CUA_DRIVER_TELEMETRY_HOME": str(folder),
+        "CUA_DRIVER_BROWSER_PROFILE_ROOT": str(folder / "browser-profiles"),
+        "CUA_DRIVER_CURSOR_THEME_DIR": str(folder / "cursor-themes"),
+    }
+
+
 def driver_environment(
     policy_path: Path | None, base: Mapping[str, str] | None = None
 ) -> dict[str, str]:
     """The driver's environment: the shim's own, which the driver and the
     apps it launches need (the display, the session bus, the locale), with
-    only the reviewed cua settings, telemetry and update checks off and, for
-    `mcp`, the shim's policy. The shim's own settings (`AUTOGPT_SHIM_*`, the
-    keychain passphrase among them) stay out: nothing the driver starts
-    needs them, and an app it launches by name would inherit them, where a
-    terminal shows its environment to anyone who looks."""
+    only the reviewed cua settings, telemetry and update checks off, a
+    folder of the shim's for what the driver keeps (driver_state_settings)
+    and, for `mcp`, the shim's policy. The shim's own settings
+    (`AUTOGPT_SHIM_*`, the keychain passphrase among them) stay out: nothing
+    the driver starts needs them, and an app it launches by name would
+    inherit them, where a terminal shows its environment to anyone who looks.
+
+    The home folder is the person's, as the shim has it. The driver and the
+    apps it launches go by it for much that is theirs to use (the installed
+    apps, a `~` in a path, a save dialog's folder), so it is not the way to
+    keep the driver out of a person's own cua-driver: the settings are. What
+    cua-driver 0.38 reads there with no setting to move it is listed in
+    docs/CUA_DRIVER.md."""
     env = {
         name: value
         for name, value in (os.environ if base is None else base).items()
@@ -318,12 +442,14 @@ def driver_environment(
             "CUA_DRIVER_PERMISSION_MODE": "standard",
             "CUA_DRIVER_DISABLE_UNRESTRICTED": "1",
             # Content-free product telemetry is on by default; DO_NOT_TRACK
-            # outranks every other setting.
+            # outranks every other setting, and the driver looks at it
+            # before any file that could turn telemetry on.
             "DO_NOT_TRACK": "1",
             "CUA_DRIVER_RS_TELEMETRY_ENABLED": "false",
             "CUA_DRIVER_RS_UPDATE_CHECK": "false",
         }
     )
+    env.update(driver_state_settings())
     if policy_path is not None:
         env["CUA_DRIVER_POLICY_FILE"] = str(policy_path)
     return env
@@ -620,9 +746,11 @@ class CuaDriverBridge:
                 ) from None
             if binary is None:
                 raise DriverUnavailable(
-                    "cua-driver is not installed. Add computer use's packages to this "
-                    "install, which leaves the local executor itself as it is: "
-                    f"{COMPUTER_USE_INSTALL}",
+                    "cua-driver is not installed. "
+                    + without_the_driver(
+                        "Add computer use's packages to this install, which leaves the "
+                        f"local executor itself as it is: {COMPUTER_USE_INSTALL}"
+                    ),
                     code=ErrorCode.DEPENDENCY_MISSING,
                     details={"dependency": DRIVER_NAME},
                 )
@@ -704,6 +832,9 @@ class CuaDriverBridge:
                 raise DriverUnavailable(
                     f"cua-driver did not start: {exc}" + (f" ({tail})" if tail else ""),
                     code=ErrorCode.DEPENDENCY_MISSING if missing else ErrorCode.INTERNAL_ERROR,
+                    # Named, as where the driver is not found: the platform
+                    # tells the person what to do by which dependency it is.
+                    details={"dependency": DRIVER_NAME} if missing else None,
                 ) from exc
             tools = tuple(
                 tool
@@ -928,11 +1059,15 @@ def _retrieved(task: asyncio.Future[Any]) -> None:
 
 
 __all__ = [
+    "COMPUTER_USE_GUIDE",
     "COMPUTER_USE_INSTALL",
+    "COMPUTER_USE_PACKAGED",
     "COMPUTER_USE_PACKAGES",
     "COMPUTER_USE_PACKAGES_MACOS",
     "computer_use_install",
     "DRIVER_NAME",
+    "DRIVER_STATE_FOLDER",
+    "DRIVER_STATE_SETTINGS",
     "CallNotStarted",
     "CuaDriverBridge",
     "DriverSnapshot",
@@ -941,6 +1076,9 @@ __all__ = [
     "driver_argv",
     "driver_environment",
     "driver_runtime",
+    "driver_state_folder",
+    "driver_state_settings",
     "find_driver_binary",
     "home_folder",
+    "without_the_driver",
 ]

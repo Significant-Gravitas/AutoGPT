@@ -16,7 +16,7 @@ BASH = (
 
 
 class InstallPrismaCLIRetryTests(unittest.TestCase):
-    def run_install(self, failures):
+    def run_install(self, failures, hangs=0):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             poetry = root / "poetry"
@@ -25,6 +25,9 @@ class InstallPrismaCLIRetryTests(unittest.TestCase):
                 '[[ "$*" == "run prisma --version" ]] || exit 90\n'
                 'count=0; [[ ! -f "$COUNTER" ]] || read -r count < "$COUNTER"\n'
                 'count=$((count + 1)); echo "$count" > "$COUNTER"\n'
+                # A stalled install, which only the attempt's time limit ends.
+                # `command -p` skips the `sleep` stub below.
+                "if ((count <= HANGS)); then command -p sleep 60; exit 0; fi\n"
                 "((count > FAILURES))\n",
                 newline="\n",
             )
@@ -50,7 +53,10 @@ class InstallPrismaCLIRetryTests(unittest.TestCase):
                     "COUNTER": str(root / "counter"),
                     "DELAYS": str(root / "delays"),
                     "FAILURES": str(failures),
+                    "HANGS": str(hangs),
+                    "PRISMA_CLI_ATTEMPT_TIMEOUT": "1",
                 },
+                timeout=50,
                 capture_output=True,
                 text=True,
             )
@@ -79,3 +85,10 @@ class InstallPrismaCLIRetryTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(count, 3)
         self.assertEqual(delays, ["15", "30"])
+
+    @unittest.skipIf(shutil.which("timeout") is None, "needs coreutils timeout")
+    def test_a_stalled_attempt_is_stopped_and_retried(self):
+        result, count, delays = self.run_install(0, hangs=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(count, 2)
+        self.assertEqual(delays, ["15"])

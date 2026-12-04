@@ -35,9 +35,11 @@ interface Args {
   detail: SessionDetail;
   /** The detail came from the cache: shown at once, then checked with the server. */
   isCached: boolean;
+  /** Once the chat's first message has gone out, from Home or from this screen. */
+  onFirstSend?: () => void;
 }
 
-export function useChatThread({ sessionID, detail, isCached }: Args) {
+export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args) {
   const [chat] = useState(
     () =>
       new Chat<UIMessage>({
@@ -214,7 +216,10 @@ export function useChatThread({ sessionID, detail, isCached }: Args) {
           fileNames: files.map((file) => file.name),
         }
       : undefined;
+    const isFirst =
+      !earlier.hasEarlier && !chat.messages.some((message) => message.role === "user");
     void chat.sendMessage({ text, metadata });
+    if (isFirst) onFirstSend?.();
     return true;
   }
 

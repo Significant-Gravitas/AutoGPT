@@ -16,19 +16,41 @@ working.
 
 ## Turning it on
 
-Computer use is off by default. It needs the packages of the computer-use
-extra: the pinned cua-driver binary, and on macOS the three pyobjc packages
-the permission checks use. A shim installed from the platform's setup card
-doesn't have them. Add them to the install you have. On Linux and Windows:
+Computer use is off by default. It needs cua-driver, at the version the
+shim was reviewed with, and on macOS the three pyobjc packages the
+permission checks use. Whether the shim has them depends on how it was
+installed.
+
+### An install made with the install script
+
+It has them. The command on the platform's setup card installs the
+standalone download (one folder with the shim and its own Python), which
+comes with cua-driver 0.38.0 inside, and on macOS with the three pyobjc
+packages. There is nothing to add, and no environment that packages could
+be added to: go on to [Then, for either](#then-for-either).
+
+Should the driver go missing from the install, `doctor` and the shim's
+errors say to install the download again. Run the setup card's command: it
+puts the install back in place.
+
+On Linux the driver in the download needs glibc 2.31 or later (Debian 11,
+Ubuntu 20.04, RHEL 9) and three of a desktop's libraries (`libX11`,
+`libXi`, `libxkbcommon`). The shim itself needs only glibc 2.28: on a
+system older than the driver's, its file and command work runs, and
+`doctor` reports that the driver doesn't.
+
+### An install made with pipx
+
+Add the packages to the install you have. On Linux and Windows:
 
 ```bash
-pipx inject autogpt-local-executor "cua-driver==0.38.0"
+pipx inject --force autogpt-local-executor "cua-driver==0.38.0"
 ```
 
 On macOS:
 
 ```bash
-pipx inject autogpt-local-executor "cua-driver==0.38.0" "pyobjc-framework-ApplicationServices>=10.0" "pyobjc-framework-Cocoa>=10.0" "pyobjc-framework-Quartz>=10.0"
+pipx inject --force autogpt-local-executor "cua-driver==0.38.0" "pyobjc-framework-ApplicationServices>=10.0" "pyobjc-framework-Cocoa>=10.0" "pyobjc-framework-Quartz>=10.0"
 ```
 
 `autogpt-shim doctor` and the shim's own errors print the one for the
@@ -38,6 +60,16 @@ leaves an installed package as it is, whatever it was installed from, so
 the shim stays at the revision your deployment pins. What pipx recorded
 the shim was installed from stays too: a later `pipx reinstall` installs
 the shim from that record and adds the same packages back.
+
+The `--force` is `pipx inject`'s, and is about the packages the command
+names, not the shim. Without it pipx leaves a package the environment
+already has as it is, at whatever version, and still reports success: a
+cua-driver of another version, which the shim refuses, would still be
+there afterwards. With it, that driver is replaced by the pinned one. A
+package that was already as named is installed once more, which takes a
+moment. The driver is named by its exact version, so it comes back the
+same. The macOS packages are named by their least version (`>=10.0`), so
+running the command again can bring a newer release of them.
 
 Two ways that look simpler change what is installed, now or later:
 
@@ -52,12 +84,14 @@ Two ways that look simpler change what is installed, now or later:
   deployment. (`pipx install` without `--force` does nothing for a package
   pipx already has.)
 
-In an install pipx doesn't manage, install the same packages with the pip
-of the Python the shim runs under (`python -m pip install` and the quoted
-names above). The commands work as they are in Windows `cmd.exe` and
-PowerShell too: both take the double quotes.
+In an install neither the script nor pipx manages, install the same
+packages with the pip of the Python the shim runs under (`python -m pip
+install` and the quoted names above). The commands work as they are in
+Windows `cmd.exe` and PowerShell too: both take the double quotes.
 
-Then turn computer use on in the config, `enable_computer_use = true` (or
+### Then, for either
+
+Turn computer use on in the config, `enable_computer_use = true` (or
 `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true` in the environment), and run
 `autogpt-shim doctor`. Doctor reads only those: `--enable-computer-use` is a
 flag of `start`, so with the flag alone doctor skips the driver, display
@@ -65,6 +99,14 @@ and permission checks (it reports computer use "not requested in config")
 and can pass. The platform still has to grant the `computer_use` capability
 to each chat session; the shim advertises it only once cua-driver has
 started.
+
+On Windows the tray program's menu has **Computer use**
+([README](../README.md#in-the-tray-windows)). Turning it on there asks
+once, saying what it allows, and starts the connection again with
+`--enable-computer-use`; it stays on, for the tray program's connection,
+until it is turned off there. The entry is ticked and greyed where the
+config file or the environment turns computer use on: that is turned off
+where it was turned on.
 
 | Setting | Default | Effect |
 |---|---|---|
@@ -74,6 +116,50 @@ started.
 | `max_screenshots_per_minute` | 10 | Screenshots sent to the platform per minute, across all sessions. |
 | `cua_driver_path` | unset | A cua-driver to run instead of the bundled one. It must be the same minor release (0.38). |
 
+## If you use cua-driver yourself
+
+The shim runs its own copy of cua-driver and leaves yours alone. It doesn't
+start, stop, update or talk to your install, its background service or
+CuaDriver.app. Its own copy never updates itself and sends no telemetry.
+
+What the shim's copy keeps, it keeps in
+`~/.autogpt-local-executor/cua-driver/`
+(`%USERPROFILE%\.autogpt-local-executor\cua-driver\` on Windows): today
+that is the profiles of the browsers it opens for the agent, and the folder
+isn't there until it opens one. If you set `AUTOGPT_SHIM_FALLBACK_DIR`, the
+shim's folder is the one that names, and its copy of the driver keeps these
+in `cua-driver/` inside it instead. None of it goes in your own cua-driver's
+folders, but for the one file named below, on Linux with Wayland. A folder
+setting of cua-driver's that you made for your own install
+(`CUA_DRIVER_RS_HOME`, say) doesn't move the shim's copy.
+
+A browser profile keeps what a browser keeps: a site that was signed in to
+in a browser the agent opened stays signed in there. Deleting that
+`cua-driver/` folder, wherever the shim's folder is, removes those profiles
+and their sign-ins. Profiles made by a shim from before its driver had a
+folder of its own are not moved: they are still in cua-driver's own profile
+folder
+([CUA_DRIVER.md](CUA_DRIVER.md#a-cua-driver-the-person-installed-themselves)
+names it for each system), where a cua-driver of your own can open them, and
+that is where to delete them.
+
+cua-driver 0.38 has no setting to keep two things apart, so these of
+yours still reach the shim's copy:
+
+- It reads `~/.cua-driver/config.json`, and never writes it. What you set
+  there for your own cua-driver, the agent's gets as well:
+  `max_image_dimension`, `capture_mode`, the cursor's motion and badges,
+  and `disable_run_script`.
+- On Linux with `CUA_DRIVER_RS_ENABLE_WAYLAND=1`, the shim's copy uses the
+  input permission you gave your own cua-driver
+  (`~/.config/cua-driver/libei-persistent.token`), and you are not asked
+  again for it. It writes that file too: the token the desktop answers
+  with takes the place of the one that was there, for your own cua-driver
+  as well.
+
+[CUA_DRIVER.md](CUA_DRIVER.md#a-cua-driver-the-person-installed-themselves)
+has the whole list, and what in cua-driver would end it.
+
 ## macOS
 
 Computer use needs **Accessibility** (to act) and **Screen Recording** (to
@@ -81,7 +167,8 @@ see; without it a capture shows only the wallpaper and menu bar).
 
 The shim runs its own cua-driver, so both permissions belong to the app that
 runs the shim: the terminal you start it from, or, for the autostart service,
-the Python that runs it. It doesn't use a CuaDriver.app you may have
+the Python that runs it (`autogpt-shim` itself, for the standalone download,
+which has no Python). It doesn't use a CuaDriver.app you may have
 installed for other tools (see [CUA_DRIVER.md](CUA_DRIVER.md#how-the-driver-runs)).
 
 `autogpt-shim doctor` reports both permissions and asks macOS to show the
