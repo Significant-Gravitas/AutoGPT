@@ -216,7 +216,8 @@ export function useChatThread({ sessionID, detail, isCached, onFirstSend }: Args
           fileNames: files.map((file) => file.name),
         }
       : undefined;
-    const isFirst = !chat.messages.some((message) => message.role === "user");
+    const isFirst =
+      !earlier.hasEarlier && !chat.messages.some((message) => message.role === "user");
     void chat.sendMessage({ text, metadata });
     if (isFirst) onFirstSend?.();
     return true;

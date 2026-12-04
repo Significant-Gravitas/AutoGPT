@@ -178,3 +178,16 @@ it("does not offer push in a chat that already has a message from you", async ()
   await waitFor(() => expect(screen.queryByText(PRIMER)).toBeNull());
   expect(pushStatus).not.toHaveBeenCalled();
 });
+
+it("does not offer push in a chat whose earlier messages are not loaded yet", async () => {
+  await renderThread({
+    ...detailWith([{ role: "assistant", content: "Here is the plan", sequence: 40 }]),
+    has_more_messages: true,
+    oldest_sequence: 40,
+  });
+
+  await send();
+
+  await waitFor(() => expect(screen.queryByText(PRIMER)).toBeNull());
+  expect(pushStatus).not.toHaveBeenCalled();
+});
