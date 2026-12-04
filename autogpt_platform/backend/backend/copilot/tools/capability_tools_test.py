@@ -463,8 +463,10 @@ async def test_find_capability_returns_the_session_owner_s_skill(skills):
     assert result.capabilities[0]["id"] == "skill:triage-and-prioritize"
     assert result.capabilities[0]["kind"] == "skill"
     assert "kind=skill" in result.message
-    # The owner's folder, never another expert's.
-    skills.assert_awaited_with(USER, "expert-1")
+    # The owner's folder in the chat's organization, never another expert's.
+    skills.assert_awaited_with(
+        USER, "expert-1", organization_id=session.organization_id
+    )
 
 
 async def test_the_layered_index_is_reused_while_the_skills_are_the_same(skills):
