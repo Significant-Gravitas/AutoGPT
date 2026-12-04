@@ -109,7 +109,6 @@ from backend.api.features.library import model as library_model
 from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.store import skill_db
 from backend.api.features.store.categories import category_match_values
-from backend.api.features.store.skill_model import MarketplaceSkill
 from backend.blocks import get_output_block_ids
 from backend.copilot.autopilot_mode import AUTOPILOT_MODES, AutopilotMode
 from backend.copilot.briefing.outcome import DEFAULT_AGENT_NAME, run_link
@@ -1610,7 +1609,9 @@ async def create_raised_expert(
     """
     starters = await starter_skills.starter_skills(category) if category else []
     resolved = await raise_attachments.resolve_attachments(
-        user_id, [*(attachments or []), *starter_skills.as_attachments(starters)]
+        user_id,
+        attachments or [],
+        starter_skill_slugs=[skill.slug for skill in starters],
     )
     expert = await _create_raised_expert_row(
         user_id,
@@ -1627,8 +1628,6 @@ async def create_raised_expert(
         skills=resolved.skill_names,
         categories=starter_skills.stored_categories(category),
     )
-    if category and not about:
-        expert = await _write_drafted_profile(expert, category, starters)
     _schedule_expert_memory(user_id, expert.id)
     failed_skill_installs = await raise_attachments.install_marketplace_skills(
         user_id, expert.id, resolved.skills
@@ -1661,6 +1660,14 @@ async def create_raised_expert(
         user_id, expert.id, resolved.workflows
     )
     failed_attachments = failed_skill_installs + failed_workflows
+    if category and not about:
+        profile = await raise_profile.draft_profile(
+            expert.name,
+            category,
+            [skill for skill in starters if skill.slug not in dropped_skills],
+        )
+        if profile is not None:
+            expert = await _write_drafted_profile(expert, profile)
     if resolved.workflows and len(failed_workflows) < len(resolved.workflows):
         hydrated = await get_expert(user_id, expert.id)
         if hydrated is None:
@@ -1672,25 +1679,29 @@ async def create_raised_expert(
 
 async def _write_drafted_profile(
     expert: prisma.models.Expert,
-    category: GenerationCategory,
-    starters: list[MarketplaceSkill],
+    profile: raise_profile.DraftedProfile,
 ) -> prisma.models.Expert:
-    """Replace a just-created expert's default identity with the one its name
-    suggests. Drafted after the row exists, so a create the limits refuse
-    never pays for the model call."""
-    profile = await raise_profile.draft_profile(expert.name, category, starters)
-    if profile is None:
-        return expert
-    updated = await prisma.models.Expert.prisma().update(
-        where={"id": expert.id},
+    """Write the profile only if the expert still matches the draft's input."""
+    client = prisma.models.Expert.prisma()
+    await client.update_many(
+        where={
+            "id": expert.id,
+            "name": expert.name,
+            "identity": expert.identity,
+            "tagline": expert.tagline,
+            "jobTitle": expert.jobTitle,
+            "isArchived": False,
+        },
         data={
             "jobTitle": expert.jobTitle or profile.job_title,
-            "tagline": profile.tagline,
+            "tagline": expert.tagline or profile.tagline,
             "identity": profile.identity,
         },
-        include=_WORKFLOW_INCLUDE,
     )
-    return updated or expert
+    return (
+        await client.find_unique(where={"id": expert.id}, include=_WORKFLOW_INCLUDE)
+        or expert
+    )
 
 
 async def _copy_library_skills(

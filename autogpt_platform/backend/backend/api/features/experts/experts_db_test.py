@@ -1686,6 +1686,69 @@ async def test_raise_expert_in_an_area_keeps_the_default_identity_when_no_profil
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_keeps_instructions_edited_during_the_profile_draft(
+    server: SpinTestServer,
+):
+    owner = await _create_seed_user()
+    instructions = "Edit only my newsletter."
+
+    async def draft_profile(*args) -> DraftedProfile:
+        await prisma.models.Expert.prisma().update_many(
+            where={"ownerUserId": owner.id}, data={"identity": instructions}
+        )
+        return DraftedProfile(
+            job_title="Copy Editor",
+            tagline="Edits your drafts.",
+            identity="You are Red Pen, an AI Expert for copy editing.",
+        )
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(experts_db.raise_profile, "draft_profile", draft_profile),
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id, "Red Pen", None, None, category="content"
+        )
+
+    assert raised.expert.identity == instructions
+    stored = await experts_db.get_expert(owner.id, raised.expert.id)
+    assert stored is not None
+    assert stored.identity == instructions
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_raise_expert_succeeds_if_a_starter_skill_is_delisted(
+    server: SpinTestServer,
+    hub_listing,
+):
+    owner = await _create_seed_user()
+    await prisma.models.SkillListing.prisma().update(
+        where={"id": hub_listing.id}, data={"installCount": 1_000_000}
+    )
+    starters = await experts_db.starter_skills.starter_skills("content")
+    assert starters[0].slug == hub_listing.slug
+    await prisma.models.SkillListingVersion.prisma().update_many(
+        where={"skillListingId": hub_listing.id}, data={"isAvailable": False}
+    )
+
+    with (
+        _patch_skills_path(_FakeWorkspaceManager()),
+        patch.object(
+            experts_db.starter_skills, "starter_skills", return_value=starters
+        ),
+    ):
+        raised = await experts_db.create_raised_expert(
+            owner.id, "Red Pen", None, None, category="content", about="Edit drafts."
+        )
+
+    assert hub_listing.slug not in raised.expert.skills
+    assert any(
+        failure.id == hub_listing.slug and failure.reason == "unavailable"
+        for failure in raised.failed_attachments
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_raise_expert_rejects_a_marketplace_skill_that_is_not_listed(
     server: SpinTestServer,
 ):

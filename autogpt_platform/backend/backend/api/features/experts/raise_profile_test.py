@@ -90,6 +90,8 @@ async def test_dashes_are_taken_out_of_the_copy(request_json: AsyncMock) -> None
         {**_GOOD, "identity": ""},
         {**_GOOD, "tagline": 7},
         {**_GOOD, "job_title": "j" * 101},
+        {**_GOOD, "identity": "Draft with a null character\x00"},
+        {**_GOOD, "tagline": "Draft with a lone surrogate\ud800"},
     ],
 )
 @pytest.mark.asyncio

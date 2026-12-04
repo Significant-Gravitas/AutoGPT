@@ -13,7 +13,6 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from backend.api.features.experts.avatar_generation import GenerationCategory
-from backend.api.features.experts.models import RaiseAttachment
 from backend.api.features.store import skill_db
 from backend.api.features.store.skill_model import MarketplaceSkill
 from backend.util.cache import cached
@@ -54,13 +53,6 @@ async def starter_skills(category: GenerationCategory) -> list[MarketplaceSkill]
         category=None if category == "general" else category,
         limit=STARTER_SKILL_COUNT,
     )
-
-
-def as_attachments(skills: list[MarketplaceSkill]) -> list[RaiseAttachment]:
-    return [
-        RaiseAttachment(kind="skill", source="marketplace", id=skill.slug)
-        for skill in skills
-    ]
 
 
 def stored_categories(category: GenerationCategory | None) -> list[str]:

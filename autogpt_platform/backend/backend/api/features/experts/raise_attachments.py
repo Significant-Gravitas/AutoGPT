@@ -1,6 +1,7 @@
 """Validate and install raise-flow workflow/skill attachments."""
 
 import logging
+from collections.abc import Sequence
 
 import prisma.errors
 import prisma.models
@@ -78,9 +79,12 @@ class ResolvedRaiseAttachments(BaseModel):
 
 
 async def resolve_attachments(
-    user_id: str, attachments: list[RaiseAttachment]
+    user_id: str,
+    attachments: list[RaiseAttachment],
+    *,
+    starter_skill_slugs: Sequence[str] = (),
 ) -> ResolvedRaiseAttachments:
-    """Pre-check every attachment. Raises if any item is not attachable."""
+    """Validate explicit attachments and add live catalog picks for installation."""
     workflows: list[ResolvedWorkflow] = []
     skills: list[ResolvedSkill] = []
     seen: set[tuple[str, str, str]] = set()
@@ -93,6 +97,15 @@ async def resolve_attachments(
             workflows.append(await _resolve_workflow(user_id, attachment))
             continue
         skills.append(await _resolve_skill(user_id, attachment))
+    for slug in starter_skill_slugs:
+        attachment = RaiseAttachment(kind="skill", source="marketplace", id=slug)
+        key = _dedupe_key(attachment)
+        if key in seen:
+            continue
+        seen.add(key)
+        skills.append(
+            ResolvedSkill(attachment=attachment, name=slug, marketplace_slug=slug)
+        )
     return ResolvedRaiseAttachments(workflows=workflows, skills=skills)
 
 

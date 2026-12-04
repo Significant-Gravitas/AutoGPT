@@ -46,6 +46,7 @@ _GENERAL_DESCRIPTION = "Everyday work that belongs to no single area"
 # Em and en dashes are the tell of machine-written copy, and models reach for
 # them even when told not to.
 _DASH = re.compile(r"\s*[–—]+\s*")
+_INVALID_DB_TEXT = re.compile(r"[\x00\ud800-\udfff]")
 
 _PROMPT = (
     EXPERT_COPY_POLICY
@@ -159,7 +160,7 @@ def _parse(data: dict | None) -> DraftedProfile | None:
 
 
 def _text(value: object, limit: int) -> str | None:
-    if not isinstance(value, str):
+    if not isinstance(value, str) or _INVALID_DB_TEXT.search(value):
         return None
     text = _DASH.sub(", ", value.strip()).strip(", ")
     return text if text and len(text) <= limit else None

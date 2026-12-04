@@ -67,16 +67,6 @@ async def test_an_area_asks_for_a_handful_of_its_most_installed(
     )
 
 
-def test_starter_skills_attach_as_marketplace_skills() -> None:
-    [attachment] = starter_skills.as_attachments([_skill("ad-copy")])
-
-    assert (attachment.kind, attachment.source, attachment.id) == (
-        "skill",
-        "marketplace",
-        "ad-copy",
-    )
-
-
 @pytest.mark.parametrize(
     ("category", "stored"),
     [("finance", ["finance"]), ("general", []), (None, [])],
