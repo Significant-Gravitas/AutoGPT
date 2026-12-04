@@ -365,7 +365,6 @@ class AtomCodeBlock(Block):
                     template=self.DEFAULT_TEMPLATE,
                     api_key=e2b_api_key,
                     timeout=timeout,
-                    envs=atomcode_env,
                     metadata=SandboxMetadata.for_block(
                         execution_context, "atomcode", self.id, self.DEFAULT_TEMPLATE
                     ).as_e2b(),
@@ -373,6 +372,10 @@ class AtomCodeBlock(Block):
                 if pause_when_kept and not dispose_sandbox:
                     held = sandbox.sandbox_id
                     await hold_sandbox(held)
+
+                # Captured before installation: a failed install or setup
+                # command must still hand the caller the retained box's id.
+                sandbox_id = sandbox.sandbox_id
 
                 install_result = await run_sandbox_command(
                     sandbox, ATOMCODE_INSTALL_CMD, timeout=180
@@ -391,8 +394,6 @@ class AtomCodeBlock(Block):
                             f"Stdout: {setup_result.stdout}\n"
                             f"Stderr: {setup_result.stderr}"
                         )
-
-            sandbox_id = sandbox.sandbox_id
 
             safe_working_dir = shlex.quote(working_directory)
             flags = []
@@ -499,8 +500,11 @@ class AtomCodeBlock(Block):
             yield "sandbox_id", sandbox_id if not input_data.dispose_sandbox else None
 
         except AtomCodeExecutionError as e:
-            yield "error", str(e)
+            # The retained box's id is yielded before the error: the framework
+            # raises as soon as it sees an "error" output, so anything after it
+            # is never consumed and the caller could not recover the sandbox.
             if not input_data.dispose_sandbox and e.sandbox_id:
                 yield "sandbox_id", e.sandbox_id
+            yield "error", str(e)
         except Exception as e:
             yield "error", str(e)
