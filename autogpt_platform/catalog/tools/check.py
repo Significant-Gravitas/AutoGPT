@@ -69,13 +69,18 @@ _APPROVAL_WAIT_RE = re.compile(
     r"(?:yes|approval|sign-?off|go-?ahead|say-?so)\b"
     r"|\b(?:your|their) (?:explicit |clear )?(?:yes|say-?so|go-?ahead|sign-?off)\b"
     r"|\b(?:without|for|on|at|awaiting|until) (?:a |an |the |your |their |explicit |human )*"
-    r"(?:yes|approval|sign-?off)\b"
+    r"(?:yes|approval|sign-?off|go-?ahead)\b"
+    r"|\bowner (?:approval|sign-?off|go-?ahead)\b|\buntil approved\b"
+    r"|\bask (?:the owner|the user|you) to (?:approve|confirm|sign off|say yes)\b"
     r"|\b(?:until|after|once) (?:you|they|the owner|the user|a person|a human) "
-    r"(?:say|says|said|approve|approves|approved|confirm|confirms)\b"
+    r"(?:say|says|said|approve|approves|approved)\b"
+    # A prospect or a candidate confirms a meeting: only the owner's confirm waits.
+    r"|\b(?:until|after|once) (?:you|the owner|the user|a person|a human) "
+    r"(?:confirm|confirms|confirmed)\b"
     r"|\bwithout (?:a |the )?(?:person|human|owner|user) approving\b"
     r"|\bfor (?:them|you|the owner|a person|a human) to (?:approve|confirm|send|review)\b"
     r"|\bapproves? and send\b"
-    r"|\bsay (?:yes|send)\b|\bnot that yes\b|\bwhen you say so\b"
+    r"|(?<!\bwho )\bsay (?:yes|send)\b|\bnot that yes\b|\bwhen you say so\b"
     r"|\band wait\b(?=\s*(?:[.;,:—]|$))",
     re.IGNORECASE,
 )

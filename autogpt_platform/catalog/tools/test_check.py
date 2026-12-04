@@ -40,6 +40,23 @@ class ApprovalWaitTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(len(self.errors(bio=text)), 1)
 
+    def test_other_wordings_of_the_wait_are_refused(self):
+        for text in (
+            "Wait for the go-ahead before sending.",
+            "Wait for owner approval before sending.",
+            "Hold the draft until approved.",
+            "Ask the owner to approve before sending.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(len(self.errors(bio=text)), 1)
+
+    def test_a_third_party_saying_yes_is_allowed(self):
+        allowed = (
+            "Follow up with the prospect until they confirm the meeting. "
+            "Track leads who say yes to a demo."
+        )
+        self.assertEqual(self.errors(boundaries=allowed), [])
+
     def test_who_decides_and_what_the_expert_does_are_allowed(self):
         allowed = (
             "Never commit the team to a date the decision maker has not approved. "
