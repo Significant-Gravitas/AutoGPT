@@ -9,7 +9,12 @@ import { currentUserID } from "@/lib/auth/nativeSession";
 
 import { PushGate } from "../PushGate";
 import { isPushOff, savePushOff, saveShowPreviews, showPreviews } from "../pushState";
-import { pushStatus, turnPushOff, updatePreviews } from "../registerForPush";
+import {
+  pushStatus,
+  registerForPush,
+  turnPushOff,
+  updatePreviews,
+} from "../registerForPush";
 
 const SESSION = "0b6f3c1e-5d2a-4c8b-9f1e-2a3b4c5d6e7f";
 const TOKEN = "ExponentPushToken[phone]";
@@ -215,6 +220,35 @@ it("takes the phone off the server when push is turned off mid-registration", as
   expect(
     jest.mocked(removeDevice).mock.invocationCallOrder[0],
   ).toBeGreaterThan(jest.mocked(registerDevice).mock.invocationCallOrder[0]);
+});
+
+it("keeps push off when it is turned off while turning it on", async () => {
+  savePushOff(true);
+  const finishRegistering = holdNextRegistration();
+  let turnedOn: Promise<unknown> = Promise.resolve();
+  await act(async () => {
+    turnedOn = registerForPush({ prompt: true });
+  });
+  await waitFor(() => expect(registerDevice).toHaveBeenCalledTimes(1));
+
+  jest.mocked(removeDevice).mockRejectedValueOnce(new Error("offline"));
+  let turnedOff: Promise<void> = Promise.resolve();
+  await act(async () => {
+    turnedOff = turnPushOff();
+  });
+  await act(async () => {
+    finishRegistering();
+    await turnedOn;
+    await turnedOff;
+  });
+
+  await expect(turnedOn).resolves.toBe("off");
+  expect(isPushOff()).toBe(true);
+  expect(removeDevice).toHaveBeenCalledTimes(1);
+
+  await render(<PushGate />);
+  await waitFor(() => expect(removeDevice).toHaveBeenCalledTimes(2));
+  expect(registerDevice).toHaveBeenCalledTimes(1);
 });
 
 it("tries the removal again on return to the app when turning off failed", async () => {

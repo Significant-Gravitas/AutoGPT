@@ -27,6 +27,9 @@ interface RegisterOptions {
 // and reads the user's choices only when its turn comes, so the last choice
 // made is the last one the server stores.
 let queue: Promise<unknown> = Promise.resolve();
+// Counts the user's turn-offs, so a registration that was waiting when one
+// happened can tell, and leave the off choice and its removal in place.
+let timesTurnedOff = 0;
 
 function inTurn<T>(task: () => Promise<T>) {
   const run = queue.then(task, task);
@@ -54,6 +57,7 @@ export async function registerForPush(options: RegisterOptions): Promise<PushSta
 /** Never throws: the switch is saved off even when the server can't be told,
  * and the removal is tried again on each launch and return to the app. */
 export async function turnPushOff() {
+  timesTurnedOff += 1;
   savePushOff(true);
   if (!canPush()) return;
   saveRemovalPending(true);
@@ -88,6 +92,7 @@ async function register({ prompt, devicePushToken }: RegisterOptions): Promise<P
     if (isRemovalPending()) await removeThisPhone();
     return "off";
   }
+  const turnedOffBefore = timesTurnedOff;
   try {
     // Android 13 shows the permission prompt only once a channel exists.
     await setUpChannels();
@@ -102,6 +107,8 @@ async function register({ prompt, devicePushToken }: RegisterOptions): Promise<P
   } catch {
     return "off";
   }
+  // Turned off while this ran: the removal queued behind it undoes it.
+  if (timesTurnedOff !== turnedOffBefore) return "off";
   if (prompt) {
     savePushOff(false);
     saveRemovalPending(false);
