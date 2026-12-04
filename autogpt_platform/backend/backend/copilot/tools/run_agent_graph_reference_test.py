@@ -28,8 +28,15 @@ async def test_graph_reference_resolves_before_installed_gate(installed, miss):
     session = ChatSession.new("owner", dry_run=False, expert_id="expert-a")
     library = MagicMock()
     library.get_library_agent = AsyncMock(**miss)
+    # The library entry is in the chat's workspace, the only one it may run.
     library.get_library_agent_by_graph_id = AsyncMock(
-        return_value=MagicMock(id="lib-1", graph_id="graph-1", graph_version=1)
+        return_value=MagicMock(
+            id="lib-1",
+            graph_id="graph-1",
+            graph_version=1,
+            organization_id=session.organization_id,
+            team_id=session.team_id,
+        )
     )
     graph = MagicMock(id="graph-1")
     gate_result = ErrorResponse(
@@ -49,6 +56,12 @@ async def test_graph_reference_resolves_before_installed_gate(installed, miss):
             "owner", session, library_agent_id="graph-1"
         )
     assert result == gate_result
-    library.get_library_agent_by_graph_id.assert_awaited_once_with("owner", "graph-1")
+    library.get_library_agent_by_graph_id.assert_awaited_once_with(
+        "owner",
+        "graph-1",
+        organization_id=session.organization_id,
+        team_id_restriction=session.team_id,
+        exact_scope=True,
+    )
     assert gate.await_args.kwargs["library_agent_id"] == "lib-1"
     assert gate.await_args.kwargs["graph_id"] == "graph-1"

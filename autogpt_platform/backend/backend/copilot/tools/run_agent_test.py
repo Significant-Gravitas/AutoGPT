@@ -643,6 +643,7 @@ async def test_missing_credentials_reuses_one_credential_scope_snapshot(
     )
     store.get_all_creds.side_effect = [store.get_all_creds.return_value, []]
     credentials_manager = MagicMock(store=store)
+    credentials_manager.scoped.return_value = credentials_manager
     experts = MagicMock()
     experts.resolve_private_expert_tenancy = AsyncMock(
         return_value=("expert-org", "expert-team")
@@ -1854,7 +1855,6 @@ async def test_public_marketplace_graph_installs_into_destination_scope():
             "backend.copilot.tools.run_agent._safe_link_to_chat_share",
             new=AsyncMock(),
         ),
-        patch("backend.copilot.tools.run_agent.track_agent_run_success"),
     ):
         result = await tool._run_agent(
             user_id="consumer-1",
@@ -2237,8 +2237,14 @@ async def test_run_preset_refuses_uninstalled_workflow_for_expert():
 
     tool = RunAgentTool()
     session = make_session(user_id="preset-user", expert_id="expert-a")
+    # Saved in the chat's workspace, so only the installed gate can refuse it.
     preset = MagicMock(
-        expert_id="expert-a", graph_id="graph-out", graph_version=1, inputs={}
+        expert_id="expert-a",
+        graph_id="graph-out",
+        graph_version=1,
+        inputs={},
+        organization_id=session.organization_id,
+        team_id=session.team_id,
     )
     lib_db = MagicMock()
     lib_db.get_preset = AsyncMock(return_value=preset)
