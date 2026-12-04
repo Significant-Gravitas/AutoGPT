@@ -239,6 +239,25 @@ async def test_a_stored_document_stands_in_while_its_host_is_down(
 
 
 @pytest.mark.asyncio
+async def test_a_new_clients_host_that_is_down_is_remembered_for_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Its retries meanwhile get the same answer without counting against
+    the new-client limits or waiting on the host again."""
+    fetch = _patch_lookup(monkeypatch, enabled=True, stored=None)
+    fetch.side_effect = DocumentUnreachable("the host timed out")
+    remember = AsyncMock()
+    monkeypatch.setattr(oauth_client_metadata, "remember_refusal", remember)
+
+    with pytest.raises(ClientMetadataError, match="timed out"):
+        await find_metadata_document_client(CLIENT_ID, USER)
+
+    remember.assert_awaited_once_with(
+        CLIENT_ID, "the host timed out", oauth_client_metadata.UNREACHABLE_SECONDS
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "stored, failure",
     [

@@ -59,6 +59,9 @@ MAX_DOCUMENT_REDIRECT_URIS = 20
 # A fetched document is reused for its Cache-Control max-age, held to these
 # bounds so that a client can't make every sign-in fetch it again.
 MIN_CACHE_SECONDS = 300
+# How long a new client's host that's down is remembered, so its retries
+# don't each count against the new-client limits and wait on the host.
+UNREACHABLE_SECONDS = 60
 MAX_CACHE_SECONDS = 86_400
 
 # Per user, then across everyone: a client ID no row has yet costs a fetch from
@@ -184,6 +187,9 @@ async def find_metadata_document_client(
         document, max_age = await _fetch_usable(client_id)
     except DocumentUnreachable as e:
         if not app:
+            # Nothing can stand in for a new client, so its retries get this
+            # answer for a minute without a count or a fetch.
+            await remember_refusal(client_id, str(e), UNREACHABLE_SECONDS)
             raise
         # The copy in use stands in while the host is down, for a while, so
         # each sign-in doesn't wait on the host again.
