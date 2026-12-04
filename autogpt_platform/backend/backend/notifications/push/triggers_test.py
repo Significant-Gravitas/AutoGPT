@@ -426,7 +426,9 @@ async def test_a_failing_web_push_does_not_stop_the_phone_push(chat, sent, web_p
         messages=[ChatMessage(role="assistant", content="Done.", sequence=1)],
     )
 
-    await AsyncRedisNotificationEventBus().publish(_finished("failed"))
+    await AsyncRedisNotificationEventBus().publish(
+        _finished("failed", turn_origin="chat")
+    )
     await _settle()
 
     ((_, message),) = sent
@@ -511,12 +513,28 @@ async def test_a_turn_the_person_stopped_sends_nothing(chat, sent, web_push):
 
 
 @pytest.mark.asyncio
+async def test_a_failure_nobody_can_place_sends_nothing(chat, sent, web_push):
+    """A stale or rejected turn closes without saying what started it."""
+    chat.chats.get_chat_messages_paginated.return_value = _chat(
+        messages=[ChatMessage(role="assistant", content="", sequence=1)],
+    )
+
+    await AsyncRedisNotificationEventBus().publish(_finished("failed"))
+    await _settle()
+
+    assert sent == []
+    chat.chats.get_chat_messages_paginated.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_a_turn_that_failed_sends_the_failure_sentence(chat, sent, web_push):
     chat.chats.get_chat_messages_paginated.return_value = _chat(
         messages=[ChatMessage(role="assistant", content="Half a reply", sequence=1)],
     )
 
-    await AsyncRedisNotificationEventBus().publish(_finished("failed"))
+    await AsyncRedisNotificationEventBus().publish(
+        _finished("failed", turn_origin="chat")
+    )
     await _settle()
 
     ((_, message),) = sent

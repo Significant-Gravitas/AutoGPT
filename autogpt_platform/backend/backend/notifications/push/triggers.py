@@ -49,6 +49,11 @@ async def push_chat_finished(
         # nobody is waiting on this reply.
         if turn_origin in _UNWATCHED_TURNS:
             return
+        # The executor always says what started the turn. Only the paths that
+        # close a turn it never ran (rejected, stale, never admitted) leave it
+        # out, and a failure there may be a schedule's, not the person's.
+        if turn_origin is None and status == "failed":
+            return
         context = await _load_reply_context(user_id, session_id, status, turn_origin)
         if context is None:
             return
