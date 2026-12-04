@@ -3,10 +3,15 @@
 Each answer that reached the chat counts once in the task's result: approved
 and worked is sent, approved but failed is failed, declined is not sent, and
 a lost result is one it cannot confirm. Of those, the ones since the customer
-last wrote in the chat are left for them to check (``result.to_check``).
+last wrote in the chat are left for them to check (``result.to_check``). A
+task that finishes always has a result line: the small model's when it wrote
+one, else the plain one, so Otto's task email tells every finish.
 """
 
+from prisma.enums import ExpertTaskStatus
+
 from backend.copilot.tasks.facts import HeldAnswer, RowFacts
+from backend.copilot.tasks.words import fallback_result
 from backend.data.expert_task_models import ExpertTaskResult
 
 
@@ -36,6 +41,18 @@ def result_after(
     known = {file.id for file in result.files}
     result.files += [file for file in rows.files if file.id not in known]
     return result
+
+
+def finished_result(
+    status: ExpertTaskStatus, result: ExpertTaskResult | None
+) -> ExpertTaskResult | None:
+    """*result* as a task in *status* keeps it: a finished task with no
+    result line gets the plain one ("Finished" and the files it saved), its
+    counts kept. Any other task's comes back as it is."""
+    if status != ExpertTaskStatus.DONE or (result is not None and result.summary):
+        return result
+    plain = result or ExpertTaskResult()
+    return plain.model_copy(update={"summary": fallback_result(result)})
 
 
 def link_state(answer: HeldAnswer) -> str:

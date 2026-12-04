@@ -37,7 +37,7 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.copilot.tasks.facts import HeldAnswer, TaskFacts
-from backend.copilot.tasks.outcomes import link_state, result_after
+from backend.copilot.tasks.outcomes import finished_result, link_state, result_after
 from backend.copilot.tasks.signals import merge_steps
 from backend.copilot.tasks.words import (
     PAUSED,
@@ -146,8 +146,9 @@ def task_changes(
         events.append(
             _event("step_changed", turn_id, done=done, total=len(decision.steps))
         )
-    if decision.result != facts.result:
-        fields["result"] = decision.result
+    result = finished_result(decision.status, decision.result)
+    if result != facts.result:
+        fields["result"] = result
     events += [
         _event("answered", turn_id, outcome=a.outcome, tool=a.tool_name)
         for a in decision.answered
