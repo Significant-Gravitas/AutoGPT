@@ -206,7 +206,13 @@ def test_no_routine_may_schedule_another_however_trusted_it_is():
     for granted in (True, False):
         denied = routine_disabled_tools(granted=granted)
         assert ROUTINE_SELF_ESCALATION_TOOLS <= denied, granted
-    assert {"schedule_routine", "schedule_followup"} <= ROUTINE_SELF_ESCALATION_TOOLS
+    assert {
+        "schedule_routine",
+        "schedule_followup",
+        # A next step a person says yes to becomes a routine: text the
+        # unattended turn read must not get to word one.
+        "offer_next_step",
+    } <= ROUTINE_SELF_ESCALATION_TOOLS
 
 
 def test_a_granted_routine_keeps_the_tools_its_owners_chat_has():

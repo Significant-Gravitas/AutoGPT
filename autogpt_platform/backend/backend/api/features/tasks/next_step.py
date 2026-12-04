@@ -1,7 +1,8 @@
 """The answer to the one next step a finished task offered.
 
 Yes with a cadence sets it up as a repeat: a routine for the same Expert,
-switched on and pinned to this chat, and a new scheduled task tied to it. Yes
+switched on and pinned to this chat, granted no connected account and run
+under the chat's filter, and a new scheduled task tied to it. Yes
 without one starts the step now: the step's prompt goes to the same chat as
 the customer's message (a normal chat turn) and a new starter task records
 it. No records the answer. The answer is claimed once on the task (a
@@ -23,6 +24,7 @@ from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
 from backend.copilot import db as chat_db
+from backend.copilot.session_permissions import resolve_session_permissions
 from backend.data import expert_tasks
 from backend.data.expert_task_models import (
     ExpertTask,
@@ -135,7 +137,13 @@ async def _switched_on_routine(
     user_id: str, task: ExpertTask, step: ExpertTaskNextStep
 ) -> str:
     """The new routine's id, once it is on. A routine that could not be
-    switched on is switched off again, so nothing of it runs."""
+    switched on is switched off again, so nothing of it runs.
+
+    The model worded the step, not the owner, so the routine reaches none of
+    their connected accounts until they grant it that (the routine's own
+    setting), and its turns run under the chat's own filter, as a routine the
+    chat's ``schedule_routine`` sets up runs under its turn's."""
+    chat = await chat_db.get_chat_session_metadata(task.session_id)
     try:
         routine = await experts_db.create_routine(
             user_id,
@@ -145,6 +153,7 @@ async def _switched_on_routine(
             crons=[step.cron or ""],
             session_mode="PINNED",
             session_id=task.session_id,
+            grants_credentials=False,
         )
         try:
             await experts_db.enable_routine(
@@ -153,6 +162,7 @@ async def _switched_on_routine(
                 routine.id,
                 session_mode="PINNED",
                 pinned_session_id=task.session_id,
+                permissions=resolve_session_permissions(chat),
             )
         except BaseException:
             await _switch_off(user_id, task.expert_id, routine.id)

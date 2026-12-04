@@ -277,11 +277,14 @@ UNGRANTED_ROUTINE_DENIED_TOOLS: frozenset[str] = frozenset(
 # schedule they never agreed to.  Standing work is created where somebody is
 # present to refuse it. ``run_agent`` with a cron answers to
 # ``schedule_followup`` (``RunAgentTool._execute``), so its immediate runs stay.
+# ``offer_next_step`` words a step that becomes a routine, or a message sent as
+# the owner's, at one click on a card that does not show what will run.
 ROUTINE_SELF_ESCALATION_TOOLS: frozenset[str] = frozenset(
     {
         "schedule_routine",
         "schedule_followup",
         "setup_agent_webhook_trigger",
+        "offer_next_step",
     }
 )
 

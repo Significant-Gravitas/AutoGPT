@@ -3,7 +3,11 @@
 The step is stored on the chat's task, which shows it as a card under the
 reply with a button that says what will happen ("Yes, every Monday"). It is a
 card, so the reply itself still ends without an offer. Only while tasks are on
-for the user; the engines declare this tool only then.
+for the user; the engines declare this tool only then. Never on a turn nobody
+watches (a schedule fired it, or an automation opened the chat): such a turn
+reads pages nobody sees it read, and a step it worded would become standing
+work at one click. Routine turns are denied it outright
+(``permissions.ROUTINE_SELF_ESCALATION_TOOLS``).
 """
 
 import logging
@@ -12,6 +16,7 @@ from typing import Any
 
 from prisma.enums import ExpertTaskStatus
 
+from backend.copilot.context import is_unattended_turn
 from backend.copilot.model import ChatSession
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.data.db_accessors import expert_tasks_db
@@ -90,6 +95,14 @@ class OfferNextStepTool(BaseTool):
         session_id = session.session_id
         if not user_id or not await tasks_enabled(user_id):
             return ErrorResponse(message="Tasks are off.", session_id=session_id)
+        if is_unattended_turn():
+            return ErrorResponse(
+                message=(
+                    "Next steps are offered only while the user is in the chat. "
+                    "End your reply without an offer."
+                ),
+                session_id=session_id,
+            )
         step, problem = _next_step(kwargs)
         if step is None:
             return ErrorResponse(message=problem, session_id=session_id)

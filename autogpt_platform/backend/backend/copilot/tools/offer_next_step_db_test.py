@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
 
+from backend.copilot.context import set_turn_unattended
 from backend.copilot.model import ChatSession
 from backend.copilot.tools import offer_next_step
 from backend.copilot.tools.models import ErrorResponse, NextStepOfferedResponse
@@ -150,5 +151,24 @@ async def test_with_tasks_off_nothing_is_stored(user_id, tasks_on):
     task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
 
     assert isinstance(await _offer(user_id, chat_id), ErrorResponse)
+    stored = await expert_tasks.get_expert_task(task.id, user_id)
+    assert stored is not None and stored.next_step is None
+
+
+async def test_a_turn_nobody_watches_offers_no_next_step(user_id):
+    """A scheduled turn reads things nobody watches it read; a step it words
+    would become standing work at one click, so it offers none."""
+    chat_id = await new_chat(user_id)
+    task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
+    session = _session(user_id, chat_id)
+    set_turn_unattended(session, scheduled=True)
+    try:
+        result = await OfferNextStepTool()._execute(
+            user_id=user_id, session=session, **STEP
+        )
+    finally:
+        set_turn_unattended(session, scheduled=False)
+
+    assert isinstance(result, ErrorResponse)
     stored = await expert_tasks.get_expert_task(task.id, user_id)
     assert stored is not None and stored.next_step is None

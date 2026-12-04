@@ -7,7 +7,9 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 from prisma.enums import ExpertTaskStatus
+from prisma.models import ChatSession
 
+from backend.copilot.session_permissions import BUILDER_BLOCKED_TOOLS
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
@@ -16,6 +18,7 @@ from backend.data.expert_task_fixtures import (
     task_draft,
 )
 from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskNextStep
+from backend.util.json import SafeJson
 
 from . import next_step
 
@@ -122,9 +125,45 @@ async def test_yes_with_a_cadence_schedules_a_routine_and_a_task(
     assert body["next_task"]["origin"] == "SCHEDULE"
     assert create.await_args.kwargs["crons"] == ["0 9 * * 1-5"]
     assert create.await_args.kwargs["session_id"] == chat
+    # The model worded the step: the routine reaches no connected account
+    # until its owner grants it, and runs under the chat's own filter.
+    assert create.await_args.kwargs["grants_credentials"] is False
     assert enable.await_args.kwargs["pinned_session_id"] == chat
+    assert enable.await_args.kwargs["permissions"] is None
     links = await expert_tasks.list_task_links(body["next_task"]["id"], user_id)
     assert [(link.kind, link.ref_id) for link in links] == [("routine", "routine-1")]
+
+
+async def test_a_repeat_from_a_builder_chat_keeps_the_builders_filter(
+    user_id, client_for, tasks_on, mocker
+):
+    chat = (
+        await ChatSession.prisma().create(
+            data={
+                "userId": user_id,
+                "metadata": SafeJson({"builder_graph_id": "graph-1"}),
+            }
+        )
+    ).id
+    task_id = await _task(user_id, chat, ExpertTaskStatus.DONE)
+    await _offer(user_id, task_id, cron="0 9 * * 1-5")
+    routine = SimpleNamespace(id="routine-1")
+    mocker.patch.object(
+        next_step.experts_db, "create_routine", new=AsyncMock(return_value=routine)
+    )
+    enable = mocker.patch.object(
+        next_step.experts_db, "enable_routine", new=AsyncMock(return_value=routine)
+    )
+
+    async with client_for(user_id) as client:
+        response = await client.post(
+            f"/api/tasks/{task_id}/next-step", json={"accept": True}
+        )
+
+    assert response.status_code == 200, response.text
+    permissions = enable.await_args.kwargs["permissions"]
+    assert permissions.tools_exclude is True
+    assert set(permissions.tools) == set(BUILDER_BLOCKED_TOOLS)
 
 
 async def test_a_repeat_that_is_on_is_set_up_once_even_if_its_task_fails(
