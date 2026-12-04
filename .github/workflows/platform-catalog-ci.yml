@@ -56,4 +56,4 @@ jobs:
         run: python tools/release.py check
 
       - name: Test the release tool
-        run: python -m unittest discover -s tools -p test_release.py
+        run: python -m unittest discover -s tools -p "test_*.py"
