@@ -25,7 +25,11 @@ from backend.copilot.tasks.signals import (
 )
 from backend.copilot.tasks.words import fallback_title
 from backend.data.db_accessors import chat_db, expert_tasks_db
-from backend.data.expert_task_models import ExpertTask, ExpertTaskDraft
+from backend.data.expert_task_models import (
+    ExpertTask,
+    ExpertTaskChanges,
+    ExpertTaskDraft,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +60,11 @@ class ChatRead(BaseModel):
 async def open_chat_tasks(
     read: ChatRead, open_tasks: Sequence[ExpertTask], *, turn_id: str | None
 ) -> list[ExpertTask]:
-    """Act on this run's signals and return the chat's open tasks after."""
+    """Act on this run's signals and return the chat's open tasks after.
+
+    A starter task recorded before its chat's first message gets that message
+    as its start here (``with_start_message``)."""
+    open_tasks = [await with_start_message(task) for task in open_tasks]
     signals = detect_signals(read.fresh_rows, question_open=read.question_open)
     for signal in signals:
         if signal.child_session_id is not None:
@@ -99,6 +107,31 @@ async def start_handoff_task(
         turn_id=turn_id,
     )
     return await expert_tasks_db().create_expert_task(draft)
+
+
+async def with_start_message(task: ExpertTask) -> ExpertTask:
+    """*task*, given its start message if it is a starter task that has none.
+
+    Onboarding records a starter task as soon as the chat exists, before the
+    starter's message is saved, so the start is the chat's first typed row,
+    filled in once that row exists. Any other task, or one whose write loses
+    to another writer, comes back as it was.
+    """
+    if task.origin != ExpertTaskOrigin.STARTER or task.start_message_id:
+        return task
+    first = await first_typed_row(task.session_id, task.user_id)
+    if first is None:
+        return task
+    written = await expert_tasks_db().update_expert_task(
+        task.id,
+        task.user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(
+            start_message_id=first.id, start_sequence=first.sequence
+        ),
+        events=[],
+    )
+    return written or task
 
 
 async def first_typed_row(session_id: str, user_id: str) -> ChatMessage | None:

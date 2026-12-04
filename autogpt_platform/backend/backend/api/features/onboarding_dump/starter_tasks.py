@@ -1,9 +1,13 @@
 """A suggested task the person starts becomes a task, while tasks are on.
 
-The one place onboarding meets tasks. Once ``update_suggested_tasks`` has
-stored a change, each row it newly moved to ``sent`` with a chat is recorded
-through ``start_starter_task``, owned by the Expert the list names for that
-row (the one its chat is with; None for Otto). Undoing a hide is not a start.
+The one place onboarding meets tasks. As soon as ``update_suggested_tasks``
+has stored a change, before it builds its answer, each row the change newly
+moved to ``sent`` with a chat is recorded through ``start_starter_task``. So a
+failure building the answer cannot lose a start the row already holds. The
+owner is the Expert the chat itself is with (None for Otto), read here rather
+than taken from the list, whose owners are a best guess when a read fails; a
+chat that cannot be read, or is not the user's, records nothing. Undoing a
+hide is not a start.
 
 With tasks off only the switch is read. A failure is logged and swallowed, so
 the list's answer is the same with tasks on, off, or broken.
@@ -15,6 +19,7 @@ from backend.api.features.onboarding_dump.models import (
     SuggestedTask,
     SuggestedTasksUpdate,
 )
+from backend.copilot.db import get_chat_session_expert_ids
 from backend.copilot.tasks.gating import run_task_hook
 from backend.copilot.tasks.starter import start_starter_task
 
@@ -31,8 +36,8 @@ async def start_newly_sent(
 ) -> None:
     """Record a starter task for each row *update* newly sent with a chat.
 
-    *before* is the stored list the change was made to, *after* the list the
-    change answers with, expert ids filled in. Never raises.
+    *before* is the stored list the change was made to, *after* the list it
+    stored. Never raises.
     """
     try:
         started = newly_sent(update, before, after)
@@ -61,12 +66,18 @@ def newly_sent(
 
 
 async def _record(user_id: str, started: list[tuple[str, SuggestedTask]]) -> None:
+    experts = await get_chat_session_expert_ids(
+        user_id, [session_id for session_id, _ in started]
+    )
     for session_id, task in started:
+        if session_id not in experts:
+            logger.warning(f"Starter task skipped: chat {session_id[:8]} not found")
+            continue
         await start_starter_task(
             user_id=user_id,
             session_id=session_id,
             title=task.title,
             prompt=task.prompt,
-            expert_id=task.expert_id,
+            expert_id=experts[session_id],
             source=SOURCE,
         )

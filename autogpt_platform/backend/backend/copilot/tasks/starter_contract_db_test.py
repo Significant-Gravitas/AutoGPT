@@ -2,13 +2,15 @@
 
 Onboarding knows tasks only through this one function, and the call-style
 onboarding will call it the same way. These tests pin its arguments, the task
-it answers, that a second call answers the first call's task, that it is
-silent while tasks are off, and that it refuses a chat or an Expert that is
-not the user's.
+it answers, that a second call answers the first call's task, that a call
+made before the chat's first message gets that message as its start on the
+first turn, that it is silent while tasks are off, and that it refuses a chat
+or an Expert that is not the user's.
 """
 
 import inspect
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from inspect import Parameter
 
 import pytest
@@ -16,7 +18,7 @@ import pytest_asyncio
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from prisma.models import ChatMessage as PrismaChatMessage
 
-from backend.copilot.tasks import starter
+from backend.copilot.tasks import keeper, starter
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
 from backend.data.expert_task_models import ExpertTask
@@ -107,6 +109,54 @@ async def test_it_answers_the_task_it_stored_for_the_chat(user_id, tasks_on):
     )
     stored = await expert_tasks.list_chat_tasks(chat_id, user_id)
     assert [row.id for row in stored] == [task.id]
+
+
+async def test_called_before_the_first_message_it_takes_that_message_on_the_first_turn(
+    user_id, tasks_on, mocker
+):
+    """Onboarding marks a row sent as soon as its chat exists, before the
+    starter's message is saved: the task has no start until the keeper's
+    first run after that message."""
+    mocker.patch.object(keeper, "tasks_enabled", return_value=True)
+    chat_id = await new_chat(user_id)
+    started_at = datetime.now(UTC)
+
+    task = await _start(user_id, chat_id)
+    message = await PrismaChatMessage.prisma().create(
+        data={
+            "sessionId": chat_id,
+            "role": "user",
+            "content": "Find me three venues for the team offsite",
+            "sequence": 0,
+        }
+    )
+    await PrismaChatMessage.prisma().create(
+        data={
+            "sessionId": chat_id,
+            "role": "assistant",
+            "content": "On it.",
+            "sequence": 1,
+        }
+    )
+    await keeper.keep_tasks_after_turn(
+        keeper.TurnEnd(
+            user_id=user_id,
+            session_id=chat_id,
+            turn_id="turn-1",
+            started_at=started_at,
+            outcome="completed",
+        )
+    )
+
+    assert task is not None
+    assert (task.start_message_id, task.start_sequence) == (None, None)
+    [after_turn] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert (
+        after_turn.id,
+        after_turn.origin,
+        after_turn.start_message_id,
+        after_turn.start_sequence,
+    ) == (task.id, ExpertTaskOrigin.STARTER, message.id, 0)
 
 
 async def test_otto_is_named_by_no_expert(user_id, tasks_on):

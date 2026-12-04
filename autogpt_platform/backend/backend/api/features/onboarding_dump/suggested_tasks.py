@@ -88,9 +88,10 @@ async def update_suggested_tasks(
         if await db.replace_suggested_prompts(
             user_id, dump.updatedAt, [storable(task) for task in changed]
         ):
-            answer = await with_expert_ids(user_id, changed)
-            await starter_tasks.start_newly_sent(user_id, update, tasks, answer)
-            return SuggestedTasksResponse(tasks=answer, stored=True)
+            await starter_tasks.start_newly_sent(user_id, update, tasks, changed)
+            return SuggestedTasksResponse(
+                tasks=await with_expert_ids(user_id, changed), stored=True
+            )
     logger.warning(
         f"Suggested tasks: gave up after {_WRITE_ATTEMPTS} conflicting writes"
     )

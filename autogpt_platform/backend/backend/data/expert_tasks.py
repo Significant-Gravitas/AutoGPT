@@ -68,6 +68,8 @@ _COLUMNS = {
     "seen_at": "seenAt",
     "finished_at": "finishedAt",
     "last_turn_at": "lastTurnAt",
+    "start_message_id": "startMessageId",
+    "start_sequence": "startSequence",
 }
 _JSON_FIELDS = frozenset({"steps", "result", "next_step"})
 
