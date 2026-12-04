@@ -2,6 +2,8 @@ import sys
 from collections.abc import Callable
 from typing import Any
 
+DICT_OMISSION_MARKER = "… (omitted {count} keys)"
+
 # ---------------------------------------------------------------------------
 #  String helpers
 # ---------------------------------------------------------------------------
@@ -93,11 +95,23 @@ def _truncate_value(value: Any, str_limit: int, list_limit: int) -> Any:
 
 
 def _trim_dict_entries(value: Any, limit: int, measure: Callable[[Any], int]) -> Any:
-    """Budget for each child's smallest representation before restoring entries."""
+    """Compact nested dicts to their smallest form, then restore entries from
+    the outside in with the remaining budget. Keep the longest fitting prefix
+    of each dict so earlier fields take precedence over later, smaller ones.
+    """
     if measure(value) <= limit:
         return value
 
-    omitted: dict[int, tuple[dict, str]] = {}
+    # Summaries stay alive in the result or in a parent's saved entries.
+    omitted: dict[int, tuple[dict, Any]] = {}
+
+    def omission(entries: dict, count: int, empty_value: Any) -> dict:
+        key = base = DICT_OMISSION_MARKER.format(count=count)
+        suffix = 1
+        while key in entries:
+            key = f"{base} #{suffix}"
+            suffix += 1
+        return {key: count if empty_value is None else empty_value}
 
     def compact(node: Any) -> Any:
         if isinstance(node, list):
@@ -106,15 +120,15 @@ def _trim_dict_entries(value: Any, limit: int, measure: Callable[[Any], int]) ->
             return node
 
         entries = {k: compact(v) for k, v in node.items()}
-        marker = "… (omitted keys)"
-        suffix = 1
-        while marker in entries:
-            marker = f"… (omitted keys {suffix})"
-            suffix += 1
-        summary = {marker: len(entries)}
+        empty_value = None
+        for kind in (list, dict, str):
+            if all(isinstance(v, kind) for v in entries.values()):
+                empty_value = kind()
+                break
+        summary = omission(entries, len(entries), empty_value)
         if measure(entries) <= measure(summary):
             return entries
-        omitted[id(summary)] = entries, marker
+        omitted[id(summary)] = entries, empty_value
         return summary
 
     result = compact(value)
@@ -131,22 +145,21 @@ def _trim_dict_entries(value: Any, limit: int, measure: Callable[[Any], int]) ->
             return
 
         if id(node) in omitted:
-            entries, marker = omitted[id(node)]
+            entries, empty_value = omitted[id(node)]
             budget = remaining + measure(node)
             size = measure(entries)
+            kept = entries.copy()
             if size > budget:
                 # A singleton's braces cost as much as an entry separator.
-                # Discard the largest entries first, breaking ties from the end.
-                costs = {k: measure({k: v}) for k, v in entries.items()}
-                for key in sorted(reversed(costs), key=costs.__getitem__, reverse=True):
-                    del entries[key]
-                    size -= costs[key]
-                    dropped = len(costs) - len(entries)
-                    if size + measure({marker: dropped}) <= budget:
+                while kept:
+                    key, child = kept.popitem()
+                    size -= measure({key: child})
+                    marker = omission(entries, len(entries) - len(kept), empty_value)
+                    if size + measure(marker) <= budget:
+                        kept.update(marker)
                         break
-                entries[marker] = len(costs) - len(entries)
             node.clear()
-            node.update(entries)
+            node.update(kept)
             remaining = budget - measure(node)
         for child in node.values():
             restore(child)
