@@ -1575,8 +1575,9 @@ async def _run_with_grants(allowed: list[str]):
     client.list_tools = AsyncMock(return_value=_make_tool_list("fetch"))
 
     # The real lookup narrows by allowed_ids before ranking, so the stub has to
-    # as well — otherwise the tool never sees the filter it now relies on.
-    async def _lookup(_user_id, _url, allowed_ids=None):
+    # as well — otherwise the tool never sees the filter it now relies on. It
+    # takes the list the credential's lease is kept in, as the real one does.
+    async def _lookup(_user_id, _url, _lease_sink=None, allowed_ids=None):
         if allowed_ids is not None and creds.id not in allowed_ids:
             return None
         return creds
@@ -1624,7 +1625,7 @@ async def test_ungranted_stored_credential_returns_a_grantable_connect_card():
 
     # The lookup narrows by allowed_ids before ranking, so the granted-set call
     # finds nothing and the unfiltered one still sees the account's credential.
-    async def lookup(_user_id, _url, allowed_ids=None):
+    async def lookup(_user_id, _url, _lease_sink=None, allowed_ids=None):
         return None if allowed_ids is not None else stored
 
     async def annotate(user_id, expert_id, missing):

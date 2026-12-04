@@ -137,7 +137,7 @@ class TestFindSessionScoping:
             update={"organization_id": "org-a", "team_id": "team-c"}
         )
         with patch(
-            f"{_FIND}.list_recent_chat_sessions",
+            f"{_DB}.list_recent_chat_sessions",
             new=AsyncMock(return_value=[same, other_org, other_team]),
         ) as lister:
             result = await FindSessionTool()._execute(OWNER, caller)
@@ -179,22 +179,33 @@ class TestFindSessionScoping:
         assert [s.session_id for s in result.sessions] == ["same"]
 
     async def test_the_query_matches_the_organization_exactly(self) -> None:
-        """No carve-out for untagged or expert rows, unlike the session list."""
+        """No carve-out for untagged or expert rows, unlike the session list:
+        the organization and the team are matched exactly."""
         with patch(f"{_DB}.PrismaChatSession.prisma") as prisma:
             prisma.return_value.find_many = AsyncMock(return_value=[])
             await chat_db_module.list_recent_chat_sessions(
-                user_id=OWNER, organization_id="org-a"
+                user_id=OWNER, organization_id="org-a", team_id="team-a"
             )
             await chat_db_module.list_recent_chat_sessions(
-                user_id=OWNER, organization_id=None
+                user_id=OWNER, organization_id=None, team_id=None
             )
         wheres = [
             call.kwargs["where"]
             for call in prisma.return_value.find_many.await_args_list
         ]
         assert wheres == [
-            {"userId": OWNER, "organizationId": "org-a", "archivedAt": None},
-            {"userId": OWNER, "organizationId": None, "archivedAt": None},
+            {
+                "userId": OWNER,
+                "organizationId": "org-a",
+                "teamId": "team-a",
+                "archivedAt": None,
+            },
+            {
+                "userId": OWNER,
+                "organizationId": None,
+                "teamId": None,
+                "archivedAt": None,
+            },
         ]
 
     async def test_the_calling_session_is_not_listed(self) -> None:
@@ -706,7 +717,7 @@ class TestMessageSessionGuards:
             update={"organization_id": "org-b", "team_id": "team-b"}
         )
         with patch(
-            f"{_MSG}.get_chat_session_metadata", new=AsyncMock(return_value=elsewhere)
+            f"{_DB}.get_chat_session_metadata", new=AsyncMock(return_value=elsewhere)
         ):
             with patch(f"{_MSG}.queue_user_message", new=AsyncMock()) as deliver:
                 result = await MessageSessionTool()._execute(
