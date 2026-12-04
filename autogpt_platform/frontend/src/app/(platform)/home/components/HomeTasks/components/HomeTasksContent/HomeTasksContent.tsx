@@ -17,6 +17,9 @@ import { WorkLinks } from "../TaskListSheet/WorkLinks";
 import { QuietDayCard } from "../QuietDayCard/QuietDayCard";
 import { StarterSection } from "../StarterCard/StarterSection";
 import { TeamRow } from "../TeamRow/TeamRow";
+import { getReceiptHeading } from "../TrialReceipt/helpers";
+import { TrialReceipt } from "../TrialReceipt/TrialReceipt";
+import { useTrialReceipt } from "../../useTrialReceipt";
 
 interface Props {
   view: HomeTasksView;
@@ -28,13 +31,19 @@ interface Props {
 
 export function HomeTasksContent({ view, callbacks, attention }: Props) {
   const headingId = useId();
-  const queue = useCardQueue(view.cards, callbacks);
+  const trial = useTrialReceipt(view.receipt);
+  const queue = useCardQueue(view.cards, callbacks, {
+    isCovered: Boolean(trial.receipt),
+  });
   const team = liveTeam(view.team, queue.open);
   const sheets = useHomeSheets({ ...view, team }, queue.open, callbacks);
   const [isNewIdea, setIsNewIdea] = useState(false);
-  const heading = getHeading(view, queue.open);
+  const heading = trial.receipt
+    ? getReceiptHeading(trial.receipt)
+    : getHeading(view, queue.open);
   useFocusOnMount(headingId, queue.focusFor(FOCUS_HEADING));
-  const current = queue.current;
+  useFocusOnMount(headingId, trial.focus);
+  const current = trial.receipt ? null : queue.current;
   const showStarter = !current && Boolean(view.starter?.starters.length);
   const stepProps = {
     open: queue.open,
@@ -73,8 +82,24 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
         </div>
         {current ? <CardStepper {...stepProps} /> : null}
       </header>
-      <Confirmation confirmation={queue.confirmation} />
-      {current ? (
+      <Confirmation confirmation={trial.confirmation ?? queue.confirmation} />
+      {trial.receipt ? (
+        <CardStack cardKey="trial-receipt" behind={0}>
+          <TrialReceipt
+            receipt={trial.receipt}
+            hasWaiting={queue.open.some(needsAnswer)}
+            startingId={view.startingId ?? null}
+            canStart={view.canStart ?? true}
+            onKeep={trial.keep}
+            onShowWaiting={trial.showWaiting}
+            onStart={callbacks.onAcceptStarter}
+            onMessageOtto={() => callbacks.onMessageExpert?.(null)}
+            onOpenFinished={(task) => callbacks.onOpenFinishedTask?.(task)}
+            onOpenScheduled={(task) => callbacks.onOpenScheduledTask?.(task)}
+            onSeeAllFinished={sheets.openFinished}
+          />
+        </CardStack>
+      ) : current ? (
         <CardStack
           cardKey={current.id}
           behind={Math.min(queue.open.length - 1, 2)}
@@ -112,8 +137,10 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
       ) : null}
       {attention?.(queue.open.some(needsAnswer))}
       <TeamRow team={team} onOpenMember={sheets.openMember} />
-      {showStarter ? null : (
+      {showStarter && !trial.receipt ? null : (
         <WorkLinks
+          // The receipt lists the work itself, except below 580 px.
+          className={trial.receipt ? "@min-[580px]:hidden" : undefined}
           finished={view.finishedThisWeek}
           scheduled={view.scheduled.length}
           onOpenFinished={sheets.openFinished}

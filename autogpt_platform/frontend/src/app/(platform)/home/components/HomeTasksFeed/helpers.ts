@@ -16,6 +16,7 @@ import type {
 } from "../HomeTasks/types";
 import { resultLine, toCardView } from "./cardHelpers";
 import { toExpertView } from "./expertHelpers";
+import { toReceiptView } from "./receiptHelpers";
 import { finishedWhen, nextRunText, toDate } from "./timeHelpers";
 import type { FeedCard } from "./useStickyCards";
 
@@ -64,6 +65,7 @@ export function toHomeTasksView(
     attentionCount: feed.attention?.length ?? 0,
     startingId,
     canStart,
+    receipt: feed.receipt ? toReceiptView(feed.receipt, now) : null,
   };
 }
 

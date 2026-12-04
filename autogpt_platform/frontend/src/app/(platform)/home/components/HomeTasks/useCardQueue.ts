@@ -33,6 +33,9 @@ interface Front {
 export function useCardQueue(
   cards: HomeTaskCardView[],
   callbacks: HomeTasksCallbacks,
+  /** Something else leads Home (the trial receipt): no card is on screen,
+   *  so none is reported shown until it goes. */
+  { isCovered = false }: { isCovered?: boolean } = {},
 ) {
   const [answered, setAnswered] = useState<Record<string, string>>({});
   const [skipped, setSkipped] = useState<string[]>([]);
@@ -64,7 +67,7 @@ export function useCardQueue(
     }
   }
 
-  useCardShown(current, callbacks.onCardShown);
+  useCardShown(isCovered ? null : current, callbacks.onCardShown);
 
   // The front moves on only when the answered card is the one in front: an
   // answer that lands after the person stepped away, or one given in an

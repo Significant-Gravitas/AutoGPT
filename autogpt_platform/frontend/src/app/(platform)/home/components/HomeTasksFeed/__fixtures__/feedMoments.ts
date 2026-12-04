@@ -12,7 +12,7 @@ import {
 
 // The prototype's week as the Home feed sends it, for the wired stories.
 // Every name is made up.
-function face(id: string, name: string, role: string): TaskExpert {
+export function face(id: string, name: string, role: string): TaskExpert {
   return {
     id: `expert-${id}`,
     name,

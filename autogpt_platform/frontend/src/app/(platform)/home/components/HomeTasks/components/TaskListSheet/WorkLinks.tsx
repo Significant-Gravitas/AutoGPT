@@ -1,4 +1,5 @@
 import { Button } from "@/components/atoms/Button/Button";
+import { cn } from "@/lib/utils";
 import { finishedLabel, plural } from "../../helpers";
 
 interface Props {
@@ -7,6 +8,7 @@ interface Props {
   /** Each is handed the button pressed, so focus can go back to it. */
   onOpenFinished: (from: HTMLElement) => void;
   onOpenScheduled: (from: HTMLElement) => void;
+  className?: string;
 }
 
 /** Finished work and repeating tasks, each one click from Home:
@@ -16,10 +18,11 @@ export function WorkLinks({
   scheduled,
   onOpenFinished,
   onOpenScheduled,
+  className,
 }: Props) {
   if (finished <= 0 && scheduled <= 0) return null;
   return (
-    <div className="mt-2 flex flex-wrap justify-center gap-1">
+    <div className={cn("mt-2 flex flex-wrap justify-center gap-1", className)}>
       {finished > 0 ? (
         <Button
           variant="ghost"

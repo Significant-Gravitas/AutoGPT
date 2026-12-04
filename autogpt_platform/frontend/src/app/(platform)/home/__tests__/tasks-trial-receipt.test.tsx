@@ -1,0 +1,294 @@
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import {
+  NOW,
+  homeFeed,
+  idea,
+  max,
+} from "../components/HomeTasksFeed/__fixtures__/feeds";
+import {
+  receipt,
+  studiosIdea,
+  trialEmptyWeekFeed,
+  trialWeekFeed,
+  trialWeekWithCardFeed,
+} from "../components/HomeTasksFeed/__fixtures__/feedReceipt";
+import { fakeSuggestions, renderTasksFeed } from "./renderTasksFeed";
+import { serveFeeds } from "./taskFeed";
+
+const push = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push, replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/home",
+  useSearchParams: () => new URLSearchParams(),
+  useParams: () => ({}),
+}));
+
+beforeEach(() => {
+  push.mockClear();
+  window.localStorage.clear();
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function receiptCard(name: string) {
+  return screen.findByRole("article", { name });
+}
+
+// A no-break space keeps "9:00 AM" on one line; read it as a space.
+function rows(region: HTMLElement) {
+  return within(region)
+    .getAllByRole("button")
+    .map((row) => row.textContent?.replace(/\u00a0/g, " "));
+}
+
+function facts(card: HTMLElement) {
+  return within(card)
+    .getAllByRole("term")
+    .map((term) => [term.textContent, term.nextElementSibling?.textContent]);
+}
+
+describe("the trial-end receipt, a week with work", () => {
+  test("leads Home with Otto's receipt, counted by the server", async () => {
+    serveFeeds(trialWeekWithCardFeed);
+    renderTasksFeed();
+
+    expect(
+      await screen.findByRole("heading", { name: "Your trial ends tomorrow" }),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "Before the card is charged, here is what the week added up to.",
+      ),
+    ).toBeDefined();
+    const card = await receiptCard("Your first week with the team");
+    expect(within(card).getByText("Otto")).toBeDefined();
+    expect(
+      within(card).getByText(
+        "Trial ends tomorrow at 9:00 AM. Pro at $19 a month starts then",
+      ),
+    ).toBeDefined();
+    expect(facts(card)).toEqual([
+      ["Tasks finished", "5"],
+      ["Now running on a schedule", "2"],
+    ]);
+    // Only what the records count truthfully.
+    expect(within(card).queryByText(/decisions/i)).toBeNull();
+    expect(within(card).queryByText(/apps connected/i)).toBeNull();
+    // The receipt leads: the waiting card and its steps wait behind it.
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    expect(screen.queryByRole("group", { name: "Cards" })).toBeNull();
+  });
+
+  test("lists the week in order with its days, and what runs from now on", async () => {
+    serveFeeds(trialWeekFeed);
+    renderTasksFeed();
+
+    const card = await receiptCard("Your first week with the team");
+    const done = within(card).getByRole("region", {
+      name: "What the team finished",
+    });
+    expect(rows(done)).toEqual([
+      "20 design studios nearby20 studios, each with a named contactMon",
+      "First email to the 20 studiosSent to 20, 4 repliedTue",
+      "Export of last year's invoicesOne spreadsheet in FilesWed",
+      "December newsletterSent to everyone on the listThu",
+      "Thank-you note to new customersSent to 3 peopleFri",
+    ]);
+    const repeats = within(card).getByRole("region", {
+      name: "Runs on its own from now on",
+    });
+    expect(rows(repeats)).toEqual([
+      "Daily digest of new ordersNext run tomorrow 9:00 AM",
+      "Friday newsletter resultsNext run Dec 11, 10:00 AM",
+    ]);
+  });
+
+  test("each row opens its task's card in the chat", async () => {
+    serveFeeds(trialWeekFeed);
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    const card = await receiptCard("Your first week with the team");
+    await user.click(
+      within(card).getByRole("button", { name: /December newsletter/ }),
+    );
+    expect(push).toHaveBeenLastCalledWith("/copilot?sessionId=chat-f4#task-f4");
+    await user.click(
+      within(card).getByRole("button", { name: /Daily digest of new orders/ }),
+    );
+    expect(push).toHaveBeenLastCalledWith("/copilot?sessionId=chat-a1#task-a1");
+  });
+
+  test("Change plan or cancel goes where the plan and the cancel flow live", async () => {
+    serveFeeds(trialWeekFeed);
+    renderTasksFeed();
+
+    const card = await receiptCard("Your first week with the team");
+    expect(
+      within(card)
+        .getByRole("link", { name: "Change plan or cancel" })
+        .getAttribute("href"),
+    ).toBe("/settings/billing");
+  });
+
+  test("Keep my team, from the keyboard: Home carries on, says so, and remembers", async () => {
+    serveFeeds(trialWeekWithCardFeed);
+    const user = userEvent.setup();
+    const { unmount } = renderTasksFeed();
+
+    const card = await receiptCard("Your first week with the team");
+    const keep = within(card).getByRole("button", { name: "Keep my team" });
+    keep.focus();
+    await user.keyboard("{Enter}");
+
+    expect(
+      await screen.findByRole("article", { name: "OK to send this email?" }),
+    ).toBeDefined();
+    expect(screen.queryByText("Your first week with the team")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe(
+      "Nothing else to do. Your plan starts tomorrow.",
+    );
+    const heading = screen.getByRole("heading", { name: "1 thing needs you" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+
+    unmount();
+    renderTasksFeed();
+    expect(
+      await screen.findByRole("article", { name: "OK to send this email?" }),
+    ).toBeDefined();
+    expect(screen.queryByText("Your first week with the team")).toBeNull();
+  });
+
+  test("a trial that ends later today says today", async () => {
+    serveFeeds(
+      homeFeed({
+        ...trialWeekFeed,
+        receipt: receipt({ ends_at: new Date("2026-12-04T21:30:00Z") }),
+      }),
+    );
+    renderTasksFeed();
+
+    expect(
+      await screen.findByRole("heading", { name: "Your trial ends today" }),
+    ).toBeDefined();
+    const card = await receiptCard("Your first week with the team");
+    expect(
+      within(card).getByText(
+        "Trial ends today at 9:30 PM. Pro at $19 a month starts then",
+      ),
+    ).toBeDefined();
+  });
+});
+
+describe("the trial-end receipt, a week with nothing done", () => {
+  test("says so in one line, offers one starter task, and a way to cancel", async () => {
+    serveFeeds(trialEmptyWeekFeed);
+    const suggestions = fakeSuggestions();
+    const user = userEvent.setup();
+    renderTasksFeed(suggestions);
+
+    expect(
+      await screen.findByRole("heading", { name: "Your trial ends tomorrow" }),
+    ).toBeDefined();
+    expect(
+      screen.getByText(
+        "Nothing finished this week. One task now would show you what the team is for.",
+      ),
+    ).toBeDefined();
+    const card = await receiptCard("The team hasn't had a real task yet");
+    expect(
+      within(card).getByText(
+        "One task shows you what the team is for. If it isn't for you, you can cancel and keep access until the trial ends.",
+      ),
+    ).toBeDefined();
+    expect(within(card).queryAllByRole("term")).toEqual([]);
+    expect(
+      within(card)
+        .getByRole("link", { name: "Change plan or cancel" })
+        .getAttribute("href"),
+    ).toBe("/settings/billing");
+
+    await user.click(
+      within(card).getByRole("button", { name: "Give Max this task" }),
+    );
+    expect(suggestions.sendTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: studiosIdea.suggested_task_id,
+        title: studiosIdea.title,
+        expert_id: max.id,
+      }),
+    );
+  });
+
+  test("a week whose tasks never finished says that, and lets the waiting card through", async () => {
+    serveFeeds(
+      homeFeed({
+        ...trialWeekWithCardFeed,
+        finished_this_week: 0,
+        finished: [],
+        scheduled: [],
+        receipt: receipt({
+          finished: 0,
+          scheduled: 0,
+          started: 1,
+          finished_tasks: [],
+          scheduled_tasks: [],
+          starter: idea("idea-other", "Plan the January newsletter", null),
+        }),
+      }),
+    );
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    const card = await receiptCard("The team hasn't finished a task yet");
+    expect(
+      within(card).getByRole("button", { name: "Give Otto this task" }),
+    ).toBeDefined();
+    await user.click(
+      within(card).getByRole("button", { name: "Show what needs you" }),
+    );
+    expect(
+      await screen.findByRole("article", { name: "OK to send this email?" }),
+    ).toBeDefined();
+  });
+
+  test("with no starter to offer, Otto takes the message", async () => {
+    serveFeeds(
+      homeFeed({
+        ...trialEmptyWeekFeed,
+        idea: null,
+        receipt: receipt({
+          finished: 0,
+          scheduled: 0,
+          started: 0,
+          finished_tasks: [],
+          scheduled_tasks: [],
+          starter: null,
+        }),
+      }),
+    );
+    const user = userEvent.setup();
+    const { onMessageExpert } = renderTasksFeed();
+
+    const card = await receiptCard("The team hasn't had a real task yet");
+    await user.click(
+      within(card).getByRole("button", { name: "Tell Otto what to work on" }),
+    );
+    expect(onMessageExpert).toHaveBeenCalledWith(null);
+  });
+});
+
+test("without a receipt, Home is the tasks Home as before", async () => {
+  serveFeeds(homeFeed({ ...trialWeekWithCardFeed, receipt: null }));
+  renderTasksFeed();
+
+  expect(
+    await screen.findByRole("article", { name: "OK to send this email?" }),
+  ).toBeDefined();
+  expect(screen.queryByText(/Your trial ends/)).toBeNull();
+});

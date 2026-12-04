@@ -26,7 +26,10 @@ export function formatPlanPrice(offer: TrialOfferResponse) {
   return `${formatPlanAmount(offer)} / ${getTrialCadence(offer)}`;
 }
 
-export function formatPlanAmount(offer: TrialOfferResponse) {
+// The parts of an offer a price is made of; billing's plan reads the same.
+type PricedOffer = Pick<TrialOfferResponse, "unit_amount" | "currency">;
+
+export function formatPlanAmount(offer: PricedOffer) {
   return formatWholeMoney(getTrialChargeAmount(offer), offer.currency);
 }
 
@@ -44,7 +47,7 @@ function getTrialCadence(offer: TrialOfferResponse) {
 
 // What Stripe charges per billing cycle once the trial ends, in major units.
 // Zero-decimal currencies (JPY) carry no minor unit.
-export function getTrialChargeAmount(offer: TrialOfferResponse) {
+export function getTrialChargeAmount(offer: PricedOffer) {
   const decimals =
     currencyFormatter(offer.currency).resolvedOptions().maximumFractionDigits ??
     2;

@@ -9,6 +9,7 @@ import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { Flag } from "@/services/feature-flags/use-get-flag";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { trialWeekFeed } from "../components/HomeTasksFeed/__fixtures__/feedReceipt";
 import { homeFeed } from "../components/HomeTasksFeed/__fixtures__/feeds";
 import { makeDashboard } from "./heldItems";
 
@@ -77,6 +78,30 @@ test("with tasks off, Home is today's Home and asks for no tasks", async () => {
   expect(screen.getByRole("heading", { name: "Recent work" })).toBeDefined();
   expect(screen.getByRole("heading", { name: "Your team" })).toBeDefined();
   expect(screen.getByRole("heading", { name: "Now & next" })).toBeDefined();
+  expect(
+    requestedPaths.filter((path) => path.startsWith("/api/proxy/api/tasks")),
+  ).toEqual([]);
+});
+
+test("with tasks off, a trial's last day keeps today's Home, with no receipt", async () => {
+  // The feed would lead with the receipt, were it ever asked for.
+  server.use(getGetHomeFeedMockHandler200(trialWeekFeed));
+  const Wrapper = withNuqsTestingAdapter({ searchParams: "" });
+  render(
+    <Wrapper>
+      <EmptySession
+        isCreatingSession={false}
+        onCreateSession={() => {}}
+        onSend={() => {}}
+      />
+    </Wrapper>,
+  );
+
+  expect(
+    await screen.findByRole("heading", { name: "Your recap" }),
+  ).toBeDefined();
+  expect(screen.queryByText(/Your trial ends/)).toBeNull();
+  expect(screen.queryByText("Keep my team")).toBeNull();
   expect(
     requestedPaths.filter((path) => path.startsWith("/api/proxy/api/tasks")),
   ).toEqual([]);
