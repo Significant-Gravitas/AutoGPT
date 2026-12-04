@@ -15,7 +15,8 @@
     "llm_auth_provider": null,
     "llm_credential_id": null,
     "session_id": "drift-session",
-    "metadata": null
+    "metadata": null,
+    "author_user_id": null
   },
   {
     "id": "row-1",
@@ -42,7 +43,8 @@
     "llm_auth_provider": "platform",
     "llm_credential_id": null,
     "session_id": "drift-session",
-    "metadata": null
+    "metadata": null,
+    "author_user_id": null
   },
   {
     "id": "row-2",
@@ -60,7 +62,8 @@
     "llm_auth_provider": null,
     "llm_credential_id": null,
     "session_id": "drift-session",
-    "metadata": null
+    "metadata": null,
+    "author_user_id": null
   },
   {
     "id": "row-3",
@@ -78,6 +81,7 @@
     "llm_auth_provider": "platform",
     "llm_credential_id": null,
     "session_id": "drift-session",
-    "metadata": null
+    "metadata": null,
+    "author_user_id": null
   }
 ]
