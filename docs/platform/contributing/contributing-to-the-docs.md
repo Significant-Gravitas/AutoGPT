@@ -1,3 +1,10 @@
+---
+description: Propose AutoGPT docs changes in a pull request to dev, list each new page in its folder's SUMMARY.md, and see how the docs reach GitBook from master.
+layout:
+  description:
+    visible: false
+---
+
 # Contributing to the Docs
 
 We welcome contributions to our documentation! Our docs are hosted on GitBook and published from GitHub.

@@ -17,7 +17,7 @@ type Props = {
   agent: LibraryAgent;
   scheduleId: string;
   schedule?: GraphExecutionJobInfo;
-  onDeleted?: () => void;
+  onDeleted?: (deletedScheduleID: string) => void;
   onSelectRun?: (id: string) => void;
 };
 
