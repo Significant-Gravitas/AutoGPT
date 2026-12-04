@@ -3,7 +3,8 @@ import NextLink from "next/link";
 import { useId } from "react";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
-import { expertKey, getTeamSummary, sortTeam } from "../../helpers";
+import { expertKey } from "../../helpers";
+import { getTeamSummary, sortTeam } from "../../teamHelpers";
 import type { HomeTaskExpertView, HomeTeamMemberView } from "../../types";
 import { TEAM_CELL_CLASS, TeamMemberButton } from "./TeamMemberButton";
 

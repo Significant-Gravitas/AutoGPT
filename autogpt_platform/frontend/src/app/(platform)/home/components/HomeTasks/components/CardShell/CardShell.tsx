@@ -7,14 +7,23 @@ interface Props {
   /** The work behind the ask. Hidden below 580 px of Home's width, where
    *  "Open in chat" leads to it instead. */
   work?: ReactNode;
+  /** An answer from this card is on its way. */
+  isBusy?: boolean;
   className?: string;
 }
 
 /** One card: the ask on the left, the work behind it on the right. */
-export function CardShell({ labelledBy, main, work, className }: Props) {
+export function CardShell({
+  labelledBy,
+  main,
+  work,
+  isBusy,
+  className,
+}: Props) {
   return (
     <article
       aria-labelledby={labelledBy}
+      aria-busy={isBusy || undefined}
       className={cn(
         "relative z-raised overflow-hidden rounded-3xl bg-surface smooth-shadow-ring-sm",
         work &&

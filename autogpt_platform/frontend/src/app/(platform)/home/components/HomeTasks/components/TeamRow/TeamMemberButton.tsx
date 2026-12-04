@@ -1,6 +1,6 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
-import { getMemberLine } from "../../helpers";
+import { getMemberLine } from "../../teamHelpers";
 import type { HomeTeamMemberView } from "../../types";
 import { ExpertFace } from "../ExpertByline/ExpertByline";
 

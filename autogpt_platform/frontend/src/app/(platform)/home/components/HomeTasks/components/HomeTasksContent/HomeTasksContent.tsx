@@ -1,8 +1,10 @@
-import { useId } from "react";
+import { type ReactNode, useId } from "react";
 import { Text } from "@/components/atoms/Text/Text";
 import { getHeading } from "../../helpers";
+import { liveTeam } from "../../teamHelpers";
 import type { HomeTasksCallbacks, HomeTasksView } from "../../types";
-import { useCardQueue } from "../../useCardQueue";
+import { FOCUS_HEADING, useCardQueue } from "../../useCardQueue";
+import { useFocusOnMount } from "../../useFocusOnMount";
 import { useHomeSheets } from "../../useHomeSheets";
 import { CardStack } from "../CardStack/CardStack";
 import { CardStepper } from "../CardStepper/CardStepper";
@@ -19,13 +21,17 @@ import { TeamRow } from "../TeamRow/TeamRow";
 interface Props {
   view: HomeTasksView;
   callbacks: HomeTasksCallbacks;
+  /** What else needs the customer, under the card. */
+  attention?: ReactNode;
 }
 
-export function HomeTasksContent({ view, callbacks }: Props) {
+export function HomeTasksContent({ view, callbacks, attention }: Props) {
   const headingId = useId();
   const queue = useCardQueue(view.cards, callbacks);
-  const sheets = useHomeSheets(view, queue.open, callbacks);
+  const team = liveTeam(view.team, queue.open);
+  const sheets = useHomeSheets({ ...view, team }, queue.open, callbacks);
   const heading = getHeading(view, queue.open);
+  useFocusOnMount(headingId, queue.focusId === FOCUS_HEADING);
   const current = queue.current;
   const showStarter = !current && Boolean(view.starter?.starters.length);
   const stepProps = {
@@ -40,7 +46,14 @@ export function HomeTasksContent({ view, callbacks }: Props) {
     <div>
       <header className="mb-3.5 flex flex-wrap items-end justify-between gap-x-3.5 gap-y-3 px-0.5">
         <div className="min-w-0 flex-1 basis-56">
-          <Text id={headingId} as="h2" variant="h4" tone="primary">
+          <Text
+            id={headingId}
+            tabIndex={-1}
+            as="h2"
+            variant="h4"
+            tone="primary"
+            className="focus:outline-none"
+          >
             {heading.title}
           </Text>
           <Text
@@ -72,18 +85,24 @@ export function HomeTasksContent({ view, callbacks }: Props) {
       ) : showStarter && view.starter ? (
         <StarterSection
           starters={view.starter}
+          startingId={view.startingId ?? null}
+          canStart={view.canStart ?? true}
           onStart={callbacks.onAcceptStarter}
         />
       ) : view.idea ? (
         <div className="mb-4 rounded-3xl @min-[580px]:max-w-[35rem]">
           <QuietDayCard
             idea={view.idea}
+            isStarting={view.startingId === view.idea.id}
+            canStart={view.canStart ?? true}
+            hasAnother={view.hasAnotherIdea ?? true}
             onStart={callbacks.onStartIdea}
             onAnother={callbacks.onAnotherIdea}
           />
         </div>
       ) : null}
-      <TeamRow team={view.team} onOpenMember={sheets.openMember} />
+      {attention}
+      <TeamRow team={team} onOpenMember={sheets.openMember} />
       {showStarter ? null : (
         <FinishedLink
           count={view.finishedThisWeek}

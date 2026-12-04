@@ -2,7 +2,6 @@ import type {
   HomeTaskCardView,
   HomeTaskExpertView,
   HomeTasksView,
-  HomeTeamMemberView,
 } from "./types";
 
 export function plural(count: number, one: string, many: string) {
@@ -42,6 +41,16 @@ export function getHeading(
     return {
       title: `${plural(needs.length, "thing needs", "things need")} you`,
       line: getNeedsLine(needs),
+    };
+  }
+  const rows = view.attentionCount ?? 0;
+  if (rows > 0) {
+    return {
+      title: `${plural(rows, "thing needs", "things need")} you`,
+      line:
+        rows === 1
+          ? "It's below, with what it's waiting on."
+          : "They're below, each with what it's waiting on.",
     };
   }
   if (results.length > 0) {
@@ -90,57 +99,6 @@ function getNeedsLine(needs: HomeTaskCardView[]) {
   return `${prefix}${order}`;
 }
 
-export function getMemberLine(member: HomeTeamMemberView) {
-  switch (member.state) {
-    case "needs_you":
-      return (member.count ?? 1) > 1
-        ? `Needs you, ${member.count} things`
-        : "Needs you";
-    case "new_result":
-      return "New result";
-    case "working":
-      return member.line ?? "Working";
-    case "scheduled":
-      return member.nextRun ? `Next ${member.nextRun}` : "Scheduled";
-    default:
-      return "Ready";
-  }
-}
-
-const STATE_RANK: Record<HomeTeamMemberView["state"], number> = {
-  needs_you: 0,
-  new_result: 1,
-  working: 2,
-  scheduled: 3,
-  ready: 3,
-};
-
-/** Who needs you first, then new results, then who is working. */
-export function sortTeam(team: HomeTeamMemberView[]) {
-  return team
-    .map((member, index) => ({ member, index }))
-    .sort(
-      (a, b) =>
-        STATE_RANK[a.member.state] - STATE_RANK[b.member.state] ||
-        a.index - b.index,
-    )
-    .map(({ member }) => member);
-}
-
-export function getTeamSummary(team: HomeTeamMemberView[]) {
-  const count = (state: HomeTeamMemberView["state"]) =>
-    team.filter((member) => member.state === state).length;
-  const needs = count("needs_you");
-  const results = count("new_result");
-  const working = count("working");
-  const bits: string[] = [];
-  if (needs) bits.push(`${needs} ${needs === 1 ? "needs" : "need"} you`);
-  if (results) bits.push(`${results} with a new result`);
-  if (working) bits.push(`${working} working`);
-  if (!bits.length) bits.push(`${team.length} ready for work`);
-  return bits.join(", ");
-}
-
 /** Cards still waiting, in feed order, with skipped ones at the back. */
 export function getOpenCards(
   cards: HomeTaskCardView[],
@@ -154,6 +112,18 @@ export function getOpenCards(
     ...waiting.filter((card) => !isSkipped(card)),
     ...waiting.filter(isSkipped),
   ];
+}
+
+export const ANSWERED_ELSEWHERE = "Answered elsewhere";
+
+/** The card that takes this one's place: the one after it, else the first. */
+export function nextCardAfter(
+  card: HomeTaskCardView,
+  open: HomeTaskCardView[],
+): HomeTaskCardView | null {
+  const index = open.findIndex((item) => item.id === card.id);
+  const rest = open.filter((item) => item.id !== card.id);
+  return rest[index] ?? rest[0] ?? null;
 }
 
 export function getDoneCount(

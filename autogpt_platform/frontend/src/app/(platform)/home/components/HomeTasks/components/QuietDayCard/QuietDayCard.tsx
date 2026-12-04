@@ -8,12 +8,23 @@ import { WhyNowPill } from "../WhyNowPill/WhyNowPill";
 
 interface Props {
   idea: HomeTaskIdeaView;
+  isStarting?: boolean;
+  canStart?: boolean;
+  /** False when this is the only idea: no other is one click away. */
+  hasAnother?: boolean;
   onStart: (idea: HomeTaskIdeaView) => void;
   onAnother: () => void;
 }
 
 /** A quiet day's one idea, asked by the Expert who would do it. */
-export function QuietDayCard({ idea, onStart, onAnother }: Props) {
+export function QuietDayCard({
+  idea,
+  isStarting = false,
+  canStart = true,
+  hasAnother = true,
+  onStart,
+  onAnother,
+}: Props) {
   const headingId = useId();
   return (
     <CardShell
@@ -31,21 +42,28 @@ export function QuietDayCard({ idea, onStart, onAnother }: Props) {
           >
             {idea.ask}
           </Text>
-          <WhyNowPill variant="calm">{idea.why}</WhyNowPill>
+          {idea.why ? (
+            <WhyNowPill variant="calm">{idea.why}</WhyNowPill>
+          ) : null}
           <div className="flex flex-wrap gap-2 pt-4">
             <Button
               className="min-w-0 flex-1 basis-32"
+              loading={isStarting}
+              disabled={!canStart}
               onClick={() => onStart(idea)}
             >
               Yes, start
             </Button>
-            <Button
-              variant="secondary"
-              className="min-w-0 flex-1 basis-32"
-              onClick={onAnother}
-            >
-              Another idea
-            </Button>
+            {hasAnother ? (
+              <Button
+                variant="secondary"
+                className="min-w-0 flex-1 basis-32"
+                disabled={isStarting}
+                onClick={onAnother}
+              >
+                Another idea
+              </Button>
+            ) : null}
           </div>
         </>
       }

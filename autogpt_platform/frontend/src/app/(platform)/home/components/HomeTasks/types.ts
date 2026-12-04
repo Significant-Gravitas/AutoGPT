@@ -110,6 +110,17 @@ export interface HomeTaskCardView {
   answered?: string | null;
 }
 
+/** What became of an answer sent from a card: it landed, the card was
+ *  answered somewhere else first, or it failed and the card stays. */
+export type HomeTaskAnswerOutcome =
+  | { kind: "done"; text?: string }
+  | { kind: "elsewhere" }
+  | { kind: "failed"; message: string };
+
+/** A callback that answers a card. Returning nothing answers it at once;
+ *  returning the request keeps the card, busy, until it settles. */
+export type HomeTaskAnswer = Promise<HomeTaskAnswerOutcome> | void;
+
 export type HomeTeamMemberState =
   | "needs_you"
   | "working"
@@ -126,6 +137,9 @@ export interface HomeTeamMemberView {
   line?: string;
   /** Next run of a scheduled member: "tomorrow 9:00 AM". */
   nextRun?: string;
+  /** Everything the member has, when known: the row then counts needs and
+   *  results from the cards still open here, so it moves with each answer. */
+  counts?: { working: number; scheduled: number };
 }
 
 export interface HomeScheduledTaskView {
@@ -178,6 +192,14 @@ export interface HomeTasksView {
   scheduled: HomeScheduledTaskView[];
   /** First visit: one starter task, the rest as a list. */
   starter: HomeTaskStarters | null;
+  /** Rows under the card that no card asks (the old Home's rows). */
+  attentionCount?: number;
+  /** The idea or starter on its way to a chat now. */
+  startingId?: string | null;
+  /** False while an idea can't be started yet. */
+  canStart?: boolean;
+  /** Another idea is one click away. */
+  hasAnotherIdea?: boolean;
 }
 
 export interface HomeTasksCallbacks {
@@ -185,10 +207,13 @@ export interface HomeTasksCallbacks {
     cardId: string,
     approvedIds: string[],
     declinedIds: string[],
-  ) => void;
-  onAnswerQuestion?: (cardId: string, choiceId: string) => void;
-  onCardAction?: (cardId: string, actionId: string) => void;
-  onNextStep?: (cardId: string, accept: boolean) => void;
+  ) => HomeTaskAnswer;
+  onAnswerQuestion?: (cardId: string, choiceId: string) => HomeTaskAnswer;
+  /** A custom action; returning nothing keeps the card. */
+  onCardAction?: (cardId: string, actionId: string) => HomeTaskAnswer;
+  onNextStep?: (cardId: string, accept: boolean) => HomeTaskAnswer;
+  /** The card at the front changed: it is on screen now. */
+  onCardShown?: (card: HomeTaskCardView) => void;
   onOpenFile?: (cardId: string, fileId: string) => void;
   onSkip: (cardId: string) => void;
   onOpenInChat: (card: HomeTaskCardView) => void;
@@ -201,6 +226,10 @@ export interface HomeTasksCallbacks {
   onAcceptStarter: (starter: HomeTaskStarterView) => void;
 }
 
+/** Resolves once an answer settles: null when it landed, else what to say
+ *  on the card, which stays. */
+export type HomeTaskCardAnswer = Promise<string | null>;
+
 /** What a card can do, bound by HomeTasks to the callbacks and its own
  *  answered and skipped state. */
 export interface HomeTaskCardHandlers {
@@ -209,10 +238,20 @@ export interface HomeTaskCardHandlers {
     approvedIds: string[],
     declinedIds: string[],
     confirmation: string,
-  ) => void;
-  answerQuestion: (card: HomeTaskCardView, choice: HomeTaskChoice) => void;
-  runAction: (card: HomeTaskCardView, actionId: string) => void;
-  answerNextStep: (card: HomeTaskCardView, accept: boolean) => void;
+  ) => HomeTaskCardAnswer;
+  answerQuestion: (
+    card: HomeTaskCardView,
+    choice: HomeTaskChoice,
+  ) => HomeTaskCardAnswer;
+  runAction: (
+    card: HomeTaskCardView,
+    actionId: string,
+    confirmation?: string,
+  ) => HomeTaskCardAnswer;
+  answerNextStep: (
+    card: HomeTaskCardView,
+    accept: boolean,
+  ) => HomeTaskCardAnswer;
   openFile: (card: HomeTaskCardView, fileId: string) => void;
   openInChat: (card: HomeTaskCardView) => void;
   skip: (card: HomeTaskCardView) => void;

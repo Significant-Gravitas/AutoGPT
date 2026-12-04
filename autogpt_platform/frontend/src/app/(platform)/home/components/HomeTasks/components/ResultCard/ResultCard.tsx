@@ -1,5 +1,4 @@
 import { type ReactNode, useId } from "react";
-import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { HomeTaskCardHandlers, HomeTaskCardView } from "../../types";
 import { AskWork } from "../AskCard/components/AskWork";
@@ -9,8 +8,10 @@ import { CardShell } from "../CardShell/CardShell";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
 import { useApprovalTicks } from "../GroupedApprovals/useApprovalTicks";
+import { useCardAnswer } from "../../useCardAnswer";
 import { useFocusOnMount } from "../../useFocusOnMount";
 import { FileRow } from "./FileRow";
+import { NextStepOffer } from "./NextStepOffer";
 
 interface Props {
   card: HomeTaskCardView;
@@ -33,6 +34,7 @@ export function ResultCard({
   const headingId = useId();
   useFocusOnMount(headingId, autoFocus);
   const ticks = useApprovalTicks(null);
+  const answer = useCardAnswer();
   const result = card.result;
 
   const main = (
@@ -56,7 +58,7 @@ export function ResultCard({
       >
         {card.ask}
       </Text>
-      {result ? (
+      {result?.summary ? (
         <Text variant="body-md" tone="body" className="text-pretty">
           {result.summary}
         </Text>
@@ -73,30 +75,20 @@ export function ResultCard({
         </ul>
       ) : null}
       {result?.nextStep ? (
-        <div className="mt-auto pt-4">
-          <div className="flex flex-col gap-3 border-t border-separator pt-4">
-            <Text variant="body-md" weight="medium" tone="primary">
-              {result.nextStep.ask}
-            </Text>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                className="min-w-0 flex-1 basis-32"
-                onClick={() => handlers.answerNextStep(card, true)}
-              >
-                {result.nextStep.button}
-              </Button>
-              <Button
-                variant="secondary"
-                className="min-w-0 flex-1 basis-32"
-                onClick={() => handlers.answerNextStep(card, false)}
-              >
-                Not now
-              </Button>
-            </div>
-          </div>
-        </div>
+        <NextStepOffer
+          ask={result.nextStep.ask}
+          button={result.nextStep.button}
+          busyKey={answer.busyKey}
+          error={answer.error}
+          onAnswer={(accept) =>
+            void answer.run(accept ? "accept" : "decline", () =>
+              handlers.answerNextStep(card, accept),
+            )
+          }
+        />
       ) : null}
       <QuietLinks
+        disabled={answer.isBusy}
         onOpenInChat={() => handlers.openInChat(card)}
         onSkip={canSkip ? () => handlers.skip(card) : undefined}
       />
@@ -106,6 +98,7 @@ export function ResultCard({
   return (
     <CardShell
       labelledBy={headingId}
+      isBusy={answer.isBusy}
       main={main}
       work={hasWorkPane(card) ? <AskWork card={card} ticks={ticks} /> : null}
     />

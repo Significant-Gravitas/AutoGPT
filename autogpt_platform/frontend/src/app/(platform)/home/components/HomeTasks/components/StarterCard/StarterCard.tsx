@@ -10,11 +10,18 @@ import { WhyNowPill } from "../WhyNowPill/WhyNowPill";
 
 interface Props {
   starter: HomeTaskStarterView;
+  isStarting?: boolean;
+  canStart?: boolean;
   onStart: (starter: HomeTaskStarterView) => void;
 }
 
 /** The first visit's one starter task, with the plan beside it. */
-export function StarterCard({ starter, onStart }: Props) {
+export function StarterCard({
+  starter,
+  isStarting = false,
+  canStart = true,
+  onStart,
+}: Props) {
   const headingId = useId();
   const plan = (
     <StepsPane
@@ -42,9 +49,16 @@ export function StarterCard({ starter, onStart }: Props) {
           >
             {starter.ask}
           </Text>
-          <WhyNowPill variant="calm">{starter.why}</WhyNowPill>
+          {starter.why ? (
+            <WhyNowPill variant="calm">{starter.why}</WhyNowPill>
+          ) : null}
           <div className="mt-auto pt-4">
-            <Button className="w-full" onClick={() => onStart(starter)}>
+            <Button
+              className="w-full"
+              loading={isStarting}
+              disabled={!canStart}
+              onClick={() => onStart(starter)}
+            >
               Start
             </Button>
           </div>

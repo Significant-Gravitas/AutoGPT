@@ -55,3 +55,9 @@ export function hasWorkPane(card: HomeTaskCardView) {
     (card.approvals && card.approvals.parts.length > 1) || card.work,
   );
 }
+
+/** A card whose one button opens the chat needs no quiet "Open in chat". */
+export function opensChat(card: HomeTaskCardView) {
+  const actions = getCardActions(card);
+  return actions.length === 1 && actions[0].kind === "open_chat";
+}

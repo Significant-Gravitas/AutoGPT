@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { HomeTasksSkeleton } from "./components/HomeTasksSkeleton/HomeTasksSkeleton";
 import { HomeTasksContent } from "./components/HomeTasksContent/HomeTasksContent";
@@ -9,6 +10,8 @@ interface Props extends HomeTasksCallbacks {
   view: HomeTasksView | null;
   status?: "loading" | "error" | "ready";
   onRetry?: () => void;
+  /** Rows no card asks (the old Home's rows), drawn under the card. */
+  attention?: ReactNode;
 }
 
 /** Home under the message box: one card at a time, the team, finished work.
@@ -19,6 +22,7 @@ export function HomeTasks({
   view,
   status = "ready",
   onRetry,
+  attention,
   ...callbacks
 }: Props) {
   return (
@@ -36,7 +40,11 @@ export function HomeTasks({
             onRetry={onRetry}
           />
         ) : (
-          <HomeTasksContent view={view} callbacks={callbacks} />
+          <HomeTasksContent
+            view={view}
+            callbacks={callbacks}
+            attention={attention}
+          />
         )}
       </div>
     </section>

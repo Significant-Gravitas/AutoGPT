@@ -10,7 +10,7 @@ import { AskActions } from "./components/AskActions";
 import { AskWork } from "./components/AskWork";
 import { ChoiceList } from "./components/ChoiceList";
 import { QuietLinks } from "./components/QuietLinks";
-import { hasWorkPane } from "./helpers";
+import { hasWorkPane, opensChat } from "./helpers";
 import { useFocusOnMount } from "../../useFocusOnMount";
 import { useAskCard } from "./useAskCard";
 
@@ -36,10 +36,8 @@ export function AskCard({
   variant = "hero",
   autoFocus = false,
 }: Props) {
-  const { headingId, reasonId, ticks, buttons, reason } = useAskCard(
-    card,
-    handlers,
-  );
+  const { headingId, reasonId, ticks, buttons, reason, error, isBusy } =
+    useAskCard(card, handlers);
   const isHero = variant === "hero";
   useFocusOnMount(headingId, autoFocus);
 
@@ -78,9 +76,17 @@ export function AskCard({
           onChoose={(choice) => handlers.answerQuestion(card, choice)}
         />
       ) : null}
-      <AskActions buttons={buttons} reason={reason} reasonId={reasonId} />
+      <AskActions
+        buttons={buttons}
+        reason={reason}
+        reasonId={reasonId}
+        error={error}
+      />
       <QuietLinks
-        onOpenInChat={() => handlers.openInChat(card)}
+        disabled={isBusy}
+        onOpenInChat={
+          opensChat(card) ? undefined : () => handlers.openInChat(card)
+        }
         onSkip={isHero && canSkip ? () => handlers.skip(card) : undefined}
       />
     </>
@@ -88,7 +94,11 @@ export function AskCard({
 
   if (!isHero) {
     return (
-      <section aria-labelledby={headingId} className="flex flex-col">
+      <section
+        aria-labelledby={headingId}
+        aria-busy={isBusy}
+        className="flex flex-col"
+      >
         {main}
       </section>
     );
@@ -97,6 +107,7 @@ export function AskCard({
   return (
     <CardShell
       labelledBy={headingId}
+      isBusy={isBusy}
       main={main}
       work={hasWorkPane(card) ? <AskWork card={card} ticks={ticks} /> : null}
     />
