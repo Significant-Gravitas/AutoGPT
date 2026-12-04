@@ -1,0 +1,99 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+} from "@/tests/integrations/test-utils";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { JUMP_ATTRIBUTE, JUMP_FADE_MS, JUMP_HOLD_MS } from "../jumpHighlight";
+import { useTaskJumpHighlight } from "../useTaskJumpHighlight";
+import { reducedMotion } from "./framerMotionMock";
+
+vi.mock(
+  "framer-motion",
+  async () => (await import("./framerMotionMock")).framerMotionMock,
+);
+
+function Harness() {
+  const jump = useTaskJumpHighlight();
+  return (
+    <>
+      <div data-testid="start">Can you follow up?</div>
+      <div data-testid="card">Task card</div>
+      <button
+        type="button"
+        onClick={() =>
+          jump.jumpTo([
+            document.querySelector('[data-testid="start"]'),
+            document.querySelector('[data-testid="card"]'),
+          ])
+        }
+      >
+        Jump
+      </button>
+    </>
+  );
+}
+
+const originalScrollIntoView = Element.prototype.scrollIntoView;
+let scrollIntoView: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  Element.prototype.scrollIntoView = originalScrollIntoView;
+  reducedMotion.value = false;
+});
+
+describe("useTaskJumpHighlight", () => {
+  test("scrolls to the start and marks it and the card for a moment", () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Jump" }));
+
+    const start = screen.getByTestId("start");
+    const card = screen.getByTestId("card");
+    expect(scrollIntoView).toHaveBeenCalledWith({
+      behavior: "smooth",
+      block: "center",
+    });
+    expect(start.getAttribute(JUMP_ATTRIBUTE)).toBe("on");
+    expect(card.getAttribute(JUMP_ATTRIBUTE)).toBe("on");
+    expect(start.className).toContain("duration-slow");
+
+    act(() => vi.advanceTimersByTime(JUMP_HOLD_MS));
+    expect(start.getAttribute(JUMP_ATTRIBUTE)).toBe("fading");
+
+    act(() => vi.advanceTimersByTime(JUMP_FADE_MS));
+    expect(start.hasAttribute(JUMP_ATTRIBUTE)).toBe(false);
+    expect(start.className).toBe("");
+  });
+
+  test("with reduced motion it jumps without gliding or fading", () => {
+    reducedMotion.value = true;
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Jump" }));
+
+    const start = screen.getByTestId("start");
+    expect(scrollIntoView).toHaveBeenCalledWith({
+      behavior: "auto",
+      block: "center",
+    });
+    expect(start.className).not.toContain("transition");
+
+    act(() => vi.advanceTimersByTime(JUMP_HOLD_MS));
+    expect(start.hasAttribute(JUMP_ATTRIBUTE)).toBe(false);
+  });
+
+  test("unmounting clears the mark", () => {
+    const { unmount } = render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Jump" }));
+    const card = screen.getByTestId("card");
+    unmount();
+    expect(card.hasAttribute(JUMP_ATTRIBUTE)).toBe(false);
+  });
+});
