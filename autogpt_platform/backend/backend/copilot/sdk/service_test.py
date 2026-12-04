@@ -518,7 +518,7 @@ class TestExecutorSetup:
     def _computer(self, *capabilities: str) -> LocalPCShim:
         shim = LocalPCShim.__new__(LocalPCShim)
         shim.machine_id = "machine-1"
-        shim.display_name = "NICK-PC"
+        shim.display_name = "OFFICE-PC"
         shim.platform = "windows"
         shim.allowed_root = "C:\\work"
         shim.capabilities = list(capabilities)
@@ -649,7 +649,7 @@ class TestExecutorSetup:
                 self._computer(*capabilities), "session-1", "user-1"
             )
 
-        assert access.name == "NICK-PC"
+        assert access.name == "OFFICE-PC"
         assert access.platform == "windows"
         assert access.folder == "C:\\work"
         assert access.commands_off == commands_off
@@ -662,13 +662,13 @@ class TestExecutorSetup:
         shim._apply_hello(
             ShimHello(
                 machine_id="machine-1",
-                display_name="NICK-PC",
+                display_name="OFFICE-PC",
                 platform="windows",
                 arch="x86_64",
                 allowed_root="C:\\work",
             )
         )
-        assert shim.display_name == "NICK-PC"
+        assert shim.display_name == "OFFICE-PC"
 
     def test_local_pc_env_context_holds_only_what_stays_true_for_the_chat(self):
         """The first message keeps this block, and it used to say the shell

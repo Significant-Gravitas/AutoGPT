@@ -32,13 +32,13 @@ from .start_desktop import StartDesktopTool
 
 USER = "user-local-pc"
 BOTH_OFF = LocalPCAccess(
-    name="NICK-PC",
+    name="OFFICE-PC",
     platform="windows",
-    folder=r"C:\Users\nick\AutoGPT",
+    folder=r"C:\Users\ada\AutoGPT",
     commands_off="not_offered",
     screen_off="not_offered",
 )
-SCREEN_ON = LocalPCAccess(name="NICK-PC", platform="windows", folder="C:\\work")
+SCREEN_ON = LocalPCAccess(name="OFFICE-PC", platform="windows", folder="C:\\work")
 OLD_ANSWER = "not available in this session"
 
 
@@ -112,7 +112,7 @@ async def test_a_direct_call_is_refused_with_the_reason(session):
     assert result.success is False
     assert body["error"] == "tool_disabled"
     assert OLD_ANSWER not in body["message"]
-    assert 'Commands are off on "NICK-PC"' in body["message"]
+    assert 'Commands are off on "OFFICE-PC"' in body["message"]
     assert 'then "Commands"' in body["message"]
 
 
@@ -130,7 +130,7 @@ async def test_a_call_the_engine_already_denied_is_refused_with_the_reason(sessi
     message = json.loads(result.output)["message"]
     assert OLD_ANSWER not in message
     assert "so it has no cloud desktop" in message
-    assert 'Screen control is off on "NICK-PC"' in message
+    assert 'Screen control is off on "OFFICE-PC"' in message
     assert 'then "Computer use"' in message
 
 
@@ -195,7 +195,7 @@ async def test_reaching_a_hidden_tool_by_id_gets_the_reason(session, tool, lead,
     assert result.error == "tool_disabled"
     assert result.message.startswith(f"`{name}` {lead}. ")
     assert OLD_ANSWER not in result.message
-    assert 'off on "NICK-PC"' in result.message
+    assert 'off on "OFFICE-PC"' in result.message
 
 
 @pytest.mark.parametrize("tool", [DescribeCapabilityTool, RunCapabilityTool])

@@ -46,7 +46,7 @@ EVERY_STATE = [
         screen_off=screen_off,
     )
     for name, platform, commands_off, screen_off in itertools.product(
-        ("NICK-PC", ""), PLATFORMS, COMMANDS_OFF, SCREEN_OFF
+        ("OFFICE-PC", ""), PLATFORMS, COMMANDS_OFF, SCREEN_OFF
     )
 ]
 _NAMED_TOOL = re.compile(r"`([a-z_]+)`")
@@ -55,9 +55,9 @@ _NAMED_TOOL = re.compile(r"`([a-z_]+)`")
 def _access(**fields) -> LocalPCAccess:
     return LocalPCAccess(
         **{
-            "name": "NICK-PC",
+            "name": "OFFICE-PC",
             "platform": "windows",
-            "folder": r"C:\Users\nick\AutoGPT",
+            "folder": r"C:\Users\ada\AutoGPT",
             **fields,
         }
     )
@@ -73,8 +73,8 @@ class TestTheBlock:
         assert block.startswith(f"<{CONNECTED_COMPUTER_TAG}>\n")
         assert block.endswith(f"\n</{CONNECTED_COMPUTER_TAG}>\n\n")
         assert (
-            'This chat works on the user\'s own computer, "NICK-PC" (Windows), '
-            r"in the folder `C:\Users\nick\AutoGPT`." in block
+            'This chat works on the user\'s own computer, "OFFICE-PC" (Windows), '
+            r"in the folder `C:\Users\ada\AutoGPT`." in block
         )
         assert "- Files are on, inside that folder." in block
 
@@ -102,7 +102,7 @@ class TestTheBlock:
     def test_commands_off_on_the_windows_app_says_where_the_switch_is(self):
         block = connected_computer_block(_access(commands_off="not_offered"))
         assert (
-            '- Commands are off on "NICK-PC": AutoGPT on that computer is not '
+            '- Commands are off on "OFFICE-PC": AutoGPT on that computer is not '
             "offering them, which means commands were turned off there or could "
             "not start. To turn them on, the user chooses AutoGPT's icon by the "
             'clock on that computer, then "Commands"; where AutoGPT was started '
@@ -115,7 +115,7 @@ class TestTheBlock:
     def test_screen_control_off_on_the_windows_app_says_where_the_switch_is(self):
         block = connected_computer_block(_access(screen_off="not_offered"))
         assert (
-            '- Screen control is off on "NICK-PC": AutoGPT on that computer is '
+            '- Screen control is off on "OFFICE-PC": AutoGPT on that computer is '
             "not offering it, which means it was turned off there or could not "
             "start. To turn it on, the user chooses AutoGPT's icon by the clock "
             'on that computer, then "Computer use"; where AutoGPT was started '
@@ -267,7 +267,7 @@ class TestRefusals:
         assert refusal is not None
         assert (
             f"`{name}` did not run. This chat works on the user's own computer, "
-            '"NICK-PC", so it has no cloud desktop: screen control on that '
+            '"OFFICE-PC", so it has no cloud desktop: screen control on that '
             "computer is the way to see or use the user's screen." in refusal
         )
         if reason is None:

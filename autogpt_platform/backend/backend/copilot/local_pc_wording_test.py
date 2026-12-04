@@ -136,7 +136,7 @@ def test_the_scan_reads_strings_and_skips_what_the_model_never_sees(tmp_path: Pa
 
 def _shim(platform: str) -> LocalPCShim:
     shim = LocalPCShim.__new__(LocalPCShim)
-    shim.display_name = "NICK-PC"
+    shim.display_name = "OFFICE-PC"
     shim.platform = platform
     shim.arch = "x86_64"
     shim.allowed_root = "/work"
@@ -169,7 +169,7 @@ def _produced_texts() -> list[str]:
             screen_off=screen_off,
         )
         for name, platform, commands_off, screen_off in itertools.product(
-            ("NICK-PC", ""),
+            ("OFFICE-PC", ""),
             ("windows", "darwin", "linux", "wsl2"),
             (None, "not_offered"),
             (None, "not_rolled_out", "not_offered", "not_approved", "declined"),

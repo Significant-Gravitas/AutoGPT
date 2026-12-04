@@ -257,7 +257,7 @@ class TestPlaceholderSubstitution:
         sent the user to `autogpt-shim auth`, which turns nothing on
         (SECRT-3953)."""
         shim = _make_shim(platform="windows")
-        shim.display_name = "NICK-PC"
+        shim.display_name = "OFFICE-PC"
         out = translate_shim_error(
             "CAPABILITY_NOT_GRANTED",
             f"The platform did not grant the {required!r} capability.",
@@ -266,7 +266,7 @@ class TestPlaceholderSubstitution:
         )
         assert "<requested capability>" not in out
         assert "autogpt-shim" not in out
-        assert 'off on "NICK-PC"' in out
+        assert 'off on "OFFICE-PC"' in out
         assert "AutoGPT's icon by the clock" in out
         assert switch in out
         assert flag in out

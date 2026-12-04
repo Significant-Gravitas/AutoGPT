@@ -23,7 +23,7 @@ from backend.copilot.sdk.tool_adapter import MCP_TOOL_PREFIX, get_copilot_tool_n
 from backend.copilot.tools.local_pc_shim import ComputerUseDriver, LocalPCShim
 
 _SVC = "backend.copilot.sdk.service"
-_FOLDER = r"C:\Users\nick\AutoGPT"
+_FOLDER = r"C:\Users\ada\AutoGPT"
 _ASKED = "whats on my screen"
 
 
@@ -39,7 +39,7 @@ def _computer(
     shim = LocalPCShim.__new__(LocalPCShim)
     shim.sandbox_id = "test-session-id"
     shim.machine_id = "machine-1"
-    shim.display_name = "NICK-PC"
+    shim.display_name = "OFFICE-PC"
     shim.platform = platform
     shim.arch = "x86_64"
     shim.allowed_root = _FOLDER
@@ -154,12 +154,12 @@ async def test_the_owners_first_use_says_what_is_off_and_where_the_switch_is():
     and nothing at all about his screen."""
     turn = await _turn_on(_computer(commands=False, screen=False))
 
-    assert 'the user\'s own computer, "NICK-PC" (Windows)' in turn.block
+    assert 'the user\'s own computer, "OFFICE-PC" (Windows)' in turn.block
     assert f"in the folder `{_FOLDER}`" in turn.block
     assert "- Files are on, inside that folder." in turn.block
-    assert '- Commands are off on "NICK-PC"' in turn.block
+    assert '- Commands are off on "OFFICE-PC"' in turn.block
     assert 'then "Commands"' in turn.block
-    assert '- Screen control is off on "NICK-PC"' in turn.block
+    assert '- Screen control is off on "OFFICE-PC"' in turn.block
     assert 'then "Computer use"' in turn.block
     assert not turn.tools & {
         "bash_exec",
@@ -191,7 +191,7 @@ async def test_everything_on_names_the_tools_and_the_turn_has_them():
     ("rolled_out", "offered", "consent", "sentence"),
     [
         (False, True, "approved", "is not available for this account yet"),
-        (True, False, "approved", 'Screen control is off on "NICK-PC"'),
+        (True, False, "approved", 'Screen control is off on "OFFICE-PC"'),
         (True, True, "pending", "off until the user allows it for this chat"),
         (True, True, "denied", "was asked to allow it for this chat and said no"),
     ],

@@ -33,7 +33,7 @@ from .models import CapabilityListResponse, NoResultsResponse
 USER = "user-find-local-pc"
 SCREEN_QUERY = "screenshot screen capture"
 SCREEN_ID = "tool:local_pc_computer"
-ON = LocalPCAccess(name="NICK-PC", platform="windows", folder="C:\\work")
+ON = LocalPCAccess(name="OFFICE-PC", platform="windows", folder="C:\\work")
 SCREEN_OFF = ON.model_copy(update={"screen_off": "not_offered"})
 COMMANDS_OFF = ON.model_copy(update={"commands_off": "not_offered"})
 

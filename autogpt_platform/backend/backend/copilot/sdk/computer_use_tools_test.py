@@ -177,7 +177,7 @@ class TestGating:
                 ("files",),
                 "approved",
                 "CAPABILITY_NOT_GRANTED",
-                'Screen control is off on "NICK-PC": AutoGPT on that computer is '
+                'Screen control is off on "OFFICE-PC": AutoGPT on that computer is '
                 "not offering it, which means it was turned off there or could "
                 "not start. To turn it on, the user starts AutoGPT on that "
                 "computer again without `--disable-computer-use`.",
@@ -212,7 +212,7 @@ class TestGating:
         to approve Local PC computer use in the AutoGPT UI", which told the
         user nothing they could do (SECRT-3953)."""
         shim = _shim(capabilities=capabilities)
-        shim.display_name = "NICK-PC"
+        shim.display_name = "OFFICE-PC"
         _install(monkeypatch, shim)
         monkeypatch.setattr(
             tools, "is_computer_use_enabled", AsyncMock(return_value=rolled_out)
