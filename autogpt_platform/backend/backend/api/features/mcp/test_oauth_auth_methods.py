@@ -6,7 +6,8 @@ import fastapi
 import httpx
 import pytest
 import pytest_asyncio
-from autogpt_libs.auth import get_user_id
+from autogpt_libs.auth import get_request_context
+from autogpt_libs.auth.models import RequestContext
 
 from backend.api.credential_scope import credential_user_id
 from backend.api.features.mcp.routes import NO_OAUTH_CODE, router
@@ -14,11 +15,30 @@ from backend.data.model import OAuth2Credentials
 from backend.integrations.creds_manager import create_mcp_oauth_handler
 from backend.util.request import HTTPClientError
 
+
+def _personal_context(user_id: str) -> RequestContext:
+    """The caller naming no organization: their personal scope, where the
+    paywall and private connections read no membership row."""
+    return RequestContext(
+        user_id=user_id,
+        org_id=None,
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
 app = fastapi.FastAPI()
 app.include_router(router)
 app.dependency_overrides[credential_user_id] = lambda: "test-user-id"
-# The router's paywall dependency reads the signed-in user from the token.
-app.dependency_overrides[get_user_id] = lambda: "test-user-id"
+# The router's paywall dependency reads the request context.
+app.dependency_overrides[get_request_context] = lambda: _personal_context(
+    "test-user-id"
+)
 
 
 @pytest_asyncio.fixture(scope="module")

@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from autogpt_libs import auth
+from autogpt_libs.auth.models import RequestContext
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
@@ -65,10 +66,30 @@ def _enabled_local_executor_features():
         yield
 
 
+def _personal_context(user_id: str) -> RequestContext:
+    """The caller naming no organization: their personal scope, where the
+    paywall and private connections read no membership row."""
+    return RequestContext(
+        user_id=user_id,
+        org_id=None,
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+
 def _make_client(user_id: str = "owner-1") -> TestClient:
     app = FastAPI()
     app.include_router(router)
     app.dependency_overrides[auth.get_user_id] = lambda: user_id
+    # The paywall reads the request context.
+    app.dependency_overrides[auth.get_request_context] = lambda: _personal_context(
+        user_id
+    )
     return TestClient(app)
 
 
