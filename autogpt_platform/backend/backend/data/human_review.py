@@ -392,6 +392,24 @@ def _alert_scope(
     return review.userId, review.graphId, None, review.graphExecId
 
 
+def _decision_scope(review: PendingHumanReview) -> str | None:
+    """The run a review pauses, or its chat as ``copilot-session-<id>``. One
+    call answers, and locks, one of them; a chat's legacy and new rows are
+    the same chat."""
+    chat_session_id = review.chatSessionId or legacy_chat_session_id(review.graphExecId)
+    if chat_session_id:
+        return f"{COPILOT_SESSION_PREFIX}{chat_session_id}"
+    return review.graphExecId
+
+
+def _decision_scope_where(scope: str | None) -> PendingHumanReviewWhereInput:
+    """The rows of a :func:`_decision_scope`, a chat's in either shape."""
+    chat_session_id = legacy_chat_session_id(scope)
+    if chat_session_id is None:
+        return {"graphExecId": scope}
+    return {"OR": [{"graphExecId": scope}, {"chatSessionId": chat_session_id}]}
+
+
 def _scope_columns(
     graph_exec_id: str | None,
     graph_id: str | None,
@@ -961,23 +979,24 @@ async def process_all_reviews_for_execution(
         raise ValueError(
             f"Reviews not found or access denied: {', '.join(sorted(missing_ids))}"
         )
-    graph_exec_ids = {review.graphExecId for review in candidates}
-    if len(graph_exec_ids) != 1:
+    scopes = {_decision_scope(review) for review in candidates}
+    if len(scopes) != 1:
         raise ValueError("All reviews must belong to the same execution")
-    graph_exec_id = next(iter(graph_exec_ids))
+    scope = next(iter(scopes))
+    scope_where = _decision_scope_where(scope)
 
     async with transaction() as tx:
         # execute_raw, not query_raw: pg_advisory_xact_lock returns void, which
         # Prisma cannot deserialize as a result column.
         await tx.execute_raw(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            f"human-review:{graph_exec_id}",
+            f"human-review:{scope}",
         )
         all_reviews = await PendingHumanReview.prisma(tx).find_many(
             where={
                 "nodeExecId": {"in": node_exec_ids},
                 "userId": user_id,
-                "graphExecId": graph_exec_id,
+                "AND": [scope_where],
             },
         )
 
@@ -1040,9 +1059,9 @@ async def process_all_reviews_for_execution(
 
         waiting_count = await PendingHumanReview.prisma(tx).count(
             where={
-                "graphExecId": graph_exec_id,
                 "userId": user_id,
                 "status": ReviewStatus.WAITING,
+                "AND": [scope_where],
             }
         )
         should_resume = bool(reviews_to_process) and waiting_count == 0

@@ -542,6 +542,8 @@ async def test_a_chat_with_legacy_and_new_rows_syncs_one_alert(
         r.graphId = graph_id
         r.graphVersion = 1 if graph_id else None
         r.chatSessionId = session_id
+        r.organizationId = None
+        r.teamId = None
         r.payload = {}
         r.instructions = "Review"
         r.editable = True
@@ -560,23 +562,39 @@ async def test_a_chat_with_legacy_and_new_rows_syncs_one_alert(
         row("copilot-node-c:3", "copilot-session-s1", "copilot-session-s1", "s1"),
         row("node-exec-g", "ge-1", "g1", None),
     ]
+    by_id = {r.nodeExecId: r for r in rows}
+
+    async def find_many(*, where):
+        return [by_id[node_exec_id] for node_exec_id in where["nodeExecId"]["in"]]
+
+    async def update(*, where, data):
+        return by_id[where["nodeExecId"]]
+
     mock_prisma = mocker.patch("backend.data.human_review.PendingHumanReview.prisma")
-    mock_prisma.return_value.find_many = AsyncMock(return_value=rows)
-    mock_prisma.return_value.update = AsyncMock()
+    mock_prisma.return_value.find_many = AsyncMock(side_effect=find_many)
+    mock_prisma.return_value.update = AsyncMock(side_effect=update)
+    mock_prisma.return_value.count = AsyncMock(return_value=0)
+    _mock_transaction(mocker)
     mocker.patch(
-        "backend.data.human_review.asyncio.gather", new=AsyncMock(return_value=[])
+        "backend.data.execution.get_node_execution", new=AsyncMock(return_value=None)
     )
     sync = mocker.patch(
         "backend.data.human_review._sync_awaiting_review_safely", new=AsyncMock()
     )
 
-    await process_all_reviews_for_execution(
-        user_id="u1",
-        review_decisions={
-            r.nodeExecId: (ReviewStatus.APPROVED, None, None) for r in rows
-        },
-    )
+    def approve(answered):
+        return {r.nodeExecId: (ReviewStatus.APPROVED, None, None) for r in answered}
 
-    calls = [c.args for c in sync.await_args_list]
-    assert len(calls) == 2
-    assert set(calls) == {("u1", None, "s1", None), ("u1", "g1", None, "ge-1")}
+    # One call answers one chat, its legacy and new rows together, or one run.
+    await process_all_reviews_for_execution(
+        user_id="u1", review_decisions=approve(rows[:3])
+    )
+    assert [c.args for c in sync.await_args_list] == [("u1", None, "s1", None)]
+
+    await process_all_reviews_for_execution(
+        user_id="u1", review_decisions=approve(rows[3:])
+    )
+    assert [c.args for c in sync.await_args_list] == [
+        ("u1", None, "s1", None),
+        ("u1", "g1", None, "ge-1"),
+    ]
