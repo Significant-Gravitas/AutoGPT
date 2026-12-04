@@ -2,13 +2,14 @@
 email and PostHog's ``renewal_failed`` event out, the event saying which plan
 it was and why the bank declined it."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
 import fastapi.testclient
 import pytest_mock
-from prisma.enums import NotificationType
+from prisma.enums import NotificationType, SubscriptionTier
 
 from backend.data.notifications import NotificationResult
 from backend.data.subscription_payment_failure import PaymentFailureOutcome
@@ -26,10 +27,13 @@ LIFECYCLE = "backend.notifications.lifecycle"
 def test_a_declined_renewal_tells_posthog_why(
     mocker: pytest_mock.MockFixture,
 ) -> None:
+    finalized_at = 1789196400
     invoice = {
         "id": "in_1",
         "customer": "cus_1",
         "subscription": "sub_1",
+        # Bought as PRO; it has since moved to MAX, which the metadata never
+        # says.
         "subscription_details": {
             "metadata": {
                 "user_id": "user-1",
@@ -38,11 +42,20 @@ def test_a_declined_renewal_tells_posthog_why(
             }
         },
         "billing_reason": "subscription_cycle",
-        "amount_due": 2000,
+        "amount_due": 32000,
         "currency": "usd",
         "attempt_count": 1,
         "next_payment_attempt": 1789200000,
+        "status_transitions": {"finalized_at": finalized_at},
         "payment_intent": "pi_1",
+    }
+    subscription = {
+        "id": "sub_1",
+        "customer": "cus_1",
+        "status": "past_due",
+        "items": {
+            "data": [{"price": {"id": "price_max", "recurring": {"interval": "month"}}}]
+        },
     }
     declined = {
         "id": "pi_1",
@@ -73,6 +86,13 @@ def test_a_declined_renewal_tells_posthog_why(
     )
     mocker.patch(
         "stripe.PaymentIntent.retrieve_async", AsyncMock(return_value=declined)
+    )
+    mocker.patch(
+        "stripe.Subscription.retrieve_async", AsyncMock(return_value=subscription)
+    )
+    mocker.patch(
+        "backend.notifications.lifecycle_plan.build_price_to_tier_map",
+        AsyncMock(return_value={"price_max": SubscriptionTier.MAX}),
     )
     mocker.patch(
         f"{LIFECYCLE}._user_for",
@@ -111,12 +131,13 @@ def test_a_declined_renewal_tells_posthog_why(
         if call.kwargs["event"] in ("renewal_failed", "payment_failed")
     ]
     assert (event["event"], event["distinct_id"]) == ("renewal_failed", "user-1")
+    assert event["timestamp"] == datetime.fromtimestamp(finalized_at, UTC)
     assert (
         event["properties"].items()
         >= {
-            "subscription_tier": "PRO",
+            "subscription_tier": "MAX",
             "billing_cycle": "monthly",
-            "amount_cents": 2000,
+            "amount_cents": 32000,
             "currency": "usd",
             "failure_reason": "generic_decline",
             "failure_code": "card_declined",
