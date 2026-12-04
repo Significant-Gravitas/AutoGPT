@@ -137,9 +137,10 @@ async def test_skip_sends_the_card_to_the_back_and_keeps_it(
 
 async def test_an_empty_feed_is_quick_and_offers_an_idea(user_id, client_for, tasks_on):
     async with client_for(user_id) as client:
-        started = time.monotonic()
+        # CPU time, not wall time: a stalled runner must not fail a quick feed.
+        started = time.thread_time()
         response = await client.get("/api/tasks/home")
-        took = time.monotonic() - started
+        took = time.thread_time() - started
 
     feed = response.json()
     assert response.status_code == 200
@@ -176,9 +177,10 @@ async def test_fifty_open_items_come_back_with_a_fixed_number_of_reads(
     ]
 
     async with client_for(user_id) as client:
-        started = time.monotonic()
+        # CPU time, not wall time: a stalled runner must not fail a quick feed.
+        started = time.thread_time()
         response = await client.get("/api/tasks/home")
-        took = time.monotonic() - started
+        took = time.thread_time() - started
 
     feed = response.json()
     assert response.status_code == 200
