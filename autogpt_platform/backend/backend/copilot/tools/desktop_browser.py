@@ -20,6 +20,7 @@ from backend.copilot.sdk.env import config as chat_config
 from backend.util.sandbox_login import LoginChainChanged
 
 from .base import BaseTool
+from .capability_gates import local_pc_refusal
 from .models import DesktopBrowserResponse, ErrorResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -135,7 +136,8 @@ class DesktopBrowserTool(BaseTool):
         sandbox = get_current_sandbox()
         if sandbox is None or is_local_pc_executor(sandbox) or not session_id:
             return ErrorResponse(
-                message="There is no cloud computer in this chat to drive a browser on.",
+                message=local_pc_refusal(self.name)
+                or "There is no cloud computer in this chat to drive a browser on.",
                 error="no_desktop",
                 session_id=session_id,
             )

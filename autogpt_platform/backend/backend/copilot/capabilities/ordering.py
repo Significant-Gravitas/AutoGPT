@@ -74,7 +74,7 @@ def _mcp_service_key(hit: SearchHit) -> tuple[int, bool, float, bool, float, str
 def _coverage_order(hits: list[SearchHit], *, lift: bool) -> list[SearchHit]:
     best = max((h.coverage for h in hits), default=0.0)
 
-    def key(hit: SearchHit) -> tuple[float, int, int, float, str]:
+    def key(hit: SearchHit) -> tuple[float, bool, int, int, float, str]:
         rank = tier(hit.entry, hit.connected)
         not_tool = int(hit.entry.kind != "tool")
         coverage = hit.coverage
@@ -86,6 +86,13 @@ def _coverage_order(hits: list[SearchHit], *, lift: bool) -> list[SearchHit]:
         ):
             coverage = best
         first, second = (not_tool, rank) if lift else (rank, not_tool)
-        return (-coverage, first, second, -hit.score, hit.entry.name.lower())
+        return (
+            -coverage,
+            not hit.entry.leads,
+            first,
+            second,
+            -hit.score,
+            hit.entry.name.lower(),
+        )
 
     return sorted(hits, key=key)

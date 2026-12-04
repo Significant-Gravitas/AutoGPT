@@ -76,7 +76,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, shim: LocalPCShim | None) -> None:
         "get_execution_context",
         lambda: ("user-1", SimpleNamespace(session_id="session-1")),
     )
-    monkeypatch.setattr(tools, "is_computer_use_approved", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        tools, "get_computer_use_consent", AsyncMock(return_value="approved")
+    )
 
 
 def _payload(result: dict) -> dict:
@@ -91,7 +93,7 @@ class TestGating:
         result = await tools._h_computer({"tool": "click"})
 
         assert result["isError"] is True
-        assert _payload(result)["code"] == "NO_LOCAL_PC_EXECUTOR"
+        assert _payload(result)["code"] == "NO_CONNECTED_COMPUTER"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("handler", ["_h_computer", "_h_computer_tools"])
@@ -142,8 +144,8 @@ class TestGating:
     ):
         shim = _shim()
         _install(monkeypatch, shim)
-        consent = AsyncMock(return_value=False)
-        monkeypatch.setattr(tools, "is_computer_use_approved", consent)
+        consent = AsyncMock(return_value="pending")
+        monkeypatch.setattr(tools, "get_computer_use_consent", consent)
 
         result = await tools._h_computer({"tool": "click", "arguments": {}})
 
@@ -159,6 +161,75 @@ class TestGating:
         shim.computer.call.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("rolled_out", "capabilities", "consent", "code", "says"),
+        [
+            (
+                False,
+                ("computer_use",),
+                "approved",
+                "COMPUTER_USE_DISABLED",
+                "Screen control is not available for this account yet, and there "
+                "is nothing the user can switch on to get it.",
+            ),
+            (
+                True,
+                ("files",),
+                "approved",
+                "CAPABILITY_NOT_GRANTED",
+                'Screen control is off on "NICK-PC": AutoGPT on that computer is '
+                "not offering it, which means it was turned off there or could "
+                "not start. To turn it on, the user starts AutoGPT on that "
+                "computer again without `--disable-computer-use`.",
+            ),
+            (
+                True,
+                ("computer_use",),
+                "pending",
+                "COMPUTER_USE_CONSENT_REQUIRED",
+                "Screen control is off until the user allows it for this chat",
+            ),
+            (
+                True,
+                ("computer_use",),
+                "denied",
+                "COMPUTER_USE_CONSENT_REQUIRED",
+                "the user was asked to allow it for this chat and said no",
+            ),
+        ],
+    )
+    async def test_a_refused_call_says_why_and_how_it_is_turned_on(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        rolled_out: bool,
+        capabilities: tuple[str, ...],
+        consent: str,
+        code: str,
+        says: str,
+    ):
+        """A call held for approval replays here on a later turn, after any of
+        these may have changed. It said "Skip computer use" or "ask the user
+        to approve Local PC computer use in the AutoGPT UI", which told the
+        user nothing they could do (SECRT-3953)."""
+        shim = _shim(capabilities=capabilities)
+        shim.display_name = "NICK-PC"
+        _install(monkeypatch, shim)
+        monkeypatch.setattr(
+            tools, "is_computer_use_enabled", AsyncMock(return_value=rolled_out)
+        )
+        monkeypatch.setattr(
+            tools, "get_computer_use_consent", AsyncMock(return_value=consent)
+        )
+
+        result = await tools._h_computer({"tool": "click"})
+
+        payload = _payload(result)
+        assert payload["code"] == code
+        assert payload["error"].startswith("Nothing ran. ")
+        assert says in payload["error"]
+        shim.computer.call.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_reconnect_during_consent_check_blocks_dispatch(
         self, monkeypatch: pytest.MonkeyPatch
     ):
@@ -170,9 +241,9 @@ class TestGating:
         async def delayed_approval(*_args, **_kwargs):
             consent_started.set()
             await release_consent.wait()
-            return True
+            return "approved"
 
-        monkeypatch.setattr(tools, "is_computer_use_approved", delayed_approval)
+        monkeypatch.setattr(tools, "get_computer_use_consent", delayed_approval)
         task = asyncio.create_task(tools._h_computer({"tool": "click"}))
         await consent_started.wait()
         shim._connection_generation += 1

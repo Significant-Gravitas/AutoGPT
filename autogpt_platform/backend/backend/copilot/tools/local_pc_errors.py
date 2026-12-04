@@ -1,6 +1,12 @@
 """
 Translation layer for autogpt-local-executor shim error codes.
 
+The text here is read by the model, which repeats it to the user: it says
+"AutoGPT on that computer" or "the computer", never the shim, the daemon or
+the executor, which are this code's names for it and mean nothing to them. A
+command is named only where running it is the remedy
+(``local_pc_wording_test`` holds both).
+
 The shim's wire `ERROR` envelope is structured:
 
     {
@@ -29,6 +35,8 @@ examples) for the source of truth.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Callable
+
+from backend.copilot.local_pc_access import Capability, LocalPCAccess, off_sentence
 
 if TYPE_CHECKING:
     from .local_pc_shim import LocalPCShim
@@ -65,7 +73,8 @@ def _path_outside_allowed_root(
     return (
         f"The path you tried (`{_details_path(details, message)}`) is outside "
         f"the user's local workspace. Write inside `{_shim_allowed_root(shim)}` "
-        f"instead. The shim only has access to paths under that root."
+        "instead. AutoGPT on that computer reaches only the paths under that "
+        "folder."
     )
 
 
@@ -129,13 +138,13 @@ def _command_timeout(
         )
     if tool:
         return (
-            f"`{tool}` didn't finish within its {timeout_str} limit, so the Local PC "
-            "executor stopped cua-driver to end it. Anything it already did stays "
+            f"`{tool}` didn't finish within its {timeout_str} limit, so the "
+            "computer stopped cua-driver to end it. Anything it already did stays "
             "done: read the window's state before trying again."
         )
     return (
         f"The command exceeded its {timeout_str} timeout. Either increase the "
-        "timeout or break the work into smaller commands. The shim killed "
+        "timeout or break the work into smaller commands. The computer killed "
         "the process; partial output may be in stdout/stderr."
     )
 
@@ -185,8 +194,8 @@ def _clipboard_concealed(
     marker_str = f" ({marker})" if marker else ""
     return (
         f"A password manager marked the clipboard's contents private{marker_str}, "
-        "so the local executor won't read them. Skip this read, or ask the user "
-        "to paste the value if it's meant to be shared."
+        "so AutoGPT on that computer won't read them. Skip this read, or ask the "
+        "user to paste the value if it's meant to be shared."
     )
 
 
@@ -214,14 +223,45 @@ def _approval_required(
     )
 
 
+# What the computer calls each capability (``details.required_capability``),
+# and the one of ours whose off-sentence says how the user turns it on.
+_SWITCHED_CAPABILITIES: dict[str, Capability] = {
+    "shell": "commands",
+    "computer_use": "screen",
+}
+_OTHER_CAPABILITIES = {
+    "files": "file access",
+    "recording": "workflow recording",
+    "local_llm": "local models",
+    "directory_browse": "folder browsing",
+}
+
+
 def _capability_not_granted(
     code: str, message: str, details: dict, shim: "LocalPCShim | None"
 ) -> str:
-    capability = details.get("capability") or "<requested capability>"
+    """The computer refused a call because it does not offer what the call
+    needs. The platform grants everything a computer offers, so "not granted"
+    means the computer left it out of its hello: switched off there, or it
+    could not start."""
+    required = details.get("required_capability") or details.get("capability")
+    switched = _SWITCHED_CAPABILITIES.get(str(required))
+    if switched is not None:
+        access = LocalPCAccess(
+            name=shim.display_name if shim is not None else "",
+            platform=shim.platform if shim is not None else "",
+            commands_off="not_offered",
+            screen_off="not_offered",
+        )
+        return (
+            f"Nothing ran. {off_sentence(switched, access)} Tell the user what "
+            "is off and how it is turned on, as said here."
+        )
+    what = _OTHER_CAPABILITIES.get(str(required), "what this call needs")
     return (
-        f"The user didn't grant the `{capability}` capability when they "
-        "installed the shim. They'd need to re-run `autogpt-shim auth` with "
-        "the additional scope to enable it. Skip this for now."
+        f"Nothing ran: AutoGPT on that computer is not offering {what} right "
+        "now. Nothing in this chat turns it on. Tell the user it is not "
+        "available on that computer, and skip it."
     )
 
 
@@ -230,7 +270,7 @@ def _shim_overloaded(
 ) -> str:
     max_concurrent = details.get("max_concurrent") or "the"
     return (
-        f"The shim is at its concurrency cap ({max_concurrent} concurrent "
+        f"The computer is at its concurrency cap ({max_concurrent} concurrent "
         "ops). Retry in a moment, or batch smaller ops to reduce concurrency."
     )
 
@@ -238,10 +278,17 @@ def _shim_overloaded(
 def _auth_failed(
     code: str, message: str, details: dict, shim: "LocalPCShim | None"
 ) -> str:
+    windows = shim is not None and shim.platform.lower() == "windows"
+    sign_in = (
+        "On the Windows app the user chooses AutoGPT's icon by the clock, then "
+        '"Sign in…"; where AutoGPT was started from a command line instead, '
+        "the user runs `autogpt-shim auth`."
+        if windows
+        else "The user runs `autogpt-shim auth` on that computer."
+    )
     return (
-        "The shim's OAuth token is invalid or expired. The user needs to "
-        "run `autogpt-shim auth` again. The session can't proceed until "
-        "they do."
+        "AutoGPT on that computer is no longer signed in to the user's "
+        f"account, so this chat can't use the computer until it is. {sign_in}"
     )
 
 
@@ -249,7 +296,7 @@ def _unsupported_arch(
     code: str, message: str, details: dict, shim: "LocalPCShim | None"
 ) -> str:
     return (
-        f"The shim is running on an architecture the platform doesn't "
+        f"That computer runs on an architecture the platform doesn't "
         f"support (`{_shim_arch(shim)}`). x86_64 and arm64 are supported."
     )
 
@@ -259,7 +306,7 @@ def _write_unconfirmed(
 ) -> str:
     return (
         "The FILE_WRITE was sent but the connection dropped before the "
-        "shim acknowledged. The file may or may not have been written. "
+        "computer acknowledged. The file may or may not have been written. "
         "Verify with a FILE_STAT and re-write if needed."
     )
 
@@ -273,18 +320,18 @@ def _file_too_large(
     if max_bytes is not None:
         max_str = f"{max_bytes} bytes"
     else:
-        max_str = "the shim's configured limit"
+        max_str = "the computer's configured limit"
     attempted_str = f" (attempted {attempted} bytes)" if attempted is not None else ""
     return (
-        f"File exceeded the shim's max size ({max_str}){attempted_str}. "
+        f"File exceeded the computer's max size ({max_str}){attempted_str}. "
         f"Chunk the {op} by reading/writing smaller sections with "
         "offset+length, or compress on the user's side first."
     )
 
 
-# Where the local executor's docs say how to install it with pipx, and how
-# to add computer use's driver to such an install. The package is on no
-# package index, so a command that installs it by name can't work.
+# Where the docs of AutoGPT's app for a computer say how to install it with
+# pipx, and how to add computer use's driver to such an install. The package
+# is on no package index, so a command that installs it by name can't work.
 _PIPX_GUIDE = (
     "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/"
     "README.md#with-pipx"
@@ -300,8 +347,9 @@ def _dependency_missing(
 ) -> str:
     if details.get("dependency") == "cua-driver":
         return (
-            f"The local executor can't run cua-driver: {message or 'not installed'}. "
-            "What the user does depends on how they installed the local executor. "
+            "AutoGPT on that computer can't run cua-driver: "
+            f"{message or 'not installed'}. "
+            "What the user does depends on how they installed AutoGPT there. "
             "An install made with the command from AutoGPT's Local PC setup has "
             "cua-driver inside it, so one without it is damaged: they run that "
             "command again, which puts the install back in place. An install made "
@@ -317,8 +365,8 @@ def _dependency_missing(
     with_pipx = (
         "The install that the command from AutoGPT's Local PC setup makes "
         "doesn't have it and can't have it added: the `hardware` and `local-llm` "
-        "extras need the local executor installed with pipx, with the extra's "
-        f"packages added to that install. {_PIPX_GUIDE} shows how."
+        "extras need AutoGPT on that computer installed with pipx, with the "
+        f"extra's packages added to that install. {_PIPX_GUIDE} shows how."
     )
     if not dep:
         # Fallback: passthrough message — the shim's wording is usually
@@ -327,15 +375,16 @@ def _dependency_missing(
         # a shim that can't run a program it holds reports this too, and
         # an extra doesn't help that.
         return (
-            f"The shim host is missing a runtime dependency for this op: "
+            f"That computer is missing a runtime dependency for this op: "
             f"{message or '<no detail>'}. Ask the user to run "
             "`autogpt-shim doctor` on that computer, which says what is missing."
         )
     op_clause = f" for {op}" if op else ""
     extra_clause = f"the `{extra}` extra" if extra else "one of the extras"
     return (
-        f"The shim host needs the '{dep}' Python package installed{op_clause}. "
-        f"It comes with {extra_clause} of the local executor. {with_pipx}"
+        f"That computer needs the '{dep}' Python package installed{op_clause}. "
+        f"It comes with {extra_clause} of AutoGPT's package for a computer. "
+        f"{with_pipx}"
     )
 
 
@@ -344,7 +393,7 @@ def _recording_not_found(
 ) -> str:
     rec_id = details.get("recording_id") or "<unknown>"
     return (
-        f"No recording with id `{rec_id}` exists on the shim. It may have "
+        f"No recording with id `{rec_id}` exists on that computer. It may have "
         "been secure-erased after skill generation, or never started. Use "
         "`list_recordings` to see what's still buffered, or ask the user to "
         "start a new recording from the AutoGPT recording control."
@@ -380,11 +429,11 @@ def _consent_required(
     code: str, message: str, details: dict, shim: "LocalPCShim | None"
 ) -> str:
     return (
-        "Recording can't start without a consent token the shim issues "
-        "after the user confirms in an OS-native, shim-rendered dialog. The "
-        "platform cannot self-assert this consent. Ask the user to confirm "
-        "recording in the shim's prompt; the shim then supplies the token "
-        "for START_RECORDING."
+        "Recording can't start without a consent token AutoGPT on that "
+        "computer issues after the user confirms in an OS-native dialog it "
+        "shows there. The platform cannot self-assert this consent. Ask the "
+        "user to confirm recording in that dialog; the computer then supplies "
+        "the token for START_RECORDING."
     )
 
 
@@ -397,8 +446,8 @@ def _interpretation_unavailable(
         "machine doesn't have (no local extractor / OCR / vision model), and "
         "the user declined the cloud fallback. Either ask the user to "
         "install a local model and re-record, or — if they consent — retry "
-        "with the `screenshots_to_cloud` route behind the shim's consent "
-        "gate."
+        "with the `screenshots_to_cloud` route behind that computer's "
+        "consent gate."
     )
 
 
@@ -406,7 +455,8 @@ def _internal_error(
     code: str, message: str, details: dict, shim: "LocalPCShim | None"
 ) -> str:
     return (
-        f"The shim hit an unexpected internal error: `{message or '<no message>'}`. "
+        "AutoGPT on that computer hit an unexpected internal error: "
+        f"`{message or '<no message>'}`. "
         "Try again; if it persists, ask the user to inspect the local audit log "
         "with `autogpt-shim audit tail`."
     )
@@ -461,11 +511,14 @@ def translate_shim_error(
     safe_code: str = code or "INTERNAL_ERROR"
     translator = _TRANSLATIONS.get(safe_code)
     if translator is None:
-        return f"shim error {safe_code}: {safe_message}"
+        return f"The computer reported {safe_code}: {safe_message}"
     try:
         return translator(safe_code, safe_message, safe_details, shim)
     except Exception as exc:
         # Defensive: a malformed details shape should never escape as an
         # uncaught exception — it would just be replaced with another
         # opaque error string in the upstream handler.
-        return f"shim error {safe_code}: {safe_message} (translator fallback: {exc})"
+        return (
+            f"The computer reported {safe_code}: {safe_message} "
+            f"(translator fallback: {exc})"
+        )

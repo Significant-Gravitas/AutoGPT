@@ -772,14 +772,14 @@ def _build_completion_response(
         err = err.replace(secret, "[REDACTED]")
     return BashExecResponse(
         message=(
-            "Execution timed out and output was truncated by the Local PC executor limit."
+            "Execution timed out and output was truncated by the computer's output limit."
             if timed_out and output_truncated
             else (
                 "Execution timed out"
                 if timed_out
                 else (
                     f"Command executed with status code {exit_code}. Output was truncated "
-                    "by the Local PC executor limit."
+                    "by the computer's output limit."
                     if output_truncated
                     else f"Command executed with status code {exit_code}"
                 )

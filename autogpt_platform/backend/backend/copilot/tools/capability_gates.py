@@ -8,8 +8,15 @@ neither has to reach into the other's privates for them.
 from backend.copilot.context import (
     get_current_envelope,
     get_current_hidden_tools,
+    get_current_local_pc_access,
     get_current_permissions,
     is_unattended_turn,
+)
+from backend.copilot.local_pc_access import (
+    SCREEN_TOOLS,
+    called_by_name,
+    tool_refusal,
+    why_unavailable,
 )
 from backend.copilot.permissions import ALL_TOOL_NAMES, ROUTINE_SELF_ESCALATION_TOOLS
 
@@ -34,12 +41,16 @@ def gate_denied_error(
 ) -> ErrorResponse:
     """The refusal for *name*. A *describing* lookup attempted nothing, so it
     is not told that something did not happen."""
-    message = (
-        f"'{name}' is not available in this session's permissions. "
-        "If the task needs it, say so instead of working around it."
-        if describing
-        else tool_refused_message(name)
-    )
+    if describing:
+        off_here = local_pc_answer(name, session_id, describing=True)
+        if off_here is not None:
+            return off_here
+        message = (
+            f"'{name}' is not available in this session's permissions. "
+            "If the task needs it, say so instead of working around it."
+        )
+    else:
+        message = tool_refused_message(name)
     return ErrorResponse(
         message=message, error="tool_disabled", session_id=session_id
     ).from_outside()
@@ -57,7 +68,15 @@ def tool_refused_message(name: str) -> str:
     A run nobody is watching is refused anything that schedules more work, so
     it is also told where that work can still be set up: in a chat with the
     user, where the same tool is available.
+
+    A tool the chat's connected computer does not give is answered with why it
+    is off there and how the user turns it on (``local_pc_refusal``): "not
+    available in this session" sent Otto telling a user to open a chat where
+    desktop access is enabled, which is no such thing (SECRT-3953).
     """
+    off_here = local_pc_refusal(name)
+    if off_here is not None:
+        return off_here
     message = (
         f"'{name}' is not available in this session, so the call did not run "
         "and nothing was created or changed. Tell the user it did not happen, "
@@ -71,3 +90,44 @@ def tool_refused_message(name: str) -> str:
             "where it is available."
         )
     return message
+
+
+def local_pc_refusal(name: str) -> str | None:
+    """The answer to a call of *name* when this turn's connected computer does
+    not give it, or None: outside a Local PC chat, for a tool that is not one
+    of that computer's, and for one the turn has."""
+    access = get_current_local_pc_access()
+    return None if access is None else tool_refusal(name, access)
+
+
+def local_pc_answer(
+    capability_id: str, session_id: str, *, describing: bool = False
+) -> ErrorResponse | None:
+    """The answer to describing or running, by id, a tool of the chat's own
+    computer that the registry cannot answer for. None for any other id, and
+    outside a Local PC chat.
+
+    One that is off on the computer gets why, and how the user turns it on,
+    whether or not this deployment has the tool at all (a cloud desktop tool
+    without E2B is in no registry). Screen control is two tools registered
+    with the model directly, outside the registry, and a search lists it
+    (``capabilities/sources/local_pc``): on, an id naming one is told to call
+    it by name.
+    """
+    access = get_current_local_pc_access()
+    if access is None:
+        return None
+    name = capability_id.strip().removeprefix("tool:")
+    off_here = why_unavailable(name, access)
+    if off_here is not None:
+        lead = "is not part of this chat" if describing else "did not run"
+        return ErrorResponse(
+            message=f"`{name}` {lead}. {off_here}",
+            error="tool_disabled",
+            session_id=session_id,
+        ).from_outside()
+    if name not in SCREEN_TOOLS:
+        return None
+    return ErrorResponse(
+        message=called_by_name(name), error="call_by_name", session_id=session_id
+    ).from_outside()

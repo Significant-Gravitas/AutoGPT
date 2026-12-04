@@ -22,7 +22,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from backend.api.features.local_executor.consent import is_computer_use_approved
+from backend.api.features.local_executor.consent import get_computer_use_consent
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.context import (
     get_current_sandbox,
@@ -33,6 +33,7 @@ from backend.copilot.gate.mcp_seam import CallRefused, approved_for
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import CARD_ARGUMENT_CHARS, card_shows_whole
 from backend.copilot.gate.subject import Subject
+from backend.copilot.local_pc_access import LocalPCAccess, OffReason, why_unavailable
 from backend.copilot.sdk.computer_use_approval import (
     UNREADABLE,
     computer_subject,
@@ -166,56 +167,78 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
 
 
 async def _require_computer_use() -> Gate | dict[str, Any]:
-    """The shim and its connection guard, or the MCP error to return."""
+    """The shim and its connection guard, or the MCP error to return.
+
+    Each refusal is the sentence the turn's ``<connected_computer>`` block
+    gives for that reason (``local_pc_access.off_sentence``), so a call that
+    is refused says why screen control is off and how the user turns it on.
+    """
     flag_user, _ = get_execution_context()
-    # A held call replays here on a later turn, maybe after the flag changed.
-    if not flag_user or not await is_computer_use_enabled(flag_user):
-        return err(
-            "COMPUTER_USE_DISABLED",
-            "Computer control isn't turned on for this account. Skip computer use.",
-        )
     sandbox = get_current_sandbox()
     shim = sandbox if is_local_pc_executor(sandbox) else None
+    # A held call replays here on a later turn, maybe after the flag changed.
+    if not flag_user or not await is_computer_use_enabled(flag_user):
+        return _off("COMPUTER_USE_DISABLED", "not_rolled_out", shim)
     if not isinstance(shim, LocalPCShim):
         return err(
-            "NO_LOCAL_PC_EXECUTOR",
-            "No Local PC executor is connected for this session. Computer use "
-            "needs the autogpt-local-executor daemon running on the user's computer.",
+            "NO_CONNECTED_COMPUTER",
+            "This chat is not working on a computer of the user's right now, so "
+            "nothing ran. Screen control needs a chat that works on the user's "
+            "own computer, with AutoGPT running there.",
         )
     guard = shim.capture_connection_guard()
     scope = guard_scope(guard, shim.capability_set)
     if scope is None:
-        return err(
+        return _off(
             "CAPABILITY_NOT_GRANTED",
-            "The connected Local PC executor doesn't offer computer use: it wasn't "
-            "turned on there, or cua-driver couldn't start. Skip computer use for "
-            "this turn.",
+            "not_offered",
+            shim,
             {"capabilities": list(shim.capabilities or [])},
         )
     user_id, session = get_execution_context()
-    if (
-        not user_id
-        or session is None
-        or not await is_computer_use_approved(
+    consent = (
+        await get_computer_use_consent(
             session.session_id,
             user_id,
             machine_id=scope.machine_id,
             driver=scope.driver,
             tools=scope.tools,
         )
-    ):
-        return err(
+        if user_id and session is not None
+        else "pending"
+    )
+    if consent != "approved":
+        return _off(
             "COMPUTER_USE_CONSENT_REQUIRED",
-            "Computer control is not approved for this chat session. Stop and "
-            "ask the user to approve Local PC computer use in the AutoGPT UI.",
+            "declined" if consent == "denied" else "not_approved",
+            shim,
         )
     if not shim.connection_guard_matches(guard):
         return err(
             "COMPUTER_USE_CONNECTION_CHANGED",
-            "The Local PC executor reconnected while computer access was being "
+            "The computer reconnected while computer access was being "
             "checked. Retry after the user reviews the reconnected computer.",
         )
     return shim, guard
+
+
+def _off(
+    code: str,
+    reason: OffReason,
+    shim: LocalPCShim | None,
+    details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The error for a call refused because screen control is off."""
+    access = LocalPCAccess(
+        name=shim.display_name if shim is not None else "",
+        platform=shim.platform if shim is not None else "",
+        screen_off=reason,
+    )
+    return err(
+        code,
+        f"Nothing ran. {why_unavailable(LOCAL_PC_COMPUTER_TOOL, access)}",
+        details,
+    )
 
 
 LOCAL_PC_COMPUTER_TOOLS: list[

@@ -150,18 +150,24 @@ class CapabilityIndex:
         kind: CapabilityKindName | None = None,
         connections: ConnectionState | None = None,
         permissions: CopilotPermissions | None = None,
+        hidden_tools: frozenset[str] = frozenset(),
         limit: int = DEFAULT_LIMIT,
         fallback_limit: int = DEFAULT_FALLBACK_LIMIT,
         prefer_mcp: bool = False,
     ) -> SearchResult:
         """Rank entries for *query*, listing relevant alternatives hidden by
-        a ``kind`` filter under ``other_kinds``."""
+        a ``kind`` filter under ``other_kinds``.
+
+        *hidden_tools* are the tools the turn does not have: a call to one is
+        refused, so a search never offers it, or what runs through it.
+        """
         result = self._search(
             query,
             context=context,
             kind=kind,
             connections=connections,
             permissions=permissions,
+            hidden_tools=hidden_tools,
             limit=limit,
             fallback_limit=fallback_limit,
             prefer_mcp=prefer_mcp,
@@ -173,6 +179,7 @@ class CapabilityIndex:
                 kind=kind,
                 connections=connections,
                 permissions=permissions,
+                hidden_tools=hidden_tools,
                 prefer_mcp=prefer_mcp,
             )
         return result
@@ -185,6 +192,7 @@ class CapabilityIndex:
         kind: CapabilityKindName | None,
         connections: ConnectionState | None,
         permissions: CopilotPermissions | None,
+        hidden_tools: frozenset[str] = frozenset(),
         limit: int,
         fallback_limit: int,
         prefer_mcp: bool = False,
@@ -193,7 +201,7 @@ class CapabilityIndex:
         if not query:
             return SearchResult(query=query, hits=[])
 
-        allowed = self._allowed_indices(context, kind, permissions)
+        allowed = self._allowed_indices(context, kind, permissions, hidden_tools)
         scores = self._scores(query, allowed)
         if not scores:
             return SearchResult(query=query, hits=[])
@@ -270,6 +278,7 @@ class CapabilityIndex:
         kind: CapabilityKindName,
         connections: ConnectionState | None,
         permissions: CopilotPermissions | None,
+        hidden_tools: frozenset[str] = frozenset(),
         prefer_mcp: bool,
     ) -> None:
         """Fill ``result.other_kinds`` from the same search without *kind*.
@@ -289,6 +298,7 @@ class CapabilityIndex:
             kind=None,
             connections=connections,
             permissions=permissions,
+            hidden_tools=hidden_tools,
             limit=len(self.entries),
             fallback_limit=0,
             prefer_mcp=prefer_mcp,
@@ -312,6 +322,7 @@ class CapabilityIndex:
         context: CapabilityContext,
         kind: CapabilityKindName | None,
         permissions: CopilotPermissions | None,
+        hidden_tools: frozenset[str] = frozenset(),
     ) -> set[int]:
         allowed_tools: frozenset[str] | None = None
         if permissions is not None:
@@ -324,6 +335,8 @@ class CapabilityIndex:
             if not entry.available_in(context):
                 continue
             if kind is not None and entry.kind != kind:
+                continue
+            if _runs_through(entry) in hidden_tools:
                 continue
             if permissions is not None:
                 if entry.kind == "block" and not permissions.is_block_allowed(
@@ -493,6 +506,19 @@ class CapabilityIndex:
         if not named:
             return None, None, []
         return " ".join(named), indices, named
+
+
+def _runs_through(entry: CapabilityEntry) -> str | None:
+    """The platform tool a call to *entry* is a call to, or None for an entry
+    no single tool stands behind: a skill is read with ``read_skill``, and an
+    expert is hired or handed work by the tool it dispatches to."""
+    if entry.kind == "tool":
+        return entry.name
+    if entry.kind == "skill":
+        return SKILL_TOOL
+    if entry.kind == "expert":
+        return entry.implementations[0].ref
+    return None
 
 
 def _ready(hit: SearchHit) -> bool:

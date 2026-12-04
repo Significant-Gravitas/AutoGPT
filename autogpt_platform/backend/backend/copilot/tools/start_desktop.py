@@ -27,6 +27,7 @@ from backend.copilot.sdk.env import config as chat_config
 from backend.util.sandbox_limits import SandboxLimitError
 
 from .base import BaseTool
+from .capability_gates import local_pc_refusal
 from .models import DesktopStreamToolResponse, ErrorResponse, ToolResponseBase
 
 logger = logging.getLogger(__name__)
@@ -81,9 +82,10 @@ class StartDesktopTool(BaseTool):
         # way in, since a cloud box is not the machine this chat runs on.
         if session.metadata.execution_target.kind == "local":
             return ErrorResponse(
-                message=(
-                    "This chat runs on the user's Local PC, so there is no "
-                    "cloud desktop to turn on."
+                message=local_pc_refusal(self.name)
+                or (
+                    "This chat works on the user's own computer, so it has "
+                    "no cloud desktop to turn on."
                 ),
                 error="local_pc_session",
                 session_id=session_id,

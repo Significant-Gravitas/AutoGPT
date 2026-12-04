@@ -44,9 +44,14 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import SystemPromptPreset
 from pydantic import BaseModel
 
-from backend.api.features.local_executor.consent import is_computer_use_approved
+from backend.api.features.local_executor.consent import get_computer_use_consent
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.local_executor import build_local_pc_env_context
+from backend.copilot.local_pc_access import (
+    LocalPCAccess,
+    OffReason,
+    connected_computer_block,
+)
 from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot.graphiti import context_refresh
@@ -1133,18 +1138,6 @@ def _hidden_short_names_for_permissions(
     list entirely so it never reaches for the blocked name.
     """
     return denied_tool_names(permissions)
-
-
-def _hidden_short_names_for_local_pc(shim: LocalPCShim) -> frozenset[str]:
-    # start_desktop would start a cloud box, which is not the user's computer
-    # that every other tool in a Local PC chat works on; desktop_browser
-    # drives that box's browser.
-    hidden: set[str] = {"start_desktop", "desktop_browser"}
-    if "shell" not in shim.capability_set:
-        hidden.update({"bash_exec", "grep"})
-    elif shim.platform.lower() == "windows":
-        hidden.add("grep")
-    return frozenset(hidden)
 
 
 def _strip_synthetic_reprompt_from_cli_jsonl(content: bytes) -> bytes:
@@ -5076,30 +5069,50 @@ async def _detach_turn_local_executor_unshielded(
         await shim.kill()
 
 
-async def _is_local_pc_computer_approved(
-    sandbox: Any | None,
-    session_id: str,
-    user_id: str | None,
-) -> bool:
-    if not (
-        user_id
-        and isinstance(sandbox, LocalPCShim)
-        and "computer_use" in sandbox.capability_set
-        and await is_computer_use_enabled(user_id)
-    ):
-        return False
-    guard = sandbox.capture_connection_guard()
-    scope = guard_scope(guard, sandbox.capability_set)
+async def _local_pc_access(
+    shim: LocalPCShim, session_id: str, user_id: str | None
+) -> LocalPCAccess:
+    """What this turn's connected computer allows. Read once, at the start of
+    a turn: it decides the tools the turn has (``LocalPCAccess.hidden_tools``)
+    and is what the model is told (``connected_computer_block``), so the two
+    cannot disagree."""
+    return LocalPCAccess(
+        name=shim.display_name,
+        platform=shim.platform,
+        folder=shim.allowed_root,
+        commands_off=None if "shell" in shim.capability_set else "not_offered",
+        screen_off=await _local_pc_screen_off(shim, session_id, user_id),
+    )
+
+
+async def _local_pc_screen_off(
+    shim: LocalPCShim, session_id: str, user_id: str | None
+) -> OffReason | None:
+    """Why this turn has no screen control, or None when it has.
+
+    The rollout flag comes first: while it is off for the account, nothing
+    the user switches on at the computer would help, so that is what they are
+    told. Then what the computer offers, then this chat's own approval, which
+    covers the machine, its driver release and the tools it listed.
+    """
+    if not user_id or not await is_computer_use_enabled(user_id):
+        return "not_rolled_out"
+    guard = shim.capture_connection_guard()
+    scope = guard_scope(guard, shim.capability_set)
     if scope is None:
-        return False
-    approved = await is_computer_use_approved(
+        return "not_offered"
+    consent = await get_computer_use_consent(
         session_id,
         user_id,
         machine_id=scope.machine_id,
         driver=scope.driver,
         tools=scope.tools,
     )
-    return approved and sandbox.connection_guard_matches(guard)
+    if consent == "denied":
+        return "declined"
+    if consent != "approved" or not shim.connection_guard_matches(guard):
+        return "not_approved"
+    return None
 
 
 async def _maybe_prepend_skills_update(
@@ -5859,17 +5872,20 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 "Claude Code CLI subscription (requires `claude login`)."
             )
 
-        # Compute the computer-use gate once — reused for both the MCP-tool
-        # registration (below) and the CLI beta env var (further down).
-        # Conditions: the computer-use flag + per-session allow + the active
-        # executor is a LocalPCShim that advertised the ``computer_use``
-        # capability in HELLO. If any check fails, the LLM still sees no local_pc_*
-        # tools registered, and the CLI subprocess gets the OpenRouter-safe
-        # default env (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
-        use_local_pc_computer = await _is_local_pc_computer_approved(
-            e2b_sandbox,
-            session_id,
-            user_id,
+        # What the chat's computer allows, read once: it decides the tools
+        # this turn registers and the CLI beta env var (further down), and is
+        # what the model is told in ``<connected_computer>``. Screen control
+        # needs the rollout flag, a computer that offers it and this chat's
+        # approval; with any missing, no local_pc_* tool is registered and the
+        # CLI subprocess gets the OpenRouter-safe default env
+        # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
+        local_pc_access = (
+            await _local_pc_access(e2b_sandbox, session_id, user_id)
+            if isinstance(e2b_sandbox, LocalPCShim)
+            else None
+        )
+        use_local_pc_computer = (
+            local_pc_access is not None and local_pc_access.screen_off is None
         )
         local_pc_computer_tool_names: frozenset[str] | None = None
         if use_local_pc_computer and isinstance(e2b_sandbox, LocalPCShim):
@@ -5937,8 +5953,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             | kickoff_hidden
             | origin_disabled_tools(session.metadata.origin)
             | (
-                _hidden_short_names_for_local_pc(e2b_sandbox)
-                if isinstance(e2b_sandbox, LocalPCShim)
+                local_pc_access.hidden_tools()
+                if local_pc_access is not None
                 else frozenset()
             )
             | await render_ui_disabled_tools(session)
@@ -5953,6 +5969,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             permissions=permissions,
             envelope=envelope,
             hidden_tools=hidden_tools,
+            local_pc_access=local_pc_access,
         )
         mcp_server = create_copilot_mcp_server(
             use_e2b=use_e2b,
@@ -6478,6 +6495,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # Same rule: true of this turn only, so never in ``current_message``.
         if use_e2b and not is_local_pc:
             budget_status += await build_sandbox_replaced_notice(session_id)
+        # And the same again: what the user's computer allows can change
+        # between two messages, so every turn is told afresh.
+        if local_pc_access is not None:
+            budget_status += connected_computer_block(local_pc_access)
 
         matched_skills_notice = (
             await build_matched_skills_notice(

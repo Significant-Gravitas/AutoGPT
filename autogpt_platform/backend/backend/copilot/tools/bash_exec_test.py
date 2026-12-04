@@ -250,7 +250,7 @@ async def test_local_pc_preserves_timeout_and_truncation_metadata() -> None:
     assert result.timed_out is True
     assert result.output_truncated is True
     assert result.message == (
-        "Execution timed out and output was truncated by the Local PC executor limit."
+        "Execution timed out and output was truncated by the computer's output limit."
     )
 
 

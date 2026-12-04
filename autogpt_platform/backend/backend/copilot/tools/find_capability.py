@@ -5,15 +5,30 @@ import asyncio
 import logging
 from typing import Any
 
-from backend.copilot.capabilities.index import SearchHit
+from backend.copilot.capabilities.index import (
+    CapabilityIndex,
+    SearchHit,
+    SearchResult,
+)
 from backend.copilot.capabilities.mcp_connections import connected_mcp_entries
-from backend.copilot.capabilities.models import CapabilityKindName
+from backend.copilot.capabilities.models import CapabilityEntry, CapabilityKindName
 from backend.copilot.capabilities.ranking import (
     ConnectionState,
     resolve_needs_expert_grant,
 )
+from backend.copilot.capabilities.registry import configured_tool
 from backend.copilot.capabilities.resolve import load_connection_state
-from backend.copilot.context import get_current_permissions
+from backend.copilot.capabilities.sources.local_pc import local_pc_entries
+from backend.copilot.context import (
+    get_current_hidden_tools,
+    get_current_local_pc_access,
+    get_current_permissions,
+)
+from backend.copilot.local_pc_access import (
+    LOCAL_PC_GATED_TOOLS,
+    LocalPCAccess,
+    search_note,
+)
 from backend.copilot.model import ChatSession
 
 from .base import BaseTool
@@ -129,18 +144,41 @@ class FindCapabilityTool(BaseTool):
             session_registry(user_id, session),
         )
         index = layered_index(index, connected_mcp_entries(index, connections))
-        result = index.search(
-            query,
-            context="graph" if context == "graph" else "direct",
-            kind=_KIND_ARG.get(kind or ""),
-            connections=connections,
-            permissions=get_current_permissions(),
-            prefer_mcp=session.expert_id is not None and context != "graph",
+        # A tool the turn does not have is refused when called, so it is not
+        # offered here either.
+        hidden = get_current_hidden_tools()
+        computer = get_current_local_pc_access()
+        if computer is not None:
+            index = layered_index(index, _computer_entries(index, computer))
+            hidden |= computer.hidden_tools()
+
+        def search(hidden_tools: frozenset[str]) -> SearchResult:
+            return index.search(
+                query,
+                context="graph" if context == "graph" else "direct",
+                kind=_KIND_ARG.get(kind or ""),
+                connections=connections,
+                permissions=get_current_permissions(),
+                hidden_tools=hidden_tools,
+                prefer_mcp=session.expert_id is not None and context != "graph",
+            )
+
+        result = search(hidden)
+        # What the user's computer would have answered this query with, were
+        # it on: the reason it is off and the way to turn it on.
+        off_here = (
+            search_note(
+                _withheld(search(hidden - LOCAL_PC_GATED_TOOLS), hidden), computer
+            )
+            if computer is not None
+            else ""
         )
         if not result.hits and not result.fallback and not result.other_kinds:
+            nothing = f"No capability found for '{query}'"
             return NoResultsResponse(
-                message=f"No capability found for '{query}'",
-                suggestions=_no_result_suggestions(kind),
+                message=f"{nothing}. {off_here}" if off_here else nothing,
+                # "Look for an MCP server" is no answer to a switch that is off.
+                suggestions=[] if off_here else _no_result_suggestions(kind),
                 session_id=session_id,
             )
         linked = (
@@ -172,6 +210,8 @@ class FindCapabilityTool(BaseTool):
                 "other_kinds; search again without kind before concluding "
                 "nothing covers this."
             )
+        if off_here:
+            message = f"{off_here} {message}"
         return CapabilityListResponse(
             message=message,
             query=query,
@@ -182,6 +222,32 @@ class FindCapabilityTool(BaseTool):
             service=result.service,
             session_id=session_id,
         )
+
+
+def _computer_entries(
+    index: CapabilityIndex, computer: LocalPCAccess
+) -> list[CapabilityEntry]:
+    """What the chat's own computer adds to *index* (``sources/local_pc``).
+    ``bash_exec`` describes itself by the turn's computer, so its listing here
+    is the tool's own words for this chat."""
+    bash_exec = configured_tool("bash_exec")
+    return local_pc_entries(
+        index,
+        (
+            bash_exec.description
+            if bash_exec is not None and computer.commands_off is None
+            else None
+        ),
+    )
+
+
+def _withheld(shown: SearchResult, hidden: frozenset[str]) -> frozenset[str]:
+    """The tools *shown* lists that the turn does not have."""
+    return frozenset(
+        hit.entry.name
+        for hit in shown.hits + shown.other_kinds
+        if hit.entry.kind == "tool" and hit.entry.name in hidden
+    )
 
 
 def _no_result_suggestions(kind: str | None) -> list[str]:

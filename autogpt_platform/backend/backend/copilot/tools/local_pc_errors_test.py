@@ -47,9 +47,9 @@ _EXPECTED_SUBSTRINGS: dict[str, list[str]] = {
     "CLIPBOARD_CONCEALED": ["password manager", "private"],
     "FEATURE_NOT_SUPPORTED": ["isn't available", "local_pc_computer_tools"],
     "APPROVAL_REQUIRED": ["reaches the computer's disk", "approves that call"],
-    "CAPABILITY_NOT_GRANTED": ["didn't grant", "autogpt-shim auth"],
+    "CAPABILITY_NOT_GRANTED": ["Nothing ran", "is not offering"],
     "SHIM_OVERLOADED": ["concurrency cap", "Retry"],
-    "AUTH_FAILED": ["OAuth", "autogpt-shim auth"],
+    "AUTH_FAILED": ["no longer signed in", "autogpt-shim auth"],
     "UNSUPPORTED_ARCH": ["architecture", "x86_64", "arm64"],
     "WRITE_UNCONFIRMED": ["FILE_WRITE", "FILE_STAT"],
     "FILE_TOO_LARGE": ["exceeded", "Chunk", "offset+length"],
@@ -242,14 +242,77 @@ class TestPlaceholderSubstitution:
         assert "Nothing ran" in out
         assert "stays done" not in out
 
-    def test_capability_not_granted_includes_capability_name(self):
+    @pytest.mark.parametrize(
+        ("required", "switch", "flag"),
+        [
+            ("shell", '"Commands"', "`--disable-shell`"),
+            ("computer_use", '"Computer use"', "`--disable-computer-use`"),
+        ],
+    )
+    def test_capability_not_granted_says_what_is_off_and_where_the_switch_is(
+        self, required: str, switch: str, flag: str
+    ):
+        """The computer names the capability under ``required_capability``.
+        Read from ``capability``, the text said `<requested capability>` and
+        sent the user to `autogpt-shim auth`, which turns nothing on
+        (SECRT-3953)."""
+        shim = _make_shim(platform="windows")
+        shim.display_name = "NICK-PC"
         out = translate_shim_error(
             "CAPABILITY_NOT_GRANTED",
-            "missing scope",
-            {"capability": "clipboard"},
-            _make_shim(),
+            f"The platform did not grant the {required!r} capability.",
+            {"required_capability": required, "granted_capabilities": ["files"]},
+            shim,
         )
-        assert "clipboard" in out
+        assert "<requested capability>" not in out
+        assert "autogpt-shim" not in out
+        assert 'off on "NICK-PC"' in out
+        assert "AutoGPT's icon by the clock" in out
+        assert switch in out
+        assert flag in out
+
+    def test_capability_not_granted_off_windows_names_only_the_flag(self):
+        out = translate_shim_error(
+            "CAPABILITY_NOT_GRANTED",
+            "",
+            {"required_capability": "shell"},
+            _make_shim(platform="darwin"),
+        )
+        assert "by the clock" not in out
+        assert "without `--disable-shell`" in out
+
+    @pytest.mark.parametrize(
+        ("details", "what"),
+        [
+            ({"required_capability": "files"}, "file access"),
+            ({"required_capability": "something_new"}, "what this call needs"),
+            ({}, "what this call needs"),
+        ],
+    )
+    def test_capability_not_granted_without_a_switch_offers_none(
+        self, details: dict, what: str
+    ):
+        out = translate_shim_error("CAPABILITY_NOT_GRANTED", "", details, _make_shim())
+        assert f"is not offering {what}" in out
+        assert "<requested capability>" not in out
+        assert "To turn" not in out
+
+    @pytest.mark.parametrize(
+        ("platform", "expected", "absent"),
+        [
+            ("windows", ['"Sign in…"', "`autogpt-shim auth`"], []),
+            ("linux", ["`autogpt-shim auth`"], ["by the clock"]),
+        ],
+    )
+    def test_auth_failed_says_where_the_user_signs_in(
+        self, platform: str, expected: list[str], absent: list[str]
+    ):
+        out = translate_shim_error("AUTH_FAILED", "", {}, _make_shim(platform=platform))
+        for needle in expected:
+            assert needle in out
+        for needle in absent:
+            assert needle not in out
+        assert "OAuth" not in out
 
     def test_shim_overloaded_includes_max_concurrent(self):
         out = translate_shim_error(
@@ -288,7 +351,7 @@ class TestPlaceholderSubstitution:
         out = translate_shim_error("FILE_TOO_LARGE", "too big", {}, _make_shim())
         # Generic fallback wording must still be actionable.
         assert "Chunk the read/write" in out
-        assert "shim's configured limit" in out
+        assert "computer's configured limit" in out
 
     def test_file_too_large_op_only_uses_op_in_chunk_clause(self):
         out = translate_shim_error(
