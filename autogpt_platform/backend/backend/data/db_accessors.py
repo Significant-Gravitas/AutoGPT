@@ -98,6 +98,21 @@ def experiments_db():
     return experiments_db
 
 
+def expert_tasks_db():
+    if db.is_connected():
+        from backend.data import expert_tasks as _expert_tasks_db
+
+        expert_tasks_db = _expert_tasks_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        # One attempt: the task keeper runs after every turn and gives up
+        # quietly; retries would only hold the turn's executor slot.
+        expert_tasks_db = get_database_manager_async_client(should_retry=False)
+
+    return expert_tasks_db
+
+
 def feedback_prompts_db():
     if db.is_connected():
         from backend.data import feedback_prompts as _feedback_prompts_db

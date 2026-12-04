@@ -78,6 +78,7 @@ from backend.data import bot_installs as bot_installs_db
 from backend.data import db
 from backend.data import dream_pass as dream_pass_db
 from backend.data import experiments as experiments_data
+from backend.data import expert_tasks as expert_tasks_data
 from backend.data import memory_schedule as memory_schedule_db
 from backend.data import skill_deletion as skill_deletion_data
 from backend.data import skill_learning as skill_learning_data
@@ -619,6 +620,23 @@ class DatabaseManager(AppService):
     # The copilot executor reads a user's stored tasks test arm here
     # (``copilot.tasks.gating``); it keeps no Prisma connection.
     get_experiment_assignment = _(experiments_data.get_experiment_assignment)
+
+    # ============ Expert Tasks ============ #
+    # The task keeper runs in the copilot executor, which keeps no Prisma
+    # connection; it reads and writes tasks here via db_accessors.expert_tasks_db().
+    create_expert_task = _(expert_tasks_data.create_expert_task)
+    get_expert_task = _(expert_tasks_data.get_expert_task)
+    list_expert_tasks = _(expert_tasks_data.list_expert_tasks)
+    list_chat_tasks = _(expert_tasks_data.list_chat_tasks)
+    list_pointer_tasks = _(expert_tasks_data.list_pointer_tasks)
+    chat_task_watermark = _(expert_tasks_data.chat_task_watermark)
+    update_expert_task = _(expert_tasks_data.update_expert_task)
+    list_task_events = _(expert_tasks_data.list_task_events)
+    cancel_chat_tasks = _(expert_tasks_data.cancel_chat_tasks)
+    link_task = _(expert_tasks_data.link_task)
+    update_task_link_state = _(expert_tasks_data.update_task_link_state)
+    list_task_links = _(expert_tasks_data.list_task_links)
+    find_task_by_link = _(expert_tasks_data.find_task_by_link)
 
     # ============ Feedback Prompts ============ #
     claim_feedback_prompt = _(claim_feedback_prompt)
@@ -1254,6 +1272,21 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Experiments ============ #
     get_experiment_assignment = d.get_experiment_assignment
+
+    # ============ Expert Tasks ============ #
+    create_expert_task = d.create_expert_task
+    get_expert_task = d.get_expert_task
+    list_expert_tasks = d.list_expert_tasks
+    list_chat_tasks = d.list_chat_tasks
+    list_pointer_tasks = d.list_pointer_tasks
+    chat_task_watermark = d.chat_task_watermark
+    update_expert_task = d.update_expert_task
+    list_task_events = d.list_task_events
+    cancel_chat_tasks = d.cancel_chat_tasks
+    link_task = d.link_task
+    update_task_link_state = d.update_task_link_state
+    list_task_links = d.list_task_links
+    find_task_by_link = d.find_task_by_link
 
     # ============ Feedback Prompts ============ #
     claim_feedback_prompt = d.claim_feedback_prompt

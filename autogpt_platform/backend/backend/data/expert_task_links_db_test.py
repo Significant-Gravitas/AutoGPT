@@ -16,7 +16,7 @@ from prisma.models import (
 )
 
 from backend.copilot import db as chat_db
-from backend.data import expert_tasks
+from backend.data import expert_task_links, expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
     new_expert,
@@ -65,34 +65,34 @@ async def test_a_link_is_made_once_and_belongs_to_one_task(
         task_draft(user_id, chat_id, origin_ref="call-2")
     )
 
-    assert await expert_tasks.link_task(task.id, user_id, REVIEW) is True
-    assert await expert_tasks.link_task(task.id, user_id, REVIEW) is True
-    assert await expert_tasks.link_task(other.id, user_id, REVIEW) is False
-    assert await expert_tasks.link_task(task.id, other_user_id, REVIEW) is False
+    assert await expert_task_links.link_task(task.id, user_id, REVIEW) is True
+    assert await expert_task_links.link_task(task.id, user_id, REVIEW) is True
+    assert await expert_task_links.link_task(other.id, user_id, REVIEW) is False
+    assert await expert_task_links.link_task(task.id, other_user_id, REVIEW) is False
 
-    links = await expert_tasks.list_task_links(task.id, user_id)
+    links = await expert_task_links.list_task_links(task.id, user_id)
     assert [(link.kind, link.ref_id, link.state) for link in links] == [
         ("approval", "review-1", "waiting")
     ]
-    assert await expert_tasks.list_task_links(task.id, other_user_id) == []
-    assert await expert_tasks.list_task_links(other.id, user_id) == []
+    assert await expert_task_links.list_task_links(task.id, other_user_id) == []
+    assert await expert_task_links.list_task_links(other.id, user_id) == []
 
 
 async def test_a_reused_review_id_with_a_new_call_is_a_new_link(user_id, chat_id):
     task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
     later_card = REVIEW.model_copy(update={"tool_call_id": "call-10"})
 
-    await expert_tasks.link_task(task.id, user_id, REVIEW)
-    await expert_tasks.link_task(task.id, user_id, later_card)
+    await expert_task_links.link_task(task.id, user_id, REVIEW)
+    await expert_task_links.link_task(task.id, user_id, later_card)
 
-    assert len(await expert_tasks.list_task_links(task.id, user_id)) == 2
+    assert len(await expert_task_links.list_task_links(task.id, user_id)) == 2
 
 
 async def test_a_links_state_changes_only_for_its_owner(
     user_id, other_user_id, chat_id
 ):
     task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
-    await expert_tasks.link_task(task.id, user_id, REVIEW)
+    await expert_task_links.link_task(task.id, user_id, REVIEW)
     answer = {
         "kind": "approval",
         "ref_id": "review-1",
@@ -101,32 +101,32 @@ async def test_a_links_state_changes_only_for_its_owner(
         "data": {"tool": "send_email", "succeeded": True},
     }
 
-    assert not await expert_tasks.update_task_link_state(
+    assert not await expert_task_links.update_task_link_state(
         task.id, other_user_id, **answer
     )
-    assert await expert_tasks.update_task_link_state(task.id, user_id, **answer)
+    assert await expert_task_links.update_task_link_state(task.id, user_id, **answer)
 
-    [link] = await expert_tasks.list_task_links(task.id, user_id)
+    [link] = await expert_task_links.list_task_links(task.id, user_id)
     assert (link.state, link.data["succeeded"]) == ("approved", True)
 
 
 async def test_a_task_is_found_by_its_link(user_id, other_user_id, chat_id):
     task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
-    await expert_tasks.link_task(task.id, user_id, REVIEW)
+    await expert_task_links.link_task(task.id, user_id, REVIEW)
 
-    found = await expert_tasks.find_task_by_link(
+    found = await expert_task_links.find_task_by_link(
         user_id, "approval", "review-1", "call-9"
     )
 
     assert found is not None and found.id == task.id
     assert (
-        await expert_tasks.find_task_by_link(
+        await expert_task_links.find_task_by_link(
             other_user_id, "approval", "review-1", "call-9"
         )
         is None
     )
     assert (
-        await expert_tasks.find_task_by_link(user_id, "approval", "review-1")
+        await expert_task_links.find_task_by_link(user_id, "approval", "review-1")
         is None
     )
 
@@ -155,7 +155,7 @@ async def test_events_read_oldest_first_and_the_newest_when_limited(
 
 async def test_deleting_a_chat_deletes_its_tasks_links_and_events(user_id, chat_id):
     task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
-    await expert_tasks.link_task(task.id, user_id, REVIEW)
+    await expert_task_links.link_task(task.id, user_id, REVIEW)
 
     assert await chat_db.delete_chat_session(chat_id, user_id)
 
@@ -167,7 +167,7 @@ async def test_deleting_a_user_deletes_their_tasks(user_id):
         task = await expert_tasks.create_expert_task(
             task_draft(leaving, await new_chat(leaving))
         )
-        await expert_tasks.link_task(task.id, leaving, REVIEW)
+        await expert_task_links.link_task(task.id, leaving, REVIEW)
         await User.prisma().delete(where={"id": leaving})
 
         assert await _rows(task.id) == (0, 0, 0)
