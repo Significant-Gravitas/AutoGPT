@@ -10,10 +10,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
+from autogpt_libs.auth.models import RequestContext
 from prisma.models import User
 from pydantic import BaseModel, ConfigDict
 
 from backend.api.features.chat.routes import cancel_session_task
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot import active_turns, stream_registry, turn_queue
 from backend.copilot.active_turns import acquire_turn_slot
 from backend.copilot.context import set_execution_context
@@ -146,7 +148,9 @@ async def test_cancelling_a_queued_sub_session_over_http_returns_its_node(
     (queued,) = [s for o, s in subs if o == "queued_for_slot"]
     nodes = await user.nodes(spawner.tree_id)
 
-    response = await cancel_session_task(session_id=queued, user_id=user.id)
+    response = await cancel_session_task(
+        session_id=queued, user_id=user.id, ctx=user.ctx
+    )
     await user.end(spawner.session_id)
 
     assert response.reason == "dequeued"
@@ -185,6 +189,8 @@ async def test_two_children_queued_into_one_session_admit_one_node(user: "_User"
     sub = await create_chat_session(
         user.id,
         dry_run=False,
+        organization_id=spawner.session.organization_id,
+        team_id=spawner.session.team_id,
         origin="automation",
         delegated_by_session_id=spawner.session_id,
     )
@@ -278,15 +284,40 @@ class _Spawner(BaseModel):
 
 
 class _User:
-    """A throwaway user whose turns publish to a stub instead of the executor."""
+    """A throwaway user whose turns publish to a stub instead of the executor.
+    Its chats live in its personal org's default team."""
 
-    def __init__(self, user_id: str, enqueued: AsyncMock) -> None:
+    def __init__(
+        self, user_id: str, enqueued: AsyncMock, organization_id: str, team_id: str
+    ) -> None:
         self.id = user_id
+        self.organization_id = organization_id
+        self.team_id = team_id
         self._enqueued = enqueued
         self._turns: dict[str, str] = {}
 
+    @property
+    def ctx(self) -> RequestContext:
+        """The request a Stop sends from the chat page, in the chats' workspace."""
+        return RequestContext(
+            user_id=self.id,
+            org_id=self.organization_id,
+            team_id=self.team_id,
+            is_org_owner=True,
+            is_org_admin=True,
+            is_org_billing_manager=False,
+            is_team_admin=True,
+            is_team_billing_manager=False,
+            seat_status="ACTIVE",
+        )
+
     async def chat(self) -> ChatSession:
-        return await create_chat_session(self.id, dry_run=False)
+        return await create_chat_session(
+            self.id,
+            dry_run=False,
+            organization_id=self.organization_id,
+            team_id=self.team_id,
+        )
 
     async def running_chat(self) -> _Spawner:
         session = await self.chat()
@@ -319,6 +350,8 @@ class _User:
                 sub = await create_chat_session(
                     self.id,
                     dry_run=False,
+                    organization_id=spawner.session.organization_id,
+                    team_id=spawner.session.team_id,
                     origin="automation",
                     delegated_by_session_id=spawner.session_id,
                 )
@@ -371,6 +404,8 @@ async def user(server: SpinTestServer) -> AsyncIterator[_User]:
     await User.prisma().create(
         data={"id": user_id, "email": f"queued-spawns-{user_id}@example.com"}
     )
+    organization_id, team_id = await get_user_default_team(user_id)
+    assert organization_id is not None and team_id is not None
     enqueued = AsyncMock()
     try:
         with (
@@ -394,7 +429,7 @@ async def user(server: SpinTestServer) -> AsyncIterator[_User]:
                 new=AsyncMock(return_value=("running", SessionResult())),
             ),
         ):
-            yield _User(user_id, enqueued)
+            yield _User(user_id, enqueued, organization_id, team_id)
     finally:
         await User.prisma().delete(where={"id": user_id})
 
