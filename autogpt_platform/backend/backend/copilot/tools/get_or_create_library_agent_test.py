@@ -5,6 +5,7 @@ import prisma.models
 import pytest
 
 from backend.api.features.library import db as library_db
+from backend.api.features.orgs.db import get_user_default_team
 from backend.copilot.tools._test_data import _ensure_db_connected
 from backend.copilot.tools.utils import get_or_create_library_agent
 from backend.data.graph import Graph, GraphSettings, create_graph
@@ -22,8 +23,14 @@ async def test_reusing_a_set_aside_entry_keeps_its_settings(state: str):
     user = await get_or_create_user(
         {"sub": f"test-user-{uuid.uuid4()}", "email": f"{uuid.uuid4()}@example.com"}
     )
+    # Saved in the user's personal org's default team, where its library
+    # entry is made and looked up too.
+    organization_id, team_id = await get_user_default_team(user.id)
     graph = await create_graph(
-        Graph(id=str(uuid.uuid4()), version=1, name="t", description=""), user.id
+        Graph(id=str(uuid.uuid4()), version=1, name="t", description=""),
+        user.id,
+        organization_id=organization_id,
+        team_id=team_id,
     )
 
     try:
@@ -35,14 +42,18 @@ async def test_reusing_a_set_aside_entry_keeps_its_settings(state: str):
             ),
         ):
             [entry] = await library_db.create_library_agent(
-                graph, user.id, create_library_agents_for_sub_graphs=False
+                graph,
+                user.id,
+                create_library_agents_for_sub_graphs=False,
+                organization_id=organization_id,
+                team_id=team_id,
             )
             chosen = GraphSettings(builder_chat_session_id=str(uuid.uuid4()))
             await prisma.models.LibraryAgent.prisma().update(
                 where={"id": entry.id},
                 data={state: True, "settings": SafeJson(chosen.model_dump())},
             )
-            await get_or_create_library_agent(graph, user.id)
+            await get_or_create_library_agent(graph, user.id, organization_id, team_id)
 
         row = await prisma.models.LibraryAgent.prisma().find_unique_or_raise(
             where={"id": entry.id}
