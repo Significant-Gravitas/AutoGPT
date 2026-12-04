@@ -51,6 +51,7 @@ from backend.copilot.limit_tracking import track_turn_cap
 from backend.copilot.model import CHAT_STATUS_RUNNING, ChatSession
 from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.response_model import StreamStatus, StreamToolOutputAvailable
+from backend.copilot.tasks.rows import SIGN_IN_TYPES
 from backend.copilot.tasks.wake_line import wake_task_title
 from backend.copilot.tool_image import HeldImage, ToolImage, parse_held_image
 from backend.copilot.tree import TreeRefusal, TurnEnvelope
@@ -908,8 +909,9 @@ def _tool_outcome(result: StreamToolOutputAvailable) -> _Ran:
 
 
 def _tool_worked(result: StreamToolOutputAvailable) -> bool:
-    """Whether the call did what it was asked. In chat a tool's error is a
-    successful call carrying an error response, so its type is read too."""
+    """Whether the call did what it was asked. In chat a tool's error, or its
+    ask to sign in first, is a successful call carrying that response, so its
+    type is read too."""
     if not result.success:
         return False
     output: Any = result.output
@@ -919,7 +921,9 @@ def _tool_worked(result: StreamToolOutputAvailable) -> bool:
         except ValueError:
             return True
     kind = output.get("type") if isinstance(output, dict) else None
-    return not (isinstance(kind, str) and (kind == "error" or kind.endswith("_error")))
+    if not isinstance(kind, str):
+        return True
+    return not (kind == "error" or kind.endswith("_error") or kind in SIGN_IN_TYPES)
 
 
 async def _run_handler(

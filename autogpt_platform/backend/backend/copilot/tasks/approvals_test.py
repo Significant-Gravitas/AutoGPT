@@ -118,6 +118,12 @@ CASES = {
         "Your answer",
         "",
     ),
+    "answered while the Expert works: it runs when the turn ends": (
+        {"rows": {}},
+        S.WORKING,
+        None,
+        "",
+    ),
     "chat archived or Expert reset": (
         {"archived": True, "waiting_approvals": 10},
         S.CANCELLED,

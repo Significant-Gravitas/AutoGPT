@@ -26,7 +26,7 @@ from backend.copilot.expert_kickoff import is_expert_kickoff_message
 from backend.copilot.hidden_rows import is_hidden_from_model
 from backend.copilot.model import ChatMessage
 from backend.copilot.service import strip_injected_context_for_display
-from backend.copilot.tasks.rows import ToolCall, tool_calls
+from backend.copilot.tasks.rows import SIGN_IN_TYPES, ToolCall, tool_calls
 from backend.data.expert_task_models import (
     ExpertTaskLinkDraft,
     ExpertTaskStep,
@@ -41,7 +41,6 @@ FOLLOWUP_TOOL = "schedule_followup"
 FILE_TOOL = "write_workspace_file"
 APPROVAL_TYPE = "approval_required"
 QUESTION_TYPE = "agent_builder_clarification_needed"
-SIGN_IN_TYPES = frozenset({"need_login", "setup_requirements"})
 FILE_WRITTEN_TYPE = "workspace_file_written"
 
 _TODO_STATES: dict[str, ExpertTaskStepState] = {

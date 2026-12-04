@@ -83,6 +83,24 @@ class _Sent(_Post):
         )
 
 
+class _SignIn(_Post):
+    """Approved, but asks for a sign-in first: nothing went out."""
+
+    async def _execute(self, user_id, session, **kwargs) -> ToolResponseBase:
+        self.runs.append(kwargs)
+        return ToolResponseBase(type=ResponseType.NEED_LOGIN, message="sign in first")
+
+
+class _Setup(_Post):
+    """Approved, but needs an account connected first: nothing went out."""
+
+    async def _execute(self, user_id, session, **kwargs) -> ToolResponseBase:
+        self.runs.append(kwargs)
+        return ToolResponseBase(
+            type=ResponseType.SETUP_REQUIREMENTS, message="connect an account first"
+        )
+
+
 @pytest.fixture
 def gate_on():
     with patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)):
@@ -268,12 +286,17 @@ async def test_an_approval_runs_the_call_with_its_stored_arguments(
 
 
 @pytest.mark.asyncio(loop_scope="session")
-@pytest.mark.parametrize("tool, succeeded", [(_Sent, True), (_Post, False)])
+@pytest.mark.parametrize(
+    "tool, succeeded",
+    [(_Sent, True), (_Post, False), (_SignIn, False), (_Setup, False)],
+    ids=["worked", "error", "sign-in needed", "setup needed"],
+)
 async def test_a_result_row_says_whether_the_approved_call_worked(
     setup_test_user, test_user_id, gate_on, tool, succeeded
 ):
-    """An error response is still an approved run; the row says it failed, so
-    the task counts it as failed and never as sent."""
+    """An error response, or one asking for a sign-in first, is still an
+    approved run; the row says it did not work, so the task never counts it
+    as sent."""
     session = await _new_session(test_user_id)
     review_id = await _hold(session, test_user_id, "hello")
     await _answer(review_id, ReviewStatus.APPROVED)

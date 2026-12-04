@@ -6,8 +6,9 @@ Handles all database operations for pending human reviews.
 import asyncio
 import logging
 from datetime import datetime, timezone
-from typing import Awaitable, Optional
+from typing import Optional
 
+from prisma import Prisma
 from prisma.enums import ReviewStatus
 from prisma.models import (
     AgentGraphExecution,
@@ -35,6 +36,7 @@ from backend.copilot.constants import (
     parse_node_id_from_exec_id,
     step_card_id,
 )
+from backend.data.db import transaction
 from backend.data.execution import get_graph_execution_meta
 from backend.notifications.review_alerts import sync_awaiting_review
 from backend.util.json import SafeJson
@@ -845,9 +847,7 @@ async def process_all_reviews_for_execution(
             f"processed by concurrent request: {already_processed_ids}"
         )
 
-    # Create parallel update tasks for reviews that still need processing
-    update_tasks: list[Awaitable[PendingHumanReview | None]] = []
-
+    answers: list[_Answer] = []
     for review in reviews_to_process:
         new_status, reviewed_data, message = review_decisions[review.nodeExecId]
         has_data_changes = reviewed_data is not None and reviewed_data != review.payload
@@ -866,12 +866,9 @@ async def process_all_reviews_for_execution(
         if has_data_changes:
             update_data["payload"] = SafeJson(reviewed_data)
 
-        update_tasks.append(
-            _answer_if_waiting(review.nodeExecId, update_data, new_status)
-        )
+        answers.append((review.nodeExecId, update_data, new_status))
 
-    # Execute all updates in parallel and get updated reviews
-    updated_reviews = await asyncio.gather(*update_tasks) if update_tasks else []
+    updated_reviews = await _answer_all(user_id, answers) if answers else []
 
     # Re-derive the "waiting on your review" alert from the live queue, so
     # clearing the last item resolves it rather than leaving a stale alert.
@@ -906,23 +903,45 @@ async def process_all_reviews_for_execution(
     return result
 
 
+# One card's answer: its node_exec_id, the columns to write, the decision.
+_Answer = tuple[str, PendingHumanReviewUpdateManyMutationInput, ReviewStatus]
+
+
+async def _answer_all(user_id: str, answers: list[_Answer]) -> list[PendingHumanReview]:
+    """Write a request's answers all or none, as the read before them refuses
+    it whole: a card another answer took first rolls the rest back, so a
+    grouped answer never half lands. In one order, so two grouped answers
+    sharing cards never deadlock."""
+    async with transaction() as tx:
+        return [
+            await _answer_if_waiting(tx, user_id, node_exec_id, data, status)
+            for node_exec_id, data, status in sorted(answers, key=lambda a: a[0])
+        ]
+
+
 async def _answer_if_waiting(
+    client: Prisma,
+    user_id: str,
     node_exec_id: str,
     data: PendingHumanReviewUpdateManyMutationInput,
     status: ReviewStatus,
-) -> PendingHumanReview | None:
+) -> PendingHumanReview:
     """Write an answer only while the card still waits. When a concurrent
     answer landed between the read and this write, that one stands: the same
     decision reads as this one's, and a different one is refused, so two
     answers racing never both land."""
-    written = await PendingHumanReview.prisma().update_many(
-        where={"nodeExecId": node_exec_id, "status": ReviewStatus.WAITING},
+    written = await PendingHumanReview.prisma(client).update_many(
+        where={
+            "nodeExecId": node_exec_id,
+            "userId": user_id,
+            "status": ReviewStatus.WAITING,
+        },
         data=data,
     )
-    row = await PendingHumanReview.prisma().find_unique(
-        where={"nodeExecId": node_exec_id}
+    row = await PendingHumanReview.prisma(client).find_first(
+        where={"nodeExecId": node_exec_id, "userId": user_id}
     )
-    if written == 0 and (row is None or row.status != status):
+    if row is None or (written == 0 and row.status != status):
         raise ValueError(
             f"Review {node_exec_id} was already processed with status "
             f"{row.status if row else 'and is gone'}, cannot change to {status}"

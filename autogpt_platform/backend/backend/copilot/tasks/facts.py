@@ -16,11 +16,10 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.copilot.model import ChatMessage
-from backend.copilot.tasks.rows import ToolCall, tool_calls
+from backend.copilot.tasks.rows import SIGN_IN_TYPES, ToolCall, tool_calls
 from backend.copilot.tasks.signals import (
     FILE_TOOL,
     FILE_WRITTEN_TYPE,
-    SIGN_IN_TYPES,
     is_typed_by_customer,
     latest_todo,
 )

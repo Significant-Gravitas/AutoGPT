@@ -15,6 +15,10 @@ from pydantic import BaseModel, Field
 
 from backend.copilot.model import ChatMessage
 
+# Tool answers that ask the user to sign in or connect an account first: the
+# call did nothing yet.
+SIGN_IN_TYPES = frozenset({"need_login", "setup_requirements"})
+
 
 class ToolCall(BaseModel):
     """One tool call from an assistant row, with its saved answer."""
