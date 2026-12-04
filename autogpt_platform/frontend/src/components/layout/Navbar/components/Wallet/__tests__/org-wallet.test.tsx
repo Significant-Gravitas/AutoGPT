@@ -1,11 +1,14 @@
+import { getGetTrialsGetTrialStatusMockHandler200 } from "@/app/api/__generated__/endpoints/trials/trials.msw";
 import type { UserOnboarding } from "@/lib/autogpt-server-api";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { useOrgTeamStore } from "@/services/org-team/store";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Wallet } from "../Wallet";
 
@@ -83,6 +86,26 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => ({ isPaymentEnabled: true, isResolved: true }),
 }));
+
+// The wallet asks for credits once it knows who is signed in, and asks
+// whether they are on a trial: here, never.
+beforeEach(() => {
+  useAuthStore.setState({ user: { id: "user-a" } as User });
+  server.use(
+    getGetTrialsGetTrialStatusMockHandler200({
+      eligible: false,
+      offer: null,
+      status: null,
+      active: false,
+      converted: false,
+      payment_due: null,
+    }),
+  );
+});
+
+afterEach(() => {
+  useAuthStore.setState({ user: null });
+});
 
 function seedActiveOrg(org: typeof TEAM_ORG) {
   useOrgTeamStore.setState({
