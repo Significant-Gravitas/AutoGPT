@@ -78,6 +78,7 @@ import backend.api.features.store.model
 import backend.api.features.store.routes
 import backend.api.features.store.skill_routes
 import backend.api.features.subscription_activation_routes as subscription_activation_routes
+import backend.api.features.tasks.routes as tasks_routes
 import backend.api.features.subscription_trial_routes as subscription_trial_routes
 import backend.api.features.transfers.routes as transfer_routes
 import backend.api.features.user.routes as user_routes
@@ -549,6 +550,7 @@ app.include_router(
     skill_learning_routes.router, tags=["v2", "skill-learning"], prefix="/api"
 )
 app.include_router(home_routes.router, prefix="/api")
+app.include_router(tasks_routes.router, prefix="/api")
 app.include_router(feature_flags_routes.router, prefix="/api")
 app.include_router(platform_config_routes.router, prefix="/api")
 app.include_router(anthropic_relay_routes.router, prefix="/api")

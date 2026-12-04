@@ -1,0 +1,213 @@
+"""The answer to the one next step a finished task offered.
+
+Yes with a cadence sets it up as a repeat: a routine for the same Expert,
+switched on and pinned to this chat, and a new scheduled task tied to it. Yes
+without one starts the step now: the step's prompt goes to the same chat as
+the customer's message (a normal chat turn) and a new starter task records
+it. No records the answer. The answer is claimed once on the task (a
+versioned write), so a double click starts one thing; when starting it fails,
+the claim is given back and the step is offered again.
+"""
+
+import logging
+import uuid
+
+from autogpt_libs.auth.models import RequestContext
+from fastapi import HTTPException
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
+from pydantic import BaseModel
+
+from backend.api.features.experts import experts_db
+from backend.copilot import db as chat_db
+from backend.data import expert_tasks
+from backend.data.expert_task_models import (
+    ExpertTask,
+    ExpertTaskChanges,
+    ExpertTaskDraft,
+    ExpertTaskEventDraft,
+    ExpertTaskLinkDraft,
+    ExpertTaskNextStep,
+)
+from backend.util.exceptions import RoutineNotFoundError
+
+from .actions import TaskWrite, own_task, write_task
+from .chat_send import send_to_chat
+
+logger = logging.getLogger(__name__)
+
+NEXT_REF_PREFIX = "next:"
+# The step's message id is derived from the task, so a resend is the same row.
+_MESSAGE_IDS = uuid.UUID("5d1f0e3a-8a49-4c35-9a4c-6b8f8e0f2a11")
+
+
+class NextStepResult(BaseModel):
+    task: ExpertTask
+    next_task: ExpertTask | None = None
+    routine_id: str | None = None
+    turn_started: bool = False
+
+
+async def answer_next_step(
+    user_id: str, task_id: str, *, accept: bool, ctx: RequestContext
+) -> NextStepResult:
+    task = await own_task(user_id, task_id)
+    step = task.next_step
+    if step is None:
+        raise HTTPException(status_code=409, detail="This task offered no next step.")
+    task, claimed = await _claim(user_id, task_id, "accepted" if accept else "declined")
+    if not claimed:
+        return await _already_answered(user_id, task, accept)
+    if not accept:
+        return NextStepResult(task=task)
+    if step.cron:
+        return await _released_on_failure(user_id, task, _repeat(user_id, task, step))
+    return await _start_now(user_id, task, step, ctx)
+
+
+async def _claim(user_id: str, task_id: str, state: str) -> tuple[ExpertTask, bool]:
+    """Record the answer if the step is still offered; whether this call did."""
+    claimed = [False]
+
+    def answer(task: ExpertTask):
+        step = task.next_step
+        claimed[0] = step is not None and step.state == "offered"
+        if step is None or not claimed[0]:
+            return None
+        kind = "next_step_accepted" if state == "accepted" else "next_step_declined"
+        return (
+            ExpertTaskChanges(next_step=step.model_copy(update={"state": state})),
+            [ExpertTaskEventDraft(kind=kind, data={"repeats": step.cron is not None})],
+        )
+
+    task = await write_task(user_id, task_id, answer)
+    return task, claimed[0]
+
+
+async def _already_answered(
+    user_id: str, task: ExpertTask, accept: bool
+) -> NextStepResult:
+    """A second click with the same answer gets what the first one started."""
+    state = task.next_step.state if task.next_step else None
+    if state != ("accepted" if accept else "declined"):
+        raise HTTPException(status_code=409, detail="This step was already answered.")
+    if not accept:
+        return NextStepResult(task=task)
+    ref = f"{NEXT_REF_PREFIX}{task.id}"
+    started = await expert_tasks.list_chat_tasks(task.session_id, user_id)
+    next_task = next((t for t in started if t.origin_ref == ref), None)
+    return NextStepResult(task=task, next_task=next_task)
+
+
+async def _repeat(
+    user_id: str, task: ExpertTask, step: ExpertTaskNextStep
+) -> NextStepResult:
+    """A routine for the same Expert, on and pinned to this chat, and a
+    scheduled task tied to it."""
+    try:
+        routine = await experts_db.create_routine(
+            user_id,
+            task.expert_id,
+            title=step.title,
+            prompt=step.prompt,
+            crons=[step.cron or ""],
+            session_mode="PINNED",
+            session_id=task.session_id,
+        )
+        routine = await experts_db.enable_routine(
+            user_id,
+            task.expert_id,
+            routine.id,
+            session_mode="PINNED",
+            pinned_session_id=task.session_id,
+        )
+    except RoutineNotFoundError as exc:
+        raise HTTPException(
+            status_code=409, detail="That Expert is no longer on the team."
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    next_task = await expert_tasks.create_expert_task(
+        _next_draft(task, step, ExpertTaskOrigin.SCHEDULE, ExpertTaskStatus.SCHEDULED)
+    )
+    await expert_tasks.link_task(
+        next_task.id, user_id, ExpertTaskLinkDraft(kind="routine", ref_id=routine.id)
+    )
+    return NextStepResult(task=task, next_task=next_task, routine_id=routine.id)
+
+
+async def _start_now(
+    user_id: str, task: ExpertTask, step: ExpertTaskNextStep, ctx: RequestContext
+) -> NextStepResult:
+    message_id = str(uuid.uuid5(_MESSAGE_IDS, f"next-step:{task.id}"))
+    await _released_on_failure(
+        user_id,
+        task,
+        send_to_chat(
+            user_id=user_id,
+            session_id=task.session_id,
+            message=step.prompt,
+            message_id=message_id,
+            ctx=ctx,
+        ),
+    )
+    draft = _next_draft(task, step, ExpertTaskOrigin.STARTER, ExpertTaskStatus.WORKING)
+    draft.start_message_id = message_id
+    draft.start_sequence = await _sequence_of(task.session_id, message_id)
+    try:
+        next_task = await expert_tasks.create_expert_task(draft)
+    except Exception:
+        # The step is on its way in the chat; the keeper still sees its work.
+        logger.exception(f"Task {task.id[:8]}: the next step's task was not saved")
+        next_task = None
+    return NextStepResult(task=task, next_task=next_task, turn_started=True)
+
+
+async def _released_on_failure(user_id: str, task: ExpertTask, work):
+    """Run *work*; when it fails, offer the step again and re-raise."""
+    try:
+        return await work
+    except BaseException:
+        await _release(user_id, task.id)
+        raise
+
+
+async def _release(user_id: str, task_id: str) -> None:
+    def offer_again(task: ExpertTask):
+        step = task.next_step
+        if step is None or step.state != "accepted":
+            return None
+        return ExpertTaskChanges(next_step=step.model_copy(update={"state": "offered"})), []
+
+    release: TaskWrite = offer_again
+    try:
+        await write_task(user_id, task_id, release)
+    except Exception:
+        logger.warning(f"Task {task_id[:8]}: could not offer the next step again")
+
+
+def _next_draft(
+    task: ExpertTask,
+    step: ExpertTaskNextStep,
+    origin: ExpertTaskOrigin,
+    status: ExpertTaskStatus,
+) -> ExpertTaskDraft:
+    return ExpertTaskDraft(
+        user_id=task.user_id,
+        session_id=task.session_id,
+        origin=origin,
+        origin_ref=f"{NEXT_REF_PREFIX}{task.id}",
+        title=step.title,
+        expert_id=task.expert_id,
+        status=status,
+        # The keeper reads this chat on from where the finished task stopped.
+        last_sequence=task.last_sequence,
+    )
+
+
+async def _sequence_of(session_id: str, message_id: str) -> int | None:
+    """The saved message's place in the chat; None while it waits for a turn."""
+    try:
+        rows = await chat_db.get_chat_messages_by_ids(session_id, [message_id])
+    except Exception:
+        return None
+    return rows[0].sequence if rows else None
