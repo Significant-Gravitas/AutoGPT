@@ -26,6 +26,23 @@ def _no_bans(mocker):
 
 
 @pytest.fixture(autouse=True)
+def _tasks_off(mocker):
+    """Tasks are off in every turn unless a test says so. Without this each
+    turn asks for the user's stored test arm through a DatabaseManager these
+    tests don't run, and waits out the read's time limit. The switch itself is
+    tested in ``tasks/gating_test.py``."""
+    for module in (
+        "backend.copilot.sdk.service",
+        "backend.copilot.baseline.service",
+        "backend.copilot.tools.handoff_to_expert",
+        "backend.copilot.tasks.keeper",
+    ):
+        mocker.patch(
+            f"{module}.tasks_enabled", new=mocker.AsyncMock(return_value=False)
+        )
+
+
+@pytest.fixture(autouse=True)
 def _no_cli_prelaunch(mocker):
     """No turn spawns a real CLI ahead of its query unless a test says so: a
     mocked ``ClaudeSDKClient`` would take the process and never stop it.

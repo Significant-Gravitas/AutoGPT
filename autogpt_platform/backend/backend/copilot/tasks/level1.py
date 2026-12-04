@@ -1,0 +1,240 @@
+"""Level 1 of the keeper: a task's status from saved facts, no model.
+
+Rules, first match wins (DESIGN section 4):
+
+1. the chat was archived (expert reset) -> CANCELLED;
+2. an approval of the task waits, a question is open, or a sign-in is asked
+   for -> NEEDS_YOU;
+3. an approved action "may have run" -> NEEDS_YOU, never DONE by a guess;
+4. the turn failed (not a Stop), or an approved action failed -> STUCK, and
+   the step in progress is marked failed;
+5. the turn paused for budget -> NEEDS_YOU, naming the pause;
+6. a linked routine or follow-up is still set to run -> SCHEDULED;
+7. every step done and nothing open or scheduled -> DONE;
+8. otherwise WORKING ("is it finished?" is level 2's to answer).
+
+With nothing new in the chat, nothing changes: a second run of the same turn
+writes nothing. Steps take the Expert's to-do ticks forward only.
+"""
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any
+
+from prisma.enums import ExpertTaskStatus
+from pydantic import BaseModel, Field
+
+from backend.copilot.tasks.facts import HeldAnswer, RowFacts, TaskFacts
+from backend.copilot.tasks.signals import merge_steps
+from backend.data.expert_task_models import (
+    ExpertTaskChanges,
+    ExpertTaskEventDraft,
+    ExpertTaskEventKind,
+    ExpertTaskResult,
+    ExpertTaskStep,
+)
+
+S = ExpertTaskStatus
+PAUSED = "Paused. Pick it up in chat."
+QUESTION = "Your answer"
+SIGN_IN = "You to connect an account"
+# The event a status writes besides ``status_changed``.
+_ENTERED: dict[ExpertTaskStatus, ExpertTaskEventKind] = {
+    S.NEEDS_YOU: "needs_you",
+    S.DONE: "finished",
+    S.STUCK: "stuck",
+    S.CANCELLED: "cancelled",
+}
+_CLOSED = frozenset({S.DONE, S.CANCELLED})
+
+
+class Level1Decision(BaseModel):
+    """What the facts make of the task."""
+
+    status: ExpertTaskStatus
+    reason: str
+    waiting_on: str | None = None
+    steps: list[ExpertTaskStep]
+    result: ExpertTaskResult | None = None
+    answered: list[HeldAnswer] = Field(default_factory=list)
+
+
+class LinkState(BaseModel):
+    """An approval link's new state, from an answer that reached the chat."""
+
+    review_id: str
+    tool_call_id: str
+    state: str
+
+
+def derive(facts: TaskFacts) -> Level1Decision | None:
+    """The task as the facts have it; None when nothing new happened."""
+    if facts.archived:
+        return Level1Decision(
+            status=S.CANCELLED, reason="archived", steps=facts.steps, result=facts.result
+        )
+    rows = facts.rows
+    if not rows.fresh:
+        return None
+    steps = (
+        merge_steps(facts.steps, rows.latest_todo)
+        if rows.latest_todo is not None
+        else list(facts.steps)
+    )
+    status, reason, waiting_on = _status(facts, steps)
+    if status == S.STUCK:
+        steps = [
+            step.model_copy(update={"state": "failed"}) if step.state == "doing" else step
+            for step in steps
+        ]
+    return Level1Decision(
+        status=status,
+        reason=reason,
+        waiting_on=waiting_on,
+        steps=steps,
+        result=_result(facts.result, rows),
+        answered=rows.held,
+    )
+
+
+def task_changes(
+    facts: TaskFacts,
+    decision: Level1Decision,
+    *,
+    turn_id: str | None,
+    last_sequence: int,
+    now: datetime,
+) -> tuple[ExpertTaskChanges, list[ExpertTaskEventDraft]]:
+    """The one write *decision* makes on the task, and its events."""
+    fields: dict[str, Any] = {"last_sequence": last_sequence, "last_turn_at": now}
+    clear: set[str] = set()
+    events = _status_events(facts, decision, fields, turn_id, now)
+    if decision.waiting_on != facts.waiting_on:
+        if decision.waiting_on:
+            fields["waiting_on"] = decision.waiting_on
+        else:
+            clear.add("waiting_on")
+    if decision.steps != facts.steps:
+        fields["steps"] = decision.steps
+        done = sum(step.state == "done" for step in decision.steps)
+        events.append(
+            _event("step_changed", turn_id, done=done, total=len(decision.steps))
+        )
+    if decision.result != facts.result:
+        fields["result"] = decision.result
+    events += [
+        _event("answered", turn_id, outcome=a.outcome, tool=a.tool_name)
+        for a in decision.answered
+    ]
+    if events:
+        events.append(
+            ExpertTaskEventDraft(
+                kind="keeper_decision",
+                level=1,
+                turn_id=turn_id,
+                data={"status": decision.status.value, "reason": decision.reason},
+            )
+        )
+    return ExpertTaskChanges.model_validate(fields | {"clear": clear}), events
+
+
+def link_states(decision: Level1Decision) -> list[LinkState]:
+    return [
+        LinkState(
+            review_id=a.review_id, tool_call_id=a.tool_call_id, state=_link_state(a)
+        )
+        for a in decision.answered
+        if a.review_id
+    ]
+
+
+def _status(
+    facts: TaskFacts, steps: Sequence[ExpertTaskStep]
+) -> tuple[ExpertTaskStatus, str, str | None]:
+    held = facts.rows.held
+    unconfirmed = sum(a.outcome == "unknown" for a in held)
+    failed = any(_link_state(a) == "failed" for a in held)
+    if facts.waiting_approvals:
+        n = facts.waiting_approvals
+        return S.NEEDS_YOU, "approval", f"Your OK on {n} action{'s' * (n != 1)}"
+    if facts.question_open:
+        return S.NEEDS_YOU, "question", QUESTION
+    if facts.rows.sign_in_needed:
+        return S.NEEDS_YOU, "sign_in", SIGN_IN
+    if unconfirmed:
+        return S.NEEDS_YOU, "unconfirmed", f"Can't confirm {unconfirmed}. Please check."
+    if facts.outcome == "failed" or failed:
+        return S.STUCK, "failed", None
+    if facts.paused:
+        return S.NEEDS_YOU, "paused", facts.rows.pause or PAUSED
+    if facts.scheduled:
+        return S.SCHEDULED, "scheduled", None
+    if steps and all(step.state == "done" for step in steps):
+        return S.DONE, "all_steps_done", None
+    return S.WORKING, "working", None
+
+
+def _status_events(
+    facts: TaskFacts,
+    decision: Level1Decision,
+    fields: dict[str, Any],
+    turn_id: str | None,
+    now: datetime,
+) -> list[ExpertTaskEventDraft]:
+    if decision.status == facts.status:
+        return []
+    fields["status"] = decision.status
+    if decision.status in _CLOSED:
+        fields["finished_at"] = now
+    events = [
+        _event(
+            "status_changed",
+            turn_id,
+            **{
+                "from": facts.status.value,
+                "to": decision.status.value,
+                "reason": decision.reason,
+            },
+        )
+    ]
+    entered = _ENTERED.get(decision.status)
+    if entered is not None:
+        events.append(_event(entered, turn_id, waiting_on=decision.waiting_on))
+    return events
+
+
+def _result(
+    before: ExpertTaskResult | None, rows: RowFacts
+) -> ExpertTaskResult | None:
+    if not rows.held and not rows.files:
+        return before
+    result = (before or ExpertTaskResult()).model_copy(deep=True)
+    for answer in rows.held:
+        state = _link_state(answer)
+        if state == "approved":
+            result.sent += 1
+        elif state == "failed":
+            result.failed += 1
+        elif state == "rejected":
+            result.not_sent += 1
+        elif state == "unknown":
+            result.unconfirmed += 1
+    known = {file.id for file in result.files}
+    result.files += [file for file in rows.files if file.id not in known]
+    return result
+
+
+def _link_state(answer: HeldAnswer) -> str:
+    if answer.outcome == "approved" and answer.succeeded is False:
+        return "failed"
+    return answer.outcome
+
+
+def _event(
+    kind: ExpertTaskEventKind, turn_id: str | None, **data: Any
+) -> ExpertTaskEventDraft:
+    return ExpertTaskEventDraft(
+        kind=kind,
+        turn_id=turn_id,
+        data={key: value for key, value in data.items() if value is not None},
+    )
