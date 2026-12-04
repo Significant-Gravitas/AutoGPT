@@ -19,6 +19,7 @@ from backend.copilot.trial_cost_context import get_trial_cost_context
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("use_sdk", [True, False])
+@pytest.mark.usefixtures("live_workspace_leases")
 async def test_delayed_trial_cost_and_later_paid_turn_are_separate(use_sdk):
     trial = SimpleNamespace(id="trial-1", active=True, consumed_at=True)
     store = MagicMock()

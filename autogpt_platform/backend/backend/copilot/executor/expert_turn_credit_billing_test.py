@@ -60,7 +60,7 @@ WAITS = [
 ]
 
 
-pytestmark = pytest.mark.usefixtures("own_ledger_holds")
+pytestmark = pytest.mark.usefixtures("own_ledger_holds", "live_workspace_leases")
 
 
 class _Balance:
@@ -158,12 +158,15 @@ async def _run_block_turn(
         expert_id="expert-1",
     )
     session.session_id = "sess-1"
+    # Queued in the chat's workspace, which the executor checks it against.
     entry = CoPilotExecutionEntry(
         session_id="sess-1",
         turn_id="turn-1",
         user_id="user-1",
         message="Run the weekly report",
         tool_name=AUTOPILOT_BLOCK_TOOL_NAME,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
     )
     refused = None
     with ExitStack() as stack:

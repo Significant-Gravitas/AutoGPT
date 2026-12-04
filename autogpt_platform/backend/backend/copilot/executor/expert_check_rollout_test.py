@@ -572,6 +572,8 @@ async def _run_turn(
             user_id=user_id, generation=None, trial_id=None, ready=True
         )
     )
+    session = _session()
+    # Queued in the chat's workspace, which the executor checks it against.
     entry = CoPilotExecutionEntry(
         session_id="sess-1",
         turn_id="turn-1",
@@ -579,8 +581,9 @@ async def _run_turn(
         message="hi",
         is_user_message=True,
         request_arrival_at=0.0,
+        organization_id=session.organization_id,
+        team_id=session.team_id,
     )
-    session = _session()
     async with _serving(release, roster, monkeypatch) as answered:
         with ExitStack() as stack:
             for target, patch_args in (
@@ -623,6 +626,7 @@ async def _run_turn(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("live_workspace_leases")
 async def test_an_expert_turn_on_a_previous_release_manager_starts_at_once(
     monkeypatch: pytest.MonkeyPatch, fake_clock: _FakeClock
 ):
@@ -637,6 +641,7 @@ async def test_an_expert_turn_on_a_previous_release_manager_starts_at_once(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("live_workspace_leases")
 async def test_an_archived_experts_turn_on_a_previous_release_manager_is_refused(
     monkeypatch: pytest.MonkeyPatch, fake_clock: _FakeClock
 ):

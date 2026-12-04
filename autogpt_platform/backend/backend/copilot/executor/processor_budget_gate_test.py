@@ -39,7 +39,7 @@ PAUSE = TurnPause(
 )
 
 
-pytestmark = pytest.mark.usefixtures("own_ledger_holds")
+pytestmark = pytest.mark.usefixtures("own_ledger_holds", "live_workspace_leases")
 
 
 @pytest.fixture(autouse=True)
@@ -113,8 +113,14 @@ def _entry(**update) -> CoPilotExecutionEntry:
     return entry.model_copy(update=update)
 
 
-def _session(*messages: ChatMessage) -> ChatSession:
-    session = ChatSession.new("user-1", dry_run=False)
+def _session(
+    *messages: ChatMessage,
+    organization_id: str | None = None,
+    team_id: str | None = None,
+) -> ChatSession:
+    session = ChatSession.new(
+        "user-1", dry_run=False, organization_id=organization_id, team_id=team_id
+    )
     session.session_id = "sess-1"
     session.messages = list(messages)
     return session
@@ -311,7 +317,8 @@ async def test_an_organizations_block_turn_is_charged_to_the_organization(
     credits, windows
 ):
     credits.get_org_credits.return_value = 300
-    turn = _Turn(_session())
+    # The chat is the organization's, so its turn is queued there.
+    turn = _Turn(_session(organization_id="org-1", team_id="team-1"))
     turn.stream = MagicMock(return_value=_SpendingStream(cost_usd=0.1234))
 
     await turn.run(
