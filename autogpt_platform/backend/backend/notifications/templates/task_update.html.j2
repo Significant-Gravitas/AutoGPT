@@ -1,0 +1,52 @@
+{%- import "_email_ui.j2" as ui with context -%}
+{%- import "_task_update_copy.j2" as copy with context -%}
+{%- set first = tasks[0] -%}
+<!doctype html>
+<html lang="en" xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<head>{{ ui.head_block(subject) }}</head>
+{{ ui.body_open() }}
+{{ ui.preheader(preheader) }}
+{{ ui.page_open() }}
+{{ ui.masthead() }}
+{{ ui.hero_otto() }}
+{{ ui.sheet_open() }}
+{% if copy.needs_count %}
+{% call ui.eyebrow(tone='needs_you') %}NEEDS YOU{% endcall %}
+{% else %}
+{% call ui.eyebrow(tone='confirmed') %}READY{% endcall %}
+{% endif %}
+{% call ui.headline() %}{{ subject }}{% endcall %}
+{% if copy.single %}
+{% call ui.para() %}Hi {{ first_name | default('there', true) }}, {{ copy.line(first) }}{% endcall %}
+{% if first.kind == 'needs_you' and first.waiting_on %}
+{{ ui.note_card(copy.needs_label(first), first.waiting_on, tone='amber') }}
+{% elif first.summary %}
+{{ ui.note_card('The result', first.summary) }}
+{% endif %}
+{% if copy.files_line(first) %}{% call ui.para() %}{{ copy.files_line(first) }}{% endcall %}{% endif %}
+{{ ui.cta(copy.action(first), first.url) }}
+{% else %}
+{% call ui.para() %}Hi {{ first_name | default('there', true) }}, {{ copy.intro_line() }}{% endcall %}
+        <tr><td style="padding:18px 0 0;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#FFFFFF">
+            {%- for t in tasks %}
+            <tr>
+              <td width="26" valign="top" style="font-family:{{ ui.MONO }}; font-size:13px; line-height:22px; font-weight:bold; color:#6144DF; padding-bottom:{{ '0' if loop.last else '16px' }};">{{ loop.index }}</td>
+              <td valign="top" style="font-size:14px; line-height:22px; color:#2D2A3E; padding-bottom:{{ '0' if loop.last else '16px' }}; overflow-wrap:anywhere;">
+                <strong style="color:#171925;">{{ copy.heading(t) }}</strong>
+                {%- if copy.detail(t) %}<div>{{ copy.detail(t) }}</div>{% endif %}
+                <div><a href="{{ t.url }}" style="color:#6144DF; font-weight:600; text-decoration:underline;">{{ copy.action(t) }}</a></div>
+              </td>
+            </tr>
+            {%- endfor %}
+          </table>
+        </td></tr>
+{% if copy.more_line() %}{% call ui.para(size=14, lh=21) %}{{ copy.more_line() }}{% endcall %}{% endif %}
+{{ ui.cta('Open Home', urls.chat) }}
+{% endif %}
+{{ ui.close_row(copy.footer_line(), copy.footer_link(), urls.settings) }}
+{{ ui.sheet_close() }}
+{{ ui.page_close() }}
+{{ ui.product_footer('This is a product notification for the AutoGPT account for ' ~ user_email ~ '.', urls.unsubscribe) }}
+</td></tr></table>
+</body></html>

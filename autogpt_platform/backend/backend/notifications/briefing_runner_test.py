@@ -300,6 +300,20 @@ async def test_each_kind_routes_to_its_own_work():
 
 
 @pytest.mark.asyncio
+async def test_task_email_work_sends_for_its_account_as_of_the_pass():
+    with patch.object(
+        briefing_runner, "claim_once", AsyncMock(return_value=True)
+    ), patch.object(
+        briefing_runner.task_update_runner, "send_task_update", AsyncMock()
+    ) as send:
+        await briefing_runner.run_pass_work(
+            PassWorkEvent(kind=PassWorkKind.TASK_UPDATE, user_id="u", scheduled_for=NOW)
+        )
+
+    send.assert_awaited_once_with("u", NOW)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("queued", [True, False])
 async def test_alerts_are_marked_sent_only_after_queue_success(queued: bool):
     user = _user()

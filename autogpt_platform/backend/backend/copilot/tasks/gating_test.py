@@ -33,6 +33,12 @@ def test_flag_defined(mocker):
     )
 
 
+@pytest.fixture(autouse=True)
+def posthog_configured(mocker):
+    """PostHog has a key unless a test says otherwise."""
+    return mocker.patch.object(gating, "flags_configured", return_value=True)
+
+
 def _flag(mocker, enabled: bool | Exception) -> AsyncMock:
     read = (
         AsyncMock(side_effect=enabled)
@@ -212,3 +218,68 @@ async def test_a_failing_task_hook_never_raises(mocker):
     hook = AsyncMock(side_effect=RuntimeError("database down"))
 
     assert await gating.run_task_hook(USER, hook, default=None) is None
+
+
+@pytest.mark.parametrize(
+    "defined, may_be_on",
+    [
+        (frozenset(), False),
+        (frozenset({"another-flag"}), False),
+        (frozenset({"expert-tasks"}), True),
+        (frozenset({Experiment.EXPERT_TASKS.value}), True),
+        (None, True),
+    ],
+)
+def test_tasks_may_be_on_for_someone_only_while_either_flag_may_exist(
+    test_flag_defined, defined, may_be_on
+):
+    """A job over every account asks this first, so with neither flag in
+    PostHog it spends no query."""
+    test_flag_defined.return_value = defined
+
+    assert gating.tasks_may_be_on() is may_be_on
+
+
+def test_the_dev_override_means_tasks_may_be_on(monkeypatch, test_flag_defined):
+    test_flag_defined.return_value = frozenset()
+    monkeypatch.setenv("FORCE_FLAG_EXPERT_TASKS", "true")
+
+    assert gating.tasks_may_be_on() is True
+
+
+def test_tasks_may_be_on_when_the_flags_cannot_be_listed(test_flag_defined):
+    test_flag_defined.side_effect = RuntimeError("PostHog is down")
+
+    assert gating.tasks_may_be_on() is True
+
+
+def test_with_no_posthog_key_tasks_are_on_for_nobody(
+    test_flag_defined, posthog_configured
+):
+    """Self-hosted and local stacks have no PostHog key: no flag can be on and
+    nobody can be enrolled, so the pass over every account spends no query."""
+    posthog_configured.return_value = False
+    test_flag_defined.return_value = None
+
+    assert gating.tasks_may_be_on() is False
+
+
+async def test_with_no_posthog_key_no_arm_is_read(
+    mocker, test_flag_defined, posthog_configured
+):
+    posthog_configured.return_value = False
+    test_flag_defined.return_value = None
+    _flag(mocker, False)
+    read = _stored_arm(mocker, "on")
+
+    assert await gating.tasks_enabled(USER) is False
+    read.assert_not_awaited()
+
+
+def test_with_no_posthog_key_the_dev_override_still_turns_tasks_on(
+    monkeypatch, posthog_configured
+):
+    posthog_configured.return_value = False
+    monkeypatch.setenv("FORCE_FLAG_EXPERT_TASKS", "true")
+
+    assert gating.tasks_may_be_on() is True

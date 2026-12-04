@@ -7,10 +7,14 @@ An assistant row carries its tool calls as ``{"id", "type": "function",
 """
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from prisma.models import ChatMessage as PrismaChatMessage
+
 from backend.copilot.model import ChatMessage
+from backend.util.json import SafeJson
 
 BASE_TIME = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
 # A turn's end after every row these fixtures save: the keeper reads them all.
@@ -122,3 +126,21 @@ def held_result(
         f'<held_call_result tool="{tool_name}">ok</held_call_result>',
         held_call=held,
     )
+
+
+async def save_rows(session_id: str, rows: Sequence[ChatMessage]) -> None:
+    """Save *rows* to the chat as the engines save them."""
+    for row in rows:
+        await PrismaChatMessage.prisma().create(
+            data={
+                "id": f"{session_id}:{row.id}",
+                "sessionId": session_id,
+                "role": row.role,
+                "content": row.content,
+                "toolCallId": row.tool_call_id,
+                "sequence": row.sequence or 0,
+                "createdAt": row.created_at or BASE_TIME,
+                **({"toolCalls": SafeJson(row.tool_calls)} if row.tool_calls else {}),
+                **({"metadata": SafeJson(row.metadata)} if row.metadata else {}),
+            }
+        )

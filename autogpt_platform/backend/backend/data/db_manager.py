@@ -258,6 +258,7 @@ from backend.data.workspace_skill import (
     publish_workspace_skill_file,
     skill_root_has_room,
 )
+from backend.notifications import review_alerts
 from backend.notifications.trial import send_trial_last_calls
 from backend.platform_linking import db as platform_linking_db
 from backend.util.service import (
@@ -637,6 +638,14 @@ class DatabaseManager(AppService):
     update_task_link_state = _(expert_tasks_data.update_task_link_state)
     list_task_links = _(expert_tasks_data.list_task_links)
     find_task_by_link = _(expert_tasks_data.find_task_by_link)
+    # Otto's task email: the notification service keeps no Prisma connection.
+    list_task_email_users = _(expert_tasks_data.list_task_email_users)
+    list_due_task_emails = _(expert_tasks_data.list_due_task_emails)
+    record_task_emails_sent = _(expert_tasks_data.record_task_emails_sent)
+    sent_chat_message_since = _(expert_tasks_data.sent_chat_message_since)
+    # Before an alert email: a chat review alert leaves out task-held approvals,
+    # and says when to hold it back for the keeper.
+    sync_chat_review_alert = _(review_alerts.sync_chat_review_alert)
 
     # ============ Feedback Prompts ============ #
     claim_feedback_prompt = _(claim_feedback_prompt)
@@ -1287,6 +1296,11 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_task_link_state = d.update_task_link_state
     list_task_links = d.list_task_links
     find_task_by_link = d.find_task_by_link
+    list_task_email_users = d.list_task_email_users
+    list_due_task_emails = d.list_due_task_emails
+    record_task_emails_sent = d.record_task_emails_sent
+    sent_chat_message_since = d.sent_chat_message_since
+    sync_chat_review_alert = d.sync_chat_review_alert
 
     # ============ Feedback Prompts ============ #
     claim_feedback_prompt = d.claim_feedback_prompt

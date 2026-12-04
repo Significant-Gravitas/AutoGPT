@@ -1,0 +1,154 @@
+"""Otto's task email as the person reads it, in HTML and plain text."""
+
+import re
+
+import pytest
+from prisma.enums import NotificationType
+
+from backend.data.notifications import TaskUpdateData, TaskUpdateItem
+from backend.notifications.design_system_fixtures import URLS, scenarios
+from backend.notifications.renderer import RenderedEmail, render
+
+TASK_SCENARIOS = [
+    s for s in scenarios() if s.notification_type == NotificationType.TASK_UPDATE
+]
+
+
+def _render(data: TaskUpdateData) -> RenderedEmail:
+    return render(
+        NotificationType.TASK_UPDATE, data, "sam@example.com", URLS, first_name="Sam"
+    )
+
+
+def _task(**fields: object) -> TaskUpdateItem:
+    return TaskUpdateItem.model_validate(
+        {
+            "kind": "needs_you",
+            "title": "Quote follow-ups",
+            "expert": "Max",
+            "url": "https://platform.example/copilot?sessionId=c1#task-t1",
+            **fields,
+        }
+    )
+
+
+def test_the_three_preview_scenarios_are_there():
+    assert [s.name for s in TASK_SCENARIOS] == [
+        "task-update-needs-you",
+        "task-update-ready-with-file",
+        "task-update-three-at-once",
+    ]
+
+
+@pytest.mark.parametrize("scenario", TASK_SCENARIOS, ids=lambda s: s.name)
+def test_every_task_links_to_its_card_and_the_footer_is_ottos(scenario):
+    email = render(scenario.notification_type, scenario.data, "sam@example.com", URLS)
+
+    for body in (email.html, email.text):
+        for task in scenario.data.model_dump()["tasks"]:
+            assert task["url"] in body
+            assert re.search(r"#task-[\w-]+$", task["url"])
+        assert "I only write when something needs you or is ready." in body
+        assert "Change what I send" in body
+        assert URLS.settings in body
+        assert not re.search(r"\bjobs?\b|\bgraphs?\b|\bagents?\b", body, re.I)
+
+
+def test_one_task_that_needs_you_names_the_expert_and_what_they_wait_on():
+    email = _render(TaskUpdateData(tasks=[_task(waiting_on="Your OK on the email")]))
+
+    assert email.subject == "Max needs you: Quote follow-ups"
+    assert email.preheader == "Waiting on: Your OK on the email"
+    for body in (email.html, email.text):
+        assert "Max needs you to carry on with “Quote follow-ups”." in body
+        assert "Your OK on the email" in body
+        assert "See what Max needs" in body
+
+
+def test_ottos_own_task_is_in_the_first_person():
+    email = _render(
+        TaskUpdateData(
+            tasks=[
+                _task(expert=None, title="Monthly invoices"),
+                _task(kind="ready", expert=None, title="Plan the offsite"),
+            ]
+        )
+    )
+
+    for body in (email.html, email.text):
+        assert "I need you: Monthly invoices" in body
+        assert "See what I need" in body
+        assert "Ready from me: Plan the offsite" in body
+
+
+def test_a_finished_task_says_the_result_is_ready_and_lists_its_files():
+    email = _render(
+        TaskUpdateData(
+            tasks=[
+                _task(
+                    kind="ready",
+                    summary="Three subject lines to pick from.",
+                    files=["a.docx", "b.csv", "c.png"],
+                    more_files=2,
+                )
+            ]
+        )
+    )
+
+    assert email.subject == "Your result is ready: Quote follow-ups"
+    for body in (email.html, email.text):
+        assert "Max finished “Quote follow-ups”." in body
+        assert "It comes with 5 files: a.docx, b.csv, c.png and 2 more." in body
+        assert "See the result" in body
+
+
+def test_several_tasks_count_what_is_not_listed_and_open_home():
+    email = _render(
+        TaskUpdateData(
+            tasks=[_task(), _task(kind="ready", title="December newsletter")],
+            more_needs_you=1,
+            more_ready=2,
+        )
+    )
+
+    assert email.subject == "2 tasks need you and 3 results are ready"
+    for body in (email.html, email.text):
+        assert "And 3 more on Home." in body
+        assert "Open Home" in body
+        assert URLS.chat in body
+    html_order = [email.html.index("Quote follow-ups"), email.html.index("December")]
+    assert html_order == sorted(html_order)
+
+
+def test_words_from_the_record_are_escaped():
+    email = _render(TaskUpdateData(tasks=[_task(title="<b>Plan</b> & go")]))
+
+    assert "<b>Plan</b>" not in email.html
+    assert "&lt;b&gt;Plan&lt;/b&gt; &amp; go" in email.html
+    assert email.subject == "Max needs you: <b>Plan</b> & go"
+
+
+@pytest.mark.parametrize(
+    "kinds, intro",
+    [
+        (
+            ["needs_you", "ready"],
+            "Hi Sam, here's what needs you and what's ready, most urgent first:",
+        ),
+        (
+            ["needs_you", "needs_you"],
+            "Hi Sam, here's what needs you, most urgent first:",
+        ),
+        (["ready", "ready"], "Hi Sam, here's what's ready:"),
+    ],
+)
+def test_several_tasks_are_introduced_by_what_they_are(kinds, intro):
+    email = _render(
+        TaskUpdateData(
+            tasks=[_task(kind=kind, title=f"T{i}") for i, kind in enumerate(kinds)]
+        )
+    )
+
+    assert intro in email.text
+    assert intro in email.html
+    assert "in this order" not in email.text

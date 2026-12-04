@@ -1,11 +1,12 @@
 """The saved facts level 1 decides a task's status from.
 
 Two kinds: what this run's new rows say (``row_facts``, pure: to-do ticks,
-answered approvals, files written, a sign-in asked for, a pause), and what is
-stored elsewhere right now (``gather_facts``: approvals still waiting, the open
-question, whether the linked routine or follow-up is still set to run, the
-chat archived). Row facts only cover rows after the task's ``lastSequence``,
-so a run that fires twice sees nothing new the second time.
+answered approvals, cards parked, files written, a question or a sign-in
+asked for, a pause), and what is stored elsewhere right now
+(``gather_facts``: approvals still waiting, the open question, whether the
+linked routine or follow-up is still set to run, the chat archived). Row
+facts only cover rows after the task's ``lastSequence``, so a run that fires
+twice sees nothing new the second time.
 """
 
 import logging
@@ -18,8 +19,10 @@ from pydantic import BaseModel, Field
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks.rows import SIGN_IN_TYPES, ToolCall, tool_calls
 from backend.copilot.tasks.signals import (
+    APPROVAL_TYPE,
     FILE_TOOL,
     FILE_WRITTEN_TYPE,
+    QUESTION_TYPES,
     is_typed_by_customer,
     latest_todo,
 )
@@ -41,6 +44,8 @@ TurnOutcome = Literal["completed", "failed", "cancelled"]
 
 # The user-row metadata key an answered approval's result carries (gate/held.py).
 _HELD_KEY = "held_call"
+# Where a message another session sent came from (``sent_from_metadata``).
+_SENT_FROM_KEY = "from_session_id"
 
 
 class HeldAnswer(BaseModel):
@@ -64,7 +69,11 @@ class RowFacts(BaseModel):
     """Any row after the task's reading point; with none, nothing happened."""
     latest_todo: list[ExpertTaskStep] | None = None
     held: list[HeldAnswer] = Field(default_factory=list)
+    parked: list[str] = Field(default_factory=list)
+    """Review ids of the approval cards parked in these rows."""
     files: list[ExpertTaskFile] = Field(default_factory=list)
+    question_asked: bool = False
+    """A question asked anew in these rows (see ``_question_asked``)."""
     sign_in_needed: bool = False
     customer_wrote_at: int | None = None
     """The sequence of the newest row the customer typed, if any."""
@@ -80,6 +89,10 @@ class TaskFacts(BaseModel):
     archived: bool
     question_open: bool
     waiting_approvals: int
+    new_approvals: int = 0
+    """Of the waiting approvals, those parked in this run's rows."""
+    new_review_ids: list[str] = Field(default_factory=list)
+    """Their review ids, which the ask they open is saved with."""
     scheduled: bool | None
     """None when the check failed: unsure, so it neither sets nor ends it."""
     status: ExpertTaskStatus
@@ -102,19 +115,23 @@ async def gather_facts(
     *waiting_review_ids* are the chat's approval cards still waiting."""
     links = await expert_tasks_db().list_task_links(task.id, task.user_id)
     approvals = {link.ref_id for link in links if link.kind == "approval"}
+    waiting = approvals & waiting_review_ids
+    rows = row_facts(read.rows, after_sequence=task.last_sequence)
     return TaskFacts(
         outcome=outcome,
         paused=paused,
         archived=read.session.archived_at is not None,
         question_open=read.question_open,
-        waiting_approvals=len(approvals & waiting_review_ids),
+        waiting_approvals=len(waiting),
+        new_approvals=len(waiting.intersection(rows.parked)),
+        new_review_ids=sorted(waiting.intersection(rows.parked)),
         scheduled=await still_scheduled(task.user_id, task.expert_id, links),
         status=task.status,
         steps=task.steps,
         result=task.result,
         waiting_on=task.waiting_on,
         standing=task.standing,
-        rows=row_facts(read.rows, after_sequence=task.last_sequence),
+        rows=rows,
     )
 
 
@@ -128,7 +145,9 @@ def row_facts(rows: Sequence[ChatMessage], *, after_sequence: int) -> RowFacts:
         fresh=True,
         latest_todo=latest_todo(calls),
         held=[answer for row in new if (answer := _held_answer(row)) is not None],
+        parked=_parked(calls),
         files=_files(calls),
+        question_asked=_question_asked(new, calls),
         sign_in_needed=_sign_in_needed(new, calls),
         customer_wrote_at=max(
             (row.sequence or 0 for row in new if is_typed_by_customer(row)),
@@ -177,6 +196,16 @@ def _held_answer(row: ChatMessage) -> HeldAnswer | None:
     )
 
 
+def _parked(calls: Sequence[ToolCall]) -> list[str]:
+    return [
+        review_id
+        for call in calls
+        if call.result_type == APPROVAL_TYPE
+        and isinstance(review_id := (call.result or {}).get("review_id"), str)
+        and review_id
+    ]
+
+
 def _files(calls: Sequence[ToolCall]) -> list[ExpertTaskFile]:
     files: dict[str, ExpertTaskFile] = {}
     for call in calls:
@@ -187,6 +216,25 @@ def _files(calls: Sequence[ToolCall]) -> list[ExpertTaskFile]:
                 id=file_id, name=str(result.get("name") or file_id)
             )
     return list(files.values())
+
+
+def _question_asked(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> bool:
+    """A question (or a credential request, which leaves one open) asked in
+    rows the person wrote in, so the one before was answered. Asked again in
+    a turn they did not start (a schedule, a subtask's follow-up, another
+    session's message), it is the same ask: the open question is cleared on
+    any user-role turn."""
+    asked = any(
+        call.result_type in QUESTION_TYPES and call.went_through for call in calls
+    )
+    return asked and any(_written_by_person(row) for row in rows)
+
+
+def _written_by_person(row: ChatMessage) -> bool:
+    """A row the person wrote here: typed, and not a message another session
+    sent (``is_typed_by_customer`` takes that one, so a handed-over chat's
+    task starts from it)."""
+    return is_typed_by_customer(row) and not (row.metadata or {}).get(_SENT_FROM_KEY)
 
 
 def _sign_in_needed(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> bool:

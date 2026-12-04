@@ -106,6 +106,18 @@ async def test_the_two_passes_do_not_block_each_other():
 
 
 @pytest.mark.asyncio
+async def test_the_task_email_pass_runs_in_the_background_like_the_others():
+    manager = _manager()
+    with patch.object(
+        delivery.task_update_runner, "send_due_task_updates", AsyncMock()
+    ) as task_emails:
+        await manager.send_due_task_updates()
+        await asyncio.gather(*list(manager._passes.values()))
+
+    task_emails.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
 async def test_a_failing_pass_does_not_wedge_the_schedule():
     """A pass that raises must still clear its slot, or the guard would latch
     on and silently stop every later tick."""

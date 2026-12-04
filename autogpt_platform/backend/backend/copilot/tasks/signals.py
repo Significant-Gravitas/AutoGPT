@@ -41,6 +41,8 @@ FOLLOWUP_TOOL = "schedule_followup"
 FILE_TOOL = "write_workspace_file"
 APPROVAL_TYPE = "approval_required"
 QUESTION_TYPE = "agent_builder_clarification_needed"
+# Every result whose tool leaves a question open on the chat (pending_question).
+QUESTION_TYPES = frozenset({QUESTION_TYPE, "credential_grant_requested"})
 FILE_WRITTEN_TYPE = "workspace_file_written"
 
 _TODO_STATES: dict[str, ExpertTaskStepState] = {

@@ -16,7 +16,11 @@ from .late_execution_monitor import (
     LateExecutionMonitor,
     report_late_executions,
 )
-from .notification_monitor import flush_matured_alerts, send_due_briefings
+from .notification_monitor import (
+    flush_matured_alerts,
+    send_due_briefings,
+    send_due_task_updates,
+)
 
 __all__ = [
     "AccuracyMonitor",
@@ -33,4 +37,5 @@ __all__ = [
     "report_orphaned_auth_identities",
     "report_stalled_account_erasures",
     "send_due_briefings",
+    "send_due_task_updates",
 ]

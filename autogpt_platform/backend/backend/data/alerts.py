@@ -175,6 +175,28 @@ class MaturedAlertPage(BaseModel):
     exhausted: bool
 
 
+async def refresh_alert_condition_data(
+    user_id: str, cause_key: str, data: dict
+) -> bool:
+    """Replace a live condition's payload and nothing else: its status, send
+    time and dedupe stay as they are, so this never makes it alert again.
+    False when the user has no live condition with that key."""
+    try:
+        updated = await AlertCondition.prisma().update_many(
+            where={
+                "userId": user_id,
+                "causeKey": cause_key,
+                "status": {"in": LIVE_STATUSES},
+            },
+            data={"data": SafeJson(data)},
+        )
+        return updated > 0
+    except Exception as e:
+        raise DatabaseError(
+            f"Failed to refresh alert condition {cause_key} for user {user_id}: {e}"
+        ) from e
+
+
 async def get_users_with_matured_alerts(
     matured_before: datetime, after_user_id: str | None = None, limit: int = 1000
 ) -> MaturedAlertPage:

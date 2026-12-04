@@ -2,17 +2,15 @@
 off: those seams change nothing yet)."""
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
-from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 
-from backend.copilot.model import ChatMessage
 from backend.copilot.tasks import facts, keeper
 from backend.copilot.tasks.chat_rows_fixtures import (
     BASE_TIME,
@@ -20,6 +18,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     at,
     call_row,
     held_result,
+    save_rows,
     todo_call,
     tool_row,
     user_row,
@@ -28,7 +27,6 @@ from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tasks.keeper_fixtures import levels_run
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_user
-from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 S = ExpertTaskStatus
@@ -71,23 +69,6 @@ def routines_on(mocker):
     return enabled
 
 
-async def _save(session_id: str, rows: Sequence[ChatMessage]) -> None:
-    for row in rows:
-        await PrismaChatMessage.prisma().create(
-            data={
-                "id": f"{session_id}:{row.id}",
-                "sessionId": session_id,
-                "role": row.role,
-                "content": row.content,
-                "toolCallId": row.tool_call_id,
-                "sequence": row.sequence or 0,
-                "createdAt": row.created_at or BASE_TIME,
-                **({"toolCalls": SafeJson(row.tool_calls)} if row.tool_calls else {}),
-                **({"metadata": SafeJson(row.metadata)} if row.metadata else {}),
-            }
-        )
-
-
 def _turn(user_id: str, chat_id: str, **changes) -> TurnEnd:
     return TurnEnd.model_validate(
         {
@@ -116,7 +97,7 @@ async def test_a_task_moves_through_its_states_turn_by_turn(
     user_id, waiting_cards, routines_on
 ):
     chat_id = await new_chat(user_id)
-    await _save(
+    await save_rows(
         chat_id,
         [
             user_row(0, "Email the three venues"),
@@ -132,7 +113,7 @@ async def test_a_task_moves_through_its_states_turn_by_turn(
         "Draft",
     )
 
-    await _save(
+    await save_rows(
         chat_id,
         [
             call_row(4, "send-1", "send_email", {}),
@@ -154,7 +135,7 @@ async def test_a_task_moves_through_its_states_turn_by_turn(
     assert (task.status, task.waiting_on) == (S.NEEDS_YOU, "Your OK on 1 action")
 
     waiting_cards.clear()
-    await _save(
+    await save_rows(
         chat_id,
         [
             held_result(
@@ -175,7 +156,7 @@ async def test_a_task_moves_through_its_states_turn_by_turn(
     assert link.state == "failed"
 
     routines_on.add("routine-1")
-    await _save(
+    await save_rows(
         chat_id,
         [
             user_row(7, "Just do it every Monday instead"),
@@ -206,7 +187,7 @@ async def test_a_task_moves_through_its_states_turn_by_turn(
 
 async def test_every_step_done_finishes_the_task(user_id):
     chat_id = await new_chat(user_id)
-    await _save(
+    await save_rows(
         chat_id,
         [
             user_row(0, "Plan it"),
@@ -225,7 +206,7 @@ async def test_every_step_done_finishes_the_task(user_id):
 
 async def test_running_twice_for_one_turn_gives_the_same_record(user_id):
     chat_id = await new_chat(user_id)
-    await _save(
+    await save_rows(
         chat_id,
         [
             user_row(0, "Plan it"),
@@ -249,20 +230,20 @@ async def test_a_late_run_never_overwrites_a_newer_state(user_id, waiting_cards)
     """Two turns' runs land out of order: the older run's write loses the
     version check, sees the newer reading point and gives up."""
     chat_id = await new_chat(user_id)
-    await _save(
+    await save_rows(
         chat_id,
         [user_row(0, "Plan it"), *todo_call(1, "a", ("One", "in_progress"))],
     )
     await keep_tasks_after_turn(_turn(user_id, chat_id))
     stale = await _task(chat_id, user_id)
-    await _save(chat_id, [assistant_row(3, "Sending now.")])
+    await save_rows(chat_id, [assistant_row(3, "Sending now.")])
     older_read = await keeper.read_chat(
         _turn(user_id, chat_id, turn_id="turn-2"),
         watermark=stale.last_sequence,
         has_task=True,
     )
     assert older_read is not None and older_read.last_sequence == 3
-    await _save(
+    await save_rows(
         chat_id,
         [
             call_row(4, "send-1", "send_email", {}),
@@ -298,7 +279,7 @@ async def test_each_run_reads_only_up_to_its_own_turns_end(user_id):
     held call's wake, a quick follow-up): this run must not take them as its
     own, so the newer turn's outcome stands whichever run lands first."""
     chat_id = await new_chat(user_id)
-    await _save(
+    await save_rows(
         chat_id,
         [
             user_row(0, "Plan it"),
@@ -306,7 +287,7 @@ async def test_each_run_reads_only_up_to_its_own_turns_end(user_id):
         ],
     )
     await keep_tasks_after_turn(_turn(user_id, chat_id, ended_at=_ended(2)))
-    await _save(
+    await save_rows(
         chat_id,
         [
             user_row(3, "Go on"),
@@ -338,7 +319,7 @@ async def test_a_chat_with_no_task_reads_only_back_to_the_turns_start(user_id, m
     """Most chats have no task: a run reads a short tail and pages back only
     while the rows are still this turn's, never the chat's whole end."""
     chat_id = await new_chat(user_id)
-    await _save(
+    await save_rows(
         chat_id,
         [
             *[assistant_row(n, f"Old {n}") for n in range(60)],
@@ -361,7 +342,7 @@ async def test_a_chat_with_no_task_reads_only_back_to_the_turns_start(user_id, m
 
 async def test_a_later_to_do_list_renames_the_open_tasks_steps(user_id):
     chat_id = await new_chat(user_id)
-    await _save(
+    await save_rows(
         chat_id,
         [
             user_row(0, "Plan it"),
@@ -369,7 +350,7 @@ async def test_a_later_to_do_list_renames_the_open_tasks_steps(user_id):
         ],
     )
     await keep_tasks_after_turn(_turn(user_id, chat_id))
-    await _save(
+    await save_rows(
         chat_id,
         [
             user_row(3, "Drop B, do C instead"),
@@ -388,7 +369,7 @@ async def test_a_later_to_do_list_renames_the_open_tasks_steps(user_id):
 
 async def test_a_plain_chat_gets_no_task(user_id):
     chat_id = await new_chat(user_id)
-    await _save(chat_id, [user_row(0, "Hi"), assistant_row(1, "Hello!")])
+    await save_rows(chat_id, [user_row(0, "Hi"), assistant_row(1, "Hello!")])
 
     await keep_tasks_after_turn(_turn(user_id, chat_id))
 
@@ -398,7 +379,7 @@ async def test_a_plain_chat_gets_no_task(user_id):
 async def test_work_before_tasks_were_on_starts_nothing(user_id):
     """A chat with no task only reads rows written since the turn started."""
     chat_id = await new_chat(user_id)
-    await _save(
+    await save_rows(
         chat_id,
         [user_row(0, "Plan it"), *todo_call(1, "a", ("Old", "pending"))],
     )

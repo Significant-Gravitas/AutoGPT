@@ -23,6 +23,12 @@ writes nothing. Steps take the Expert's to-do ticks forward only. An open
 task's standing line is always the plain one for its record as decided
 (``words.fallback_standing``), from its first turn on, so a card never shows
 a line from before a change; a closed task has none.
+
+Entering a status logs ``status_changed``; a task that needs the person and
+is asked something new logs ``needs_you`` again, so the new ask has a date
+too: an approval parked this run (saved with its review ids), a question
+asked in a run the person wrote in, or another kind of ask. Fewer approvals
+left to answer asks nothing new and logs nothing.
 """
 
 from collections.abc import Sequence
@@ -232,7 +238,7 @@ def _status_events(
     now: datetime,
 ) -> list[ExpertTaskEventDraft]:
     if decision.status == facts.status:
-        return []
+        return _new_ask_events(facts, decision, turn_id)
     fields["status"] = decision.status
     if decision.status in _CLOSED:
         fields["finished_at"] = now
@@ -249,8 +255,55 @@ def _status_events(
     ]
     entered = _ENTERED.get(decision.status)
     if entered is not None:
-        events.append(_event(entered, turn_id, waiting_on=decision.waiting_on))
+        events.append(
+            _event(
+                entered,
+                turn_id,
+                waiting_on=decision.waiting_on,
+                review_ids=_cards(facts, decision),
+            )
+        )
     return events
+
+
+def _new_ask_events(
+    facts: TaskFacts, decision: Level1Decision, turn_id: str | None
+) -> list[ExpertTaskEventDraft]:
+    """A task that still needs the person and is asked something new is
+    logged as needing them again: the event dates the new ask, as entering
+    the status dates the first one."""
+    if decision.status != S.NEEDS_YOU or not _asked_anew(facts, decision):
+        return []
+    return [
+        _event(
+            "needs_you",
+            turn_id,
+            waiting_on=decision.waiting_on,
+            review_ids=_cards(facts, decision),
+        )
+    ]
+
+
+def _asked_anew(facts: TaskFacts, decision: Level1Decision) -> bool:
+    """Whether the ask holds something the one before did not. Approvals
+    come first, so one waiting now that was not parked this run was waiting
+    before: fewer left is not new. A question is new when asked in a run the
+    person wrote in, or when the ask before was not a question (an approval
+    hid it until now). Any other ask, when its words change."""
+    if decision.reason == "approval":
+        return facts.new_approvals > 0
+    if decision.reason == "question":
+        return facts.rows.question_asked or facts.waiting_on != QUESTION
+    return decision.waiting_on != facts.waiting_on
+
+
+def _cards(facts: TaskFacts, decision: Level1Decision) -> list[str] | None:
+    """The approval cards an ask is opened for, saved on its ``needs_you``:
+    once none of them waits and the task is back where its last email left
+    it, Otto's email does not tell the ask."""
+    if decision.reason != "approval" or not facts.new_review_ids:
+        return None
+    return facts.new_review_ids
 
 
 def _result(before: ExpertTaskResult | None, rows: RowFacts) -> ExpertTaskResult | None:

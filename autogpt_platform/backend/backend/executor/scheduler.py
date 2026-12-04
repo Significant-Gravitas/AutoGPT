@@ -173,6 +173,7 @@ from backend.monitoring import (
     report_orphaned_auth_identities,
     report_stalled_account_erasures,
     send_due_briefings,
+    send_due_task_updates,
 )
 from backend.monitoring.instrumentation import SCHEDULER_JOBS
 from backend.monitoring.no_plan_activity_monitor import report_no_plan_api_activity
@@ -3313,6 +3314,19 @@ class Scheduler(AppService):
                 replace_existing=True,
                 max_instances=1,
                 jobstore=Jobstores.WEEKLY_NOTIFICATIONS.value,
+            )
+
+            # TASK EMAIL — Otto's email when a task needs the person or has a
+            # result. Like the alert flush, the RPC only spawns the pass and the
+            # per-account work is claimed, so a slow tick never double-sends.
+            system_jobs.add_job(
+                send_due_task_updates,
+                id="send_due_task_updates",
+                trigger="interval",
+                replace_existing=True,
+                seconds=config.task_email_check_interval_secs,
+                max_instances=1,
+                jobstore=Jobstores.BATCHED_NOTIFICATIONS.value,
             )
 
             # TRIAL LAST CALL — hourly, so the one-day reminder goes out
