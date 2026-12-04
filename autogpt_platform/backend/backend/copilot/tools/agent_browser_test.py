@@ -84,7 +84,8 @@ def _reset_and_mock_state(monkeypatch):
 
 
 def make_session(session_id: str = "test-session-123") -> ChatSession:
-    return MagicMock(spec=ChatSession, session_id=session_id)
+    # Every tool call scopes its credentials to the chat's organization.
+    return MagicMock(spec=ChatSession, session_id=session_id, organization_id=None)
 
 
 def _run_result(rc: int = 0, stdout: str = "", stderr: str = "") -> tuple:
