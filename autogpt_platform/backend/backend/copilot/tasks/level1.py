@@ -14,7 +14,9 @@ Rules, first match wins (DESIGN section 4):
 8. otherwise WORKING ("is it finished?" is level 2's to answer).
 
 With nothing new in the chat, nothing changes: a second run of the same turn
-writes nothing. Steps take the Expert's to-do ticks forward only.
+writes nothing. Steps take the Expert's to-do ticks forward only. A task that
+moved gets the plain standing line (``words.fallback_standing``), so a card
+never shows a line from before the change.
 """
 
 from collections.abc import Sequence
@@ -26,7 +28,9 @@ from pydantic import BaseModel, Field
 
 from backend.copilot.tasks.facts import HeldAnswer, RowFacts, TaskFacts
 from backend.copilot.tasks.signals import merge_steps
+from backend.copilot.tasks.words import fallback_standing
 from backend.data.expert_task_models import (
+    OPEN_STATUSES,
     ExpertTaskChanges,
     ExpertTaskEventDraft,
     ExpertTaskEventKind,
@@ -116,11 +120,7 @@ def task_changes(
     fields: dict[str, Any] = {"last_sequence": last_sequence, "last_turn_at": now}
     clear: set[str] = set()
     events = _status_events(facts, decision, fields, turn_id, now)
-    if decision.waiting_on != facts.waiting_on:
-        if decision.waiting_on:
-            fields["waiting_on"] = decision.waiting_on
-        else:
-            clear.add("waiting_on")
+    _set_lines(facts, decision, fields, clear)
     if decision.steps != facts.steps:
         fields["steps"] = decision.steps
         done = sum(step.state == "done" for step in decision.steps)
@@ -179,6 +179,38 @@ def _status(
     if steps and all(step.state == "done" for step in steps):
         return S.DONE, "all_steps_done", None
     return S.WORKING, "working", None
+
+
+def _set_lines(
+    facts: TaskFacts,
+    decision: Level1Decision,
+    fields: dict[str, Any],
+    clear: set[str],
+) -> None:
+    """What the task waits on, and, when the task moved (its status, steps or
+    what it waits on), the plain standing line, so no older line outlives the
+    change. Level 3 may write its own line over it; a closed task has none."""
+    if decision.waiting_on != facts.waiting_on:
+        if decision.waiting_on:
+            fields["waiting_on"] = decision.waiting_on
+        else:
+            clear.add("waiting_on")
+    moved = (
+        decision.status != facts.status
+        or decision.steps != facts.steps
+        or decision.waiting_on != facts.waiting_on
+    )
+    if not moved:
+        return
+    standing = None
+    if decision.status in OPEN_STATUSES:
+        standing = fallback_standing(
+            decision.steps, decision.status, decision.waiting_on
+        )
+    if standing:
+        fields["standing"] = standing
+    else:
+        clear.add("standing")
 
 
 def _status_events(

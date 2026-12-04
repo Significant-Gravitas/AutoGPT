@@ -24,6 +24,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     user_row,
 )
 from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
+from backend.copilot.tasks.keeper_fixtures import levels_run
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_user
 from backend.util.json import SafeJson
@@ -275,9 +276,9 @@ async def test_a_late_run_never_overwrites_a_newer_state(user_id, waiting_cards)
 
     await keeper.keep_task(
         _turn(user_id, chat_id, turn_id="turn-2", outcome="failed"),
-        older_read,
         stale,
         waiting_review_ids=set(),
+        run=levels_run(turn_id="turn-2", read=older_read),
     )
 
     assert await _task(chat_id, user_id) == newer

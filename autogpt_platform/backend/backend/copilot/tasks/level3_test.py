@@ -11,6 +11,7 @@ from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 
 from backend.copilot.inference.context import InferenceError
 from backend.copilot.tasks import level2, level3, levels
+from backend.copilot.tasks.chat_rows_fixtures import BASE_TIME
 from backend.copilot.tasks.keeper_fixtures import (
     USAGE,
     choice,
@@ -210,3 +211,51 @@ async def test_an_error_inside_one_level_never_costs_the_others(
     else:
         assert (result.title, result.standing) == (None, None)
         assert {event.level for event in result.events} == {2}
+
+
+@pytest.mark.parametrize("reply", ["...", ".", " . "])
+async def test_a_title_of_only_full_stops_gives_way_to_the_fallback(small_model, reply):
+    small_model.return_value = words_reply(title=reply, standing="Emails going out")
+    task = make_task(steps=steps(("Find the venues", "doing")), last_turn_at=None)
+
+    result = await run_levels_on(task=task)
+
+    assert result.title is None
+
+
+async def test_with_no_platform_key_level_3_reads_and_asks_nothing(small_model, mocker):
+    mocker.patch.object(level3, "has_platform_key", return_value=False)
+
+    result = await run_levels_on()
+
+    assert not level3.enabled()
+    level3.platform_spend_refusal.assert_not_called()
+    small_model.assert_not_called()
+    assert result.standing is None
+
+
+async def test_a_route_that_cannot_resolve_is_found_before_the_allowance_is_read(
+    small_model, mocker
+):
+    mocker.patch.object(level3, "resolve_route", side_effect=InferenceError("no key"))
+
+    await run_levels_on()
+
+    level3.platform_spend_refusal.assert_not_called()
+    small_model.assert_not_called()
+
+
+async def test_the_standing_line_is_written_even_when_it_reads_as_before(
+    small_model,
+):
+    small_model.return_value = words_reply(standing="Emails going out")
+    task = make_task(
+        steps=steps(("Find the venues", "doing"), ("Email them", "todo")),
+        standing="Emails going out",
+        last_sequence=1,
+        last_turn_at=BASE_TIME,
+    )
+
+    result = await run_levels_on(task=task)
+
+    assert result.standing == "Emails going out"

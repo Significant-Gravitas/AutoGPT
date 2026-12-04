@@ -9,9 +9,11 @@ was about (``pick_task``).
 Only sure answers count (``task_keeper_jev_min_probability``). Unsure, a
 timeout, an error, no key or the switch off change nothing, never a guess:
 level 1's decision stands. A sure "finished" closes only an open task the
-saved facts allow to close (``finish_refusal``); "started" never starts a
-task, it leaves a ``hint``; a step only moves forward. Each answer is logged
-as a ``keeper_decision`` event at level 2 with its probability.
+saved facts allow to close (``finish_refusal``), and not while Jev is as sure
+a step is not done; "started" never starts a task, it leaves a ``hint``; a
+step only moves forward. Each answer, the which-task one included, is logged
+as a ``keeper_decision`` event at level 2 with its probability, applied or
+not (``level2_events.py``).
 """
 
 import asyncio
@@ -28,6 +30,13 @@ from backend.blocks.typesafe._client import call_jev
 from backend.copilot.config import ChatConfig
 from backend.copilot.tasks.facts import TaskFacts
 from backend.copilot.tasks.level1 import Level1Decision
+from backend.copilot.tasks.level2_events import (
+    JevPick,
+    TaskPick,
+    hint_event,
+    step_event,
+    turn_event,
+)
 from backend.copilot.tasks.packet import TaskPacket, TurnPart
 from backend.copilot.tasks.packet_fit import PacketStep, render_turn
 from backend.data.expert_task_models import ExpertTaskEventDraft, ExpertTaskStep
@@ -59,14 +68,6 @@ TURN_QUESTION = Choice(
         "none": "it did not change this task, or it cannot be told",
     },
 )
-
-
-class JevPick(BaseModel):
-    """One of Jev's answers, and whether it clears the floor."""
-
-    answer: str
-    probability: float
-    sure: bool
 
 
 class Level2Answers(BaseModel):
@@ -112,9 +113,9 @@ async def check_task(packet: TaskPacket) -> Level2Answers | None:
     )
 
 
-async def pick_task(titles: Mapping[str, str], turn: TurnPart) -> str | None:
-    """Which of the open tasks (*titles* by id) *turn* was about, when Jev is
-    sure; None for none of them, or unsure."""
+async def pick_task(titles: Mapping[str, str], turn: TurnPart) -> TaskPick | None:
+    """Which of the open tasks (*titles* by id, cleaned for sending) *turn*
+    was about; None when Jev gave no answer on the list."""
     keys = {f"task_{n}": task_id for n, task_id in enumerate(titles, start=1)}
     question = Choice(
         instructions="Which of these tasks was this turn about?",
@@ -124,7 +125,11 @@ async def pick_task(titles: Mapping[str, str], turn: TurnPart) -> str | None:
     state = {"rubric": RUBRIC, "turn": "\n".join(render_turn(turn))}
     answers = await _ask(state, {"task": question})
     pick = _pick((answers or {}).get("task"), (*keys, "none"))
-    return keys.get(pick.answer) if pick and pick.sure else None
+    if pick is None:
+        return None
+    return TaskPick(
+        task_id=keys.get(pick.answer), probability=pick.probability, sure=pick.sure
+    )
 
 
 def apply(
@@ -134,22 +139,24 @@ def apply(
     *,
     turn_id: str | None,
 ) -> Level2Outcome:
-    """*decision* with Jev's sure answers applied, and the events saying so."""
+    """*decision* with Jev's sure answers applied, and the events saying so.
+    A sure "finished" is refused while Jev is as sure a step is not done."""
     before = decision.steps
     ticked, events = _tick(before, answers.steps, turn_id)
     decision = decision.model_copy(update={"steps": ticked})
     turn = answers.turn
-    refused = finish_refusal(decision, facts)
+    refused = finish_refusal(decision, facts) or _step_left(answers.steps)
     finished = bool(turn and turn.sure and turn.answer == "finished")
     if refused is None and (finished or _all_done(before, ticked)):
         reason = "jev_finished" if finished else "jev_steps_done"
         decision = decision.model_copy(update={"status": S.DONE, "reason": reason})
     if turn is None:
         return Level2Outcome(decision=decision, events=events)
-    events.insert(0, _turn_event(turn, refused, turn_id))
+    events.insert(0, turn_event(turn, refused, turn_id))
     if turn.sure and turn.answer == "started":
-        events.append(_hint(turn, turn_id))
-    settle = not turn.sure and turn.answer == "finished" and refused is None
+        events.append(hint_event(turn, turn_id))
+    leaned = not turn.sure and turn.answer == "finished" and refused is None
+    settle = leaned and decision.status == S.WORKING
     return Level2Outcome(decision=decision, events=events, settle=settle)
 
 
@@ -162,6 +169,14 @@ def finish_refusal(decision: Level1Decision, facts: TaskFacts) -> str | None:
     if any(step.state == "failed" for step in decision.steps):
         return "a step failed"
     return None
+
+
+def fits(packet: TaskPacket) -> bool:
+    """Whether Jev's request on *packet* goes whole, the state not cut."""
+    try:
+        return not prepare_state(task_state(packet), task_questions(packet)).truncated
+    except ValueError:
+        return False
 
 
 def task_questions(packet: TaskPacket) -> dict[str, Choice | Score | Noul]:
@@ -208,7 +223,7 @@ async def _ask(
                 model=config.task_keeper_jev_model or config.gate_jev_model,
                 timeout=timeout,
             ),
-            timeout=timeout + 0.5,
+            timeout=config.task_keeper_jev_wait_s,
         )
     except TimeoutError:
         logger.warning("Task keeper: Jev timed out; no change")
@@ -239,63 +254,27 @@ def _pick(answer: Any, allowed: tuple[str, ...]) -> JevPick | None:
 def _tick(
     before: list[ExpertTaskStep], picks: Mapping[int, JevPick], turn_id: str | None
 ) -> tuple[list[ExpertTaskStep], list[ExpertTaskEventDraft]]:
+    """The sure "done" ticks applied, and every answer on a tickable step
+    logged, applied or not."""
     steps, events = list(before), []
     for number, pick in sorted(picks.items()):
         if not (0 < number <= len(steps)) or steps[number - 1].state not in _TICKABLE:
             continue
-        if pick.sure and pick.answer == "done":
-            step = steps[number - 1]
+        step = steps[number - 1]
+        applied = pick.sure and pick.answer == "done"
+        if applied:
             steps[number - 1] = step.model_copy(update={"state": "done"})
-            events.append(_step_event(number, step.name, pick, turn_id))
+        events.append(step_event(number, step.name, pick, applied, turn_id))
     return steps, events
+
+
+def _step_left(picks: Mapping[int, JevPick]) -> str | None:
+    """Why a sure "finished" contradicts a step answer: Jev is as sure a step
+    is not done."""
+    left = [n for n, p in sorted(picks.items()) if p.sure and p.answer == "not_done"]
+    return f"step {left[0]} is not done" if left else None
 
 
 def _all_done(before: list[ExpertTaskStep], after: list[ExpertTaskStep]) -> bool:
     """Jev's ticks finished the last open steps."""
     return before != after and all(step.state == "done" for step in after)
-
-
-def _turn_event(
-    turn: JevPick, refused: str | None, turn_id: str | None
-) -> ExpertTaskEventDraft:
-    applied = turn.sure and turn.answer == "finished" and refused is None
-    data: dict[str, Any] = {
-        "question": "turn",
-        "answer": turn.answer,
-        "probability": turn.probability,
-        "sure": turn.sure,
-        "applied": applied,
-    }
-    if turn.sure and turn.answer == "finished" and refused is not None:
-        data["refused"] = refused
-    return ExpertTaskEventDraft(
-        kind="keeper_decision", level=2, turn_id=turn_id, data=data
-    )
-
-
-def _step_event(
-    number: int, name: str, pick: JevPick, turn_id: str | None
-) -> ExpertTaskEventDraft:
-    return ExpertTaskEventDraft(
-        kind="keeper_decision",
-        level=2,
-        turn_id=turn_id,
-        data={
-            "question": "step",
-            "step": number,
-            "name": name,
-            "answer": pick.answer,
-            "probability": pick.probability,
-            "applied": True,
-        },
-    )
-
-
-def _hint(turn: JevPick, turn_id: str | None) -> ExpertTaskEventDraft:
-    """Jev saw new work start: noted, never a task of its own."""
-    return ExpertTaskEventDraft(
-        kind="hint",
-        level=2,
-        turn_id=turn_id,
-        data={"said": turn.answer, "probability": turn.probability},
-    )

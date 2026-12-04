@@ -1,6 +1,7 @@
 """Made-up task records, and Jev's and the small model's answers, for the
 keeper's tests (no database, no outside call)."""
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -185,12 +186,24 @@ def emails_sent_read() -> ChatRead:
     )
 
 
+def levels_run(**changes: Any) -> levels.LevelsRun:
+    """A keeper run's shared part for the levels: the emails-sent turn, a
+    minute left (call it inside a test), and no task in focus."""
+    base: dict[str, Any] = {
+        "turn_id": "turn-1",
+        "read": emails_sent_read(),
+        "deadline": asyncio.get_running_loop().time() + 60,
+    }
+    return levels.LevelsRun.model_validate(base | changes)
+
+
 async def run_levels_on(
     *,
     task: ExpertTask | None = None,
     decision: Level1Decision | None = None,
     facts: TaskFacts | None = None,
     focus: str | None = None,
+    deadline: float | None = None,
 ) -> levels.LevelsResult:
     """Levels 2 and 3 after a turn that moved a two-step task on a step."""
     task = task or make_task(
@@ -199,11 +212,9 @@ async def run_levels_on(
         last_turn_at=BASE_TIME,
     )
     moved = steps(("Find the venues", "done"), ("Email them", "doing"))
+    run = levels_run(focus=focus)
+    if deadline is not None:
+        run = run.model_copy(update={"deadline": deadline})
     return await levels.run_levels(
-        "turn-1",
-        emails_sent_read(),
-        task,
-        facts or make_facts(),
-        decision or make_decision(steps=moved),
-        focus,
+        run, task, facts or make_facts(), decision or make_decision(steps=moved)
     )

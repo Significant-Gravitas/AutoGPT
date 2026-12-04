@@ -317,3 +317,50 @@ def test_answers_and_step_moves_are_logged():
     assert "answered" in kinds and "step_changed" in kinds
     [answered] = [e for e in events if e.kind == "answered"]
     assert answered.data == {"outcome": "rejected", "tool": "send_email"}
+
+
+@pytest.mark.parametrize(
+    "facts, standing",
+    [
+        (
+            {
+                "rows": {
+                    "latest_todo": _steps(
+                        ("Find flights", "done"), ("Book the hotel", "doing")
+                    )
+                }
+            },
+            "Book the hotel",
+        ),
+        ({"waiting_approvals": 1}, "Waiting on you: Your OK on 1 action"),
+        ({"outcome": "failed"}, "Find flights"),
+    ],
+)
+def test_a_task_that_moved_gets_the_plain_standing_line(facts, standing):
+    task_facts = _facts(**facts)
+    decision = derive(task_facts)
+    assert decision is not None
+
+    changes, _ = task_changes(
+        task_facts, decision, turn_id="t", last_sequence=3, now=NOW
+    )
+
+    assert changes.standing == standing
+    assert "standing" not in changes.clear
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [{"steps": ALL_DONE}, {"archived": True}],
+)
+def test_a_task_that_closed_keeps_no_standing_line(facts):
+    task_facts = _facts(**facts)
+    decision = derive(task_facts)
+    assert decision is not None
+
+    changes, _ = task_changes(
+        task_facts, decision, turn_id="t", last_sequence=3, now=NOW
+    )
+
+    assert changes.standing is None
+    assert "standing" in changes.clear

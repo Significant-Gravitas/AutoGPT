@@ -8,8 +8,9 @@ sure, whether it did finish ("cannot tell" allowed). The call goes through
 checked, and is billed as background work on the chat.
 
 A reply that is too long, empty or off-format gives way to the fallbacks in
-``words.py``. A model that cannot be asked (the switch off, no key, the
-allowance spent, an error or a timeout) changes nothing. The words never set
+``words.py``. A model that cannot be asked (the switch off, no platform key,
+found before anything is read, the allowance spent, an error or a timeout)
+changes nothing: the plain lines level 1 wrote stand. The words never set
 a status: a settled "finished" closes the task only when the saved facts
 allow it, as Jev's does, and a standing line that calls an open task done is
 replaced by the fallback, so nothing on a card rests on the Expert saying it
@@ -33,7 +34,7 @@ from backend.copilot.inference.context import (
     InferenceUsage,
 )
 from backend.copilot.inference.record import record
-from backend.copilot.inference.routing import resolve_route
+from backend.copilot.inference.routing import has_platform_key, resolve_route
 from backend.copilot.rate_limit import platform_spend_refusal
 from backend.copilot.tasks.facts import TaskFacts
 from backend.copilot.tasks.level1 import Level1Decision
@@ -48,7 +49,7 @@ from backend.copilot.tasks.words import (
     fallback_result,
     fallback_standing,
 )
-from backend.copilot.trial_cost_context import attributed_usage
+from backend.copilot.trial_cost_context import trial_cost_context
 from backend.data.expert_task_models import (
     OPEN_STATUSES,
     ExpertTask,
@@ -118,7 +119,9 @@ class Level3Outcome(BaseModel):
 
 
 def enabled() -> bool:
-    return config.task_keeper_llm_enabled
+    """The switch on, and a platform key to call with: without one the level
+    reads nothing and asks nothing."""
+    return config.task_keeper_llm_enabled and has_platform_key()
 
 
 def words_needed(
@@ -148,8 +151,7 @@ async def write_words(
     None when it could not be asked or did not answer."""
     try:
         return await asyncio.wait_for(
-            _ask_model(user_id=task.user_id, task=task, packet=packet, needed=needed),
-            timeout=config.task_keeper_llm_timeout_s + 1,
+            _ask_model(task, packet, needed), timeout=config.task_keeper_llm_wait_s
         )
     except InferenceError as e:
         if e.usage is None:
@@ -183,34 +185,20 @@ def apply(
             update={"summary": summary or fallback_result(decision.result)}
         )
         decision = decision.model_copy(update={"result": result})
-    title = card_line(words.title, TITLE_MAX_CHARS) if needed.title else None
-    standing = _standing(decision, words) if needed.standing else None
+    title = _title(words) if needed.title else None
     return Level3Outcome(
         decision=decision,
-        title=title.rstrip(".") if title and title != task.title else None,
-        standing=standing if standing != task.standing else None,
+        title=title if title != task.title else None,
+        standing=_standing(decision, words) if needed.standing else None,
         events=events,
     )
 
 
-@attributed_usage
 async def _ask_model(
-    *, user_id: str, task: ExpertTask, packet: TaskPacket, needed: WordsNeeded
+    task: ExpertTask, packet: TaskPacket, needed: WordsNeeded
 ) -> KeeperWords | None:
-    """One call, once the user's allowance allows it."""
-    if refusal := await platform_spend_refusal(user_id, surface="background"):
-        logger.info(f"Task keeper: no words for {task.id[:8]} ({refusal})")
-        return None
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": _user_message(packet, needed)},
-    ]
-    return await _complete(task, messages)
-
-
-async def _complete(task: ExpertTask, messages: list[dict[str, str]]) -> KeeperWords:
-    """The call on the aux tier; its spend is recorded whether or not the
-    answer parsed."""
+    """One call on the aux tier: its route (and key) first, which reads
+    nothing, then the user's allowance, then the call."""
     scope = InferenceScope(user_id=task.user_id, expert_id=task.expert_id or None)
     job = InferenceJob(
         kind="task_keeper",
@@ -219,9 +207,19 @@ async def _complete(task: ExpertTask, messages: list[dict[str, str]]) -> KeeperW
         tier="aux",
         timeout_seconds=config.task_keeper_llm_timeout_s,
     )
-    ctx = InferenceContext(
-        scope=scope, job=job, route=resolve_route(scope, job, config=config)
-    )
+    route = resolve_route(scope, job, config=config)
+    async with trial_cost_context(task.user_id):
+        if refusal := await platform_spend_refusal(task.user_id, surface="background"):
+            logger.info(f"Task keeper: no words for {task.id[:8]} ({refusal})")
+            return None
+        ctx = InferenceContext(scope=scope, job=job, route=route)
+        return await _complete(ctx, _messages(packet, needed))
+
+
+async def _complete(
+    ctx: InferenceContext, messages: list[dict[str, str]]
+) -> KeeperWords:
+    """The call; its spend is recorded whether or not the answer parsed."""
     try:
         completion = await structured_complete(
             ctx, messages, KeeperWords, max_output_tokens=_MAX_OUTPUT_TOKENS
@@ -242,9 +240,13 @@ async def _record_spend(ctx: InferenceContext, usage: InferenceUsage | None) -> 
         logger.warning(f"Task keeper: cost log failed ({type(e).__name__})")
 
 
-def _user_message(packet: TaskPacket, needed: WordsNeeded) -> str:
+def _messages(packet: TaskPacket, needed: WordsNeeded) -> list[dict[str, str]]:
     facts = escape_prompt_xml_tags(packet.render())
-    return f"{asks(needed)}\n\n<task_packet>\n{facts}\n</task_packet>"
+    asked = f"{asks(needed)}\n\n<task_packet>\n{facts}\n</task_packet>"
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": asked},
+    ]
 
 
 def _settle(
@@ -275,6 +277,11 @@ def _settle(
         kind="keeper_decision", level=3, turn_id=turn_id, data=data
     )
     return decision, [event]
+
+
+def _title(words: KeeperWords) -> str | None:
+    """The model's title without its full stops; None when nothing is left."""
+    return card_line(words.title.strip().rstrip("."), TITLE_MAX_CHARS)
 
 
 def _standing(decision: Level1Decision, words: KeeperWords) -> str | None:

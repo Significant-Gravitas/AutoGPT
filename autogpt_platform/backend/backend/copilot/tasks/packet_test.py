@@ -19,6 +19,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
 )
 from backend.copilot.tasks.keeper_fixtures import LIMITS, make_task, many_steps, steps
 from backend.copilot.tasks.packet import SCAN_ROWS, build_packet
+from backend.copilot.tasks.packet_fit import render_record
 
 SMALL_TASK_PACKET = """\
 Task: Email the venues
@@ -297,3 +298,119 @@ def test_a_message_that_is_one_huge_token_is_withheld():
     packet = build_packet(make_task(), [assistant_row(1, "Q" * 10_000)], LIMITS)
 
     assert [m.text for m in packet.turn.messages] == ["[withheld]"]
+
+
+def _fake(prefix: str, body: str) -> str:
+    """A made-up credential, put together here so no scanner reads the source
+    as a real one."""
+    return prefix + body
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        _fake("sk_" + "live_", "51Habcdef" + "GHIJ1234" * 3),
+        _fake("rk_" + "live_", "51Habcdef" + "GHIJ1234" * 3),
+        _fake("whsec_", "abcdef" + "GHIJ1234" * 3),
+        _fake("AKIA", "IOSFODNN7" + "EXAMPLE"),
+        _fake("wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY"),
+        _fake("AIza", "SyD-abcdefghijklmnopqrstuvwxyz12345"),
+        _fake("glpat-", "abcdefghij" + "klmnopqrst"),
+        _fake("hf_", "abcdefghij" + "klmnopqrstuvwxyzABCDEFGH"),
+        _fake("npm_", "abcdefghij" + "klmnopqrstuvwxyzABCDEFGHIJ"),
+        _fake("SG.", "abcdefghijklmnopqrstuv." + "abcdefghij" * 4),
+        _fake("9f8e7d6c5b4a", "39281706f5e4d3c2b1a0"),
+    ],
+)
+def test_a_credential_of_a_known_shape_never_goes_in(secret):
+    rows = [user_row(1, f"Use this one {secret} for the report")]
+
+    text = build_packet(make_task(), rows, LIMITS).render()
+
+    assert secret not in text
+    assert secret[6:20] not in text
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "API key: 9f8e7d6c5b4a",
+        "token: 9f8e7d6c5b4a",
+        "auth token 9f8e7d6c5b4a",
+        "my password is hunter22",
+    ],
+)
+def test_a_value_given_for_a_secret_s_name_never_goes_in(said):
+    rows = [user_row(1, f"Here: {said} thanks")]
+
+    text = build_packet(make_task(), rows, LIMITS).render()
+
+    assert said.split()[-1] not in text
+
+
+def test_a_private_key_withholds_the_whole_message():
+    key = "\n".join(
+        [
+            "Here is the key",
+            _fake("-----BEGIN RSA ", "PRIVATE KEY-----"),
+            "MIIEowIBAAKCAQEA",
+            "Zm9vYmFy",
+            _fake("-----END RSA ", "PRIVATE KEY-----"),
+            "use it",
+        ]
+    )
+
+    packet = build_packet(make_task(), [user_row(1, key)], LIMITS)
+
+    assert [m.text for m in packet.turn.messages] == ["[withheld]"]
+
+
+def test_a_broken_character_in_a_tool_result_never_breaks_the_packet():
+    rows = [
+        user_row(1, "Find it"),
+        call_row(2, "find-1", "web_search", {}),
+        tool_row(3, "find-1", {"type": "ok", "message": "Found \ud83d one"}),
+        call_row(4, "save-1", "write_workspace_file", {}),
+        tool_row(
+            5,
+            "save-1",
+            {"type": "workspace_file_written", "file_id": "f1", "name": "a\ud83d.md"},
+        ),
+    ]
+
+    text = build_packet(make_task(), rows, LIMITS).render()
+
+    assert "called web_search -> ok: Found one" in text
+    assert "saved a file: a.md" in text
+    text.encode()
+
+
+def test_open_steps_before_the_one_in_progress_are_counted_apart():
+    task = make_task(
+        steps=steps(
+            ("one", "todo"), ("two", "todo"), ("three", "doing"), ("four", "todo")
+        )
+    )
+
+    packet = build_packet(task, [], LIMITS)
+
+    assert (packet.record.earlier, packet.record.later) == (2, 0)
+    assert render_record(packet.record)[3:] == [
+        "Steps: 0 of 4 done",
+        "  (2 earlier steps not done)",
+        "  3. [in progress] three",
+        "  4. [to do] four",
+    ]
+
+
+def test_the_customer_s_ask_survives_a_trim_of_the_latest_messages():
+    text = "日本語の文章です。" * 70
+    rows = [user_row(1, "ASK " + text)]
+    rows += [assistant_row(n, f"R{n} " + text) for n in (2, 3, 4)]
+
+    packet = build_packet(make_task(), rows, LIMITS)
+
+    assert packet.turn.ask is not None and packet.turn.ask.startswith("ASK")
+    assert all(m.who == "expert" for m in packet.turn.messages)
+    assert packet.turn.messages[-1].text.startswith("R4")
+    assert len(packet.render().encode()) <= LIMITS.max_bytes

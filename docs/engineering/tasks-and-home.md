@@ -136,6 +136,28 @@ read never count twice, so a run that fires twice changes nothing the second
 time. Levels 2 and 3 run between level 1 and the write (`levels.py`); with
 both off, or unavailable, the keeper is level 1 alone.
 
+Levels 2 and 3 never cost level 1's write:
+
+- They share the run's time, not level 1's. They stop
+  `CHAT_TASK_KEEPER_LEVEL1_RESERVE_S` (5 seconds) before the run's limit
+  (`CHAT_TASK_KEEPER_TIMEOUT_S`, 20 seconds), start no call whose wait no
+  longer fits, and a level still running then is cut off. Every open task
+  still gets its level 1 write in the time kept. The chat config refuses
+  call timeouts that would not let one task's slowest levels (two Jev calls
+  and one small-model call, each with its margin) fit before the reserve.
+- A write that fails with the levels' part (a word the database refuses, say)
+  is made again with level 1's part alone, and a task whose keeping fails
+  never skips the next task.
+- The second try after a lost write asks no level again: it keeps the first
+  answer when the other writer changed nothing the levels read (marking the
+  task seen, say), else writes level 1 alone.
+
+Whenever level 1 moves a task (its status, its steps or what it waits on),
+it writes the plain standing line (`words.fallback_standing`: the step in
+progress, or "Waiting on you: ..."), and a closed task keeps none, so no
+line from before the change outlives it. Level 3 may write its own line over
+it.
+
 An expert reset cancels the open tasks of the chats it archives
 (`reset._cancel_tasks`, best effort, tasks on only); the keeper also cancels a
 task whose chat is archived.
@@ -158,16 +180,26 @@ no more than the newest 300 of them. It has three parts:
 Each part has a share of one byte cap. Over its share a part drops what is
 oldest or furthest away first, then shortens what is left; the newest
 message and the step in progress are shortened but never dropped, so a
-3-step task and a 300-step task give packets of the same size. Tool
-arguments and outputs, file contents and code blocks never go in, and a line
-shaped like a secret (the test the Sentry scrubber uses) is replaced by
-`[withheld]`.
+3-step task and a 300-step task give packets of the same size. A customer's
+message trimmed from the latest is kept, shortened, as their last ask. Open
+steps before the one in progress are counted apart ("2 earlier steps not
+done"), never as steps after it. Tool arguments and outputs, file contents
+and code blocks never go in, nor do control characters or halves of a
+broken character pair. A line shaped like a secret is replaced by
+`[withheld]`, and a message holding a private key is withheld whole. The
+test (`secret_shape.py`) is stricter than the Sentry scrubber's, which it
+starts from: known key prefixes, a value given for a secret's name, and any
+long run of letters and digits. Task titles sent to Jev's which-task
+question are cleaned the same way.
 
 Its settings, all in the chat config: `CHAT_TASK_KEEPER_PACKET_MAX_BYTES`
-(default 12,000 bytes, at most 24,000 so a Jev call is never cut),
-`CHAT_TASK_KEEPER_STEP_WINDOW` (6 steps after the one in progress),
-`CHAT_TASK_KEEPER_MESSAGE_COUNT` (4), `CHAT_TASK_KEEPER_MESSAGE_MAX_CHARS`
-(600) and `CHAT_TASK_KEEPER_ACTION_MAX_CHARS` (160).
+(default 12,000 bytes, at most 24,000), `CHAT_TASK_KEEPER_STEP_WINDOW` (6
+steps after the one in progress, at most 8), `CHAT_TASK_KEEPER_MESSAGE_COUNT`
+(4), `CHAT_TASK_KEEPER_MESSAGE_MAX_CHARS` (600, at most 4,000) and
+`CHAT_TASK_KEEPER_ACTION_MAX_CHARS` (160, at most 1,000). Jev's request
+encodes the packet twice, so quotes and backslashes can cost it four bytes
+each: level 2 halves a packet whose request would be cut, up to three
+times, and skips Jev when none fits.
 
 ### Level 2: Jev checks each turn
 
@@ -176,20 +208,25 @@ one call, on its packet: what the turn did to the task (`started`,
 `advanced`, `finished` or `none`), and for each step in the window whether it
 is `done`, `not_done` or `cannot_tell`. With more than one open task in a
 chat, a first call on the titles alone asks which task the turn was about;
-only that task is checked, and "none" or an unsure pick checks none.
+only that task is checked, and "none" or an unsure pick checks none. The
+pick is logged on each open task's write as a `keeper_decision` (`this`,
+`another` or `none`, with its probability).
 
 Only an answer at or above the floor counts, read from the probability of the
 chosen answer (not Jev's overall confidence). Unsure, a timeout, an error, no
 `TYPESAFE_API_KEY` or the switch off change nothing: level 1's decision
 stands. A sure "finished" closes a task only when level 1 has it working,
 the turn completed and no step failed; with an approval waiting, a question
-open, a schedule set or a failure, it is refused and logged. "Started" never
+open, a schedule set or a failure, it is refused and logged. It is refused
+too while Jev is as sure a step in the window is not done. "Started" never
 starts a task; it leaves a `hint` event. A step only moves forward, from to
 do or in progress to done; a done step is never reopened and a failed one is
 left to level 1. If those ticks leave every step done on a task that may
-close, it is done, as level 1's rule 7 would have it. Each answer is a
-`keeper_decision` event at level 2 with its probability, and a status level 2
-sets is credited to level 2 in the decision summary.
+close, it is done, as level 1's rule 7 would have it, and level 3 is not
+asked to settle it. Each answer, every step's included, is a
+`keeper_decision` event at level 2 with its probability and whether it was
+applied, and a status level 2 sets is credited to level 2 in the decision
+summary.
 
 Settings: `CHAT_TASK_KEEPER_JEV_ENABLED` (default on, and off without a
 key), `CHAT_TASK_KEEPER_JEV_TIMEOUT_S` (2 seconds, plus half a second
@@ -214,22 +251,27 @@ same packet as level 2, through `copilot/inference` on the aux tier
 (`InferenceKind` `task_keeper`), after the user's allowance is checked. Its
 spend is billed as background work on the chat (weekly budget only).
 
-An answer that came back too long, empty, on more than one line, marked up
-or off the copy rules is replaced by the fallback in
-`backend/copilot/tasks/words.py`: the title stays the first to-do item or
-the customer's ask, the standing line is the step in progress (or "Waiting on
-you: ..."), and the result line is "Finished" with the names of the files the
-task saved. A model that cannot be asked (switch off, no key, allowance
-spent, an error or a timeout) changes nothing.
+An answer that came back too long, empty, on more than one line, marked up,
+holding a web or mail address or a control character, or off the copy rules
+is replaced by the fallback in `backend/copilot/tasks/words.py`: the title
+stays the first to-do item or the customer's ask, the standing line is the
+step in progress (or "Waiting on you: ..."), and the result line is
+"Finished" with the names of the files the task saved. A model that cannot
+be asked (switch off, no platform key, allowance spent, an error or a
+timeout) changes nothing: level 1's plain standing line stands. With no
+platform key the level is off and reads nothing, not even the allowance.
 
 Nothing on a card rests on the Expert saying it is done. The words never set
 a status: a settled "finished" closes the task only when the saved facts
 allow it, as Jev's does; "finished" is only asked when Jev was unsure; a
 result line is only written for a task the facts closed; and a standing line
-that calls an open task done is replaced by the fallback. With this level
-off nothing is written beyond level 1, and a card worded from the record
-alone uses the same fallbacks (`fallback_standing`, `fallback_result`).
+that calls an open task done (or all of something sent, booked or done) is
+replaced by the fallback. With this level off nothing is written beyond
+level 1, which writes the plain standing line itself, and a card worded from
+the record alone uses the same fallbacks (`fallback_standing`,
+`fallback_result`).
 
 Settings: `CHAT_TASK_KEEPER_LLM_ENABLED` (default on) and
-`CHAT_TASK_KEEPER_LLM_TIMEOUT_S` (6 seconds). The model is the chat
-config's `title_model`. The journeys stack turns this level off.
+`CHAT_TASK_KEEPER_LLM_TIMEOUT_S` (6 seconds, plus a second outside). The
+model is the chat config's `title_model`. The journeys stack turns this
+level off.

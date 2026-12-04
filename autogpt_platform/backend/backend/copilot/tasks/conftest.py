@@ -44,9 +44,11 @@ def jev(mocker: MockerFixture) -> AsyncMock:
 
 @pytest.fixture
 def small_model(mocker: MockerFixture) -> AsyncMock:
-    """Level 3 on, on a fixed aux route with the allowance open and the cost
-    log stubbed; returns the stubbed ``structured_complete``."""
+    """Level 3 on, with a platform key, on a fixed aux route with the
+    allowance open and the cost log stubbed; returns the stubbed
+    ``structured_complete``."""
     mocker.patch.object(level3.config, "task_keeper_llm_enabled", True)
+    mocker.patch.object(level3, "has_platform_key", return_value=True)
     mocker.patch.object(level3, "resolve_route", return_value=AUX_ROUTE)
     mocker.patch.object(level3, "platform_spend_refusal", AsyncMock(return_value=None))
     mocker.patch(

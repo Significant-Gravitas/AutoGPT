@@ -3,7 +3,8 @@ how each is held to its share of the packet's byte cap.
 
 Over a share, a part drops what is oldest or furthest away first: steps at
 the end of the window, the oldest messages (the customer's ask, older than
-them, is shortened first), the oldest actions. Then it shortens what is
+them, is shortened first; a customer's message dropped from the latest is
+kept, shortened, as the ask), the oldest actions. Then it shortens what is
 left, longest first. The step in progress and the newest
 message are shortened, never dropped.
 """
@@ -56,6 +57,8 @@ class PacketRecord(BaseModel):
     total: int
     window: list[PacketStep]
     """The step in progress first, then the next ones not done."""
+    earlier: int = 0
+    """Steps not done before the one in progress, not shown."""
     later: int
     """Steps not done after the window."""
 
@@ -86,6 +89,9 @@ def render_record(record: PacketRecord) -> list[str]:
     if not record.total:
         return [*lines, "Steps: none written"]
     lines.append(f"Steps: {record.done} of {record.total} done")
+    if record.earlier:
+        n = record.earlier
+        lines.append(f"  ({n} earlier step{'s' * (n != 1)} not done)")
     lines += [
         f"  {step.number}. [{_STEP_WORDS[step.state]}] {step.name}"
         for step in record.window
@@ -140,15 +146,23 @@ def _action_lines(turn: TurnPart) -> list[str]:
 
 
 def _fit_messages(turn: TurnPart, budget: int) -> None:
+    ask_bytes = max(_MIN_TEXT_BYTES, budget // 4)
     if turn.ask and _size(_message_lines(turn)) > budget:
-        turn.ask = cut_bytes(turn.ask, max(_MIN_TEXT_BYTES, budget // 4))
+        turn.ask = cut_bytes(turn.ask, ask_bytes)
     while _size(_message_lines(turn)) > budget and len(turn.messages) > 1:
-        turn.messages.pop(0)
+        dropped = turn.messages.pop(0)
+        if dropped.who == "customer" and _no_customer(turn.messages):
+            turn.ask = cut_bytes(dropped.text, ask_bytes)
     excess = _size(_message_lines(turn)) - budget
     if turn.messages and excess > 0:
         newest = turn.messages[-1]
         room = max(_MIN_TEXT_BYTES, len(newest.text.encode()) - excess)
         newest.text = cut_bytes(newest.text, room)
+
+
+def _no_customer(messages: list[PacketMessage]) -> bool:
+    """The customer's last ask is not among *messages*: it is kept apart."""
+    return all(message.who != "customer" for message in messages)
 
 
 def _fit_actions(turn: TurnPart, budget: int) -> None:

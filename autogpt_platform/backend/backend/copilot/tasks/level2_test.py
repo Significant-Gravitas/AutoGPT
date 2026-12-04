@@ -7,11 +7,13 @@ import asyncio
 from typing import Any
 
 import pytest
+from annotated_types import Le
 from prisma.enums import ExpertTaskStatus
 from typesafe_sdk._core.json import serialize
 
 from backend.blocks.typesafe._budget import prepare_state
-from backend.copilot.tasks import level2
+from backend.copilot.config import ChatConfig
+from backend.copilot.tasks import level2, levels
 from backend.copilot.tasks.chat_rows_fixtures import assistant_row, user_row
 from backend.copilot.tasks.keeper_fixtures import (
     LIMITS,
@@ -25,6 +27,7 @@ from backend.copilot.tasks.keeper_fixtures import (
 )
 from backend.copilot.tasks.level1 import Level1Decision
 from backend.copilot.tasks.packet import build_packet
+from backend.data.expert_task_models import ExpertTaskStep
 
 S = ExpertTaskStatus
 
@@ -216,8 +219,27 @@ async def test_steps_move_forward_only(jev):
             "name": "Draft the emails",
             "answer": "done",
             "probability": 0.9,
+            "sure": True,
             "applied": True,
-        }
+        },
+        {
+            "question": "step",
+            "step": 3,
+            "name": "Send them",
+            "answer": "not_done",
+            "probability": 0.9,
+            "sure": True,
+            "applied": False,
+        },
+        {
+            "question": "step",
+            "step": 4,
+            "name": "Log the replies",
+            "answer": "done",
+            "probability": 0.4,
+            "sure": False,
+            "applied": False,
+        },
     ]
 
 
@@ -250,6 +272,47 @@ async def test_ticking_the_last_open_steps_finishes_a_task_the_facts_allow(jev):
         S.DONE,
         "jev_steps_done",
     )
+
+
+async def test_an_unsure_finished_on_a_task_the_ticks_closed_asks_nothing_more(jev):
+    decision = make_decision(steps=steps(("Find", "done"), ("Send", "doing")))
+
+    outcome = await _check(
+        {"turn": choice("finished", 0.5), "step_2": choice("done", 0.9)},
+        decision=decision,
+        jev=jev,
+    )
+
+    assert outcome is not None
+    assert (outcome.decision.status, outcome.decision.reason) == (
+        S.DONE,
+        "jev_steps_done",
+    )
+    assert not outcome.settle
+
+
+async def test_a_sure_finished_is_refused_while_jev_is_sure_a_step_is_not_done(jev):
+    decision = make_decision(steps=steps(("Find", "doing"), ("Send", "todo")))
+
+    outcome = await _check(
+        {
+            "turn": choice("finished", 0.9),
+            "step_1": choice("done", 0.9),
+            "step_2": choice("not_done", 0.95),
+        },
+        decision=decision,
+        jev=jev,
+    )
+
+    assert outcome is not None
+    assert outcome.decision.status == S.WORKING
+    assert [s.state for s in outcome.decision.steps] == ["done", "todo"]
+    turn = next(e for e in outcome.events if e.data.get("question") == "turn")
+    assert (turn.data["applied"], turn.data["refused"]) == (
+        False,
+        "step 2 is not done",
+    )
+    assert not outcome.settle
 
 
 @pytest.mark.parametrize(
@@ -297,18 +360,38 @@ async def test_one_call_asks_the_turn_and_each_open_window_step(jev):
     assert call.kwargs["timeout"] == level2.config.task_keeper_jev_timeout_s
 
 
-def test_a_packet_at_its_largest_never_cuts_jev_s_state():
+def _upper(name: str) -> int:
+    """The largest value the chat config takes for *name*."""
+    field = ChatConfig.model_fields[name]
+    [bound] = [rule.le for rule in field.metadata if isinstance(rule, Le)]
+    return int(bound)
+
+
+def test_at_the_largest_settings_jev_s_request_is_never_cut():
+    """Quotes and backslashes cost Jev's request up to four bytes each, as the
+    state is encoded twice: the packet is made smaller until it fits."""
     limits = LIMITS.model_copy(
-        update={"max_bytes": 24_000, "message_max_chars": 20_000, "step_window": 20}
+        update={
+            "max_bytes": _upper("task_keeper_packet_max_bytes"),
+            "step_window": _upper("task_keeper_step_window"),
+            "message_max_chars": _upper("task_keeper_message_max_chars"),
+            "action_max_chars": _upper("task_keeper_action_max_chars"),
+        }
     )
-    task = make_task(title="é" * 400, standing="ü" * 400, steps=many_steps(300, done=1))
-    rows = [assistant_row(n, "ö" * 30_000) for n in range(1, 6)]
-    packet = build_packet(task, rows, limits)
+    named = [
+        ExpertTaskStep(name='"\U0001f600' * 100, state="doing" if n == 1 else "todo")
+        for n in range(1, 301)
+    ]
+    task = make_task(title='"' * 400, standing="\\" * 400, steps=named)
+    rows = [assistant_row(n, '" \\ ' * 8_000) for n in range(1, 6)]
 
-    state, questions = level2.task_state(packet), level2.task_questions(packet)
+    packet = levels.jev_packet(task, rows, limits)
 
-    assert len(questions) == 22
-    assert not prepare_state(state, questions).truncated
+    assert packet is not None
+    questions = level2.task_questions(packet)
+    assert {"turn", "step_1"} <= set(questions)
+    assert not prepare_state(level2.task_state(packet), questions).truncated
+    assert packet.turn.messages[-1].text.startswith('"')
 
 
 def test_the_questions_follow_the_copy_rules():

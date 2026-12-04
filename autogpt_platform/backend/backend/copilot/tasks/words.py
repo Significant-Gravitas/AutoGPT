@@ -9,6 +9,7 @@ card can be worded from them when nothing was written.
 """
 
 import re
+import unicodedata
 from collections.abc import Sequence
 
 from prisma.enums import ExpertTaskStatus
@@ -23,10 +24,28 @@ FINISHED = "Finished"
 # Words a card never shows, and marks of markup or a link.
 _OFF_COPY = re.compile(r"\b(agents?|graphs?|copilot|autopilot|jobs?)\b", re.IGNORECASE)
 _MARKUP = re.compile(r"[<>`*#\[\]{}|]|https?://")
-# A line that calls the whole task done.
+# A web or mail address: "www.", or a dotted name whose last part is letters
+# and is not a common file extension (so "plan.pdf" and "p.m." stay).
+_FILE_EXTENSIONS = (
+    "pdf|docx?|xlsx?|pptx?|csv|tsv|txt|md|json|html?|xml|ya?ml|png|jpe?g|gif|"
+    "svg|webp|zip|mp3|mp4|wav|mov|py|js|ts"
+)
+_ADDRESS = re.compile(
+    r"\bwww\.|\b[\w-]+(?:\.[\w-]+)*\."
+    rf"(?!(?:{_FILE_EXTENSIONS})\b)[^\W\d_]{{2,63}}\b(?!\.\w)",
+    re.IGNORECASE,
+)
+# Characters a card never shows: controls, invisible format marks (such as a
+# right-to-left override) and halves of a broken pair, which a text column
+# refuses.
+_UNSHOWN = frozenset({"Cc", "Cf", "Cs"})
+# A line that calls the whole task done, or all of something sent or booked.
 _CLAIMS_DONE = re.compile(
-    r"\b(all (done|set)|(task|work|everything|it) (is |has been )?(now )?"
-    r"(done|complete|completed|finished))\b",
+    r"^\W*(done|finished|complete|completed|all (done|set))\b"
+    r"|\bwrapped up\b"
+    r"|\b(all|every|everything)\b.*\b(done|sent|booked|emailed|paid|delivered|"
+    r"finished|complete|completed)\b"
+    r"|\b(task|work|everything|it)\b.*\b(done|complete|completed|finished)\b",
     re.IGNORECASE,
 )
 
@@ -65,13 +84,17 @@ def fallback_result(result: ExpertTaskResult | None) -> str:
 
 def card_line(text: str, max_chars: int) -> str | None:
     """*text* as one line a card may show; None when it is empty, too long,
-    more than one line, marked up, or off the copy rules."""
+    more than one line, marked up, holds an address or a character a card
+    never shows, or is off the copy rules."""
     text = text.strip()
     if not text or "\n" in text or len(text) > max_chars:
         return None
-    if _OFF_COPY.search(text) or _MARKUP.search(text):
+    line = " ".join(text.split())
+    if any(unicodedata.category(char) in _UNSHOWN for char in line):
         return None
-    return " ".join(text.split())
+    if _OFF_COPY.search(line) or _MARKUP.search(line) or _ADDRESS.search(line):
+        return None
+    return line
 
 
 def claims_done(line: str) -> bool:
@@ -80,8 +103,10 @@ def claims_done(line: str) -> bool:
 
 
 def trim_words(text: str, limit: int) -> str:
-    """*text*'s first line, at most *limit* characters, cut at a word."""
+    """*text*'s first line, at most *limit* characters, cut at a word, without
+    the control characters and broken pairs a text column refuses."""
     line = next((part.strip() for part in text.splitlines() if part.strip()), "")
+    line = "".join(c for c in line if unicodedata.category(c) not in {"Cc", "Cs"})
     line = " ".join(line.split())
     if len(line) <= limit:
         return line

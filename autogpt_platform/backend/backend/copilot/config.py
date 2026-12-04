@@ -1641,17 +1641,28 @@ class ChatConfig(BaseSettings):
         description="Hard limit on one keeper run after a turn; past it the "
         "run stops and the task keeps its last saved state.",
     )
+    task_keeper_level1_reserve_s: float = Field(
+        default=5.0,
+        gt=0,
+        description="The last seconds of a keeper run, kept for level 1's "
+        "reads and writes: levels 2 and 3 start no call that could run into "
+        "them.",
+    )
     task_keeper_packet_max_bytes: int = Field(
         default=12_000,
         ge=1_000,
-        # Jev reads about 31,000 bytes per call, questions included; above
-        # this the packet would be cut and the call wasted.
+        # Jev reads about 31,000 bytes per call after its state is encoded
+        # twice, questions included. Level 2 halves a packet whose request
+        # would be cut (quotes and backslashes cost up to four bytes there),
+        # so a larger cap would mostly be halved away.
         le=24_000,
         description="Total size cap on what the keeper reads about one task.",
     )
     task_keeper_step_window: int = Field(
         default=6,
         ge=1,
+        # Each step in the window is one more question in the Jev call.
+        le=8,
         description="Steps after the current one the keeper reads.",
     )
     task_keeper_message_count: int = Field(
@@ -1662,11 +1673,13 @@ class ChatConfig(BaseSettings):
     task_keeper_message_max_chars: int = Field(
         default=600,
         ge=50,
+        le=4_000,
         description="Each message the keeper reads is cut to this length.",
     )
     task_keeper_action_max_chars: int = Field(
         default=160,
         ge=20,
+        le=1_000,
         description="Each line about a tool call the keeper reads is cut to this.",
     )
     task_keeper_jev_timeout_s: float = Field(
@@ -1690,6 +1703,36 @@ class ChatConfig(BaseSettings):
         description="Timeout for the keeper's one small-model call per task; "
         "expiry changes nothing.",
     )
+
+    @property
+    def task_keeper_jev_wait_s(self) -> float:
+        """The longest one keeper Jev call is waited on: its timeout, and
+        half a second outside it."""
+        return self.task_keeper_jev_timeout_s + 0.5
+
+    @property
+    def task_keeper_llm_wait_s(self) -> float:
+        """The longest one keeper small-model call is waited on: its timeout,
+        and a second outside it."""
+        return self.task_keeper_llm_timeout_s + 1.0
+
+    @model_validator(mode="after")
+    def _check_task_keeper_budget(self) -> "ChatConfig":
+        """One task's slowest levels (Jev's which-task pick and its check, and
+        one small-model call) must fit a keeper run with level 1's reserve
+        left over; otherwise a level could never run."""
+        slowest = 2 * self.task_keeper_jev_wait_s + self.task_keeper_llm_wait_s
+        room = self.task_keeper_timeout_s - self.task_keeper_level1_reserve_s
+        if slowest > room:
+            raise ValueError(
+                f"The task keeper's calls can take {slowest:g}s for one task "
+                f"(two Jev calls and one small-model call, each with its "
+                f"margin), but a run leaves them {room:g}s "
+                "(CHAT_TASK_KEEPER_TIMEOUT_S less "
+                "CHAT_TASK_KEEPER_LEVEL1_RESERVE_S). Lower the call timeouts "
+                "or raise the run's."
+            )
+        return self
 
     # Prompt paths for different contexts
     PROMPT_PATHS: dict[str, str] = {

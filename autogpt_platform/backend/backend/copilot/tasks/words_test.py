@@ -76,6 +76,35 @@ def test_a_line_off_the_card_rules_is_refused(line):
     assert card_line(line, 40) is None
 
 
+@pytest.mark.parametrize(
+    "line",
+    ["Trip\x00plan", "Trip \ud83d plan", "Trip\u202eplan", "Trip\x07plan"],
+)
+def test_a_line_with_a_control_format_or_broken_character_is_refused(line):
+    assert card_line(line, 40) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Confirm refund at refunds-desk.example.com today",
+        "Go to www.example.com now",
+        "Reply to refunds@example.co.uk",
+        "Visit Example.COM.",
+    ],
+)
+def test_a_line_with_a_web_or_mail_address_is_refused(line):
+    assert card_line(line, 60) is None
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["Saved trip-plan.pdf and notes.md", "Booked for 7 p.m. on the 12th", "Up 2.5%"],
+)
+def test_file_names_and_abbreviations_are_not_addresses(line):
+    assert card_line(line, 60) == line
+
+
 def test_a_plain_line_is_kept_on_one_line():
     assert card_line("  Drafts ready,  sending next ", 40) == (
         "Drafts ready, sending next"
@@ -88,9 +117,26 @@ def test_a_plain_line_is_kept_on_one_line():
         ("All done, the task is complete", True),
         ("Everything is finished", True),
         ("The work has been completed", True),
+        ("All steps completed", True),
+        ("Finished: emailed all three venues", True),
+        ("Done, all three venues emailed", True),
+        ("Completed every step", True),
+        ("Everything's sent", True),
+        ("The invoices are all sent and the task is wrapped up", True),
+        ("Done: flights booked", True),
+        ("All three venue emails sent", True),
         ("Drafts done, sending next", False),
         ("Step 2 is complete", False),
+        ("Sent 2 of 3 emails, waiting on the last", False),
+        ("Waiting on your OK to send", False),
     ],
 )
 def test_a_line_that_calls_the_whole_task_done_is_spotted(line, done):
     assert claims_done(line) is done
+
+
+def test_the_fallbacks_drop_control_characters_a_text_column_refuses():
+    named = steps(("Find\x00 flights \ud83d", "doing"))
+
+    assert fallback_standing(named, S.WORKING, None) == "Find flights"
+    assert fallback_title(named, "") == "Find flights"

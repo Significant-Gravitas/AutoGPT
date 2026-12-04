@@ -11,11 +11,12 @@ from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from prisma.models import ChatMessage as PrismaChatMessage
 
 from backend.copilot.model import ChatMessage
-from backend.copilot.tasks import facts, keeper, level2, level3
+from backend.copilot.tasks import facts, keeper, level2, level3, levels
 from backend.copilot.tasks.chat_rows_fixtures import (
     BASE_TIME,
     assistant_row,
     call_row,
+    held_result,
     todo_call,
     tool_row,
     user_row,
@@ -76,13 +77,15 @@ async def _save(session_id: str, rows: Sequence[ChatMessage]) -> None:
         )
 
 
-def _turn(user_id: str, chat_id: str) -> TurnEnd:
-    return TurnEnd(
-        user_id=user_id,
-        session_id=chat_id,
-        turn_id="turn-1",
-        started_at=BASE_TIME,
-        outcome="completed",
+def _turn(user_id: str, chat_id: str, outcome: str = "completed") -> TurnEnd:
+    return TurnEnd.model_validate(
+        {
+            "user_id": user_id,
+            "session_id": chat_id,
+            "turn_id": "turn-1",
+            "started_at": BASE_TIME,
+            "outcome": outcome,
+        }
     )
 
 
@@ -124,12 +127,14 @@ async def test_jev_sure_the_turn_finished_closes_the_task(user_id, jev):
     assert changed.data["reason"] == "jev_finished"
 
 
-async def _kept(user_id: str, rows: Sequence[ChatMessage]) -> tuple[Any, ...]:
+async def _kept(
+    user_id: str, rows: Sequence[ChatMessage], outcome: str = "completed"
+) -> tuple[Any, ...]:
     """What the keeper writes for a chat of *rows*: the record's fields
     and its events, without ids or times."""
     chat_id = await new_chat(user_id)
     await _save(chat_id, rows)
-    await keep_tasks_after_turn(_turn(user_id, chat_id))
+    await keep_tasks_after_turn(_turn(user_id, chat_id, outcome))
     task, events = await _only_task(chat_id, user_id)
     record = (task.title, task.status, task.steps, task.standing, task.result)
     return record, [(e.kind, e.level, e.data) for e in events]
@@ -229,3 +234,36 @@ async def test_jev_judges_only_the_task_the_turn_was_about(user_id, jev):
     assert asked == [{"task"}, {"turn"}]
     by_id = {t.id: t for t in await expert_tasks.list_chat_tasks(chat_id, user_id)}
     assert (by_id[trip.id].status, by_id[dinner.id].status) == (S.WORKING, S.DONE)
+
+
+_CHATS = {
+    "emails sent": _emails_sent(),
+    "all done": [
+        user_row(0, "Plan it"),
+        *todo_call(1, "a", ("One", "completed"), ("Two", "completed")),
+        assistant_row(3, "Done."),
+    ],
+    "approval answered": [
+        user_row(0, "Plan it"),
+        *todo_call(1, "a", ("One", "completed"), ("Two", "in_progress")),
+        held_result(3, review_id="r", tool_call_id="c", outcome="approved"),
+    ],
+}
+
+
+@pytest.mark.parametrize("chat", sorted(_CHATS))
+@pytest.mark.parametrize("outcome", ["completed", "failed"])
+async def test_with_both_levels_off_the_keeper_writes_what_level_1_alone_does(
+    user_id, mocker, chat, outcome
+):
+    mocker.patch.object(level2.config, "task_keeper_jev_enabled", False)
+    mocker.patch.object(level3.config, "task_keeper_llm_enabled", False)
+    both_off = await _kept(user_id, _CHATS[chat], outcome)
+
+    async def level_1_alone(_run, _task, _facts, decision):
+        return levels.LevelsResult(decision=decision)
+
+    mocker.patch.object(keeper, "run_levels", level_1_alone)
+    alone = await _kept(user_id, _CHATS[chat], outcome)
+
+    assert both_off == alone

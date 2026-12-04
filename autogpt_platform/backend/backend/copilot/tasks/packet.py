@@ -35,6 +35,7 @@ from backend.copilot.tasks.packet_fit import (
     render_record,
     render_turn,
 )
+from backend.copilot.tasks.secret_shape import holds_private_key, looks_secret
 from backend.copilot.tasks.signals import (
     APPROVAL_TYPE,
     FILE_WRITTEN_TYPE,
@@ -49,12 +50,11 @@ from backend.copilot.tasks.signals import (
 )
 from backend.copilot.tasks.words import trim_words
 from backend.data.expert_task_models import ExpertTask
-from backend.util.metrics import has_secret_shape
 from backend.util.url_redaction import redact_urls_in_text
 
 # The newest rows of a read the packet looks at; a keeper read is at most 300.
 SCAN_ROWS = 300
-_FIELD_CHARS = 200
+FIELD_CHARS = 200
 _NAME_CHARS = 60
 _DETAIL_CHARS = 100
 WITHHELD = "[withheld]"
@@ -131,10 +131,12 @@ def build_turn(
     return fit_turn(turn, limits.max_bytes)
 
 
-def _clean(text: str, max_chars: int) -> str:
-    """*text* made safe (``_safe_text``) and trimmed to *max_chars*. Only a
-    bounded head of it is read; the word the bound cuts through is dropped,
-    so no part of a secret is kept unread."""
+def clean_text(text: str, max_chars: int) -> str:
+    """*text* made safe (``_safe_text``) and trimmed to *max_chars*, as every
+    text the keeper sends out is. Only a bounded head of it is read; the word
+    the bound cuts through is dropped, so no part of a secret is kept unread.
+    Control characters and halves of a broken pair are dropped too
+    (``trim_words``), so the packet always encodes."""
     bound = max_chars * 4
     if len(text) > bound:
         head = text[:bound].rsplit(None, 1)
@@ -144,10 +146,13 @@ def _clean(text: str, max_chars: int) -> str:
 
 def _safe_text(text: str) -> str:
     """*text* on one line, without code blocks, URL credentials or any line
-    shaped like a secret."""
+    shaped like a secret (``secret_shape.py``); all of it withheld when it
+    holds a private key."""
+    if holds_private_key(text):
+        return WITHHELD
     text = _CODE_BLOCK.sub("[code]", text)
     lines = [redact_urls_in_text(line) for line in text.splitlines()]
-    kept = [WITHHELD if has_secret_shape(line) else line for line in lines]
+    kept = [WITHHELD if looks_secret(line) else line for line in lines]
     return " ".join(" ".join(kept).split())
 
 
@@ -160,23 +165,25 @@ def _record(task: ExpertTask, limits: PacketLimits) -> PacketRecord:
     if current is not None:
         after = [(n, step) for n, step in open_steps if n > current[0]]
         window = [current, *after[: limits.step_window]]
+    first, last = (window[0][0], window[-1][0]) if window else (0, 0)
     return PacketRecord(
-        title=_clean(task.title, _FIELD_CHARS),
+        title=clean_text(task.title, FIELD_CHARS),
         status=task.status,
         standing=_field(task.standing),
         waiting_on=_field(task.waiting_on),
         done=len(numbered) - len(open_steps),
         total=len(numbered),
         window=[
-            PacketStep(number=n, name=_clean(s.name, _FIELD_CHARS), state=s.state)
+            PacketStep(number=n, name=clean_text(s.name, FIELD_CHARS), state=s.state)
             for n, s in window
         ],
-        later=len(open_steps) - len(window),
+        earlier=sum(n < first for n, _ in open_steps),
+        later=sum(n > last for n, _ in open_steps),
     )
 
 
 def _field(text: str | None) -> str | None:
-    return _clean(text, _FIELD_CHARS) if text else None
+    return clean_text(text, FIELD_CHARS) if text else None
 
 
 def _messages(
@@ -207,7 +214,7 @@ def _message(row: ChatMessage, limits: PacketLimits) -> PacketMessage | None:
         who, text = "expert", row.content or ""
     else:
         return None
-    text = _clean(text, limits.message_max_chars)
+    text = clean_text(text, limits.message_max_chars)
     return PacketMessage(who=who, text=text) if text else None
 
 
@@ -223,7 +230,7 @@ def _actions(rows: Sequence[ChatMessage], limits: PacketLimits) -> list[str]:
 
 
 def _call_line(call: ToolCall) -> str:
-    name = _clean(call.name, _NAME_CHARS) or "a tool"
+    name = clean_text(call.name, _NAME_CHARS) or "a tool"
     if call.name == TODO_TOOL:
         planned = todo_steps(call.args)
         done = sum(step.state == "done" for step in planned)
@@ -255,14 +262,14 @@ def _detail(result: dict[str, Any] | None) -> str:
         return ""
     for key in _DETAIL_KEYS:
         value = result.get(key)
-        if isinstance(value, str) and (text := _clean(value, _DETAIL_CHARS)):
+        if isinstance(value, str) and (text := clean_text(value, _DETAIL_CHARS)):
             return f": {text}"
     return ""
 
 
 def _file_name(result: dict[str, Any]) -> str:
     name = result.get("name") or result.get("file_id") or "a file"
-    return _clean(str(name), _NAME_CHARS)
+    return clean_text(str(name), _NAME_CHARS)
 
 
 def _held_line(row: ChatMessage) -> str | None:
@@ -274,5 +281,5 @@ def _held_line(row: ChatMessage) -> str | None:
     if outcome == "approved" and held.get("succeeded") is False:
         outcome = "failed"
     template = _HELD_LINES.get(outcome)
-    tool = _clean(str(held.get("tool_name") or "an action"), _NAME_CHARS)
+    tool = clean_text(str(held.get("tool_name") or "an action"), _NAME_CHARS)
     return template.format(tool=tool) if template else None
