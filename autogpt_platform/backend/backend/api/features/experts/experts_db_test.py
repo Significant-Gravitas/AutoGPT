@@ -4136,9 +4136,11 @@ async def test_roster_preloads_resolve_and_hire_installs_cleanly(
 
     # Fresh users keep every hire below the active-expert cap. Reusing fixture
     # users would also make hire_expert return old copies and skip preloads.
-    results = await _hire_roster_and_assert_preloads(
-        fixture_roster, templates, expected
-    )
+    # Drafts are hired the way staff hire them, with every flag on.
+    with patch.object(visibility, "is_flag_key_enabled", AsyncMock(return_value=True)):
+        results = await _hire_roster_and_assert_preloads(
+            fixture_roster, templates, expected
+        )
 
     # Each hire schedules exactly the cadences its template declares.
     for persona, entry in fixture_roster.items():
