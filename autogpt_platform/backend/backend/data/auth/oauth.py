@@ -557,14 +557,19 @@ def validate_redirect_uri(app: OAuthApplicationInfo, redirect_uri: str) -> bool:
     http on the loopback interface, on any port (RFC 8252 §7.3), as a native
     app listens wherever it can. Claude Code's metadata document lists its loopback
     redirects without one."""
-    if not is_safe_oauth_redirect_uri(redirect_uri):
-        return False
-    if redirect_uri in app.redirect_uris:
+    return is_safe_oauth_redirect_uri(redirect_uri) and is_registered_redirect_uri(
+        app.redirect_uris, redirect_uri
+    )
+
+
+def is_registered_redirect_uri(registered: list[str], redirect_uri: str) -> bool:
+    """Whether the URI is one of these: exactly, or, for http on the loopback
+    interface, on any port."""
+    if redirect_uri in registered:
         return True
     presented = _without_loopback_port(redirect_uri)
     return presented is not None and any(
-        _without_loopback_port(registered) == presented
-        for registered in app.redirect_uris
+        _without_loopback_port(uri) == presented for uri in registered
     )
 
 

@@ -4,7 +4,7 @@ OAuth, as ``GET /api/oauth/admin/mcp`` reports it.
 A client reads where to sign in from the deployment itself and asks for every
 permission the server's tools can need. It signs in through a registered app
 whose client ID its user gave it, or, where the deployment allows that, as a
-client it registered itself. The check holds the deployment and its apps to
+client it registered itself or one its metadata document identifies. The check holds the deployment and its apps to
 that. It is admin-wide by design: the route is admin-gated, and nothing here
 filters by user.
 """
@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.external.v2.mcp_server import protected_resource_metadata
+from backend.api.features.oauth_client_metadata import metadata_documents_enabled
 from backend.api.features.oauth_registration import registration_enabled
 from backend.util.settings import Settings
 
@@ -46,6 +47,11 @@ class MCPSignInCheck(BaseModel):
     self_registration: bool = Field(
         description="Whether a client may register itself and sign in with no "
         "client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
+    )
+    metadata_documents: bool = Field(
+        description="Whether a client may sign in with a Client ID Metadata "
+        "Document, as Claude, ChatGPT and Claude Code do "
+        "(OAUTH_CLIENT_ID_METADATA_DOCUMENTS)."
     )
     apps: list[MCPSignInApp] = Field(
         default_factory=list,
@@ -88,6 +94,7 @@ async def check_mcp_sign_in() -> MCPSignInCheck:
         server_url=f"{protected_resource_metadata().resource}/",
         base_url_is_set=bool(Settings().config.platform_base_url),
         self_registration=registration_enabled(),
+        metadata_documents=metadata_documents_enabled(),
         scopes=scopes,
         usable=usable,
         near=near,
@@ -99,17 +106,20 @@ def compare_mcp_sign_in(
     server_url: str,
     base_url_is_set: bool,
     self_registration: bool,
+    metadata_documents: bool,
     scopes: list[APIKeyPermission],
     usable: list[OAuthApplication],
     near: list[OAuthApplication],
 ) -> MCPSignInCheck:
     """``usable`` are the apps a client can sign in through; ``near`` are apps
     holding some of ``scopes``, read only when there is no usable one. A
-    client that may register itself needs neither."""
+    client that may register itself, or sign in with a metadata document,
+    needs neither."""
     check = MCPSignInCheck(
         server_url=server_url,
         scopes=scopes,
         self_registration=self_registration,
+        metadata_documents=metadata_documents,
         apps=[
             MCPSignInApp(id=app.id, name=app.name, client_id=app.clientId)
             for app in usable
@@ -122,11 +132,13 @@ def compare_mcp_sign_in(
         )
     if usable:
         return check
-    if not self_registration:
+    if not self_registration and not metadata_documents:
         check.problems.append(
             "no registered app that is turned on may ask for every permission "
-            "the MCP server's tools need, and clients may not register "
-            "themselves (OAUTH_DYNAMIC_CLIENT_REGISTRATION is off)"
+            "the MCP server's tools need, clients may not register "
+            "themselves (OAUTH_DYNAMIC_CLIENT_REGISTRATION is off), and they "
+            "may not sign in with a metadata document "
+            "(OAUTH_CLIENT_ID_METADATA_DOCUMENTS is off)"
         )
     nearest = _nearest(near, scopes)
     if nearest:

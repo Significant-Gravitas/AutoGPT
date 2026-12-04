@@ -11,6 +11,7 @@ from prisma.errors import UniqueViolationError
 from prisma.models import OAuthApplication
 
 from .oauth_app import (
+    CALLBACK_PORTS,
     GRANT_TYPES,
     REDIRECT_URIS,
     SCOPES,
@@ -103,9 +104,10 @@ def test_a_callback_on_another_machine_is_a_note_not_a_problem():
             "it lacks the grant type refresh_token",
         ),
         (
-            {"redirectUris": REDIRECT_URIS[:-2]},
-            "it does not accept the executor's callback on port 41909, 41910 "
-            "(http://localhost:<port>/callback)",
+            # 127.0.0.1 is another host to the server, so no port is covered.
+            {"redirectUris": ["http://127.0.0.1:41899/callback"]},
+            "it does not accept the executor's callback on port "
+            f"{', '.join(map(str, CALLBACK_PORTS))} (http://localhost:<port>/callback)",
         ),
     ],
 )
@@ -117,12 +119,23 @@ def test_each_problem_that_stops_sign_in_is_named(changes: dict, problem: str):
 
 
 @pytest.mark.parametrize(
+    "registered", [["http://localhost/callback"], ["http://localhost:41899/callback"]]
+)
+def test_one_callback_on_this_computer_takes_every_port(registered: list[str]):
+    """The server takes a loopback callback on any port of one the app lists,
+    as a native app listens wherever it can (RFC 8252)."""
+    check = compare_registration(CLIENT_ID, _row(redirectUris=registered))
+
+    assert check.problems == []
+
+
+@pytest.mark.parametrize(
     "changes, must_reregister",
     [
         # What the admin routes can change.
         ({"isActive": False}, False),
         ({"scopes": [APIKeyPermission.READ_GRAPH]}, False),
-        ({"redirectUris": REDIRECT_URIS[:-2]}, False),
+        ({"redirectUris": ["http://127.0.0.1:41899/callback"]}, False),
         # What is fixed when the app is registered.
         ({"isPublic": False}, True),
         ({"grantTypes": ["authorization_code"]}, True),

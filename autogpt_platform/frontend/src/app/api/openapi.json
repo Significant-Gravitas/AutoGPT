@@ -32683,6 +32683,11 @@
             "title": "Self Registration",
             "description": "Whether a client may register itself and sign in with no client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
           },
+          "metadata_documents": {
+            "type": "boolean",
+            "title": "Metadata Documents",
+            "description": "Whether a client may sign in with a Client ID Metadata Document, as Claude, ChatGPT and Claude Code do (OAUTH_CLIENT_ID_METADATA_DOCUMENTS)."
+          },
           "apps": {
             "items": { "$ref": "#/components/schemas/MCPSignInApp" },
             "type": "array",
@@ -32703,7 +32708,12 @@
           }
         },
         "type": "object",
-        "required": ["server_url", "scopes", "self_registration"],
+        "required": [
+          "server_url",
+          "scopes",
+          "self_registration",
+          "metadata_documents"
+        ],
         "title": "MCPSignInCheck"
       },
       "MCPStoreTokenRequest": {

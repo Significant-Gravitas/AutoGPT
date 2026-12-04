@@ -142,6 +142,7 @@ def test_the_mcp_check_is_sent_as_it_was_reported(
             server_url="https://backend.example.com/api/v2/mcp/",
             scopes=[APIKeyPermission.RUN_AGENT],
             self_registration=True,
+            metadata_documents=True,
         ),
     )
 
@@ -152,6 +153,7 @@ def test_the_mcp_check_is_sent_as_it_was_reported(
         "server_url": "https://backend.example.com/api/v2/mcp/",
         "scopes": ["RUN_AGENT"],
         "self_registration": True,
+        "metadata_documents": True,
         "apps": [],
         "problems": [],
         "notes": [],
