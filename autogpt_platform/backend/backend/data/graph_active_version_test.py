@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -6,6 +7,7 @@ from autogpt_libs.auth.models import RequestContext
 from prisma.models import AgentGraph
 from pytest_mock import MockerFixture
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.features.schedules import routes as schedules_routes
 from backend.api.features.schedules.model import ScheduleCreationRequest
 from backend.api.model import CreateGraph
@@ -72,9 +74,13 @@ async def test_unversioned_lookups_follow_a_rollback(
         CreateGraph(graph=Graph(name="Rollback", description="")), DEFAULT_USER_ID
     )
     assert (created.version, created.is_active) == (1, True)
+    # v1 was saved in the personal org's default team; v2 is saved there too.
+    organization_id, team_id = await get_user_default_team(DEFAULT_USER_ID)
     await create_graph(
         Graph(id=created.id, version=2, name="Rollback", description=""),
         DEFAULT_USER_ID,
+        organization_id=organization_id,
+        team_id=team_id,
     )
     await set_graph_active_version(created.id, 2, DEFAULT_USER_ID)
     # Roll back, as the builder chat "Revert" does.
@@ -106,7 +112,7 @@ async def test_unversioned_lookups_follow_a_rollback(
     mocker.patch.object(schedules_routes, "complete_onboarding_step", AsyncMock())
     await schedules_routes.create_graph_execution_schedule(
         user_id=DEFAULT_USER_ID,
-        ctx=_owner_context(DEFAULT_USER_ID),
+        ctx=_owner_context(DEFAULT_USER_ID, organization_id, team_id),
         graph_id=created.id,
         schedule_params=ScheduleCreationRequest(
             name="nightly", cron="0 0 * * *", inputs={}, timezone="UTC"
@@ -155,6 +161,13 @@ def _version_row(version: int, is_active: bool) -> MagicMock:
         version=version,
         isActive=is_active,
         description="",
+        instructions=None,
+        recommendedScheduleCron=None,
+        forkedFromId=None,
+        forkedFromVersion=None,
+        createdAt=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        organizationId=None,
+        teamId=None,
         Nodes=[],
     )
     row.name = f"v{version}"  # `MagicMock(name=...)` would name the mock itself
@@ -171,11 +184,15 @@ async def _lookup_version(lookup: str, version: int | None) -> int | None:
     return graph.version if graph else None
 
 
-def _owner_context(user_id: str) -> RequestContext:
+def _owner_context(
+    user_id: str, organization_id: str | None, team_id: str | None
+) -> RequestContext:
+    """The owner working in the org and team their workflow is saved in."""
+    assert organization_id is not None
     return RequestContext(
         user_id=user_id,
-        org_id=f"test-org-{user_id}",
-        team_id=None,
+        org_id=organization_id,
+        team_id=team_id,
         is_org_owner=True,
         is_org_admin=True,
         is_org_billing_manager=False,

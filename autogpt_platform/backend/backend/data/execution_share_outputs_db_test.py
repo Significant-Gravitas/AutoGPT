@@ -49,6 +49,15 @@ async def _setup() -> tuple[str, str, dict[str, str]]:
             "isActive": True,
         }
     )
+    # A run is only created for a workflow in its user's library.
+    await prisma.models.LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "isCreatedByUser": True,
+        }
+    )
     nodes = {}
     for key in ("static_note", "static_number", "linked_note", "moderated"):
         node = await prisma.models.AgentNode.prisma().create(
@@ -66,6 +75,9 @@ async def _cleanup(user_id: str, graph_id: str) -> None:
     try:
         await prisma.models.AgentGraphExecution.prisma().delete_many(
             where={"userId": user_id}
+        )
+        await prisma.models.LibraryAgent.prisma().delete_many(
+            where={"agentGraphId": graph_id}
         )
         await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
         await prisma.models.User.prisma().delete_many(where={"id": user_id})

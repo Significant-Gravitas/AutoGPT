@@ -7,24 +7,16 @@ from backend.data import graph
 
 
 @pytest.mark.asyncio
-async def test_marketplace_graph_fallback_requires_live_public_version(mocker) -> None:
-    store_client = MagicMock(find_first=AsyncMock(return_value=None))
+async def test_a_store_listing_alone_never_opens_a_graph(mocker) -> None:
+    """Reading a graph has no marketplace fallback (#14205): even with a live
+    listing, a caller without the graph gets nothing and the store is not
+    read."""
+    store_client = MagicMock(find_first=AsyncMock(return_value=MagicMock()))
     mocker.patch.object(graph.StoreListingVersion, "prisma", return_value=store_client)
 
     assert await graph.get_graph("graph-1", version=3, user_id=None) is None
 
-    store_client.find_first.assert_awaited_once_with(
-        where={
-            "agentGraphId": "graph-1",
-            "submissionStatus": SubmissionStatus.APPROVED,
-            "isDeleted": False,
-            "isAvailable": True,
-            "StoreListing": {"is": {"isDeleted": False}},
-            "agentGraphVersion": 3,
-        },
-        order={"agentGraphVersion": "desc"},
-        include={"AgentGraph": {"include": graph.AGENT_GRAPH_INCLUDE}},
-    )
+    store_client.find_first.assert_not_awaited()
 
 
 @pytest.mark.asyncio

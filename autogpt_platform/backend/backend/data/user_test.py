@@ -1154,6 +1154,10 @@ class TestTableBackedCredentials:
 
         mock_prisma = MagicMock()
         mock_prisma.integrationcredential.find_many = AsyncMock(return_value=[row])
+        # Without an organization, the user's own personal org is read.
+        mock_prisma.organization.find_first = AsyncMock(
+            return_value=MagicMock(id="personal-org")
+        )
         mocker.patch("backend.data.user.prisma", mock_prisma)
 
         result = await get_user_credentials("u1")
@@ -1162,7 +1166,17 @@ class TestTableBackedCredentials:
         assert result[0].id == "cred-1"
         assert result[0].api_key.get_secret_value() == "sk-1"
         where = mock_prisma.integrationcredential.find_many.call_args.kwargs["where"]
-        assert where == {"ownerType": "USER", "ownerId": "u1", "status": "active"}
+        assert where == {
+            "ownerType": "USER",
+            "ownerId": "u1",
+            "organizationId": "personal-org",
+            "status": "active",
+        }
+        org_where = mock_prisma.organization.find_first.call_args.kwargs["where"]
+        assert org_where == {
+            "isPersonal": True,
+            "Members": {"some": {"userId": "u1", "isOwner": True}},
+        }
 
     @pytest.mark.asyncio
     async def test_get_near_expiry_oauth_credentials_returns_only_refreshable_due_rows(

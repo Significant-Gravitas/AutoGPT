@@ -10,7 +10,7 @@ from backend.data import graph as graph_db
 @pytest.mark.asyncio
 async def test_subgraph_discovery_requires_exact_parent_scope(mocker, team_id) -> None:
     node = MagicMock(
-        AgentBlock=MagicMock(id=AgentExecutorBlock().id),
+        agentBlockId=AgentExecutorBlock().id,
         constantInput={"graph_id": "child-graph", "graph_version": 4},
     )
     parent = MagicMock(

@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import prisma
 import pytest
 
+from backend.api.features.orgs.db import get_user_default_team
 from backend.api.model import CreateGraph
 from backend.data import execution
 from backend.data.db import query_raw_with_schema
@@ -82,6 +83,9 @@ async def _graph_with_two_runs(server: SpinTestServer) -> tuple[str, str, str, s
     graph = await server.agent_server.test_create_graph(
         CreateGraph(graph=create_test_graph()), user.id
     )
+    # The workflow is saved in the personal org's default team, and a run of
+    # it is created there.
+    organization_id, team_id = await get_user_default_team(user.id)
     run_ids = []
     for _ in range(2):
         run = await execution.create_graph_execution(
@@ -90,6 +94,8 @@ async def _graph_with_two_runs(server: SpinTestServer) -> tuple[str, str, str, s
             starting_nodes_input=[],
             inputs={},
             user_id=user.id,
+            organization_id=organization_id,
+            team_id=team_id,
         )
         run_ids.append(run.id)
     return graph.nodes[-1].id, graph.nodes[0].id, run_ids[0], run_ids[1]

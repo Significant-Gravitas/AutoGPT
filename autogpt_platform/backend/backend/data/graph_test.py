@@ -1120,7 +1120,13 @@ async def test_a_duplicate_saved_again_in_the_builder_is_still_a_copy(
     )
     entry = await library_db.get_library_agent_by_graph_id(DEFAULT_USER_ID, original.id)
     assert entry is not None
-    duplicate = await library_db.fork_library_agent(entry.id, DEFAULT_USER_ID)
+    # Duplicated in the org and team the workflow is saved in.
+    duplicate = await library_db.fork_library_agent(
+        entry.id,
+        DEFAULT_USER_ID,
+        organization_id=entry.organization_id,
+        team_id=entry.team_id,
+    )
     copy = await get_graph(duplicate.graph_id, None, DEFAULT_USER_ID)
     assert copy is not None
     value_node, output_node = sorted(
@@ -1130,7 +1136,11 @@ async def test_a_duplicate_saved_again_in_the_builder_is_still_a_copy(
     edited = _value_to_output_graph({"name": "hello"}, value_node.id, output_node.id)
     edited.id = copy.id
     await graphs_routes.update_graph(
-        copy.id, edited, DEFAULT_USER_ID, _owner_context(DEFAULT_USER_ID)
+        copy.id,
+        edited,
+        DEFAULT_USER_ID,
+        await _owner_context(DEFAULT_USER_ID),
+        target_team_id=None,
     )
     latest = await get_graph(copy.id, None, DEFAULT_USER_ID)
     assert latest is not None and latest.version > copy.version

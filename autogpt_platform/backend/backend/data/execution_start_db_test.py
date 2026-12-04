@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from prisma import Prisma
-from prisma.models import AgentGraph, AgentGraphExecution, User
+from prisma.models import AgentGraph, AgentGraphExecution, LibraryAgent, User
 
 from backend.data import db
 from backend.data.execution import (
@@ -49,8 +49,18 @@ async def owner(server: SpinTestServer) -> AsyncIterator[tuple[str, str]]:
             "isActive": True,
         }
     )
+    # A run is only created for a workflow in its user's library.
+    await LibraryAgent.prisma().create(
+        data={
+            "userId": user_id,
+            "agentGraphId": graph_id,
+            "agentGraphVersion": 1,
+            "isCreatedByUser": True,
+        }
+    )
     yield user_id, graph_id
     await AgentGraphExecution.prisma().delete_many(where={"userId": user_id})
+    await LibraryAgent.prisma().delete_many(where={"agentGraphId": graph_id})
     await AgentGraph.prisma().delete_many(where={"id": graph_id})
     await User.prisma().delete_many(where={"id": user_id})
 
