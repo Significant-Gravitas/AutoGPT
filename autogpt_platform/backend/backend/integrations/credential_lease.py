@@ -129,10 +129,12 @@ async def run_with_credential_lease_guard(
             await lease.validate()
         return result
     finally:
-        for task in failure_tasks:
+        # A caller cancelled mid-wait (a user's stop) must not leave the
+        # action running: its generator could not be closed after it.
+        for task in (action_task, *failure_tasks):
             if not task.done():
                 task.cancel()
-        await asyncio.gather(*failure_tasks, return_exceptions=True)
+        await asyncio.gather(action_task, *failure_tasks, return_exceptions=True)
 
 
 async def iterate_with_credential_lease_guard(
