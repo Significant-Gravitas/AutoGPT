@@ -50,6 +50,33 @@ async def test_two_concurrent_transfers_by_one_owner_leave_one_owner(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "new_owner_sorts_first", [True, False], ids=["new-first", "old-first"]
+)
+async def test_a_transfer_leaves_one_owner_whatever_order_the_rows_are_read_in(
+    server: SpinTestServer, users: list[str], new_owner_sorts_first: bool
+):
+    """The one-owner index is checked row by row, so a swap that reached the
+    new owner's row before the old owner's broke it. The owner's row is
+    touched so it is stored after the member's, and the ids are ordered both
+    ways, so a scan in either storage or id order meets the new owner first."""
+    low, high = sorted(str(uuid.uuid4()) for _ in range(2))
+    member_id, owner_id = (low, high) if new_owner_sorts_first else (high, low)
+    owner = await _user(users, owner_id)
+    member = await _user(users, member_id)
+    org = await _create_org(owner)
+    await orgs_db.add_org_member(org.id, member)
+    await prisma.models.OrgMember.prisma().update(
+        where={"orgId_userId": {"orgId": org.id, "userId": owner}},
+        data={"isAdmin": True},
+    )
+
+    await orgs_db.transfer_ownership(org.id, owner, member)
+
+    assert await _owners(org.id) == [member]
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_a_transfer_to_a_non_member_keeps_the_owner(
     server: SpinTestServer, users: list[str]
 ):
@@ -231,10 +258,10 @@ async def users() -> AsyncIterator[list[str]]:
         await prisma.models.User.prisma().delete_many(where={"id": {"in": made}})
 
 
-async def _user(users: list[str]) -> str:
+async def _user(users: list[str], user_id: str | None = None) -> str:
     user = await get_or_create_user(
         {
-            "sub": str(uuid.uuid4()),
+            "sub": user_id or str(uuid.uuid4()),
             "email": f"org-membership-{uuid.uuid4().hex[:8]}@example.com",
             "name": "Org Membership",
         }

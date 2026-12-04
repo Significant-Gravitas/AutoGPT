@@ -1178,20 +1178,27 @@ async def transfer_ownership(
         if new is None or new.status != "ACTIVE":
             raise NotFoundError(f"User {new_owner_id} is not a member of org {org_id}")
 
+        # Two statements, the old owner's first: the one-owner index is checked
+        # row by row, so a single UPDATE that swaps both rows fails whenever the
+        # database happens to reach the new owner's row first.
         await execute_raw_with_schema(
             """
             UPDATE {schema_prefix}"OrgMember"
-            SET "isOwner" = ("userId" = $1),
-                "isAdmin" = CASE
-                    WHEN "userId" = $1 THEN true
-                    ELSE "isAdmin"
-                END,
-                "updatedAt" = NOW()
-            WHERE "orgId" = $2
-              AND ("isOwner" = true OR "userId" = $1)
+            SET "isOwner" = false, "updatedAt" = NOW()
+            WHERE "orgId" = $1 AND "isOwner" = true AND "userId" <> $2
             """,
-            new_owner_id,
             org_id,
+            new_owner_id,
+            client=tx,
+        )
+        await execute_raw_with_schema(
+            """
+            UPDATE {schema_prefix}"OrgMember"
+            SET "isOwner" = true, "isAdmin" = true, "updatedAt" = NOW()
+            WHERE "orgId" = $1 AND "userId" = $2
+            """,
+            org_id,
+            new_owner_id,
             client=tx,
         )
 
