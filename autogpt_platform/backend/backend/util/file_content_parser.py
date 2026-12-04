@@ -24,8 +24,9 @@ Supported formats:
 
 The **fallback contract** is enforced by :func:`parse_file_content`, not by
 individual parser functions.  If a parser fails, including on content nested
-too deeply to parse, ``parse_file_content`` returns the original content
-unchanged (string for text formats, bytes for binary formats).  With
+too deeply to parse, ``parse_file_content`` returns the content it was given.
+The one change is that bytes given for a known text format come back decoded
+as UTF-8, with undecodable bytes replaced.  With
 ``strict=False`` the only exceptions that reach the caller are memory errors
 (``MemoryError``, PyArrow's included) and process-control exceptions such as
 ``KeyboardInterrupt``.
@@ -137,8 +138,10 @@ def infer_format_from_uri(uri: str) -> str | None:
 def parse_file_content(content: str | bytes, fmt: str, *, strict: bool = False) -> Any:
     """Parse *content* according to *fmt* and return a native Python value.
 
-    When *strict* is ``False`` (default), returns the original *content*
-    unchanged if *fmt* is not recognised or a parse error occurs.
+    When *strict* is ``False`` (default), returns *content* if *fmt* is not
+    recognised or a parse error occurs. Bytes given for a known text format
+    come back decoded as UTF-8, with undecodable bytes replaced; anything else
+    comes back unchanged.
     Memory errors and process-control exceptions propagate from this function in
     either mode.
 
