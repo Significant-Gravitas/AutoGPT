@@ -2888,7 +2888,7 @@ async def __create_graph(
             for pin_name in node.input_default:
                 assert_safe_pin_name(pin_name)
         for link in g.links:
-            assert_safe_pin_name(link.source_name)
+            assert_safe_pin_name(link.source_name, is_output=True)
             assert_safe_pin_name(link.sink_name)
 
     # A graph ID has one owner: refuse anyone else's, and number the version

@@ -328,7 +328,22 @@ async def test_private_media_is_readable_by_its_owner_and_admins(mocker, user, a
     find_memberships = mocker.patch("prisma.models.OrgMember.prisma")
     find_memberships.return_value.find_many = AsyncMock(return_value=[])
 
-    assert await submission_media.can_read(user, "owner") is allowed
+    assert (
+        await submission_media.can_read(user, "owner", "images", "image.jpeg")
+        is allowed
+    )
+
+
+async def test_an_unreadable_media_path_is_refused_before_any_lookup(mocker):
+    find_memberships = mocker.patch("prisma.models.OrgMember.prisma")
+
+    assert (
+        await submission_media.can_read(
+            _user("colleague"), "owner", "documents", "image.jpeg"
+        )
+        is False
+    )
+    find_memberships.assert_not_called()
 
 
 async def test_private_media_read_hides_media_from_other_users(mocker):
@@ -350,20 +365,58 @@ async def test_colleague_access_requires_active_memberships_in_a_live_org(mocker
     find_memberships = mocker.patch("prisma.models.OrgMember.prisma")
     find_memberships.return_value.find_many = AsyncMock(return_value=[])
 
-    await submission_media.can_read(_user("colleague"), "owner")
+    await submission_media.can_read(_user("colleague"), "owner", "images", "a.jpeg")
 
     assert find_memberships.return_value.find_many.await_args.kwargs["where"] == {
         "userId": "colleague",
         "status": prisma.enums.OrgMemberStatus.ACTIVE,
-        "Org": {
-            "is": {
-                "deletedAt": None,
-                "Members": {
-                    "some": {
-                        "userId": "owner",
-                        "status": prisma.enums.OrgMemberStatus.ACTIVE,
-                    }
-                },
+        "Org": {"is": {"deletedAt": None}},
+    }
+
+
+async def test_colleague_access_asks_for_a_submission_of_theirs_showing_the_file(
+    mocker,
+):
+    memberships = mocker.patch("prisma.models.OrgMember.prisma")
+    memberships.return_value.find_many = AsyncMock(
+        return_value=[_membership("colleague", "org-1")]
+    )
+    listings = mocker.patch("prisma.models.StoreListing.prisma")
+    listings.return_value.find_first = AsyncMock(return_value=None)
+
+    assert (
+        await submission_media.can_read(
+            _user("colleague"), "owner", "images", "cover.jpeg"
+        )
+        is False
+    )
+
+    active = prisma.enums.OrgMemberStatus.ACTIVE
+    media_url = submission_media.url("owner", "images", "cover.jpeg")
+    assert listings.return_value.find_first.await_args.kwargs["where"] == {
+        "isDeleted": False,
+        "owningOrgId": {"in": ["org-1"]},
+        "OwningOrg": {
+            "is": {"Members": {"some": {"userId": "owner", "status": active}}}
+        },
+        "Versions": {
+            "some": {
+                "isDeleted": False,
+                "OR": [
+                    {"imageUrls": {"has": media_url}},
+                    {"videoUrl": media_url},
+                    {"agentOutputDemoUrl": media_url},
+                ],
             }
         },
     }
+
+
+def _membership(user_id: str, org_id: str) -> prisma.models.OrgMember:
+    return prisma.models.OrgMember.model_construct(
+        userId=user_id,
+        orgId=org_id,
+        isOwner=False,
+        isAdmin=False,
+        isBillingManager=False,
+    )

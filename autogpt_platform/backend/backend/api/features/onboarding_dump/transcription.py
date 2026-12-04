@@ -1,13 +1,16 @@
 """Speech-to-text for the onboarding brain dump.
 
-``gpt-4o-transcribe`` is the primary model: on messy, rambling natural
-speech it is markedly more accurate and hallucinates far less than
-``whisper-1``, which is the failure mode that matters most here (a
-hallucinated sentence becomes a *fact* about the user). ``whisper-1`` is
-the automatic fallback so a model outage degrades rather than fails.
+``gpt-transcribe`` is the model. ``whisper-1``, ``gpt-4o-transcribe`` and
+``gpt-4o-mini-transcribe`` all shut down on 2027-02-26
+(https://developers.openai.com/api/docs/deprecations), and
+``gpt-transcribe`` is the only model left on ``/audio/transcriptions``, so
+there is no fallback model by default: a failure is retried on the same
+model. ``BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL`` adds one if a deployment
+has another to fall back to.
 
-Both models take a 25 MB request and roughly 25 minutes of audio, so a
-long dump is split with ffmpeg into overlapping segments and the
+The provider takes a 25 MB request and documents no duration cap for
+``gpt-transcribe`` (the models it replaces took about 25 minutes), so a long
+dump is still split with ffmpeg into overlapping segments and the
 transcripts stitched back together. ffmpeg is present in the backend
 image (``backend/Dockerfile``); if it ever isn't, the split path raises
 and the caller records a ``failed`` status with the audio still stored.
@@ -32,8 +35,8 @@ logger = logging.getLogger(__name__)
 
 settings = Settings()
 
-PRIMARY_MODEL = os.environ.get("BRAIN_DUMP_TRANSCRIPTION_MODEL", "gpt-4o-transcribe")
-FALLBACK_MODEL = os.environ.get("BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL", "whisper-1")
+PRIMARY_MODEL = os.environ.get("BRAIN_DUMP_TRANSCRIPTION_MODEL", "gpt-transcribe")
+FALLBACK_MODEL = os.environ.get("BRAIN_DUMP_TRANSCRIPTION_FALLBACK_MODEL", "")
 
 # Both caps are the provider's, minus headroom for the multipart envelope.
 SINGLE_REQUEST_MAX_BYTES = 20 * 1024 * 1024
@@ -70,8 +73,8 @@ class TranscriptionFailedError(RuntimeError):
 class TranscriptionResult(BaseModel):
     """One transcription, plus which model actually produced it.
 
-    ``model`` matters because the fallback is silent: a run that thinks it
-    measured ``gpt-4o-transcribe`` may be reading ``whisper-1``'s output.
+    ``model`` matters because a configured fallback is silent: a run that
+    thinks it measured the primary model may be reading the fallback's output.
     For a stitched transcript it lists every model that contributed.
     """
 
@@ -144,7 +147,10 @@ async def _transcribe_one(
     client: AsyncOpenAI, audio: bytes, filename: str
 ) -> TranscriptionResult:
     last_error: Exception | None = None
-    for model in (PRIMARY_MODEL, FALLBACK_MODEL):
+    models = [PRIMARY_MODEL]
+    if FALLBACK_MODEL and FALLBACK_MODEL != PRIMARY_MODEL:
+        models.append(FALLBACK_MODEL)
+    for model in models:
         for attempt in range(MAX_ATTEMPTS):
             try:
                 response = await asyncio.wait_for(

@@ -112,11 +112,170 @@ says so and points to [the pipx way](#with-pipx). It also stops, and says
 what to remove, where `~/.local/bin/autogpt-shim` is already there from
 another install, such as one made with pipx.
 
+### The Windows app
+
+On Windows there is a second way, with no command: an app. A platform
+release has `AutoGPTLocalPC-win-x64-Setup.exe` attached, and the newest
+release's is at
+
+```text
+https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/AutoGPTLocalPC-win-x64-Setup.exe
+```
+
+That address answers 404 while the newest release has no Windows files:
+one from before the app came with releases, or one whose build failed.
+
+Open Setup. It installs the app for your account alone, with no
+administrator, in `%LOCALAPPDATA%\AutoGPTLocalPC`, puts **AutoGPT Local
+PC** in the Start menu and in Windows' list of installed apps, and starts
+it. Nothing goes on the desktop. (The app's own dialogs and its icon say
+AutoGPT. Windows lists it under the longer name, which AutoGPT's desktop
+app doesn't have.)
+
+**Setup is not signed.** A browser marks the files it downloads, and
+Windows stops an unsigned one that carries the mark with "Windows protected
+your PC": **More info**, then **Run anyway**, opens it. The list of
+checksums on the release (`autogpt-shim-SHA256SUMS`) gives Setup's SHA-256,
+to hold a download to (`Get-FileHash AutoGPTLocalPC-win-x64-Setup.exe`).
+
+The app is the [tray program](#in-the-tray-windows): an icon by the clock,
+which Windows may keep behind the arrow there. The first time it starts,
+one dialog says so, and what the Start menu calls the app, **Start at
+login** is turned on (the dialog says where to turn it off), and **Sign
+in** opens the browser, as the menu's entry does. Later starts show
+nothing. `autogpt-shim.exe` is in the same folder
+as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
+terminal. It is the same build as the `.zip` the command installs, and
+the two share one sign-in and one connection: use one or the other.
+
+**It keeps itself up to date.** The app looks for a newer version when it
+starts and about every six hours, at the newest platform release's files.
+It fetches one in the background and puts it in place when nothing is
+using this computer: no request under way, and none in the last five
+minutes. The connection says for itself whether that is so, at the moment
+the app asks: it stops only if nothing is using the computer, and from
+that moment takes no new request. Otherwise it goes on as it was, and the
+app asks again a minute later. Until then the menu has **An update is
+ready: install now**, which puts it in place at once, after asking if a
+chat is using the computer. Where it can't go in just then, the app says
+why. Putting it in place stops the connection,
+swaps the app's folder and starts the app again, in a few seconds: this
+computer is still signed in, still paused if it was, and still starts at
+login. A version that was fetched when the app quit goes in at the next
+start. The app never goes back to an older version.
+
+Two things hold an update back:
+
+- **A connection you started another way** (`autogpt-shim start` in a
+  terminal). While it runs, the app puts no update in place by itself,
+  at its start or later. **An update is ready: install now** asks first,
+  and says that the connection will be stopped. On yes it is asked to
+  stop, and the app starts its own connection after the update.
+- **Another program of the app that is still running** from
+  `%LOCALAPPDATA%\AutoGPTLocalPC` (an `autogpt-shim.exe` in a terminal,
+  say). The updater would end it, so the app waits up to 15 seconds for
+  it to end and otherwise leaves the update for later. `tray.log` names
+  the program.
+
+More about updates:
+
+- **What a chat opened stays open.** For an update the app stops its
+  connection and ends, and the new version starts. An app that was opened
+  on this computer for you is left as it is.
+- **What an update is checked against.** The app asks github.com, over
+  https, for the newest release's feed (`releases.win-x64.json`). Before
+  it fetches anything, the app checks the feed's entry for the package:
+  the version is newer than the installed one, the file has the name
+  this app's package of that version has
+  (`AutoGPTLocalPC-<version>-win-x64-full.nupkg`, with no folder or
+  address in it), the SHA-256 is 64 hex digits, and the size is above
+  zero. An entry that is not so is not fetched. Velopack, which installs
+  and updates the app, then asks for that file at the feed's address and
+  holds what arrives to that size and that SHA-256. That is all that is
+  checked. Neither the feed nor the package carries a signature of ours,
+  and the app sets no rule for where a redirect leads: whoever can
+  publish a platform release, or change its files, decides what an
+  installed app becomes.
+- **What a look sends.** A request to github.com for the feed, with the
+  installed version, the app's name and an ID in its address. The ID is a
+  random one that Velopack makes for each install. Nothing of this
+  computer's account, files or chats.
+- **When something goes wrong** (no network, a release with no Windows
+  files, a package that is not the one its feed describes, a full disk)
+  the app shows nothing and tries again at the next look. `tray.log`, in
+  the folder **Open logs** opens, says what happened.
+- An install the command made, or pipx, is not kept up to date this way,
+  and has no entry for it in the menu.
+
+**If AutoGPT doesn't start after an update**, download Setup and open it
+again. It finds the app's folder and asks whether to install over it:
+say yes. This computer's sign-in, its pause, its settings and its logs
+are kept outside that folder, so nothing is lost. An update swaps the
+app's folder in two steps, and one that fails between them leaves no
+program there to start.
+
+For testing, the `update_source` setting (`AUTOGPT_SHIM_UPDATE_SOURCE`, or
+`update_source` in the config file) names another place to look: a
+folder, or an address that starts with `https://`, that holds a
+`releases.win-x64.json` and the package it names. Any other address is
+refused, `http:` with one slash or none after it too; a drive letter
+(`C:\feed`) is a folder. A build made for no release looks nowhere unless
+that setting says where, so that a release never replaces a build
+somebody is trying.
+
+**To remove it**, use Windows' own list: Settings, Apps, Installed apps,
+**AutoGPT Local PC**, Uninstall. That stops the app and takes away its
+folder, its Start menu entry and its start-at-login entry. (Removal ends
+the app at once where it is running, and may close what a chat had opened
+on this computer: choose **Quit** in the menu first to keep those open.)
+It ends this computer's
+sign-in for each AutoGPT address the app was started for: it asks that
+address to end the sign-in, and deletes what this computer keeps of it
+whether or not an answer came. That is your account's one sign-in for
+that address on this computer, so an install the command made, which
+uses the same one, is signed out of that address too. A config file that
+named the address can be gone by then, or changed: the app wrote down
+where each sign-in is kept when it started. (With no network no answer
+comes, and AutoGPT goes on accepting that sign-in until it runs out:
+choose **Sign out** in the menu first to be sure.) It also clears what
+the app kept for itself, such as whether it was paused and whether
+computer use was on, for each address it was started for. What an
+`autogpt-shim` that runs from somewhere else keeps for another address
+(its pause, say) is not the app's, and stays.
+
+Removing the app doesn't stop an `autogpt-shim` that runs from somewhere
+else (one the command or pipx installed). If such a one is refreshing its
+sign-in at that moment, the removal still asks AutoGPT to end the sign-in
+at once. It deletes what this computer keeps of it once that program is
+done, along with what that program stored meanwhile, and waits for that
+for up to 25 seconds in all. Where that is not
+long enough, a sign-in may be left on this computer, and `tray.log` says
+so, with what ends it: stop that program, then run its `autogpt-shim
+revoke`. Its own copy, by its full path where that is not on `PATH` (the
+app's copy went with the app), and with the options that program was
+started with: a bare `revoke` signs out of the default address, which may
+not be the one that sign-in is for
+([Removing it](#removing-it) says how, address by address).
+
+It leaves these on purpose:
+
+| What | Where | To remove it |
+|---|---|---|
+| The logs, the audit log among them | `%LOCALAPPDATA%\autogpt-local-executor\logs` | Delete the folder. |
+| A config file, if you wrote one | `%APPDATA%\autogpt-local-executor\config.toml` | Delete the file. |
+| The value this computer's ID is made from, and what computer use's driver keeps | `%USERPROFILE%\.autogpt-local-executor` | Delete the folder. With it kept, the platform knows the app, installed again, as the same computer. |
+| The audit log's key | Credential Manager, Windows Credentials, among the entries for `autogpt-local-executor`: the one whose user name is `audit_key` | Remove that entry. An entry there whose user name is neither that nor `recording_key` (the next row) is a sign-in the app left alone, for an address it was never started for: deleting it ends nothing at AutoGPT, and leaves nothing here to end it with ([Removing it](#removing-it) says how to end one first). |
+| The key that recordings are kept under, where there is one: recording is a design preview that the app does not turn on | The same place: the entry whose user name is `recording_key` | Remove that entry. |
+| The log of what Setup and the updater did | `%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log` | Delete the file. |
+
+Linux keeps the command. macOS has no app yet.
+
 ### Updating
 
 Run the same command again. It installs the newest release's build, and
-changes nothing when that one is already in place and starts. Nothing
-updates by itself.
+changes nothing when that one is already in place and starts. An install
+the command made doesn't update by itself; [the Windows
+app](#the-windows-app) does.
 
 On macOS and Linux a shim that is running keeps the build it was started
 from: restart it to use the new one. The script keeps that build's folder
@@ -204,6 +363,11 @@ is of code that is no longer updated there. Remove it with
 way, so that `autogpt-shim` names one install.
 
 ### Removing it
+
+The Windows app is removed from Windows' own list of installed apps:
+[The Windows app](#the-windows-app) says what that takes and what it
+leaves. The rest of this section is for an install the command or pipx
+made.
 
 `autogpt-shim revoke` signs this computer out of AutoGPT: run it first if
 you won't use the shim here again, while the shim is still installed. It
@@ -301,6 +465,9 @@ autogpt-shim auth
 
 # Keep the paired machine online. This opens an outbound control connection;
 # the platform's new-chat flow lets you browse and select a folder per chat.
+# Ctrl+C stops it. If this computer's sign-in is being refreshed just then,
+# it waits for AutoGPT's answer first, for 30 seconds at most, so that you
+# are not asked to sign in again.
 autogpt-shim start
 
 # Whether this computer is connected right now, and if not, why.
@@ -330,7 +497,10 @@ autogpt-shim \
 On Windows the download holds a second program, `autogpt-tray.exe`, beside
 `autogpt-shim.exe`. It puts an icon in the notification area that shows
 whether this computer is connected, and when a chat is using it, and it
-runs the connection from a menu: no terminal stays open.
+runs the connection from a menu: no terminal stays open. [The Windows
+app](#the-windows-app) is this program, installed by Setup and started
+from the Start menu, where it is **AutoGPT Local PC**. From the download
+the command unpacked, start it by its path:
 
 ```powershell
 & "$env:LOCALAPPDATA\autogpt-local-executor\autogpt-shim\autogpt-tray.exe"
@@ -354,10 +524,15 @@ The menu has **Sign in** or **Sign out** (the browser opens, as for
 before it is turned on, and starts the connection again with it),
 **Open logs**, **Start at login** and **Quit**. Quit stops the connection
 the tray program started, too, and whatever a chat still had running. An
-app that was opened on this computer for you stays open. The shell stays a
+app that was opened on this computer for you stays open. If this
+computer's sign-in is being refreshed at that moment, Quit waits for
+AutoGPT's answer first, for five seconds at most, so that you are not
+asked to sign in again. The shell stays a
 command-line setting: the menu has no entry for it. Where computer use is
 on in the config file or the environment, its entry is ticked and can't be
-turned off from the menu.
+turned off from the menu. Where Setup installed the program, the menu also
+has **An update is ready: install now** while a newer version waits to be
+put in place.
 
 The tray program runs `autogpt-shim start` itself, with no window, and
 starts it again when it exits to be started again. So it is the tray
@@ -379,9 +554,9 @@ program or the autostart service, never both:
   account. `autogpt-tray.exe --quit` asks the one that runs to quit.
 
 To go back to the service, turn Start at login off in the menu, quit, and
-run `autogpt-shim install`. Before [updating](#updating), quit the tray
-program: Windows won't replace a folder a program runs from.
-[Removing it](#removing-it) says what to do first.
+run `autogpt-shim install`. Before [updating](#updating) an install the
+command made, quit the tray program: Windows won't replace a folder a
+program runs from. [Removing it](#removing-it) says what to do first.
 
 macOS and Linux have no tray program yet: run `autogpt-shim start` there,
 or set up the autostart service.
