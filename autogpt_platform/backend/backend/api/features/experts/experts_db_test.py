@@ -4483,7 +4483,7 @@ async def test_delete_live_schedule_updates_owner_cache():
         )
 
     scheduler.get_execution_schedules.assert_awaited_once_with(
-        user_id="owner-1", kind="graph"
+        user_id="owner-1", kind="graph", include_paused=True
     )
     scheduler.delete_schedule.assert_awaited_once_with(
         "sched-shared", user_id="owner-1"
