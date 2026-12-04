@@ -6,7 +6,12 @@ import {
   getGetOauthGetOauthAppInfoMockHandler400,
 } from "@/app/api/__generated__/endpoints/oauth/oauth.msw";
 import { server } from "@/mocks/mock-server";
-import { fireEvent, render, screen } from "@/tests/integrations/test-utils";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@/tests/integrations/test-utils";
 import IntegrationSetupWizardPage from "../page";
 
 const mockUseSearchParams = vi.hoisted(() => vi.fn());
@@ -92,16 +97,23 @@ describe("IntegrationSetupWizardPage", () => {
     "asks the user to try again shortly when app info answers %i",
     async (status) => {
       openWith({});
+      let asked = 0;
       server.use(
-        http.get("/api/proxy/api/oauth/app/*", () =>
-          HttpResponse.json({ detail: "Try again shortly." }, { status }),
-        ),
+        http.get("/api/proxy/api/oauth/app/*", () => {
+          asked += 1;
+          return HttpResponse.json(
+            { detail: "Try again shortly." },
+            { status },
+          );
+        }),
       );
 
       render(<IntegrationSetupWizardPage />);
 
       expect(await screen.findByText("Try Again Shortly")).toBeDefined();
-      expect(screen.getByRole("button", { name: "Try Again" })).toBeDefined();
+      expect(asked).toBe(1);
+      fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+      await waitFor(() => expect(asked).toBe(2));
       expect(screen.queryByText("Invalid Request")).toBeNull();
       expect(
         screen.queryByText(
