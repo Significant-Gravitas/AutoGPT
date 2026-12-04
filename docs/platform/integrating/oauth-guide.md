@@ -1,3 +1,10 @@
+---
+description: Use OAuth 2.0 with PKCE to call the AutoGPT Platform API for your users, add Sign in with AutoGPT, or send users through the Integration Setup Wizard.
+layout:
+  description:
+    visible: false
+---
+
 # AutoGPT Platform OAuth Integration Guide
 
 This guide explains how to integrate your application with AutoGPT Platform using OAuth 2.0. OAuth can be used for API access, Single Sign-On (SSO), or both.

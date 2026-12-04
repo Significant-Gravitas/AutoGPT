@@ -1,3 +1,10 @@
+---
+description: Every AutoGPT Platform rate limit, from chat allowances to workflow runs, sign-ins and API calls, with when each resets and any self-hosted setting for it.
+layout:
+  description:
+    visible: false
+---
+
 # Rate Limits
 
 ## Overview
