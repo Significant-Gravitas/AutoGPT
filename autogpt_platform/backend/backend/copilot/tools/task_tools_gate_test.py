@@ -5,6 +5,7 @@ import pytest
 
 from backend.copilot.capabilities.registry import get_registry
 from backend.copilot.tools import (
+    TOOL_REGISTRY,
     expert_tool_disabled_groups,
     get_available_tools,
     reachable_tool_names,
@@ -42,3 +43,18 @@ def test_the_catalog_never_lists_a_task_tool():
     assert not {f"tool:{name}" for name in TASK_TOOLS} & {
         entry.id for entry in get_registry().entries
     }
+
+
+def test_the_catalog_files_the_handoff_tool_under_its_old_group():
+    """Turns hide ``handoff_to_expert`` by its own group, but the catalog
+    every session searches still files it with the expert tools, so its
+    search tags and ranking read as they did before tasks."""
+    entry = get_registry().get("tool:handoff_to_expert")
+
+    assert entry is not None
+    assert entry.tags == [
+        "expert",
+        "handoff",
+        "experts",
+        *TOOL_REGISTRY["handoff_to_expert"].search_keywords,
+    ]

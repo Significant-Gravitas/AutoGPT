@@ -336,6 +336,11 @@ TOOL_GROUPS: dict[str, ToolGroup] = {
 TASK_TOOL_GROUPS: tuple[ToolGroup, ...] = ("tasks", "team_tasks")
 
 
+# The groups the catalog files tools under. A tool's group is one of its
+# search tags, so the handoff tool keeps the group it had before tasks: turns
+# hide it by its own ``handoff`` group, while the catalog ranks it as before.
+_CATALOG_GROUPS: dict[str, str] = {**TOOL_GROUPS, "handoff_to_expert": "experts"}
+
 # The capability registry indexes this registry; hand it over now that both
 # exist (the registry package cannot import them without a cycle). The task
 # tools stay out of it: they are declared directly while tasks are on, and a
@@ -346,7 +351,7 @@ configure_tools(
         for name, tool in TOOL_REGISTRY.items()
         if TOOL_GROUPS.get(name) not in TASK_TOOL_GROUPS
     },
-    TOOL_GROUPS,
+    _CATALOG_GROUPS,
 )
 
 
