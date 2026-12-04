@@ -212,7 +212,6 @@ class TestRunAgentToolSessionDryRun:
                 ),
             ),
             patch("backend.copilot.tools.run_agent.execution_utils") as mock_exec_utils,
-            patch("backend.copilot.tools.run_agent.track_agent_run_success"),
             patch(
                 "backend.copilot.tools.run_agent._safe_link_to_chat_share",
                 new=AsyncMock(),
