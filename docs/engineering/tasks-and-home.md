@@ -152,11 +152,12 @@ Levels 2 and 3 never cost level 1's write:
   answer when the other writer changed nothing the levels read (marking the
   task seen, say), else writes level 1 alone.
 
-Whenever level 1 moves a task (its status, its steps or what it waits on),
-it writes the plain standing line (`words.fallback_standing`: the step in
-progress, or "Waiting on you: ..."), and a closed task keeps none, so no
-line from before the change outlives it. No other level writes a standing
-line.
+Level 1 keeps an open task's standing line equal to the plain line for the
+task as decided (`words.fallback_standing`: the step in progress, or
+"Waiting on you: ..."), from its first turn on, whatever the other levels
+do: it writes the line whenever the stored one differs, so a new task has
+one after its first turn and no line from before a change outlives it. A
+closed task keeps none. No other level writes a standing line.
 
 An expert reset cancels the open tasks of the chats it archives
 (`reset._cancel_tasks`, best effort, tasks on only); the keeper also cancels a

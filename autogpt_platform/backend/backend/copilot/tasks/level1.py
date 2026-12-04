@@ -14,9 +14,10 @@ Rules, first match wins (DESIGN section 4):
 8. otherwise WORKING ("is it finished?" is level 2's to answer).
 
 With nothing new in the chat, nothing changes: a second run of the same turn
-writes nothing. Steps take the Expert's to-do ticks forward only. A task that
-moved gets the plain standing line (``words.fallback_standing``), so a card
-never shows a line from before the change.
+writes nothing. Steps take the Expert's to-do ticks forward only. An open
+task's standing line is always the plain one for its record as decided
+(``words.fallback_standing``), from its first turn on, so a card never shows
+a line from before a change; a closed task has none.
 """
 
 from collections.abc import Sequence
@@ -187,30 +188,31 @@ def _set_lines(
     fields: dict[str, Any],
     clear: set[str],
 ) -> None:
-    """What the task waits on, and, when the task moved (its status, steps or
-    what it waits on), the plain standing line, so no older line outlives the
-    change. No other level writes one; a closed task has none."""
-    if decision.waiting_on != facts.waiting_on:
-        if decision.waiting_on:
-            fields["waiting_on"] = decision.waiting_on
-        else:
-            clear.add("waiting_on")
-    moved = (
-        decision.status != facts.status
-        or decision.steps != facts.steps
-        or decision.waiting_on != facts.waiting_on
-    )
-    if not moved:
-        return
+    """What the task waits on, and the plain standing line for the task as
+    decided: an open task's always matches its record, from its first turn
+    on, and a closed task has none. No other level writes one."""
     standing = None
     if decision.status in OPEN_STATUSES:
         standing = fallback_standing(
             decision.steps, decision.status, decision.waiting_on
         )
-    if standing:
-        fields["standing"] = standing
+    _set_line("waiting_on", decision.waiting_on, facts.waiting_on, fields, clear)
+    _set_line("standing", standing, facts.standing, fields, clear)
+
+
+def _set_line(
+    name: str,
+    line: str | None,
+    stored: str | None,
+    fields: dict[str, Any],
+    clear: set[str],
+) -> None:
+    if (line or None) == stored:
+        return
+    if line:
+        fields[name] = line
     else:
-        clear.add("standing")
+        clear.add(name)
 
 
 def _status_events(

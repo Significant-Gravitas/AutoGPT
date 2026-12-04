@@ -44,6 +44,7 @@ def _facts(**changes) -> TaskFacts:
         "steps": _steps(("Find flights", "doing"), ("Book the hotel", "todo")),
         "result": None,
         "waiting_on": None,
+        "standing": "Find flights",
         "rows": RowFacts(fresh=True, **rows),
     }
     return TaskFacts.model_validate(base | changes)
@@ -337,7 +338,7 @@ def test_answers_and_step_moves_are_logged():
     ],
 )
 def test_a_task_that_moved_gets_the_plain_standing_line(facts, standing):
-    task_facts = _facts(**facts)
+    task_facts = _facts(**({"standing": "A line from before"} | facts))
     decision = derive(task_facts)
     assert decision is not None
 
@@ -347,6 +348,20 @@ def test_a_task_that_moved_gets_the_plain_standing_line(facts, standing):
 
     assert changes.standing == standing
     assert "standing" not in changes.clear
+
+
+def test_an_open_task_with_no_standing_line_gets_the_plain_one_on_its_first_turn():
+    """A new task's steps came with it, so its first turn moves nothing; it
+    still gets the line, as every open task has one."""
+    task_facts = _facts(standing=None)
+    decision = derive(task_facts)
+    assert decision is not None and decision.steps == task_facts.steps
+
+    changes, _ = task_changes(
+        task_facts, decision, turn_id="t", last_sequence=3, now=NOW
+    )
+
+    assert changes.standing == "Find flights"
 
 
 @pytest.mark.parametrize(

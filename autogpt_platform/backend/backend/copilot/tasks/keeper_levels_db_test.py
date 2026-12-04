@@ -234,6 +234,21 @@ async def test_a_lost_write_asks_no_model_again(
     assert task.last_sequence == 2
 
 
+async def test_a_new_open_task_has_the_plain_standing_line_after_its_first_turn(
+    user_id, small_model
+):
+    small_model.return_value = words_reply(title="Trip plan")
+    chat_id = await new_chat(user_id)
+    await _save(chat_id, _plan_rows())
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert task.status == S.WORKING
+    assert task.standing == fallback_standing(task.steps, task.status, None)
+    assert task.standing == "Find flights"
+
+
 @pytest.mark.parametrize("claim", DONE_CLAIMS)
 async def test_an_open_task_s_record_never_carries_the_model_s_words_on_it(
     user_id, small_model, claim

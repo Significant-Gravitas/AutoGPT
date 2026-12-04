@@ -154,7 +154,7 @@ async def test_with_jev_failing_the_keeper_is_level_1_alone(user_id, jev, mocker
     assert (status, [s.state for s in steps], standing) == (
         S.WORKING,
         ["done", "doing"],
-        None,
+        "Send",
     )
 
 
@@ -169,7 +169,7 @@ async def test_with_both_levels_switched_off_neither_runs(user_id, jev, mocker):
     jev.assert_not_called()
     model.assert_not_called()
     refusal.assert_not_called()
-    assert standing is None
+    assert standing == "Send"
     assert {level for _, level, _ in events} <= {None, 1}
 
 
