@@ -33,3 +33,32 @@ Nothing else starts a task. No model judges whether a chat is a task.
   team row, one idea on a quiet day, finished work one click away.
 
 The sections below are filled in as each part lands.
+
+## The switch
+
+Everything is behind one boolean flag, `expert-tasks` (`Flag.EXPERT_TASKS`,
+served to the browser as `FrontendFlag.EXPERT_TASKS`). It is off by default,
+and off leaves chat, Home, prompts and tools exactly as they are today.
+
+- **The one backend check** is `tasks_enabled(user_id)` in
+  `backend/copilot/tasks/gating.py`: the flag is on for the user, or their
+  stored arm of the `expert-tasks-test` experiment is `on`. It never raises
+  (any failure reads as off) and keeps each answer for a minute per user.
+  Task hooks run through `run_task_hook(user_id, hook, default=...)`, which
+  returns before the hook's first task query when tasks are off.
+- **The browser** reads only `useGetFlag(Flag.EXPERT_TASKS)`.
+  `GET /api/feature-flags` serves it as true for a user on the `on` arm, so
+  the page never reads experiment arms.
+- **Locally:** `FORCE_FLAG_EXPERT_TASKS=true` in `backend/.env` and
+  `NEXT_PUBLIC_FORCE_FLAG_EXPERT_TASKS=true` in `frontend/.env`.
+- **For one account on dev:** create the boolean flag `expert-tasks` in the
+  Dev PostHog project, off for everyone, with one release condition on the
+  person property `email` equal to that account's email (signed-in reads send
+  `email`). The backend and the page follow within a few minutes.
+- **As a test group later:** make `expert-tasks-test` a multivariate flag with
+  arms `control` and `on`, and store each user's arm with
+  `experiments.assign`. A stored `on` turns tasks on for that user like the
+  flag does; `control` leaves them off.
+- **The keeper's optional levels:** `CHAT_TASK_KEEPER_JEV_ENABLED=false` turns
+  off the Jev checks and `CHAT_TASK_KEEPER_LLM_ENABLED=false` the small model,
+  each on its own. The saved-facts level always runs while tasks are on.
