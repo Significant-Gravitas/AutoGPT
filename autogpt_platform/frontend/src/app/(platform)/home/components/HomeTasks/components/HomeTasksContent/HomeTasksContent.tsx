@@ -39,7 +39,7 @@ export function HomeTasksContent({ view, callbacks }: Props) {
   return (
     <div>
       <header className="mb-3.5 flex flex-wrap items-end justify-between gap-x-3.5 gap-y-3 px-0.5">
-        <div className="min-w-0 flex-1 basis-64">
+        <div className="min-w-0 flex-1 basis-56">
           <Text id={headingId} as="h2" variant="h4" tone="primary">
             {heading.title}
           </Text>
@@ -66,6 +66,7 @@ export function HomeTasksContent({ view, callbacks }: Props) {
             isSkipped={queue.isSkipped(current)}
             canSkip={queue.open.length > 1}
             stepDots={<StepDots {...stepProps} />}
+            autoFocus={queue.focusId === current.id}
           />
         </CardStack>
       ) : showStarter && view.starter ? (

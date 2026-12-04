@@ -18,6 +18,7 @@ export function useCardQueue(
   const [skipped, setSkipped] = useState<string[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<string | null>(null);
+  const [focusId, setFocusId] = useState<string | null>(null);
 
   const open = getOpenCards(cards, answered, skipped);
   const current = open.find((card) => card.id === currentId) ?? open[0] ?? null;
@@ -34,7 +35,9 @@ export function useCardQueue(
   function moveOn(card: HomeTaskCardView, nextOpen: HomeTaskCardView[]) {
     const index = open.findIndex((item) => item.id === card.id);
     const rest = nextOpen.filter((item) => item.id !== card.id);
-    setCurrentId((rest[index] ?? rest[0])?.id ?? null);
+    const nextId = (rest[index] ?? rest[0])?.id ?? null;
+    setCurrentId(nextId);
+    setFocusId(nextId);
   }
 
   function markAnswered(card: HomeTaskCardView, text: string) {
@@ -86,7 +89,11 @@ export function useCardQueue(
     doneCount: getDoneCount(cards, answered),
     confirmation,
     handlers,
-    select: setCurrentId,
+    focusId,
+    select(id: string) {
+      setFocusId(null);
+      setCurrentId(id);
+    },
     isSkipped: (card: HomeTaskCardView) =>
       Boolean(card.skipped) || skipped.includes(card.id),
   };

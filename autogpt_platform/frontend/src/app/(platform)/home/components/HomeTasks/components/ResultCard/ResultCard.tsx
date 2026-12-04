@@ -9,6 +9,7 @@ import { CardShell } from "../CardShell/CardShell";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
 import { useApprovalTicks } from "../GroupedApprovals/useApprovalTicks";
+import { useFocusOnMount } from "../../useFocusOnMount";
 import { FileRow } from "./FileRow";
 
 interface Props {
@@ -17,6 +18,7 @@ interface Props {
   isSkipped?: boolean;
   canSkip?: boolean;
   stepDots?: ReactNode;
+  autoFocus?: boolean;
 }
 
 /** A new result: what came back, its files, and the one next step. */
@@ -26,8 +28,10 @@ export function ResultCard({
   isSkipped = false,
   canSkip = false,
   stepDots,
+  autoFocus = false,
 }: Props) {
   const headingId = useId();
+  useFocusOnMount(headingId, autoFocus);
   const ticks = useApprovalTicks(null);
   const result = card.result;
 
@@ -44,10 +48,11 @@ export function ResultCard({
       />
       <Text
         id={headingId}
+        tabIndex={-1}
         as="h2"
         variant="h4"
         leading="snug"
-        className="mt-4 mb-2 text-balance"
+        className="mt-4 mb-2 text-balance break-words"
       >
         {card.ask}
       </Text>
@@ -68,24 +73,26 @@ export function ResultCard({
         </ul>
       ) : null}
       {result?.nextStep ? (
-        <div className="mt-auto flex flex-col gap-3 border-t border-separator pt-4">
-          <Text variant="body-md" weight="medium" tone="primary">
-            {result.nextStep.ask}
-          </Text>
-          <div className="flex flex-wrap gap-2">
-            <Button
-              className="min-w-0 flex-1 basis-36"
-              onClick={() => handlers.answerNextStep(card, true)}
-            >
-              {result.nextStep.button}
-            </Button>
-            <Button
-              variant="secondary"
-              className="min-w-0 flex-1 basis-36"
-              onClick={() => handlers.answerNextStep(card, false)}
-            >
-              Not now
-            </Button>
+        <div className="mt-auto pt-4">
+          <div className="flex flex-col gap-3 border-t border-separator pt-4">
+            <Text variant="body-md" weight="medium" tone="primary">
+              {result.nextStep.ask}
+            </Text>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                className="min-w-0 flex-1 basis-32"
+                onClick={() => handlers.answerNextStep(card, true)}
+              >
+                {result.nextStep.button}
+              </Button>
+              <Button
+                variant="secondary"
+                className="min-w-0 flex-1 basis-32"
+                onClick={() => handlers.answerNextStep(card, false)}
+              >
+                Not now
+              </Button>
+            </div>
           </div>
         </div>
       ) : null}

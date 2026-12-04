@@ -38,7 +38,7 @@ export function StarterCard({ starter, onStart }: Props) {
             as="h2"
             variant="h4"
             leading="snug"
-            className="mt-4 mb-2 text-balance"
+            className="mt-4 mb-2 text-balance break-words"
           >
             {starter.ask}
           </Text>

@@ -20,7 +20,7 @@ export function GroupedApprovals({ cardId, group, ticks }: Props) {
       <PaneTitle>{group.listTitle}</PaneTitle>
       <ul
         aria-label={group.listTitle}
-        className="mt-2 mb-3 grid max-h-[22rem] grid-cols-1 gap-x-2.5 gap-y-1 overflow-y-auto p-0.5 @min-[780px]:grid-cols-2"
+        className="mt-2 mb-3 grid max-h-[32rem] grid-cols-1 gap-x-2.5 gap-y-1 overflow-y-auto p-0.5 @min-[780px]:grid-cols-2"
       >
         {group.parts.map((part) => (
           <PartRow

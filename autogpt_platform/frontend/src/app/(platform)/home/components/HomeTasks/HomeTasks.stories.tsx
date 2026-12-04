@@ -34,6 +34,15 @@ const meta: Meta<typeof HomeTasks> = {
       },
     },
   },
+  decorators: [
+    // The preview pads every story by 2rem; Home sits edge to edge under the
+    // message box, so the widths here match the app's.
+    (Story) => (
+      <div className="-m-8 min-h-screen bg-surface">
+        <Story />
+      </div>
+    ),
+  ],
   args: {
     status: "ready",
     onAnswerApprovals: fn(),

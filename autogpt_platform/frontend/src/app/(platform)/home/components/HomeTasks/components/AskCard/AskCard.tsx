@@ -11,6 +11,7 @@ import { AskWork } from "./components/AskWork";
 import { ChoiceList } from "./components/ChoiceList";
 import { QuietLinks } from "./components/QuietLinks";
 import { hasWorkPane } from "./helpers";
+import { useFocusOnMount } from "../../useFocusOnMount";
 import { useAskCard } from "./useAskCard";
 
 interface Props {
@@ -22,6 +23,7 @@ interface Props {
   stepDots?: ReactNode;
   /** `compact` is the form inside an Expert's sheet: no work pane, no shell. */
   variant?: "hero" | "compact";
+  autoFocus?: boolean;
 }
 
 /** One decision with everything needed to make it. */
@@ -32,12 +34,14 @@ export function AskCard({
   canSkip = false,
   stepDots,
   variant = "hero",
+  autoFocus = false,
 }: Props) {
   const { headingId, reasonId, ticks, buttons, reason } = useAskCard(
     card,
     handlers,
   );
   const isHero = variant === "hero";
+  useFocusOnMount(headingId, autoFocus);
 
   const main = (
     <>
@@ -54,10 +58,15 @@ export function AskCard({
       ) : null}
       <Text
         id={headingId}
+        tabIndex={-1}
         as={isHero ? "h2" : "h3"}
         variant="h4"
         leading="snug"
-        className={isHero ? "mt-4 mb-2 text-balance" : "mb-2 text-balance"}
+        className={
+          isHero
+            ? "mt-4 mb-2 text-balance break-words"
+            : "mb-2 text-balance break-words"
+        }
       >
         {card.ask}
       </Text>

@@ -27,21 +27,21 @@ export function QuietDayCard({ idea, onStart, onAnother }: Props) {
             as="h2"
             variant="h4"
             leading="snug"
-            className="mt-4 mb-2 text-balance"
+            className="mt-4 mb-2 text-balance break-words"
           >
             {idea.ask}
           </Text>
           <WhyNowPill variant="calm">{idea.why}</WhyNowPill>
           <div className="flex flex-wrap gap-2 pt-4">
             <Button
-              className="min-w-0 flex-1 basis-36"
+              className="min-w-0 flex-1 basis-32"
               onClick={() => onStart(idea)}
             >
               Yes, start
             </Button>
             <Button
               variant="secondary"
-              className="min-w-0 flex-1 basis-36"
+              className="min-w-0 flex-1 basis-32"
               onClick={onAnother}
             >
               Another idea

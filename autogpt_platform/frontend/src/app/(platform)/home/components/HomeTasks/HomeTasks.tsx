@@ -31,7 +31,7 @@ export function HomeTasks({
           <HomeTasksSkeleton />
         ) : status === "error" || !view ? (
           <ErrorCard
-            context="home"
+            context="your tasks"
             httpError={{ message: "Your tasks could not be loaded" }}
             onRetry={onRetry}
           />

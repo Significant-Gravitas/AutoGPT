@@ -28,7 +28,7 @@ export function AskActions({ buttons, reason, reasonId }: Props) {
             disabled={button.disabled}
             aria-describedby={button.disabled && reason ? reasonId : undefined}
             onClick={button.onClick}
-            className="min-w-0 flex-1 basis-36"
+            className="min-w-0 flex-1 basis-32"
           >
             {button.label}
           </Button>

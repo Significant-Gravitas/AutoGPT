@@ -1,4 +1,4 @@
-import { screen, within } from "@/tests/integrations/test-utils";
+import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test } from "vitest";
 import { fiftyCards } from "../__fixtures__/edges";
@@ -117,5 +117,19 @@ describe("The card stepper", () => {
     expect(
       screen.getByRole("button", { name: "Card 1 of 50. See all" }),
     ).toBeDefined();
+  });
+});
+
+describe("Focus after an answer", () => {
+  test("lands on the next card's question", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    await user.click(screen.getByRole("button", { name: "Don't send any" }));
+
+    const next = await screen.findByRole("heading", {
+      name: "OK to refund Brightline Studio $240?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(next));
   });
 });

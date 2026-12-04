@@ -9,6 +9,8 @@ interface Props {
   isSkipped: boolean;
   canSkip: boolean;
   stepDots: ReactNode;
+  /** After an answer, focus lands on this card's heading. */
+  autoFocus: boolean;
 }
 
 /** The card at the front, drawn for its kind. Keyed by id by its parent,

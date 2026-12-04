@@ -27,9 +27,9 @@ export function TeamRow({ team, onOpenMember }: Props) {
           {getTeamSummary(team)}
         </Text>
       </div>
-      <ul className="-mx-2 mt-1 flex gap-0.5 overflow-x-auto pb-1 @min-[580px]:grid @min-[580px]:grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] @min-[580px]:overflow-visible">
+      <ul className="-mx-2 mt-1 flex gap-0.5 overflow-x-auto pb-1 @min-[580px]:grid @min-[580px]:grid-cols-[repeat(auto-fit,minmax(6rem,1fr))] @min-[580px]:overflow-visible">
         {sortTeam(team).map((member) => (
-          <li key={expertKey(member.expert)} className="flex min-w-0">
+          <li key={expertKey(member.expert)} className="flex min-w-0 shrink-0">
             <TeamMemberButton
               member={member}
               onOpen={() => onOpenMember(member.expert)}
@@ -37,7 +37,7 @@ export function TeamRow({ team, onOpenMember }: Props) {
           </li>
         ))}
         {team.length < ROOM_FOR_ADD ? (
-          <li className="flex min-w-0">
+          <li className="flex min-w-0 shrink-0">
             <NextLink href="/team" className={TEAM_CELL_CLASS}>
               <span className="mb-1.5 grid size-11 place-items-center rounded-full border border-dashed border-border-strong">
                 <Icon icon={PlusSignIcon} size={18} tone="muted" aria-hidden />

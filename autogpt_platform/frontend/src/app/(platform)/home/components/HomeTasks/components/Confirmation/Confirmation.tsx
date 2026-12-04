@@ -14,7 +14,7 @@ export function Confirmation({ text }: Props) {
     <div
       role="status"
       aria-live="polite"
-      className="flex min-h-0 justify-center"
+      className="pointer-events-none fixed inset-x-0 bottom-6 z-floating flex justify-center px-4"
     >
       <AnimatePresence>
         {text ? (
@@ -24,7 +24,7 @@ export function Confirmation({ text }: Props) {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: duration.base, ease: ease.out }}
-            className="mb-3 inline-flex max-w-full items-center gap-2 rounded-pill bg-surface-inverse px-4 py-2"
+            className="inline-flex max-w-full items-center gap-2 rounded-pill bg-surface-inverse px-4 py-2.5 shadow-lg"
           >
             <Icon
               icon={Tick02Icon}
