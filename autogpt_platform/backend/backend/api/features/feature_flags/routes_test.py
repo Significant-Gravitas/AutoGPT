@@ -82,7 +82,7 @@ def tasks_test_arm(mocker):
 async def test_a_user_on_the_tasks_test_groups_on_arm_is_served_tasks(tasks_test_arm):
     tasks_test_arm.return_value = MagicMock(variant="on")
 
-    flags = (await _get_flags(USER_ID))["flags"]
+    flags = (await _get_flags("u-other"))["flags"]
 
     # The browser never reads the arm: this flag is its one switch for tasks.
     assert flags[EXPERT_TASKS] is True
@@ -92,7 +92,7 @@ async def test_a_user_on_the_tasks_test_groups_on_arm_is_served_tasks(tasks_test
 async def test_off_the_on_arm_tasks_are_served_as_the_flag_answers(tasks_test_arm, arm):
     tasks_test_arm.return_value = None if arm is None else MagicMock(variant=arm)
 
-    flags = (await _get_flags(USER_ID))["flags"]
+    flags = (await _get_flags("u-other"))["flags"]
 
     # No definition in PostHog: null, which the page reads as its default, off.
     assert flags[EXPERT_TASKS] is None
