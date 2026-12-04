@@ -105,6 +105,7 @@ export function CopilotPendingReviews(props: Props) {
               : answeredReviews
         }
         movedAway={movedAway}
+        waiting={waitForCards}
         expertName={expertName}
         expert={
           expert

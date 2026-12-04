@@ -37,6 +37,8 @@ interface Props {
   forTask?: { label: string; asker: string } | null;
   // Cards that moved into a task card: gone from here, not answered.
   movedAway?: ReadonlySet<string>;
+  // The chat's task list is on its way, so no card counts as gone yet.
+  waiting?: boolean;
 }
 
 // From this many cards up, each collapses to one line.
@@ -52,11 +54,13 @@ export function ApprovalQueue({
   onContinued,
   forTask = null,
   movedAway,
+  waiting = false,
 }: Props) {
   const queue = useApprovalQueue({
     items,
     answered,
     movedAway,
+    waiting,
     onAnswered,
     onContinued,
   });
