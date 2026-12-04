@@ -31,7 +31,7 @@ def _due(
         expert_name=expert,
         waiting_on=waiting_on,
         result=result,
-        updated_at=_T0 + timedelta(minutes=minutes),
+        entered_at=_T0 + timedelta(minutes=minutes),
         state_key=f"key-{task_id}",
     )
 
@@ -66,6 +66,7 @@ def test_tasks_past_the_cap_are_counted_not_listed():
 
     assert [t.title for t in data.tasks] == ["Task n0", "Task n1"]
     assert (data.more_needs_you, data.more_ready) == (1, 3)
+    assert data.task_ids == ["n0", "n1", "n2", "r0", "r1", "r2"]
 
 
 def test_each_task_links_to_its_card_and_names_who_has_it():

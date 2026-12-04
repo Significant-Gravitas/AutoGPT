@@ -20,7 +20,12 @@ from typing import TypeVar
 from backend.data.db_accessors import experiments_db
 from backend.data.experiments import EXPERT_TASKS_ON_ARM, Experiment
 from backend.util.cache import cached
-from backend.util.feature_flag import Flag, defined_flag_keys, is_feature_enabled
+from backend.util.feature_flag import (
+    Flag,
+    defined_flag_keys,
+    is_feature_enabled,
+    is_forced_on,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +77,16 @@ async def on_tasks_test_arm(user_id: str | None) -> bool:
         return False
 
 
+def tasks_may_be_on() -> bool:
+    """Whether tasks can be on for anyone at all: the flag forced on here, or
+    either flag possibly defined in PostHog. A job over every account asks
+    this first and, on False, spends no query. Never raises: an error reads as
+    "may be on", so a job never skips work it owes."""
+    if is_forced_on(Flag.EXPERT_TASKS):
+        return True
+    return _flag_may_exist(Flag.EXPERT_TASKS.value) or _test_flag_may_exist()
+
+
 def clear_tasks_enabled_cache() -> None:
     """Forget every kept answer, so the next read asks again."""
     _read_tasks_enabled.cache_clear()
@@ -110,9 +125,14 @@ async def _read_on_arm(user_id: str) -> bool | None:
 
 def _test_flag_may_exist() -> bool:
     """False only when PostHog's loaded definitions hold no test-group flag."""
+    return _flag_may_exist(Experiment.EXPERT_TASKS.value)
+
+
+def _flag_may_exist(key: str) -> bool:
+    """False only when PostHog's loaded definitions hold no flag *key*."""
     try:
         defined = defined_flag_keys()
     except Exception:
         logger.warning("Could not list the defined flags", exc_info=True)
         return True
-    return defined is None or Experiment.EXPERT_TASKS.value in defined
+    return defined is None or key in defined

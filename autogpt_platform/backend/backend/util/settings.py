@@ -1025,8 +1025,16 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=10 * 60,
         ge=0,
         description=(
-            "A task is emailed only once it has not changed for this long, so "
-            "a burst of changes becomes one email."
+            "An account's task email waits until its newest task state was "
+            "entered this long ago, so tasks due minutes apart share one email."
+        ),
+    )
+    task_email_max_wait_secs: int = Field(
+        default=30 * 60,
+        ge=0,
+        description=(
+            "Longest a task state waits past its quiet period for the "
+            "account's other tasks to settle; then the email goes out anyway."
         ),
     )
     task_email_active_secs: int = Field(
@@ -1041,8 +1049,8 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default=48,
         ge=1,
         description=(
-            "A task state that changed longer ago than this is never emailed; "
-            "it stays on Home."
+            "A task state entered longer ago than this is never emailed; it "
+            "stays on Home."
         ),
     )
     task_email_max_tasks: int = Field(

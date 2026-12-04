@@ -555,6 +555,12 @@ def _force_all_flags_enabled() -> bool:
     return True
 
 
+def is_forced_on(flag_key: Flag) -> bool:
+    """Whether the environment forces *flag_key* on for everyone
+    (``FORCE_FLAG_<NAME>=true`` or the local ``FORCE_ALL_FLAGS``)."""
+    return _env_flag_override(flag_key) is True
+
+
 def _env_flag_override(flag_key: Flag | str) -> bool | None:
     """Return a local override for ``flag_key`` from the environment.
 

@@ -1,22 +1,27 @@
 """Storage reads and writes for Otto's task email: which task states are still
-to be emailed, the record that one was, and whether the person is chatting.
+to be told about, the record that one was, and whether the person is chatting.
 
-A task is due when it needs the person, or finished with a result they have
-not seen on Home, in a chat that is not archived, and no ``email_sent`` event
-since its last ``status_changed`` names its current state: a state is told
-about once each time the task enters it. The state key is worked out here, in
-the query, so the reader and the writer of ``email_sent`` can never disagree on
-it: status plus what the task waits on, or plus the result's summary, as a
-fingerprint.
-Served through ``expert_tasks`` like the links, so ``expert_tasks_db()`` has
-these too.
+A task is a candidate when it needs the person, or finished with a result they
+have not seen on Home, in a chat that is not archived, not skipped on Home
+since it entered that state, and no ``email_sent`` event since it entered the
+state names the state. A state is entered at the task's latest
+``status_changed`` event, or its creation; a skip, a seen mark or any other
+write does not move it. The state key is status plus what the task waits on,
+or plus the result's summary, as a fingerprint worked out in the query, so the
+reader and the writer of ``email_sent`` can never disagree on it.
+
+An account is due when its newest candidate entered its state a quiet period
+ago, or its oldest one has waited past the quiet period plus the longest wait:
+then every candidate of the account goes in one email. Served through
+``expert_tasks`` like the links, so ``expert_tasks_db()`` has these too.
 """
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import prisma.models
 import prisma.types
+from prisma import Prisma
 from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel
 
@@ -27,34 +32,84 @@ from backend.util.json import SafeJson
 EMAIL_SENT = "email_sent"
 STATUS_CHANGED = "status_changed"
 
+_AT = "::timestamptz AT TIME ZONE 'UTC'"
 _STATE_KEY = """md5(t.status::text || ':' || CASE WHEN t.status = 'NEEDS_YOU'
     THEN coalesce(t."waitingOn", '') ELSE coalesce(t.result->>'summary', '') END)"""
 
-_DUE = f"""
+# $1 entered_after. The updatedAt bound only narrows the read through the
+# (status, updatedAt) index: entering a state is a write, so it is never later.
+_CANDIDATES = f"""
+SELECT t.id AS task_id, t."userId" AS user_id, t."sessionId" AS session_id,
+  t.title, t.status::text AS status, x.name AS expert_name,
+  t."waitingOn" AS waiting_on,
+  CASE WHEN jsonb_typeof(t.result) = 'object' THEN t.result::text END AS result,
+  entry.at AS entered_at, {_STATE_KEY} AS state_key
 FROM {{schema_prefix}}"ExpertTask" t
 JOIN {{schema_prefix}}"ChatSession" s ON s.id = t."sessionId"
 LEFT JOIN {{schema_prefix}}"Expert" x ON x.id = t."expertId"
-WHERE t."updatedAt" > ($1::timestamptz AT TIME ZONE 'UTC')
-  AND t."updatedAt" <= ($2::timestamptz AT TIME ZONE 'UTC')
+CROSS JOIN LATERAL (
+  SELECT coalesce(max(c."createdAt"), t."createdAt") AS at,
+    coalesce(max(c.seq), 0) AS seq
+  FROM {{schema_prefix}}"ExpertTaskEvent" c
+  WHERE c."taskId" = t.id AND c.kind = '{STATUS_CHANGED}'
+) entry
+WHERE t.status IN ('NEEDS_YOU', 'DONE')
+  AND t."updatedAt" > ($1{_AT}) AND entry.at > ($1{_AT})
   AND s."archivedAt" IS NULL
-  AND (
-    t.status = 'NEEDS_YOU'
-    OR (t.status = 'DONE' AND jsonb_typeof(t.result) = 'object'
-        AND t."seenAt" IS NULL)
-  )
+  AND (t.status = 'NEEDS_YOU' OR (jsonb_typeof(t.result) = 'object'
+    AND (t."seenAt" IS NULL OR t."seenAt" < entry.at)))
+  AND (t."skippedAt" IS NULL OR t."skippedAt" < entry.at)
   AND NOT EXISTS (
     SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" e
-    WHERE e."taskId" = t.id AND e.kind = '{EMAIL_SENT}'
+    WHERE e."taskId" = t.id AND e.kind = '{EMAIL_SENT}' AND e.seq > entry.seq
       AND e.data->>'state_key' = {_STATE_KEY}
-      AND NOT EXISTS (
-        SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" c
-        WHERE c."taskId" = t.id AND c.kind = '{STATUS_CHANGED}' AND c.seq > e.seq
-      )
   )"""
+
+# $2 quiet_before, $3 waited_before, over one account's candidates.
+_ACCOUNT_DUE = f"max(entered_at) <= ($2{_AT}) OR min(entered_at) <= ($3{_AT})"
+
+_USERS = f"""WITH candidates AS ({_CANDIDATES} AND t."userId" > $4)
+SELECT user_id FROM candidates GROUP BY user_id HAVING {_ACCOUNT_DUE}
+ORDER BY user_id LIMIT $5"""
+
+_DUE = f"""WITH candidates AS ({_CANDIDATES} AND t."userId" = $4
+  AND ($5::jsonb IS NULL OR t.id IN (SELECT jsonb_array_elements_text($5::jsonb))))
+SELECT * FROM candidates
+WHERE EXISTS (SELECT 1 FROM candidates GROUP BY user_id HAVING {_ACCOUNT_DUE})
+ORDER BY entered_at, task_id"""
+
+_LOCK = """SELECT id FROM {schema_prefix}"ExpertTask"
+WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb)) AND "userId" = $2
+ORDER BY id FOR UPDATE"""
+
+
+class TaskEmailWindow(BaseModel):
+    """When task states are due an email, as of one moment."""
+
+    entered_after: datetime
+    quiet_before: datetime
+    waited_before: datetime
+
+    @classmethod
+    def at(
+        cls,
+        now: datetime,
+        *,
+        quiet: timedelta,
+        max_wait: timedelta,
+        lookback: timedelta,
+    ) -> "TaskEmailWindow":
+        """States entered within *lookback*; an account due once its newest
+        one is *quiet* old, or its oldest has waited *max_wait* past that."""
+        return cls(
+            entered_after=now - lookback,
+            quiet_before=now - quiet,
+            waited_before=now - quiet - max_wait,
+        )
 
 
 class TaskEmailSent(BaseModel):
-    """One task state an email told the person about."""
+    """One task state an email tells the person about."""
 
     task_id: str
     status: ExpertTaskStatus
@@ -72,7 +127,7 @@ class TaskEmailDue(BaseModel):
     expert_name: str | None
     waiting_on: str | None
     result: ExpertTaskResult | None
-    updated_at: datetime
+    entered_at: datetime
     state_key: str
 
     def sent(self) -> TaskEmailSent:
@@ -82,86 +137,48 @@ class TaskEmailDue(BaseModel):
 
 
 async def list_task_email_users(
-    *,
-    changed_after: datetime,
-    changed_before: datetime,
-    after_user_id: str | None = None,
-    limit: int = 500,
+    window: TaskEmailWindow, *, after_user_id: str | None = None, limit: int = 500
 ) -> list[str]:
-    """One page of the accounts with a due task changed in the window, by id."""
+    """One page of the accounts whose task email is due, by id."""
     rows = await query_raw_with_schema(
-        f"""SELECT DISTINCT t."userId" AS user_id {_DUE}
-          AND t."userId" > $3
-        ORDER BY t."userId" LIMIT $4""",
-        changed_after,
-        changed_before,
-        after_user_id or "",
-        limit,
-        model=_UserRow,
+        _USERS, *_params(window), after_user_id or "", limit, model=_UserRow
     )
     return [row.user_id for row in rows]
 
 
 async def list_due_task_emails(
-    user_id: str, *, changed_after: datetime, changed_before: datetime
+    user_id: str, window: TaskEmailWindow
 ) -> list[TaskEmailDue]:
-    """The user's due tasks changed in the window, oldest change first."""
-    rows = await query_raw_with_schema(
-        f"""SELECT t.id AS task_id, t."userId" AS user_id,
-            t."sessionId" AS session_id, t.title, t.status::text AS status,
-            x.name AS expert_name, t."waitingOn" AS waiting_on,
-            t.result::text AS result, t."updatedAt" AS updated_at,
-            {_STATE_KEY} AS state_key
-        {_DUE}
-          AND t."userId" = $3
-        ORDER BY t."updatedAt" ASC, t.id ASC""",
-        changed_after,
-        changed_before,
-        user_id,
-        model=_DueRow,
-    )
-    return [row.due() for row in rows]
+    """Every candidate of the account, oldest state first, when its email is
+    due; nothing while it is not."""
+    return await _due_rows(user_id, window)
 
 
 async def record_task_emails_sent(
-    user_id: str, sent: list[TaskEmailSent]
-) -> list[TaskEmailSent]:
+    user_id: str, sent: list[TaskEmailSent], window: TaskEmailWindow
+) -> list[TaskEmailDue]:
     """Record that an email tells the person about these task states, and
-    return the ones recorded now: only the user's own tasks, and never a state
-    already recorded. The tasks are locked while this checks and writes, so of
-    two writers recording one state at once only one gets it back; a caller
-    sends only what it gets back. The tasks themselves do not change."""
+    return them as they stand now, for the email to be built from.
+
+    The user's tasks are locked first and only then read again, by a statement
+    that sees every write committed before the lock was granted. Only a state
+    that is still the task's current one, and still due, is recorded: of two
+    writers recording one state the second finds it told, and a writer that
+    read a state the task has since left records nothing for it.
+    """
     if not sent:
         return []
+    ids = sorted({s.task_id for s in sent})
+    wanted = {(s.task_id, s.state_key) for s in sent}
     async with transaction() as tx:
-        locked = await query_raw_with_schema(
-            """SELECT id FROM {schema_prefix}"ExpertTask"
-            WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb))
-              AND "userId" = $2
-            FOR UPDATE""",
-            json.dumps([s.task_id for s in sent]),
-            user_id,
-            client=tx,
-        )
-        owned = {row["id"] for row in locked}
-        history = await prisma.models.ExpertTaskEvent.prisma(tx).find_many(
-            where={
-                "taskId": {"in": sorted(owned)},
-                "kind": {"in": [EMAIL_SENT, STATUS_CHANGED]},
-            },
-            order={"seq": "asc"},
-        )
-        known = _told_since_last_status_change(history)
-        new = [
-            s
-            for s in sent
-            if s.task_id in owned and (s.task_id, s.state_key) not in known
-        ]
-        if new:
+        await query_raw_with_schema(_LOCK, json.dumps(ids), user_id, client=tx)
+        current = await _due_rows(user_id, window, ids=ids, client=tx)
+        told = [row for row in current if (row.task_id, row.state_key) in wanted]
+        if told:
             await prisma.models.ExpertTaskEvent.prisma(tx).create_many(
-                data=[_sent_event(user_id, s) for s in new]
+                data=[_sent_event(user_id, row.sent()) for row in told]
             )
-    return new
+    return told
 
 
 async def sent_chat_message_since(user_id: str, since: datetime) -> bool:
@@ -178,18 +195,26 @@ async def sent_chat_message_since(user_id: str, since: datetime) -> bool:
     return row is not None
 
 
-def _told_since_last_status_change(
-    history: list[prisma.models.ExpertTaskEvent],
-) -> set[tuple[str, str | None]]:
-    """The (task, state key) pairs an email told about since the task last
-    changed status, from its events oldest first."""
-    told: set[tuple[str, str | None]] = set()
-    for event in history:
-        if event.kind == STATUS_CHANGED:
-            told = {pair for pair in told if pair[0] != event.taskId}
-        else:
-            told.add((event.taskId, _EventData.model_validate(event.data).state_key))
-    return told
+async def _due_rows(
+    user_id: str,
+    window: TaskEmailWindow,
+    *,
+    ids: list[str] | None = None,
+    client: Prisma | None = None,
+) -> list[TaskEmailDue]:
+    rows = await query_raw_with_schema(
+        _DUE,
+        *_params(window),
+        user_id,
+        None if ids is None else json.dumps(ids),
+        model=_DueRow,
+        client=client,
+    )
+    return [row.due() for row in rows]
+
+
+def _params(window: TaskEmailWindow) -> tuple[datetime, datetime, datetime]:
+    return window.entered_after, window.quiet_before, window.waited_before
 
 
 def _sent_event(
@@ -207,10 +232,6 @@ class _UserRow(BaseModel):
     user_id: str
 
 
-class _EventData(BaseModel):
-    state_key: str | None = None
-
-
 class _DueRow(BaseModel):
     """A due task as the query returns it: the result as JSON text."""
 
@@ -222,7 +243,7 @@ class _DueRow(BaseModel):
     expert_name: str | None
     waiting_on: str | None
     result: str | None
-    updated_at: datetime
+    entered_at: datetime
     state_key: str
 
     def due(self) -> TaskEmailDue:

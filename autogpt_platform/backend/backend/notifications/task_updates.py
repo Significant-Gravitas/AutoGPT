@@ -37,6 +37,7 @@ def build_task_update(
         tasks=[_item(task, base_url) for task in listed],
         more_needs_you=waiting,
         more_ready=len(rest) - waiting,
+        task_ids=[task.task_id for task in ordered],
     )
 
 
@@ -49,7 +50,7 @@ def task_update_event(
 
 
 def _urgency(task: TaskEmailDue) -> tuple[bool, datetime, str]:
-    return (not _needs_you(task), task.updated_at, task.task_id)
+    return (not _needs_you(task), task.entered_at, task.task_id)
 
 
 def _needs_you(task: TaskEmailDue) -> bool:

@@ -287,6 +287,10 @@ class TaskUpdateData(BaseNotificationData):
     tasks: list[TaskUpdateItem] = Field(min_length=1)
     more_needs_you: int = 0
     more_ready: int = 0
+    task_ids: list[str] = Field(
+        default_factory=list,
+        description="Every task the email tells about, listed or counted.",
+    )
 
 
 NotificationData = Union[

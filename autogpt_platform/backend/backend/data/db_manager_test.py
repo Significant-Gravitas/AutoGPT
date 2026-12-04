@@ -1,5 +1,5 @@
 import inspect
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from prisma.enums import (
     DreamPassPhase,
@@ -38,7 +38,7 @@ from .dream_pass_models import (
     DreamPassUpdate,
     DreamPhaseOutputs,
 )
-from .expert_task_emails import TaskEmailDue
+from .expert_task_emails import TaskEmailDue, TaskEmailWindow
 from .expert_task_models import (
     ExpertTask,
     ExpertTaskChanges,
@@ -482,13 +482,22 @@ def test_task_email_records_survive_the_rpc_round_trip() -> None:
         expert_name=None,
         waiting_on=None,
         result=ExpertTaskResult(summary="Booked", files=[]),
-        updated_at=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+        entered_at=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
         state_key="abc",
     )
     assert TaskEmailDue.model_validate(to_dict(due)) == due
 
+    now = datetime(2026, 12, 4, 12, 30, tzinfo=timezone.utc)
+    window = TaskEmailWindow.at(
+        now,
+        quiet=timedelta(minutes=10),
+        max_wait=timedelta(minutes=30),
+        lookback=timedelta(hours=48),
+    )
     manager = DatabaseManager()
     endpoint = manager._create_fastapi_endpoint(manager.record_task_emails_sent)
     body = inspect.signature(endpoint).parameters["body"].annotation
-    sent = body.model_validate(to_dict({"user_id": "u1", "sent": [due.sent()]}))
-    assert sent.sent == [due.sent()]
+    sent = body.model_validate(
+        to_dict({"user_id": "u1", "sent": [due.sent()], "window": window})
+    )
+    assert (sent.sent, sent.window) == ([due.sent()], window)

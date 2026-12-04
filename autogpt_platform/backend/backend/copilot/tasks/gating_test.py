@@ -212,3 +212,36 @@ async def test_a_failing_task_hook_never_raises(mocker):
     hook = AsyncMock(side_effect=RuntimeError("database down"))
 
     assert await gating.run_task_hook(USER, hook, default=None) is None
+
+
+@pytest.mark.parametrize(
+    "defined, may_be_on",
+    [
+        (frozenset(), False),
+        (frozenset({"another-flag"}), False),
+        (frozenset({"expert-tasks"}), True),
+        (frozenset({Experiment.EXPERT_TASKS.value}), True),
+        (None, True),
+    ],
+)
+def test_tasks_may_be_on_for_someone_only_while_either_flag_may_exist(
+    test_flag_defined, defined, may_be_on
+):
+    """A job over every account asks this first, so with neither flag in
+    PostHog it spends no query."""
+    test_flag_defined.return_value = defined
+
+    assert gating.tasks_may_be_on() is may_be_on
+
+
+def test_the_dev_override_means_tasks_may_be_on(monkeypatch, test_flag_defined):
+    test_flag_defined.return_value = frozenset()
+    monkeypatch.setenv("FORCE_FLAG_EXPERT_TASKS", "true")
+
+    assert gating.tasks_may_be_on() is True
+
+
+def test_tasks_may_be_on_when_the_flags_cannot_be_listed(test_flag_defined):
+    test_flag_defined.side_effect = RuntimeError("PostHog is down")
+
+    assert gating.tasks_may_be_on() is True

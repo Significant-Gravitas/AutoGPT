@@ -1,5 +1,6 @@
 """``data.expert_task_emails`` against the real Postgres: which task states are
-still to be emailed, and the record that one was."""
+still to be told about, when an account is due, and the record that a state
+was told about."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -8,27 +9,17 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
-from prisma.models import ChatMessage, ChatSession, ExpertTask
+from prisma.models import ChatMessage, ChatSession, ExpertTask, ExpertTaskEvent
 
 from backend.data import expert_task_emails, expert_tasks
-from backend.data.expert_task_fixtures import (
-    new_chat,
-    new_expert,
-    task_draft,
-    task_user,
-)
-from backend.data.expert_task_models import (
-    ExpertTaskChanges,
-    ExpertTaskEventDraft,
-    ExpertTaskResult,
-)
-from backend.util.json import SafeJson
+from backend.data.expert_task_email_fixtures import enter, move_back, task_in, window
+from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
+from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskResult
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
+S = ExpertTaskStatus
 _NOW = datetime.now(UTC)
-_QUIET_SINCE = _NOW - timedelta(minutes=10)
-_LOOKBACK = _NOW - timedelta(hours=48)
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -37,42 +28,17 @@ async def user_id() -> AsyncIterator[str]:
         yield created
 
 
-async def _task(
-    user_id: str,
-    *,
-    status: ExpertTaskStatus,
-    changed_minutes_ago: float = 30,
-    waiting_on: str | None = None,
-    result: ExpertTaskResult | None = None,
-    session_id: str | None = None,
-    expert_id: str | None = None,
-    origin_ref: str = "call-1",
-) -> str:
-    chat = session_id or await new_chat(user_id, expert_id)
-    task = await expert_tasks.create_expert_task(
-        task_draft(user_id, chat, origin_ref=origin_ref, expert_id=expert_id)
-    )
-    await expert_tasks.update_expert_task(
-        task.id,
-        user_id,
-        expected_version=task.version,
-        changes=ExpertTaskChanges(status=status, waiting_on=waiting_on, result=result),
-        events=[],
-    )
-    await _changed_at(task.id, changed_minutes_ago)
-    return task.id
+async def _task(user_id: str, status: ExpertTaskStatus, **fields) -> str:
+    return await task_in(user_id, status, now=_NOW, **fields)
 
 
-async def _changed_at(task_id: str, minutes_ago: float) -> None:
-    await ExpertTask.prisma().update(
-        where={"id": task_id},
-        data={"updatedAt": _NOW - timedelta(minutes=minutes_ago)},
-    )
+async def _due(user_id: str, now: datetime = _NOW):
+    return await expert_task_emails.list_due_task_emails(user_id, window(now))
 
 
-async def _due(user_id: str) -> list[expert_task_emails.TaskEmailDue]:
-    return await expert_task_emails.list_due_task_emails(
-        user_id, changed_after=_LOOKBACK, changed_before=_QUIET_SINCE
+async def _record(user_id: str, due) -> list:
+    return await expert_task_emails.record_task_emails_sent(
+        user_id, [d.sent() for d in due], window(_NOW)
     )
 
 
@@ -80,23 +46,24 @@ async def test_a_task_that_needs_you_and_a_finished_one_are_due(user_id):
     expert = await new_expert(user_id)
     needs = await _task(
         user_id,
-        status=ExpertTaskStatus.NEEDS_YOU,
+        S.NEEDS_YOU,
         waiting_on="Your OK on the first email",
         expert_id=expert,
-        changed_minutes_ago=40,
+        entered_minutes_ago=40,
     )
     done = await _task(
         user_id,
-        status=ExpertTaskStatus.DONE,
+        S.DONE,
         result=ExpertTaskResult(summary="20 agencies found"),
-        changed_minutes_ago=20,
+        entered_minutes_ago=20,
+        origin_ref="call-2",
     )
 
     due = await _due(user_id)
 
     assert [(d.task_id, d.status) for d in due] == [
-        (needs, ExpertTaskStatus.NEEDS_YOU),
-        (done, ExpertTaskStatus.DONE),
+        (needs, S.NEEDS_YOU),
+        (done, S.DONE),
     ]
     assert (due[0].expert_name, due[0].waiting_on) == (
         "Scout",
@@ -108,65 +75,129 @@ async def test_a_task_that_needs_you_and_a_finished_one_are_due(user_id):
 
 
 @pytest.mark.parametrize(
-    "status, result",
-    [
-        (ExpertTaskStatus.WORKING, None),
-        (ExpertTaskStatus.SCHEDULED, None),
-        (ExpertTaskStatus.STUCK, None),
-        (ExpertTaskStatus.CANCELLED, None),
-        (ExpertTaskStatus.DONE, None),
-    ],
+    "status", [S.WORKING, S.SCHEDULED, S.STUCK, S.CANCELLED, S.DONE]
 )
 async def test_other_states_and_a_finish_without_a_result_are_not_due(
-    user_id, status, result
+    user_id, status
 ):
-    await _task(user_id, status=status, result=result)
+    await _task(user_id, status)
 
     assert await _due(user_id) == []
 
 
-async def test_a_seen_result_is_not_due(user_id):
-    task_id = await _task(
-        user_id,
-        status=ExpertTaskStatus.DONE,
-        result=ExpertTaskResult(summary="Done"),
+async def test_a_result_emptied_to_json_null_is_read_as_none(user_id):
+    needs = await _task(
+        user_id, S.NEEDS_YOU, result=ExpertTaskResult(summary="Half done")
     )
-    await ExpertTask.prisma().update(where={"id": task_id}, data={"seenAt": _NOW})
-    await _changed_at(task_id, 30)
+    done = await _task(
+        user_id, S.DONE, result=ExpertTaskResult(summary="Done"), origin_ref="call-2"
+    )
+    for task_id in (needs, done):
+        task = await expert_tasks.get_expert_task(task_id, user_id)
+        assert task is not None
+        await expert_tasks.update_expert_task(
+            task_id,
+            user_id,
+            expected_version=task.version,
+            changes=ExpertTaskChanges(clear=frozenset({"result"})),
+            events=[],
+        )
 
+    [due] = await _due(user_id)
+
+    assert (due.task_id, due.result) == (needs, None)
+
+
+async def test_a_seen_result_is_not_due_unless_it_was_seen_before_it_came(
+    user_id,
+):
+    task_id = await _task(user_id, S.DONE, result=ExpertTaskResult(summary="Done"))
+    await ExpertTask.prisma().update(where={"id": task_id}, data={"seenAt": _NOW})
     assert await _due(user_id) == []
+
+    earlier = _NOW - timedelta(hours=1)
+    await ExpertTask.prisma().update(where={"id": task_id}, data={"seenAt": earlier})
+    assert [d.task_id for d in await _due(user_id)] == [task_id]
+
+
+async def test_a_task_skipped_since_it_entered_its_state_is_not_due(user_id):
+    task_id = await _task(user_id, S.NEEDS_YOU, entered_minutes_ago=30)
+    skipped = _NOW - timedelta(minutes=20)
+    await ExpertTask.prisma().update(
+        where={"id": task_id}, data={"skippedAt": skipped, "updatedAt": skipped}
+    )
+    assert await _due(user_id) == []
+
+    before_it_entered = _NOW - timedelta(minutes=40)
+    await ExpertTask.prisma().update(
+        where={"id": task_id}, data={"skippedAt": before_it_entered}
+    )
+    assert [d.task_id for d in await _due(user_id)] == [task_id]
+
+
+async def test_a_later_write_does_not_restart_the_quiet_period(user_id):
+    """Only entering a state starts its quiet period: a seen mark, a skip of
+    an earlier state or the keeper's reading point moving on does not."""
+    task_id = await _task(user_id, S.NEEDS_YOU, entered_minutes_ago=30)
+    await ExpertTask.prisma().update(
+        where={"id": task_id},
+        data={"seenAt": _NOW, "lastSequence": 40, "updatedAt": _NOW},
+    )
+
+    assert [d.task_id for d in await _due(user_id)] == [task_id]
 
 
 async def test_a_task_in_an_archived_chat_is_not_due(user_id):
     chat = await new_chat(user_id)
-    await _task(user_id, status=ExpertTaskStatus.NEEDS_YOU, session_id=chat)
+    await _task(user_id, S.NEEDS_YOU, session_id=chat)
     await ChatSession.prisma().update(where={"id": chat}, data={"archivedAt": _NOW})
 
     assert await _due(user_id) == []
 
 
 @pytest.mark.parametrize("minutes_ago", [5, 60 * 49])
-async def test_a_task_changed_inside_the_quiet_period_or_before_the_lookback_waits(
+async def test_a_state_entered_inside_the_quiet_period_or_before_the_lookback_waits(
     user_id, minutes_ago
 ):
-    await _task(
-        user_id, status=ExpertTaskStatus.NEEDS_YOU, changed_minutes_ago=minutes_ago
-    )
+    await _task(user_id, S.NEEDS_YOU, entered_minutes_ago=minutes_ago)
 
     assert await _due(user_id) == []
+
+
+@pytest.mark.parametrize(
+    "older, newer, both_due",
+    [
+        (15, 11, True),  # both quiet: one email with both
+        (14, 6, False),  # the newer one is still settling: the account waits
+        (45, 1, True),  # the older one has waited past the longest wait
+    ],
+)
+async def test_an_account_waits_for_its_newest_task_up_to_the_longest_wait(
+    user_id, older, newer, both_due
+):
+    first = await _task(user_id, S.NEEDS_YOU, entered_minutes_ago=older)
+    second = await _task(
+        user_id,
+        S.DONE,
+        result=ExpertTaskResult(summary="Ready"),
+        entered_minutes_ago=newer,
+        origin_ref="call-2",
+    )
+
+    due = [d.task_id for d in await _due(user_id)]
+
+    assert due == ([first, second] if both_due else [])
 
 
 async def test_an_emailed_state_is_not_due_until_it_changes(user_id):
-    task_id = await _task(
-        user_id, status=ExpertTaskStatus.NEEDS_YOU, waiting_on="The refund amount"
-    )
+    task_id = await _task(user_id, S.NEEDS_YOU, waiting_on="The refund amount")
     [due] = await _due(user_id)
 
-    recorded = await expert_task_emails.record_task_emails_sent(user_id, [due.sent()])
+    recorded = await _record(user_id, [due])
 
-    assert recorded == [due.sent()]
+    assert [r.task_id for r in recorded] == [task_id]
     assert await _due(user_id) == []
-    assert await expert_task_emails.record_task_emails_sent(user_id, [due.sent()]) == []
+    assert await _record(user_id, [due]) == []
     events = await expert_tasks.list_task_events(task_id, user_id)
     assert events[-1].kind == "email_sent"
     assert events[-1].data == {"state_key": due.state_key, "status": "NEEDS_YOU"}
@@ -180,7 +211,6 @@ async def test_an_emailed_state_is_not_due_until_it_changes(user_id):
         changes=ExpertTaskChanges(waiting_on="The refund amount and the order"),
         events=[],
     )
-    await _changed_at(task_id, 30)
 
     [again] = await _due(user_id)
     assert again.task_id == task_id
@@ -188,103 +218,98 @@ async def test_an_emailed_state_is_not_due_until_it_changes(user_id):
 
 
 async def test_a_state_left_and_entered_again_is_due_again(user_id):
-    task_id = await _task(
-        user_id, status=ExpertTaskStatus.NEEDS_YOU, waiting_on="Your answer"
-    )
+    task_id = await _task(user_id, S.NEEDS_YOU, waiting_on="Your answer")
     [first] = await _due(user_id)
-    await expert_task_emails.record_task_emails_sent(user_id, [first.sent()])
+    await _record(user_id, [first])
 
-    for status in (ExpertTaskStatus.WORKING, ExpertTaskStatus.NEEDS_YOU):
-        task = await expert_tasks.get_expert_task(task_id, user_id)
-        assert task is not None
-        await expert_tasks.update_expert_task(
-            task_id,
-            user_id,
-            expected_version=task.version,
-            changes=ExpertTaskChanges(status=status),
-            events=[
-                ExpertTaskEventDraft(
-                    kind="status_changed",
-                    data={"from": task.status.value, "to": status.value},
-                )
-            ],
-        )
-    await _changed_at(task_id, 30)
+    await enter(task_id, user_id, S.WORKING)
+    await enter(task_id, user_id, S.NEEDS_YOU, waiting_on="Your answer")
+    await move_back(task_id, _NOW - timedelta(minutes=30))
 
     [again] = await _due(user_id)
     assert (again.task_id, again.state_key) == (task_id, first.state_key)
-    assert await expert_task_emails.record_task_emails_sent(
-        user_id, [again.sent()]
-    ) == [again.sent()]
+    assert [r.task_id for r in await _record(user_id, [again])] == [task_id]
     assert await _due(user_id) == []
 
 
-async def test_a_finished_task_is_due_again_with_a_new_result(user_id):
-    task_id = await _task(
+async def test_a_state_the_task_left_after_it_was_read_is_never_recorded(user_id):
+    """Worker A reads the task while it needs the person and stalls; worker B
+    tells the person about it; the task finishes. A must not record (and
+    email) the old state, though its email_sent is older than the change."""
+    task_id = await _task(user_id, S.NEEDS_YOU, waiting_on="Your answer")
+    [read_by_a] = await _due(user_id)
+    [read_by_b] = await _due(user_id)
+    assert [r.task_id for r in await _record(user_id, [read_by_b])] == [task_id]
+
+    await enter(task_id, user_id, S.DONE, result=ExpertTaskResult(summary="ok"))
+    await move_back(task_id, _NOW - timedelta(minutes=30))
+
+    assert await _record(user_id, [read_by_a]) == []
+    told = await ExpertTaskEvent.prisma().count(
+        where={"taskId": task_id, "kind": "email_sent"}
+    )
+    assert told == 1
+    [now_due] = await _due(user_id)
+    assert now_due.status == S.DONE
+
+
+async def test_a_state_changed_since_it_was_read_is_not_recorded(user_id):
+    task_id = await _task(user_id, S.NEEDS_YOU, waiting_on="A date")
+    [read] = await _due(user_id)
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    await expert_tasks.update_expert_task(
+        task_id,
         user_id,
-        status=ExpertTaskStatus.DONE,
-        result=ExpertTaskResult(summary="First pass"),
+        expected_version=task.version,
+        changes=ExpertTaskChanges(waiting_on="A date and a time"),
+        events=[],
     )
-    [due] = await _due(user_id)
-    await expert_task_emails.record_task_emails_sent(user_id, [due.sent()])
-    await ExpertTask.prisma().update(
-        where={"id": task_id},
-        data={"result": SafeJson({"summary": "Second pass", "files": []})},
-    )
-    await _changed_at(task_id, 30)
 
-    assert [d.task_id for d in await _due(user_id)] == [task_id]
-
-
-async def test_the_email_record_is_only_written_for_the_users_own_tasks(user_id):
-    await _task(user_id, status=ExpertTaskStatus.NEEDS_YOU)
-    [due] = await _due(user_id)
-    async with task_user() as other:
-        recorded = await expert_task_emails.record_task_emails_sent(other, [due.sent()])
-
-    assert recorded == []
-    assert [d.task_id for d in await _due(user_id)] == [due.task_id]
+    assert await _record(user_id, [read]) == []
 
 
 async def test_of_writers_recording_one_state_at_once_only_one_gets_it(user_id):
-    await _task(user_id, status=ExpertTaskStatus.NEEDS_YOU)
+    await _task(user_id, S.NEEDS_YOU)
     [due] = await _due(user_id)
 
-    results = await asyncio.gather(
-        *(
-            expert_task_emails.record_task_emails_sent(user_id, [due.sent()])
-            for _ in range(8)
-        )
-    )
+    results = await asyncio.gather(*(_record(user_id, [due]) for _ in range(8)))
 
     assert sorted(len(r) for r in results) == [0] * 7 + [1]
     events = await expert_tasks.list_task_events(due.task_id, user_id)
     assert [e.kind for e in events].count("email_sent") == 1
 
 
-async def test_users_with_due_tasks_are_listed_in_pages(user_id):
-    async with task_user() as second, task_user() as idle:
-        await _task(user_id, status=ExpertTaskStatus.NEEDS_YOU)
-        await _task(second, status=ExpertTaskStatus.NEEDS_YOU)
-        await _task(second, status=ExpertTaskStatus.NEEDS_YOU, origin_ref="call-2")
-        await _task(idle, status=ExpertTaskStatus.WORKING)
-        mine = sorted([user_id, second])
+async def test_the_email_record_is_only_written_for_the_users_own_tasks(user_id):
+    await _task(user_id, S.NEEDS_YOU)
+    [due] = await _due(user_id)
+    async with task_user() as other:
+        assert await _record(other, [due]) == []
+
+    assert [d.task_id for d in await _due(user_id)] == [due.task_id]
+
+
+async def test_accounts_whose_email_is_due_are_listed_in_pages(user_id):
+    async with task_user() as second, task_user() as idle, task_user() as settling:
+        await _task(user_id, S.NEEDS_YOU)
+        await _task(second, S.NEEDS_YOU)
+        await _task(second, S.NEEDS_YOU, origin_ref="call-2")
+        await _task(idle, S.WORKING)
+        await _task(settling, S.NEEDS_YOU, entered_minutes_ago=2)
+        ours = (user_id, second, idle, settling)
 
         listed: list[str] = []
         cursor: str | None = None
         while True:
             page = await expert_task_emails.list_task_email_users(
-                changed_after=_LOOKBACK,
-                changed_before=_QUIET_SINCE,
-                after_user_id=cursor,
-                limit=1,
+                window(_NOW), after_user_id=cursor, limit=1
             )
             if not page:
                 break
             listed += page
             cursor = page[-1]
 
-    assert [u for u in listed if u in (user_id, second, idle)] == mine
+    assert [u for u in listed if u in ours] == sorted([user_id, second])
 
 
 async def test_a_chat_message_from_the_person_marks_the_account_active(user_id):
