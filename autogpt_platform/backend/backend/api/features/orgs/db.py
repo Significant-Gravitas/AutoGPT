@@ -944,14 +944,13 @@ def _workspace_resource_where(org_id: str, user_id: str, team_id: str | None) ->
 async def assert_no_owned_resources(
     client: Prisma, org_id: str, user_id: str, team_id: str | None = None
 ) -> None:
+    """Refuse removing a member who still owns what needs a new owner.
+
+    API keys aren't counted: a key goes with the membership it was made in,
+    and each removal revokes the member's keys for the organization or the
+    team it ends.
+    """
     where = _resource_where(org_id, user_id, team_id)
-    api_key_where = {**where, "status": "ACTIVE"}
-    if team_id is not None:
-        api_key_where.pop("teamId")
-        api_key_where["OR"] = [
-            {"teamId": team_id},
-            {"teamIdRestriction": team_id},
-        ]
     expert_where = {
         "organizationId": org_id,
         "ownerUserId": user_id,
@@ -965,7 +964,6 @@ async def assert_no_owned_resources(
         await client.libraryagent.count(where={**where, "isDeleted": False}),
         await client.libraryfolder.count(where={**where, "isDeleted": False}),
         await client.agentpreset.count(where={**where, "isDeleted": False}),
-        await client.apikey.count(where=api_key_where),
         await client.integrationwebhook.count(where=where),
         await client.chatsession.count(where=where),
         await client.agentgraphexecution.count(

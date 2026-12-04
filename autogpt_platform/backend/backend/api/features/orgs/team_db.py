@@ -329,7 +329,9 @@ async def delete_team(
         )
         await tx.teammember.delete_many(where={"teamId": ws_id})
         await tx.teaminvite.delete_many(where={"teamId": ws_id})
-        await tx.apikey.delete_many(where={"teamId": ws_id})
+        # A member's key restricted to the workspace also names it as its
+        # team; it is revoked and kept, as leaving the workspace revokes it.
+        await tx.apikey.delete_many(where={"teamId": ws_id, "teamIdRestriction": None})
         await tx.integrationcredential.delete_many(where={"teamId": ws_id})
         await revoke_api_keys(tx, {"teamIdRestriction": ws_id})
 
