@@ -1,4 +1,5 @@
-"""Why Stripe could not collect an invoice, read in either API shape."""
+"""An invoice's payments, read in either API shape: why Stripe could not
+collect it, and whether a payment is still settling."""
 
 from unittest.mock import AsyncMock, call
 
@@ -6,7 +7,11 @@ import pytest
 import stripe
 
 from backend.data import stripe_invoice_payments
-from backend.data.stripe_invoice_payments import PaymentFailure, payment_failure
+from backend.data.stripe_invoice_payments import (
+    PaymentFailure,
+    payment_failure,
+    payment_in_progress,
+)
 
 _EXPAND = ["latest_charge", "payment_method"]
 _PREPAID_VISA = {
@@ -231,3 +236,67 @@ def test_the_reason_is_the_most_specific_code_stripe_gave(error, status, reason)
 
     assert failure is not None
     assert failure.failure_reason == reason
+
+
+def _basil_invoice(*payments: tuple[str, str]) -> dict:
+    """An invoice in the basil shape, from (status, PaymentIntent id) pairs."""
+    return {
+        "id": "in_1",
+        "payments": {
+            "data": [
+                {
+                    "status": status,
+                    "payment": {"type": "payment_intent", "payment_intent": pi_id},
+                }
+                for status, pi_id in payments
+            ]
+        },
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invoice",
+    [
+        {"id": "in_1", "payment_intent": "pi_1"},
+        _basil_invoice(("canceled", "pi_0"), ("open", "pi_1")),
+    ],
+)
+@pytest.mark.parametrize(
+    "status, in_progress",
+    [("processing", True), ("requires_payment_method", False)],
+)
+async def test_a_payment_is_in_progress_while_its_payment_intent_processes(
+    payment_intents, invoice, status, in_progress
+):
+    payment_intents.return_value = {"id": "pi_1", "status": status}
+
+    assert await payment_in_progress(invoice) is in_progress
+    payment_intents.assert_awaited_once_with("pi_1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "invoice",
+    [{"id": "in_1", "payment_intent": None}, _basil_invoice(("canceled", "pi_0"))],
+)
+async def test_an_invoice_with_no_live_payment_has_none_in_progress(
+    payment_intents, invoice
+):
+    assert await payment_in_progress(invoice) is False
+    payment_intents.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_an_invoice_that_names_no_payment_counts_as_in_progress(
+    payment_intents, monkeypatch: pytest.MonkeyPatch
+):
+    """Fetched again, the invoice still carries neither shape. The caller then
+    only cuts access and leaves the invoice for Stripe to settle."""
+    monkeypatch.setattr(stripe, "api_version", "2025-03-31.basil")
+    retrieve_invoice = AsyncMock(return_value={"id": "in_1"})
+    monkeypatch.setattr(stripe.Invoice, "retrieve_async", retrieve_invoice)
+
+    assert await payment_in_progress({"id": "in_1"}) is True
+    retrieve_invoice.assert_awaited_once_with("in_1", expand=["payments"])
+    payment_intents.assert_not_awaited()

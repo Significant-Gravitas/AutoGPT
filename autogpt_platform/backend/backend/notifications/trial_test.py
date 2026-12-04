@@ -441,6 +441,15 @@ async def test_failed_conversion_charge_hands_its_invoice_to_the_notice(trial):
     )
 
 
+_TRIAL_PROPERTIES = (
+    "trial_id",
+    "trial_offer_version",
+    "subscription_tier",
+    "billing_cycle",
+    "trial_duration_days",
+)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stripe_answers", [True, False])
 async def test_payment_failed_event_says_why_the_charge_failed(
@@ -518,15 +527,6 @@ async def test_payment_failed_event_says_why_the_charge_failed(
         assert reason == {}
         assert "Could not read why invoice in_1 failed" in caplog.text
     assert set(_TRIAL_PROPERTIES) <= set(properties)
-
-
-_TRIAL_PROPERTIES = (
-    "trial_id",
-    "trial_offer_version",
-    "subscription_tier",
-    "billing_cycle",
-    "trial_duration_days",
-)
 
 
 def _pending(trial: TrialState, left: timedelta, canceled_ago=timedelta(days=2)):

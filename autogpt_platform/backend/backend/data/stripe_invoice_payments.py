@@ -92,7 +92,8 @@ async def payment_in_progress(invoice: dict) -> bool:
 
 async def payment_failure(invoice: dict) -> PaymentFailure | None:
     """Why Stripe could not collect the invoice, from the first of its
-    PaymentIntents that records a failure; None when none does."""
+    PaymentIntents, in the order the invoice lists them, that records a
+    failure; None when none does."""
     for payment_intent_id in await _payment_intent_ids(invoice) or []:
         payment_intent = await stripe_call(
             stripe.PaymentIntent.retrieve_async,
