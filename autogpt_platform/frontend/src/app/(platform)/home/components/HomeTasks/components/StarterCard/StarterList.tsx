@@ -19,7 +19,7 @@ export function StarterList({ starters, onPick }: Props) {
         variant="body-sm"
         weight="medium"
         tone="muted"
-        className="px-1"
+        className="mx-1"
       >
         Or start with
       </Text>

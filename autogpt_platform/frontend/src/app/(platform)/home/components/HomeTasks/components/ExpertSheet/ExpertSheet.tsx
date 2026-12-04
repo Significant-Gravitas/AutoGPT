@@ -42,17 +42,17 @@ export function ExpertSheet({
 
   return (
     <Sheet open={Boolean(member)} onOpenChange={(open) => !open && onClose()}>
-      <SheetContent className="flex w-full flex-col gap-0 p-0 sm:max-w-[28.75rem]">
+      <SheetContent className="flex w-full flex-col sm:max-w-[28.75rem]">
         {expert ? (
           <>
-            <div className="flex items-center gap-3 px-5 pt-5 pr-12 pb-3">
+            <div className="flex items-center gap-3 pr-8">
               <ExpertFace expert={expert} size={44} />
               <div className="min-w-0">
-                <SheetTitle className="truncate">{expert.name}</SheetTitle>
+                <SheetTitle>{expert.name}</SheetTitle>
                 <SheetDescription>{expert.role}</SheetDescription>
               </div>
             </div>
-            <div className="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-5 pt-1 pb-6">
+            <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-1">
               {asks.map((card) => (
                 <div
                   key={card.id}
@@ -102,7 +102,7 @@ export function ExpertSheet({
                 </Text>
               ) : null}
             </div>
-            <div className="border-t border-separator px-5 py-3">
+            <div className="border-t border-separator pt-4">
               <Button
                 className="w-full"
                 leadingIcon={BubbleChatIcon}

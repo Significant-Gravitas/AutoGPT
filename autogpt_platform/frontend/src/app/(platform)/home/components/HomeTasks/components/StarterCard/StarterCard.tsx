@@ -53,7 +53,7 @@ export function StarterCard({ starter, onStart }: Props) {
               variant="body-sm"
               tone="muted"
               align="center"
-              className="pt-3 pb-1"
+              className="mt-3 mb-1"
             >
               {starter.eta}
             </Text>

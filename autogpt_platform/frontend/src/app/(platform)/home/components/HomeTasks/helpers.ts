@@ -76,7 +76,7 @@ export function getHeading(
 function getNeedsLine(needs: HomeTaskCardView[]) {
   if (needs.length === 1) return "Then you're clear.";
   const approvals = needs.reduce(
-    (sum, card) => sum + (card.approvals?.parts.length ?? 0),
+    (sum, card) => sum + (card.approvals?.parts.length ?? 1),
     0,
   );
   const prefix =

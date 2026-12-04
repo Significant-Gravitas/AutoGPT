@@ -75,7 +75,7 @@ export function SheetSection({
         variant="body-sm"
         weight="medium"
         tone="muted"
-        className="px-1 pb-1"
+        className="mx-1 mb-1"
       >
         {title}
       </Text>
