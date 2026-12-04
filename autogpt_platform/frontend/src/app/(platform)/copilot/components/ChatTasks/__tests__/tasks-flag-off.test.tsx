@@ -112,4 +112,19 @@ describe("the chat with tasks off", () => {
     expect(requested.filter((path) => path.includes("/api/tasks"))).toEqual([]);
     expect(screen.queryByTestId("expert-task-card")).toBeNull();
   });
+
+  test("when the flag answers on, the transcript stays mounted and adds the cards", async () => {
+    serveChat({ tasks: chatTasks([taskView({ start_sequence: 2 })]) });
+    const view = renderChat(ROWS);
+    const before = await screen.findByText("All 10 are sent.");
+    flags.tasks = true;
+    view.rerenderChat(ROWS);
+    expect(
+      await screen.findByRole("article", {
+        name: "Follow up on 10 open quotes",
+      }),
+    ).toBeDefined();
+    // The same node: the chat kept its place, scroll and state.
+    expect(screen.getByText("All 10 are sent.")).toBe(before);
+  });
 });

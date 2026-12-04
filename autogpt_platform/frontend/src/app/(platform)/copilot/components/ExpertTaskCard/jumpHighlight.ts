@@ -10,28 +10,39 @@ export interface ActiveHighlight {
   timers: ReturnType<typeof setTimeout>[];
 }
 
-const RING_CLASSES = ["ring-2", "ring-brand/40"];
-const FADE_CLASSES = ["transition-shadow", "duration-slow", "ease-out"];
+// An outline, not a ring: the card's own soft shadow is a box-shadow, which
+// a ring would have to win over. The outline keeps its width while fading,
+// so only its colour moves.
+const MARK_CLASSES = ["outline-solid", "outline-2", "outline-offset-2"];
+const ON_CLASSES = ["outline-brand/40"];
+const OFF_CLASSES = ["outline-transparent"];
+const FADE_CLASSES = ["transition-colors", "duration-slow", "ease-out"];
 
 export function markTargets(targets: Element[], reduceMotion: boolean) {
   for (const target of targets) {
     if (!reduceMotion) target.classList.add(...FADE_CLASSES);
-    target.classList.add(...RING_CLASSES);
+    target.classList.add(...MARK_CLASSES, ...ON_CLASSES);
     target.setAttribute(JUMP_ATTRIBUTE, "on");
   }
 }
 
-/** Drops the ring; with motion it fades over the slow duration. */
+/** Drops the mark's colour; with motion it fades over the slow duration. */
 export function fadeTargets(targets: Element[]) {
   for (const target of targets) {
-    target.classList.remove(...RING_CLASSES);
+    target.classList.remove(...ON_CLASSES);
+    target.classList.add(...OFF_CLASSES);
     target.setAttribute(JUMP_ATTRIBUTE, "fading");
   }
 }
 
 export function clearTargets(targets: Element[]) {
   for (const target of targets) {
-    target.classList.remove(...RING_CLASSES, ...FADE_CLASSES);
+    target.classList.remove(
+      ...MARK_CLASSES,
+      ...ON_CLASSES,
+      ...OFF_CLASSES,
+      ...FADE_CLASSES,
+    );
     target.removeAttribute(JUMP_ATTRIBUTE);
   }
 }

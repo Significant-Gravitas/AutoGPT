@@ -15,8 +15,8 @@ import {
 interface Props {
   reason: ExpertTaskCancelReason;
   expertName: string;
-  /** Explain where replies go; off outside the Expert's own chat. */
-  withNote?: boolean;
+  /** In another chat's pointer card, not the Expert's own chat. */
+  elsewhere?: boolean;
   /** Who has it now, when it was given to someone else. */
   movedTo?: ExpertTaskMove | null;
   /** Track the chat again; offered once tracking stopped. */
@@ -33,7 +33,7 @@ const ICONS = {
 export function CancelledNotice({
   reason,
   expertName,
-  withNote = true,
+  elsewhere = false,
   movedTo,
   onTrack,
   isTracking,
@@ -51,9 +51,11 @@ export function CancelledNotice({
           {cancelledLabel(reason, movedTo)}
         </Text>
       </div>
-      {untracked && withNote ? (
+      {untracked ? (
         <Text variant="body" tone="muted">
-          {expertName} will answer here in the chat and nothing shows on Home.
+          {elsewhere
+            ? `It stays in ${expertName}'s chat, and nothing shows on Home.`
+            : `${expertName} will answer here in the chat and nothing shows on Home.`}
         </Text>
       ) : null}
       {moved ? (

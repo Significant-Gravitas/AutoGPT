@@ -1,7 +1,6 @@
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 
 export type ExpertTaskStatus =
-  | "asked"
   | "working"
   | "needs_you"
   | "scheduled"
@@ -30,17 +29,9 @@ export interface ExpertTaskFile {
   name: string;
 }
 
-export interface ExpertTaskPreview {
-  /** First cell of a row reads as its name. */
-  rows: string[][];
-  /** A line under the rows, e.g. "16 more in berlin-agencies.csv". */
-  more?: string | null;
-}
-
 export interface ExpertTaskResult {
   summary: string;
   files?: ExpertTaskFile[];
-  preview?: ExpertTaskPreview | null;
 }
 
 /** What came of the customer's answer: a ready line or the counts. */
@@ -85,7 +76,6 @@ export function ownerLine(person: ExpertTaskPerson | null) {
 }
 
 export function trackIndex(status: ExpertTaskStatus): number | null {
-  if (status === "asked") return 0;
   if (status === "working") return 1;
   if (status === "needs_you") return 2;
   if (status === "done") return 3;
@@ -151,9 +141,7 @@ export function opensStepsByDefault(
   status: ExpertTaskStatus,
   stepCount: number,
 ) {
-  return (
-    (status === "asked" || status === "working") && !isLongStepList(stepCount)
-  );
+  return status === "working" && !isLongStepList(stepCount);
 }
 
 function focusIndex(steps: ExpertTaskStep[]) {

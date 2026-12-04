@@ -48,5 +48,5 @@ export function useTaskJumpHighlight() {
     return highlight(targets);
   }
 
-  return { highlight, jumpTo };
+  return { jumpTo };
 }

@@ -47,7 +47,6 @@ function currentStage() {
 
 describe("ExpertTaskCard status", () => {
   test.each([
-    ["asked", "Status: Asked, step 1 of 4", "Asked"],
     ["working", "Status: Working, step 2 of 4", "Working"],
     ["needs_you", "Status: Your call, step 3 of 4", "Your call"],
     ["done", "Status: Done, step 4 of 4", "Done"],
@@ -71,7 +70,9 @@ describe("ExpertTaskCard status", () => {
         "I couldn't open QuickBooks because it isn't connected.",
       ),
     ).toBeDefined();
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await userEvent.click(
+      screen.getByRole("button", { name: "Ask Max to try again" }),
+    );
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 

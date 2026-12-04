@@ -15,7 +15,6 @@ interface Props {
   expertName: string;
   cancelReason?: ExpertTaskCancelReason;
   stuckReason?: string | null;
-  isRetrying?: boolean;
   onRetry?: () => void;
   /** Inside another chat's pointer card: no "answers here" note. */
   elsewhere?: boolean;
@@ -34,7 +33,6 @@ export function TaskStatus({
   expertName,
   cancelReason = "cancelled",
   stuckReason,
-  isRetrying,
   onRetry,
   elsewhere = false,
   nextRun,
@@ -52,7 +50,7 @@ export function TaskStatus({
       {status === "stuck" ? (
         <StuckNotice
           reason={stuckReason}
-          isRetrying={isRetrying}
+          expertName={expertName}
           onRetry={onRetry}
         />
       ) : null}
@@ -60,7 +58,7 @@ export function TaskStatus({
         <CancelledNotice
           reason={cancelReason}
           expertName={expertName}
-          withNote={!elsewhere}
+          elsewhere={elsewhere}
           movedTo={movedTo}
           onTrack={onTrack}
           isTracking={isTracking}

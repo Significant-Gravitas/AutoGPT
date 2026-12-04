@@ -31,7 +31,6 @@ const meta = {
     expert: MAX,
     teammates: TEAMMATES,
     chatHref: "/copilot?sessionId=max-chat",
-    onOpenChat: fn(),
     onReassign: fn(),
     onStopTracking: fn(),
   },

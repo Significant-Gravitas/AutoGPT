@@ -80,15 +80,6 @@ export const BERLIN_RESULT: ExpertTaskResult = {
   summary:
     "20 design agencies in Berlin, each with a named contact. Nothing was sent to anyone.",
   files: [{ id: "file-berlin", name: "berlin-agencies.csv" }],
-  preview: {
-    rows: [
-      ["Studio Farbraum", "18 people", "Lena K., Operations"],
-      ["Atelier Nordufer", "9 people", "Jonas W., Founder"],
-      ["Kiezwerk Design", "32 people", "Mira S., Studio manager"],
-      ["Blockhaus Studio", "12 people", "Tom R., Partner"],
-    ],
-    more: "16 more in berlin-agencies.csv",
-  },
 };
 
 export const LONG_STEPS: ExpertTaskStep[] = stepsAt(

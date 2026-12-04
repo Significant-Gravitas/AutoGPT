@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import { useId } from "react";
 import {
   isOpenStatus,
+  personName,
   type ExpertTaskCancelReason,
   type ExpertTaskPerson,
   type ExpertTaskStatus,
@@ -16,17 +17,16 @@ import { PointerActions } from "./PointerActions";
 
 export interface TaskPointerCardProps {
   title: string;
-  /** The Expert whose chat the task runs in. */
-  expert: ExpertTaskPerson;
+  /** The Expert whose chat the task runs in; `null` is Otto. */
+  expert: ExpertTaskPerson | null;
   status: ExpertTaskStatus;
   /** Where things stand, e.g. "Reading the 8 requests". */
   currentLine?: string | null;
   stuckReason?: string | null;
   cancelReason?: ExpertTaskCancelReason;
-  /** Link to the Expert's chat; without it the button only calls onOpenChat. */
-  chatHref?: string;
+  /** Link to the Expert's chat. */
+  chatHref: string;
   teammates?: ExpertTaskPerson[];
-  onOpenChat?: () => void;
   onReassign?: (expertId: string) => void;
   onStopTracking?: () => void;
   id?: string;
@@ -44,7 +44,6 @@ export function TaskPointerCard({
   cancelReason,
   chatHref,
   teammates = [],
-  onOpenChat,
   onReassign,
   onStopTracking,
   id,
@@ -52,6 +51,7 @@ export function TaskPointerCard({
 }: TaskPointerCardProps) {
   const titleId = useId();
   const isOpen = isOpenStatus(status);
+  const name = personName(expert);
   const showLine = Boolean(currentLine) && isOpen && status !== "stuck";
 
   return (
@@ -61,7 +61,7 @@ export function TaskPointerCard({
       data-testid="task-pointer-card"
       data-status={status}
       className={cn(
-        "flex w-full max-w-lg flex-col gap-3 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm",
+        "flex w-full max-w-lg flex-col gap-3 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus focus-visible:outline-solid",
         className,
       )}
     >
@@ -74,21 +74,20 @@ export function TaskPointerCard({
       ) : null}
       <TaskStatus
         status={status}
-        expertName={expert.name}
+        expertName={name}
         cancelReason={cancelReason}
         stuckReason={stuckReason}
         elsewhere
       />
       <div className="flex flex-col gap-1.5 border-t border-separator pt-2.5">
         <Text variant="body" tone="muted">
-          It runs in {expert.name}&apos;s chat.
+          It runs in {name}&apos;s chat.
         </Text>
         <PointerActions
-          expertName={expert.name}
+          expertName={name}
           chatHref={chatHref}
           showQuietActions={isOpen}
           teammates={teammates}
-          onOpenChat={onOpenChat}
           onReassign={onReassign}
           onStopTracking={onStopTracking}
         />

@@ -47,7 +47,6 @@ export interface ExpertTaskCardProps {
   /** Who else the task can go to; empty hides "Give it to someone else". */
   teammates?: ExpertTaskPerson[];
   defaultStepsOpen?: boolean;
-  isRetrying?: boolean;
   isAnsweringNextStep?: boolean;
   isTracking?: boolean;
   onRetry?: () => void;
@@ -81,7 +80,6 @@ export function ExpertTaskCard({
   nextRun,
   teammates = [],
   defaultStepsOpen,
-  isRetrying,
   isAnsweringNextStep,
   isTracking,
   onRetry,
@@ -114,7 +112,7 @@ export function ExpertTaskCard({
       data-testid="expert-task-card"
       data-status={status}
       className={cn(
-        "flex w-full max-w-xl flex-col gap-4 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm",
+        "flex w-full max-w-xl flex-col gap-4 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus focus-visible:outline-solid",
         className,
       )}
     >
@@ -137,7 +135,6 @@ export function ExpertTaskCard({
         expertName={card.expertName}
         cancelReason={cancelReason}
         stuckReason={stuckReason}
-        isRetrying={isRetrying}
         onRetry={onRetry}
         nextRun={nextRun}
         movedTo={movedTo}

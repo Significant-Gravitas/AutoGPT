@@ -3,7 +3,6 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { File01Icon } from "@hugeicons/core-free-icons";
 import type { ExpertTaskFile, ExpertTaskResult } from "../../helpers";
-import { ResultPreview } from "./ResultPreview";
 
 interface Props {
   result: ExpertTaskResult;
@@ -29,9 +28,6 @@ export function TaskResult({ result, onOpenFile }: Props) {
       {files.map((file) => (
         <FileRow key={file.id} file={file} onOpen={onOpenFile} />
       ))}
-      {result.preview && result.preview.rows.length > 0 ? (
-        <ResultPreview preview={result.preview} />
-      ) : null}
     </section>
   );
 }

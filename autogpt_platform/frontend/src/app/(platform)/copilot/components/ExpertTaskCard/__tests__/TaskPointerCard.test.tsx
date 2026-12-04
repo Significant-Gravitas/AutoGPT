@@ -27,6 +27,7 @@ function renderPointer(props: Partial<TaskPointerCardProps> = {}) {
       expert={MAX}
       status="working"
       currentLine="Reading the 8 requests"
+      chatHref="/copilot?sessionId=max-chat"
       {...props}
     />,
   );
@@ -56,15 +57,6 @@ describe("TaskPointerCard", () => {
         .getByRole("link", { name: "Open Max's chat" })
         .getAttribute("href"),
     ).toBe("/copilot?sessionId=max-chat");
-  });
-
-  test("opening the chat calls back", async () => {
-    const onOpenChat = vi.fn();
-    renderPointer({ onOpenChat });
-    await userEvent.click(
-      screen.getByRole("button", { name: "Open Max's chat" }),
-    );
-    expect(onOpenChat).toHaveBeenCalledTimes(1);
   });
 
   test("give it to someone else picks from the team", async () => {
@@ -105,7 +97,8 @@ describe("TaskPointerCard", () => {
     ).toBeNull();
     expect(screen.queryByText(/will answer here in the chat/)).toBeNull();
     expect(
-      screen.getByRole("button", { name: "Open Max's chat" }),
+      screen.getByText("It stays in Max's chat, and nothing shows on Home."),
     ).toBeDefined();
+    expect(screen.getByRole("link", { name: "Open Max's chat" })).toBeDefined();
   });
 });

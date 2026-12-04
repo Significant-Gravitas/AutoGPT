@@ -26,7 +26,7 @@ interface Args {
 export function useExpertTaskCard(args: Args) {
   const titleId = useId();
   const { status, currentLine } = args;
-  const isRunning = status === "asked" || status === "working";
+  const isRunning = status === "working";
 
   return {
     titleId,

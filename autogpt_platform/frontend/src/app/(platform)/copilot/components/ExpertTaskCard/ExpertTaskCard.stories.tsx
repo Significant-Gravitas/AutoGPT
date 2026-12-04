@@ -53,10 +53,6 @@ export default meta;
 
 type Story = StoryObj<typeof meta>;
 
-export const Asked: Story = {
-  args: { status: "asked", steps: berlinSteps(0).map(toTodo) },
-};
-
 export const Working: Story = {
   args: {
     status: "working",
@@ -190,10 +186,6 @@ export const Cancelled: Story = {
     steps: berlinSteps(2),
   },
 };
-
-function toTodo(step: { name: string }) {
-  return { name: step.name, state: "todo" as const };
-}
 
 /** Stands in for the ApprovalQueue card the chat puts in the ask slot. */
 function ApprovalPlaceholder() {

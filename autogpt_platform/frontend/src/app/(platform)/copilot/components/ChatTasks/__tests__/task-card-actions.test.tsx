@@ -240,7 +240,7 @@ describe("stop tracking and track again", () => {
     });
     renderChat(ROWS);
     await userEvent.click(
-      await screen.findByRole("button", { name: "Try again" }),
+      await screen.findByRole("button", { name: "Ask Max to try again" }),
     );
     expect(chatActions.onSend).toHaveBeenCalledWith("Please try that again.");
   });
