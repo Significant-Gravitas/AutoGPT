@@ -12,9 +12,10 @@ A reply that is too long, empty or off-format gives way to the fallbacks in
 found before anything is read, the allowance spent, an error or a timeout)
 changes nothing: the plain lines level 1 wrote stand. The words never set
 a status: a settled "finished" closes the task only when the saved facts
-allow it, as Jev's does, and a standing line that calls an open task done is
-replaced by the fallback, so nothing on a card rests on the Expert saying it
-is done.
+allow it, as Jev's does, and an open task's standing line is the model's
+only when it says what is being done now or waited on and reports nothing as
+done (``words.standing_line``), else the fallback, so nothing on a card rests
+on the Expert saying it is done.
 """
 
 import asyncio
@@ -45,9 +46,9 @@ from backend.copilot.tasks.words import (
     STANDING_MAX_CHARS,
     TITLE_MAX_CHARS,
     card_line,
-    claims_done,
     fallback_result,
     fallback_standing,
+    standing_line,
 )
 from backend.copilot.trial_cost_context import trial_cost_context
 from backend.data.expert_task_models import (
@@ -81,8 +82,10 @@ SYSTEM_PROMPT = (
 )
 _ASKS = {
     "title": "- title: a name for the task, 2 to 6 words, no full stop.",
-    "standing": "- standing: one line on where the task stands now, under "
-    f"{STANDING_MAX_CHARS} characters.",
+    "standing": "- standing: one line on what the Expert is doing now or what "
+    "the task waits on, starting with a word ending in -ing, such as "
+    '"Drafting the venue emails" or "Waiting on your OK to send". Never say '
+    f"what is already done. Under {STANDING_MAX_CHARS} characters.",
     "result": "- result: one line on what the finished task produced, under "
     f"{RESULT_MAX_CHARS} characters, only what the actions show.",
     "finished": "- finished: did this turn finish the task? yes, no or "
@@ -287,10 +290,9 @@ def _title(words: KeeperWords) -> str | None:
 def _standing(decision: Level1Decision, words: KeeperWords) -> str | None:
     if decision.status not in OPEN_STATUSES:
         return None
-    line = card_line(words.standing, STANDING_MAX_CHARS)
-    if line is None or claims_done(line):
-        return fallback_standing(decision.steps, decision.status, decision.waiting_on)
-    return line
+    return standing_line(words.standing) or fallback_standing(
+        decision.steps, decision.status, decision.waiting_on
+    )
 
 
 def _changed(facts: TaskFacts, decision: Level1Decision) -> bool:

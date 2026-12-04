@@ -177,13 +177,13 @@ async def test_with_both_levels_on_a_task_is_named_kept_and_finished(
     user_id, jev, small_model
 ):
     small_model.return_value = words_reply(
-        title="Venue emails", standing="Drafts ready"
+        title="Venue emails", standing="Sending the drafts"
     )
     chat_id = await new_chat(user_id)
     await _save(chat_id, _emails_sent()[:3])
     await keep_tasks_after_turn(_turn(user_id, chat_id))
     task, _ = await _only_task(chat_id, user_id)
-    assert (task.title, task.standing) == ("Venue emails", "Drafts ready")
+    assert (task.title, task.standing) == ("Venue emails", "Sending the drafts")
 
     jev.answers["check"] = {
         "turn": choice("finished", 0.9),

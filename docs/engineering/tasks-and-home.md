@@ -253,23 +253,33 @@ spend is billed as background work on the chat (weekly budget only).
 
 An answer that came back too long, empty, on more than one line, marked up,
 holding a web or mail address or a control character, or off the copy rules
-is replaced by the fallback in `backend/copilot/tasks/words.py`: the title
-stays the first to-do item or the customer's ask, the standing line is the
-step in progress (or "Waiting on you: ..."), and the result line is
-"Finished" with the names of the files the task saved. A model that cannot
-be asked (switch off, no platform key, allowance spent, an error or a
-timeout) changes nothing: level 1's plain standing line stands. With no
-platform key the level is off and reads nothing, not even the allowance.
+is replaced by the fallback in `backend/copilot/tasks/words.py`. An address
+is "www.", four numbers with dots between, or any dotted name whose last part
+is letters, unless that part is a file name ending on `words.FILE_EXTENSIONS`
+("plan.pdf" stays). None of those endings is a top-level domain, which a test
+checks against the public suffix list, so "refunds.zip", "notes.md" and a
+name written with full-width dots are refused. The title stays the first
+to-do item or the customer's ask, the standing line is the step in progress
+(or "Waiting on you: ..."), and the result line is "Finished" with the names
+of the files the task saved. A model that cannot be asked (switch off, no
+platform key, allowance spent, an error or a timeout) changes nothing: level
+1's plain standing line stands. With no platform key the level is off and
+reads nothing, not even the allowance.
 
 Nothing on a card rests on the Expert saying it is done. The words never set
 a status: a settled "finished" closes the task only when the saved facts
 allow it, as Jev's does; "finished" is only asked when Jev was unsure; a
-result line is only written for a task the facts closed; and a standing line
-that calls an open task done (or all of something sent, booked or done) is
-replaced by the fallback. With this level off nothing is written beyond
-level 1, which writes the plain standing line itself, and a card worded from
-the record alone uses the same fallbacks (`fallback_standing`,
-`fallback_result`).
+result line is only written for a task the facts closed; and an open task
+takes the model's standing line only when it says what is being done now or
+waited on (`words.standing_line`: it opens with a word ending in -ing, such as
+"Drafting the venue emails" or "Waiting on your OK to send") and reports
+nothing as done: no past participle ("booked", "sent"), no "is", "has" or
+"'s", and none of "ready", "all set", "nothing left" and the like. Any other
+line ("Flights booked" and "Sent 2 of 3 emails" alike, and any line not in
+English) gives way to the fallback; the steps on the record still show what
+is done. With this level off nothing is written beyond level 1, which writes
+the plain standing line itself, and a card worded from the record alone uses
+the same fallbacks (`fallback_standing`, `fallback_result`).
 
 Settings: `CHAT_TASK_KEEPER_LLM_ENABLED` (default on) and
 `CHAT_TASK_KEEPER_LLM_TIMEOUT_S` (6 seconds, plus a second outside). The

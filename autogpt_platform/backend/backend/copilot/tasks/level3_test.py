@@ -39,14 +39,14 @@ def _asked(small_model: AsyncMock) -> str:
 
 async def test_the_model_writes_the_title_when_a_task_starts(small_model):
     small_model.return_value = words_reply(
-        title="Venue emails for the 12th", standing="Emails going out"
+        title="Venue emails for the 12th", standing="Sending the venue emails"
     )
     task = make_task(steps=steps(("Find the venues", "doing")), last_turn_at=None)
 
     result = await run_levels_on(task=task)
 
     assert result.title == "Venue emails for the 12th"
-    assert result.standing == "Emails going out"
+    assert result.standing == "Sending the venue emails"
     assert "<task_packet>" in _asked(small_model)
     assert "called send_email -&gt; ok: Sent to 3" in _asked(small_model)
 
@@ -100,6 +100,12 @@ async def test_the_result_line_is_written_when_the_task_finishes(small_model, mo
         ("standing", "Sent the first two\nand the third"),
         ("standing", "The agent is sending the emails"),
         ("standing", "All done, the task is complete"),
+        ("standing", "Emails sent to all three venues"),
+        ("standing", "Your flights are booked"),
+        ("standing", "Flights booked"),
+        ("standing", "Request delivered"),
+        ("standing", "Nothing left to do"),
+        ("standing", "Flights booked, all set"),
         ("result", ""),
         ("result", "y" * (RESULT_MAX_CHARS + 1)),
         ("result", "**Sent**"),
@@ -111,7 +117,11 @@ async def test_the_result_line_is_written_when_the_task_finishes(small_model, mo
 async def test_a_reply_too_long_empty_or_off_format_gives_way_to_the_fallback(
     small_model, field, reply
 ):
-    words = {"title": "Venue emails", "standing": "Emails going out", "result": "Sent"}
+    words = {
+        "title": "Venue emails",
+        "standing": "Sending the venue emails",
+        "result": "Sent",
+    }
     small_model.return_value = words_reply(**(words | {field: reply}))
     task = make_task(steps=steps(("Find the venues", "doing")), last_turn_at=None)
     decision = make_decision(steps=MOVED)
@@ -153,7 +163,7 @@ async def _hang(*_args, **_kwargs):
     ["no key", "refused", "lookup failed", "call failed", "hang", "switched off"],
 )
 async def test_a_model_that_cannot_answer_changes_nothing(small_model, mocker, failure):
-    small_model.return_value = words_reply(standing="Emails going out")
+    small_model.return_value = words_reply(standing="Sending the venue emails")
     if failure == "no key":
         no_key = InferenceError("no key")
         mocker.patch.object(level3, "resolve_route", side_effect=no_key)
@@ -194,7 +204,7 @@ async def test_an_error_inside_one_level_never_costs_the_others(
     jev, small_model, mocker, broken
 ):
     jev.return_value = jev_result({"turn": choice("advanced", 0.9)})
-    small_model.return_value = words_reply(standing="Emails going out")
+    small_model.return_value = words_reply(standing="Sending the venue emails")
     if broken == "level 2":
         mocker.patch.object(level2, "apply", side_effect=KeyError("a bug"))
     else:
@@ -206,7 +216,7 @@ async def test_an_error_inside_one_level_never_costs_the_others(
 
     assert result.decision == decision
     if broken == "level 2":
-        assert result.standing == "Emails going out"
+        assert result.standing == "Sending the venue emails"
         assert all(event.level != 2 for event in result.events)
     else:
         assert (result.title, result.standing) == (None, None)
@@ -215,7 +225,9 @@ async def test_an_error_inside_one_level_never_costs_the_others(
 
 @pytest.mark.parametrize("reply", ["...", ".", " . "])
 async def test_a_title_of_only_full_stops_gives_way_to_the_fallback(small_model, reply):
-    small_model.return_value = words_reply(title=reply, standing="Emails going out")
+    small_model.return_value = words_reply(
+        title=reply, standing="Sending the venue emails"
+    )
     task = make_task(steps=steps(("Find the venues", "doing")), last_turn_at=None)
 
     result = await run_levels_on(task=task)
@@ -248,14 +260,14 @@ async def test_a_route_that_cannot_resolve_is_found_before_the_allowance_is_read
 async def test_the_standing_line_is_written_even_when_it_reads_as_before(
     small_model,
 ):
-    small_model.return_value = words_reply(standing="Emails going out")
+    small_model.return_value = words_reply(standing="Sending the venue emails")
     task = make_task(
         steps=steps(("Find the venues", "doing"), ("Email them", "todo")),
-        standing="Emails going out",
+        standing="Sending the venue emails",
         last_sequence=1,
         last_turn_at=BASE_TIME,
     )
 
     result = await run_levels_on(task=task)
 
-    assert result.standing == "Emails going out"
+    assert result.standing == "Sending the venue emails"

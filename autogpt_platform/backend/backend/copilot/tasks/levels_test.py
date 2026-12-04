@@ -21,10 +21,10 @@ def test_a_line_the_levels_wrote_replaces_the_one_level_1_cleared():
     cleared = ExpertTaskChanges(status=ExpertTaskStatus.WORKING, clear={"standing"})
 
     changes, _ = levels.LevelsResult(
-        decision=make_decision(), standing="Emails going out"
+        decision=make_decision(), standing="Sending the venue emails"
     ).amend(cleared, [])
 
-    assert changes.standing == "Emails going out"
+    assert changes.standing == "Sending the venue emails"
     assert changes.clear == frozenset()
     assert ExpertTaskChanges.model_validate(changes.model_dump()) == changes
 
@@ -33,13 +33,13 @@ def test_a_line_the_levels_wrote_replaces_the_one_level_1_cleared():
 async def test_level_3_asks_only_when_its_wait_fits_the_time_left(
     small_model, left, called
 ):
-    small_model.return_value = words_reply(standing="Emails going out")
+    small_model.return_value = words_reply(standing="Sending the venue emails")
     deadline = asyncio.get_running_loop().time() + left
 
     result = await run_levels_on(deadline=deadline)
 
     assert small_model.called is called
-    assert result.standing == ("Emails going out" if called else None)
+    assert result.standing == ("Sending the venue emails" if called else None)
 
 
 async def test_a_level_still_running_at_the_deadline_is_cut_off(jev, mocker):
