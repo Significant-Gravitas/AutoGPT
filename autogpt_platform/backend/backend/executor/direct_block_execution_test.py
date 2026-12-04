@@ -105,6 +105,20 @@ class _Outputs(_Block):
         yield "text", "x" * input_data["characters"]
 
 
+class _OutputsInPieces(_Block):
+    """Yields 64 KB at a time, writing a mark before each piece and on closing."""
+
+    id = name = "outputs-in-pieces"
+
+    async def execute(self, input_data, **kwargs):
+        try:
+            for _ in range(64):
+                _mark(input_data["written"], ".")
+                yield "text", "x" * 2**16
+        finally:
+            _mark(input_data["written"], "closed")
+
+
 class _StartsAHelper(_Block):
     """Starts a helper in a session of its own and ends it when cancelled, as the
     video blocks do with their renders."""
@@ -165,6 +179,7 @@ _BLOCKS = {
         _Allocates,
         _FillsMemory,
         _Outputs,
+        _OutputsInPieces,
         _StartsAHelper,
         _ReportsItsOOMScore,
         _ReportsItsAttribution,
@@ -478,6 +493,19 @@ async def test_output_past_the_limit_is_refused(run_parent):
         await run_block_in_child(_Outputs(), {"characters": 2 * 2**20})
 
 
+@pytest.mark.asyncio
+async def test_a_run_is_stopped_once_its_output_passes_the_limit(
+    run_parent, tmp_path: Path
+):
+    written = tmp_path / "written"
+
+    with pytest.raises(BlockExecutionError, match="larger than 1 MB"):
+        await run_block_in_child(_OutputsInPieces(), {"written": str(written)})
+
+    # Each piece is 65,538 bytes of JSON, so the 16th passes 1 MB and is the last.
+    assert written.read_text() == "." * 16 + "closed"
+
+
 def test_runs_are_refused_once_the_run_parent_has_exited(run_parent):
     claim_direct_block_execution_slot("user-a").release()
 
@@ -627,3 +655,8 @@ async def _started(written: Path, run: asyncio.Task) -> None:
 async def _stopped(run: asyncio.Task) -> None:
     run.cancel()
     await asyncio.gather(run, return_exceptions=True)
+
+
+def _mark(path: str, text: str) -> None:
+    with open(path, "a") as file:
+        file.write(text)
