@@ -482,15 +482,7 @@ describe("customMutator — team scoping headers", () => {
       teams: [],
       isLoaded: true,
     });
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        headers: new Headers({ "content-type": "application/json" }),
-        json: () => Promise.resolve({}),
-      }),
-    );
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({})));
   });
 
   it("stamps the active-team context header when no per-request team is given", async () => {
