@@ -19,7 +19,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     user_row,
 )
 from backend.copilot.tasks.keeper_fixtures import LIMITS, make_task, many_steps, steps
-from backend.copilot.tasks.packet import SCAN_ROWS, build_packet
+from backend.copilot.tasks.packet import SCAN_ROWS, build_packet, clean_text
 from backend.copilot.tasks.packet_fit import render_record
 
 SMALL_TASK_PACKET = """\
@@ -348,6 +348,32 @@ def test_a_value_given_for_a_secret_s_name_never_goes_in(said):
     text = build_packet(make_task(), rows, LIMITS).render()
 
     assert said.split()[-1] not in text
+
+
+@pytest.mark.parametrize(
+    "said, kept_out",
+    [
+        ("card 4242 4242 4242 4242 exp 12/29 cvc 123", ["4242", "cvc 123"]),
+        ("the card is 4242-4242-4242-4242", ["4242"]),
+        ("amex 3782 822463 10005 please", ["822463"]),
+        ("card 4242424242424242", ["4242424242424242"]),
+        ("My login is jane and my pw is Tr0ub4dor&3", ["Tr0ub4dor"]),
+        ("the cvv: 4821 for it", ["4821"]),
+        ("my PIN is 9021", ["9021"]),
+    ],
+)
+def test_a_payment_card_or_a_short_code_never_goes_in(said, kept_out):
+    text = clean_text(f"Here: {said} thanks", 600)
+
+    assert not any(part in text for part in kept_out)
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Invoice 2026-12-04 for order 1234 5678", "Call 415 555 0132 at 9"],
+)
+def test_an_ordinary_number_still_goes_in(said):
+    assert clean_text(said, 600) == said
 
 
 def test_a_private_key_withholds_the_whole_message():
