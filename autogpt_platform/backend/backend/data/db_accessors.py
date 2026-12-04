@@ -330,6 +330,21 @@ def review_db():
     return review_db
 
 
+def review_alerts_db():
+    if db.is_connected():
+        from backend.notifications import review_alerts as _review_alerts
+
+        review_alerts = _review_alerts
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        # One attempt: the task keeper settles the chat's review alert after
+        # a turn and gives up quietly; the alert engine settles it anyway.
+        review_alerts = get_database_manager_async_client(should_retry=False)
+
+    return review_alerts
+
+
 def auth_ip_events_db():
     if db.is_connected():
         from backend.data import auth_ip_events as _auth_ip_events_db

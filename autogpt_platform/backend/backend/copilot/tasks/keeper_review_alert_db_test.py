@@ -1,0 +1,109 @@
+"""Once the keeper gives a turn's approval cards to the chat's task, the
+chat's awaiting-review alert, raised when the cards were parked, is brought in
+line at once rather than at the alert engine's next pass: resolved when an
+open task holds every card. Against the real Postgres. A run that parks no
+card leaves the alert alone, and a failure there never fails the run."""
+
+import logging
+from collections.abc import AsyncIterator
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+import pytest_asyncio
+from prisma.enums import AlertConditionStatus, ExpertTaskStatus
+from prisma.models import AlertCondition
+
+from backend.copilot.tasks import approvals, keeper
+from backend.copilot.tasks.approval_links_db_test import _park
+from backend.copilot.tasks.chat_rows_fixtures import save_rows, todo_call, user_row
+from backend.copilot.tasks.keeper import keep_tasks_after_turn
+from backend.copilot.tasks.keeper_db_test import _turn
+from backend.data import expert_tasks
+from backend.data.expert_task_fixtures import new_chat, task_user
+from backend.notifications import review_alerts
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def user_id() -> AsyncIterator[str]:
+    async with task_user() as created:
+        yield created
+
+
+@pytest.fixture(autouse=True)
+def tasks_on(mocker):
+    mocker.patch.object(keeper, "tasks_enabled", return_value=True)
+    mocker.patch.object(review_alerts, "tasks_enabled", return_value=True)
+
+
+@pytest.fixture
+def alerts(mocker) -> MagicMock:
+    """The review alerts as the keeper reaches them, stubbed."""
+    stub = MagicMock()
+    stub.sync_chat_review_alert = AsyncMock(return_value=False)
+    mocker.patch.object(approvals, "review_alerts_db", return_value=stub)
+    return stub
+
+
+async def _alert_status(user_id: str, chat_id: str) -> AlertConditionStatus | None:
+    row = await AlertCondition.prisma().find_unique(
+        where={
+            "userId_causeKey": {
+                "userId": user_id,
+                "causeKey": f"awaiting_review:chat:{chat_id}",
+            }
+        }
+    )
+    return row.status if row else None
+
+
+async def _parked_chat(user_id: str) -> str:
+    """A chat whose turn parked one card, with the alert the park raised."""
+    chat_id = await new_chat(user_id)
+    rows = await _park(user_id, chat_id, 1, "Invoice 1")
+    await save_rows(chat_id, [user_row(0, "Send the invoice"), *rows])
+    await review_alerts.sync_awaiting_review(user_id, chat_session_id=chat_id)
+    assert await _alert_status(user_id, chat_id) == AlertConditionStatus.PENDING
+    return chat_id
+
+
+async def test_the_alert_resolves_once_the_keeper_gives_the_card_to_a_task(user_id):
+    chat_id = await _parked_chat(user_id)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert task.status == ExpertTaskStatus.NEEDS_YOU
+    assert await _alert_status(user_id, chat_id) == AlertConditionStatus.RESOLVED
+
+
+async def test_a_run_that_parks_no_card_leaves_the_alert_alone(user_id, alerts):
+    chat_id = await new_chat(user_id)
+    await save_rows(
+        chat_id,
+        [user_row(0, "Plan the trip"), *todo_call(1, "todo-1", ("Book", "doing"))],
+    )
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    assert len(await expert_tasks.list_chat_tasks(chat_id, user_id)) == 1
+    alerts.sync_chat_review_alert.assert_not_awaited()
+
+
+async def test_a_failed_alert_sync_is_logged_and_the_task_is_kept(
+    user_id, alerts, caplog
+):
+    chat_id = await _parked_chat(user_id)
+    alerts.sync_chat_review_alert.side_effect = RuntimeError("database manager down")
+
+    with caplog.at_level(logging.WARNING):
+        await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    alerts.sync_chat_review_alert.assert_awaited_once_with(user_id, chat_id)
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert task.status == ExpertTaskStatus.NEEDS_YOU
+    links = await expert_tasks.list_task_links(task.id, user_id)
+    assert [link.ref_id for link in links] == ["review-Invoice 1"]
+    assert "review alert" in caplog.text
+    assert await _alert_status(user_id, chat_id) == AlertConditionStatus.PENDING

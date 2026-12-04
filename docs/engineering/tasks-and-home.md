@@ -534,11 +534,15 @@ email the limit drops is not sent later, and its tasks stay on Home.
   (`chat_task_watermark`). Those cards are told after the usual debounce, as
   with tasks off. A held alert keeps the account due on every pass of the
   alert engine, so the rest of the account's conditions go out only once one
-  of them has sat out the debounce itself, and still go out together. The
-  keeper should call the
-  same function, through the DatabaseManager (`sync_chat_review_alert`), at
-  the end of `keeper._keep` once a turn's approvals are linked. With tasks off
-  the alert is as it was.
+  of them has sat out the debounce itself, and still go out together. Once
+  a run has given the cards it parked to a task, the keeper calls the same
+  function through the DatabaseManager (`approvals.settle_review_alert`, one
+  attempt, a failure only logged), so the alert resolves at once instead of
+  at the alert engine's next pass and the account stops being due on every
+  pass; a run that parked no card leaves the alert alone. Both tellers
+  re-derive the alert before telling it anyway, so this call changes when
+  the alert is settled, never what is emailed. With tasks off the alert is as
+  it was.
 - **Previews.** `task-update-needs-you`, `task-update-ready-with-file` and
   `task-update-three-at-once` in `backend/notifications/design_system_fixtures.py`.
 - **Analytics.** `task_update_runner.on_task_email_sent` runs in the consumer

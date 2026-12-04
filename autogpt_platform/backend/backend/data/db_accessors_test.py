@@ -9,6 +9,7 @@ from backend.data import dream_pass as dream_pass_module
 from backend.data import experiments as experiments_module
 from backend.data import expert_tasks as expert_tasks_module
 from backend.data.db_manager import DatabaseManagerAsyncClient
+from backend.notifications import review_alerts as review_alerts_module
 
 
 def test_orgs_db_uses_direct_module_when_connected():
@@ -123,3 +124,26 @@ def test_the_task_module_serves_every_task_function_the_client_does():
     ):
         assert hasattr(expert_tasks_module, name)
         assert hasattr(DatabaseManagerAsyncClient, name)
+
+
+def test_review_alerts_db_uses_direct_module_when_connected():
+    with patch("backend.data.db_accessors.db.is_connected", return_value=True):
+        assert db_accessors.review_alerts_db() is review_alerts_module
+
+
+def test_review_alerts_db_falls_back_to_a_non_retrying_database_manager_client():
+    # The task keeper settles a chat's review alert from the copilot
+    # executor, which has no Prisma; the alert engine settles it on its next
+    # pass anyway, so one attempt is enough.
+    client = MagicMock()
+    with (
+        patch("backend.data.db_accessors.db.is_connected", return_value=False),
+        patch(
+            "backend.util.clients.get_database_manager_async_client",
+            return_value=client,
+        ) as get_client,
+    ):
+        assert db_accessors.review_alerts_db() is client
+    get_client.assert_called_once_with(should_retry=False)
+    assert hasattr(review_alerts_module, "sync_chat_review_alert")
+    assert hasattr(DatabaseManagerAsyncClient, "sync_chat_review_alert")

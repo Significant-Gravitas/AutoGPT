@@ -3,7 +3,9 @@
 After a turn, the keeper ties each approval card the turn parked to the chat's
 open task (``start.py``). This module says what that link records, so Home can
 show the approvals of one kind from one park as one card, and what the answers
-came to, in the words a card shows. Nothing here runs on the turn's own path.
+came to, in the words a card shows. Once the cards are tied, the chat's
+awaiting-review alert, raised when they were parked, is brought in line at
+once (``settle_review_alert``). Nothing here runs on the turn's own path.
 """
 
 import logging
@@ -16,7 +18,7 @@ from backend.copilot.gate.review import HELD_GENERATION, GateReviewPayload
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks.rows import tool_calls
 from backend.copilot.tasks.signals import APPROVAL_TYPE, TaskSignal
-from backend.data.db_accessors import review_db
+from backend.data.db_accessors import review_alerts_db, review_db
 from backend.data.expert_task_models import ExpertTaskLink, ExpertTaskResult
 
 logger = logging.getLogger(__name__)
@@ -38,6 +40,8 @@ class ParkContext(BaseModel):
     turn_id: str
     turn_from: int
     """Rows from this sequence on were saved in the turn being kept."""
+    review_ids: list[str] = Field(default_factory=list)
+    """The review ids of the cards parked in this run's rows."""
     cards: dict[str, ApprovalCard] = Field(default_factory=dict)
     """The cards still stored, by review id."""
 
@@ -81,7 +85,7 @@ async def park_context(
             and call.result.get("review_id")
         }
     )
-    context = ParkContext(turn_id=turn_id, turn_from=turn_from)
+    context = ParkContext(turn_id=turn_id, turn_from=turn_from, review_ids=review_ids)
     if not review_ids:
         return context
     try:
@@ -95,6 +99,26 @@ async def park_context(
         if (card := card_of(review.node_exec_id, review.payload)) is not None
     }
     return context
+
+
+async def settle_review_alert(
+    user_id: str, session_id: str, parks: ParkContext | None
+) -> None:
+    """After a run tied the cards it parked to a task, bring the chat's
+    awaiting-review alert in line now, not at the alert engine's next pass:
+    resolved when an open task holds every waiting card, its count refreshed
+    otherwise, never raised anew. Nothing when the run parked no card. Never
+    raises: the alert engine settles it on its next pass anyway."""
+    if parks is None or not parks.review_ids:
+        return
+    try:
+        await review_alerts_db().sync_chat_review_alert(user_id, session_id)
+    except Exception:
+        logger.warning(
+            f"Could not settle the review alert of chat {session_id[:8]} after "
+            "its cards joined a task",
+            exc_info=True,
+        )
 
 
 def card_of(review_id: str, payload: Any) -> ApprovalCard | None:

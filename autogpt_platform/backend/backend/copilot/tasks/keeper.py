@@ -16,7 +16,9 @@ cannot change or compact because of it. Each run:
 3. for each open task: level 1 (saved facts), then levels 2 and 3
    (``levels.py``), then one write with a version check
    (``keeper_write.py``). A write that loses re-reads once; if a newer run
-   has read further, its state stands.
+   has read further, its state stands;
+4. when the turn parked approval cards, brings the chat's awaiting-review
+   alert in line now that a task holds them (``approvals.py``).
 
 It never raises and never blocks a turn: tasks off returns before any task
 query, anything that fails is logged, and the whole run gives up at
@@ -37,7 +39,7 @@ from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage, ChatSessionInfo
-from backend.copilot.tasks.approvals import park_context
+from backend.copilot.tasks.approvals import park_context, settle_review_alert
 from backend.copilot.tasks.facts import TaskFacts, TurnOutcome, gather_facts
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.tasks.keeper_write import (
@@ -175,6 +177,7 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
     )
     if read is None:
         return
+    parks = None
     if read.session.archived_at is None:
         parks = await park_context(
             read.fresh_rows,
@@ -198,6 +201,7 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
             await keep_task(turn, task, waiting_review_ids=waiting_ids, run=run)
         except Exception:
             logger.exception(f"Task {task.id[:8]}: keeping it failed; it stays")
+    await settle_review_alert(turn.user_id, turn.session_id, parks)
 
 
 async def _decide(
