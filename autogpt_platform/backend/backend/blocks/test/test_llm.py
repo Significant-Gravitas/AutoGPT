@@ -3,6 +3,7 @@ import contextlib
 import json
 import logging
 import re
+import time
 from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -2930,12 +2931,22 @@ def test_stagehand_keeps_remote_model_credentials_required(block_name):
         ({"name": "clean", " name": "padded"}, {"name": "clean"}),
         ({" name": "first", "name ": "second"}, {"name": "first"}),
         ({"\ufeffname\u00a0": "Ada"}, {"name": "Ada"}),
+        ({"\ufeff name \ufeff": "Ada"}, {"name": "Ada"}),
+        ({" first  name ": "Ada"}, {"first  name": "Ada"}),
         ({"   ": "blank", "name": "Ada"}, {"name": "Ada"}),
         ({}, {}),
     ],
 )
 def test_strip_prompt_value_keys(values, expected):
     assert llm.strip_prompt_value_keys(values) == expected
+
+
+def test_a_prompt_value_key_with_a_long_inner_run_of_spaces_strips_cheaply():
+    gap = " " * 70_000
+    started = time.thread_time()
+    stripped = llm.strip_prompt_value_keys({f"a{gap}b": "Ada"})
+    assert time.thread_time() - started < 1.0
+    assert stripped == {f"a{gap}b": "Ada"}
 
 
 @pytest.mark.asyncio

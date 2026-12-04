@@ -1,3 +1,10 @@
+---
+description: Install the AutoGPT Platform as one Docker container on Linux, macOS or Windows with the release installer, or from source with the Compose scripts.
+layout:
+  description:
+    visible: false
+---
+
 # AutoGPT Platform Release Installer
 
 The release installer runs the published AutoGPT Platform appliance as one

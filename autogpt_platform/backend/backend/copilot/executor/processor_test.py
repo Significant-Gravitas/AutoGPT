@@ -1471,6 +1471,7 @@ async def test_a_refused_owners_turn_ends_before_anything_runs(
         error_code=code,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="scheduled",
     )
     alert.assert_not_called()
 
@@ -1537,6 +1538,7 @@ async def test_unowned_expert_session_fails_before_engine_work() -> None:
         error_code=None,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -1612,6 +1614,7 @@ async def test_expert_tenancy_errors_publish_actionable_copy(
         error_code=None,
         turn_id="turn-1",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2309,6 +2312,7 @@ async def test_codex_release_failure_does_not_fail_successful_turn():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2365,6 +2369,7 @@ async def test_codex_checkpoint_failure_fails_closed_after_successful_turn():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2402,6 +2407,7 @@ async def test_codex_queue_route_mismatch_fails_before_credential_acquire():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2446,6 +2452,7 @@ async def test_codex_entitlement_is_checked_before_credential_acquire():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2496,6 +2503,7 @@ async def test_codex_busy_credential_fails_closed_without_platform_fallback():
         error_code=None,
         turn_id="turn-codex",
         skip_error_publish=False,
+        turn_origin="chat",
     )
 
 
@@ -2630,8 +2638,8 @@ class TestSyncFailCloseSession:
         manager._executor.submit.return_value = future
         cluster_lock.try_acquire.return_value = manager.executor_id
         channel = MagicMock()
-        channel.connection.add_callback_threadsafe.side_effect = (
-            lambda callback: callback()
+        channel.connection.add_callback_threadsafe.side_effect = lambda callback: (
+            callback()
         )
         with (
             patch(
@@ -2671,13 +2679,17 @@ class TestSyncFailCloseSession:
             "backend.copilot.executor.processor.stream_registry.mark_session_completed",
             new=mock_mark,
         ):
-            sync_fail_close_session("sess-1", "turn-1", _make_log(), exec_loop)
+            sync_fail_close_session(
+                "sess-1", "turn-1", _make_log(), exec_loop, "scheduled"
+            )
 
         mock_mark.assert_awaited_once()
         assert mock_mark.await_args is not None
         assert mock_mark.await_args.args[0] == "sess-1"
         assert "shut down" in mock_mark.await_args.kwargs["error_message"].lower()
         assert mock_mark.await_args.kwargs["turn_id"] == "turn-1"
+        # A turn nobody sent stays off the phone when the worker shuts down.
+        assert mock_mark.await_args.kwargs["turn_origin"] == "scheduled"
 
     def test_swallows_redis_error(self, exec_loop) -> None:
         # Raising from the mock ensures the helper catches the exception

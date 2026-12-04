@@ -98,4 +98,5 @@ async def test_user_stop_suppresses_cancellation_without_hiding_failures(mocker,
             "provider_down" if mode in ("provider_error", "failure_then_stop") else None
         ),
         skip_error_publish=mode in ("cooperative", "task_cancel"),
+        turn_origin="chat",
     )
