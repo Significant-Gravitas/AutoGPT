@@ -11,7 +11,7 @@ import prisma.errors
 import prisma.models
 import prisma.types
 from prisma.enums import ResourceVisibility
-from pydantic import BaseModel, JsonValue, ValidationError
+from pydantic import BaseModel, JsonValue
 
 from backend.api.features.experts import raise_attachments, scheduling
 
@@ -29,6 +29,9 @@ from backend.api.features.experts.credentials import (
 )
 from backend.api.features.experts.credentials import (
     revoke_expert_credential as revoke_expert_credential,
+)
+from backend.api.features.experts.credentials import (
+    seeded_expert_credential_ids as seeded_expert_credential_ids,
 )
 from backend.api.features.experts.credentials import (
     settle_credential_seed as settle_credential_seed,
@@ -86,6 +89,11 @@ from backend.api.features.experts.routines import enable_routine as enable_routi
 from backend.api.features.experts.routines import get_routine as get_routine
 from backend.api.features.experts.routines import install_routines
 from backend.api.features.experts.routines import list_routines as list_routines
+from backend.api.features.experts.visibility import (
+    TEMPLATE_ROWS,
+    template_visible,
+    visible_templates,
+)
 from backend.api.features.experts.workflow_chain import (
     build_workflow_chain,
     integration_providers,
@@ -117,10 +125,10 @@ from backend.data.expert_attribution import (
 from backend.data.expert_run_output import (
     OutputType,
     classify_run_output,
+    moderation_cleared_io,
     reconstruct_run_outputs,
 )
 from backend.data.expert_spend import get_weekly_spend
-from backend.data.model import NodeExecutionStats
 from backend.data.onboarding import complete_onboarding_step
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.user import get_user_by_id
@@ -135,6 +143,7 @@ from backend.util.exceptions import (
 )
 from backend.util.funnel_analytics import emit_funnel_event
 from backend.util.posthog_events import PostHogEvent
+from backend.util.sql import escape_like
 from backend.util.timezone_utils import get_user_timezone_or_utc
 
 logger = logging.getLogger(__name__)
@@ -303,6 +312,8 @@ def _to_model(
         boundaries=row.boundaries,
         protected_soul_rules=list(PROTECTED_SOUL_RULES),
         is_template=row.isTemplate,
+        is_draft=row.isDraft,
+        access_flag=row.accessFlag,
         source_template_id=row.sourceTemplateId,
         is_archived=row.isArchived,
         workflows=[_to_workflow_ref(w) for w in row.Workflows or []],
@@ -386,7 +397,21 @@ async def _latest_runs(
 async def list_templates(
     search_query: str | None = None,
     category: str | None = None,
+    *,
+    user_id: str | None = None,
 ) -> list[Expert]:
+    """The roster templates *user_id* may see; None is a signed-out caller."""
+    return await visible_templates(
+        await list_all_templates(search_query, category), user_id
+    )
+
+
+async def list_all_templates(
+    search_query: str | None = None,
+    category: str | None = None,
+) -> list[Expert]:
+    """Every template, drafts and flagged ones included: only for a cache that
+    every user shares, and that filters each read with ``visible_templates``."""
     rows = await prisma.models.Expert.prisma().find_many(
         where=_template_where(search_query, category),
         include=_TEMPLATE_WORKFLOW_INCLUDE,
@@ -394,24 +419,57 @@ async def list_templates(
     return [_to_model(row) for row in rows]
 
 
-async def get_template(template_id: str) -> Expert | None:
+async def get_template(template_id: str, user_id: str | None = None) -> Expert | None:
     """One live roster template, read by id rather than found in the roster."""
-    row = await prisma.models.Expert.prisma().find_first(
-        where={"id": template_id, "isTemplate": True, "isArchived": False},
-        include=_TEMPLATE_WORKFLOW_INCLUDE,
-    )
+    row = await _visible_template(template_id, user_id, _TEMPLATE_WORKFLOW_INCLUDE)
     return _to_model(row) if row else None
+
+
+async def _visible_template(
+    template_id: str, user_id: str | None, include: prisma.types.ExpertInclude
+) -> prisma.models.Expert | None:
+    row = await _template_row(template_id, include)
+    if row is None or not await template_visible(row.isDraft, row.accessFlag, user_id):
+        return None
+    return row
+
+
+async def get_held_template(template_id: str, user_id: str) -> Expert | None:
+    """The live template behind an active hire *user_id* holds, whether or
+    not they may still see it: re-hiring that hire starts its failed setup
+    again, which ``hire_expert`` allows."""
+    held = await prisma.models.Expert.prisma().count(
+        where={
+            "ownerUserId": user_id,
+            "sourceTemplateId": template_id,
+            "isArchived": False,
+            "visibility": ResourceVisibility.PRIVATE,
+        }
+    )
+    if not held:
+        return None
+    row = await _template_row(template_id, _TEMPLATE_WORKFLOW_INCLUDE)
+    return _to_model(row) if row else None
+
+
+async def _template_row(
+    template_id: str, include: prisma.types.ExpertInclude
+) -> prisma.models.Expert | None:
+    """One live template, hidden or not: callers filter it."""
+    return await prisma.models.Expert.prisma().find_first(
+        where={"id": template_id, **TEMPLATE_ROWS}, include=include
+    )
 
 
 def _template_where(
     search_query: str | None, category: str | None
 ) -> prisma.types.ExpertWhereInput:
-    where: prisma.types.ExpertWhereInput = {"isTemplate": True, "isArchived": False}
+    where: prisma.types.ExpertWhereInput = {**TEMPLATE_ROWS}
     if category:
         # Not `category_filter_values`: with the canonical-category setting
         # on, that one hides uncategorised experts from the unfiltered roster.
         where["categories"] = {"has_some": category_match_values(category)}
-    if search_query and (needle := search_query.strip()):
+    if search_query and (needle := escape_like(search_query.strip())):
         where["OR"] = [
             {"name": {"contains": needle, "mode": "insensitive"}},
             {"role": {"contains": needle, "mode": "insensitive"}},
@@ -820,7 +878,7 @@ async def _classify_run_outputs(
     execution_ids: list[str],
 ) -> dict[str, tuple[OutputType, str | None]]:
     """Batch-classify run outputs: one bounded query for the OUTPUT-block
-    node executions (plus their small name/value input rows) of all listed
+    node executions (plus their input and output rows) of all listed
     executions, instead of a full ``get_graph_execution`` per run.
 
     ``execution_ids`` must already be user-scoped by the caller (they come
@@ -834,7 +892,7 @@ async def _classify_run_outputs(
             "Node": {"is": {"agentBlockId": {"in": list(get_output_block_ids())}}},
             "executionStatus": {"not": prisma.enums.AgentExecutionStatus.INCOMPLETE},
         },
-        include={"Input": True},
+        include={"Input": True, "Output": True},
     )
     by_execution: dict[str, list[prisma.models.AgentNodeExecution]] = defaultdict(list)
     for node_exec in node_execs:
@@ -860,7 +918,12 @@ def _outputs_from_node_execs(
 ) -> dict[str, list[JsonValue]]:
     return reconstruct_run_outputs(
         [
-            (node_exec.queuedTime, node_exec.addedTime, _node_exec_inputs(node_exec))
+            (
+                node_exec.queuedTime,
+                node_exec.addedTime,
+                _node_exec_inputs(node_exec),
+                _node_exec_outputs(node_exec),
+            )
             for node_exec in node_execs
         ]
     )
@@ -874,16 +937,9 @@ def _node_exec_inputs(
     Input rows. Skipping the cleared branch would drop the name/value pins of a
     moderated OUTPUT node and misclassify the run as ``unknown``.
     """
-    try:
-        stats = NodeExecutionStats.model_validate(node_exec.stats or {})
-    except (ValueError, ValidationError):
-        stats = NodeExecutionStats()
-
-    if stats.cleared_inputs:
-        return {
-            name: (messages[-1] if messages else "")
-            for name, messages in stats.cleared_inputs.items()
-        }
+    cleared_inputs, _ = moderation_cleared_io(node_exec.stats)
+    if cleared_inputs is not None:
+        return cleared_inputs
     if node_exec.executionData is not None:
         return cast(
             dict[str, JsonValue],
@@ -893,6 +949,18 @@ def _node_exec_inputs(
         row.name: type_utils.convert(row.data, JsonValue)
         for row in node_exec.Input or []
     }
+
+
+def _node_exec_outputs(
+    node_exec: prisma.models.AgentNodeExecution,
+) -> dict[str, list[JsonValue]]:
+    _, cleared_outputs = moderation_cleared_io(node_exec.stats)
+    if cleared_outputs is not None:
+        return cleared_outputs
+    outputs: dict[str, list[JsonValue]] = defaultdict(list)
+    for row in node_exec.Output or []:
+        outputs[row.name].append(type_utils.convert(row.data, JsonValue))
+    return outputs
 
 
 def _run_source(execution: prisma.models.AgentGraphExecution) -> ExpertRunSource:
@@ -1105,12 +1173,14 @@ async def _hire_expert_impl(
     surface: HireSurface | None,
     via: HireVia | None = None,
 ) -> HireResult:
-    template = await prisma.models.Expert.prisma().find_first(
-        where={"id": template_id, "isTemplate": True, "isArchived": False},
-        include=_WORKFLOW_INCLUDE,
-    )
+    template = await _template_row(template_id, _WORKFLOW_INCLUDE)
     if template is None:
         raise ExpertTemplateNotFoundError(template_id)
+    # A template the user may not see takes no new hire, but a hire of it they
+    # already hold can still start its failed setup again.
+    held_only = not await template_visible(
+        template.isDraft, template.accessFlag, user_id
+    )
 
     # Copy the plain description, never the template's sample envelope: a hire
     # that skips the voice pick must not leave raw JSON in the prompt, and the
@@ -1143,12 +1213,16 @@ async def _hire_expert_impl(
     create_data["setupStartedAt"] = datetime.now(UTC)
 
     try:
-        expert, state = await _reserve_hired_expert(user_id, template_id, create_data)
+        expert, state = await _reserve_hired_expert(
+            user_id, template_id, create_data, held_only=held_only
+        )
     except prisma.errors.UniqueViolationError:
         # A caller running older code may not participate in the advisory lock.
         # Retry after the failed transaction so its winning row is handled by
         # the same capacity-aware path.
-        expert, state = await _reserve_hired_expert(user_id, template_id, create_data)
+        expert, state = await _reserve_hired_expert(
+            user_id, template_id, create_data, held_only=held_only
+        )
 
     if state == "revived":
         # Resuming the revived expert's schedules resumes its memory crons.
@@ -1365,12 +1439,16 @@ async def _reserve_hired_expert(
     user_id: str,
     template_id: str,
     create_data: prisma.types.ExpertCreateInput,
+    *,
+    held_only: bool = False,
 ) -> tuple[prisma.models.Expert, Literal["existing", "revived", "created"]]:
     """Atomically get, revive, or create one hired expert.
 
     Hires share the same per-user lock and active-team capacity check as
     raised experts. An idempotent retry of an already-active hire does not
-    consume capacity, while reviving an archived hire does.
+    consume capacity, while reviving an archived hire does. With *held_only*,
+    for a template the user may no longer see, only their active hire comes
+    back; reviving or creating one is refused as if the template were gone.
     """
     async with transaction() as tx:
         await _lock_expert_creation(tx, user_id)
@@ -1386,6 +1464,8 @@ async def _reserve_hired_expert(
                 raise ExpertNotFoundError(existing.id)
             if not existing.isArchived:
                 return existing, "existing"
+            if held_only:
+                raise ExpertTemplateNotFoundError(template_id)
             await _ensure_active_expert_capacity(tx, user_id)
             revived = await tx.expert.update(
                 where={"id": existing.id},
@@ -1396,6 +1476,8 @@ async def _reserve_hired_expert(
                 raise ExpertNotFoundError(existing.id)
             return revived, "revived"
 
+        if held_only:
+            raise ExpertTemplateNotFoundError(template_id)
         await _ensure_active_expert_capacity(tx, user_id)
         created = await tx.expert.create(
             data=create_data,

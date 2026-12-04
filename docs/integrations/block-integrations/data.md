@@ -1,3 +1,10 @@
+---
+description: AutoGPT blocks for creating, reading and changing data structures, including lists, dictionaries, spreadsheets and persistent storage.
+layout:
+  description:
+    visible: false
+---
+
 # Data
 <!-- MANUAL: file_description -->
 Blocks for creating, reading, and manipulating data structures including lists, dictionaries, spreadsheets, and persistent storage.

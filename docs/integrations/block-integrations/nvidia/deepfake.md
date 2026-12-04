@@ -1,7 +1,16 @@
+---
+description: Detect deepfakes and synthetic image manipulation in images with Nvidia's AI API.
+layout:
+  description:
+    visible: false
+---
+
 # Nvidia Deepfake
 <!-- MANUAL: file_description -->
 Blocks for detecting deepfakes and synthetic image manipulation using Nvidia AI.
 <!-- END MANUAL -->
+
+[NVIDIA on AutoGPT](https://agpt.co/integrations/nvidia/)
 
 ## Nvidia Deepfake Detect
 
