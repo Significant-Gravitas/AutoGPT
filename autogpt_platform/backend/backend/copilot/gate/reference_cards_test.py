@@ -227,7 +227,9 @@ def _experts() -> MagicMock:
         "tpl-grace", "Grace", "Ships on Thursdays.", "Release manager", "Engineering"
     )
     experts.get_template = AsyncMock(
-        side_effect=lambda template_id: grace if template_id == grace.id else None
+        side_effect=lambda template_id, user_id: (
+            grace if template_id == grace.id else None
+        )
     )
     experts.with_bundled_skills = AsyncMock(
         side_effect=lambda templates, user_id: templates

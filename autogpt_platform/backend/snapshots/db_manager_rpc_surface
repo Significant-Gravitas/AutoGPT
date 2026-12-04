@@ -135,6 +135,7 @@
   "get_graph_metadata": "get_graph_metadata",
   "get_graph_settings": "get_graph_settings",
   "get_head": "get_head",
+  "get_held_template": "get_held_template",
   "get_latest_briefings": "get_latest_briefings",
   "get_latest_node_execution": "get_latest_node_execution",
   "get_latest_user_message_in_session": "get_latest_user_message_in_session",
@@ -1570,6 +1571,13 @@
    ],
    "returns": "backend.data.skill_versions.SkillHeadRecord | None"
   },
+  "get_held_template": {
+   "params": [
+    "template_id: str",
+    "user_id: str"
+   ],
+   "returns": "backend.api.features.experts.models.Expert | None"
+  },
   "get_latest_briefings": {
    "params": [
     "user_id: str",
@@ -1888,7 +1896,8 @@
   },
   "get_template": {
    "params": [
-    "template_id: str"
+    "template_id: str",
+    "user_id: str | None = None"
    ],
    "returns": "backend.api.features.experts.models.Expert | None"
   },
@@ -2387,7 +2396,8 @@
   "list_templates": {
    "params": [
     "search_query: str | None = None",
-    "category: str | None = None"
+    "category: str | None = None",
+    "*, user_id: str | None = None"
    ],
    "returns": "list[backend.api.features.experts.models.Expert]"
   },

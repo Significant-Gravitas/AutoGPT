@@ -6,6 +6,7 @@ import pytest
 from scripts.generate_block_docs import (
     BlockDoc,
     OrphanedManualContentError,
+    check_docs_in_sync,
     class_name_to_display_name,
     collect_orphaned_manual_sections,
     extract_manual_content,
@@ -14,6 +15,7 @@ from scripts.generate_block_docs import (
     find_orphaned_manual_sections,
     generate_anchor,
     generate_overview_table,
+    integration_link,
     parse_rekey_args,
     type_to_readable,
     write_block_docs,
@@ -371,6 +373,58 @@ class TestParseRekeyArgs:
         with pytest.raises(ValueError):
             parse_rekey_args([arg])
 
+
+class TestIntegrationLink:
+    def test_folder_key_covers_its_files(self):
+        assert integration_link("treg/people.md") == (
+            "[Treg on AutoGPT](https://agpt.co/integrations/treg/)"
+        )
+
+    def test_file_key_wins_over_its_folder(self):
+        assert integration_link("github/issues.md") is not None
+        assert integration_link("github/checks.md") is None
+
+    @pytest.mark.parametrize("file_path", ["basic.md", "ayrshare/post_to_reddit.md"])
+    def test_unmapped_files_get_no_link(self, file_path: str):
+        assert integration_link(file_path) is None
+
+
+class TestPageFrontmatterAndLink:
+    """The page's frontmatter (its GitBook meta description) survives regeneration."""
+
+    def test_write_keeps_frontmatter_and_adds_the_link(self, tmp_path):
+        output_dir = tmp_path / "block-integrations"
+        doc_path = output_dir / "allquiet" / "incidents.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(FRONTMATTER + RENAMED_DOC)
+        blocks = [make_block("All Quiet Create Incident")]
+
+        write_block_docs(output_dir, blocks)
+
+        written = doc_path.read_text()
+        assert written.startswith(FRONTMATTER + "# All Quiet Incidents\n")
+        assert "Blocks that create All Quiet incidents." in written
+        assert (
+            "<!-- END MANUAL -->\n\n"
+            "[All Quiet on AutoGPT](https://agpt.co/integrations/allquiet/)\n\n"
+            "## All Quiet Create Incident\n"
+        ) in written
+        assert check_docs_in_sync(output_dir, blocks)
+
+    def test_check_flags_a_missing_link(self, tmp_path):
+        output_dir = tmp_path / "block-integrations"
+        doc_path = output_dir / "allquiet" / "incidents.md"
+        doc_path.parent.mkdir(parents=True)
+        doc_path.write_text(FRONTMATTER + RENAMED_DOC)
+        blocks = [make_block("All Quiet Create Incident")]
+        write_block_docs(output_dir, blocks)
+
+        doc_path.write_text(FRONTMATTER + RENAMED_DOC)
+
+        assert not check_docs_in_sync(output_dir, blocks)
+
+
+FRONTMATTER = "---\ndescription: Create All Quiet incidents.\n---\n\n"
 
 RENAMED_DOC = """# All Quiet Incidents
 <!-- MANUAL: file_description -->

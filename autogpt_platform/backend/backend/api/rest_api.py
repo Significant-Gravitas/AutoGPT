@@ -23,6 +23,7 @@ import backend.api.features.admin.diagnostics_admin_routes
 import backend.api.features.admin.execution_analytics_routes
 import backend.api.features.admin.impersonation_admin_routes
 import backend.api.features.admin.memory_admin_routes
+import backend.api.features.admin.oauth_admin_routes
 import backend.api.features.admin.platform_cost_routes
 import backend.api.features.admin.rate_limit_admin_routes
 import backend.api.features.admin.store_admin_routes
@@ -124,6 +125,12 @@ from .external.v2.mcp_server import (
 from .features.analytics import router as analytics_router
 from .features.integrations.router import router as integrations_router
 from .features.integrations.sign_in_connection import sign_in_connection_router
+from .features.oauth_metadata import (
+    WELL_KNOWN_AUTHORIZATION_SERVER_PATH,
+    AuthorizationServerMetadata,
+    authorization_server_metadata,
+)
+from .features.oauth_registration import register_client
 from .middleware.analytics import AnalyticsContextMiddleware
 from .middleware.body_limit import RequestBodyLimitMiddleware
 from .middleware.compression import BoundedGZipMiddleware
@@ -507,6 +514,11 @@ app.include_router(
     prefix="/api",
 )
 app.include_router(
+    backend.api.features.admin.oauth_admin_routes.router,
+    tags=["v2", "admin"],
+    prefix="/api/oauth",
+)
+app.include_router(
     backend.api.features.admin.user_admin_routes.router,
     tags=["admin"],
     prefix="/api",
@@ -685,12 +697,31 @@ app.mount("/api/v2", v2_app)
     tags=["mcp"],
     dependencies=[],
     include_in_schema=False,
+    # Absent members are left out: Claude Code rejects a null URL.
+    response_model_exclude_none=True,
 )
 async def mcp_protected_resource_metadata() -> ProtectedResourceMetadata:
     """RFC 9728 discovery for the MCP server, which must answer at the origin
     root — FastMCP serves its copy inside the `/mcp` mount, where no client
     looks."""
     return protected_resource_metadata()
+
+
+@app.get(
+    path=WELL_KNOWN_AUTHORIZATION_SERVER_PATH,
+    tags=["oauth"],
+    dependencies=[],
+    include_in_schema=False,
+    # Absent members are left out: Claude Code rejects a null URL.
+    response_model_exclude_none=True,
+)
+async def oauth_authorization_server_metadata() -> AuthorizationServerMetadata:
+    """RFC 8414 discovery for the OAuth provider, at the issuer the MCP
+    server's resource metadata names."""
+    return authorization_server_metadata(
+        token_path=app.url_path_for(backend.api.features.oauth.token.__name__),
+        registration_path=app.url_path_for(register_client.__name__),
+    )
 
 
 # The process alone. Liveness probes and the load balancer call this, so a

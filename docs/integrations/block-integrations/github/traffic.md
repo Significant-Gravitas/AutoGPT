@@ -1,7 +1,16 @@
+---
+description: Read a GitHub repository's traffic, including views, git clones, referring sites and popular content.
+layout:
+  description:
+    visible: false
+---
+
 # GitHub Traffic
 <!-- MANUAL: file_description -->
 A block for reading a repository's traffic: the views, git clones, referring sites and popular content on its **Insights > Traffic** page. GitHub only shows traffic to people with push (write) access to the repository. The GitHub connection or a classic personal access token needs the `repo` scope, and a fine-grained token needs the **Administration** repository permission set to read.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Get Repository Traffic
 

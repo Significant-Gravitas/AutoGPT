@@ -576,7 +576,7 @@ async def test_deny_accepts_any_state_authorize_accepts(
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "field, length",
-    [("client_id", 101), ("redirect_uri", 2049), ("state", MAX_STATE_LENGTH + 1)],
+    [("client_id", 2049), ("redirect_uri", 2049), ("state", MAX_STATE_LENGTH + 1)],
 )
 async def test_deny_authorization_refuses_oversized_fields(
     client: httpx.AsyncClient,
@@ -1498,7 +1498,11 @@ async def test_a_confidential_clients_verifier_that_is_not_ascii_fails_pkce(
     response = await _exchange(client, test_oauth_app, code, _NOT_ASCII_VERIFIER)
 
     assert response.status_code == 400
-    assert response.json() == {"detail": "Invalid grant: PKCE verification failed"}
+    assert response.json() == {
+        "error": "invalid_grant",
+        "error_description": "Invalid grant: PKCE verification failed",
+        "detail": "Invalid grant: PKCE verification failed",
+    }
     # Refused like any other wrong verifier, which leaves the code usable.
     assert (await _exchange(client, test_oauth_app, code, verifier)).status_code == 200
 

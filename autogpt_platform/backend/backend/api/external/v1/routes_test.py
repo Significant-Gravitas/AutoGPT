@@ -13,6 +13,8 @@ import backend.api.external.v1.routes as routes_mod
 import backend.blocks
 from backend.api.external.middleware import require_auth
 from backend.api.external.v1.routes import v1_router
+from backend.api.utils.exceptions import add_exception_handlers
+from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.copilot.capabilities.block_meta import is_graph_only_block
 from backend.copilot.rate_limit import UserPaywalledError
 from backend.data.auth.base import APIAuthorizationInfo
@@ -58,6 +60,9 @@ def _stub_block(
     block.id = block_id
     block.name = name
     block.disabled = disabled
+    block.disabled_message.return_value = (
+        f'The "{name}" step is switched off and can\'t run.'
+    )
 
     async def _execute(_data, **kwargs):
         if capture is not None:
@@ -164,6 +169,30 @@ def test_free_block_runs_without_charging(monkeypatch: pytest.MonkeyPatch):
     assert response.status_code == 200, f"got {response.status_code}: {response.text}"
     assert response.json() == {"result": ["ok"]}
     spend_mock.assert_not_awaited()
+
+
+def test_execute_block_rejects_out_of_range_date_offset(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    block = GetCurrentDateBlock()
+    monkeypatch.setattr("backend.blocks.get_block", lambda _: block)
+    monkeypatch.setattr(
+        "backend.executor.utils.block_usage_cost", lambda *_a, **_k: (0, {})
+    )
+
+    app_with_handlers = fastapi.FastAPI()
+    app_with_handlers.include_router(v1_router)
+    app_with_handlers.dependency_overrides.update(app.dependency_overrides)
+    add_exception_handlers(app_with_handlers, server_error_detail=False)
+    with fastapi.testclient.TestClient(
+        app_with_handlers, raise_server_exceptions=False
+    ) as client:
+        response = client.post(
+            f"/blocks/{block.id}/execute", json={"trigger": "test", "offset": 1000000}
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Days Offset is out of range"
 
 
 def test_execute_block_forwards_execution_context(
@@ -276,7 +305,7 @@ def test_disabled_block_still_403(monkeypatch: pytest.MonkeyPatch):
     response = client.post(f"/blocks/{block.id}/execute", json={})
 
     assert response.status_code == 403
-    assert "disabled" in response.json()["detail"]
+    assert response.json()["detail"] == block.disabled_message()
 
 
 def test_registry_blocks_needing_a_workflow_are_refused(
