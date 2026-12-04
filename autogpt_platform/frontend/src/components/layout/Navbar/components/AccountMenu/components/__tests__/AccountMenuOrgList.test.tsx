@@ -131,17 +131,17 @@ describe("AccountMenuOrgList", () => {
     expect(screen.getByText("Personal")).toBeDefined();
 
     // The checkmark alone is invisible to screen readers — the active org has
-    // to be exposed through aria-pressed as well.
+    // to be exposed through aria-current as well.
     expect(
       screen
         .getByRole("button", { name: new RegExp(COMPANY_ORG.name) })
-        .getAttribute("aria-pressed"),
+        .getAttribute("aria-current"),
     ).toBe("true");
     expect(
       screen
         .getByRole("button", { name: new RegExp(PERSONAL_ORG.name) })
-        .getAttribute("aria-pressed"),
-    ).toBe("false");
+        .getAttribute("aria-current"),
+    ).toBeNull();
   });
 
   it("shows each org's avatar", async () => {
