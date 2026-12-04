@@ -101,9 +101,8 @@ function ReadyBody({ check, onRegister }: BodyProps) {
       ) : null}
       {check.self_registration ? (
         <Text variant="body" tone="body">
-          Clients that run on a person&apos;s own computer can register
-          themselves to sign in, so they need no client ID
-          (OAUTH_DYNAMIC_CLIENT_REGISTRATION is on).
+          MCP clients can register themselves to sign in, so they need no client
+          ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION is on).
         </Text>
       ) : null}
       {apps.length === 0 ? (

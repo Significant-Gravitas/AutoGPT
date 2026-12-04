@@ -32681,7 +32681,7 @@
           "self_registration": {
             "type": "boolean",
             "title": "Self Registration",
-            "description": "Whether a client on a person's own computer may register itself and sign in with no client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
+            "description": "Whether a client may register itself and sign in with no client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
           },
           "apps": {
             "items": { "$ref": "#/components/schemas/MCPSignInApp" },

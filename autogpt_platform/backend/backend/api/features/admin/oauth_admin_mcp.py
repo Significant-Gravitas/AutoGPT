@@ -44,8 +44,8 @@ class MCPSignInCheck(BaseModel):
         description="What a client asks for: every permission a tool can need."
     )
     self_registration: bool = Field(
-        description="Whether a client on a person's own computer may register "
-        "itself and sign in with no client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
+        description="Whether a client may register itself and sign in with no "
+        "client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
     )
     apps: list[MCPSignInApp] = Field(
         default_factory=list,

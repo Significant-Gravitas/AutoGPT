@@ -45,9 +45,8 @@ const REGISTER = { name: "Register an app for MCP clients" };
 const NO_BASE_URL =
   "PLATFORM_BASE_URL is not set, so this deployment tells clients its MCP server is at https://platform.agpt.co/api/v2/mcp/";
 const REGISTER_THEMSELVES =
-  /^Clients that run on a person's own computer can register themselves to sign in/;
-const NEEDS_AN_APP =
-  /^A client that sends people back to a website can't register itself\./;
+  /^MCP clients can register themselves to sign in, so they need no client ID/;
+const NEEDS_AN_APP = /^A client that can't register itself needs an app/;
 
 describe("MCP sign-in card", () => {
   test("names the apps a client can sign in through and where clients connect", async () => {
