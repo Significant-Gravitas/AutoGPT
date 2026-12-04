@@ -70,7 +70,8 @@ class TestInferFormat:
 @pytest.mark.parametrize("fmt", ["toml", "json", "jsonl"])
 @pytest.mark.parametrize("strict", [False, True])
 def test_excessive_nesting(fmt, strict):
-    depth = 1_000 if fmt == "toml" else 100_000
+    # Far deeper than any recursion limit the interpreter might be given.
+    depth = 100_000
     content = "[" * depth + "]" * depth
     if fmt == "toml":
         content = "a=" + content
