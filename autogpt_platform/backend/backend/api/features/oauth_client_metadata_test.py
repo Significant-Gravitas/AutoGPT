@@ -21,6 +21,7 @@ from backend.api.features.oauth_client_metadata import (
 from backend.api.features.oauth_client_metadata_test_helpers import (
     CLIENT_ID,
     USER,
+    VERIFIED_CLIENT_ID,
     metadata_document,
     oauth_app,
 )
@@ -130,26 +131,71 @@ async def test_a_new_client_counts_against_the_user_and_everyone(
     monkeypatch.setattr(oauth_client_metadata, "_per_user_limiter", per_user)
     monkeypatch.setattr(oauth_client_metadata, "_overall_limiter", overall)
 
-    await oauth_client_metadata._count_new_client(USER)
+    await oauth_client_metadata._count_new_client(USER, CLIENT_ID)
 
     per_user.check.assert_awaited_once_with(USER)
     overall.check.assert_awaited_once_with("all")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("uncounted", ["_per_user_limiter", "_overall_limiter"])
+@pytest.mark.parametrize(
+    "client_id, verified",
+    [
+        (VERIFIED_CLIENT_ID, True),
+        ("https://api.claude.ai/oauth/client.json", True),
+        # Names that only look like a verified host.
+        ("https://claude.ai.attacker.example/oauth/client.json", False),
+        ("https://notclaude.ai/oauth/client.json", False),
+    ],
+)
+async def test_a_new_client_on_a_verified_host_counts_only_against_its_user(
+    monkeypatch: pytest.MonkeyPatch, client_id: str, verified: bool
+):
+    """Only that host can publish a document there, so the shared limit isn't
+    needed to bound the rows its clients leave, and accounts working together
+    can't use it up to keep Claude or ChatGPT out."""
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        ["claude.ai", "chatgpt.com"],
+    )
+    per_user = SimpleNamespace(check=AsyncMock(return_value=object()))
+    overall = SimpleNamespace(check=AsyncMock(return_value=object()))
+    monkeypatch.setattr(oauth_client_metadata, "_per_user_limiter", per_user)
+    monkeypatch.setattr(oauth_client_metadata, "_overall_limiter", overall)
+
+    await oauth_client_metadata._count_new_client(USER, client_id)
+
+    per_user.check.assert_awaited_once_with(USER)
+    assert overall.check.await_args_list == ([] if verified else [(("all",),)])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "client_id, uncounted",
+    [
+        (CLIENT_ID, "_per_user_limiter"),
+        (CLIENT_ID, "_overall_limiter"),
+        (VERIFIED_CLIENT_ID, "_per_user_limiter"),
+    ],
+)
 async def test_a_new_client_that_cant_be_counted_is_refused(
-    monkeypatch: pytest.MonkeyPatch, uncounted: str
+    monkeypatch: pytest.MonkeyPatch, client_id: str, uncounted: str
 ):
     """The limiter lets a request through when Redis fails, and here each one
     costs a fetch and can leave a row behind."""
+    monkeypatch.setattr(
+        oauth_client_metadata.settings.config,
+        "oauth_verified_client_hosts",
+        ["claude.ai", "chatgpt.com"],
+    )
     for name in ("_per_user_limiter", "_overall_limiter"):
         state = None if name == uncounted else object()
         limiter = SimpleNamespace(check=AsyncMock(return_value=state))
         monkeypatch.setattr(oauth_client_metadata, name, limiter)
 
     with pytest.raises(HTTPException) as error:
-        await oauth_client_metadata._count_new_client(USER)
+        await oauth_client_metadata._count_new_client(USER, client_id)
 
     assert error.value.status_code == 503
 

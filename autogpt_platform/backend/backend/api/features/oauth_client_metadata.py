@@ -65,7 +65,8 @@ UNREACHABLE_SECONDS = 60
 MAX_CACHE_SECONDS = 86_400
 
 # Per user, then across everyone: a client ID no row has yet costs a fetch from
-# its host and can leave a row behind, as a registration does.
+# its host and can leave a row behind, as a registration does. One on a
+# verified host counts only against its user (see _count_new_client).
 _per_user_limiter = RateLimiter("oauth:cimd:user", max_requests=10, window_seconds=3600)
 _overall_limiter = RateLimiter("oauth:cimd", max_requests=500, window_seconds=3600)
 
@@ -182,7 +183,7 @@ async def find_metadata_document_client(
     if app and await still_fresh(client_id):
         return app
     if not app:
-        await _count_new_client(user_id)
+        await _count_new_client(user_id, client_id)
     try:
         document, max_age = await _fetch_usable(client_id)
     except DocumentUnreachable as e:
@@ -224,12 +225,16 @@ async def _fetch_usable(client_id: str) -> tuple[ClientMetadataDocument, int]:
     return document, max_age
 
 
-async def _count_new_client(user_id: str) -> None:
-    """Count a client ID no row has yet. As with registration, one that can't
-    be counted is refused; past a limit, the limiter answers 429."""
-    if (
-        await _per_user_limiter.check(user_id) is None
-        or await _overall_limiter.check("all") is None
+async def _count_new_client(user_id: str, client_id: str) -> None:
+    """Count a client ID no row has yet, against the user and against everyone.
+    One on a verified host counts only against the user: only that host can
+    publish a document there, so the shared limit isn't needed to bound the rows
+    its clients leave, and accounts working together can't use it up to keep
+    Claude or ChatGPT out. As with registration, one that can't be counted is
+    refused; past a limit, the limiter answers 429."""
+    on_verified_host = is_verified_client_host(_host_of(client_id) or "")
+    if await _per_user_limiter.check(user_id) is None or (
+        not on_verified_host and await _overall_limiter.check("all") is None
     ):
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

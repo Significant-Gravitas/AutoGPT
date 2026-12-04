@@ -420,7 +420,7 @@ class AgentValidator:
                 output_props = block_output_schemas.get(block_id, {})
 
             if is_dynamic_field(source_name):
-                detail = _check_nested_chain(output_props, source_name)
+                detail = _check_nested_chain(output_props, source_name, is_output=True)
                 if detail:
                     self.add_error(
                         f"Invalid nested source output field "
@@ -1167,7 +1167,9 @@ class AgentValidator:
             return False, error_message
 
 
-def _check_nested_chain(props: dict[str, Any], field_name: str) -> str | None:
+def _check_nested_chain(
+    props: dict[str, Any], field_name: str, *, is_output: bool = False
+) -> str | None:
     """Walk a dynamic field's ``_#_`` / ``_@_`` / ``_$_`` chain through declared
     schema levels, parsed the way the executor parses it.
 
@@ -1180,7 +1182,7 @@ def _check_nested_chain(props: dict[str, Any], field_name: str) -> str | None:
     """
     try:
         # Graph save's own check, at every depth: size, attribute names, indices.
-        assert_safe_pin_name(field_name)
+        assert_safe_pin_name(field_name, is_output=is_output)
         parsed = parse_dynamic_field(field_name)
     except ValueError as e:
         return f"'{field_name}' is not a valid field path: {e}"

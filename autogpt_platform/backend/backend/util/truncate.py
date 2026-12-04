@@ -1,5 +1,8 @@
 import sys
+from collections.abc import Callable
 from typing import Any
+
+DICT_OMISSION_MARKER = "… (omitted {count} keys)"
 
 # ---------------------------------------------------------------------------
 #  String helpers
@@ -91,11 +94,88 @@ def _truncate_value(value: Any, str_limit: int, list_limit: int) -> Any:
     return value
 
 
+def _trim_dict_entries(value: Any, limit: int, measure: Callable[[Any], int]) -> Any:
+    """Compact nested dicts to their smallest form, then restore entries from
+    the outside in with the remaining budget. Keep the longest fitting prefix
+    of each dict so earlier fields take precedence over later, smaller ones.
+    """
+    if measure(value) <= limit:
+        return value
+
+    # Summaries stay alive in the result or in a parent's saved entries.
+    omitted: dict[int, tuple[dict, Any]] = {}
+
+    def omission(entries: dict, count: int, empty_value: Any) -> dict:
+        key = base = DICT_OMISSION_MARKER.format(count=count)
+        suffix = 1
+        while key in entries:
+            key = f"{base} #{suffix}"
+            suffix += 1
+        return {key: count if empty_value is None else empty_value}
+
+    def compact(node: Any) -> Any:
+        if isinstance(node, list):
+            return [compact(child) for child in node]
+        if not isinstance(node, dict) or not node:
+            return node
+
+        entries = {k: compact(v) for k, v in node.items()}
+        empty_value = None
+        for kind in (list, dict, str):
+            if all(isinstance(v, kind) for v in entries.values()):
+                empty_value = kind()
+                break
+        summary = omission(entries, len(entries), empty_value)
+        if measure(entries) <= measure(summary):
+            return entries
+        omitted[id(summary)] = entries, empty_value
+        return summary
+
+    result = compact(value)
+    remaining = limit - measure(result)
+
+    def restore(node: Any) -> None:
+        nonlocal remaining
+        if remaining <= 0:
+            return
+        if isinstance(node, list):
+            for child in node:
+                restore(child)
+        if not isinstance(node, dict):
+            return
+
+        if id(node) in omitted:
+            entries, empty_value = omitted[id(node)]
+            budget = remaining + measure(node)
+            size = measure(entries)
+            kept = entries.copy()
+            if size > budget:
+                # A singleton's braces cost as much as an entry separator.
+                while kept:
+                    key, child = kept.popitem()
+                    size -= measure({key: child})
+                    marker = omission(entries, len(entries) - len(kept), empty_value)
+                    if size + measure(marker) <= budget:
+                        kept.update(marker)
+                        break
+            node.clear()
+            node.update(kept)
+            remaining = budget - measure(node)
+        for child in node.values():
+            restore(child)
+
+    restore(result)
+    return result
+
+
 def truncate(value: Any, size_limit: int) -> Any:
     """
     Truncate the given value (recursively) so that its string representation
     does not exceed size_limit characters. Uses binary search to find the
-    largest str_limit and list_limit that fit.
+    largest str_limit and list_limit that fit. As a last resort, omit dict
+    entries. If the remaining structure and omission markers still exceed
+    the budget, return that minimum representation (keeping a dict intact
+    when its marker would be at least as large).
     """
 
     if size_limit < 0:
@@ -155,6 +235,8 @@ def truncate(value: Any, size_limit: int) -> Any:
 
     # If nothing fits, fall back to the most aggressive truncation
     if best is None:
-        best = _truncate_value(value, STR_MIN, LIST_MIN)
+        best = _trim_dict_entries(
+            _truncate_value(value, STR_MIN, LIST_MIN), size_limit, measure
+        )
 
     return best

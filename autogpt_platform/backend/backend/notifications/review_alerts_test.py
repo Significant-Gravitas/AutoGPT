@@ -9,9 +9,12 @@ from backend.notifications import review_alerts
 @pytest.fixture
 def alerts(mocker):
     db = MagicMock(
-        resolve_alert_condition=AsyncMock(), raise_alert_condition=AsyncMock()
+        get_alert_condition=AsyncMock(return_value=None),
+        resolve_alert_condition=AsyncMock(),
+        raise_alert_condition=AsyncMock(),
     )
     mocker.patch.object(review_alerts, "alerts_db", db)
+    mocker.patch.object(review_alerts, "push_review_waiting", AsyncMock())
     return db
 
 
@@ -49,3 +52,15 @@ async def test_a_waiting_chat_review_raises_a_chat_alert(mocker, alerts):
     kwargs = alerts.raise_alert_condition.await_args.kwargs
     assert kwargs["cause_key"] == "awaiting_review:chat:s1"
     assert kwargs["data"]["cta_path"] == "/copilot?sessionId=s1"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_of_the_old_count_still_raises_the_alert(mocker, alerts):
+    alerts.get_alert_condition.side_effect = RuntimeError("database hiccup")
+    _waiting(mocker, [MagicMock(createdAt=datetime(2026, 9, 24, tzinfo=timezone.utc))])
+
+    await review_alerts.sync_awaiting_review("u1", chat_session_id="s1")
+
+    alerts.raise_alert_condition.assert_awaited_once()
+    previous_count = review_alerts.push_review_waiting.call_args.args[3]
+    assert previous_count == 0
