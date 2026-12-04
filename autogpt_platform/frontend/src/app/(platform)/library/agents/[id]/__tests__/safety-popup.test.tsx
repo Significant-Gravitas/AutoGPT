@@ -15,6 +15,7 @@ import { getGetV1ListExecutionSchedulesForAGraphMockHandler } from "@/app/api/__
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import type { GraphSettings } from "@/app/api/__generated__/models/graphSettings";
 import { server } from "@/mocks/mock-server";
+import { useOrgTeamStore } from "@/services/org-team/store";
 import {
   render,
   screen,
@@ -50,8 +51,16 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
   useFlagStatus: () => ({ enabled: false, ready: true }),
 }));
 
+const ORGANIZATION_ID = "org-1";
+
 beforeEach(() => {
   window.localStorage.clear();
+  // The workflow is opened in its own organization, the one active.
+  useOrgTeamStore.setState({
+    activeOrgID: ORGANIZATION_ID,
+    activeTeamID: null,
+    isLoaded: true,
+  });
 });
 
 const EMPTY_PAGE = {
@@ -80,6 +89,8 @@ function serveApprovalWorkflow() {
     has_sensitive_action: false,
     has_human_in_the_loop: true,
     recommended_schedule_cron: null,
+    organization_id: ORGANIZATION_ID,
+    team_id: null,
   });
   const run = getPostV1ExecuteGraphAgentResponseMock({
     id: "new-run",

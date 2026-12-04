@@ -11,6 +11,7 @@ import {
 import { getGetV2ListPresetsMockHandler } from "@/app/api/__generated__/endpoints/presets/presets.msw";
 import { getGetV1ListExecutionSchedulesForAGraphQueryKey } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
+import { getTeamScopedQueryKey } from "@/components/contextual/TeamPicker/helpers";
 import { server } from "@/mocks/mock-server";
 import { installLiveSocket } from "@/tests/integrations/live-socket";
 import {
@@ -57,6 +58,8 @@ vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
 }));
 
 const GRAPH_ID = "graph-1";
+// The page keeps the workflow's lists under its organization and team.
+const ORGANIZATION_ID = "org-1";
 const NOTICE =
   "Schedules are temporarily unavailable — your schedules are safe and will run once it's back.";
 
@@ -107,6 +110,8 @@ function serveAgentPage(
         graph_id: GRAPH_ID,
         graph_version: 1,
         name: "Morning digest",
+        organization_id: ORGANIZATION_ID,
+        team_id: null,
       }),
     ),
     getGetV1ListGraphExecutionsMockHandler({
@@ -245,7 +250,11 @@ test("a recheck still waiting on the scheduler keeps the tabs and the notice", a
   await waitFor(() =>
     expect(
       queryClient.getQueryState(
-        getGetV1ListExecutionSchedulesForAGraphQueryKey(GRAPH_ID),
+        getTeamScopedQueryKey(
+          getGetV1ListExecutionSchedulesForAGraphQueryKey(GRAPH_ID),
+          ORGANIZATION_ID,
+          null,
+        ),
       ),
     ).toMatchObject({ status: "error", fetchStatus: "idle" }),
   );
