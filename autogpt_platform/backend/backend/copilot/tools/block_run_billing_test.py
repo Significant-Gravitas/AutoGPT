@@ -158,6 +158,20 @@ class _Provider:
         yield "response", "done"
 
 
+def _held_lease(credentials: APIKeyCredentials) -> MagicMock:
+    """The lease a block run holds on its credential, which stays held until
+    the run releases it."""
+    lease = MagicMock(
+        credentials=credentials, release=AsyncMock(), validate=AsyncMock()
+    )
+
+    async def wait_for_failure() -> None:
+        await asyncio.Event().wait()
+
+    lease.wait_for_failure = wait_for_failure
+    return lease
+
+
 def _meta(credentials: APIKeyCredentials) -> CredentialsMetaInput:
     return CredentialsMetaInput(
         id=credentials.id,
@@ -199,7 +213,11 @@ async def _run_block(
     """Run ``block`` on its platform credential, as run_block does, with
     *run*'s input and credential in place of its usual ones."""
     input_data, credentials = run or _RUNS[type(block)]
-    creds_manager = MagicMock(get=AsyncMock(return_value=credentials))
+    creds_manager = MagicMock(
+        acquire_lease=AsyncMock(return_value=_held_lease(credentials))
+    )
+    # The chat's organization's credentials: here the user's own.
+    creds_manager.scoped.return_value = creds_manager
     workspace = MagicMock(
         get_or_create_workspace=AsyncMock(return_value=MagicMock(id="ws"))
     )
