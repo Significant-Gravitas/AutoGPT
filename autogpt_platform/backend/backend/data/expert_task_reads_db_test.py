@@ -1,0 +1,116 @@
+"""Bulk reads for the tasks API: one query each, whatever the number of tasks,
+and only ever the named user's rows."""
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+
+import pytest
+import pytest_asyncio
+from prisma.enums import ExpertTaskStatus
+from prisma.models import ChatSession, ExpertTask
+
+from backend.data import expert_task_reads, expert_tasks
+from backend.data.expert_task_fixtures import (
+    new_chat,
+    new_expert,
+    task_draft,
+    task_user,
+)
+from backend.data.expert_task_models import ExpertTaskLinkDraft
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def user_id() -> AsyncIterator[str]:
+    async with task_user() as created:
+        yield created
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def other_user_id() -> AsyncIterator[str]:
+    async with task_user() as created:
+        yield created
+
+
+async def _finish(task_id: str, finished_at: datetime) -> None:
+    await ExpertTask.prisma().update(
+        where={"id": task_id},
+        data={"status": ExpertTaskStatus.DONE, "finishedAt": finished_at},
+    )
+
+
+async def test_links_of_many_tasks_come_back_by_task(user_id, other_user_id):
+    chat = await new_chat(user_id)
+    first = await expert_tasks.create_expert_task(task_draft(user_id, chat))
+    second = await expert_tasks.create_expert_task(
+        task_draft(user_id, chat, origin_ref="call-2")
+    )
+    for task, ref in ((first, "r1"), (first, "r2"), (second, "r3")):
+        await expert_tasks.link_task(
+            task.id, user_id, ExpertTaskLinkDraft(kind="approval", ref_id=ref)
+        )
+
+    links = await expert_task_reads.list_links_for_tasks(
+        [first.id, second.id], user_id
+    )
+
+    assert [link.ref_id for link in links[first.id]] == ["r1", "r2"]
+    assert [link.ref_id for link in links[second.id]] == ["r3"]
+    assert await expert_task_reads.list_links_for_tasks([first.id], other_user_id) == {}
+    assert await expert_task_reads.list_links_for_tasks([], user_id) == {}
+
+
+async def test_task_chats_say_whether_each_runs_and_skip_other_users(
+    user_id, other_user_id
+):
+    expert_id = await new_expert(user_id)
+    running = await new_chat(user_id, expert_id)
+    archived = await new_chat(user_id)
+    theirs = await new_chat(other_user_id)
+    await ChatSession.prisma().update(
+        where={"id": running}, data={"chatStatus": "running"}
+    )
+    await ChatSession.prisma().update(
+        where={"id": archived}, data={"archivedAt": datetime.now(UTC)}
+    )
+
+    chats = await expert_task_reads.get_task_chats(
+        user_id, [running, archived, theirs]
+    )
+
+    assert set(chats) == {running, archived}
+    assert chats[running].chat_status == "running"
+    assert chats[running].expert_id == expert_id
+    assert not chats[running].archived
+    assert chats[archived].archived
+    assert chats[archived].chat_status == "idle"
+
+
+async def test_finished_tasks_newest_first_and_counted_since(user_id, other_user_id):
+    chat = await new_chat(user_id)
+    now = datetime.now(UTC)
+    ages = {"call-old": 10, "call-mid": 3, "call-new": 1}
+    ids = {}
+    for ref, days in ages.items():
+        task = await expert_tasks.create_expert_task(
+            task_draft(user_id, chat, origin_ref=ref)
+        )
+        await _finish(task.id, now - timedelta(days=days))
+        ids[ref] = task.id
+    await expert_tasks.create_expert_task(task_draft(user_id, chat, origin_ref="open"))
+
+    finished = await expert_task_reads.list_finished_tasks(user_id, limit=2)
+    week = await expert_task_reads.count_finished_tasks(
+        user_id, now - timedelta(days=7)
+    )
+
+    assert [task.id for task in finished] == [ids["call-new"], ids["call-mid"]]
+    assert week == 2
+    assert await expert_task_reads.list_finished_tasks(other_user_id) == []
+    assert (
+        await expert_task_reads.count_finished_tasks(
+            other_user_id, now - timedelta(days=30)
+        )
+        == 0
+    )

@@ -1,0 +1,84 @@
+"""Bulk reads behind the tasks API and Home: the links of many tasks, the chats
+they live in, and the finished list. One query each, whatever the number of
+tasks, and only ever the named user's rows. The REST server reads these
+directly; nothing in the executor needs them."""
+
+from collections import defaultdict
+from collections.abc import Sequence
+from datetime import datetime
+
+import prisma.models
+from prisma.enums import ExpertTaskStatus
+from pydantic import BaseModel
+
+from backend.data.expert_task_models import ExpertTask, ExpertTaskLink
+
+
+class TaskChat(BaseModel):
+    """What a task card needs from the chat the task lives in."""
+
+    session_id: str
+    expert_id: str | None
+    title: str | None
+    chat_status: str
+    """"idle", "queued" or "running"."""
+    archived: bool
+
+
+async def list_links_for_tasks(
+    task_ids: Sequence[str], user_id: str
+) -> dict[str, list[ExpertTaskLink]]:
+    """Each task's links, oldest first, keyed by task id. Tasks that are not
+    the user's, or have no links, are absent."""
+    if not task_ids:
+        return {}
+    rows = await prisma.models.ExpertTaskLink.prisma().find_many(
+        where={"taskId": {"in": list(task_ids)}, "Task": {"is": {"userId": user_id}}},
+        order={"createdAt": "asc"},
+    )
+    links: defaultdict[str, list[ExpertTaskLink]] = defaultdict(list)
+    for row in rows:
+        links[row.taskId].append(ExpertTaskLink.from_db(row))
+    return dict(links)
+
+
+async def get_task_chats(
+    user_id: str, session_ids: Sequence[str]
+) -> dict[str, TaskChat]:
+    """The user's chats among *session_ids*, keyed by id; others are absent."""
+    if not session_ids:
+        return {}
+    rows = await prisma.models.ChatSession.prisma().find_many(
+        where={"id": {"in": list(set(session_ids))}, "userId": user_id}
+    )
+    return {
+        row.id: TaskChat(
+            session_id=row.id,
+            expert_id=row.expertId,
+            title=row.title,
+            chat_status=str(row.chatStatus),
+            archived=row.archivedAt is not None,
+        )
+        for row in rows
+    }
+
+
+async def list_finished_tasks(user_id: str, *, limit: int = 20) -> list[ExpertTask]:
+    """The user's done tasks, the most recently finished first."""
+    rows = await prisma.models.ExpertTask.prisma().find_many(
+        where={"userId": user_id, "status": ExpertTaskStatus.DONE},
+        order=[{"finishedAt": "desc"}, {"updatedAt": "desc"}],
+        take=limit,
+    )
+    return [ExpertTask.from_db(row) for row in rows]
+
+
+async def count_finished_tasks(user_id: str, since: datetime) -> int:
+    """How many of the user's tasks finished done since *since*."""
+    return await prisma.models.ExpertTask.prisma().count(
+        where={
+            "userId": user_id,
+            "status": ExpertTaskStatus.DONE,
+            "finishedAt": {"gte": since},
+        }
+    )
