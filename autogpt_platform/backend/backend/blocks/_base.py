@@ -628,6 +628,9 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
     # block's own ``refuse_platform_credentials`` call in ``run`` is the
     # backstop. See ``backend.blocks._platform_credentials``.
     refuses_platform_credentials: ClassVar[bool] = False
+    # A switched-off block's next step for the person who still has it in a
+    # workflow, e.g. which block replaces it. Read by ``disabled_message``.
+    disabled_hint: ClassVar[str | None] = None
 
     def __init__(
         self,
@@ -812,6 +815,12 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         if self._display_name:
             return self._display_name
         return split_camelcase(self.name).removesuffix(" Block")
+
+    def disabled_message(self) -> str:
+        """Why a workflow, a run or Otto can't use this block while it is
+        switched off, with its ``disabled_hint`` when it has one."""
+        message = f'The "{self.display_name}" step is switched off and can\'t run.'
+        return f"{message} {self.disabled_hint}" if self.disabled_hint else message
 
     @property
     def capability_kind(self) -> CapabilityKind:
