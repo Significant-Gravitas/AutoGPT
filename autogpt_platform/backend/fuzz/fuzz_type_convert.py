@@ -1,10 +1,18 @@
-"""Block input coercion reports incompatible values through ValueError or TypeError."""
+"""convert, which coerces a value to the type of the block input it feeds.
+
+Property: it reports a value it can't convert with ValueError or TypeError,
+and raises nothing else.
+
+Input: byte 0 picks the target type (and bit 7 parses the rest as JSON first),
+the rest is the value.
+"""
 
 import json
-import sys
-from importlib import import_module
 
-from fuzz.network import offline
+from fuzz.harness import fuzz, target_imports, text
+
+with target_imports(__name__, "backend.util.type"):
+    from backend.util.type import convert
 
 TARGETS = (
     int,
@@ -27,15 +35,13 @@ TARGETS = (
 
 
 def test_one_input(data: bytes) -> None:
-    from backend.util.type import convert
-
     if not data:
         return
-    text = data[1:].decode("utf-8", "replace")
-    value = text
+    decoded = text(data[1:])
+    value: object = decoded
     if data[0] & 0x80:
         try:
-            value = json.loads(text)
+            value = json.loads(decoded)
         except (ValueError, RecursionError):
             pass
     try:
@@ -44,14 +50,5 @@ def test_one_input(data: bytes) -> None:
         pass
 
 
-def main() -> None:
-    atheris = import_module("atheris")
-    with offline():
-        with atheris.instrument_imports(include=["backend.util.type"]):
-            test_one_input(b"")
-        atheris.Setup(sys.argv, atheris.instrument_func(test_one_input))
-        atheris.Fuzz()
-
-
 if __name__ == "__main__":
-    main()
+    fuzz(test_one_input)

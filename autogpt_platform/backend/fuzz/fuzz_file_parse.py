@@ -1,31 +1,37 @@
-"""The default file parser handles text and bytes for each supported text format."""
+"""parse_file_content, which reads the text files a user's workflow or chat
+hands the platform.
 
-import sys
-from importlib import import_module
+Property: in its default, non-strict mode it never raises, as documented, for
+text or bytes in every text format.
 
-from fuzz.network import offline
+Input: byte 0 picks the format (and bit 7 passes the rest as bytes rather
+than text), the rest is the file.
+"""
+
+from fuzz.harness import fuzz, target_imports, text
+
+with target_imports(
+    __name__,
+    "backend.util.bounded_yaml",
+    "backend.util.csv_delimiter",
+    "backend.util.file_content_parser",
+    "csv",
+    "tomllib",
+    "yaml",
+):
+    from backend.util.file_content_parser import _TEXT_PARSERS, parse_file_content
+
+FORMATS = sorted(_TEXT_PARSERS)
 
 
 def test_one_input(data: bytes) -> None:
-    from backend.util.file_content_parser import _TEXT_PARSERS, parse_file_content
-
     if not data:
         return
-    formats = sorted(_TEXT_PARSERS)
-    fmt = formats[data[0] % len(formats)]
     body = data[1:]
-    content = body if data[0] & 0x80 else body.decode("utf-8", "replace")
-    parse_file_content(content, fmt)
-
-
-def main() -> None:
-    atheris = import_module("atheris")
-    with offline():
-        with atheris.instrument_imports(include=["backend", "tomllib", "csv", "yaml"]):
-            test_one_input(b"")
-        atheris.Setup(sys.argv, atheris.instrument_func(test_one_input))
-        atheris.Fuzz()
+    parse_file_content(
+        body if data[0] & 0x80 else text(body), FORMATS[data[0] % len(FORMATS)]
+    )
 
 
 if __name__ == "__main__":
-    main()
+    fuzz(test_one_input)
