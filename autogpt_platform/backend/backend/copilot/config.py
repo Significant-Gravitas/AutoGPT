@@ -1644,6 +1644,9 @@ class ChatConfig(BaseSettings):
     task_keeper_packet_max_bytes: int = Field(
         default=12_000,
         ge=1_000,
+        # Jev reads about 31,000 bytes per call, questions included; above
+        # this the packet would be cut and the call wasted.
+        le=24_000,
         description="Total size cap on what the keeper reads about one task.",
     )
     task_keeper_step_window: int = Field(
