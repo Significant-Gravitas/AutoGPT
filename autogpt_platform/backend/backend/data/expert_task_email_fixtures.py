@@ -69,10 +69,11 @@ async def enter(
     waiting_on: str | None = None,
     result: ExpertTaskResult | None = None,
     ask: str | None = None,
+    item: str | None = None,
 ) -> None:
     """Move the task to *status* now, with the events level 1 writes:
-    ``status_changed``, and ``needs_you`` (naming the kind of *ask*) or
-    ``finished`` with it."""
+    ``status_changed``, and ``needs_you`` (naming the kind of *ask* and its
+    *item*) or ``finished`` with it."""
     task = await expert_tasks.get_expert_task(task_id, user_id)
     if task is None:
         raise ValueError(f"No task {task_id}")
@@ -83,7 +84,7 @@ async def enter(
         )
     ]
     if status == ExpertTaskStatus.NEEDS_YOU:
-        events.append(_asked(waiting_on, ask))
+        events.append(asked(waiting_on, ask, item))
     elif status == ExpertTaskStatus.DONE:
         events.append(ExpertTaskEventDraft(kind="finished"))
     await expert_tasks.update_expert_task(
@@ -133,7 +134,7 @@ async def ask_again(task_id: str, user_id: str, waiting_on: str) -> None:
         user_id,
         expected_version=task.version,
         changes=ExpertTaskChanges(waiting_on=waiting_on),
-        events=[_asked(waiting_on, "approval")],
+        events=[asked(waiting_on, "approval")],
     )
 
 
@@ -150,8 +151,11 @@ async def move_back(task_id: str, at: datetime) -> None:
     )
 
 
-def _asked(waiting_on: str | None, ask: str | None) -> ExpertTaskEventDraft:
-    data = {"waiting_on": waiting_on, "ask": ask}
+def asked(
+    waiting_on: str | None, ask: str | None, item: str | None = None
+) -> ExpertTaskEventDraft:
+    """The ``needs_you`` entry level 1 logs for an ask."""
+    data = {"waiting_on": waiting_on, "ask": ask, "item": item}
     return ExpertTaskEventDraft(
         kind="needs_you", data={key: value for key, value in data.items() if value}
     )

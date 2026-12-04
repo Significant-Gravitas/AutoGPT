@@ -2,15 +2,16 @@
 no email told, the record that one did, and whether the person is chatting.
 
 A task that needs the person, or finished with a result they have not seen,
-holds a set of items: each approval card that still waits, the chat's open
-question, a sign-in, a pause or a result it cannot confirm, or the finish
-(``expert_task_email_sql`` says how each is known). Each ``email_sent`` event
-records the items it told. A task is a candidate, in a chat that is not
-archived, while it holds an item no ``email_sent`` of it recorded, that
-appeared after its latest Home skip and within the lookback; it is a
-candidate as of when its newest such item appeared. So a new card, a new
-question or a new finish is told once, and a card answered, a question asked
-again before the person wrote or any other write tells nothing new.
+holds a set of items: each approval card that still waits, the question or
+the ask in words its latest entry names (while the chat still asks the
+question), or the finish (``expert_task_email_sql`` says how each is known).
+Each ``email_sent`` event records the items it told. A task is a candidate,
+in a chat that is not archived, while it holds an item no ``email_sent`` of
+it recorded, that first appeared after its latest Home skip and within the
+lookback; it is a candidate as of when its newest such item appeared. So a
+new card, a new question or a new finish is told once, and a card answered,
+an ask made again before the person wrote or any other write tells nothing
+new.
 
 An account is due when its newest candidate is a quiet period old, or its
 oldest one has waited past the quiet period plus the longest wait: then every
@@ -87,6 +88,10 @@ class TaskEmailDue(BaseModel):
     """The kind of ask the record's words are, as level 1 logged it."""
     cards: int = 0
     """How many approval cards of the task still wait."""
+    new_cards: int = 0
+    """Of those, how many no email or skip has told."""
+    emailed_before: bool = False
+    """Whether an earlier email told the person about the task."""
     result: ExpertTaskResult | None
     untold_at: datetime
     """When its newest item no email told appeared."""
@@ -209,6 +214,8 @@ class _DueRow(BaseModel):
     waiting_on: str | None
     ask: str | None
     cards: int
+    new_cards: int
+    emailed_before: bool
     result: str | None
     untold_at: datetime
     items: str

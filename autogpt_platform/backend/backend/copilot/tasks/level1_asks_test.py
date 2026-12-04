@@ -1,13 +1,16 @@
 """When level 1 logs a task that needs the person in its event log (pure):
-``needs_you`` as it starts to, and again whenever what it waits on changes
-in words, naming the kind of ask. Kept for analytics; Otto's task email
-reads only the entry of an ask it knows by its words."""
+``needs_you`` as it starts to, again whenever what it waits on changes in
+words, and again when it waits on a new item in the same words (a new
+question, or a sign-in asked again after the person wrote), naming the kind
+of ask and the item. Otto's task email tells a question or a wait in words by
+the item its latest entry names."""
 
 import pytest
 from prisma.enums import ExpertTaskStatus
 
 from backend.copilot.tasks.level1 import derive, task_changes
 from backend.copilot.tasks.level1_test import NOW, _facts
+from backend.data.expert_task_asks import TaskAsks, wait_item
 from backend.data.expert_task_models import (
     APPROVAL_ASK,
     QUESTION_ASK,
@@ -19,6 +22,8 @@ S = ExpertTaskStatus
 ONE = "Your OK on 1 action"
 TWO = "Your OK on 2 actions"
 ANSWER = "Your answer"
+SIGN_IN = "You to connect an account"
+WROTE = "2026-12-04 09:00:00"
 
 
 def _events(**facts):
@@ -52,6 +57,83 @@ def test_new_words_while_the_task_needs_you_are_logged(before, facts, waiting_on
 
 
 @pytest.mark.parametrize(
+    "facts, item",
+    [
+        (
+            {"question_open": True, "asks": TaskAsks(question="question:q2")},
+            "question:q2",
+        ),
+        (
+            {"rows": {"sign_in_needed": True}, "asks": TaskAsks(wrote_at=WROTE)},
+            wait_item(SIGN_IN, WROTE),
+        ),
+    ],
+)
+def test_entering_needs_you_logs_the_item_it_waits_on(facts, item):
+    _, events = _events(**facts)
+
+    [asked] = [e for e in events if e.kind == "needs_you"]
+    assert asked.data["item"] == item
+
+
+@pytest.mark.parametrize(
+    "before, facts, item",
+    [
+        (
+            ANSWER,
+            {"question_open": True, "asks": TaskAsks(question="q:2", logged="q:1")},
+            "q:2",
+        ),
+        (
+            SIGN_IN,
+            {
+                "rows": {"sign_in_needed": True},
+                "asks": TaskAsks(wrote_at=WROTE, logged=wait_item(SIGN_IN, None)),
+            },
+            wait_item(SIGN_IN, WROTE),
+        ),
+    ],
+)
+def test_a_new_item_in_the_same_words_is_logged(before, facts, item):
+    """A new question, or a sign-in asked again after the person wrote."""
+    _, events = _events(status=S.NEEDS_YOU, waiting_on=before, **facts)
+
+    [asked] = [e for e in events if e.kind == "needs_you"]
+    assert asked.data == {"waiting_on": before, "ask": asked.data["ask"], "item": item}
+
+
+@pytest.mark.parametrize(
+    "before, facts",
+    [
+        (
+            ANSWER,
+            {"question_open": True, "asks": TaskAsks(question="q:1", logged="q:1")},
+        ),
+        (
+            SIGN_IN,
+            {
+                "rows": {"sign_in_needed": True},
+                "asks": TaskAsks(wrote_at=WROTE, logged=wait_item(SIGN_IN, WROTE)),
+            },
+        ),
+        (ONE, {"waiting_approvals": 1, "asks": TaskAsks(wrote_at=WROTE)}),
+    ],
+)
+def test_the_same_item_in_the_same_words_is_not_logged_again(before, facts):
+    _, events = _events(status=S.NEEDS_YOU, waiting_on=before, **facts)
+
+    assert "needs_you" not in [e.kind for e in events]
+
+
+def test_an_approval_entry_names_no_item():
+    """Each card is an item of its own, known by its link."""
+    _, events = _events(waiting_approvals=1, asks=TaskAsks(wrote_at=WROTE))
+
+    [asked] = [e for e in events if e.kind == "needs_you"]
+    assert "item" not in asked.data
+
+
+@pytest.mark.parametrize(
     "before, facts",
     [
         (ONE, {"waiting_approvals": 1}),
@@ -60,8 +142,9 @@ def test_new_words_while_the_task_needs_you_are_logged(before, facts, waiting_on
     ],
 )
 def test_the_same_words_are_not_logged_again(before, facts):
-    """Whatever changed behind them (another card for an answered one, a new
-    question for an answered one), the same words log nothing."""
+    """Whatever changed behind them (another card for an answered one, a
+    question the chat's item read did not reach), the same words log
+    nothing."""
     _, events = _events(status=S.NEEDS_YOU, waiting_on=before, **facts)
 
     assert "needs_you" not in [e.kind for e in events]

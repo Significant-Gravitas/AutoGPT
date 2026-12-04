@@ -131,6 +131,7 @@ _EXPERT_TASK_METHODS = (
     "update_task_link_state",
     "list_task_links",
     "find_task_by_link",
+    "read_task_asks",
     "list_task_email_users",
     "list_due_task_emails",
     "record_task_emails_sent",

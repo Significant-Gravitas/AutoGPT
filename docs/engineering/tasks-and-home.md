@@ -478,25 +478,34 @@ email the limit drops is not sent later, and its tasks stay on Home.
     wrote (by a schedule, a subtask, another session, or a card's answer
     waking the chat) is the same item, and the same question asked after
     they wrote is a new one. A credential request is a question too;
-  - a sign-in, a pause or a result it cannot confirm, known by its words and
-    the `needs_you` entry level 1 logged it in (level 1 logs a new entry when
-    the words change, and when the task starts needing the person).
+  - a sign-in, a pause or a result it cannot confirm, known the same way:
+    by its words and the time of the person's last own message before it.
+    So a sign-in asked again before they wrote is the same item, even after
+    a turn that asked for nothing or a card that came first for a while.
+
+  Level 1 names the question or the ask in words in each `needs_you` entry
+  (`item`, read by `backend/data/expert_task_asks.py`), and logs an entry
+  when the task starts needing the person, when its words change, and when
+  it waits on a new item in the same words. The email reads that item from
+  the task's latest entry, and a question only while the chat still asks
+  it: a question the record has not caught up with yet (its turn still
+  runs, its keeping failed, or tasks were off when it was asked) waits for
+  the next run, so no email tells it in the words of what came before.
 
   A task that finished with a result not seen on Home since holds one item:
-  its finish entry. Each item appeared at a time: a card when it was linked,
-  the question when it was last asked, the others at their entry. The query
-  is in `backend/data/expert_task_email_sql.py`.
+  its finish entry. Each item is dated from when it first appeared: a card
+  when it was linked, the question or the ask in words at the first entry
+  that named it, so asking it again does not restart the email's clock. The
+  query is in `backend/data/expert_task_email_sql.py`.
 - **Which tasks.** Every `email_sent` event records the items it told for
   that task. A task is due when it holds an item that no `email_sent` of it
-  recorded, that appeared after its latest Home skip (a skip counts as told
-  for what was there when the person skipped) and within
-  `TASK_EMAIL_LOOKBACK_HOURS` (48), in a chat that is not archived. So a new
-  card is told even while an older one waits, and a new question even when
-  a card comes first or was answered since; a card answered, a question
-  asked again before the person wrote, a seen mark or new words with nothing
-  new behind them tell nothing. An email tells the whole set: a card that
-  waited behind the question it told is not told again once the question is
-  answered.
+  recorded, that first appeared after its latest Home skip (a skip counts as
+  told for what was there when the person skipped, also when it is asked
+  again later) and within `TASK_EMAIL_LOOKBACK_HOURS` (48), in a chat that
+  is not archived. So a new card is told even while an older one waits, and
+  a new question even when a card comes first or was answered since; a card
+  answered, an ask made again before the person wrote, a seen mark or new
+  words with nothing new behind them tell nothing.
 - **Per account.** An account is due once the newest untold item of each of
   its due tasks is `TASK_EMAIL_QUIET_SECS` (10 minutes) old, or the oldest of
   them has waited `TASK_EMAIL_MAX_WAIT_SECS` (30 minutes) past that; every
@@ -513,10 +522,15 @@ email the limit drops is not sent later, and its tasks stay on Home.
   rather than risk a second one.
 - **What it says.** Tasks that need the person first, then results, oldest
   first within each; at most `TASK_EMAIL_MAX_TASKS` (5) are listed and the rest
-  counted. What a task waits on is in the words of its record, except that
-  words counting approval cards count only the cards that still wait (none,
-  no words). With one task the button opens its chat at its card; with several,
-  each task links to its card and the button opens Home.
+  counted. What a task waits on is in the words of its record, and it names
+  every item the email records: words counting approval cards count only the
+  cards that still wait (none, no words); the words of a question or another
+  ask are followed by the cards waiting behind it ("Your answer and your OK
+  on 1 action"); and once an earlier email told the task, the cards no email
+  told are named as new ("Your OK on 2 actions (1 new)", "Your OK on 1 new
+  action"), so an email about something new never repeats an earlier one
+  word for word. With one task the button opens its chat at its card; with
+  several, each task links to its card and the button opens Home.
 - **The link.** `/copilot?sessionId=<chat>#task-<task id>`
   (`backend/copilot/tasks/card_link.py`). The chat's task card uses
   `task-<task id>` as its element id.
@@ -550,3 +564,7 @@ email the limit drops is not sent later, and its tasks stay on Home.
 - **Analytics.** `task_update_runner.on_task_email_sent` runs in the consumer
   once a task email has really been sent, with the ids of every task it told
   about (`TaskUpdateData.task_ids`): the place for `expert_task_email_sent`.
+- **Not yet.** A question or a credential request from a thread another chat
+  delegated to (it works for that chat and has no task of its own) belongs
+  to no task, so no email tells it; Home's list of open questions shows it.
+  The task that delegated keeps working meanwhile.

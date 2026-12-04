@@ -4,9 +4,10 @@ Every function takes the owner's user id and matches on it, so a caller only
 reaches rows of the user it names. A write to a task is a compare-and-swap on
 ``version``: a writer that read an older version changes nothing, gets None
 back, and its events are not written. Links are stored by
-``expert_task_links`` and the email reads by ``expert_task_emails``, both
-served from here too, so ``expert_tasks_db()`` has every task function whether
-it is this module or the DatabaseManager client.
+``expert_task_links``, the email reads by ``expert_task_emails`` and what a
+task asks by ``expert_task_asks``, all served from here too, so
+``expert_tasks_db()`` has every task function whether it is this module or
+the DatabaseManager client.
 The copilot executor has no Prisma client and reaches them through it.
 """
 
@@ -21,6 +22,7 @@ from prisma.enums import ExpertTaskStatus
 from prisma.errors import UniqueViolationError
 
 from backend.data.db import transaction
+from backend.data.expert_task_asks import read_task_asks
 from backend.data.expert_task_emails import (
     list_due_task_emails,
     list_task_email_users,
@@ -58,6 +60,7 @@ __all__ = [
     "list_task_email_users",
     "list_task_events",
     "list_task_links",
+    "read_task_asks",
     "record_task_emails_sent",
     "sent_chat_message_since",
     "update_expert_task",

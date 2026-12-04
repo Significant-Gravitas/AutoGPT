@@ -1,17 +1,19 @@
 """What a chat asks of the person, saved the way the gate and the tools save
 it, for tests of the keeper and Otto's task email against the real database:
-an approval card waiting in the review table, a question or a credential
-request left open on the chat, a turn ending, and what the email then tells.
-The rows are dated from ``BASE_TIME`` on, so the email's clock runs after the
-last of them (``emailed``).
+an approval card waiting in the review table and its answer, a question or a
+credential request left open on the chat, a sign-in asked for, a turn
+ending, a skip on Home, and what the email then tells. The rows are dated
+from ``BASE_TIME`` on, so the email's clock runs after the last of them
+(``emailed``); ``due_at`` reads the email's clock at any moment.
 """
 
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 from prisma.enums import ReviewStatus
-from prisma.models import ChatSession, PendingHumanReview
+from prisma.models import ChatSession, ExpertTask, PendingHumanReview
 
+from backend.api.features.tasks.actions import skip_task
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks.chat_rows_fixtures import (
     BASE_TIME,
@@ -27,7 +29,7 @@ from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tasks.signals import APPROVAL_TYPE, QUESTION_TYPE
 from backend.copilot.tools.models import ResponseType
 from backend.data import expert_task_emails
-from backend.data.expert_task_email_fixtures import MAX_WAIT, QUIET
+from backend.data.expert_task_email_fixtures import MAX_WAIT, QUIET, window
 from backend.data.expert_task_emails import TaskEmailWindow
 from backend.notifications.task_updates import build_task_update
 from backend.util.json import SafeJson
@@ -72,6 +74,18 @@ async def approve(chat_id: str, sequence: int, call_id: str) -> ChatMessage:
     )
 
 
+async def may_have_run(chat_id: str, sequence: int, call_id: str) -> ChatMessage:
+    """The person approves the card; its result reaches the chat, but whether
+    the action ran is unknown."""
+    await approve_in_table(chat_id, call_id)
+    return held_result(
+        sequence,
+        review_id=review_id(chat_id, call_id),
+        tool_call_id=call_id,
+        outcome="unknown",
+    )
+
+
 async def approve_in_table(chat_id: str, call_id: str) -> None:
     """The person approves the card in the review table; its result is held
     back from the chat for now (as while a question is open)."""
@@ -82,11 +96,16 @@ async def approve_in_table(chat_id: str, call_id: str) -> None:
 
 
 async def question(
-    chat_id: str, sequence: int, call_id: str, text: str | None = None
+    chat_id: str,
+    sequence: int,
+    call_id: str,
+    text: str | None = None,
+    *,
+    asked_at: datetime | None = None,
 ) -> list[ChatMessage]:
     """A question the Expert asked, left open on the chat: *text*, or one of
-    its own for the call."""
-    await _leave_open(chat_id, sequence, text or f"Question {call_id}?")
+    its own for the call, asked at *asked_at* (else with its rows)."""
+    await _leave_open(chat_id, text or f"Question {call_id}?", asked_at or at(sequence))
     return [
         call_row(sequence, call_id, "ask_question", {}),
         tool_row(sequence + 1, call_id, {"type": QUESTION_TYPE, "message": "?"}),
@@ -96,7 +115,7 @@ async def question(
 async def grant_request(chat_id: str, sequence: int, call_id: str) -> list[ChatMessage]:
     """The Expert asked the owner for a credential, left open on the chat as
     its question."""
-    await _leave_open(chat_id, sequence, "Grant me the calendar credential.")
+    await _leave_open(chat_id, "Grant me the calendar credential.", at(sequence))
     return [
         call_row(sequence, call_id, "request_credential_grant", {}),
         tool_row(
@@ -104,6 +123,15 @@ async def grant_request(chat_id: str, sequence: int, call_id: str) -> list[ChatM
             call_id,
             {"type": ResponseType.CREDENTIAL_GRANT_REQUESTED.value, "message": "?"},
         ),
+    ]
+
+
+def sign_in(sequence: int, call_id: str) -> list[ChatMessage]:
+    """A tool the Expert called answers that the person has to connect an
+    account first."""
+    return [
+        call_row(sequence, call_id, "read_calendar", {}),
+        tool_row(sequence + 1, call_id, {"type": "need_login", "message": "?"}),
     ]
 
 
@@ -137,6 +165,18 @@ async def turn_ends(
     )
 
 
+async def skip(user_id: str, chat_id: str) -> None:
+    """The person skips the chat's task on Home."""
+    task = await ExpertTask.prisma().find_first_or_raise(where={"sessionId": chat_id})
+    await skip_task(user_id, task.id)
+
+
+async def due_at(user_id: str, now: datetime) -> list[str]:
+    """The tasks Otto's email would tell at *now*, by id, recording nothing."""
+    due = await expert_task_emails.list_due_task_emails(user_id, window(now))
+    return [d.task_id for d in due]
+
+
 async def emailed(user_id: str) -> list[str | None]:
     """What Otto's email tells once the newest ask has been quiet: what each
     task it names waits on, in the email's words."""
@@ -163,17 +203,9 @@ def _quiet_window() -> TaskEmailWindow:
     )
 
 
-async def _leave_open(chat_id: str, sequence: int, text: str) -> None:
+async def _leave_open(chat_id: str, text: str, asked_at: datetime) -> None:
+    question = {"text": text, "asked_at": asked_at.isoformat()}
     await ChatSession.prisma().update(
         where={"id": chat_id},
-        data={
-            "metadata": SafeJson(
-                {
-                    "pending_question": {
-                        "text": text,
-                        "asked_at": at(sequence).isoformat(),
-                    }
-                }
-            )
-        },
+        data={"metadata": SafeJson({"pending_question": question})},
     )

@@ -227,7 +227,7 @@ async def test_another_approval_on_a_told_task_waits_its_own_quiet_period(
     assert len(emails) == 2
     assert set(emails[1].data.task_ids) == {first, second}
     told = {t.title: t.waiting_on for t in emails[1].data.tasks}
-    assert told == {"First": "Your OK on 3 actions", "Second": "Your answer"}
+    assert told == {"First": "Your OK on 3 actions (2 new)", "Second": "Your answer"}
 
 
 async def test_several_tasks_go_in_one_email_most_urgent_first(user_id, queued):

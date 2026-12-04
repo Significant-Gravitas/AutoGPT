@@ -132,10 +132,72 @@ def test_long_words_from_the_record_are_trimmed():
 )
 def test_words_that_count_cards_count_only_the_cards_still_waiting(ask, cards, told):
     """The record said three cards wait; some were answered since. Words of
-    any other kind of ask are the record's."""
+    no known kind of ask are the record's."""
     due = _due(
         "a", ExpertTaskStatus.NEEDS_YOU, 0, waiting_on="Your OK on 3 actions"
     ).model_copy(update={"ask": ask, "cards": cards})
+
+    [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
+
+    assert task.waiting_on == told
+
+
+@pytest.mark.parametrize(
+    "ask, words, cards, told",
+    [
+        ("question", "Your answer", 0, "Your answer"),
+        ("question", "Your answer", 1, "Your answer and your OK on 1 action"),
+        (
+            "sign_in",
+            "You to connect an account",
+            2,
+            "You to connect an account and your OK on 2 actions",
+        ),
+        (
+            "unconfirmed",
+            "Can't confirm 1. Please check.",
+            1,
+            "Can't confirm 1. Please check. Also your OK on 1 action.",
+        ),
+    ],
+)
+def test_the_words_of_another_ask_name_the_cards_waiting_behind_it(
+    ask, words, cards, told
+):
+    """The email records every card that waits: it names them too."""
+    due = _due("a", ExpertTaskStatus.NEEDS_YOU, 0, waiting_on=words).model_copy(
+        update={"ask": ask, "cards": cards}
+    )
+
+    [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
+
+    assert task.waiting_on == told
+
+
+@pytest.mark.parametrize(
+    "ask, cards, new, emailed_before, told",
+    [
+        ("approval", 2, 2, False, "Your OK on 2 actions"),
+        ("approval", 2, 1, True, "Your OK on 2 actions (1 new)"),
+        ("approval", 1, 1, True, "Your OK on 1 new action"),
+        ("approval", 2, 2, True, "Your OK on 2 new actions"),
+        ("approval", 2, 0, True, "Your OK on 2 actions"),
+        ("question", 1, 1, True, "Your answer and your OK on 1 new action"),
+    ],
+)
+def test_cards_no_email_told_are_named_as_new_once_the_task_was_emailed(
+    ask, cards, new, emailed_before, told
+):
+    """So an email about something new never repeats an earlier one."""
+    due = _due("a", ExpertTaskStatus.NEEDS_YOU, 0, waiting_on="Your answer")
+    due = due.model_copy(
+        update={
+            "ask": ask,
+            "cards": cards,
+            "new_cards": new,
+            "emailed_before": emailed_before,
+        }
+    )
 
     [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
 

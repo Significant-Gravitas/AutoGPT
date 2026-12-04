@@ -638,6 +638,7 @@ class DatabaseManager(AppService):
     update_task_link_state = _(expert_tasks_data.update_task_link_state)
     list_task_links = _(expert_tasks_data.list_task_links)
     find_task_by_link = _(expert_tasks_data.find_task_by_link)
+    read_task_asks = _(expert_tasks_data.read_task_asks)
     # Otto's task email: the notification service keeps no Prisma connection.
     list_task_email_users = _(expert_tasks_data.list_task_email_users)
     list_due_task_emails = _(expert_tasks_data.list_due_task_emails)
@@ -1296,6 +1297,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_task_link_state = d.update_task_link_state
     list_task_links = d.list_task_links
     find_task_by_link = d.find_task_by_link
+    read_task_asks = d.read_task_asks
     list_task_email_users = d.list_task_email_users
     list_due_task_emails = d.list_due_task_emails
     record_task_emails_sent = d.record_task_emails_sent

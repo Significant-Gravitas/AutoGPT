@@ -5,7 +5,11 @@ The order is the one Home uses for the person's attention: tasks that need
 them before results, and within each, the longest waiting first. The payload
 lists at most a few tasks and counts the rest, so a busy day is still one short
 email. What a task waits on comes from its record, but words that count
-approval cards count only the cards that still wait.
+approval cards count only the cards that still wait, the words of another
+ask name the cards waiting behind it too, and once an earlier email told the
+task the cards no email told are named as new: the email names every item it
+records, and never repeats an earlier one word for word when something is
+new.
 """
 
 from datetime import datetime
@@ -75,11 +79,38 @@ def _item(task: TaskEmailDue, base_url: str) -> TaskUpdateItem:
 
 
 def _waiting_on(task: TaskEmailDue) -> str | None:
-    """The record's words, unless they count approval cards: then the cards
-    that still wait, and nothing when none does."""
-    if task.ask != APPROVAL_ASK:
+    """The record's words, with the approval cards that still wait: words
+    that count cards say only those (nothing when none waits), and the words
+    of another ask are followed by them. Words of no known kind of ask are
+    the record's."""
+    cards = _cards(task)
+    if task.ask == APPROVAL_ASK:
+        return cards
+    if task.ask is None or cards is None:
         return task.waiting_on
-    return approvals_line(task.cards) if task.cards else None
+    if not task.waiting_on:
+        return cards
+    return _and(task.waiting_on, cards)
+
+
+def _cards(task: TaskEmailDue) -> str | None:
+    """The cards that still wait, and which of them are new once an earlier
+    email told the task."""
+    if not task.cards:
+        return None
+    new = task.new_cards if task.emailed_before else 0
+    if new == task.cards:
+        return approvals_line(task.cards, new=True)
+    line = approvals_line(task.cards)
+    return f"{line} ({new} new)" if new else line
+
+
+def _and(words: str, cards: str) -> str:
+    """*cards* after the words of another ask, in one line."""
+    cards = cards[0].lower() + cards[1:]
+    if words.endswith((".", "!", "?")):
+        return f"{words} Also {cards}."
+    return f"{words} and {cards}"
 
 
 def _trimmed(text: str | None, limit: int) -> str | None:

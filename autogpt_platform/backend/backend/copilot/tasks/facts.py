@@ -4,9 +4,10 @@ Two kinds: what this run's new rows say (``row_facts``, pure: to-do ticks,
 answered approvals, files written, a sign-in asked for, a pause), and what
 is stored elsewhere right now
 (``gather_facts``: approvals still waiting, the open question, whether the
-linked routine or follow-up is still set to run, the chat archived). Row
-facts only cover rows after the task's ``lastSequence``, so a run that fires
-twice sees nothing new the second time.
+linked routine or follow-up is still set to run, the chat archived, and the
+items of what the chat asks for Otto's task email). Row facts only cover rows
+after the task's ``lastSequence``, so a run that fires twice sees nothing new
+the second time.
 """
 
 import logging
@@ -27,6 +28,7 @@ from backend.copilot.tasks.signals import (
 from backend.copilot.tasks.start import ChatRead
 from backend.copilot.turn_pause import pause_of
 from backend.data.db_accessors import expert_tasks_db, experts_db
+from backend.data.expert_task_asks import TaskAsks
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskFile,
@@ -89,6 +91,8 @@ class TaskFacts(BaseModel):
     waiting_on: str | None
     standing: str | None = None
     rows: RowFacts
+    asks: TaskAsks | None = None
+    """What the chat asks, as items; None when it could not be read."""
 
 
 async def gather_facts(
@@ -116,6 +120,7 @@ async def gather_facts(
         waiting_on=task.waiting_on,
         standing=task.standing,
         rows=row_facts(read.rows, after_sequence=task.last_sequence),
+        asks=await _asks(task, read.last_sequence),
     )
 
 
@@ -158,6 +163,18 @@ async def still_scheduled(
         return any(job.id in followups for job in jobs)
     except Exception:
         logger.warning("Could not tell whether a task is still scheduled")
+        return None
+
+
+async def _asks(task: ExpertTask, up_to_sequence: int) -> TaskAsks | None:
+    """The items of what the chat asks; None when the read fails, so level 1
+    names no item rather than a wrong one."""
+    try:
+        return await expert_tasks_db().read_task_asks(
+            task.id, task.user_id, up_to_sequence=up_to_sequence
+        )
+    except Exception:
+        logger.warning(f"Task {task.id[:8]}: could not read what its chat asks")
         return None
 
 

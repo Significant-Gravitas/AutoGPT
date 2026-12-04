@@ -1,8 +1,10 @@
 """The items Otto's task email tells a task by, against the real Postgres
 (``expert_task_email_sql``): an approval card that still waits for its own
-call, the chat's open question known by its words and the person's last
-message before it was asked, and a sign-in, a pause or a result it cannot
-confirm known by its words and the entry level 1 logged it in."""
+call, and the question or the ask in words the task's latest ``needs_you``
+entry names (``expert_task_asks``): a question by its words and the person's
+last message before it was asked, while the chat still asks it; a sign-in, a
+pause or a result it cannot confirm by its words and the person's last
+message before it. Each is dated from the first entry that named it."""
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -19,11 +21,18 @@ from backend.copilot.hidden_rows import HIDDEN_FROM_MODEL_KEY
 from backend.copilot.model import ChatMessage as ChatRow
 from backend.copilot.tasks.chat_rows_fixtures import save_rows, user_row
 from backend.copilot.tasks.signals import is_typed_by_customer
-from backend.data import expert_task_emails, expert_tasks
+from backend.data import expert_task_asks, expert_task_emails, expert_tasks
 from backend.data.db import query_raw_with_schema
-from backend.data.expert_task_email_fixtures import enter, move_back, task_in, window
+from backend.data.expert_task_email_fixtures import (
+    asked,
+    enter,
+    move_back,
+    task_in,
+    window,
+)
 from backend.data.expert_task_email_sql import PERSON_WROTE
 from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
+from backend.data.expert_task_models import ExpertTaskChanges
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -56,12 +65,41 @@ async def _tell(user_id: str) -> list[str]:
 
 async def _waiting(user_id: str, *, ask: str, waiting_on: str) -> tuple[str, str]:
     """A task that started needing the person half an hour ago, with no
-    card, and its chat."""
+    card, and its chat. A wait in words names its item, as level 1 does."""
     chat_id = await new_chat(user_id)
     task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
-    await enter(task.id, user_id, S.NEEDS_YOU, waiting_on=waiting_on, ask=ask)
+    item = expert_task_asks.wait_item(waiting_on, None) if ask == "sign_in" else None
+    await enter(
+        task.id, user_id, S.NEEDS_YOU, waiting_on=waiting_on, ask=ask, item=item
+    )
     await move_back(task.id, datetime.now(UTC) - timedelta(minutes=30))
     return task.id, chat_id
+
+
+async def _asks(task_id: str, user_id: str) -> expert_task_asks.TaskAsks:
+    asks = await expert_task_asks.read_task_asks(task_id, user_id, up_to_sequence=1000)
+    assert asks is not None
+    return asks
+
+
+async def _keeper_logs(task_id: str, user_id: str) -> bool:
+    """What level 1 does for an open question: log an entry naming its item
+    when the latest entry names another, dated half an hour ago. Whether it
+    logged one."""
+    asks = await _asks(task_id, user_id)
+    if asks.question is None or asks.question == asks.logged:
+        return False
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None
+    await expert_tasks.update_expert_task(
+        task_id,
+        user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(),
+        events=[asked("Your answer", "question", asks.question)],
+    )
+    await move_back(task_id, datetime.now(UTC) - timedelta(minutes=30))
+    return True
 
 
 @pytest.mark.parametrize("change", ["approved", "link answered", "another call"])
@@ -98,30 +136,64 @@ async def test_a_question_is_known_by_its_words_and_the_persons_message_before(
     task_id, chat_id = await _waiting(user_id, ask="question", waiting_on="Answer")
     await _say(chat_id, 1, minutes_ago=60, text="Plan the trip")
     await _ask(chat_id, "Which dates?", minutes_ago=50)
+    await _keeper_logs(task_id, user_id)
     assert await _tell(user_id) == [task_id]
 
     await _say(chat_id, 2, minutes_ago=45, text="Ready.", from_session_id="other")
     await _ask(chat_id, "  which   DATES? ", minutes_ago=40)
+    assert not await _keeper_logs(task_id, user_id)
     assert await _due(user_id) == []
 
     await _say(chat_id, 3, minutes_ago=30, text="Not sure yet")
     await _ask(chat_id, "Which dates?", minutes_ago=20)
+    assert await _keeper_logs(task_id, user_id)
     assert await _tell(user_id) == [task_id]
 
 
-async def test_a_wait_in_words_is_known_by_the_entry_that_logged_it(user_id):
-    """A sign-in told once stays told through any write that logs no new
-    entry; logged again, in the same words, it is new. An approval entry
-    with no card waiting holds nothing."""
-    task_id, _ = await _waiting(user_id, ask="sign_in", waiting_on=SIGN_IN)
+@pytest.mark.parametrize("change", ["not named", "answered"])
+async def test_a_question_counts_only_while_the_entry_and_the_chat_agree(
+    user_id, change
+):
+    """The record has not caught up with the question the chat asks (no
+    entry names it), or the chat no longer asks the question an entry
+    names: there is no question to tell."""
+    task_id, chat_id = await _waiting(user_id, ask="question", waiting_on="Answer")
+    await _ask(chat_id, "Which dates?", minutes_ago=50)
+    if change == "answered":
+        await _keeper_logs(task_id, user_id)
+        await ChatSession.prisma().update(
+            where={"id": chat_id}, data={"metadata": SafeJson({})}
+        )
+
+    assert await _due(user_id) == []
+
+
+async def test_a_wait_in_words_is_known_by_its_words_and_the_persons_message_before(
+    user_id,
+):
+    """A sign-in told once stays told when the task logs it again, after a
+    turn that asked for nothing, before the person wrote; logged after they
+    wrote, it is new. An approval entry with no card waiting holds
+    nothing."""
+    task_id, chat_id = await _waiting(user_id, ask="sign_in", waiting_on=SIGN_IN)
     await _waiting(user_id, ask="approval", waiting_on="Your OK on 1 action")
     assert await _tell(user_id) == [task_id]
 
+    same = expert_task_asks.wait_item(SIGN_IN, None)
     await enter(task_id, user_id, S.WORKING)
+    await enter(
+        task_id, user_id, S.NEEDS_YOU, waiting_on=SIGN_IN, ask="sign_in", item=same
+    )
     await move_back(task_id, datetime.now(UTC) - timedelta(minutes=30))
     assert await _due(user_id) == []
 
-    await enter(task_id, user_id, S.NEEDS_YOU, waiting_on=SIGN_IN, ask="sign_in")
+    await _say(chat_id, 1, minutes_ago=25, text="I connected it")
+    await enter(task_id, user_id, S.WORKING)
+    wrote_at = (await _asks(task_id, user_id)).wrote_at
+    item = expert_task_asks.wait_item(SIGN_IN, wrote_at)
+    await enter(
+        task_id, user_id, S.NEEDS_YOU, waiting_on=SIGN_IN, ask="sign_in", item=item
+    )
     await move_back(task_id, datetime.now(UTC) - timedelta(minutes=20))
     assert await _due(user_id) == [task_id]
 

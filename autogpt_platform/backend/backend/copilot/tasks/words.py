@@ -60,9 +60,10 @@ _STOP_SCRIPTS = frozenset({"CJK", "HIRAGANA", "KATAKANA", "BOPOMOFO", "IDEOGRAPH
 _UNSHOWN = frozenset({"Cc", "Cf", "Cs"})
 
 
-def approvals_line(count: int) -> str:
-    """What a task waiting on *count* approval cards waits on."""
-    return f"Your OK on {count} action{'s' * (count != 1)}"
+def approvals_line(count: int, *, new: bool = False) -> str:
+    """What a task waiting on *count* approval cards waits on; *new* when
+    each of them is new since the person was last told."""
+    return f"Your OK on {count}{' new' * new} action{'s' * (count != 1)}"
 
 
 def fallback_title(steps: Sequence[ExpertTaskStep], ask: str) -> str:

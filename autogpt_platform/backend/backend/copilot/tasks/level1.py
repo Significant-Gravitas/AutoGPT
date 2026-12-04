@@ -24,8 +24,9 @@ task's standing line is always the plain one for its record as decided
 (``words.fallback_standing``), from its first turn on, so a card never shows
 a line from before a change; a closed task has none. Entering a status logs
 ``status_changed``; a task that needs the person logs ``needs_you`` when it
-starts to and again whenever what it waits on changes in words, naming the
-kind of ask (``ask``: the reason here).
+starts to, when its words change, and when a question or an ask in words is
+a new item in the same words (``expert_task_asks``), naming the kind of ask
+and the item, which Otto's task email tells once.
 """
 
 from collections.abc import Sequence
@@ -45,10 +46,12 @@ from backend.copilot.tasks.words import (
     approvals_line,
     fallback_standing,
 )
+from backend.data.expert_task_asks import wait_item
 from backend.data.expert_task_models import (
     APPROVAL_ASK,
     OPEN_STATUSES,
     QUESTION_ASK,
+    WORDS_ASKS,
     ExpertTaskChanges,
     ExpertTaskEventDraft,
     ExpertTaskEventKind,
@@ -239,10 +242,14 @@ def _status_events(
     turn_id: str | None,
     now: datetime,
 ) -> list[ExpertTaskEventDraft]:
+    item = _item(facts, decision)
     if decision.status == facts.status:
-        if decision.status != S.NEEDS_YOU or decision.waiting_on == facts.waiting_on:
+        if decision.status != S.NEEDS_YOU:
             return []
-        return [_asked_event("needs_you", decision, turn_id)]
+        logged = facts.asks.logged if facts.asks else None
+        if decision.waiting_on == facts.waiting_on and item in (None, logged):
+            return []
+        return [_asked_event("needs_you", decision, turn_id, item)]
     fields["status"] = decision.status
     if decision.status in _CLOSED:
         fields["finished_at"] = now
@@ -259,19 +266,30 @@ def _status_events(
     ]
     entered = _ENTERED.get(decision.status)
     if entered is not None:
-        events.append(_asked_event(entered, decision, turn_id))
+        events.append(_asked_event(entered, decision, turn_id, item))
     return events
 
 
+def _item(facts: TaskFacts, decision: Level1Decision) -> str | None:
+    """The item a question or an ask in words is; None for any other ask,
+    or when what the chat asks could not be read."""
+    if facts.asks is None or decision.status != S.NEEDS_YOU:
+        return None
+    if decision.reason == QUESTION_ASK:
+        return facts.asks.question
+    if decision.reason in WORDS_ASKS:
+        return wait_item(decision.waiting_on, facts.asks.wrote_at)
+    return None
+
+
 def _asked_event(
-    kind: ExpertTaskEventKind, decision: Level1Decision, turn_id: str | None
+    kind: ExpertTaskEventKind,
+    decision: Level1Decision,
+    turn_id: str | None,
+    item: str | None,
 ) -> ExpertTaskEventDraft:
-    return _event(
-        kind,
-        turn_id,
-        waiting_on=decision.waiting_on,
-        ask=decision.reason if kind == "needs_you" else None,
-    )
+    asked = {"ask": decision.reason, "item": item} if kind == "needs_you" else {}
+    return _event(kind, turn_id, waiting_on=decision.waiting_on, **asked)
 
 
 def _event(

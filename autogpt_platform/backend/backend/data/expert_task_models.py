@@ -42,8 +42,9 @@ ExpertTaskEventKind = Literal[
 ]
 # What a task that needs the person waits on, as level 1 names it in each
 # ``needs_you`` entry ("ask"): an approval card, the chat's open question, or
-# an ask Otto's task email knows by its words alone and the entry that
-# logged them (a sign-in, a pause, a result it cannot confirm).
+# an ask in words (a sign-in, a pause, a result it cannot confirm). A question
+# and an ask in words are each one item (``expert_task_asks``), which the
+# entry names ("item").
 APPROVAL_ASK = "approval"
 QUESTION_ASK = "question"
 WORDS_ASKS = ("sign_in", "paused", "unconfirmed")

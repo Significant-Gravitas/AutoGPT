@@ -5,8 +5,10 @@ message before it was asked: asked again before they wrote, by a schedule, a
 subtask's follow-up, another session or an answered card waking the chat, it
 is the same item and told once; asked after they wrote, it is new. A
 credential request is a question too. A card parked while a told question
-waits is news, and a new question is news though a card was answered since
-(cards behind a question: ``keeper_asks_db_test``)."""
+waits is news, named as new beside the question, and a new question is news
+though a card was answered since (cards behind a question:
+``keeper_asks_db_test``; an ask asked again after a skip or by a routine:
+``keeper_repeats_db_test``)."""
 
 from collections.abc import AsyncIterator
 
@@ -30,7 +32,8 @@ from backend.data.expert_task_fixtures import new_chat, task_user
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 ANSWER = "Your answer"
-ONE = "Your OK on 1 action"
+ONE_NEW = "Your OK on 1 new action"
+ANSWER_AND_ONE_NEW = "Your answer and your OK on 1 new action"
 Q1 = "Question q1?"
 # What the question card sends when the person answers on it.
 CARD_ANSWER = "**Here are my answers:**\n\n> Question q1?\n\nIn May\n\nPlease proceed."
@@ -180,14 +183,14 @@ async def test_a_told_question_an_approval_hid_for_a_while_is_not_told_again(
 
 
 async def test_a_card_parked_while_a_told_question_waits_is_told(user_id):
-    """The card is news, though the question comes first in the email's
+    """The card is news, named as new after the question in the email's
     words; once it is approved, the question the email told is left."""
     chat_id = await _asked_q1(user_id)
 
     parked = await card(user_id, chat_id, 4, "c2")
     prompt = assistant_row(3, "Check on the trip plan.")
     await turn_ends(user_id, chat_id, 2, [prompt, *parked], scheduled=True)
-    assert await emailed(user_id) == [ANSWER]
+    assert await emailed(user_id) == [ANSWER_AND_ONE_NEW]
 
     await approve_in_table(chat_id, "c2")
     await turn_ends(user_id, chat_id, 3, [assistant_row(6, "Again.")], scheduled=True)
@@ -254,7 +257,7 @@ async def test_a_new_question_after_the_person_answered_is_told(user_id):
     await turn_ends(
         user_id, chat_id, 2, [answer, *await card(user_id, chat_id, 4, "c2")]
     )
-    assert await emailed(user_id) == [ONE]
+    assert await emailed(user_id) == [ONE_NEW]
 
     asked = await question(chat_id, 7, "q2")
     await turn_ends(user_id, chat_id, 3, [await approve(chat_id, 6, "c2"), *asked])
