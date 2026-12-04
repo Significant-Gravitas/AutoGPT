@@ -1684,6 +1684,12 @@ class ChatConfig(BaseSettings):
         default=None,
         description="Jev version for the keeper; unset uses ``gate_jev_model``.",
     )
+    task_keeper_llm_timeout_s: float = Field(
+        default=6.0,
+        gt=0,
+        description="Timeout for the keeper's one small-model call per task; "
+        "expiry changes nothing.",
+    )
 
     # Prompt paths for different contexts
     PROMPT_PATHS: dict[str, str] = {

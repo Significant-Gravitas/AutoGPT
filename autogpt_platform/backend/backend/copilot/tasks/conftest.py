@@ -3,7 +3,7 @@
 import pytest
 from pytest_mock import MockerFixture
 
-from backend.copilot.tasks import level2
+from backend.copilot.tasks import level2, level3
 
 
 @pytest.fixture(autouse=True)
@@ -16,3 +16,10 @@ def no_jev_key(mocker: MockerFixture) -> None:
     set the key themselves and stub ``call_jev``.
     """
     mocker.patch.object(level2, "_api_key", "")
+
+
+@pytest.fixture(autouse=True)
+def no_small_model(mocker: MockerFixture) -> None:
+    """The keeper's small model is off unless a test turns it on and stubs
+    the call, so no test chat reaches a provider or the cost log."""
+    mocker.patch.object(level3.config, "task_keeper_llm_enabled", False)

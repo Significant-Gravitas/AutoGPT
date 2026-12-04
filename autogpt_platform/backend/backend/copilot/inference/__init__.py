@@ -2,7 +2,8 @@
 
 The calls that go through this package today are the dream's three phases
 (the sync calls, and the batch path's cost rows), the morning briefing's
-lede, ``consult_teammate`` and the expert style eval's judge. Each builds an
+lede, ``consult_teammate``, the expert style eval's judge and the task
+keeper's words (``tasks/level3.py``). Each builds an
 ``InferenceContext``, makes its call with ``complete.structured_complete``
 inside ``trace.trace``, and records its cost with ``record.record`` (the
 style judge excepted: the eval reports its own spend). The dream's batch

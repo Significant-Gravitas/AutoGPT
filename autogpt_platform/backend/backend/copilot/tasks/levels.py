@@ -16,10 +16,11 @@ import functools
 import logging
 from collections.abc import Sequence
 
+from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
-from backend.copilot.tasks import level2
+from backend.copilot.tasks import level2, level3
 from backend.copilot.tasks.facts import TaskFacts
 from backend.copilot.tasks.level1 import Level1Decision
 from backend.copilot.tasks.packet import PacketLimits, build_packet, build_turn
@@ -35,7 +36,7 @@ logger = logging.getLogger(__name__)
 config = ChatConfig()
 
 # The level that sets a status for each reason it gives.
-_LEVEL_OF_REASON = {"jev_finished": 2, "jev_steps_done": 2}
+_LEVEL_OF_REASON = {"jev_finished": 2, "jev_steps_done": 2, "llm_finished": 3}
 
 
 class LevelsResult(BaseModel):
@@ -87,26 +88,70 @@ async def run_levels(
 ) -> LevelsResult:
     """Levels 2 and 3 on *task*, after level 1 made *decision* (None: nothing
     new happened, so nothing runs)."""
-    if decision is None or decision.status not in OPEN_STATUSES:
+    if decision is None or decision.status == ExpertTaskStatus.CANCELLED:
         return LevelsResult(decision=decision)
-    if focus != task.id or not level2.enabled():
-        return LevelsResult(decision=decision)
-    packet = build_packet(as_decided(task, decision), read.rows, _limits())
-    answers = await level2.check_task(packet)
-    if answers is None:
-        return LevelsResult(decision=decision)
-    outcome = level2.apply(decision, facts, answers, turn_id=turn_id)
-    return LevelsResult(decision=outcome.decision, events=outcome.events)
+    checked = await _with_jev(turn_id, read, task, facts, decision, focus)
+    return await _with_words(turn_id, read, task, facts, checked)
 
 
 def as_decided(task: ExpertTask, decision: Level1Decision) -> ExpertTask:
-    """*task* as level 1 left it, for its packet."""
+    """*task* as the levels so far left it, for its packet."""
     return task.model_copy(
         update={
             "status": decision.status,
             "steps": decision.steps,
             "waiting_on": decision.waiting_on,
         }
+    )
+
+
+async def _with_jev(
+    turn_id: str | None,
+    read: ChatRead,
+    task: ExpertTask,
+    facts: TaskFacts,
+    decision: Level1Decision,
+    focus: str | None,
+) -> level2.Level2Outcome:
+    unchanged = level2.Level2Outcome(decision=decision, events=[])
+    if focus != task.id or decision.status not in OPEN_STATUSES:
+        return unchanged
+    if not level2.enabled():
+        return unchanged
+    packet = build_packet(as_decided(task, decision), read.rows, _limits())
+    answers = await level2.check_task(packet)
+    if answers is None:
+        return unchanged
+    return level2.apply(decision, facts, answers, turn_id=turn_id)
+
+
+async def _with_words(
+    turn_id: str | None,
+    read: ChatRead,
+    task: ExpertTask,
+    facts: TaskFacts,
+    checked: level2.Level2Outcome,
+) -> LevelsResult:
+    result = LevelsResult(decision=checked.decision, events=checked.events)
+    if not level3.enabled():
+        return result
+    needed = level3.words_needed(task, facts, checked.decision, settle=checked.settle)
+    if not needed.any:
+        return result
+    packet = build_packet(as_decided(task, checked.decision), read.rows, _limits())
+    words = await level3.write_words(
+        user_id=task.user_id, task=task, packet=packet, needed=needed
+    )
+    if words is None:
+        return result
+    outcome = level3.apply(
+        task, facts, checked.decision, words, needed, turn_id=turn_id
+    )
+    return LevelsResult(
+        decision=outcome.decision,
+        title=outcome.title,
+        standing=outcome.standing,
+        events=[*checked.events, *outcome.events],
     )
 
 
@@ -125,12 +170,14 @@ def _by_level(event: ExpertTaskEventDraft, level: int) -> ExpertTaskEventDraft:
 def _log_settings() -> None:
     """The keeper's settings, once per process, at its first run."""
     jev = "on" if level2.enabled() else "off"
+    words = "on" if level3.enabled() else "off"
     logger.info(
         f"Task keeper settings: Jev {jev} "
         f"(switch {config.task_keeper_jev_enabled}, "
         f"timeout {config.task_keeper_jev_timeout_s}s, "
         f"floor {config.task_keeper_jev_min_probability}), "
-        f"small model {config.task_keeper_llm_enabled}, "
+        f"small model {words} "
+        f"(timeout {config.task_keeper_llm_timeout_s}s), "
         f"packet {config.task_keeper_packet_max_bytes} bytes, "
         f"step window {config.task_keeper_step_window}, "
         f"messages {config.task_keeper_message_count} "

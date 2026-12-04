@@ -10,8 +10,11 @@ import pytest_asyncio
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from prisma.models import ChatMessage as PrismaChatMessage
 
+from backend.copilot import usage_activation_fixtures
+from backend.copilot.inference.complete import StructuredCompletion
+from backend.copilot.inference.context import InferenceUsage, RouteDecision
 from backend.copilot.model import ChatMessage
-from backend.copilot.tasks import facts, keeper, level2
+from backend.copilot.tasks import facts, keeper, level2, level3
 from backend.copilot.tasks.chat_rows_fixtures import (
     BASE_TIME,
     assistant_row,
@@ -28,6 +31,26 @@ from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 S = ExpertTaskStatus
+usage_snapshot = usage_activation_fixtures.usage_snapshot
+ROUTE = RouteDecision(
+    engine="provider_sync",
+    auth_provider="platform",
+    provider="open_router",
+    model="aux-model",
+    payer="platform_allowance",
+    execution_path="sync_baseline",
+    cost_log_provider="open_router",
+    reason="test",
+)
+
+
+def _words(**words: str) -> StructuredCompletion[level3.KeeperWords]:
+    usage = InferenceUsage(
+        model="aux-model", input_tokens=9, payer="platform_allowance"
+    )
+    return StructuredCompletion[level3.KeeperWords](
+        value=level3.KeeperWords(**words), usage=usage
+    )
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -155,13 +178,52 @@ async def test_with_jev_failing_the_keeper_is_level_1_alone(user_id, jev, mocker
     )
 
 
-async def test_with_level_2_switched_off_jev_is_never_asked(user_id, jev, mocker):
+async def test_with_both_levels_switched_off_neither_runs(user_id, jev, mocker):
     mocker.patch.object(level2.config, "task_keeper_jev_enabled", False)
+    mocker.patch.object(level3.config, "task_keeper_llm_enabled", False)
+    model = mocker.patch.object(level3, "structured_complete")
+    refusal = mocker.patch.object(level3, "platform_spend_refusal")
 
-    _, events = await _kept(user_id, _emails_sent())
+    (_, _, _, standing, _), events = await _kept(user_id, _emails_sent())
 
     jev.assert_not_called()
+    model.assert_not_called()
+    refusal.assert_not_called()
+    assert standing is None
     assert {level for _, level, _ in events} <= {None, 1}
+
+
+async def test_with_both_levels_on_a_task_is_named_kept_and_finished(
+    user_id, jev, mocker
+):
+    mocker.patch.object(level3.config, "task_keeper_llm_enabled", True)
+    mocker.patch.object(level3, "resolve_route", return_value=ROUTE)
+    mocker.patch.object(level3, "platform_spend_refusal", AsyncMock(return_value=None))
+    mocker.patch(
+        "backend.copilot.inference.record.persist_and_record_usage", AsyncMock()
+    )
+    model = mocker.patch.object(level3, "structured_complete")
+    model.return_value = _words(title="Venue emails", standing="Drafts ready")
+    chat_id = await new_chat(user_id)
+    await _save(chat_id, _emails_sent()[:3])
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+    task, _ = await _only_task(chat_id, user_id)
+    assert (task.title, task.standing) == ("Venue emails", "Drafts ready")
+
+    jev.answers["check"] = {
+        "turn": choice("finished", 0.9),
+        "step_2": choice("done", 0.9),
+    }
+    model.return_value = _words(standing="x", result="Emailed all three venues")
+    await _save(chat_id, _emails_sent()[3:])
+    await keep_tasks_after_turn(_turn(user_id, chat_id))
+
+    task, events = await _only_task(chat_id, user_id)
+    assert task.status == S.DONE
+    assert task.result is not None
+    assert task.result.summary == "Emailed all three venues"
+    assert task.title == "Venue emails"
+    assert {e.level for e in events if e.kind == "keeper_decision"} == {2}
 
 
 async def test_jev_judges_only_the_task_the_turn_was_about(user_id, jev):
