@@ -232,8 +232,10 @@ async def _delete_live_schedule(
     try:
         scheduler = get_scheduler_client()
         if owner_id not in live_by_owner:
+            # A paused expert's jobs are listed only with include_paused;
+            # missing one would clear the row and leave the job behind.
             schedules = await scheduler.get_execution_schedules(
-                user_id=owner_id, kind="graph"
+                user_id=owner_id, kind="graph", include_paused=True
             )
             live_by_owner[owner_id] = {s.id for s in schedules}
         if schedule_id not in live_by_owner[owner_id]:
