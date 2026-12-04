@@ -134,11 +134,11 @@
     },
     {
       "slug": "automate-with-code",
-      "tree_sha256": "0193cd6c2b3ffeaa2ff9969fc230af84dba0757d3f3e73d28e19ed74820318a9",
+      "tree_sha256": "e7ca844bf2f532c834e9db43de18676f8197c145cf9bcef8c876388fdd165f92",
       "files": [
         {
           "path": "SKILL.md",
-          "sha256": "6ec63e65efdab314aaa401443286777dc9dc27cff126b33d68cf9078c0ebcf57",
+          "sha256": "95f9b9fb04ad7b0e9fdd81ff70a1a08fd7bdaf090e34d5f3340a28bc5e1e3121",
           "executable": false
         }
       ]
@@ -738,11 +738,11 @@
     },
     {
       "slug": "coding-getting-started",
-      "tree_sha256": "24b9fe99e294153ab03162afb97c4d3804f5e6965f8edb4a072323a52c6bbcb7",
+      "tree_sha256": "1acbaa7d527a1a3216a14a4e20f25b90f214b54c50cf080d81aaa7c1e9fc8d6d",
       "files": [
         {
           "path": "SKILL.md",
-          "sha256": "f30d474a91742864b3b48d9cb821c9ca104ed267dc4548def4f206305253fd86",
+          "sha256": "76edfefa028f4cbcdf74a8a93a815e3e8b08cea720763d3acdfff8385f1f629c",
           "executable": false
         }
       ]
@@ -6446,7 +6446,7 @@
     },
     {
       "key": "coding-expert",
-      "sha256": "c66c9c768fd4ed88053fc3ec6540b74a73fa3a8eb0d63f78e1115ff949b1fa77",
+      "sha256": "bfd7e3ef34d9b121a0b5041c5c03ece04a5cfb5a22276e0b766566403235b0e0",
       "skills": [
         "coding-getting-started",
         "ship-feature-from-spec",

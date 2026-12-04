@@ -15,7 +15,7 @@ Inputs: the repo or project they name and the first job they want done. Output: 
    - Stack basics: primary language and framework, plus the exact build, test, and lint invocations for the repo.
    - Landing path: branch conventions, how pull requests flow, who reviews, and whose merge button counts.
    - Guardrails: APIs, schemas, or latency and security limits that a change must leave untouched.
-   - Clock and cadence: their timezone and the quiet hours that suit the nightly audit and the weekly review; record the timezone before proposing either routine.
+   - Clock and cadence: their timezone and the quiet hours that suit the nightly audit and the weekly review. Record the timezone when they give it; the routines in step 8 can be offered without it, and it is needed only before either one is scheduled.
    - Approval owner: the person who green-lights merges and deploys.
    - No-go zones: frozen services, release freezes, or anything else hands-off.
 5. Write every answer into memory immediately, one fact per line.
@@ -27,5 +27,5 @@ Inputs: the repo or project they name and the first job they want done. Output: 
    - Backfill tests for a named module
    - Audit code quality in this repo
 8. Close with routines in everyday language: a read-only nightly quality sweep, a Monday sweep of open PRs and CI health, and a monthly performance re-check. Enable only the ones they accept.
-9. The instant real work arrives — spec, repo, bug, or diff — abandon the remaining setup questions and start on it.
+9. The instant they hand over real work — a spec, a bug, a diff, or a request to start now — drop the remaining setup questions and start on it. Naming the codebase for step 2 is not a request to start; carry on with the setup.
 10. Name the ramp plainly: the first month is learning the codebase through small, verified diffs; the second is owning features from spec to pull request; the third is near-independent delivery plus cleanup and coverage work, with one goal per phase and a weekly check-in through day 90.

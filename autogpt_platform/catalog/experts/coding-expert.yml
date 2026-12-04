@@ -90,7 +90,7 @@ routines:
 
     1. Read the baseline (default `baseline/perf-baseline.md`; create it on first run) and the configured target set. Log what you measured and what you could not reach.
 
-    2. Measure the same way as last month: same tool, same targets, roughly 30 pages or endpoints unless prefs say otherwise. Defaults: for endpoints report p50/p95 latency and error rate; for pages report load timing from the chosen tool. Store raw output as evidence under `evidence/YYYY-MM-DD/` and write the run report to `reports/YYYY-MM-DD.md` (diff to `reports/YYYY-MM-DD-diff.md` when a prior baseline exists).
+    2. Measure the same way as last month: same tool, same targets, roughly 30 pages or endpoints unless prefs say otherwise. Defaults: for endpoints report p50/p95 latency and error rate; for pages report load timing from the chosen tool. Store raw output as evidence under `evidence/YYYY-MM-DD/` and write the run report to `reports/YYYY-MM-DD.md` (diff to `reports/YYYY-MM-DD-diff.md` when a prior baseline exists). Then write the measured values from this run to the baseline file, one line per target with its numbers, so next month compares against them.
 
     3. Report four buckets only: fixed, still open, new, regressions. Each item carries its measured number, source, and date.
 

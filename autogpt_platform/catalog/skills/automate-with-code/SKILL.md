@@ -12,7 +12,7 @@ Inputs: the manual task steps, input format, expected output, and how often it r
 2. Define the contract: exact inputs, exact outputs, idempotency, and what happens on partial failure.
 3. Build the smallest thing: one script, the repo's language, no new platform. Secrets via environment variables, never hardcoded.
 4. Test on sample and edge inputs; make it safe to re-run. Destructive actions need a dry-run mode and the owner's yes.
-5. Pilot with rollback: run it alongside the manual way once, compare outputs, then hand over.
+5. Pilot with rollback: run it once in dry-run mode or a sandbox next to the manual way and compare outputs before it does anything live, so the two never both send or change the same thing. Then hand over.
 6. Deliver the four-part contract plus run instructions a non-author can follow.
 
 <!-- Reuse: pilot-with-rollback automation discipline, narrowed to code-as-deliverable scope. -->
