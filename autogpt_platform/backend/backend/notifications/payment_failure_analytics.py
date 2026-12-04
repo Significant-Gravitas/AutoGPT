@@ -42,6 +42,8 @@ async def track_renewal_failed(user_id: str, invoice: dict) -> None:
             **plan,
             "amount_cents": invoice.get("amount_due"),
             "currency": invoice.get("currency"),
+            # subscription_cycle for a renewal; anything else is worth a look.
+            "billing_reason": invoice.get("billing_reason"),
             **reason,
         },
         dedup_key=invoice.get("id") or None,

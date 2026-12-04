@@ -405,7 +405,14 @@ async def test_only_conversion_invoice_triggers_trial_confirmation(
 
 
 @pytest.mark.asyncio
-async def test_failed_conversion_charge_hands_its_invoice_to_the_notice(trial):
+@pytest.mark.parametrize("converted", [False, True])
+async def test_failed_conversion_charge_hands_its_invoice_to_the_notice(
+    trial, converted
+):
+    """Once the trial has converted, a failed charge is a paid plan's renewal.
+    It is left to the renewal email and its own event, renewal_failed."""
+    if converted:
+        trial = trial.model_copy(update={"converted_at": datetime.now(UTC)})
     subscription = {
         "id": "sub_1",
         "customer": "cus_1",
@@ -436,10 +443,13 @@ async def test_failed_conversion_charge_hands_its_invoice_to_the_notice(trial):
         ),
         patch.object(notices, "notify_trial", AsyncMock()) as notify,
     ):
-        assert await notices.on_trial_invoice(invoice, paid=False)
-    notify.assert_awaited_once_with(
-        subscription, "payment_failed", failed_invoice=invoice
-    )
+        assert await notices.on_trial_invoice(invoice, paid=False) is not converted
+    if converted:
+        notify.assert_not_awaited()
+    else:
+        notify.assert_awaited_once_with(
+            subscription, "payment_failed", failed_invoice=invoice
+        )
 
 
 _TRIAL_PROPERTIES = (

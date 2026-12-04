@@ -135,7 +135,7 @@ async def _run(coro_factory, user, claim=True, audience_ok=True):
             "audience": started[5],
             "claim": started[3],
             "ended": started[7],
-            "payment_failed": started[8],
+            "renewal_failed": started[8],
         }
     finally:
         for p in patches:
@@ -239,9 +239,9 @@ async def test_only_the_first_failed_charge_tells_posthog(
     else:
         assert calls["notify"].await_args.args[0].type is sends
     if attempt_count == 1:
-        calls["payment_failed"].assert_awaited_once_with("user-1", invoice)
+        calls["renewal_failed"].assert_awaited_once_with("user-1", invoice)
     else:
-        calls["payment_failed"].assert_not_awaited()
+        calls["renewal_failed"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -261,7 +261,7 @@ async def test_a_replayed_webhook_does_not_send_twice(next_payment_attempt):
             claim=False,
         )
     calls["notify"].assert_not_awaited()
-    calls["payment_failed"].assert_not_awaited()
+    calls["renewal_failed"].assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -495,7 +495,11 @@ async def test_the_payment_failed_email_still_sends_for_a_real_invoice():
 
 
 @pytest.mark.asyncio
-async def test_a_failed_publish_gives_the_claim_back():
+@pytest.mark.parametrize(
+    "next_payment_attempt, claim_key",
+    [(1789200000, "payment_failed:in_1"), (None, "final_notice:in_1")],
+)
+async def test_a_failed_publish_gives_the_claim_back(next_payment_attempt, claim_key):
     """The claim is taken before the send so a Stripe replay cannot
     double-send. If the send then fails and the key stays spent, every retry is
     deduped away and the customer never learns their payment failed — the same
@@ -521,15 +525,22 @@ async def test_a_failed_publish_gives_the_claim_back():
         "backend.notifications.lifecycle.release_claim", AsyncMock()
     ) as released, patch(
         "backend.notifications.lifecycle.track_renewal_failed", AsyncMock()
-    ) as payment_failed:
+    ) as renewal_failed, patch(
+        "backend.notifications.lifecycle.stripe_call",
+        AsyncMock(return_value={"status": "unpaid"}),
+    ):
         # Raises so the webhook dispatcher releases its own event claim and
         # returns 5xx, which is what makes Stripe retry at all.
         with pytest.raises(RuntimeError):
-            await lifecycle.on_payment_failed(_invoice())
+            await lifecycle.on_payment_failed(
+                _invoice(
+                    subscription="sub_1", next_payment_attempt=next_payment_attempt
+                )
+            )
 
-    released.assert_awaited_once_with("payment_failed:in_1")
+    released.assert_awaited_once_with(claim_key)
     # Stripe's retry sends the event along with the email.
-    payment_failed.assert_not_awaited()
+    renewal_failed.assert_not_awaited()
 
 
 @pytest.mark.asyncio

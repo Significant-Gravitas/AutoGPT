@@ -36,6 +36,7 @@ def _invoice(api_shape: str) -> dict:
     version puts it."""
     invoice = {
         "id": "in_1",
+        "billing_reason": "subscription_cycle",
         "amount_due": 250000,
         "currency": "usd",
         "payment_intent": "pi_1",
@@ -96,6 +97,7 @@ async def test_a_failed_renewal_says_which_plan_and_why(stripe_reads, api_shape)
             "billing_cycle": "yearly",
             "amount_cents": 250000,
             "currency": "usd",
+            "billing_reason": "subscription_cycle",
             **_REASON,
         },
         dedup_key="in_1",
@@ -118,7 +120,11 @@ async def test_the_event_goes_out_when_stripe_cannot_be_read(stripe_reads, caplo
             "user-1", _invoice("legacy")
         )
 
-    assert track.call_args.args[2] == {"amount_cents": 250000, "currency": "usd"}
+    assert track.call_args.args[2] == {
+        "amount_cents": 250000,
+        "currency": "usd",
+        "billing_reason": "subscription_cycle",
+    }
     assert "Could not read the plan invoice in_1 renews" in caplog.text
     assert "Could not read why invoice in_1 failed" in caplog.text
 

@@ -139,6 +139,7 @@ def test_a_declined_renewal_tells_posthog_why(
             "billing_cycle": "monthly",
             "amount_cents": 32000,
             "currency": "usd",
+            "billing_reason": "subscription_cycle",
             "failure_reason": "generic_decline",
             "failure_code": "card_declined",
             "decline_code": "generic_decline",
