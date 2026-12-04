@@ -13,7 +13,8 @@ email for the same thing. The keeper links an approval to its task when the
 turn that parked it ends, after the alert was raised, so
 ``sync_chat_review_alert`` re-derives a chat's alert afterwards without ever
 raising it anew, and says to hold it back while the keeper may still link one
-of its approvals.
+of its approvals: a card parked lately that no task has, in a chat whose
+keeper gives cards to tasks, in a row the keeper has not read yet.
 """
 
 import logging
@@ -21,14 +22,15 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 from prisma.enums import AlertCause, ReviewStatus
-from prisma.models import PendingHumanReview
+from prisma.models import ChatMessage, PendingHumanReview
 from prisma.types import PendingHumanReviewWhereInput
 from pydantic import BaseModel, ValidationError
 
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.copilot.tasks.gating import tasks_enabled
+from backend.copilot.tasks.start import works_for_another_chat
 from backend.data import alerts as alerts_db
-from backend.data.db_accessors import expert_tasks_db
+from backend.data.db_accessors import chat_db, expert_tasks_db
 from backend.data.expert_task_models import ExpertTask
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
@@ -39,7 +41,9 @@ logger = TruncatedLogger(logging.getLogger(__name__), prefix="[ReviewAlerts]")
 # With tasks on, a card the gate parked is the keeper's to give to a task at
 # the end of the turn that parked it, which can run on well past the alert's
 # debounce. Until a task has it, or for this long after it parked, the chat's
-# alert is held back rather than told; one no task takes by then is told.
+# alert is held back rather than told; one no task takes by then is told, and
+# so is one in a chat whose keeper gives cards to no task, or one in a row the
+# keeper has already read past.
 KEEPER_LINK_HOLD = timedelta(hours=1)
 
 
@@ -103,9 +107,9 @@ async def sync_chat_review_alert(user_id: str, session_id: str) -> bool:
     emails again because of this. Nothing when the chat has no live alert.
 
     True while the alert is to be held back, neither told nor resolved: with
-    tasks on, one of its approvals is a card parked within
-    ``KEEPER_LINK_HOLD`` that no task has yet, so the keeper may still give it
-    to a task. For the task keeper right after it links approvals to a task,
+    tasks on, the keeper may still give one of its approvals to a task (see
+    ``_keeper_may_link``). For the task keeper right after it links approvals
+    to a task,
     and for the alert engine and the Briefing right before they tell the
     person. Never raises: a failure answers False, as before tasks."""
     cause_key = _chat_cause_key(session_id)
@@ -120,7 +124,9 @@ async def sync_chat_review_alert(user_id: str, session_id: str) -> bool:
         await alerts_db.refresh_alert_condition_data(
             user_id, cause_key, _chat_cause(session_id, waiting).model_dump(mode="json")
         )
-        return linked is not None and _keeper_may_link(linked)
+        return linked is not None and await _keeper_may_link(
+            user_id, session_id, linked
+        )
     except Exception:
         logger.warning(
             f"Could not re-derive the review alert for user {user_id} chat "
@@ -207,16 +213,67 @@ def _untold(task: ExpertTask | None) -> bool:
     return task is None or not task.is_open
 
 
-def _keeper_may_link(
+async def _keeper_may_link(
+    user_id: str,
+    session_id: str,
     linked: list[tuple[PendingHumanReview, ExpertTask | None]],
 ) -> bool:
-    """Whether one approval is a card the gate parked for a call within
-    ``KEEPER_LINK_HOLD`` that no task has yet."""
+    """Whether the keeper may still give one of the chat's approvals to a
+    task: a card the gate parked for a call within ``KEEPER_LINK_HOLD`` that
+    no task has yet, in a chat whose keeper gives cards to tasks, in a row
+    the keeper has not read yet."""
+    calls = _calls_no_task_has(linked)
+    if not calls or not await _keeper_gives_cards_to_tasks(user_id, session_id):
+        return False
+    read_up_to = await expert_tasks_db().chat_task_watermark(session_id, user_id)
+    for call_id in calls:
+        if not await _read_past(session_id, call_id, read_up_to):
+            return True
+    return False
+
+
+def _calls_no_task_has(
+    linked: list[tuple[PendingHumanReview, ExpertTask | None]],
+) -> list[str]:
+    """The parked calls of the cards parked within ``KEEPER_LINK_HOLD`` that
+    no task has."""
     parked_since = datetime.now(UTC) - KEEPER_LINK_HOLD
-    return any(
-        task is None and _tool_call_id(review) and review.createdAt > parked_since
+    return [
+        call_id
         for review, task in linked
+        if task is None
+        and review.createdAt > parked_since
+        and (call_id := _tool_call_id(review))
+    ]
+
+
+async def _keeper_gives_cards_to_tasks(user_id: str, session_id: str) -> bool:
+    """Whether the chat's keeper gives a new card to a task: the chat is the
+    user's and not archived, and it starts its own tasks or already has an
+    open one. A thread that works for another chat starts none: that chat
+    keeps the task."""
+    session = await chat_db().get_chat_session_metadata(session_id)
+    if session is None or session.user_id != user_id:
+        return False
+    if session.archived_at is not None:
+        return False
+    if not works_for_another_chat(session):
+        return True
+    open_tasks = await expert_tasks_db().list_chat_tasks(
+        session_id, user_id, open_only=True
     )
+    return bool(open_tasks)
+
+
+async def _read_past(session_id: str, call_id: str, read_up_to: int) -> bool:
+    """Whether the keeper has read the chat past the card's row: no later
+    run reads that row again."""
+    if read_up_to <= 0:
+        return False
+    row = await ChatMessage.prisma().find_first(
+        where={"sessionId": session_id, "toolCallId": call_id, "role": "tool"}
+    )
+    return row is not None and row.sequence <= read_up_to
 
 
 class _ReviewCall(BaseModel):

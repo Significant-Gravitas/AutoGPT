@@ -67,7 +67,7 @@ async def open_chat_tasks(
     if open_tasks:
         await _link_signals(open_tasks[-1], here)
         return list(open_tasks)
-    if _works_for_another_chat(read.session):
+    if works_for_another_chat(read.session):
         return []
     task = await _create_task(read, here, turn_id=turn_id)
     await _link_signals(task, here)
@@ -112,6 +112,15 @@ async def first_typed_row(session_id: str, user_id: str) -> ChatMessage | None:
     if page is None:
         return None
     return next((row for row in page.messages if is_typed_by_customer(row)), None)
+
+
+def works_for_another_chat(session: ChatSessionInfo) -> bool:
+    """A delegated thread or a subtask: the chat that started it keeps the
+    task, so nothing here starts one. A handed-over chat owns its work."""
+    metadata = session.metadata
+    return bool(
+        metadata.delegated_by_session_id and not metadata.handed_off_from_expert_id
+    )
 
 
 async def _create_task(
@@ -177,12 +186,3 @@ async def _link_signals(task: ExpertTask, signals: Sequence[TaskSignal]) -> None
                 f"Task {task.id[:8]}: {signal.link.kind} link already belongs "
                 "to another task"
             )
-
-
-def _works_for_another_chat(session: ChatSessionInfo) -> bool:
-    """A delegated thread or a subtask: the chat that started it keeps the
-    task, so nothing here starts one. A handed-over chat owns its work."""
-    metadata = session.metadata
-    return bool(
-        metadata.delegated_by_session_id and not metadata.handed_off_from_expert_id
-    )

@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from prisma.enums import AlertConditionStatus, ExpertTaskStatus
-from prisma.models import AlertCondition, PendingHumanReview
+from prisma.models import AlertCondition, ChatMessage, ChatSession, PendingHumanReview
 
 from backend.data import alerts as alerts_data
 from backend.data import expert_tasks
@@ -335,3 +335,80 @@ async def test_with_tasks_off_a_new_card_is_told_after_the_debounce_as_before(
     await _raised_minutes_ago(user_id, chat, 11)
 
     assert await _flush(user_id, tasks_on=False) is not None
+
+
+async def _chat_starting_no_task(user_id: str, kind: str) -> str:
+    """A chat whose keeper gives no card to a task: a thread that works for
+    another chat (that chat keeps the task) or an archived chat."""
+    if kind == "archived":
+        row = await ChatSession.prisma().create(
+            data={"userId": user_id, "archivedAt": datetime.now(UTC)}
+        )
+    else:
+        row = await ChatSession.prisma().create(
+            data={
+                "userId": user_id,
+                "metadata": SafeJson(
+                    {"delegated_by_session_id": await new_chat(user_id)}
+                ),
+            }
+        )
+    return row.id
+
+
+async def _card_waiting(user_id: str, chat: str, call_id: str, minutes: int) -> None:
+    review = await _waiting_review(user_id, chat, call_id)
+    with _tasks(on=True):
+        await review_alerts.sync_awaiting_review(user_id, chat_session_id=chat)
+    await _raised_minutes_ago(user_id, chat, minutes)
+    await _parked_minutes_ago(review, minutes)
+
+
+@pytest.mark.parametrize("kind", ["delegated thread", "archived"])
+async def test_a_card_no_keeper_gives_a_task_is_told_after_the_debounce(user_id, kind):
+    """Nothing would ever give the card to a task, so holding it would only
+    delay the alert: it is told after the debounce, as with tasks off."""
+    chat = await _chat_starting_no_task(user_id, kind)
+    await _card_waiting(user_id, chat, "call-1", minutes=11)
+
+    built = await _flush(user_id)
+
+    assert built is not None and len(built.condition_ids) == 1
+
+
+async def test_a_card_in_a_delegated_thread_with_its_own_task_waits_for_the_keeper(
+    user_id,
+):
+    """A thread tracked as a task gives its cards to that task."""
+    chat = await _chat_starting_no_task(user_id, "delegated thread")
+    await expert_tasks.create_expert_task(
+        task_draft(user_id, chat, origin_ref="tracked:1")
+    )
+    await _card_waiting(user_id, chat, "call-1", minutes=11)
+
+    assert await _flush(user_id) is None
+
+
+@pytest.mark.parametrize("read_up_to, told", [(4, True), (3, False)])
+async def test_a_card_the_keeper_read_past_without_a_task_is_told(
+    user_id, read_up_to, told
+):
+    """No later keeper run reads a row it has read past, so a card left
+    without a task there is the alert's to tell; one it has not read yet
+    waits for it."""
+    chat = await new_chat(user_id)
+    await ChatMessage.prisma().create(
+        data={
+            "sessionId": chat,
+            "role": "tool",
+            "toolCallId": "call-1",
+            "content": "{}",
+            "sequence": 4,
+        }
+    )
+    await expert_tasks.create_expert_task(
+        task_draft(user_id, chat, origin_ref="call-0", last_sequence=read_up_to)
+    )
+    await _card_waiting(user_id, chat, "call-1", minutes=11)
+
+    assert (await _flush(user_id) is not None) is told
