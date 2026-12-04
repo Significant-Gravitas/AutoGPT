@@ -17,7 +17,7 @@ from .card_copy import idea_ask
 from .cards import compose_cards
 from .models import HomeFeed, HomeIdea, TaskExpert, TaskView
 from .team import compose_team, summarize
-from .views import ViewInputs, expert_of, task_view
+from .views import ViewInputs, task_view
 
 FINISHED_SHOWN = 20
 OTHER_IDEAS = 3
@@ -62,7 +62,8 @@ def to_ideas(
             ask=idea_ask(task.title),
             why=task.why,
             icon=task.icon,
-            expert=expert_of(task.expert_id, experts),
+            # An idea's Expert may have left the team: then Otto offers it.
+            expert=experts.get(task.expert_id) if task.expert_id else None,
             expert_template_id=task.expert_template_id,
         )
         for task in suggested

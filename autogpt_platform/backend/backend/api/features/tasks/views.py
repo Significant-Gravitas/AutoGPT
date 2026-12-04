@@ -111,7 +111,11 @@ def is_skipped(task: ExpertTask) -> bool:
 def expert_of(
     expert_id: str | None, experts: dict[str, TaskExpert]
 ) -> TaskExpert | None:
-    return experts.get(expert_id) if expert_id else None
+    """Who does the task; None is Otto. An Expert whose details did not load
+    keeps their id with no name: never Otto."""
+    if expert_id is None:
+        return None
+    return experts.get(expert_id) or TaskExpert(id=expert_id, name="", role="")
 
 
 def waiting_review(

@@ -4,8 +4,9 @@ the order they come in.
 One card per ask. Approvals of the same kind from the same park of one task
 are one card with parts, never across tasks (``approval_group_key``). Order:
 cards that need the customer, the one holding up the most other waiting items
-first, then the oldest; then new results, newest first; skipped cards last,
-still shown and marked. A task whose chat runs a turn asks nothing: it works.
+first, then the oldest; skipped ones behind the rest of those, still shown and
+marked (they still need the customer); then new results, newest first. A task
+whose chat runs a turn asks nothing: it works.
 """
 
 import hashlib
@@ -65,6 +66,9 @@ def _needs_cards(
         )
     elif not cards and task.waiting_on == SIGN_IN:
         cards.append(_card("setup", view, card_copy.SETUP_ASK, _waiting_since(task)))
+    elif not cards and (pause := card_copy.pause_ask(task.waiting_on)):
+        since = _waiting_since(task)
+        cards.append(_card("question", view, pause, since, why_now=card_copy.PAUSE_WHY))
     elif not cards:
         ask = card_copy.waiting_ask(task.waiting_on)
         cards.append(_card("question", view, ask, _waiting_since(task)))
@@ -166,11 +170,11 @@ def _in_order(
 ) -> list[HomeTaskCard]:
     ranked = sorted(needs, key=lambda card: (-card.holds, card.created_at))
     newest = sorted(results, key=lambda card: card.created_at, reverse=True)
+    # Only an open task can be skipped, so a result never is.
     return [
         *(card for card in ranked if not card.skipped),
-        *(card for card in newest if not card.skipped),
         *(card for card in ranked if card.skipped),
-        *(card for card in newest if card.skipped),
+        *newest,
     ]
 
 

@@ -5,7 +5,8 @@ from pydantic import BaseModel
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.tasks.approvals import result_line
-from backend.copilot.tasks.level1 import QUESTION
+from backend.copilot.tasks.level1 import PAUSED, QUESTION
+from backend.copilot.turn_pause import PauseReason, TurnPause
 from backend.data.expert_task_models import ExpertTask
 
 from .models import ApprovalPart, HomeCardKind, TaskView
@@ -16,6 +17,28 @@ WHY_NOW: dict[HomeCardKind, str] = {
     "question": "I can't go on until you answer.",
     "setup": "I'm waiting on it to go on.",
     "stuck": "Nothing more runs until it's sorted.",
+}
+PAUSE_WHY = "Nothing more runs until you pick it up."
+_PAUSED_FOR: dict[PauseReason, str] = {
+    "daily": "I paused to stay within today's budget.",
+    "weekly": "I paused to stay within this week's budget.",
+    "trial": "I paused because the trial allowance is used up.",
+    "task": "I paused because this task reached its size limit.",
+    "steps": "I paused to check in after a long run.",
+}
+# A paused task waits on its pause marker's words (or level 1's own line).
+_PAUSE_ASKS: dict[str, str] = {
+    PAUSED: "I paused. Want me to carry on?",
+    **{
+        TurnPause(reason=reason, started=False).summary: (
+            "I haven't started yet. Want me to try again?"
+        )
+        for reason in _PAUSED_FOR
+    },
+    **{
+        TurnPause(reason=reason).summary: f"{line} Want me to carry on?"
+        for reason, line in _PAUSED_FOR.items()
+    },
 }
 # A title starting with one of these is not something to do ("A digest of...").
 _NOT_VERBS = frozenset(
@@ -46,6 +69,12 @@ def waiting_ask(waiting_on: str | None) -> str:
     if waiting_on.startswith("Can't confirm"):
         return f"I {waiting_on[0].lower()}{waiting_on[1:]}"
     return waiting_on
+
+
+def pause_ask(waiting_on: str | None) -> str | None:
+    """What a task paused for budget or a long run asks; None when it is not
+    paused."""
+    return _PAUSE_ASKS.get(waiting_on or "")
 
 
 def review_headline(review: PendingHumanReviewModel) -> CardHeadline:
