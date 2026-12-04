@@ -62,7 +62,8 @@ async def sync_awaiting_review(
         where["status"] = ReviewStatus.WAITING
         waiting = await PendingHumanReview.prisma().find_many(
             where=where,
-            order={"createdAt": "asc"},
+            # nodeExecId breaks ties, so parallel syncs agree on the newest.
+            order=[{"createdAt": "asc"}, {"nodeExecId": "asc"}],
         )
         if not waiting:
             await alerts_db.resolve_alert_condition(user_id, cause_key)
