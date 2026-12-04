@@ -254,11 +254,12 @@ def assert_safe_pin_name(name: str) -> None:
     tokens = _tokenise_bounded(name[pos:])
     if tokens is None:
         return  # not a valid dynamic path; stored/handled as a raw scalar key
+    padding = _PaddingBudget()
     for d, ident in tokens:
         if d == OBJC_SPLIT and not is_safe_object_attribute(ident):
             raise ValueError(f"unsafe object attribute in pin name {name!r}")
         if d == LIST_SPLIT:
-            _parse_list_index(ident)
+            padding.spend(_parse_list_index(ident) + 1)
 
 
 def _next_delim(s: str) -> tuple[str | None, int]:
@@ -458,11 +459,33 @@ def _assign(
     return value  # unreachable
 
 
+def _parse_input_paths(
+    data: dict[str, Any]
+) -> dict[str, tuple[str, list[tuple[str, str]]]]:
+    """Require dynamic pins to agree on the container at each shared path."""
+    paths = {}
+    kinds: dict[tuple[str | int, ...], str] = {}
+    for key in data:
+        parsed = parse_dynamic_field(key)
+        if parsed is None or not parsed[1]:
+            continue
+        base, tokens = parsed
+        path: tuple[str | int, ...] = (base,)
+        for delim, ident in tokens:
+            if kinds.setdefault(path, delim) != delim:
+                raise ValueError(
+                    f"conflicting container kinds for dynamic pins on {base!r}"
+                )
+            path += (_parse_list_index(ident) if delim == LIST_SPLIT else ident,)
+        paths[key] = parsed
+    return paths
+
+
 def merge_execution_input(data: dict[str, Any]) -> dict[str, Any]:
     """
     Reconstruct nested objects from a *flattened* dict of key → value.
 
-    Raises ValueError on an unsafe or oversized dynamic path.
+    Raises ValueError on conflicting container kinds or an unsafe or oversized path.
 
     Args:
         data: Dictionary with potentially flattened dynamic field keys
@@ -473,9 +496,10 @@ def merge_execution_input(data: dict[str, Any]) -> dict[str, Any]:
     merged: dict[str, Any] = {}
     padding = _PaddingBudget()
 
+    paths = _parse_input_paths(data)
     for key, value in data.items():
-        parsed = parse_dynamic_field(key)
-        if parsed is None or not parsed[1]:
+        parsed = paths.get(key)
+        if parsed is None:
             # A plain key, or an invalid one kept as a scalar under the raw name
             merged[key] = value
             continue

@@ -347,15 +347,13 @@ def test_merge_execution_input():
     assert items1[0]["value"] == "another_value"  # type: ignore
 
     # Test case 5: Mixed delimiter types in different orders
-    # the last one should replace the type
     data = {
         "mixed_$_0_#_key_@_attr": "value1",  # List -> Dict -> Object
         "mixed_#_key_$_0_@_attr": "value2",  # Dict -> List -> Object
         "mixed_@_attr_$_0_#_key": "value3",  # Object -> List -> Dict
     }
-    result = merge_execution_input(data)
-    assert "mixed" in result
-    assert result["mixed"].attr[0]["key"] == "value3"
+    with pytest.raises(ValueError, match="conflicting container kinds"):
+        merge_execution_input(data)
 
 
 @pytest.mark.asyncio

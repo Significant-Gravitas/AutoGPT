@@ -1,3 +1,4 @@
+from itertools import permutations
 from typing import Any
 
 import pytest
@@ -166,6 +167,37 @@ def test_merge_execution_input_padding_budget_fits_one_maximal_index():
 def test_merge_execution_input_caps_total_list_padding(data: dict[str, Any]):
     with pytest.raises(ValueError, match="padding exceeds"):
         merge_execution_input(data)
+
+
+@pytest.mark.parametrize(
+    "pins",
+    [
+        {"v_@_a": 1, "v_#_b": 2},
+        {"v_$_0": 1, "v_#_b": 2},
+        {"v_$_0": 1, "v_@_b": 2},
+        {"v_$_0_@_a": 1, "v_$_00_#_b": 2, "v_$_1_$_0": 3},
+    ],
+)
+def test_mixed_container_kinds_conflict_in_every_order(pins: dict[str, int]):
+    for order in permutations(pins.items()):
+        with pytest.raises(ValueError, match="conflicting container kinds"):
+            merge_execution_input(dict(order))
+
+
+@pytest.mark.parametrize(
+    "over_budget",
+    [f"v_$_0_#_items_$_{MAX_DYNAMIC_LIST_INDEX}", "v_$_1000_$_10000"],
+)
+def test_save_and_merge_agree_on_nested_list_padding(over_budget: str):
+    for inner in (MAX_DYNAMIC_LIST_INDEX - 2, MAX_DYNAMIC_LIST_INDEX - 1):
+        pin = f"v_$_0_#_items_$_{inner}"
+        assert_safe_pin_name(pin)
+        assert merge_execution_input({pin: 1})["v"][0]["items"][inner] == 1
+
+    with pytest.raises(ValueError, match="padding exceeds"):
+        merge_execution_input({over_budget: None})
+    with pytest.raises(ValueError, match="padding exceeds"):
+        assert_safe_pin_name(over_budget)
 
 
 def test_parse_execution_output_reads_instance_data_only():
