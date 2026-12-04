@@ -1,0 +1,486 @@
+# Release Runbook
+
+> How the Local PC executor (`autogpt-shim`) is released, and what to do
+> when a release's build goes wrong.
+>
+> The executor has no releases of its own. Its downloads, which run on a
+> computer with no Python, are attached to every platform release
+> (`autogpt-platform-beta-v<version>`) by
+> `.github/workflows/local-executor-release.yml`, built from
+> `local_executor/` at that release's commit. The platform's install
+> scripts take them from the newest release. (The package was developed
+> in `Significant-Gravitas/autogpt-local-executor`; nothing is released
+> from there.) The package is not published to PyPI.
+
+---
+
+## What a release holds
+
+One archive for each OS and processor, and `autogpt-shim-SHA256SUMS` with
+each archive's SHA-256:
+
+| File | For |
+|---|---|
+| `autogpt-shim-linux-x86_64.tar.gz` | Linux on Intel and AMD processors (glibc 2.28 or later: Debian 10, Ubuntu 18.10, RHEL 8) |
+| `autogpt-shim-linux-aarch64.tar.gz` | Linux on ARM (the same) |
+| `autogpt-shim-macos-arm64.tar.gz` | Macs with Apple silicon |
+| `autogpt-shim-macos-x86_64.tar.gz` | Macs with Intel processors |
+| `autogpt-shim-windows-x86_64.zip` | Windows |
+| `autogpt-shim-SHA256SUMS` | The five archives' SHA-256, as `sha256sum` writes them |
+
+The names are the same in every release, with no version in them, so the
+newest release's files are always at
+`https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/<file>`,
+and a named release's at `.../releases/download/<tag>/<file>`. A platform
+release has other things on its page, which is why each name begins with
+`autogpt-shim-`.
+
+Each archive holds one folder, `autogpt-shim/`: the program
+(`autogpt-shim`, `autogpt-shim.exe` on Windows), an `_internal` folder
+with the packages it needs, a Python to run them and cua-driver, which
+computer use runs, and the licences of everything inside. A download is
+33 to 43 MB, about half of it the driver.
+
+A release's build records the release's tag, and says it after its
+version:
+
+```console
+$ autogpt-shim --version
+autogpt-shim 0.0.1.dev0 (autogpt-platform-beta-v0.12.2)
+```
+
+`pyproject.toml`'s version does not move with the weekly release, so the
+tag is what tells one release's build from the next. `autogpt-shim doctor`
+gives the same in its first line. The tag is for people to read: it is not
+sent to the platform, and no check compares it. A build that is for no
+release (CI's, or one you make yourself) says its version alone.
+
+The driver is the one the package's `computer-use` extra pins
+(`packaging/standalone/driver.in`), and only its programs: they go in as
+their maker built and signed them. Computer use is still off until a
+person turns it on ([COMPUTER_USE.md](COMPUTER_USE.md)). On Linux the
+driver needs more than the shim does: glibc 2.31 or later (Debian 11,
+Ubuntu 20.04, RHEL 9) and the X11 libraries a desktop has. On an older
+system the shim's file and command work runs, without computer use.
+
+What is not inside:
+
+- **A publisher's signature of ours.** The macOS builds are signed ad hoc, which
+  Apple silicon needs to run a program at all, and the Windows build is
+  not signed. A file fetched by a script (`curl`, PowerShell) runs as it
+  is. One downloaded with a browser is held back by macOS Gatekeeper and
+  Windows SmartScreen until the builds are signed
+  ([Signing](#signing-not-set-up-yet) below).
+
+The Windows download also holds the tray program, `autogpt-tray.exe`: a
+windowed program, where `autogpt-shim.exe` is a console one, in the same
+folder and on the same Python. The check below starts it on the build
+machine, reads what it shows, and has it quit, and fails if a console
+window appears meanwhile. Whether its icon and menu look right is for a
+person at a Windows desktop to see: no build machine has one.
+
+`scripts/build_standalone.py` makes a build and
+`scripts/check_standalone.py` proves one
+([Building a download yourself](#building-a-download-yourself)). Every
+pull request that changes the companion builds all five and runs each
+(`.github/workflows/local-executor-ci.yml`, the `standalone` jobs), so a
+release builds nothing that wasn't already built and run.
+
+---
+
+## Before a release reaches a deployment
+
+The downloads are no use on a deployment whose database lacks the
+executor's sign-in app: `autogpt-shim auth` is refused there. Before the
+first platform release that carries the downloads goes to a deployment, and
+after anything that changes the app's definition
+(`backend/api/features/local_executor/oauth_app.py`), an administrator opens
+**Admin › OAuth Apps** on that deployment and checks that the **Local PC
+sign-in** card says **Ready**. If it says **Not registered**, its button
+registers the app, owned by the account that presses it: use one that will
+stay. See
+[OAUTH_FLOW.md → Operator setup](OAUTH_FLOW.md#operator-setup-per-environment).
+
+## What happens at a release
+
+Nothing has to be done for the executor. Publishing a platform release
+starts `local-executor-release.yml`, which runs four kinds of job, one
+after the other:
+
+- `check the release` — goes on only for a platform release, one whose
+  tag starts with `autogpt-platform-`. This repository publishes other
+  releases too (the rolling `preview-seed-fixture`); for those every job
+  is skipped, which is not a failure.
+- `build` — builds each download from what
+  `packaging/standalone/requirements.txt` and `driver.txt` pin by hash,
+  with the release's tag recorded in it, runs it (the Linux ones also in
+  container images with no Python), and gives its SHA-256.
+- `attach the downloads to the release` — holds the archives to the
+  hashes the build jobs gave, then attaches the five archives and, last,
+  `autogpt-shim-SHA256SUMS` (`scripts/attach_release_downloads.py`). It
+  changes nothing else of the release: not its title, its notes, or
+  whether it is the latest.
+- `install from the release (<runner>)` — on Linux, macOS and Windows,
+  runs the setup card's command with the release named
+  (`AUTOGPT_SHIM_INSTALL_RELEASE`). The scripts download the build from
+  GitHub, check it and install it; then `autogpt-shim --version` and
+  `autogpt-shim doctor` are run from the install, and it is removed. This
+  is where the download from GitHub is proved: a pull request has no
+  release to download from.
+
+Watch it at
+`https://github.com/Significant-Gravitas/AutoGPT/actions/workflows/local-executor-release.yml`.
+The builds take a few minutes.
+
+There is no approval step and no environment. Whoever may publish a
+platform release deploys production by doing so, and the executor's
+downloads go out under that same decision. The build is the one every
+pull request already ran.
+
+### How the downloads reach people
+
+The platform's Local PC setup card gives one command, which runs
+`install.sh` or `install.ps1` from
+`autogpt_platform/frontend/public/local-pc/`. Each script:
+
+1. downloads `autogpt-shim-SHA256SUMS` from the newest release
+   (`releases/latest/download/`), or from the release
+   `AUTOGPT_SHIM_INSTALL_RELEASE` names;
+2. downloads the archive for the computer from the same release, unless
+   the build that list names is installed already;
+3. holds the archive to its line in the list, unpacks it, runs it once,
+   and puts it in place.
+
+The scripts carry no version and no checksum of their own, so nothing in
+the platform has to change for a release to reach people. A fork that
+makes its own releases changes one line in each script (`SHIM_RELEASES`,
+`$ShimReleases`).
+
+### In the minutes before the downloads arrive
+
+From the moment a platform release is published until its run has
+attached `autogpt-shim-SHA256SUMS`, GitHub's `latest` names a release
+that has no downloads yet. A person who runs the setup card's command
+then is told so, and nothing is installed or changed:
+
+```text
+AutoGPT Local PC install failed: the newest AutoGPT release has no Local PC executor download yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly. If it goes on saying this, that release was made before the executor came with releases: install with pipx instead (https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx).
+```
+
+An install that is already there is not touched by a release: nothing
+updates until its owner runs the command again.
+
+The list is attached last, so a release that has it has every archive.
+One request can still fall before a new release and the next after it,
+giving the script one release's list and the next one's archive. The
+archive then fails its checksum, the script reads the list once more, and
+installs the archive if it matches now. If it still doesn't, nothing is
+installed and the script says so.
+
+While a release is without downloads, a person can install the release
+before it by naming it:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_RELEASE=autogpt-platform-beta-v<version> sh
+```
+
+```powershell
+$env:AUTOGPT_SHIM_INSTALL_RELEASE = 'autogpt-platform-beta-v<version>'; irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
+```
+
+---
+
+## When the build for a release fails
+
+The run is red, the release has no `autogpt-shim-SHA256SUMS`, and for as
+long as it is the newest release the setup card's command answers that
+the downloads have not arrived. Installs that exist keep working. The
+platform's own deploy is another workflow and is not held up.
+
+- **A fault that passes** (a runner, the network, GitHub): run the
+  failed jobs again from the run's page. Attaching is safe to repeat:
+  archives that a run left without the list are replaced, and a release
+  that has the list is left as it is.
+- **A build that needs a fix:** fix it in a pull request to `dev`, whose
+  `standalone` jobs run the same build. Once it is merged, attach to the
+  release by hand from the fixed branch (next section). Those downloads
+  are built from that branch and not from the release's own commit, and
+  still say the release's tag.
+- **`install from the release` fails:** the downloads are on the release
+  by then, and the setup card's command installs them. Read the job's
+  log. If the build is at fault, take the list off the release, which
+  puts the release back to "no downloads yet" for everyone, and attach
+  again from a fixed branch:
+
+  ```bash
+  gh release delete-asset autogpt-platform-beta-v<version> autogpt-shim-SHA256SUMS --repo Significant-Gravitas/AutoGPT
+  ```
+
+## Attaching to a release by hand
+
+The workflow can be started by hand for a release that exists. It builds
+from the branch it is started on, records the release's tag in the
+builds, attaches them to that release, and installs from it, as above:
+
+```bash
+gh workflow run local-executor-release.yml --repo Significant-Gravitas/AutoGPT --ref dev -f tag=autogpt-platform-beta-v<version>
+```
+
+- GitHub offers a run by hand only once the workflow file is on the
+  default branch (`master`).
+- The tag has to be a platform release's (`autogpt-platform-...`), and
+  the release has to be published already. The workflow makes no
+  release and no tag.
+- A release that has `autogpt-shim-SHA256SUMS` already is left as it is:
+  the run attaches nothing and says so, so that a download is never
+  replaced under someone who is installing it. To replace a release's
+  downloads, delete that file from the release first (the command above),
+  then start the run.
+- Runs for one release go one at a time.
+
+The job runs `scripts/attach_release_downloads.py <tag> --from <folder>`,
+which takes a folder with the five archives and the list and reaches
+GitHub through `gh`.
+
+## Trying a release's download
+
+On a computer of each OS you can reach, the setup card's command with the
+release named installs it as a person would. To look at an archive
+itself:
+
+```bash
+# macOS / Linux
+curl -fsSLO https://github.com/Significant-Gravitas/AutoGPT/releases/download/autogpt-platform-beta-v<version>/autogpt-shim-<target>.tar.gz
+shasum -a 256 autogpt-shim-<target>.tar.gz   # compare with autogpt-shim-SHA256SUMS
+tar -xzf autogpt-shim-<target>.tar.gz
+./autogpt-shim/autogpt-shim --version   # must end in (autogpt-platform-beta-v<version>)
+# With computer use asked for, or doctor passes over the driver and the permissions.
+AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true ./autogpt-shim/autogpt-shim doctor   # confirms permissions / TCC consent
+./autogpt-shim/autogpt-shim auth
+./autogpt-shim/autogpt-shim start       # opens the persistent outbound machine connection
+```
+
+On Windows, download the `.zip` in PowerShell (`Invoke-WebRequest`),
+compare `Get-FileHash` with `autogpt-shim-SHA256SUMS`, `Expand-Archive`
+it, and run `.\autogpt-shim\autogpt-shim.exe` the same way.
+
+---
+
+## Signing (not set up yet)
+
+The builds carry no publisher's signature. Until they do, the downloads
+are for fetching with a script (`curl`, PowerShell), as the setup card's
+install command does, and not for a download button in a browser.
+
+- **macOS:** an Apple Developer Program membership covers it. Its
+  account holder makes a "Developer ID Application" certificate; the
+  workflow would sign each file of the build with it and have Apple
+  notarize the archive. Without a stable signature, macOS also asks
+  again for Accessibility and Screen Recording after every update of a
+  shim that runs as a service, since it knows an ad hoc signed program
+  by its exact contents.
+- **Windows:** a code-signing certificate, or Microsoft's Artifact
+  Signing, which signs from a workflow with no hardware token.
+
+The certificates and keys belong in the repository's secrets or the
+signing service, entered by the person who holds them. They are never
+committed, and never created or exported by a coding agent.
+
+---
+
+## Building a download yourself
+
+With [uv](https://docs.astral.sh/uv/) on `PATH`, in `local_executor/`:
+
+```bash
+python scripts/build_standalone.py --out dist
+python scripts/check_standalone.py dist/autogpt-shim-*.tar.gz
+```
+
+On Windows the archive is a `.zip`, and neither `cmd.exe` nor PowerShell
+fills in a `*`, so name the file:
+
+```powershell
+python scripts\check_standalone.py dist\autogpt-shim-windows-x86_64.zip
+```
+
+The archive is `autogpt-shim-<target>.tar.gz` (`.zip` on Windows), with
+no version in its name. `--release <tag>`, given to both commands, makes
+and checks a build that names that release after its version, as a
+release's does; without it the build names none.
+
+The first builds for the computer it runs on: uv makes an environment
+on a Python it downloads, with the packages
+`packaging/standalone/requirements.txt` pins by hash, PyInstaller puts
+them in one folder, and cua-driver's programs are copied in from the
+wheel `packaging/standalone/driver.txt` pins. The second unpacks the
+archive and runs the program inside it, and the driver. On Linux, add
+`--container <image>` to run it in a container image as well.
+
+To change what a build holds, edit `pyproject.toml` or
+`packaging/standalone/requirements.in` and resolve the pins again; the
+command is at the top of `requirements.in`. The driver moves in
+`pyproject.toml`'s `computer-use` extra and `driver.in` together, with
+its licence text under `packaging/standalone/notices/`. The pins are
+what goes onto people's computers, so the change is reviewed like code.
+
+Code that starts the shim again, or a short script in a process of its
+own, asks `autogpt_local_executor/packaged.py` for the command. A
+standalone shim has no `python` to start.
+
+---
+
+## Homebrew and Scoop (on hold)
+
+The Homebrew formula and the Scoop manifest in `packaging/` install the
+package from PyPI, where it is not published. They stay as a starting
+point, and the steps below are what they would need after a PyPI
+release. Either could be changed to install a release's archive
+instead; neither has been.
+
+### Tap and bucket
+
+Operator decision: which repositories hold them?
+
+- Homebrew: `Significant-Gravitas/homebrew-tap`
+  (`Formula/autogpt-local-executor.rb`), installed with
+  `brew install Significant-Gravitas/tap/autogpt-local-executor`.
+- Scoop: `Significant-Gravitas/scoop-bucket`
+  (`bucket/autogpt-local-executor.json`), installed with
+  `scoop bucket add autogpt https://github.com/Significant-Gravitas/scoop-bucket`
+  and `scoop install autogpt/autogpt-local-executor`.
+
+### Refresh the stubs
+
+The Homebrew formula + Scoop manifest in `packaging/` still have
+`PLACEHOLDER-` URLs and hashes. The script fetches the dists from
+PyPI and patches them in place. Running it again replaces the values
+from the previous run:
+
+```bash
+scripts/update_packaging.sh 0.0.1
+```
+
+Output:
+
+```
+Fetching sdist: https://files.pythonhosted.org/.../autogpt_local_executor-0.0.1.tar.gz
+Fetching wheel: https://files.pythonhosted.org/.../autogpt_local_executor-0.0.1-py3-none-any.whl
+sdist sha256 = 7f3b8a91...
+wheel sha256 = 9c81f4a2...
+
+Updated:
+  /repo/packaging/homebrew/autogpt-local-executor.rb
+  /repo/packaging/scoop/autogpt-local-executor.json
+
+WARNING: /repo/packaging/homebrew/autogpt-local-executor.rb has no resource blocks.
+  Without them, brew install leaves out pydantic, websockets, httpx,
+  keyring and the rest, and autogpt-shim fails to start.
+  Do step 2 below before you copy the formula to the tap.
+
+Next:
+  1. Review the diffs.
+  2. Generate the formula's resource blocks (needs Homebrew). Do this
+     on every release, because the dependencies change:
+       brew update-python-resources /repo/packaging/homebrew/autogpt-local-executor.rb
+  3. Copy the files into the tap / bucket repos:
+     - Significant-Gravitas/homebrew-tap → Formula/autogpt-local-executor.rb
+     - Significant-Gravitas/scoop-bucket → bucket/autogpt-local-executor.json
+  4. Open PRs against those repos.
+```
+
+Then generate the formula's `resource` blocks. This is required.
+Homebrew installs the package with `pip --no-deps`, so a formula
+without them leaves out pydantic, websockets, httpx, keyring and the
+rest, and `autogpt-shim` fails to start. It needs Homebrew, so run it
+on a Mac or on Linux with Homebrew:
+
+```bash
+brew update-python-resources packaging/homebrew/autogpt-local-executor.rb
+```
+
+Homebrew builds every resource from source, and pydantic-core needs
+Rust, so also add `depends_on "rust" => :build` to the formula. Do
+this on every release, because the dependencies change. Don't copy the
+formula to the tap until it has resource blocks.
+
+### Tap + bucket PRs
+
+```bash
+# Homebrew (the formula must already have its resource blocks, see "Refresh the stubs" above,
+# and have passed the check below)
+cd ~/code/Significant-Gravitas/homebrew-tap
+cp /path/to/AutoGPT/local_executor/packaging/homebrew/autogpt-local-executor.rb Formula/
+git checkout -b bump-autogpt-local-executor-v0.0.1
+git add Formula/autogpt-local-executor.rb
+git commit -m "autogpt-local-executor v0.0.1"
+git push -u origin bump-autogpt-local-executor-v0.0.1
+gh pr create --title "autogpt-local-executor v0.0.1" --body "..."
+
+# Scoop — same pattern in the bucket repo, after the check below.
+```
+
+The Scoop manifest has never been installed from a real bucket: until the
+first release its `url` and `hash` are placeholders, so nothing could run
+it. Before the manifest goes to the bucket, install from the file itself on
+a Windows machine, with the release's `url` and `hash` filled in, and run
+what it installed:
+
+```powershell
+scoop install .\packaging\scoop\autogpt-local-executor.json
+autogpt-shim --version
+scoop uninstall autogpt-local-executor
+```
+
+The same goes for the Homebrew formula on a Mac, before its pull request to
+the tap is opened: install it from the file, then run its test.
+
+```bash
+brew install --build-from-source ./packaging/homebrew/autogpt-local-executor.rb
+brew test autogpt-local-executor
+```
+
+Installing doesn't run the formula's `test do` block; `brew test` does. That
+block checks the version the installed `autogpt-shim` reports and imports
+each runtime dependency, so both commands have to pass.
+
+Both can be self-reviewed and merged immediately for v0.0.1; once the
+release cadence picks up, an "auto-update" workflow in the tap/bucket
+repos (pattern: https://github.com/scoopinstaller/scoop-bucket
+checker) becomes worth the time.
+
+---
+
+## What goes wrong (recoveries)
+
+- **The run is skipped for a release** — its tag does not start with
+  `autogpt-platform-`, so it is not a platform release and gets no
+  downloads. Nothing to do.
+- **`check the release` fails on a run started by hand** — the tag given
+  is not a platform release's, or the repository has no published
+  release of that tag. Publish the release first, or give its tag.
+- **A `build` job fails** — the download for that OS didn't build, or
+  didn't pass when it was run; the job's log names the check. Nothing is
+  attached. See
+  [When the build for a release fails](#when-the-build-for-a-release-fails).
+- **`attach the downloads to the release` fails on `Check the archives
+  are the ones the build jobs hashed`** — an archive is not the file its
+  build job hashed, or one is missing. Nothing is attached. Run the whole
+  workflow again, which builds them afresh.
+- **It fails while attaching** — some archives may be on the release,
+  without the list, so the install scripts take nothing from it. Run the
+  failed job again: it replaces them and attaches the list.
+- **It says the release has its list already** — an earlier run attached
+  the downloads. Nothing was replaced. To replace them, see
+  [Attaching to a release by hand](#attaching-to-a-release-by-hand).
+- **`install from the release` fails** — see
+  [When the build for a release fails](#when-the-build-for-a-release-fails).
+- **The setup card's command says the newest release has no download
+  yet, long after the release** — the release's run failed or never
+  started. Open the workflow's runs, and attach by hand if there is none
+  for the release.
+- **Homebrew's `autogpt-shim` fails with `ModuleNotFoundError`** for
+  pydantic or another dependency — the formula reached the tap without
+  its resource blocks. Generate them ("Refresh the stubs"), add a
+  `revision` line to the formula so Homebrew rebuilds it, and open a new
+  tap PR.

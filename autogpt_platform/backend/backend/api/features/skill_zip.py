@@ -25,6 +25,7 @@ from backend.util.zip_member import (
     ZipMemberError,
     ZipMemberTooLarge,
     check_members_disjoint,
+    open_zip,
     read_member,
 )
 
@@ -42,14 +43,14 @@ def package_from_zip(data: bytes) -> SkillPackage:
     a member is read, and each member is read under ``MAX_PACKAGE_FILE_BYTES``.
     """
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
-    except (zipfile.BadZipFile, OSError) as exc:
-        raise SkillPackageError(f"upload is not a readable zip archive: {exc}")
+        archive = open_zip(io.BytesIO(data))
+    except ZipMemberError as exc:
+        raise SkillPackageError(str(exc)) from exc
     with archive:
         try:
             check_members_disjoint(archive)
         except ZipMemberError as exc:
-            raise SkillPackageError(str(exc))
+            raise SkillPackageError(str(exc)) from exc
         members = _unwrapped(_checked_members(archive.infolist()))
         root = members.pop(ROOT_SKILL_MD)
         # A member's CRC is verified as it decompresses, so a corrupt archive
@@ -69,18 +70,15 @@ def package_from_zip(data: bytes) -> SkillPackage:
                 )
             return content
 
-        try:
-            skill_md = _decoded(read_counted(root))
-            files = [
-                SkillFile(
-                    relative_path=path,
-                    content=read_counted(info),
-                    is_executable=bool(_mode(info) & 0o111),
-                )
-                for path, info in members.items()
-            ]
-        except (zipfile.BadZipFile, OSError) as exc:
-            raise SkillPackageError(f"archive member could not be read: {exc}")
+        skill_md = _decoded(read_counted(root))
+        files = [
+            SkillFile(
+                relative_path=path,
+                content=read_counted(info),
+                is_executable=bool(_mode(info) & 0o111),
+            )
+            for path, info in members.items()
+        ]
     package = SkillPackage(skill_md=skill_md, files=files)
     validate_package(package)
     return package
@@ -103,17 +101,14 @@ def _read(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
     named = f"member '{info.filename[:120]}'"
     try:
         return read_member(archive, info, max_bytes=MAX_PACKAGE_FILE_BYTES)
-    except ZipMemberTooLarge:
+    except ZipMemberTooLarge as exc:
         raise SkillPackageError(
             f"{named} unpacks to more than the limit of "
             f"{MAX_PACKAGE_FILE_BYTES} bytes",
             over_limit=True,
-        )
-    except ZipMemberError:
-        raise SkillPackageError(
-            f"{named} uses an unsupported compression method; "
-            "zip it again with deflate"
-        )
+        ) from exc
+    except ZipMemberError as exc:
+        raise SkillPackageError(str(exc)) from exc
 
 
 _ENCRYPTED_FLAG = 0x1
