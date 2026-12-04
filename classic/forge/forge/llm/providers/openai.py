@@ -864,7 +864,8 @@ class OpenAIProvider(
                 self._logger.warning(
                     "Please double check that you have setup a PAID OpenAI API Account."
                     " You can read more here: "
-                    "https://agpt.co/docs/classic/setup/autogpt-classic-agent-setup#openai"
+                    "https://agpt.co/docs/classic/setup/"
+                    "autogpt-classic-agent-setup#openai"
                 )
 
         return tenacity.retry(
