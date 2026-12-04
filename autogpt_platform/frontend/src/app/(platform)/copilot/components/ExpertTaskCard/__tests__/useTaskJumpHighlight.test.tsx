@@ -36,11 +36,11 @@ function Harness() {
 }
 
 const originalScrollIntoView = Element.prototype.scrollIntoView;
-let scrollIntoView: ReturnType<typeof vi.fn>;
+let scrollIntoView: ReturnType<typeof vi.fn<Element["scrollIntoView"]>>;
 
 beforeEach(() => {
   vi.useFakeTimers();
-  scrollIntoView = vi.fn();
+  scrollIntoView = vi.fn<Element["scrollIntoView"]>();
   Element.prototype.scrollIntoView = scrollIntoView;
 });
 

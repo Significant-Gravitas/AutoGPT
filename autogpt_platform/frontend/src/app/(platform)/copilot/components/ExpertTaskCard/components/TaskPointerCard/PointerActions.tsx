@@ -34,20 +34,20 @@ export function PointerActions({
           as="NextLink"
           href={chatHref}
           variant="secondary"
-          size="small"
+          size="row"
           onClick={onOpenChat}
         >
           {openLabel}
         </Button>
       ) : (
-        <Button variant="secondary" size="small" onClick={onOpenChat}>
+        <Button variant="secondary" size="row" onClick={onOpenChat}>
           {openLabel}
         </Button>
       )}
       {showQuietActions && onReassign && teammates.length > 0 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="small" tone="quiet">
+            <Button variant="ghost" size="row" tone="quiet">
               Give it to someone else
             </Button>
           </DropdownMenuTrigger>
@@ -59,7 +59,7 @@ export function PointerActions({
       {showQuietActions && onStopTracking ? (
         <Button
           variant="ghost"
-          size="small"
+          size="row"
           tone="quiet"
           onClick={onStopTracking}
         >
