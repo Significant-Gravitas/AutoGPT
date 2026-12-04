@@ -180,7 +180,7 @@ describe("useCronSchedulerDialog", () => {
       linksToSchedules: false,
     },
   ])(
-    "a $status answer points to schedules and refreshes them when the create may have succeeded",
+    "a $status answer links to the schedules and refreshes them only if the create may have succeeded",
     async ({ status, detail, shown, linksToSchedules }) => {
       const invalidateSpy = vi.spyOn(
         invalidateSchedules,
