@@ -40,6 +40,7 @@ _PLATFORM_KEY_MODEL_CALLS = {
     "copilot/dream/orchestrator.py _run_phase": _DREAM_BUDGET,
     "copilot/eval/style/scorer.py judge_context": "an evaluation tool run by hand",
     "copilot/learning/reviewer.py _review_context": _DREAM_BUDGET,
+    "copilot/tasks/level3.py _ask_model": _CHECKS_ALLOWANCE,
     "copilot/tools/consult_teammate.py _complete": _CHECKS_ALLOWANCE,
     "copilot/tools/web_search.py WebSearchTool._execute": _CHECKS_ALLOWANCE,
     "data/tally.py extract_business_understanding": _OUTSIDE_TURNS,

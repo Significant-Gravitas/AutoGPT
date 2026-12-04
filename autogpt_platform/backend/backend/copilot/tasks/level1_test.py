@@ -47,6 +47,7 @@ def _facts(**changes) -> TaskFacts:
         "steps": _steps(("Find flights", "doing"), ("Book the hotel", "todo")),
         "result": None,
         "waiting_on": None,
+        "standing": "Find flights",
         "rows": RowFacts(fresh=True, **rows),
     }
     return TaskFacts.model_validate(base | changes)
@@ -398,3 +399,64 @@ def test_only_what_may_have_run_since_the_customer_last_wrote_waits_on_them(
     assert decision is not None and decision.result is not None
     assert (decision.result.unconfirmed, decision.result.to_check) == (1, to_check)
     assert (decision.status == S.NEEDS_YOU) is bool(to_check)
+
+
+@pytest.mark.parametrize(
+    "facts, standing",
+    [
+        (
+            {
+                "rows": {
+                    "latest_todo": _steps(
+                        ("Find flights", "done"), ("Book the hotel", "doing")
+                    )
+                }
+            },
+            "Book the hotel",
+        ),
+        ({"waiting_approvals": 1}, "Waiting on you: Your OK on 1 action"),
+        ({"outcome": "failed"}, "Find flights"),
+    ],
+)
+def test_a_task_that_moved_gets_the_plain_standing_line(facts, standing):
+    task_facts = _facts(**({"standing": "A line from before"} | facts))
+    decision = derive(task_facts)
+    assert decision is not None
+
+    changes, _ = task_changes(
+        task_facts, decision, turn_id="t", last_sequence=3, now=NOW
+    )
+
+    assert changes.standing == standing
+    assert "standing" not in changes.clear
+
+
+def test_an_open_task_with_no_standing_line_gets_the_plain_one_on_its_first_turn():
+    """A new task's steps came with it, so its first turn moves nothing; it
+    still gets the line, as every open task has one."""
+    task_facts = _facts(standing=None)
+    decision = derive(task_facts)
+    assert decision is not None and decision.steps == task_facts.steps
+
+    changes, _ = task_changes(
+        task_facts, decision, turn_id="t", last_sequence=3, now=NOW
+    )
+
+    assert changes.standing == "Find flights"
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [{"steps": ALL_DONE}, {"archived": True}],
+)
+def test_a_task_that_closed_keeps_no_standing_line(facts):
+    task_facts = _facts(**facts)
+    decision = derive(task_facts)
+    assert decision is not None
+
+    changes, _ = task_changes(
+        task_facts, decision, turn_id="t", last_sequence=3, now=NOW
+    )
+
+    assert changes.standing is None
+    assert "standing" in changes.clear

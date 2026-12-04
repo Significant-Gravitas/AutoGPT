@@ -782,6 +782,15 @@ def _sentry_environment() -> str:
     )
 
 
+def has_secret_shape(text: str) -> bool:
+    """Whether *text* holds a secret-shaped value (a credential assigned to a
+    secret's name, a bearer token, a JWT, a known key prefix): the test the
+    Sentry scrubber filters a string by, for other text leaving the backend."""
+    return bool(
+        _EMBEDDED_SECRET_ASSIGNMENT.search(text) or _TOKEN_SHAPED_VALUE.search(text)
+    )
+
+
 def sentry_init():
     if _running_under_pytest():
         return

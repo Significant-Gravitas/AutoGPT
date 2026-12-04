@@ -19,7 +19,10 @@ Rules, first match wins (DESIGN section 4):
 8. otherwise WORKING ("is it finished?" is level 2's to answer).
 
 With nothing new in the chat, nothing changes: a second run of the same turn
-writes nothing. Steps take the Expert's to-do ticks forward only.
+writes nothing. Steps take the Expert's to-do ticks forward only. An open
+task's standing line is always the plain one for its record as decided
+(``words.fallback_standing``), from its first turn on, so a card never shows
+a line from before a change; a closed task has none.
 """
 
 from collections.abc import Sequence
@@ -31,7 +34,9 @@ from pydantic import BaseModel, Field
 
 from backend.copilot.tasks.facts import HeldAnswer, RowFacts, TaskFacts
 from backend.copilot.tasks.signals import merge_steps
+from backend.copilot.tasks.words import fallback_standing
 from backend.data.expert_task_models import (
+    OPEN_STATUSES,
     ExpertTaskChanges,
     ExpertTaskEventDraft,
     ExpertTaskEventKind,
@@ -122,11 +127,7 @@ def task_changes(
     fields: dict[str, Any] = {"last_sequence": last_sequence, "last_turn_at": now}
     clear: set[str] = set()
     events = _status_events(facts, decision, fields, turn_id, now)
-    if decision.waiting_on != facts.waiting_on:
-        if decision.waiting_on:
-            fields["waiting_on"] = decision.waiting_on
-        else:
-            clear.add("waiting_on")
+    _set_lines(facts, decision, fields, clear)
     if decision.steps != facts.steps:
         fields["steps"] = decision.steps
         done = sum(step.state == "done" for step in decision.steps)
@@ -188,6 +189,39 @@ def _status(
     if steps and all(step.state == "done" for step in steps):
         return S.DONE, "all_steps_done", None
     return S.WORKING, "working", None
+
+
+def _set_lines(
+    facts: TaskFacts,
+    decision: Level1Decision,
+    fields: dict[str, Any],
+    clear: set[str],
+) -> None:
+    """What the task waits on, and the plain standing line for the task as
+    decided: an open task's always matches its record, from its first turn
+    on, and a closed task has none. No other level writes one."""
+    standing = None
+    if decision.status in OPEN_STATUSES:
+        standing = fallback_standing(
+            decision.steps, decision.status, decision.waiting_on
+        )
+    _set_line("waiting_on", decision.waiting_on, facts.waiting_on, fields, clear)
+    _set_line("standing", standing, facts.standing, fields, clear)
+
+
+def _set_line(
+    name: str,
+    line: str | None,
+    stored: str | None,
+    fields: dict[str, Any],
+    clear: set[str],
+) -> None:
+    if (line or None) == stored:
+        return
+    if line:
+        fields[name] = line
+    else:
+        clear.add(name)
 
 
 def _status_events(

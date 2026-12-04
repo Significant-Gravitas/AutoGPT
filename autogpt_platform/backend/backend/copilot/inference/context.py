@@ -19,7 +19,12 @@ from backend.util.llm.providers import ProviderLiteral
 from .execution_path import ExecutionPath
 
 InferenceKind = Literal[
-    "dream", "briefing_narrative", "consult", "eval_judge", "skill_learning"
+    "dream",
+    "briefing_narrative",
+    "consult",
+    "eval_judge",
+    "skill_learning",
+    "task_keeper",
 ]
 LatencyClass = Literal["deferred", "bounded"]
 # The deployment's fast standard or fast advanced model, or ``aux``: the cheap

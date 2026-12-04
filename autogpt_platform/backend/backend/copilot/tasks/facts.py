@@ -86,6 +86,7 @@ class TaskFacts(BaseModel):
     steps: list[ExpertTaskStep]
     result: ExpertTaskResult | None
     waiting_on: str | None
+    standing: str | None = None
     rows: RowFacts
 
 
@@ -112,6 +113,7 @@ async def gather_facts(
         steps=task.steps,
         result=task.result,
         waiting_on=task.waiting_on,
+        standing=task.standing,
         rows=row_facts(read.rows, after_sequence=task.last_sequence),
     )
 

@@ -48,6 +48,10 @@ x-scripted-model-env: &scripted-model-env
   # Journeys provoke failures on purpose; keep them out of Sentry even when a
   # local .env carries a real DSN.
   SENTRY_DSN: ""
+  # The task keeper runs on saved facts alone: no Jev call and no side call
+  # to the scripted model after each turn.
+  CHAT_TASK_KEEPER_JEV_ENABLED: "false"
+  CHAT_TASK_KEEPER_LLM_ENABLED: "false"
 
 services:
   scripted_model:

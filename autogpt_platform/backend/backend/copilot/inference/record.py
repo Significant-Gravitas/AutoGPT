@@ -75,6 +75,11 @@ _ACCOUNTING: dict[InferenceKind, _KindAccounting] = {
     "skill_learning": _KindAccounting(
         source="skill_learning", charges_daily=False, correlation_column="graph_exec"
     ),
+    # The task keeper's words after a turn: background work the user did not
+    # ask for, joined to the chat it keeps.
+    "task_keeper": _KindAccounting(
+        source="task_keeper", charges_daily=False, correlation_column="chat_session"
+    ),
 }
 
 _BILLING_MODES: dict[Payer, str] = {
