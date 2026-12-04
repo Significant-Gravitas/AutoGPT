@@ -292,7 +292,7 @@ class TestBuildExpertIdentitySuffix:
         sleep_mock = AsyncMock()
         with (
             patch(f"{_EC}.experts_db", MagicMock(return_value=mock_db)),
-            patch(f"{_EC}.asyncio.sleep", new=sleep_mock),
+            patch(f"{_EC}.sleep", new=sleep_mock),
         ):
             result = await build_expert_identity_suffix(
                 "user-1",
@@ -311,7 +311,7 @@ class TestBuildExpertIdentitySuffix:
         mock_db.get_expert = AsyncMock(side_effect=RuntimeError("db down"))
         with (
             patch(f"{_EC}.experts_db", MagicMock(return_value=mock_db)),
-            patch(f"{_EC}.asyncio.sleep", new=AsyncMock()),
+            patch(f"{_EC}.sleep", new=AsyncMock()),
             pytest.raises(
                 ExpertSessionUnavailableError,
                 match="temporarily unavailable.*try again",
@@ -1203,6 +1203,7 @@ class TestExpertComputerBlock:
         assert WORKSPACE_PATH in result
         assert SHARED_PATH in result
         assert "start_desktop" in result
+        assert "desktop_browser" in result
         # Sits with the other first-message blocks, after the workflows.
         assert result.index("</expert_workflows>") < result.index("<expert_computer>")
 

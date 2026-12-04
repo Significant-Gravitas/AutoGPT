@@ -65,7 +65,7 @@ async def test_a_node_s_copies_go_when_it_ends_and_not_before(
             new=AsyncMock(),
         ),
         patch(
-            "backend.data.graph.get_block",
+            "backend.data.graph.get_block_definition",
             return_value=SimpleNamespace(execution_timeout_seconds=60),
         ),
     ):

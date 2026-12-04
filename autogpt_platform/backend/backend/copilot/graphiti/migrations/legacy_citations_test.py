@@ -4,6 +4,8 @@ ending it, and only uuids the graph has in the episode's own scope. The live
 run is ``graphiti/backfill_derivations_integration_test.py``.
 """
 
+import time
+
 import pytest
 
 from . import backfill_derivations as backfill
@@ -64,6 +66,15 @@ class TestDescribedCitations:
     )
     def test_an_ambiguous_shape_attributes_nothing(self, description: str) -> None:
         assert described_citations(description) == LegacyCitations(ambiguous=True)
+
+    def test_a_long_run_of_spaces_in_a_rationale_reads_cheaply(self) -> None:
+        gap = " " * 70_000
+        started = time.thread_time()
+        read_back = described_citations(
+            f"dream-pass proposal; rationale=a{gap}b; src_facts=f1"
+        )
+        assert time.thread_time() - started < 1.0
+        assert read_back == LegacyCitations(facts=["f1"])
 
 
 class TestLegacyCitationsAreChecked:

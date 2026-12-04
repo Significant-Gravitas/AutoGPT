@@ -1,3 +1,10 @@
+---
+description: Add, price, route and retire LLM models by editing the AutoGPT Platform's catalog.py in a pull request, and see how AutoPilot picks its model.
+layout:
+  description:
+    visible: false
+---
+
 # Managing LLM Models
 
 ## Overview
