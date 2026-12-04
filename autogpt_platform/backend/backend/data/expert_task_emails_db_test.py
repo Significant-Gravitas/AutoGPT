@@ -17,7 +17,11 @@ from backend.data.expert_task_fixtures import (
     task_draft,
     task_user,
 )
-from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskResult
+from backend.data.expert_task_models import (
+    ExpertTaskChanges,
+    ExpertTaskEventDraft,
+    ExpertTaskResult,
+)
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -181,6 +185,38 @@ async def test_an_emailed_state_is_not_due_until_it_changes(user_id):
     [again] = await _due(user_id)
     assert again.task_id == task_id
     assert again.state_key != due.state_key
+
+
+async def test_a_state_left_and_entered_again_is_due_again(user_id):
+    task_id = await _task(
+        user_id, status=ExpertTaskStatus.NEEDS_YOU, waiting_on="Your answer"
+    )
+    [first] = await _due(user_id)
+    await expert_task_emails.record_task_emails_sent(user_id, [first.sent()])
+
+    for status in (ExpertTaskStatus.WORKING, ExpertTaskStatus.NEEDS_YOU):
+        task = await expert_tasks.get_expert_task(task_id, user_id)
+        assert task is not None
+        await expert_tasks.update_expert_task(
+            task_id,
+            user_id,
+            expected_version=task.version,
+            changes=ExpertTaskChanges(status=status),
+            events=[
+                ExpertTaskEventDraft(
+                    kind="status_changed",
+                    data={"from": task.status.value, "to": status.value},
+                )
+            ],
+        )
+    await _changed_at(task_id, 30)
+
+    [again] = await _due(user_id)
+    assert (again.task_id, again.state_key) == (task_id, first.state_key)
+    assert await expert_task_emails.record_task_emails_sent(
+        user_id, [again.sent()]
+    ) == [again.sent()]
+    assert await _due(user_id) == []
 
 
 async def test_a_finished_task_is_due_again_with_a_new_result(user_id):

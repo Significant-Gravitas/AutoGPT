@@ -3,9 +3,11 @@ to be emailed, the record that one was, and whether the person is chatting.
 
 A task is due when it needs the person, or finished with a result they have
 not seen on Home, in a chat that is not archived, and no ``email_sent`` event
-names its current state. The state key is worked out here, in the query, so
-the reader and the writer of ``email_sent`` can never disagree on it: status
-plus what the task waits on, or plus the result's summary, as a fingerprint.
+since its last ``status_changed`` names its current state: a state is told
+about once each time the task enters it. The state key is worked out here, in
+the query, so the reader and the writer of ``email_sent`` can never disagree on
+it: status plus what the task waits on, or plus the result's summary, as a
+fingerprint.
 Served through ``expert_tasks`` like the links, so ``expert_tasks_db()`` has
 these too.
 """
@@ -23,6 +25,7 @@ from backend.data.expert_task_models import ExpertTaskResult
 from backend.util.json import SafeJson
 
 EMAIL_SENT = "email_sent"
+STATUS_CHANGED = "status_changed"
 
 _STATE_KEY = """md5(t.status::text || ':' || CASE WHEN t.status = 'NEEDS_YOU'
     THEN coalesce(t."waitingOn", '') ELSE coalesce(t.result->>'summary', '') END)"""
@@ -43,6 +46,10 @@ WHERE t."updatedAt" > ($1::timestamptz AT TIME ZONE 'UTC')
     SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" e
     WHERE e."taskId" = t.id AND e.kind = '{EMAIL_SENT}'
       AND e.data->>'state_key' = {_STATE_KEY}
+      AND NOT EXISTS (
+        SELECT 1 FROM {{schema_prefix}}"ExpertTaskEvent" c
+        WHERE c."taskId" = t.id AND c.kind = '{STATUS_CHANGED}' AND c.seq > e.seq
+      )
   )"""
 
 
@@ -137,10 +144,14 @@ async def record_task_emails_sent(
             client=tx,
         )
         owned = {row["id"] for row in locked}
-        told = await prisma.models.ExpertTaskEvent.prisma(tx).find_many(
-            where={"taskId": {"in": sorted(owned)}, "kind": EMAIL_SENT}
+        history = await prisma.models.ExpertTaskEvent.prisma(tx).find_many(
+            where={
+                "taskId": {"in": sorted(owned)},
+                "kind": {"in": [EMAIL_SENT, STATUS_CHANGED]},
+            },
+            order={"seq": "asc"},
         )
-        known = {(e.taskId, _state_key_of(e.data)) for e in told}
+        known = _told_since_last_status_change(history)
         new = [
             s
             for s in sent
@@ -167,8 +178,18 @@ async def sent_chat_message_since(user_id: str, since: datetime) -> bool:
     return row is not None
 
 
-def _state_key_of(data: object) -> str | None:
-    return _EventData.model_validate(data).state_key
+def _told_since_last_status_change(
+    history: list[prisma.models.ExpertTaskEvent],
+) -> set[tuple[str, str | None]]:
+    """The (task, state key) pairs an email told about since the task last
+    changed status, from its events oldest first."""
+    told: set[tuple[str, str | None]] = set()
+    for event in history:
+        if event.kind == STATUS_CHANGED:
+            told = {pair for pair in told if pair[0] != event.taskId}
+        else:
+            told.add((event.taskId, _EventData.model_validate(event.data).state_key))
+    return told
 
 
 def _sent_event(

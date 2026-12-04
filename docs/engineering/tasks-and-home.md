@@ -158,8 +158,10 @@ unsubscribe link, as the Alert does.
 - **Once per state.** The state is the status plus what the task waits on, or
   plus the result's summary, fingerprinted in the query
   (`backend/data/expert_task_emails.py`). An `email_sent` event with that key
-  is written under a lock on the task rows before the email is queued, so a
-  state is told about once and a changed state is told about again. A failed
+  is written under a lock on the task rows before the email is queued. A state
+  is told about once each time the task enters it: an `email_sent` counts
+  until the task's next `status_changed` event, so a changed state, or the
+  same question asked again after an answer, is told about again. A failed
   publish loses that email rather than risk a second one.
 - **What it says.** Tasks that need the person first, then results, oldest
   first within each; at most `TASK_EMAIL_MAX_TASKS` (5) are listed and the rest
