@@ -261,6 +261,14 @@ async def test_success_refunds_after_the_owner_check(
     )
     principal = key_candidate.without_hash()
     owner_check = mocker.patch.object(middleware, "_refuse_banned_owner")
+    # A key naming no organization acts in its owner's personal one, which
+    # is read from the database, as is the owner's membership there.
+    mocker.patch.object(
+        middleware,
+        "require_personal_scope",
+        return_value=("personal-org", "personal-team"),
+    )
+    mocker.patch.object(middleware, "holds_membership", return_value=True)
 
     async def refund(reservation):
         owner_check.assert_awaited_once_with(principal)

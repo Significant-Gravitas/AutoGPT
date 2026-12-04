@@ -2,6 +2,7 @@
 API key expiries (#16234)."""
 
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
@@ -11,6 +12,7 @@ import pytest
 from prisma.enums import APIKeyPermission
 
 import backend.api.external.v1.integrations as integrations_mod
+from backend.api.external import middleware
 from backend.api.external.middleware import require_auth
 from backend.api.external.v1.integrations import integrations_router
 from backend.data.auth.base import APIAuthorizationInfo
@@ -23,17 +25,38 @@ client = fastapi.testclient.TestClient(app)
 
 @pytest.fixture(autouse=True)
 def setup_auth():
+    # require_auth binds every key to an organization and team: its owner's
+    # personal organization and default team when the key names none.
     async def fake_require_auth() -> APIAuthorizationInfo:
         return APIAuthorizationInfo(
             user_id="test-user",
             scopes=list(APIKeyPermission),
             type="api_key",
             created_at=datetime.now(timezone.utc),
+            organization_id="test-org",
+            team_id_restriction="test-team",
         )
 
     app.dependency_overrides[require_auth] = fake_require_auth
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def live_access_holds(monkeypatch: pytest.MonkeyPatch):
+    """The key's permissions and its owner's right to manage credentials are
+    re-read live from the database, which these tests have none of. The
+    TestClient's own event loop must never reach the session's Prisma client."""
+
+    @asynccontextmanager
+    async def allow(*_args, **_kwargs):
+        yield True
+
+    monkeypatch.setattr(middleware, "_live_authorization_principal", allow)
+    monkeypatch.setattr(
+        middleware, "has_live_resource_permission", AsyncMock(return_value=True)
+    )
+    monkeypatch.setattr(integrations_mod, "live_resource_permission_barrier", allow)
 
 
 @pytest.fixture

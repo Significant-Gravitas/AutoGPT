@@ -7,10 +7,14 @@ the routes stubbed. Every kind of route is covered: one reached only through
 The Postgres-backed journey is in `membership_db_test.py`.
 """
 
+from collections.abc import Awaitable
+from contextlib import asynccontextmanager
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.api import org_rollout
 from backend.api.external import middleware
 from backend.api.external.v1 import routes as v1_routes
 from backend.api.external.v1 import tools as v1_tools
@@ -97,6 +101,23 @@ def writes(mocker):
     }
 
 
+class _PassthroughLeaseGuard:
+    async def run(self, action: Awaitable[Any]) -> Any:
+        return await action
+
+
+@pytest.fixture
+def tool_leases_granted(mocker):
+    """A tool runs under its scope's live resource lease, which reads the
+    membership tables these tests stub elsewhere."""
+
+    @asynccontextmanager
+    async def granted(*_args, **_kwargs):
+        yield _PassthroughLeaseGuard()
+
+    mocker.patch("backend.copilot.tools.base.live_resource_lease", granted)
+
+
 @pytest.mark.parametrize("method, path, body", ROUTES, ids=[r[1] for r in ROUTES])
 @pytest.mark.parametrize("team_id", [None, TEAM], ids=["org-key", "team-key"])
 async def test_a_former_members_key_is_counted_and_refused_before_the_route_runs(
@@ -131,10 +152,17 @@ async def test_a_former_members_key_is_counted_and_refused_before_the_route_runs
 
 
 @pytest.mark.parametrize(
-    "organization_id, team_id, acts_in",
-    [(ORG, TEAM, ORG), (ORG, None, ORG), (None, None, "personal-org")],
+    "organization_id, team_id, acts_in, acts_in_team",
+    [
+        (ORG, TEAM, ORG, TEAM),
+        (ORG, None, ORG, None),
+        # A key naming no organization acts in its owner's personal one, in
+        # that organization's default team.
+        (None, None, "personal-org", "personal-team"),
+    ],
     ids=["team-key", "org-key", "key-without-org"],
 )
+@pytest.mark.usefixtures("tool_leases_granted")
 async def test_a_members_key_creates_where_it_was_issued(
     mocker,
     v1_client,
@@ -147,10 +175,11 @@ async def test_a_members_key_creates_where_it_was_issued(
     organization_id,
     team_id,
     acts_in,
+    acts_in_team,
 ):
     scoped(organization_id, team_id)
     mocker.patch.object(
-        middleware,
+        org_rollout,
         "get_user_default_team",
         AsyncMock(return_value=("personal-org", "personal-team")),
     )
@@ -164,8 +193,10 @@ async def test_a_members_key_creates_where_it_was_issued(
     assert scheduled.status_code == 200, scheduled.text
     for write in (writes["graph"], writes["library"]):
         assert write.await_args.kwargs["organization_id"] == acts_in
-        assert write.await_args.kwargs["team_id"] == team_id
-    session = writes["schedule"].await_args.kwargs["session"]
+        assert write.await_args.kwargs["team_id"] == acts_in_team
+    # The route runs the tool through its checked execute(), which hands
+    # _execute the user and the session in that order.
+    _, session = writes["schedule"].await_args.args
     assert (session.user_id, session.organization_id) == (owner, acts_in)
     if organization_id:
         membership.assert_awaited_with(owner, organization_id, team_id)
