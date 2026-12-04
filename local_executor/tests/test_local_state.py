@@ -3168,6 +3168,39 @@ async def test_a_pair_that_waits_to_be_stored_is_stored_though_nothing_may_be_se
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("pair", ["this sign-in's", "an earlier sign-in's"])
+async def test_a_daemon_that_is_ending_still_stores_a_pair_that_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pair: str
+) -> None:
+    """The keychain could not take the new pair when its exchange was
+    answered, and holds a refresh token that is used up. A refresh asked
+    for while the daemon is ending is the pair's last chance to be kept,
+    and stores it. One that belongs to a sign-in the keychain no longer
+    holds is dropped as ever, and nothing is sent for the stored one."""
+    machine = _Machine(tmp_path, monkeypatch)
+    daemon = machine.daemon
+    store = _SlowToRead(monkeypatch)
+    store.read.set()
+    used = "the-stored-refresh-token" if pair == "this sign-in's" else "another-refresh-token"
+    store.unsaved_refresh = auth.RefreshedTokens(used, REFRESHED, "the-next-refresh-token")
+    daemon.token_store = store  # type: ignore[assignment]
+    try:
+        daemon._end_from_here()
+
+        refreshing = daemon._get_access_token(refresh_on_fail=True, rejected_token=SIGNED_IN_WITH)
+        if pair == "this sign-in's":
+            assert await asyncio.wait_for(refreshing, timeout=30) == REFRESHED
+            assert store.holds == REFRESHED and store.unsaved_refresh is None
+        else:
+            with pytest.raises(TokenRefreshUnavailableError, match="is stopping"):
+                await asyncio.wait_for(refreshing, timeout=30)
+            assert store.holds == SIGNED_IN_WITH
+        assert store.sent == 0
+    finally:
+        machine.state.close("stopped")
+
+
+@pytest.mark.asyncio
 async def test_a_refresh_that_may_not_be_sent_says_so_and_leaves_the_sign_in_as_it_was(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

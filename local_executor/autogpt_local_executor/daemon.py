@@ -1596,11 +1596,13 @@ class ShimDaemon:
 
     async def _refresh_access_token(self, rejected_token: str | None) -> str | None:
         async with self._token_refresh_lock:
-            if not self._may_send_a_refresh():
+            if not self._may_send_a_refresh() and not self._holding_unsaved_tokens():
                 # Before the waits below, so that a refresh under a daemon
                 # that is ending takes no turn it has no use for. The look
                 # that counts is the one made once those waits are over
-                # (OAuthFlow.refresh_token's `may_send`).
+                # (OAuthFlow.refresh_token's `may_send`). Not where a pair
+                # waits to be stored: storing it sends nothing, and a
+                # daemon that is ending is its last chance to be kept.
                 raise TokenRefreshUnavailableError(_STOPPING_NOT_REFRESHED)
             try:
                 # The lock above is this process's. The stored sign-in's turn
