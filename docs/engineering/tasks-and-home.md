@@ -188,7 +188,11 @@ email the limit drops is not sent later, and its tasks stay on Home.
   approval after the alert was raised, so the alert engine and the Briefing
   re-derive each chat alert among their conditions first
   (`review_alerts.sync_chat_review_alert`, which resolves the alert or
-  refreshes its count and never raises it anew). The keeper should call the
+  refreshes its count and never raises it anew). While one of a chat's
+  approvals is a card parked within `KEEPER_LINK_HOLD` (an hour) that no task
+  has yet, its alert is held back, neither told nor resolved, because the
+  keeper gives the card to a task when the turn that parked it ends; a card no
+  task takes within the hour is told by the alert. The keeper should call the
   same function, through the DatabaseManager (`sync_chat_review_alert`), at
   the end of `keeper._keep` once a turn's approvals are linked. With tasks off
   the alert is as it was.

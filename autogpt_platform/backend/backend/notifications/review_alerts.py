@@ -9,12 +9,15 @@ behind.
 
 With tasks on for the person, a chat approval an open task holds is left out:
 Otto's task email tells them about it, so the chat alert would be a second
-email for the same thing. The keeper links an approval to its task after the
-alert was raised, so ``sync_chat_review_alert`` re-derives a chat's alert
-afterwards without ever raising it anew.
+email for the same thing. The keeper links an approval to its task when the
+turn that parked it ends, after the alert was raised, so
+``sync_chat_review_alert`` re-derives a chat's alert afterwards without ever
+raising it anew, and says to hold it back while the keeper may still link one
+of its approvals.
 """
 
 import logging
+from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 from prisma.enums import AlertCause, ReviewStatus
@@ -26,11 +29,18 @@ from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.data import alerts as alerts_db
 from backend.data.db_accessors import expert_tasks_db
+from backend.data.expert_task_models import ExpertTask
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
 from backend.util.logging import TruncatedLogger
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[ReviewAlerts]")
+
+# With tasks on, a card the gate parked is the keeper's to give to a task at
+# the end of the turn that parked it, which can run on well past the alert's
+# debounce. Until a task has it, or for this long after it parked, the chat's
+# alert is held back rather than told; one no task takes by then is told.
+KEEPER_LINK_HOLD = timedelta(hours=1)
 
 
 async def sync_awaiting_review(
@@ -86,32 +96,38 @@ async def sync_awaiting_review(
         )
 
 
-async def sync_chat_review_alert(user_id: str, session_id: str) -> None:
+async def sync_chat_review_alert(user_id: str, session_id: str) -> bool:
     """Bring one chat's alert in line with the approvals no open task holds,
     without raising it anew: resolved when none is left, its count refreshed
     otherwise, its status and send time untouched either way, so it never
     emails again because of this. Nothing when the chat has no live alert.
 
-    For the task keeper right after it links approvals to a task, and for the
-    alert engine and the Briefing right before they tell the person. Never
-    raises."""
+    True while the alert is to be held back, neither told nor resolved: with
+    tasks on, one of its approvals is a card parked within
+    ``KEEPER_LINK_HOLD`` that no task has yet, so the keeper may still give it
+    to a task. For the task keeper right after it links approvals to a task,
+    and for the alert engine and the Briefing right before they tell the
+    person. Never raises: a failure answers False, as before tasks."""
     cause_key = _chat_cause_key(session_id)
     try:
-        waiting = await _without_task_approvals(
-            user_id, await _waiting(user_id, _chat_reviews(session_id))
-        )
+        waiting = await _waiting(user_id, _chat_reviews(session_id))
+        linked = await _task_of_each(user_id, waiting)
+        if linked is not None:
+            waiting = [review for review, task in linked if _untold(task)]
         if not waiting:
             await alerts_db.resolve_alert_condition(user_id, cause_key)
-            return
+            return False
         await alerts_db.refresh_alert_condition_data(
             user_id, cause_key, _chat_cause(session_id, waiting).model_dump(mode="json")
         )
+        return linked is not None and _keeper_may_link(linked)
     except Exception:
         logger.warning(
             f"Could not re-derive the review alert for user {user_id} chat "
             f"{session_id}",
             exc_info=True,
         )
+        return False
 
 
 def _chat_reviews(session_id: str) -> PendingHumanReviewWhereInput:
@@ -160,17 +176,47 @@ async def _without_task_approvals(
     """With tasks on, drop the approvals an open task holds: Otto's task email
     tells the person about those, and one email is enough. With tasks off the
     list is returned as it came, after only the switch's own read."""
-    if not waiting or not await tasks_enabled(user_id):
+    linked = await _task_of_each(user_id, waiting)
+    if linked is None:
         return waiting
+    return [review for review, task in linked if _untold(task)]
+
+
+async def _task_of_each(
+    user_id: str, waiting: list[PendingHumanReview]
+) -> list[tuple[PendingHumanReview, ExpertTask | None]] | None:
+    """Each approval with the task it is linked to, if any. None with tasks
+    off, or nothing waiting: then no task is read, and with nothing waiting
+    not even the switch."""
+    if not waiting or not await tasks_enabled(user_id):
+        return None
     db = expert_tasks_db()
-    kept: list[PendingHumanReview] = []
-    for review in waiting:
-        task = await db.find_task_by_link(
-            user_id, "approval", review.nodeExecId, _tool_call_id(review)
+    return [
+        (
+            review,
+            await db.find_task_by_link(
+                user_id, "approval", review.nodeExecId, _tool_call_id(review)
+            ),
         )
-        if task is None or not task.is_open:
-            kept.append(review)
-    return kept
+        for review in waiting
+    ]
+
+
+def _untold(task: ExpertTask | None) -> bool:
+    """An approval no open task holds is the chat alert's to tell."""
+    return task is None or not task.is_open
+
+
+def _keeper_may_link(
+    linked: list[tuple[PendingHumanReview, ExpertTask | None]],
+) -> bool:
+    """Whether one approval is a card the gate parked for a call within
+    ``KEEPER_LINK_HOLD`` that no task has yet."""
+    parked_since = datetime.now(UTC) - KEEPER_LINK_HOLD
+    return any(
+        task is None and _tool_call_id(review) and review.createdAt > parked_since
+        for review, task in linked
+    )
 
 
 class _ReviewCall(BaseModel):

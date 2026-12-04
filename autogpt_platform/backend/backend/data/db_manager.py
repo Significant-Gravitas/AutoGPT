@@ -643,7 +643,8 @@ class DatabaseManager(AppService):
     list_due_task_emails = _(expert_tasks_data.list_due_task_emails)
     record_task_emails_sent = _(expert_tasks_data.record_task_emails_sent)
     sent_chat_message_since = _(expert_tasks_data.sent_chat_message_since)
-    # Before an alert email: a chat's review alert leaves out task-held approvals.
+    # Before an alert email: a chat review alert leaves out task-held approvals,
+    # and says when to hold it back for the keeper.
     sync_chat_review_alert = _(review_alerts.sync_chat_review_alert)
 
     # ============ Feedback Prompts ============ #
