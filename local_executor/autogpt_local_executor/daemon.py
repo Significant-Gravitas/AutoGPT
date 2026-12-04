@@ -55,6 +55,7 @@ from .auth import (
     CredentialScopeError,
     ExchangeTimeoutError,
     KeychainTokenStore,
+    RefreshNotSentError,
     SignInBusyError,
 )
 from .computer_use import DriverUnavailable
@@ -345,6 +346,12 @@ _REFRESH_NEVER_SENT = (
     httpx.PoolTimeout,
     httpx.ProxyError,
     httpx.UnsupportedProtocol,
+)
+# What a refresh of the sign-in that was not sent says, under a daemon that
+# is ending (ShimDaemon._may_send_a_refresh).
+_STOPPING_NOT_REFRESHED = (
+    "This computer's connection to AutoGPT is stopping, so its sign-in was not refreshed. "
+    "The next start refreshes it."
 )
 _RETRY_MAY_BE_REFUSED = (
     "If the platform took the request before its answer was lost, it has replaced the "
@@ -728,6 +735,9 @@ class ShimDaemon:
         # (_refresh_end_seconds). Not for a stop asked for if nothing is
         # using this computer, which has no refresh under way to wait for.
         self._stop_was_asked_here = False
+        # When the run began to end (time.monotonic()), for what its end
+        # may still wait for (_refresh_end_seconds).
+        self._ending_since: float | None = None
         # Each refresh of the sign-in that has not ended, the machine's own
         # and each chat's, on the machine's daemon (_get_access_token): what
         # its end waits for (_let_refreshes_end). A chat that started one is
@@ -868,24 +878,43 @@ class ShimDaemon:
         if not under_way:
             return
         seconds = self._refresh_end_seconds()
-        logger.info("Stopping once the sign-in's refresh has been answered, or after %g s", seconds)
+        logger.info(
+            "Stopping once the sign-in's refresh has been answered, or after %.3g s", seconds
+        )
         _, unanswered = await asyncio.wait(under_way, timeout=seconds)
         if unanswered:
             logger.warning(
-                "The sign-in's refresh was not answered within %g s; stopping without it. %s",
+                "The sign-in's refresh was not answered within %.3g s; stopping without it. %s",
                 seconds,
                 _RETRY_MAY_BE_REFUSED,
             )
 
+    def _end_from_here(self) -> None:
+        """The run is ending, from now: a stop was taken, or its clean-up
+        began. The first of them is the one that counts."""
+        if not self._ending:
+            self._ending_since = time.monotonic()
+        self._ending = True
+
     def _refresh_end_seconds(self) -> float:
         """How long the end of the daemon waits for a refresh of the
         sign-in: the time an exchange may take, and less where what is
-        stopping the daemon ends its process sooner than that."""
+        stopping the daemon ends its process sooner than that.
+
+        Where something does, its time runs from the stop and not from
+        this wait, and the stop may have used some of it already (requests
+        that were drained, chats that were closed). That comes off the
+        wait, down to none: a process ended in the middle of it would lose
+        the answer all the same, and its last state with it."""
         if self._stop_was_asked_here:
-            return ASKED_REFRESH_END_SECONDS
-        if os.environ.get("AUTOGPT_SHIM_SUPERVISOR") == "launchd":
-            return LAUNCHD_REFRESH_END_SECONDS
-        return REFRESH_END_SECONDS
+            limit = ASKED_REFRESH_END_SECONDS
+        elif os.environ.get("AUTOGPT_SHIM_SUPERVISOR") == "launchd":
+            limit = LAUNCHD_REFRESH_END_SECONDS
+        else:
+            return REFRESH_END_SECONDS
+        since = self._ending_since
+        spent = 0.0 if since is None else time.monotonic() - since
+        return max(0.0, limit - spent)
 
     async def _keep_local_state(self, state: DaemonState) -> None:
         """Write the machine's state when it changes and on its heartbeat,
@@ -912,7 +941,7 @@ class ShimDaemon:
         run = self._run_task
         if run is not None and not self._ending and not run.cancelling():
             if asked.stop:
-                self._ending = True
+                self._end_from_here()
                 self._stop_was_asked_here = True
                 run.cancel()
             elif asked.if_idle is not None:
@@ -986,7 +1015,7 @@ class ShimDaemon:
             return
         logger.info("Stopping, as was asked if nothing is using this computer")
         self._stopping_idle = True
-        self._ending = True
+        self._end_from_here()
         # Its yes, which its last word gives once it has stopped: the asker
         # takes no other end of this daemon for one.
         state.accept(ask)
@@ -1232,7 +1261,7 @@ class ShimDaemon:
                     )
                     attempt = 0 if await self._wait_to_reconnect(delay) else attempt + 1
         finally:
-            self._ending = True
+            self._end_from_here()
             if self._control_mode:
                 await self._shutdown_children()
             await self._command_handler.close()
@@ -1567,24 +1596,12 @@ class ShimDaemon:
 
     async def _refresh_access_token(self, rejected_token: str | None) -> str | None:
         async with self._token_refresh_lock:
-            if (self._machine_daemon or self)._ending:
-                # The machine's daemon is ending, and this refresh has sent
-                # nothing yet: an answer that came once the process had gone
-                # would leave the keychain a refresh token the platform has
-                # used up. A stop asked for if nothing is using this
-                # computer got its yes because no refresh held this lock
-                # (_quiet_for), so one that takes it afterwards (asked for
-                # in that same step, or by a chat's connection before the
-                # stop reached it) must send nothing. Any other stop waits
-                # for an answer only as long as it can
-                # (_let_refreshes_end), so nothing is sent for it either.
-                # Said as an endpoint that couldn't be reached is, and not
-                # as a sign-in the platform refused, which signs this
-                # computer out: the stored sign-in is as good as it was.
-                raise TokenRefreshUnavailableError(
-                    "This computer's connection to AutoGPT is stopping, so its sign-in was "
-                    "not refreshed. The next start refreshes it."
-                )
+            if not self._may_send_a_refresh():
+                # Before the waits below, so that a refresh under a daemon
+                # that is ending takes no turn it has no use for. The look
+                # that counts is the one made once those waits are over
+                # (OAuthFlow.refresh_token's `may_send`).
+                raise TokenRefreshUnavailableError(_STOPPING_NOT_REFRESHED)
             try:
                 # The lock above is this process's. The stored sign-in's turn
                 # is every process's for the record, so the look below and
@@ -1603,7 +1620,9 @@ class ShimDaemon:
                         return current_token
                     from .auth import OAuthFlow
 
-                    flow = OAuthFlow(self.config, self.token_store)
+                    flow = OAuthFlow(
+                        self.config, self.token_store, may_send=self._may_send_a_refresh
+                    )
                     await flow.refresh_token()
                 if self.audit is not None:
                     try:
@@ -1617,6 +1636,8 @@ class ShimDaemon:
                 raise
             except CredentialScopeError as exc:
                 raise DaemonAuthenticationError(str(exc)) from None
+            except RefreshNotSentError:
+                raise TokenRefreshUnavailableError(_STOPPING_NOT_REFRESHED) from None
             except SignInBusyError as exc:
                 # Another process kept the stored sign-in's turn past this
                 # one's wait. Nothing was exchanged: it can clear on its own.
@@ -1671,6 +1692,32 @@ class ShimDaemon:
                     "then run `autogpt-shim auth` again."
                 )
                 return None
+
+    def _may_send_a_refresh(self) -> bool:
+        """Whether a refresh of the sign-in may send its request: not once
+        the machine's daemon is ending.
+
+        An answer that came once the process had gone would leave the
+        keychain a refresh token the platform has used up. A stop asked for
+        if nothing is using this computer got its yes because no refresh
+        held the lock (_quiet_for), so one that takes it afterwards (asked
+        for in that same step, or by a chat's connection before the stop
+        reached it) must send nothing. Any other stop waits for an answer
+        only as long as it can (_let_refreshes_end), so nothing is sent for
+        it either.
+
+        Asked twice: on taking the lock, and again at the last step before
+        the request (OAuthFlow.refresh_token). Between the two a refresh
+        waits for the stored sign-in's turn, which another process may
+        hold, and for the keychain to be read, and a stop that is decided
+        meanwhile must find the request unsent. One sent late in a stop
+        would have only what is left of the stop's wait to be answered in.
+
+        A refusal is said as an endpoint that couldn't be reached is
+        (TokenRefreshUnavailableError), and not as a sign-in the platform
+        refused, which signs this computer out: the stored sign-in is as
+        good as it was."""
+        return not (self._machine_daemon or self)._ending
 
     def _stored_sign_in_turn(self) -> contextlib.AbstractAsyncContextManager[None]:
         """The stored sign-in's turn across processes

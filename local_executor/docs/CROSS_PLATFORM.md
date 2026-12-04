@@ -422,14 +422,22 @@ again (`autogpt-shim auth`). The state's heartbeat goes on meanwhile, so
 a daemon that waits is not taken for one that died.
 
 A refresh that has sent nothing when the stop is taken sends nothing, and
-is left to the next start: the wait is for an answer alone. It has a
-limit, by what is stopping the daemon:
+is left to the next start: the wait is for an answer alone. That is looked
+at twice: when the refresh's turn comes, and again at the last step before
+its request, once it has had the stored sign-in's turn (which another
+process may hold) and read the keychain. A stop decided during either wait
+finds the request unsent.
+
+The wait has a limit, by what is stopping the daemon. Where something ends
+the process after a set time, that time runs from the stop, so what the
+stop has taken by then (requests cancelled, chats stopped) comes off the
+wait, down to none:
 
 | Stopped by | The answer is waited for | Why |
 |---|---|---|
 | Ctrl+C in a terminal; systemd | 30 s, the time an exchange has in all | Nothing ends the process sooner. systemd kills a unit 90 s after its SIGTERM (its default: the unit sets no `TimeoutStopSec`). |
-| launchd | 10 s | launchd kills a service 20 s after its SIGTERM (its default: the LaunchAgent sets no `ExitTimeOut`). |
-| `stop` in the state folder: the tray program, for Quit, Sign out, a change of Computer use, and an update chosen in the menu | 5 s | The tray program ends the process 10 s after it first asked, and the daemon may take a second to see the ask. |
+| launchd | Up to 10 s from the stop | launchd kills a service 20 s after its SIGTERM (its default: the LaunchAgent sets no `ExitTimeOut`). |
+| `stop` in the state folder: the tray program, for Quit, Sign out, a change of Computer use, and an update chosen in the menu | Up to 5 s from the stop | The tray program ends the process 10 s after it first asked, and the daemon may take a second to see the ask. |
 | Task Scheduler (`schtasks /End`, and `autogpt-shim uninstall` on Windows), and anything else that ends the process at once | Not at all | Windows has no signal for the daemon to handle. Nothing of its stop runs: no last audit record, no last word, and no wait. |
 
 Past the limit the daemon stops, and its log says that the refresh was
