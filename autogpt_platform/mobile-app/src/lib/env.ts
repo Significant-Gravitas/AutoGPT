@@ -1,5 +1,3 @@
-import Constants from "expo-constants";
-
 function withoutTrailingSlash(url: string) {
   return url.replace(/\/+$/, "");
 }
@@ -12,10 +10,17 @@ export const API_URL = withoutTrailingSlash(
   process.env.EXPO_PUBLIC_API_URL || "http://localhost:8006",
 );
 
-function ownScheme() {
-  const scheme = Constants.expoConfig?.scheme;
-  return (Array.isArray(scheme) ? scheme[0] : scheme) || "autogpt-app-dev";
-}
+// Google sign-in. The web client is the one the auth service verifies Google's
+// tokens against (its AUTH_GOOGLE_CLIENT_ID); iOS also needs its own client in
+// the same Google Cloud project. Without them the app offers no Google button.
+export const GOOGLE_WEB_CLIENT_ID =
+  process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || "";
 
-/** The link scheme this build registers: one for the store app, one for AutoGPT Dev (app.config.ts). */
-export const APP_SCHEME = ownScheme();
+export const GOOGLE_IOS_CLIENT_ID =
+  process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || "";
+
+// Microsoft sign-in: the app's own public Microsoft client (the server's
+// AUTH_MICROSOFT_NATIVE_CLIENT_ID), never the web's. Without it the app
+// offers no Microsoft button.
+export const MICROSOFT_CLIENT_ID =
+  process.env.EXPO_PUBLIC_MICROSOFT_CLIENT_ID || "";

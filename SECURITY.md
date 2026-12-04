@@ -29,9 +29,22 @@ To enable effective triage and remediation, reports should include:
 - Step-by-step instructions to verify/exploit the vulnerability
 - Version number, commit hash, or environment details
 - Proof-of-concept code, scripts, or screenshots (where appropriate)
-- Any known mitigations or suggested fixes
+- A patch that fixes the vulnerability (see 3.1)
+- Any known mitigations
 
 Incomplete reports may delay investigation.
+
+### 3.1 Patches
+
+Please attach a patch that fixes the vulnerability to every report. It lets us confirm the issue and release a fix sooner.
+
+- **Base**: the latest `dev` branch if you can; say which commit the patch applies to
+- **Format**: `git format-patch` output where possible, otherwise a unified diff
+- **Content**: only the fix, plus a test that fails without it where practical
+- **Delivery**: in a GitHub Security Advisory report, paste the patch into the report or a comment as a fenced `diff` code block; by email, attach it as a `.patch` file
+- **Confidentiality**: do not open a public pull request with the fix or push it to a public fork or branch, as either discloses the vulnerability
+
+We may adapt your patch or fix the issue another way. If you cannot write a patch, report the vulnerability anyway: do not delay a report to finish one.
 
 ## 4. Response and Remediation Process
 

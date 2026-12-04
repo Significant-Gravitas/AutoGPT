@@ -1,11 +1,13 @@
 "use client";
 
 import type BackendAPI from "@/lib/autogpt-server-api/client";
+import { getQueryClient } from "@/lib/react-query/queryClient";
 import {
   isAnonymousIDSpentFor,
   setAnalyticsIdentitySignedIn,
 } from "@/services/analytics/anonymous-id";
 import { resetAnalyticsIdentity } from "@/services/analytics/reset-identity";
+import { clearAccountDrafts } from "@/services/account-drafts/account-drafts";
 import {
   clearImpersonationEverywhere,
   ImpersonationState,
@@ -27,6 +29,7 @@ import { forgetConnectAttempt } from "../connect-attempt";
 import { reloadForNewDeployment } from "../deployment-reload";
 import {
   broadcastLogout,
+  clearWebSocketDisconnectIntent,
   navigateWithFullLoad,
   reloadPage,
   setupSessionEventListeners,
@@ -120,12 +123,26 @@ interface AuthStoreState {
   // rejected session, another account or role). An auth request started in
   // an earlier epoch has its answer dropped rather than applied.
   sessionEpoch: number;
+  // The user the page's layout read on the server (seedFromServer): "none"
+  // until one is offered, "unchecked" once taken and until this tab's own
+  // session check runs, then "settled". Offered once per page load.
+  serverSeed: "none" | "unchecked" | "settled";
   initialize: (params: InitializeParams) => Promise<void>;
+  seedFromServer: (user: User) => void;
   setCurrentRequestContext: (params: InitializeParams) => void;
   logOut: (params?: LogOutParams) => Promise<void>;
   validateSession: (params?: ValidateParams) => Promise<boolean>;
   refreshSession: () => ReturnType<typeof refreshSessionHelper>;
   cleanup: () => void;
+}
+
+// Loaded with no user: start-up got no answer it could use and no check has
+// answered since, so nobody is known to be signed in or out. Every sign-out
+// sets hasLoadedUser to false instead.
+export function selectIsSessionUnknown(
+  state: Pick<AuthStoreState, "user" | "hasLoadedUser">,
+): boolean {
+  return state.hasLoadedUser && !state.user;
 }
 
 export const useAuthStore = create<AuthStoreState>((set, get) => {
@@ -182,9 +199,19 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
             const epoch = get().sessionEpoch;
             const { user, ...result } = await fetchUser();
             if (get().sessionEpoch !== epoch) return;
-            set(result);
-            if (user) adoptUser(user);
-            else set({ user: null });
+            // Once start-up ends, consumers read no user as signed out. A
+            // lookup that got no answer (an error or its deadline) says nothing
+            // about the session, so start-up stays loading until the fallback
+            // answers.
+            const lookupUnanswered = selectIsSessionUnknown({
+              user,
+              ...result,
+            });
+            if (!lookupUnanswered) {
+              set(result);
+              if (user) adoptUser(user);
+              else set({ user: null });
+            }
 
             // If fetchUser didn't return a user, validate the session to ensure we have the latest state
             // This handles race conditions after login where cookies might not be immediately available
@@ -196,16 +223,21 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
               if (get().sessionEpoch !== epoch) return;
 
               if (validationResult.unavailable) {
+                // Nothing answered: start-up ends as the lookup left it,
+                // with the session unknown rather than ended.
+                if (lookupUnanswered) set(result);
                 handleUnavailable(validationResult.unavailable);
               } else if (validationResult.user && validationResult.isValid) {
                 adoptUser(validationResult.user);
                 set({ hasLoadedUser: true, isUserLoading: false });
               } else {
-                // fetchUser answered without an error that there is no
-                // session, and the fallback found none either. Only then is
-                // the visitor known to be signed out; after an error the
-                // session stays unknown, so an older account can't take the
-                // marketing site's visitor id (anonymous-id.ts).
+                // The backend answered that nobody is signed in.
+                set({ hasLoadedUser: false, isUserLoading: false });
+                // For the analytics identity only, the visitor counts as signed
+                // out when the lookup also answered, without an error, that
+                // there is no session. After an error their identity stays
+                // unknown, so an older account can't take the marketing site's
+                // visitor id (anonymous-id.ts).
                 if (!result.hasLoadedUser) reportAnalyticsSession(null);
                 if (!validationResult.isValid) {
                   // No session at startup: a target left from the last one
@@ -226,6 +258,12 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
             }
           } finally {
             finishCheck();
+            // A new epoch drops start-up's answers, and a sign-out that never
+            // reached the server sets nothing: start-up still ends, with the
+            // session unknown rather than loading for good.
+            if (get().isUserLoading) {
+              set({ hasLoadedUser: true, isUserLoading: false });
+            }
           }
         } else {
           set({ isUserLoading: false });
@@ -240,11 +278,41 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     } finally {
       set({ initializationPromise: null });
     }
+
+    // A user taken from the server still gets this tab's own check, which
+    // signs it out and redirects if the session has ended since.
+    if (get().serverSeed === "unchecked") {
+      set({ serverSeed: "settled" });
+      await validateSessionInternal({
+        force: true,
+        path: params.path,
+        router: params.router,
+      });
+    }
+  }
+
+  // The layout read the session on the server for this very request, with the
+  // same Better Auth lookup the start-up check makes, so the page can render
+  // from it instead of waiting for that check. Only before this tab has an
+  // answer of its own, which would be newer.
+  function seedFromServer(user: User): void {
+    if (get().serverSeed !== "none") return;
+    if (get().user || !get().isUserLoading) {
+      set({ serverSeed: "settled" });
+      return;
+    }
+    // A start-up lookup already on its way is dropped: initialize() checks the
+    // session again once it has ended.
+    if (checkRunning()) endSessionEpoch();
+    clearWebSocketDisconnectIntent();
+    adoptUser(user);
+    set({ hasLoadedUser: true, isUserLoading: false, serverSeed: "unchecked" });
   }
 
   async function logOut(params?: LogOutParams): Promise<void> {
     const api = params?.api ?? get().apiRef;
     const options = params?.options ?? {};
+    const outgoingOwnerId = get().user?.id;
 
     cancelRetry();
     // Whatever the outcome, answers to auth requests already in flight
@@ -292,6 +360,11 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     // expired the session cookies, or a tab could reload into the old session.
     broadcastLogout();
     clearOnboardingHandoff();
+    // Unsaved drafts outlive the session in this browser; the next account
+    // to sign in here must not be offered them.
+    await afterSignOut("clear unsaved drafts", () =>
+      clearAccountDrafts(outgoingOwnerId),
+    );
   }
 
   async function validateSessionInternal(
@@ -497,6 +570,9 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
 
     if (!result.shouldLogout) return;
 
+    // The tab that signed out cleared the shared drafts; this tab's own
+    // sessionStorage still holds its keys.
+    clearAccountDraftsQuietly(get().user?.id);
     cancelRetry();
     endSessionEpoch();
     set({
@@ -570,7 +646,9 @@ export const useAuthStore = create<AuthStoreState>((set, get) => {
     retryTimer: null,
     retryAttempt: 0,
     sessionEpoch: 0,
+    serverSeed: "none",
     initialize,
+    seedFromServer,
     setCurrentRequestContext,
     logOut,
     validateSession: validateSessionInternal,
@@ -583,6 +661,13 @@ useAuthStore.subscribe((state, previousState) => {
   if (previousState.user && previousState.user.id !== state.user?.id) {
     resetAnalyticsIdentity();
     clearCopilotCompletedSessions();
+    getQueryClient().clear();
+    // Another account took over. A dropped session keeps its drafts for the
+    // same person signing back in; a draft is only ever restored for the
+    // account that wrote it.
+    if (state.user) {
+      clearAccountDraftsQuietly(previousState.user.id);
+    }
   }
   // Signing out is reported here; the signed-out state on load once
   // initialize() is done. After the reset above, which already rotated the id.
@@ -614,6 +699,12 @@ function reportAnalyticsSession(userID: string | null): void {
   if (isAnonymousIDSpentFor(userID)) {
     resetAnalyticsIdentity({ keepLanding: true });
   }
+}
+
+function clearAccountDraftsQuietly(outgoingOwnerId?: string) {
+  clearAccountDrafts(outgoingOwnerId).catch((error) => {
+    console.debug("Couldn't clear unsaved drafts:", error);
+  });
 }
 
 // Loaded lazily: the copilot store pulls in React hooks the auth store

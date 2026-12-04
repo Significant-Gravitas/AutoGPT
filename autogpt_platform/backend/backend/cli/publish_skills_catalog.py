@@ -3,12 +3,12 @@
     poetry run publish-skills-catalog [--dry-run] [--path DIR | --ref REF]
 
 Runs right after ``prisma migrate deploy`` on every deploy, so an environment
-serves the catalog's ``main`` as of that deploy. Idempotent: a second run
-against the same commit changes nothing. Rollback is a run against an older
-commit (``--ref <sha>``).
+serves the catalog bundled with the code it runs (``autogpt_platform/catalog``).
+Idempotent: a second run against the same commit changes nothing. Rollback is
+a run against an older checkout (``--path``).
 
-The catalog is downloaded from GitHub unless ``--path`` or
-``SKILLS_CATALOG_PATH`` names a local checkout. See
+``--path`` or ``SKILLS_CATALOG_PATH`` names another checkout, and ``--repo``
+or ``--ref`` downloads one from GitHub instead. See
 :mod:`backend.api.features.store.skill_catalog_release` for the environment
 variables and :mod:`backend.api.features.store.skill_catalog` for what a
 publish does and does not touch.

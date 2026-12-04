@@ -208,6 +208,9 @@ class BlockCost(BaseModel):
     # entries whose model isn't in TOKEN_COST yet (those render
     # "Pay-as-you-go" / flat-tier).
     token_rate: Optional[TokenRateDisplay] = None
+    # SECOND / ITEMS / COST_USD: credits held before a run whose inputs don't bound
+    # its usage (``Block.max_usage``), settled against the real cost afterwards.
+    max_cost: Optional[int] = None
 
     def __init__(
         self,
@@ -625,6 +628,9 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
     # block's own ``refuse_platform_credentials`` call in ``run`` is the
     # backstop. See ``backend.blocks._platform_credentials``.
     refuses_platform_credentials: ClassVar[bool] = False
+    # A switched-off block's next step for the person who still has it in a
+    # workflow, e.g. which block replaces it. Read by ``disabled_message``.
+    disabled_hint: ClassVar[str | None] = None
 
     def __init__(
         self,
@@ -780,6 +786,21 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         self.execution_stats += stats
         return self.execution_stats
 
+    def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
+        """The most usage one run with *input_data* can report, for a block priced
+        on its usage (SECOND, ITEMS, COST_USD); None when its inputs don't bound it."""
+        return None
+
+    def walltime_bound(self, seconds: float | None) -> NodeExecutionStats | None:
+        """A ``max_usage`` for a block priced per second: *seconds* when positive,
+        never past the executor's wall-clock cap, which bounds the run otherwise."""
+        cap = self.execution_timeout_seconds
+        if seconds is None or seconds <= 0:
+            return None if cap is None else NodeExecutionStats(walltime=float(cap))
+        return NodeExecutionStats(
+            walltime=float(seconds if cap is None else min(seconds, cap))
+        )
+
     @property
     def name(self):
         return self.__class__.__name__
@@ -794,6 +815,12 @@ class Block(ABC, Generic[BlockSchemaInputType, BlockSchemaOutputType]):
         if self._display_name:
             return self._display_name
         return split_camelcase(self.name).removesuffix(" Block")
+
+    def disabled_message(self) -> str:
+        """Why a workflow, a run or Otto can't use this block while it is
+        switched off, with its ``disabled_hint`` when it has one."""
+        message = f'The "{self.display_name}" step is switched off and can\'t run.'
+        return f"{message} {self.disabled_hint}" if self.disabled_hint else message
 
     @property
     def capability_kind(self) -> CapabilityKind:

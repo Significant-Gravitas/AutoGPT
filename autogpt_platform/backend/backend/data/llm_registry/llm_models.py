@@ -100,6 +100,13 @@ class ModelMetadata(NamedTuple):
     price_tier: Literal[1, 2, 3]
 
 
+# Far more "/" than any spelling of a model has: an id has at most one, and a
+# provider prefix adds one ("openrouter/openai/gpt-oss-120b"). A value with
+# more names no model. ``LLMModel._missing_`` strips one prefix per recursion,
+# so the enum and llm_model_named both refuse such a value up front.
+_MAX_INPUT_SLASHES = 16
+
+
 class LLMModelMeta(EnumMeta):
     pass
 
@@ -120,7 +127,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
         2. Generic provider prefix strip — e.g.
            ``anthropic/claude-sonnet-4-6`` → ``claude-sonnet-4-6``.
         """
-        if not isinstance(value, str):
+        if not isinstance(value, str) or value.count("/") > _MAX_INPUT_SLASHES:
             return None
         alias = _OPENROUTER_ALIASES.get(value)
         if alias is not None:
@@ -292,6 +299,8 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     ZAI_GLM_5_TURBO = "z-ai/glm-5-turbo"
     ZAI_GLM_5V_TURBO = "z-ai/glm-5v-turbo"
     ZAI_GLM_5_3 = "z-ai/glm-5.3"
+    ZAI_GLM_5_4 = "z-ai/glm-5.4"
+    MINIMAX_M4 = "minimax/minimax-m4"
     # Sakana AI models
     SAKANA_FUGU_ULTRA_V2 = "sakana/fugu-ultra-v2"
     # Inception Labs models
@@ -351,6 +360,12 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     @property
     def max_output_tokens(self) -> int | None:
         return self.metadata.max_output_tokens
+
+    @property
+    def max_input_tokens(self) -> int | None:
+        """The largest prompt the blocks send, when it is below the window
+        (the provider's long-context price step); None means the window."""
+        return MAX_INPUT_TOKENS.get(self)
 
 
 # OpenRouter exposes Anthropic models under canonical ``anthropic/<model>``
@@ -414,6 +429,14 @@ def _build_model_metadata() -> dict["LLMModel", ModelMetadata]:
 
 MODEL_METADATA = _build_model_metadata()
 
+# Kept beside MODEL_METADATA rather than in it: that projection is pinned to
+# the pre-catalog snapshot and shared with the router's view.
+MAX_INPUT_TOKENS: dict[LLMModel, int] = {
+    LLMModel(m.slug): m.max_input_tokens
+    for m in get_catalog().models
+    if m.max_input_tokens is not None and m.slug in LLMModel._value2member_map_
+}
+
 
 def _picker_hidden_slugs(payload: "CatalogPayload") -> frozenset[str]:
     """Slugs hidden from the block picker: kill-switched models AND models
@@ -438,6 +461,9 @@ def _picker_hidden_slugs(payload: "CatalogPayload") -> frozenset[str]:
 
 
 _PICKER_HIDDEN_SLUGS = _picker_hidden_slugs(get_catalog())
+_SWITCHED_OFF_SLUGS = frozenset(
+    m.slug for m in get_catalog().models if not m.is_enabled
+)
 
 
 def _retired_model_fallbacks(
@@ -485,16 +511,29 @@ def _today() -> date:
     return datetime.now(timezone.utc).date()
 
 
+# The most "/" in any model id or OpenRouter alias. ``_missing_`` strips one
+# provider prefix per recursion and stops at the first part it knows, and no
+# part with more "/" than this can be one.
+_MAX_KNOWN_NAME_SLASHES = max(
+    name.count("/")
+    for name in (*(model.value for model in LLMModel), *_OPENROUTER_ALIASES)
+)
+
+
 def llm_model_named(value: object) -> "LLMModel | None":
     """The ``LLMModel`` *value* names, in any spelling the enum takes
     (``openai/gpt-5-2025-08-07`` too); None when it names none."""
-    if not isinstance(value, str):
+    if not isinstance(value, str) or value.count("/") > _MAX_INPUT_SLASHES:
         return None
+    # The enum resolves *value* as it resolves its end with _MAX_KNOWN_NAME_SLASHES
+    # "/", since every longer part names nothing. Handing it only that end
+    # keeps a chain of prefixes from costing one recursion each.
+    _, *end = value.rsplit("/", _MAX_KNOWN_NAME_SLASHES + 1)
+    if len(end) > _MAX_KNOWN_NAME_SLASHES:
+        value = "/".join(end)
     try:
         return LLMModel(value)
-    except (ValueError, RecursionError):
-        # Hundreds of provider prefixes recurse through ``_missing_``. Such a
-        # value is unknown, and the block's input check refuses it as before.
+    except ValueError:
         return None
 
 
@@ -525,6 +564,14 @@ def retired_model_fallback(value: object) -> "LLMModel | None":
     if shutdown_at is not None and _today() < shutdown_at:
         return None
     return fallback
+
+
+def is_switched_off(value: object) -> bool:
+    """Whether *value* names, in any spelling the enum takes, a model the
+    catalog has switched off (``is_enabled=False``). A block still runs one,
+    so stored workflows keep working, but new work must not pick one."""
+    model = llm_model_named(value)
+    return model is not None and model.value in _SWITCHED_OFF_SLUGS
 
 
 def _default_model_from_catalog() -> LLMModel:
@@ -596,9 +643,10 @@ LEGACY_MODEL_MAPPINGS: dict[str, LLMModel] = {
     # Shut down by OpenAI. These graphs move unasked at the next start, so
     # each goes to the current model at its price, not to OpenAI's listed
     # GPT-5.6 replacement, which can cost several times more; o1 keeps its
-    # listed gpt-5.6-sol, which costs less than o1 did. Codex's own list also
-    # offers gpt-5.1-codex: the boot pass rewrites only LLMModel fields and
-    # presets' overrides of those nodes, so Codex nodes keep it.
+    # listed gpt-5.6-sol, which costs less than o1 did. The boot pass rewrites
+    # only LLMModel fields and presets' overrides of those nodes, so Codex
+    # nodes keep a stored gpt-5.1-codex, which the Codex block reads as its
+    # own gpt-5.3-codex.
     "o1": LLMModel.GPT5_6_SOL,
     "o1-mini": LLMModel.GPT6_1_TERRA,
     "o3-mini": LLMModel.GPT6_1_TERRA,
@@ -607,8 +655,10 @@ LEGACY_MODEL_MAPPINGS: dict[str, LLMModel] = {
     "gpt-5-chat-latest": LLMModel.GPT6_1_SOL,
     "gpt-5.1-codex": LLMModel.GPT6_1_SOL,
     "gpt-5.3-chat-latest": LLMModel.GPT6_1_SOL,
-    "google/gemini-2.5-pro-preview-03-25": LLMModel.GEMINI_2_5_PRO,
-    "google/gemini-2.5-flash-lite-preview-06-17": LLMModel.GEMINI_2_5_FLASH,
+    # Gemini 2.5 Flash and Pro shut down on OpenRouter 2026-12-01, so these go
+    # to their catalog fallbacks.
+    "google/gemini-2.5-pro-preview-03-25": LLMModel.GEMINI_3_8_FLASH,
+    "google/gemini-2.5-flash-lite-preview-06-17": LLMModel.GEMINI_3_5_FLASH_LITE,
     "cohere/command-r-08-2024": LLMModel.COHERE_COMMAND_A_03_2025,
     "cohere/command-r-plus-08-2024": LLMModel.COHERE_COMMAND_A_03_2025,
     # nemo's prior target Small 3.2 is also retired; route to its successor.
