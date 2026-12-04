@@ -76,7 +76,7 @@ def test_a_declined_trial_conversion_tells_posthog_why(
         },
         "latest_charge": {"id": "ch_1", "outcome": {"type": "issuer_declined"}},
     }
-    # No event id, so the webhook's Redis dedup claim falls open.
+    # No event id, so the webhook skips its Redis dedup claim.
     mocker.patch(
         "stripe.Webhook.construct_event",
         return_value={"type": "invoice.payment_failed", "data": {"object": invoice}},

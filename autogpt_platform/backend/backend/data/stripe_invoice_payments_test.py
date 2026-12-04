@@ -1,6 +1,6 @@
 """Why Stripe could not collect an invoice, read in either API shape."""
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
 import stripe
@@ -88,6 +88,35 @@ async def test_a_basil_invoice_is_read_through_its_open_payment(payment_intents)
 
 
 @pytest.mark.asyncio
+async def test_a_payment_that_records_no_failure_is_passed_over(payment_intents):
+    payment_intents.side_effect = [
+        {"id": "pi_0", "status": "requires_payment_method", "last_payment_error": None},
+        _declined(),
+    ]
+    invoice = {
+        "id": "in_1",
+        "payments": {
+            "data": [
+                {
+                    "status": "open",
+                    "payment": {"type": "payment_intent", "payment_intent": "pi_0"},
+                },
+                {
+                    "status": "open",
+                    "payment": {"type": "payment_intent", "payment_intent": "pi_1"},
+                },
+            ]
+        },
+    }
+
+    assert await payment_failure(invoice) == _INSUFFICIENT_FUNDS
+    assert payment_intents.await_args_list == [
+        call("pi_0", expand=_EXPAND),
+        call("pi_1", expand=_EXPAND),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_webhook_invoice_without_its_payments_is_fetched_again(
     payment_intents, monkeypatch: pytest.MonkeyPatch
 ):
@@ -147,6 +176,19 @@ async def test_an_earlier_attempts_charge_lends_no_outcome(payment_intents):
     assert failure is not None
     assert failure.outcome_type is None
     assert failure.decline_code == "insufficient_funds"
+
+
+@pytest.mark.parametrize(
+    "latest_charge, advice_code", [("ch_1", "try_again_later"), ("ch_0", None)]
+)
+def test_an_error_without_advice_takes_the_failed_charges(latest_charge, advice_code):
+    payment_intent = _declined(latest_charge=latest_charge)
+    del payment_intent["last_payment_error"]["advice_code"]
+
+    failure = stripe_invoice_payments._failure_of(payment_intent)
+
+    assert failure is not None
+    assert failure.advice_code == advice_code
 
 
 @pytest.mark.asyncio

@@ -31,7 +31,7 @@ class PaymentFailure(BaseModel):
 
     # The most specific reason Stripe gave: the bank's decline code, else
     # Stripe's error code, else ``authentication_required`` when the bank
-    # asked for 3-D Secure.
+    # asked for 3-D Secure, else ``unknown`` for an error without a code.
     failure_reason: str
     failure_code: str | None = None
     decline_code: str | None = None

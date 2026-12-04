@@ -2,7 +2,7 @@
 
 import logging
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 import stripe
 from prisma.enums import NotificationType
@@ -430,7 +430,7 @@ async def _publish_notice(
         raise RuntimeError(f"Could not queue trial notice: {result.message}")
 
 
-async def _failure_properties(invoice: dict) -> dict[str, str]:
+async def _failure_properties(invoice: dict) -> dict[str, Any]:
     """Why Stripe could not collect the invoice, as event properties. Empty
     when that cannot be read: the notice is already queued and claimed, so a
     Stripe error here must not cost the event."""
