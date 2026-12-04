@@ -25,7 +25,7 @@ from backend.data.stripe_client import stripe_call, stripe_list_items
 from backend.data.subscription_trial import TrialState
 from backend.notifications.dedupe import claim_once, is_claimed, release_claim
 from backend.notifications.lifecycle_plan import currency_symbol, format_amount
-from backend.notifications.payment_failed_event import payment_failure_properties
+from backend.notifications.payment_failure_analytics import payment_failure_properties
 from backend.notifications.queue import queue_notification_async
 from backend.notifications.recipient import first_name
 from backend.notifications.trial_audience import (
@@ -146,7 +146,6 @@ async def notify_trial(
         "trial_duration_days": trial.offer.duration_days,
     }
     if failed_invoice is not None:
-        properties["payment_kind"] = "trial_conversion"
         properties |= await payment_failure_properties(failed_invoice)
     _track_billing_event(TRIAL_NOTICE_EVENTS[kind], user_id, properties)
     return True

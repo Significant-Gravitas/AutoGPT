@@ -1,5 +1,5 @@
 """Stripe's webhook for a declined renewal of a paid plan in; the renewal
-email and PostHog's ``payment_failed`` event out, the event saying which plan
+email and PostHog's ``renewal_failed`` event out, the event saying which plan
 it was and why the bank declined it."""
 
 from types import SimpleNamespace
@@ -104,16 +104,16 @@ def test_a_declined_renewal_tells_posthog_why(
     assert response.status_code == 200
     [notice] = [call.args[0] for call in email.await_args_list]
     assert notice.type is NotificationType.PAYMENT_FAILED
+    # The trial's own payment_failed stays a trial event.
     [event] = [
         call.kwargs
         for call in posthog.capture.call_args_list
-        if call.kwargs["event"] == "payment_failed"
+        if call.kwargs["event"] in ("renewal_failed", "payment_failed")
     ]
-    assert event["distinct_id"] == "user-1"
+    assert (event["event"], event["distinct_id"]) == ("renewal_failed", "user-1")
     assert (
         event["properties"].items()
         >= {
-            "payment_kind": "renewal",
             "subscription_tier": "PRO",
             "billing_cycle": "monthly",
             "amount_cents": 2000,
@@ -129,4 +129,3 @@ def test_a_declined_renewal_tells_posthog_why(
             "card_country": "US",
         }.items()
     )
-    assert "trial_id" not in event["properties"]

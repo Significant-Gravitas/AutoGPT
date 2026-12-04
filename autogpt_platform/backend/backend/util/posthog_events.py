@@ -72,8 +72,10 @@ class PostHogEvent(StrEnum):
     TRIAL_RESUMED = "trial_resumed"
     TRIAL_ENDED = "trial_ended"
     TRIAL_CONVERTED = "trial_converted"
-    # Also a paid plan's failed renewal: backend/notifications/payment_failed_event.py
     PAYMENT_FAILED = "payment_failed"
+
+    # A paid plan's failed renewal: backend/notifications/payment_failure_analytics.py
+    RENEWAL_FAILED = "renewal_failed"
 
     # Person properties: backend/data/posthog_lifecycle_sync.py,
     # product_analytics.set_onboarding_role and

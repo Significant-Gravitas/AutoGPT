@@ -1,10 +1,10 @@
-"""The ``payment_failed`` PostHog event: a subscription charge Stripe could
-not collect, and why.
+"""PostHog events for a subscription charge Stripe could not collect, and why.
 
-A trial's conversion charge sends it with the trial's notice
+A trial's conversion charge sends ``payment_failed`` with the trial's notice
 (``trial.notify_trial``), once per trial. A paid plan's renewal charge sends
-it from the renewal email (``lifecycle.on_payment_failed``), once per
-invoice, on its first failed attempt. ``payment_kind`` tells the two apart.
+``renewal_failed`` from the renewal email (``lifecycle.on_payment_failed``),
+once per invoice, on its first failed attempt. Both carry the same reason
+properties, from :func:`payment_failure_properties`.
 """
 
 import logging
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 async def track_renewal_failed(user_id: str, invoice: dict) -> None:
-    """Send the event for a paid plan's failed renewal charge.
+    """Send ``renewal_failed`` for a paid plan's failed renewal charge.
 
     The plan comes from the subscription's metadata, as for
     ``payment_succeeded``: by now the failure handler has already cut the
@@ -30,9 +30,8 @@ async def track_renewal_failed(user_id: str, invoice: dict) -> None:
     metadata = _invoice_subscription_metadata(invoice)
     track(
         user_id,
-        PostHogEvent.PAYMENT_FAILED,
+        PostHogEvent.RENEWAL_FAILED,
         {
-            "payment_kind": "renewal",
             "subscription_tier": metadata.get("tier"),
             "billing_cycle": metadata.get("billing_cycle"),
             "amount_cents": invoice.get("amount_due"),

@@ -1,4 +1,4 @@
-"""A paid plan's failed renewal as PostHog's ``payment_failed`` event: which
+"""A paid plan's failed renewal as PostHog's ``renewal_failed`` event: which
 plan, how much, and why Stripe could not collect it."""
 
 from unittest.mock import AsyncMock, patch
@@ -7,7 +7,7 @@ import pytest
 import stripe
 
 from backend.data.stripe_invoice_payments import PaymentFailure
-from backend.notifications import payment_failed_event
+from backend.notifications import payment_failure_analytics
 
 _REASON = {
     "failure_reason": "expired_card",
@@ -49,18 +49,17 @@ async def test_a_failed_renewal_says_which_plan_and_why(
         ),
     )
     with (
-        patch.object(payment_failed_event, "payment_failure", read_failure),
-        patch.object(payment_failed_event, "track") as track,
-        caplog.at_level("WARNING", logger=payment_failed_event.logger.name),
+        patch.object(payment_failure_analytics, "payment_failure", read_failure),
+        patch.object(payment_failure_analytics, "track") as track,
+        caplog.at_level("WARNING", logger=payment_failure_analytics.logger.name),
     ):
-        await payment_failed_event.track_renewal_failed("user-1", invoice)
+        await payment_failure_analytics.track_renewal_failed("user-1", invoice)
 
     read_failure.assert_awaited_once_with(invoice)
     track.assert_called_once_with(
         "user-1",
-        "payment_failed",
+        "renewal_failed",
         {
-            "payment_kind": "renewal",
             "subscription_tier": "PRO",
             "billing_cycle": "yearly",
             "amount_cents": 25000,

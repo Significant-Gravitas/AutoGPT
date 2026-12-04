@@ -54,7 +54,7 @@ from backend.notifications.lifecycle_plan import (
     plan_from_subscription,
     tier_and_cycle_from_subscription,
 )
-from backend.notifications.payment_failed_event import track_renewal_failed
+from backend.notifications.payment_failure_analytics import track_renewal_failed
 from backend.notifications.queue import queue_audience_change, queue_notification_async
 from backend.notifications.recipient import first_name
 from backend.notifications.subscriber_fields import audience_event
