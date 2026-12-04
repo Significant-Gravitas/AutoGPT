@@ -191,6 +191,13 @@ class Flag(str, Enum):
     # a cohort before it reaches everyone.
     CHAT_CONNECTION_UPSELL = "chat-connection-upsell"
 
+    # Tasks and the new Home (``copilot/tasks``): the task record, the keeper
+    # that runs after each turn, the task card and the Home feed. A ROLLOUT
+    # control, off by default; off leaves chat and Home exactly as before.
+    # Read it through ``copilot.tasks.gating.tasks_enabled``, which also
+    # counts the ``expert-tasks-test`` arm "on".
+    EXPERT_TASKS = "expert-tasks"
+
 
 def initialize_feature_flags() -> None:
     """Start the PostHog flag client and load its definitions."""

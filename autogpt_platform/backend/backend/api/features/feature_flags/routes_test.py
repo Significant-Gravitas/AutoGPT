@@ -2,7 +2,7 @@ import asyncio
 import json
 import os
 import uuid
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import fastapi
 import httpx
@@ -11,6 +11,7 @@ from autogpt_libs.auth import get_optional_user_id
 from posthog import Posthog
 from posthog.types import FeatureFlag
 
+from backend.copilot.tasks import gating
 from backend.util.feature_flag import (
     Flag,
     _UserContext,
@@ -35,6 +36,7 @@ PINNING = FrontendFlag.CHAT_PINNING.value
 GENERIC_TRIGGER_AGENTS = FrontendFlag.GENERIC_TRIGGER_AGENTS.value
 PROGRESS_BAR = FrontendFlag.TASK_PROGRESS_BAR.value
 STREAM_SHADOW = FrontendFlag.COPILOT_STREAM_SHADOW.value
+EXPERT_TASKS = FrontendFlag.EXPERT_TASKS.value
 
 app = fastapi.FastAPI()
 app.include_router(router, prefix="/api")
@@ -61,6 +63,46 @@ def posthog_flags(mocker, monkeypatch: pytest.MonkeyPatch):
     _defined_flags.cache_clear()
     app.dependency_overrides.clear()
     client.shutdown()
+
+
+@pytest.fixture(autouse=True)
+def tasks_test_arm(mocker):
+    """Nobody is in the tasks test group unless a test puts them there."""
+    gating.clear_tasks_enabled_cache()
+    read = AsyncMock(return_value=None)
+    mocker.patch.object(
+        gating,
+        "experiments_db",
+        return_value=MagicMock(get_experiment_assignment=read),
+    )
+    yield read
+    gating.clear_tasks_enabled_cache()
+
+
+async def test_a_user_on_the_tasks_test_groups_on_arm_is_served_tasks(tasks_test_arm):
+    tasks_test_arm.return_value = MagicMock(variant="on")
+
+    flags = (await _get_flags(USER_ID))["flags"]
+
+    # The browser never reads the arm: this flag is its one switch for tasks.
+    assert flags[EXPERT_TASKS] is True
+
+
+@pytest.mark.parametrize("arm", [None, "control"])
+async def test_off_the_on_arm_tasks_are_served_as_the_flag_answers(tasks_test_arm, arm):
+    tasks_test_arm.return_value = None if arm is None else MagicMock(variant=arm)
+
+    flags = (await _get_flags(USER_ID))["flags"]
+
+    # No definition in PostHog: null, which the page reads as its default, off.
+    assert flags[EXPERT_TASKS] is None
+
+
+async def test_a_signed_out_caller_never_has_an_arm_read(tasks_test_arm):
+    await _get_flags(None, VISITOR)
+    await _get_flags(None)
+
+    tasks_test_arm.assert_not_awaited()
 
 
 @pytest.mark.parametrize("caller", ["u-staff", "u-other", None])

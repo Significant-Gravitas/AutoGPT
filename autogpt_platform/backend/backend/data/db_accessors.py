@@ -83,6 +83,21 @@ def expert_check_db():
     return expert_check_db
 
 
+def experiments_db():
+    if db.is_connected():
+        from backend.data import experiments as _experiments_db
+
+        experiments_db = _experiments_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        # One attempt: the tasks gate reads the arm before every task hook and
+        # answers "off" on any failure, so retries would only hold the turn.
+        experiments_db = get_database_manager_async_client(should_retry=False)
+
+    return experiments_db
+
+
 def feedback_prompts_db():
     if db.is_connected():
         from backend.data import feedback_prompts as _feedback_prompts_db

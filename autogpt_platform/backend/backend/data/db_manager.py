@@ -77,6 +77,7 @@ from backend.data import bot_analytics as bot_analytics_db
 from backend.data import bot_installs as bot_installs_db
 from backend.data import db
 from backend.data import dream_pass as dream_pass_db
+from backend.data import experiments as experiments_data
 from backend.data import memory_schedule as memory_schedule_db
 from backend.data import skill_deletion as skill_deletion_data
 from backend.data import skill_learning as skill_learning_data
@@ -613,6 +614,11 @@ class DatabaseManager(AppService):
 
     # ============ Activity Events ============ #
     create_activity_event = _(create_activity_event)
+
+    # ============ Experiments ============ #
+    # The copilot executor reads a user's stored tasks test arm here
+    # (``copilot.tasks.gating``); it keeps no Prisma connection.
+    get_experiment_assignment = _(experiments_data.get_experiment_assignment)
 
     # ============ Feedback Prompts ============ #
     claim_feedback_prompt = _(claim_feedback_prompt)
@@ -1245,6 +1251,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Activity Events ============ #
     create_activity_event = d.create_activity_event
+
+    # ============ Experiments ============ #
+    get_experiment_assignment = d.get_experiment_assignment
 
     # ============ Feedback Prompts ============ #
     claim_feedback_prompt = d.claim_feedback_prompt

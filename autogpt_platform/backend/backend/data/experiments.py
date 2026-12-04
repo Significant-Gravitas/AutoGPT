@@ -24,6 +24,10 @@ logger = logging.getLogger(__name__)
 
 AssignmentSource = Literal["posthog", "launchdarkly", "backend"]
 
+# The tasks test group's arms; only "on" turns tasks on.
+EXPERT_TASKS_ARMS = ("control", "on")
+EXPERT_TASKS_ON_ARM = "on"
+
 
 class Experiment(str, Enum):
     """Experiments, each a multivariate PostHog flag read by the frontend or backend."""
@@ -31,6 +35,9 @@ class Experiment(str, Enum):
     SUBSCRIPTION_PRICING = "subscription-pricing-page-initial-state"
     # Backend-decided: the arm sets the trial's Stripe Checkout text.
     TRIAL_CHECKOUT_NO_CHARGE_COPY = "trial-checkout-no-charge-copy"
+    # Tasks and the new Home as a test group: the "on" arm turns tasks on for
+    # the user as the ``expert-tasks`` flag does (``copilot.tasks.gating``).
+    EXPERT_TASKS = "expert-tasks-test"
 
     @classmethod
     def __get_pydantic_json_schema__(
@@ -63,6 +70,19 @@ async def assign(user_id: str, experiment: Experiment) -> ExperimentAssignment |
 
     None while they are not enrolled, with nothing stored, so a later read can enrol them.
     """
+    stored = await get_experiment_assignment(user_id, experiment)
+    if stored is not None:
+        return stored
+    variant = await evaluate_experiment_variant(experiment.value, user_id)
+    if variant is None:
+        return None
+    return await record_assignment(user_id, experiment.value, variant, source="backend")
+
+
+async def get_experiment_assignment(
+    user_id: str, experiment: Experiment
+) -> ExperimentAssignment | None:
+    """The user's stored arm, or None when none is stored. Never enrols them."""
     stored = await prisma.models.ExperimentAssignment.prisma().find_unique(
         where={
             "userId_experimentKey": {
@@ -71,12 +91,7 @@ async def assign(user_id: str, experiment: Experiment) -> ExperimentAssignment |
             }
         }
     )
-    if stored is not None:
-        return ExperimentAssignment.from_db(stored)
-    variant = await evaluate_experiment_variant(experiment.value, user_id)
-    if variant is None:
-        return None
-    return await record_assignment(user_id, experiment.value, variant, source="backend")
+    return None if stored is None else ExperimentAssignment.from_db(stored)
 
 
 async def record_assignment(

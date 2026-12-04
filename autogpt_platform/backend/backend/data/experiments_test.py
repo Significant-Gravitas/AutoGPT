@@ -137,6 +137,26 @@ async def test_the_first_read_stores_posthogs_arm_and_nothing_when_not_enrolled(
         record.assert_awaited_once_with("u-1", PRICING, arm, source="backend")
 
 
+@pytest.mark.parametrize("arm", ["on", None])
+async def test_reading_the_stored_arm_never_enrols_anyone(mocker, arm):
+    _stored_row(mocker, variant=arm)
+    evaluate = mocker.patch.object(
+        experiments, "evaluate_experiment_variant", AsyncMock(return_value="on")
+    )
+
+    assignment = await experiments.get_experiment_assignment(
+        "u-1", Experiment.EXPERT_TASKS
+    )
+
+    assert (assignment and assignment.variant) == arm
+    evaluate.assert_not_awaited()
+
+
+def test_the_tasks_test_group_has_a_control_and_an_on_arm():
+    assert Experiment.EXPERT_TASKS.value == "expert-tasks-test"
+    assert experiments.EXPERT_TASKS_ARMS == ("control", "on")
+
+
 def _stored_row(mocker, variant: str | None) -> None:
     row = None
     if variant is not None:

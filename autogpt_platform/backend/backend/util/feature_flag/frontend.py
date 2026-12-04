@@ -61,6 +61,9 @@ class FrontendFlag(str, Enum):
     # The onboarding steps in the order an experiment wants them: the named
     # steps lead and the rest keep their default order (frontend `resolveStepOrder`).
     ONBOARDING_STEP_ORDER = "onboarding-step-order"
+    # Tasks and the new Home. Served true for a user on the "on" arm of the
+    # tasks test group too (`/api/feature-flags`), so the page never reads arms.
+    EXPERT_TASKS = Flag.EXPERT_TASKS.value
 
     @classmethod
     def __get_pydantic_json_schema__(

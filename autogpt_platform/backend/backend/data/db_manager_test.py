@@ -101,6 +101,11 @@ def test_every_exposed_method_has_a_constructible_rpc_schema() -> None:
     assert not failures, "\n".join(failures)
 
 
+def test_experiment_assignment_read_is_registered() -> None:
+    assert hasattr(DatabaseManager, "get_experiment_assignment")
+    assert hasattr(DatabaseManagerAsyncClient, "get_experiment_assignment")
+
+
 _DREAM_PASS_METHODS = (
     "create_dream_pass",
     "update_dream_pass",
