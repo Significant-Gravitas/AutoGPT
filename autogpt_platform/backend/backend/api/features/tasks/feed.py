@@ -1,0 +1,79 @@
+"""The Home feed, composed from what ``sources`` read. Pure: no I/O, no clock.
+
+Cards come first (``cards.py``), then the team row that counts them
+(``team.py``), the finished and scheduled lists, and on a quiet day (nothing
+needs the customer and nothing new) one idea to start, with more behind
+"Another idea".
+"""
+
+from collections.abc import Sequence
+
+from prisma.enums import ExpertTaskStatus
+
+from backend.api.features.onboarding_dump.models import SuggestedTask
+from backend.data.expert_task_models import ExpertTask
+
+from .card_copy import idea_ask
+from .cards import compose_cards
+from .models import HomeFeed, HomeIdea, TaskExpert, TaskView
+from .team import compose_team, summarize
+from .views import ViewInputs, expert_of, task_view
+
+FINISHED_SHOWN = 20
+OTHER_IDEAS = 3
+
+
+def compose_home_feed(
+    *,
+    open_tasks: Sequence[ExpertTask],
+    finished_tasks: Sequence[ExpertTask],
+    finished_this_week: int,
+    inputs: ViewInputs,
+    roster: Sequence[TaskExpert],
+    ideas: Sequence[HomeIdea],
+) -> HomeFeed:
+    views = {task.id: task_view(task, inputs) for task in [*open_tasks, *finished_tasks]}
+    open_views = [views[task.id] for task in open_tasks]
+    cards = compose_cards(open_tasks, finished_tasks, views, inputs)
+    quiet = not cards
+    return HomeFeed(
+        cards=cards,
+        team=compose_team(roster, cards, open_views),
+        summary=summarize(cards, open_views),
+        idea=ideas[0] if quiet and ideas else None,
+        other_ideas=list(ideas[1 : 1 + OTHER_IDEAS]) if quiet else [],
+        finished_this_week=finished_this_week,
+        finished=[views[task.id] for task in finished_tasks[:FINISHED_SHOWN]],
+        scheduled=_scheduled(open_views),
+    )
+
+
+def to_ideas(
+    suggested: Sequence[SuggestedTask], experts: dict[str, TaskExpert]
+) -> list[HomeIdea]:
+    """The suggested tasks nobody started or dismissed, as ideas."""
+    return [
+        HomeIdea(
+            suggested_task_id=task.id,
+            title=task.title,
+            prompt=task.prompt,
+            ask=idea_ask(task.title),
+            why=task.why,
+            icon=task.icon,
+            expert=expert_of(task.expert_id, experts),
+            expert_template_id=task.expert_template_id,
+        )
+        for task in suggested
+        if task.state == "open"
+    ]
+
+
+def _scheduled(open_views: Sequence[TaskView]) -> list[TaskView]:
+    scheduled = [
+        view for view in open_views if view.live_status == ExpertTaskStatus.SCHEDULED
+    ]
+    # The next to run first; one whose next run is unknown after those.
+    return sorted(
+        scheduled,
+        key=lambda view: (view.next_run_at is None, view.next_run_at or view.created_at),
+    )

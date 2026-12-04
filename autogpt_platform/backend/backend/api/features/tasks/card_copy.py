@@ -1,0 +1,113 @@
+"""The words on Home cards. The Expert asks, in first person; nothing here says
+"agent" or "graph" (root AGENTS.md, "User-facing copy")."""
+
+from pydantic import BaseModel
+
+from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
+from backend.copilot.tasks.approvals import result_line
+from backend.copilot.tasks.level1 import QUESTION
+from backend.data.expert_task_models import ExpertTask
+
+from .models import ApprovalPart, HomeCardKind, TaskView
+
+SETUP_ASK = "Can you connect the account I need?"
+WHY_NOW: dict[HomeCardKind, str] = {
+    "approvals": "Nothing runs until you say so.",
+    "question": "I can't go on until you answer.",
+    "setup": "I'm waiting on it to go on.",
+    "stuck": "Nothing more runs until it's sorted.",
+}
+# A title starting with one of these is not something to do ("A digest of...").
+_NOT_VERBS = frozenset(
+    {"a", "an", "the", "your", "my", "our", "this", "these", "daily", "weekly"}
+)
+
+
+class CardHeadline(BaseModel):
+    ask: str
+    text: str
+
+
+def stuck_ask(task: ExpertTask) -> str:
+    step = next(
+        (step.name for step in task.steps if step.state in ("failed", "doing")), None
+    )
+    if step:
+        return f"I got stuck at “{step}”. Can you take a look?"
+    return "I got stuck and stopped. Can you take a look?"
+
+
+def waiting_ask(waiting_on: str | None) -> str:
+    """What a task waiting on the customer asks when no card says it better."""
+    if not waiting_on or waiting_on == QUESTION:
+        return "I need your answer in the chat."
+    if waiting_on.startswith("Your OK"):
+        return "I need your OK in the chat."
+    if waiting_on.startswith("Can't confirm"):
+        return f"I {waiting_on[0].lower()}{waiting_on[1:]}"
+    return waiting_on
+
+
+def review_headline(review: PendingHumanReviewModel) -> CardHeadline:
+    payload = review.payload if isinstance(review.payload, dict) else {}
+    raw = payload.get("headline")
+    headline = raw if isinstance(raw, dict) else {}
+    ask = str(headline.get("ask") or "Run this step")
+    thing = str(headline.get("object") or "")
+    return CardHeadline(ask=ask, text=f"{ask} “{thing}”" if thing else ask)
+
+
+def approvals_ask(ask: str, parts: list[ApprovalPart]) -> str:
+    if len(parts) == 1:
+        return f"OK to {lower_first(parts[0].headline or ask)}?"
+    return f"OK to {lower_first(ask)}, all {len(parts)}?"
+
+
+def result_ask(view: TaskView) -> str:
+    if view.result is not None and view.result.summary:
+        return view.result.summary
+    return f"I finished “{view.title}”."
+
+
+def result_why(view: TaskView) -> str:
+    line = result_line(view.result)
+    if line:
+        return line
+    files = len(view.result.files) if view.result is not None else 0
+    if files:
+        return f"{files} file{'s' * (files != 1)} saved"
+    return ""
+
+
+def holds_why(kind: HomeCardKind, holds: int) -> str:
+    what = "approval" if kind == "question" else "task"
+    return f"Holding up {holds} {what}{'s' * (holds != 1)}"
+
+
+def idea_ask(title: str) -> str:
+    """A suggested task asked by the Expert who would do it: "Want me to find
+    20 agencies?" when the title starts with something to do, else the title
+    quoted."""
+    text = title.strip().rstrip(".")
+    first = text.split(" ", 1)[0]
+    if first.isalpha() and first[1:].islower() and first.lower() not in _NOT_VERBS:
+        return f"Want me to {lower_first(text)}?"
+    return f"Want me to start “{text}”?"
+
+
+def lower_first(text: str) -> str:
+    """*text* with its first letter lowercased, unless its first word is a name
+    or an acronym ("LinkedIn", "AI")."""
+    first = text.split(" ", 1)[0]
+    if len(first) > 1 and not first[1:].islower():
+        return text
+    return text[:1].lower() + text[1:]
+
+
+def without_held_bytes(review: PendingHumanReviewModel) -> PendingHumanReviewModel:
+    """The card without a held read's ``content`` (up to 70k characters the
+    card never shows), as Home's approvals already send it."""
+    if not isinstance(review.payload, dict) or "content" not in review.payload:
+        return review
+    payload = {k: v for k, v in review.payload.items() if k != "content"}
+    return review.model_copy(update={"payload": payload})

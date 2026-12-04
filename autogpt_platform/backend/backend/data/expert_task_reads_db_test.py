@@ -17,6 +17,7 @@ from backend.data.expert_task_fixtures import (
     task_user,
 )
 from backend.data.expert_task_models import ExpertTaskLinkDraft
+from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -74,6 +75,15 @@ async def test_task_chats_say_whether_each_runs_and_skip_other_users(
     await ChatSession.prisma().update(
         where={"id": archived}, data={"archivedAt": datetime.now(UTC)}
     )
+    asked = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    await ChatSession.prisma().update(
+        where={"id": running},
+        data={
+            "metadata": SafeJson(
+                {"pending_question": {"text": "Which city?", "asked_at": asked}}
+            )
+        },
+    )
 
     chats = await expert_task_reads.get_task_chats(
         user_id, [running, archived, theirs]
@@ -83,8 +93,11 @@ async def test_task_chats_say_whether_each_runs_and_skip_other_users(
     assert chats[running].chat_status == "running"
     assert chats[running].expert_id == expert_id
     assert not chats[running].archived
+    assert chats[running].question == "Which city?"
+    assert chats[running].question_asked_at == asked
     assert chats[archived].archived
     assert chats[archived].chat_status == "idle"
+    assert chats[archived].question is None
 
 
 async def test_finished_tasks_newest_first_and_counted_since(user_id, other_user_id):

@@ -6,10 +6,11 @@ directly; nothing in the executor needs them."""
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 
 import prisma.models
 from prisma.enums import ExpertTaskStatus
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from backend.data.expert_task_models import ExpertTask, ExpertTaskLink
 
@@ -23,6 +24,9 @@ class TaskChat(BaseModel):
     chat_status: str
     """"idle", "queued" or "running"."""
     archived: bool
+    question: str | None = None
+    """The question the chat asked and still waits on, if any."""
+    question_asked_at: datetime | None = None
 
 
 async def list_links_for_tasks(
@@ -51,16 +55,7 @@ async def get_task_chats(
     rows = await prisma.models.ChatSession.prisma().find_many(
         where={"id": {"in": list(set(session_ids))}, "userId": user_id}
     )
-    return {
-        row.id: TaskChat(
-            session_id=row.id,
-            expert_id=row.expertId,
-            title=row.title,
-            chat_status=str(row.chatStatus),
-            archived=row.archivedAt is not None,
-        )
-        for row in rows
-    }
+    return {row.id: _task_chat(row) for row in rows}
 
 
 async def list_finished_tasks(user_id: str, *, limit: int = 20) -> list[ExpertTask]:
@@ -82,3 +77,33 @@ async def count_finished_tasks(user_id: str, since: datetime) -> int:
             "finishedAt": {"gte": since},
         }
     )
+
+
+def _task_chat(row: prisma.models.ChatSession) -> TaskChat:
+    question = _pending_question(row.metadata)
+    return TaskChat(
+        session_id=row.id,
+        expert_id=row.expertId,
+        title=row.title,
+        chat_status=str(row.chatStatus),
+        archived=row.archivedAt is not None,
+        question=question.text if question else None,
+        question_asked_at=question.asked_at if question else None,
+    )
+
+
+class _PendingQuestion(BaseModel):
+    text: str
+    asked_at: datetime
+
+
+def _pending_question(metadata: Any) -> _PendingQuestion | None:
+    """The chat's open question, read off its metadata; None when there is
+    none or it does not parse."""
+    raw = metadata.get("pending_question") if isinstance(metadata, dict) else None
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return _PendingQuestion.model_validate(raw)
+    except ValidationError:
+        return None
