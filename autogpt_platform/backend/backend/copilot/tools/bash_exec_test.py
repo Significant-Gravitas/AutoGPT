@@ -1,4 +1,4 @@
-"""Tests for BashExecTool â€” E2B path with token injection."""
+"""Tests for BashExecTool — E2B path with token injection."""
 
 import asyncio
 import itertools
@@ -720,7 +720,7 @@ class TestBashExecSdkToolResultRedirect:
         assert "read_tool_result" in result.message
         assert "@@agptfile" in result.message
         # Offending fragment must be the SDK path, not the executable name
-        # â€” the model needs to know which fragment tripped the redirect.
+        # — the model needs to know which fragment tripped the redirect.
         assert "tool-results/toolu_x.json" in result.message
         assert "Offending fragment: 'cat'" not in result.message
         # Sandbox must not have been invoked at all.
