@@ -105,6 +105,12 @@ function ReadyBody({ check, onRegister }: BodyProps) {
           ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION is on).
         </Text>
       ) : null}
+      {check.metadata_documents ? (
+        <Text variant="body" tone="body">
+          Claude, ChatGPT and Claude Code sign in with a metadata document, so
+          they need no client ID (OAUTH_CLIENT_ID_METADATA_DOCUMENTS is on).
+        </Text>
+      ) : null}
       {apps.length === 0 ? (
         <NeededApp check={check} onRegister={onRegister} />
       ) : null}

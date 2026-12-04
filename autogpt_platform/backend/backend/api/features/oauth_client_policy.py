@@ -1,8 +1,9 @@
 """Where an OAuth client may send users, and what it may call itself.
 
-An app an admin registers has been reviewed. One that registered itself
-hasn't: it may send users to any https site, the loopback interface or a
-desktop app, and its name is only a claim. So it can't send users to this
+An app an admin registers has been reviewed. One that registered itself, or
+describes itself in a metadata document, hasn't: it may send users to any
+https site, the loopback interface or a desktop app, and its name is only a
+claim. So it can't send users to this
 platform's own site, and a name that claims a well-known client must be backed
 by that client's own sites. An operator can also block a host or an app's link
 scheme outright, which cuts off every app that sends users there.
@@ -86,8 +87,8 @@ _CAMEL_CASE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 
 def redirect_problem(uri: str) -> Optional[str]:
-    """Why a client that registered itself can't send users to this URI, or
-    None if it can."""
+    """Why a client that registered or described itself can't send users to
+    this URI, or None if it can."""
     if not is_safe_oauth_redirect_uri(uri):
         if _misspelled_host(uri):
             return (
@@ -116,7 +117,7 @@ def redirect_host_blocked(redirect_uri: str) -> bool:
     scheme = "" if parts.scheme in ("http", "https") else parts.scheme
     for entry in settings.config.oauth_blocked_client_hosts:
         blocked = entry.strip().lower().removeprefix("*.").strip(".")
-        if blocked and (_on_domain(host, (blocked,)) or scheme == blocked):
+        if blocked and (on_domain(host, (blocked,)) or scheme == blocked):
             return True
     return False
 
@@ -136,7 +137,7 @@ def unbacked_claim(name: str, redirect_uris: list[str]) -> Optional[str]:
     if not claims or not sites:
         return None
     if any(
-        domains and all(_on_domain(site, domains) for site in sites)
+        domains and all(on_domain(site, domains) for site in sites)
         for _, domains in (_CLAIMED_NAMES[claim] for claim in claims)
     ):
         return None
@@ -267,5 +268,5 @@ def _steps(
         yield at + 1, stood_in
 
 
-def _on_domain(host: str, domains: tuple[str, ...]) -> bool:
+def on_domain(host: str, domains: tuple[str, ...]) -> bool:
     return any(host == domain or host.endswith(f".{domain}") for domain in domains)

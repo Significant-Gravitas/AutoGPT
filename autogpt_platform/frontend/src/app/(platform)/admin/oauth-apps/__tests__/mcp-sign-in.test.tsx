@@ -47,6 +47,8 @@ const NO_BASE_URL =
 const REGISTER_THEMSELVES =
   /^MCP clients can register themselves to sign in, so they need no client ID/;
 const NEEDS_AN_APP = /^A client that can't register itself needs an app/;
+const METADATA_DOCUMENTS =
+  /^Claude, ChatGPT and Claude Code sign in with a metadata document, so they need no client ID/;
 
 describe("MCP sign-in card", () => {
   test("names the apps a client can sign in through and where clients connect", async () => {
@@ -86,6 +88,23 @@ describe("MCP sign-in card", () => {
     expect(
       within(card()).queryByText("They can still connect with an API key."),
     ).toBeNull();
+  });
+
+  test("is ready with no app when clients may sign in with a metadata document", async () => {
+    serve({
+      mcp: { ...NO_MCP_APP_CHECK, metadata_documents: true, problems: [] },
+    });
+
+    render(await OAuthAppsPage());
+
+    expect(await screen.findByText(METADATA_DOCUMENTS)).toBeDefined();
+    expect(within(card()).getByText("Ready")).toBeDefined();
+    expect(
+      within(card()).getByText(
+        /^A client that can't use a metadata document needs an app/,
+      ),
+    ).toBeDefined();
+    expect(within(card()).queryByText(REGISTER_THEMSELVES)).toBeNull();
   });
 
   test("names both ways in when there is an app and clients may register themselves", async () => {

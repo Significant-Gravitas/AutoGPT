@@ -26182,7 +26182,7 @@
         "properties": {
           "client_id": {
             "type": "string",
-            "maxLength": 100,
+            "maxLength": 2048,
             "title": "Client Id",
             "description": "Client identifier"
           },
@@ -32701,6 +32701,11 @@
             "title": "Self Registration",
             "description": "Whether a client may register itself and sign in with no client ID (OAUTH_DYNAMIC_CLIENT_REGISTRATION)."
           },
+          "metadata_documents": {
+            "type": "boolean",
+            "title": "Metadata Documents",
+            "description": "Whether a client may sign in with a Client ID Metadata Document, as Claude, ChatGPT and Claude Code do (OAUTH_CLIENT_ID_METADATA_DOCUMENTS)."
+          },
           "apps": {
             "items": { "$ref": "#/components/schemas/MCPSignInApp" },
             "type": "array",
@@ -32721,7 +32726,12 @@
           }
         },
         "type": "object",
-        "required": ["server_url", "scopes", "self_registration"],
+        "required": [
+          "server_url",
+          "scopes",
+          "self_registration",
+          "metadata_documents"
+        ],
         "title": "MCPSignInCheck"
       },
       "MCPStoreTokenRequest": {
@@ -34054,7 +34064,18 @@
           "self_registered": {
             "type": "boolean",
             "title": "Self Registered",
-            "description": "The application registered itself; nobody has reviewed it"
+            "description": "The application registered or described itself; nobody has reviewed it"
+          },
+          "client_host": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Client Host",
+            "description": "The host of a client identified by a metadata document, whose URL is its client ID"
+          },
+          "verified": {
+            "type": "boolean",
+            "title": "Verified",
+            "description": "client_host is one the instance lists as verified",
+            "default": false
           }
         },
         "type": "object",

@@ -3,6 +3,7 @@ import {
   AlertDescription,
   AlertTitle,
 } from "@/components/molecules/Alert/Alert";
+import { destinationOf } from "../helpers";
 
 interface Props {
   redirectURI: string;
@@ -47,25 +48,4 @@ function WhereItSendsYou({ redirectURI }: Props) {
       <strong>{destination.label}</strong>.
     </>
   );
-}
-
-// The backend accepts https anywhere, http only on this computer, and an
-// app's own link scheme, so the scheme says where the user ends up, as does
-// https to the loopback interface.
-const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/;
-
-function destinationOf(redirectURI: string) {
-  try {
-    const url = new URL(redirectURI);
-    const web = url.protocol === "http:" || url.protocol === "https:";
-    if (web && (url.protocol === "http:" || LOOPBACK_HOST.test(url.hostname)))
-      return { kind: "computer", label: url.host };
-    if (web) return { kind: "website", label: url.host };
-    const scheme = redirectURI.toLowerCase().startsWith(`${url.protocol}//`)
-      ? `${url.protocol}//`
-      : url.protocol;
-    return { kind: "app", label: scheme };
-  } catch {
-    return { kind: "website", label: redirectURI };
-  }
 }

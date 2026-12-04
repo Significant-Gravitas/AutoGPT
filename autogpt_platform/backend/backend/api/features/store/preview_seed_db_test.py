@@ -97,7 +97,9 @@ async def test_the_seed_registers_the_local_pc_companions_oauth_app(seeded):
     # the ports `autogpt-shim auth` may listen on.
     for port in (41899, 41910):
         found = await oauth._get_valid_authorization_app(
-            LOCAL_EXECUTOR_CLIENT_ID, f"http://localhost:{port}/callback"
+            LOCAL_EXECUTOR_CLIENT_ID,
+            f"http://localhost:{port}/callback",
+            preview_seed.seed_user_id(ADMIN),
         )
         assert found.is_public
 
