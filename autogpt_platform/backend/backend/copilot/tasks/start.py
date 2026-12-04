@@ -1,10 +1,11 @@
 """Start a task when a signal says so, once, or tie the signal to the open one.
 
-Rules (DESIGN section 3): no signal, no task. A signal in a chat that has an
-open task ties its link to that task instead of starting another; a new task
-starts only when no task in the chat is open. A handoff starts the task in the
-child chat, which owns the work now, keyed so that whichever chat's keeper
-gets there first creates it and the other finds it. Every create is keyed by
+Rules (``docs/engineering/tasks-and-home.md``, "What starts a task"): no
+signal, no task. A signal in a chat that has an open task ties its link to
+the newest open task instead of starting another; a new task starts only when
+no task in the chat is open. A handoff starts the task in the child chat,
+which owns the work now, keyed so that whichever chat's keeper gets there
+first creates it and the other finds it. Every create is keyed by
 ``(chat, origin_ref)``, so a run that fires twice starts nothing new.
 """
 
@@ -81,14 +82,21 @@ async def open_chat_tasks(
     here = [signal for signal in signals if signal.child_session_id is None]
     if not here:
         return list(open_tasks)
-    if open_tasks:
-        await _link_signals(open_tasks[-1], here)
+    tied = signal_task(open_tasks)
+    if tied is not None:
+        await _link_signals(tied, here)
         return list(open_tasks)
     if works_for_another_chat(read.session):
         return []
     task = await _create_task(read, here, turn_id=turn_id)
     await _link_signals(task, here)
     return [task]
+
+
+def signal_task(open_tasks: Sequence[ExpertTask]) -> ExpertTask | None:
+    """The open task a run's signals tie to, oldest first: the newest. The
+    chat's facts that no link ties to a task are its own too (``facts.py``)."""
+    return open_tasks[-1] if open_tasks else None
 
 
 async def start_handoff_task(

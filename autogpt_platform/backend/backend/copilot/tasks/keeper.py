@@ -27,13 +27,16 @@ query, anything that fails is logged, and the whole run gives up at
 Levels 2 and 3 never cost level 1's write. They stop
 ``task_keeper_level1_reserve_s`` before the run's limit, so every open task
 gets its level 1 write in the time kept; a write their words make fail is
-made again with level 1's part alone; one task that fails never skips the
-next; and the second try after a lost write asks no level again.
+made again with level 1's part alone; one task that fails, or whose facts
+take longer than half that time, never skips the next; and the second try
+after a lost write asks no level again.
 """
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -54,7 +57,7 @@ from backend.copilot.tasks.levels import (
     focus_task,
     run_levels,
 )
-from backend.copilot.tasks.start import ChatRead, open_chat_tasks
+from backend.copilot.tasks.start import ChatRead, open_chat_tasks, signal_task
 from backend.data.db_accessors import chat_db, expert_tasks_db, review_db
 from backend.data.expert_task_models import ExpertTask
 
@@ -132,22 +135,27 @@ async def keep_task(
     turn: TurnEnd,
     task: ExpertTask,
     *,
-    waiting_review_ids: set[str],
+    waiting_cards: Mapping[str, Any],
     run: LevelsRun,
+    holds_chat_facts: bool,
 ) -> None:
     """Decide *task* from the facts and write it once, version-checked; on a
     lost write re-read it and try once more, unless a newer run read further.
     The second try asks no level again: it keeps the first answer when the
-    task changed in nothing the levels read, else writes level 1 alone."""
+    task changed in nothing the levels read, else writes level 1 alone.
+    *waiting_cards* and *holds_chat_facts* are as ``gather_facts`` takes them."""
     earlier: Attempt | None = None
     for _ in range(2):
-        facts = await gather_facts(
-            run.read,
-            task,
-            outcome=turn.outcome,
-            paused=turn.paused,
-            waiting_review_ids=waiting_review_ids,
-        )
+        # One task's stalled read never costs the next task its write.
+        async with asyncio.timeout(config.task_keeper_level1_reserve_s / 2):
+            facts = await gather_facts(
+                run.read,
+                task,
+                outcome=turn.outcome,
+                paused=turn.paused,
+                waiting_cards=waiting_cards,
+                holds_chat_facts=holds_chat_facts,
+            )
         attempt = await _decide(run, task, facts, earlier)
         if attempt is None:
             return
@@ -193,12 +201,19 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
     waiting = await review_db().get_pending_reviews_for_chat_session(
         turn.session_id, turn.user_id
     )
-    waiting_ids = {review.node_exec_id for review in waiting}
+    cards = {review.node_exec_id: review.payload for review in waiting}
+    tied = signal_task(open_tasks)
     run = LevelsRun(turn_id=turn.turn_id, read=read, deadline=levels_deadline)
     run = await focus_task(run, open_tasks)
     for task in open_tasks:
         try:
-            await keep_task(turn, task, waiting_review_ids=waiting_ids, run=run)
+            await keep_task(
+                turn,
+                task,
+                waiting_cards=cards,
+                run=run,
+                holds_chat_facts=tied is not None and task.id == tied.id,
+            )
         except Exception:
             logger.exception(f"Task {task.id[:8]}: keeping it failed; it stays")
     await settle_review_alert(turn.user_id, turn.session_id, parks)

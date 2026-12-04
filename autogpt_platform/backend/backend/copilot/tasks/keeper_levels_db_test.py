@@ -36,7 +36,7 @@ from backend.copilot.tasks.keeper_fixtures import (
 from backend.copilot.tasks.words import fallback_standing
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
-from backend.data.expert_task_models import ExpertTaskChanges
+from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskStep
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -98,8 +98,9 @@ def _turn(user_id: str, chat_id: str, **changes: Any) -> TurnEnd:
 
 
 async def _three_open_tasks(user_id: str) -> tuple[str, list[str]]:
-    """Three open tasks in one chat, whose turn ticked their one step; a
-    completed turn closes them all."""
+    """Three open tasks in one chat, each with its one step ticked (the
+    newest by this turn's to-do list, the others before it); a completed
+    turn closes them all."""
     chat_id = await new_chat(user_id)
     ids = []
     for n, title in enumerate(["Plan the trip", "Book dinner", "Email venues"]):
@@ -112,6 +113,14 @@ async def _three_open_tasks(user_id: str) -> tuple[str, list[str]]:
                 title=title,
                 steps=("Start",),
             )
+        )
+        ticked = [ExpertTaskStep(name="Start", state="done")] if n < 2 else None
+        await expert_tasks.update_expert_task(
+            task.id,
+            user_id,
+            expected_version=task.version,
+            changes=ExpertTaskChanges(steps=ticked),
+            events=[],
         )
         ids.append(task.id)
     await _save(

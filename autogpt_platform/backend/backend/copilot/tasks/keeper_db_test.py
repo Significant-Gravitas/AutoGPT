@@ -267,7 +267,8 @@ async def test_a_late_run_never_overwrites_a_newer_state(user_id, waiting_cards)
     await keeper.keep_task(
         _turn(user_id, chat_id, turn_id="turn-2", outcome="failed"),
         stale,
-        waiting_review_ids=set(),
+        waiting_cards={},
+        holds_chat_facts=True,
         run=levels_run(turn_id="turn-2", read=older_read),
     )
 

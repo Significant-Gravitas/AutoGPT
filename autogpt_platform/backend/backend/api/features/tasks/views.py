@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.tasks.words import fallback_result, fallback_standing
+from backend.data.expert_task_links import waits_on_card
 from backend.data.expert_task_models import (
     OPEN_STATUSES,
     ExpertTask,
@@ -149,11 +150,7 @@ def waiting_review(
     """The waiting card this approval link is for. Review ids repeat across
     parks, so a card parked by another call is not this link's."""
     review = reviews.get(link.ref_id)
-    if review is None or link.state not in (None, "waiting"):
-        return None
-    payload = review.payload if isinstance(review.payload, dict) else {}
-    call_id = payload.get("tool_call_id")
-    if link.tool_call_id and call_id and call_id != link.tool_call_id:
+    if review is None or not waits_on_card(link, review.payload):
         return None
     return review
 

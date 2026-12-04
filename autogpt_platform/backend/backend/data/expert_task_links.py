@@ -20,6 +20,28 @@ from backend.data.expert_task_models import (
 from backend.util.json import SafeJson
 
 
+def holds_call(link: ExpertTaskLink, review_id: str, tool_call_id: str) -> bool:
+    """Whether *link* is the approval of this review and parked call. Review
+    ids repeat across parks, so a link or an answer that names a call holds
+    only that call; one that names none (an older row) holds the review."""
+    if link.kind != "approval" or link.ref_id != review_id:
+        return False
+    return not (
+        link.tool_call_id and tool_call_id and link.tool_call_id != tool_call_id
+    )
+
+
+def waits_on_card(link: ExpertTaskLink, payload: Any) -> bool:
+    """Whether *link* still waits on the WAITING card stored under its review
+    id, whose payload is *payload*: the link has no answer yet, and the card
+    was parked for the link's call. Home, the email and level 1 all read a
+    card as waiting this way."""
+    if link.state not in (None, "waiting"):
+        return False
+    call_id = payload.get("tool_call_id") if isinstance(payload, dict) else None
+    return holds_call(link, link.ref_id, call_id if isinstance(call_id, str) else "")
+
+
 async def link_task(task_id: str, user_id: str, link: ExpertTaskLinkDraft) -> bool:
     """Tie the task to *link*. True once the link is this task's, made now or
     before; False when the task is not the user's or the link is another

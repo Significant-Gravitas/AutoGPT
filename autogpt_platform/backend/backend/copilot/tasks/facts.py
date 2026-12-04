@@ -8,10 +8,18 @@ linked routine or follow-up is still set to run, the chat archived, and the
 items of what the chat asks for Otto's task email). Row facts only cover rows
 after the task's ``lastSequence``, so a run that fires twice sees nothing new
 the second time.
+
+A chat can hold more than one open task, so each counts only what is its
+own: the answers to the cards linked to it, and the cards still waiting for
+its own parked calls. What no link ties to a task (the open question, a
+sign-in, a pause, the latest to-do list, files written, an answer no task's
+card holds) belongs to the task this run's signals tie to, the chat's newest
+open task (``start.signal_task``).
 """
 
+import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from prisma.enums import ExpertTaskStatus
@@ -29,6 +37,7 @@ from backend.copilot.tasks.start import ChatRead
 from backend.copilot.turn_pause import pause_of
 from backend.data.db_accessors import expert_tasks_db, experts_db
 from backend.data.expert_task_asks import TaskAsks
+from backend.data.expert_task_links import holds_call, waits_on_card
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskFile,
@@ -44,6 +53,10 @@ TurnOutcome = Literal["completed", "failed", "cancelled"]
 
 # The user-row metadata key an answered approval's result carries (gate/held.py).
 _HELD_KEY = "held_call"
+# How long level 1 waits to learn whether a routine or follow-up is still set
+# to run. The scheduler leaves reads unanswered while it restarts on each
+# deploy; past this the answer is unsure, which never costs the task its write.
+SCHEDULE_READ_S = 1.0
 
 
 class HeldAnswer(BaseModel):
@@ -101,25 +114,32 @@ async def gather_facts(
     *,
     outcome: TurnOutcome,
     paused: bool,
-    waiting_review_ids: set[str],
+    waiting_cards: Mapping[str, Any],
+    holds_chat_facts: bool,
 ) -> TaskFacts:
     """The facts for *task*, from *read* and what is stored now.
-    *waiting_review_ids* are the chat's approval cards still waiting."""
+    *waiting_cards* are the chat's approval cards still waiting, each review
+    id with its payload. *holds_chat_facts* says *task* is the one this run's
+    signals tie to, which takes the chat's facts no link ties to a task."""
     links = await expert_tasks_db().list_task_links(task.id, task.user_id)
-    approvals = {link.ref_id for link in links if link.kind == "approval"}
+    rows = row_facts(read.rows, after_sequence=task.last_sequence)
     return TaskFacts(
         outcome=outcome,
-        paused=paused,
+        paused=paused and holds_chat_facts,
         archived=read.session.archived_at is not None,
-        question_open=read.question_open,
-        waiting_approvals=len(approvals & waiting_review_ids),
+        question_open=read.question_open and holds_chat_facts,
+        waiting_approvals=sum(
+            link.ref_id in waiting_cards
+            and waits_on_card(link, waiting_cards[link.ref_id])
+            for link in links
+        ),
         scheduled=await still_scheduled(task.user_id, task.expert_id, links),
         status=task.status,
         steps=task.steps,
         result=task.result,
         waiting_on=task.waiting_on,
         standing=task.standing,
-        rows=row_facts(read.rows, after_sequence=task.last_sequence),
+        rows=await _own_rows(rows, task, links, holds_chat_facts),
         asks=await _asks(task, read.last_sequence),
     )
 
@@ -149,21 +169,56 @@ async def still_scheduled(
 ) -> bool | None:
     """Whether a linked routine is switched on or a linked follow-up is still
     to run, for the task of *user_id* and *expert_id*. None when the check
-    fails: unsure, so the task is neither scheduled nor finished on a guess."""
+    fails or takes longer than ``SCHEDULE_READ_S``: unsure, so the task is
+    neither scheduled nor finished on a guess."""
     routines = [link for link in links if link.kind == "routine"]
     followups = {link.ref_id for link in links if link.kind == "followup"}
     try:
-        if routines and await _routine_on(user_id, expert_id, routines):
-            return True
-        if not followups:
-            return False
-        jobs = await get_scheduler_client().get_execution_schedules(
-            user_id=user_id, kind="copilot_turn"
-        )
+        async with asyncio.timeout(SCHEDULE_READ_S):
+            if routines and await _routine_on(user_id, expert_id, routines):
+                return True
+            if not followups:
+                return False
+            jobs = await get_scheduler_client().get_execution_schedules(
+                user_id=user_id, kind="copilot_turn"
+            )
         return any(job.id in followups for job in jobs)
     except Exception:
         logger.warning("Could not tell whether a task is still scheduled")
         return None
+
+
+async def _own_rows(
+    rows: RowFacts,
+    task: ExpertTask,
+    links: Sequence[ExpertTaskLink],
+    holds_chat_facts: bool,
+) -> RowFacts:
+    """*rows* as far as they are *task*'s: the answers to its own cards, and,
+    for the task that holds the chat's facts, the rest of them along with
+    the answers no task's card holds."""
+    held = [
+        answer
+        for answer in rows.held
+        if any(
+            holds_call(link, answer.review_id, answer.tool_call_id) for link in links
+        )
+        or (holds_chat_facts and not await _held_by_a_task(task.user_id, answer))
+    ]
+    if holds_chat_facts:
+        return rows.model_copy(update={"held": held})
+    return RowFacts(
+        fresh=rows.fresh, held=held, customer_wrote_at=rows.customer_wrote_at
+    )
+
+
+async def _held_by_a_task(user_id: str, answer: HeldAnswer) -> bool:
+    if not answer.review_id:
+        return False
+    owner = await expert_tasks_db().find_task_by_link(
+        user_id, "approval", answer.review_id, answer.tool_call_id
+    )
+    return owner is not None
 
 
 async def _asks(task: ExpertTask, up_to_sequence: int) -> TaskAsks | None:

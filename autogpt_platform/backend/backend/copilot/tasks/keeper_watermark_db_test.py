@@ -1,6 +1,6 @@
 """Where each keeper run starts reading a chat with more than one task,
 against the real Postgres: a task whose keeping failed reads its rows again
-on the next run, and no other task counts a row twice."""
+on the next run, and no other task counts its rows."""
 
 from collections.abc import AsyncIterator
 from unittest.mock import patch
@@ -20,7 +20,7 @@ from backend.copilot.tasks.keeper import keep_tasks_after_turn
 from backend.copilot.tasks.keeper_db_test import _turn
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
-from backend.data.expert_task_models import ExpertTask
+from backend.data.expert_task_models import ExpertTask, ExpertTaskLinkDraft
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -55,6 +55,11 @@ async def test_a_task_whose_keeping_failed_reads_its_rows_on_the_next_run(user_i
         )
         for ref in ("todo-failed", "todo-kept")
     ]
+    assert await expert_tasks.link_task(
+        failed.id,
+        user_id,
+        ExpertTaskLinkDraft(kind="approval", ref_id="review-1", tool_call_id="call-1"),
+    )
     await save_rows(
         chat_id,
         [
@@ -85,7 +90,9 @@ async def test_a_task_whose_keeping_failed_reads_its_rows_on_the_next_run(user_i
         _turn(user_id, chat_id, turn_id="turn-2", started_at=at(2))
     )
 
-    for task in (await _reread(failed), await _reread(kept)):
-        assert task.last_sequence == 3
-        assert task.result is not None and task.result.sent == 1
-        assert await _answered(task) == 1
+    failed, kept = await _reread(failed), await _reread(kept)
+    assert (failed.last_sequence, kept.last_sequence) == (3, 3)
+    assert failed.result is not None and failed.result.sent == 1
+    assert await _answered(failed) == 1
+    # The answer is the failed task's card's: the other task never counts it.
+    assert kept.result is None and await _answered(kept) == 0
