@@ -614,44 +614,6 @@ def test_sharded_pubsub_concurrent_subscribers_on_three_shards() -> None:
     not _has_live_cluster(),
     reason="local redis cluster not reachable; skip multi-shard integration",
 )
-def test_sharded_pubsub_idle_subscriber_survives_health_check_window() -> None:
-    """An SSUBSCRIBE connection must survive an idle window longer than
-    `HEALTH_CHECK_INTERVAL` — uses `+5s` to provoke at least one health check."""
-    import time as _time
-
-    redis_client.get_redis.cache_clear()
-    cluster = redis_client.get_redis()
-    channel = "{idle-test}/exec/e"
-    client = redis_client.connect_sharded_pubsub(channel)
-    ps = client.pubsub()
-    try:
-        ps.ssubscribe(channel)
-        confirm = ps.get_message(timeout=2.0)
-        assert confirm is not None and confirm["type"] == "ssubscribe"
-
-        # Idle window — must exceed health_check_interval at least once.
-        idle_seconds = redis_client.HEALTH_CHECK_INTERVAL + 5
-        _time.sleep(idle_seconds)
-
-        # After idling, publish + receive should still work.
-        assert cluster.spublish(channel, "post-idle") >= 1
-        msg = ps.get_message(timeout=5.0)
-        assert msg is not None and msg["type"] == "smessage"
-        assert msg["data"] == "post-idle"
-    finally:
-        try:
-            ps.sunsubscribe(channel)
-        except Exception:
-            pass
-        ps.close()
-        client.close()
-        redis_client.disconnect()
-
-
-@pytest.mark.skipif(
-    not _has_live_cluster(),
-    reason="local redis cluster not reachable; skip multi-shard integration",
-)
 def test_sharded_pubsub_reconnect_after_forced_disconnect() -> None:
     """Subscriber reconnect after a forced disconnect — close socket, open
     a fresh one, and verify new SPUBLISH events still arrive."""

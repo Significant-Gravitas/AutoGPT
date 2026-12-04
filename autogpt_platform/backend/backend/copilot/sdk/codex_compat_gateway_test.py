@@ -3,12 +3,16 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from typing import cast
 
+import httpx
 import pytest
 from aiohttp import ClientSession, ClientTimeout, web
+from openai import AuthenticationError
 
 from backend.copilot.pending_messages import PendingMessage, format_pending_as_followup
+from backend.copilot.provider_failure import ProviderFailureKind
 from backend.copilot.sdk import codex_compat_gateway
 from backend.copilot.sdk.codex_compat_gateway import (
     CodexAnthropicGateway,
@@ -230,7 +234,9 @@ def _result(text: str) -> CodexInvocationResult:
 
 
 def _lease() -> CredentialLease:
-    return cast(CredentialLease, object())
+    # A failure names the account it spent, as a real lease carries.
+    credentials = SimpleNamespace(id="codex-test-credential")
+    return cast(CredentialLease, SimpleNamespace(credentials=credentials))
 
 
 def _headers(gateway: CodexAnthropicGateway) -> dict[str, str]:
@@ -1233,6 +1239,88 @@ async def test_identical_tool_result_retry_replays_the_streamed_response() -> No
     assert retried.status == 200
     assert retried_body == accepted_body
     assert retried.headers["Content-Type"] == accepted.headers["Content-Type"]
+    assert len(agent_session.requests) == 1
+
+
+class _TextThenSignedOutSession(_FakeAgentSession):
+    """A tool call, then some text, then ChatGPT refusing an expired login."""
+
+    def __init__(self) -> None:
+        super().__init__(use_tool=True)
+
+    async def invoke(
+        self,
+        request,
+        dynamic_tools,
+        tool_handler,
+        event_handler=None,
+    ) -> CodexInvocationResult:
+        self.requests.append(request)
+        self.tools.append(dynamic_tools)
+        self.tool_result = await tool_handler(
+            CodexDynamicToolCall(
+                thread_id="thread-1",
+                turn_id="turn-1",
+                call_id="call-1",
+                tool=dynamic_tools[0].name,
+                arguments={"query": "status"},
+            )
+        )
+        if event_handler is not None:
+            await event_handler(CodexStreamEvent(type="text_delta", delta="partial"))
+        refused = httpx.Request("POST", "https://chatgpt.test/responses")
+        raise AuthenticationError(
+            "Error code: 401",
+            response=httpx.Response(401, request=refused),
+            body=None,
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_error_stream_keeps_the_failure_it_named() -> None:
+    # The CLI resends a tool-result request it gave up waiting on, and gets
+    # the cached answer. That answer failed after some text, so the turn must
+    # still stop on the failure it named, not on nothing.
+    agent_session = _TextThenSignedOutSession()
+    transport = _FakeTransport(agent_session)
+    async with CodexAnthropicGateway(
+        credential_lease=_lease(),
+        model="gpt-5.6-terra",
+        transport=transport,
+    ) as gateway:
+        async with ClientSession() as client:
+            first = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=_tool_request("run", stream=True),
+            )
+            gateway_call_id = _streamed_tool_use_id(_events(await first.text()))
+            continuation = _tool_result_request(
+                gateway_call_id,
+                "one result",
+                stream=True,
+            )
+            accepted = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=continuation,
+            )
+            accepted_body = await accepted.read()
+            named = gateway.last_failure
+            retried = await client.post(
+                f"{gateway.base_url}/v1/messages",
+                headers=_headers(gateway),
+                json=continuation,
+            )
+            retried_body = await retried.read()
+            replayed = gateway.last_failure
+
+    assert named is not None
+    assert named.kind is ProviderFailureKind.AUTH_EXPIRED
+    assert retried_body == accepted_body
+    assert b"partial" in retried_body
+    assert replayed is not None
+    assert replayed.kind is ProviderFailureKind.AUTH_EXPIRED
     assert len(agent_session.requests) == 1
 
 

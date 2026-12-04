@@ -23,7 +23,7 @@ import pathlib
 import pytest
 
 import backend.util.architecture_wall_clock_scan_test as scan
-from backend.util.architecture_test import BACKEND_ROOT
+from backend.util.architecture_test import BACKEND_ROOT, _parsed, _source
 
 MIN_WALL_CLOCK_BOUND_SECONDS = 5.0
 
@@ -401,7 +401,7 @@ def _scan(
         for path in sorted(root.rglob("*.py")):
             if "__pycache__" in path.parts or not _is_test_module(path):
                 continue
-            source = path.read_text(encoding="utf-8")
+            source = _source(path)
             if "time" not in source:
                 continue
             module_package = ".".join([package, *path.relative_to(root).parts[:-1]])
@@ -409,7 +409,7 @@ def _scan(
             found += [
                 (rel, line, bound, reason)
                 for line, bound, reason in scan.wall_clock_bounds(
-                    source, module_package
+                    source, module_package, _parsed(path)
                 )
             ]
     return found

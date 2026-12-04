@@ -1,0 +1,178 @@
+name: Local Executor - Standalone build
+
+# Builds the Local PC companion (local_executor/) as a download that runs on
+# a computer with no Python: one folder per OS and processor that holds the
+# shim, the packages it needs, a Python to run them and computer use's
+# driver (local_executor/scripts/build_standalone.py). Each build is then run, on
+# the machine that made it and, for Linux, in container images that hold no
+# Python (local_executor/scripts/check_standalone.py).
+#
+# This file only builds. The CI workflow calls it for every change to the
+# companion, so a change that breaks the download fails there; the release
+# workflow calls it for each platform release and attaches what it made.
+#
+# Everything that goes into a build is pinned by hash
+# (local_executor/packaging/standalone/), and the build takes nothing else
+# from the machine it runs on.
+
+on:
+  workflow_call:
+    inputs:
+      release:
+        description: "The tag of the release the builds are for, which each then names after its version. Empty for builds that are for none."
+        type: string
+        default: ""
+    outputs:
+      # Each archive's line of `sha256sum`, from the job that built it. The
+      # release workflow checks the files it fetched against these: an
+      # artifact is fetched by its name, which says nothing of what is in it.
+      linux-x86_64:
+        description: "sha256sum's line for the linux-x86_64 archive"
+        value: ${{ jobs.build.outputs.linux-x86_64 }}
+      linux-aarch64:
+        description: "sha256sum's line for the linux-aarch64 archive"
+        value: ${{ jobs.build.outputs.linux-aarch64 }}
+      macos-arm64:
+        description: "sha256sum's line for the macos-arm64 archive"
+        value: ${{ jobs.build.outputs.macos-arm64 }}
+      macos-x86_64:
+        description: "sha256sum's line for the macos-x86_64 archive"
+        value: ${{ jobs.build.outputs.macos-x86_64 }}
+      windows-x86_64:
+        description: "sha256sum's line for the windows-x86_64 archive"
+        value: ${{ jobs.build.outputs.windows-x86_64 }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # The targets build_standalone.py knows, each on a machine of its
+        # own kind: PyInstaller builds for the machine it runs on.
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-24.04
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+          - target: macos-arm64
+            runner: macos-15
+          - target: macos-x86_64
+            runner: macos-15-intel
+          - target: windows-x86_64
+            runner: windows-2025
+    outputs:
+      linux-x86_64: ${{ steps.sum.outputs.linux-x86_64 }}
+      linux-aarch64: ${{ steps.sum.outputs.linux-aarch64 }}
+      macos-arm64: ${{ steps.sum.outputs.macos-arm64 }}
+      macos-x86_64: ${{ steps.sum.outputs.macos-x86_64 }}
+      windows-x86_64: ${{ steps.sum.outputs.windows-x86_64 }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: local_executor
+    env:
+      TARGET: ${{ matrix.target }}
+      # Where a Linux build is also run: the oldest C library it supports
+      # (glibc 2.28) and a current one, in images with no Python. Pinned by
+      # digest; each digest names the image for both processors.
+      OLDEST_LINUX: almalinux:8-minimal@sha256:771e3223b49005328247f22e21f41164dab2f5c3f80ba06f6f970cfd0fb3691a
+      CURRENT_LINUX: debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      # This Python runs the two scripts and pip, and is not the one in the
+      # build: uv downloads that one, and checks it against a hash.
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv, pinned by hash
+        run: python -m pip install --require-hashes -r packaging/standalone/tools.txt
+
+      # For a release, the build records the release's tag, and the check
+      # below holds it to that. Any other build records none.
+      - name: Build
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          if [ -n "$RELEASE" ]; then
+            python scripts/build_standalone.py --out dist --release "$RELEASE"
+          else
+            python scripts/build_standalone.py --out dist
+          fi
+
+      # The archive's name has no version in it: a release's download has
+      # the same address every week.
+      - name: Find the archive
+        id: archive
+        run: |
+          case "$TARGET" in
+            windows-*) path="dist/autogpt-shim-$TARGET.zip" ;;
+            *) path="dist/autogpt-shim-$TARGET.tar.gz" ;;
+          esac
+          if [ ! -f "$path" ]; then
+            echo "::error::The build left no $path."
+            exit 1
+          fi
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+
+      # cua-driver, which the build brings for computer use, links to three
+      # of a desktop's libraries. The check starts the driver, so the build
+      # machine needs them as a person's desktop has them.
+      - name: Install the libraries the driver links to (Linux)
+        if: runner.os == 'Linux'
+        # A mirror in the middle of a sync gives a list that isn't the size
+        # its index says, and the refresh fails for it: the lists that were
+        # there are kept, and they name these three libraries too. So a
+        # refresh that failed is said and not fatal. The install decides.
+        run: |
+          sudo apt-get update || echo "::warning::The package lists could not all be refreshed. Installing with the lists there are."
+          sudo apt-get install --yes --no-install-recommends libx11-6 libxi6 libxkbcommon0
+
+      - name: Run the build (Linux, and in images with no Python)
+        if: runner.os == 'Linux'
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          made_for=()
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/check_standalone.py "$ARCHIVE" "${made_for[@]}" --container "$OLDEST_LINUX" --container "$CURRENT_LINUX"
+
+      - name: Run the build
+        if: runner.os != 'Linux'
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          made_for=()
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/check_standalone.py "$ARCHIVE" "${made_for[@]}"
+
+      - name: Give the archive's hash to the workflow that called
+        id: sum
+        env:
+          ARCHIVE: ${{ steps.archive.outputs.path }}
+        run: echo "$TARGET=$(cat "$ARCHIVE.sha256")" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-executor-standalone-${{ matrix.target }}
+          path: local_executor/dist/autogpt-shim-*
+          if-no-files-found: error
+          retention-days: 7

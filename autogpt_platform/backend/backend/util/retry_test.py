@@ -265,7 +265,7 @@ class TestRetryRateLimiting:
 
         # Mock time to simulate passage of rate limit window
         current_time = time.time()
-        with patch("backend.util.retry.time.time") as mock_time:
+        with patch("backend.util.retry.time") as mock_time:
             # Simulate time passing beyond rate limit window
             mock_time.return_value = current_time + ALERT_RATE_LIMIT_SECONDS + 1
             assert should_send_alert("test_func", exc, "test_context") is True

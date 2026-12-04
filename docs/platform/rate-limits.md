@@ -105,8 +105,10 @@ Sub-workflows, the workflows a run starts as one of its steps, count toward the 
 
 You can have up to 200 schedules, paused ones included. A new one past that is refused with a message saying you have reached the most one account can have; delete one to add another. If creating a schedule from a workflow's schedule dialog, in the library or the builder, gets no answer, trying again with the same details in the same tab returns the schedule the first try made instead of counting a second one. If your browser blocks site storage, that holds only until the page reloads.
 
-- **Counted per:** account.
-- **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`).
+Each schedule stores at most 1 MiB of inputs, measured as JSON (for a follow-up Otto set up, its message), and at most 10,000 items in them, where every list item, object field and plain value counts as one. A larger one is refused when it is created or edited, with a message saying it is too large or has too many items. Your schedules and your organization's may also store at most 64 MiB together, each string counted at the size the server holds it in and every other value as 64 bytes; a new schedule or an edit that would go past that is refused with a message saying how much they would store.
+
+- **Counted per:** account for the number of schedules; schedule for its size; account and its organization together for what they store.
+- **Self-hosting:** `MAX_SCHEDULES_PER_USER` (default `200`), `MAX_SCHEDULE_PAYLOAD_BYTES` (default `1048576`), `MAX_SCHEDULE_PAYLOAD_VALUES` (default `10000`) and `MAX_SCHEDULE_STORAGE_BYTES` (default `67108864`).
 
 ### Generated workflow images
 
@@ -294,6 +296,32 @@ The deprecated v1 has no limit across all calls. Instead, its endpoints share tw
 ### Running a block on its own
 
 Running one block directly, through v1's `POST /blocks/{block_id}/execute` or the same path in the Platform's own API, allows 4 runs at once per account on each of the Platform's servers. A fifth is refused with `429` and "You already have 4 blocks running. Wait for one to finish, then try again." Not configurable.
+
+### MCP clients registering themselves
+
+MCP clients [register themselves to sign in](integrating/mcp-server.md#sign-in-with-oauth) at `POST /api/oauth/register`, unless an install sets `OAUTH_DYNAMIC_CLIENT_REGISTRATION=false`. Registrations there are limited:
+
+| Limit                     | Counted per       |
+| ------------------------- | ----------------- |
+| 10 registrations an hour  | IP address        |
+| 500 registrations an hour | everyone together |
+
+- Each hour starts on the clock hour. A request counts whether or not it registers a client, so one refused for its client metadata counts too.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header.
+- A client registers by calling the backend directly, so its IP address is the one [the backend](client-ip.md#the-backend) reads. Neither limit is configurable.
+
+### MCP clients identified by a metadata document
+
+When a client identifies itself with a [Client ID Metadata Document](integrating/oauth-guide.md), unless an install sets `OAUTH_CLIENT_ID_METADATA_DOCUMENTS=false`, a client ID this server hasn't seen before is fetched from the client's site and stored, and those are limited:
+
+| Limit                   | Counted per       |
+| ----------------------- | ----------------- |
+| 10 new clients an hour  | signed-in user    |
+| 500 new clients an hour | everyone together |
+
+- Each hour starts on the clock hour. A new client ID counts whether or not its document can be used, so one that fails counts too. Fetching a stored client's document again, once its copy is stale, doesn't count. When a new client's host can't be reached, the same answer comes back for a minute without counting again.
+- The count happens when the consent page or the setup wizard opens, or when the user authorizes. When it can't be made, because Redis is unavailable, the new client is refused with `503`.
+- **What you see:** `429`, with "Rate limit exceeded (10 requests per 3600s). Try again shortly." (500 for the shared limit) and a `Retry-After` header. Neither limit is configurable.
 
 ## Not on this page
 
