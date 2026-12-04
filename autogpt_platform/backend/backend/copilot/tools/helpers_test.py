@@ -1637,6 +1637,9 @@ class TestExecuteBlockAutoCredentials:
         mock_creds = MagicMock(id="cred-id-123", provider="google", type="oauth2")
         mock_lease = _credential_lease(mock_creds)
         creds_manager_cls = MagicMock()
+        creds_manager_cls.return_value.scoped.return_value = (
+            creds_manager_cls.return_value
+        )
         creds_manager_cls.return_value.acquire_lease = AsyncMock(
             return_value=mock_lease
         )
@@ -1716,6 +1719,9 @@ class TestExecuteBlockAutoCredentials:
         block = _make_block_with_auto_creds()
         credit_patch, _ = _patch_credit_db()
         creds_manager_cls = MagicMock()
+        creds_manager_cls.return_value.scoped.return_value = (
+            creds_manager_cls.return_value
+        )
         creds_manager_cls.return_value.acquire_lease = AsyncMock()
         creds_manager_cls.return_value.get = AsyncMock(return_value=None)
 
@@ -1804,6 +1810,9 @@ class TestExecuteBlockAutoCredentials:
         mock_creds = MagicMock(id="cred-id-123", provider="google", type="oauth2")
         mock_lease = _credential_lease(mock_creds)
         creds_manager_cls = MagicMock()
+        creds_manager_cls.return_value.scoped.return_value = (
+            creds_manager_cls.return_value
+        )
         creds_manager_cls.return_value.acquire_lease = AsyncMock(
             return_value=mock_lease
         )
@@ -1859,6 +1868,9 @@ class TestExecuteBlockAutoCredentials:
         mock_creds = MagicMock(id="cred-id-123", provider="google", type="oauth2")
         mock_lease = _credential_lease(mock_creds)
         creds_manager_cls = MagicMock()
+        creds_manager_cls.return_value.scoped.return_value = (
+            creds_manager_cls.return_value
+        )
         creds_manager_cls.return_value.acquire_lease = AsyncMock(
             return_value=mock_lease
         )
@@ -1909,6 +1921,7 @@ class TestExecuteBlockCredentialLeases:
         credentials = MagicMock(id="cred-1", provider="codex", type="oauth2")
         lease = _credential_lease(credentials)
         manager = MagicMock()
+        manager.scoped.return_value = manager
         manager.acquire_lease = AsyncMock(return_value=lease)
         manager.get = AsyncMock(return_value=credentials)
         credit_patch, _ = _patch_credit_db()
@@ -1954,6 +1967,7 @@ class TestExecuteBlockCredentialLeases:
         credentials = MagicMock(id="cred-1", provider="codex", type="oauth2")
         lease = _credential_lease(credentials)
         manager = MagicMock()
+        manager.scoped.return_value = manager
         manager.acquire_lease = AsyncMock(return_value=lease)
         credit_patch, _ = _patch_credit_db()
         credential_meta = CredentialsMetaInput[
@@ -1996,6 +2010,7 @@ class TestExecuteBlockCredentialLeases:
         credentials = MagicMock(id="cred-1", provider="codex", type="oauth2")
         lease = _credential_lease(credentials)
         manager = MagicMock()
+        manager.scoped.return_value = manager
         manager.acquire_lease = AsyncMock(return_value=lease)
         credit_patch, _ = _patch_credit_db()
         credential_meta = CredentialsMetaInput[
@@ -2040,6 +2055,7 @@ class TestExecuteBlockCredentialLeases:
         credentials = MagicMock(id="cred-1", provider="openai", type="api_key")
         lease = _credential_lease(credentials)
         manager = MagicMock()
+        manager.scoped.return_value = manager
         manager.acquire_lease = AsyncMock(return_value=lease)
         credit_patch, _ = _patch_credit_db()
 
@@ -2083,6 +2099,7 @@ class TestExecuteBlockCredentialLeases:
         credentials = MagicMock(id="cred-1", provider="codex", type="oauth2")
         lease = _credential_lease(credentials)
         manager = MagicMock()
+        manager.scoped.return_value = manager
         manager.acquire_lease = AsyncMock(return_value=lease)
         manager.get = AsyncMock(return_value=credentials)
         credit_patch, _ = _patch_credit_db()
@@ -2366,8 +2383,11 @@ async def test_a_drive_file_from_one_block_runs_the_next_without_the_picker():
 
     producer.execute = _execute
     creds_manager_cls = MagicMock()
-    creds_manager_cls.return_value.acquire = AsyncMock(
-        return_value=(MagicMock(id="cred-1", provider="google"), AsyncMock())
+    creds_manager_cls.return_value.scoped.return_value = creds_manager_cls.return_value
+    creds_manager_cls.return_value.acquire_lease = AsyncMock(
+        return_value=_credential_lease(
+            MagicMock(id="cred-1", provider="google", type="oauth2")
+        )
     )
     creds_manager_cls.return_value.get = AsyncMock(return_value=None)
     credit_patch, _ = _patch_credit_db()
@@ -2407,7 +2427,9 @@ async def test_a_drive_file_from_one_block_runs_the_next_without_the_picker():
         )
 
     assert isinstance(consumed, BlockOutputResponse)
-    creds_manager_cls.return_value.acquire.assert_awaited_once_with(_USER, "cred-1")
+    creds_manager_cls.return_value.acquire_lease.assert_awaited_once_with(
+        _USER, "cred-1"
+    )
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -2590,6 +2612,7 @@ async def _prepare_exa_search(
             ),
         ):
             creds_mgr.return_value.store = AsyncMock()
+            creds_mgr.return_value.scoped.return_value = creds_mgr.return_value
             # The store lists the user's own credentials first, oldest first,
             # then the platform's.
             creds_mgr.return_value.store.get_all_creds.return_value = [
