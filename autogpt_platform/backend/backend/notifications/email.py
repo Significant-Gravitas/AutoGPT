@@ -238,11 +238,15 @@ class EmailSender:
         """Post one notification to Postmark. Raises when it can't be sent, so no
         caller reports a message that never went. Over httpx rather than
         postmarker's blocking client: a delivery cancelled mid-send (its
-        access revoked) stops the request too."""
+        access revoked) stops the request too.
+
+        An install without Postmark skips it: production refuses to start
+        without one (``__init__``), and every other install runs without email."""
         if _suppress_preview_email(user_email):
             return
         if not self.server_token:
-            raise RuntimeError("Postmark is not configured; cannot send email")
+            logger.warning("Email tried to send without Postmark configured")
+            return
         logger.debug("Sending email to %s with subject %s", user_email, subject)
         payload: dict[str, object] = {
             "From": sender,
