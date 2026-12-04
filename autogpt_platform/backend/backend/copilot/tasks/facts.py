@@ -19,13 +19,14 @@ from backend.copilot.model import ChatMessage
 from backend.copilot.tasks.signals import (
     FILE_WRITTEN_TYPE,
     SIGN_IN_TYPES,
+    ToolCall,
     is_typed_by_customer,
     latest_todo,
     tool_calls,
 )
 from backend.copilot.tasks.start import ChatRead
 from backend.copilot.turn_pause import pause_of
-from backend.data.db_accessors import experts_db, expert_tasks_db
+from backend.data.db_accessors import expert_tasks_db, experts_db
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskFile,
@@ -164,7 +165,7 @@ def _held_answer(row: ChatMessage) -> HeldAnswer | None:
     )
 
 
-def _files(calls: Sequence) -> list[ExpertTaskFile]:
+def _files(calls: Sequence[ToolCall]) -> list[ExpertTaskFile]:
     files: dict[str, ExpertTaskFile] = {}
     for call in calls:
         result = call.result or {}
@@ -176,7 +177,7 @@ def _files(calls: Sequence) -> list[ExpertTaskFile]:
     return list(files.values())
 
 
-def _sign_in_needed(rows: Sequence[ChatMessage], calls: Sequence) -> bool:
+def _sign_in_needed(rows: Sequence[ChatMessage], calls: Sequence[ToolCall]) -> bool:
     """A sign-in was asked for and the customer has not written since."""
     asked = [call.sequence for call in calls if call.result_type in SIGN_IN_TYPES]
     if not asked:

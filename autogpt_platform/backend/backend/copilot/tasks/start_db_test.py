@@ -123,9 +123,7 @@ _SIGNALS = {
 
 
 @pytest.mark.parametrize("name", sorted(_SIGNALS))
-async def test_each_signal_starts_one_task_from_the_message_that_asked(
-    user_id, name
-):
+async def test_each_signal_starts_one_task_from_the_message_that_asked(user_id, name):
     rows, origin, link = _SIGNALS[name]
     chat_id = await new_chat(user_id)
     read = await _read(chat_id, [user_row(0, "Plan my week, please"), *rows])

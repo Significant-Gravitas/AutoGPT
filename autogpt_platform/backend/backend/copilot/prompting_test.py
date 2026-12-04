@@ -779,9 +779,7 @@ class TestTaskNotes:
         notes = prompting.get_task_supplement(True)
 
         assert notes == prompting.TASK_NOTES
-        assert (
-            "If you will keep working after this reply, start a to-do list" in notes
-        )
+        assert "If you will keep working after this reply, start a to-do list" in notes
 
     def test_the_shared_notes_do_not_carry_the_task_rules(self):
         assert "keep working after this reply" not in prompting.SHARED_TOOL_NOTES

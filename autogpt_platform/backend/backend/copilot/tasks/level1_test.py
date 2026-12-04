@@ -143,14 +143,22 @@ def test_a_failed_turn_fails_the_step_in_progress():
     decision = derive(_facts(outcome="failed"))
 
     assert decision is not None
-    assert decision.steps == _steps(("Find flights", "failed"), ("Book the hotel", "todo"))
+    assert decision.steps == _steps(
+        ("Find flights", "failed"), ("Book the hotel", "todo")
+    )
 
 
 def test_ticks_from_the_to_do_list_only_move_forward():
     decision = derive(
         _facts(
             steps=_steps(("Find flights", "done"), ("Book the hotel", "doing")),
-            rows={"latest_todo": _steps(("Find flights", "todo"), ("Book the hotel", "done"), ("Pack", "todo"))},
+            rows={
+                "latest_todo": _steps(
+                    ("Find flights", "todo"),
+                    ("Book the hotel", "done"),
+                    ("Pack", "todo"),
+                )
+            },
         )
     )
 
@@ -233,7 +241,11 @@ def test_a_new_status_writes_its_events_and_the_reading_point():
         40,
     )
     assert changes.last_turn_at == NOW
-    assert [e.kind for e in events] == ["status_changed", "needs_you", "keeper_decision"]
+    assert [e.kind for e in events] == [
+        "status_changed",
+        "needs_you",
+        "keeper_decision",
+    ]
     assert {e.level for e in events if e.kind == "keeper_decision"} == {1}
     assert {e.turn_id for e in events} == {"turn-1"}
 
@@ -243,7 +255,9 @@ def test_finishing_closes_the_task_and_clears_what_it_waited_on():
     decision = derive(facts)
     assert decision is not None
 
-    changes, events = task_changes(facts, decision, turn_id="t", last_sequence=9, now=NOW)
+    changes, events = task_changes(
+        facts, decision, turn_id="t", last_sequence=9, now=NOW
+    )
 
     assert (changes.status, changes.finished_at) == (S.DONE, NOW)
     assert "waiting_on" in changes.clear
@@ -262,7 +276,9 @@ def test_each_closing_status_names_itself_in_the_log(facts, kind):
     decision = derive(task_facts)
     assert decision is not None
 
-    _, events = task_changes(task_facts, decision, turn_id="t", last_sequence=1, now=NOW)
+    _, events = task_changes(
+        task_facts, decision, turn_id="t", last_sequence=1, now=NOW
+    )
 
     assert kind in [e.kind for e in events]
 
@@ -272,7 +288,9 @@ def test_a_run_that_changes_nothing_only_moves_the_reading_point():
     decision = derive(facts)
     assert decision is not None
 
-    changes, events = task_changes(facts, decision, turn_id="t", last_sequence=12, now=NOW)
+    changes, events = task_changes(
+        facts, decision, turn_id="t", last_sequence=12, now=NOW
+    )
 
     assert changes.model_dump(exclude_defaults=True) == {
         "last_sequence": 12,
@@ -285,7 +303,9 @@ def test_answers_and_step_moves_are_logged():
     facts = _facts(
         rows={
             "held": [_held("rejected")],
-            "latest_todo": _steps(("Find flights", "done"), ("Book the hotel", "doing")),
+            "latest_todo": _steps(
+                ("Find flights", "done"), ("Book the hotel", "doing")
+            ),
         }
     )
     decision = derive(facts)

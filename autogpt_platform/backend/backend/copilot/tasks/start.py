@@ -101,6 +101,19 @@ async def start_handoff_task(
     return await expert_tasks_db().create_expert_task(draft)
 
 
+async def first_typed_row(session_id: str, user_id: str) -> ChatMessage | None:
+    page = await chat_db().get_chat_messages_paginated(
+        session_id,
+        limit=_CHILD_FIRST_ROWS,
+        user_id=user_id,
+        after_sequence=0,
+        before_sequence=_CHILD_FIRST_ROWS,
+    )
+    if page is None:
+        return None
+    return next((row for row in page.messages if is_typed_by_customer(row)), None)
+
+
 async def _create_task(
     read: ChatRead, signals: Sequence[TaskSignal], *, turn_id: str | None
 ) -> ExpertTask:
@@ -173,16 +186,3 @@ def _works_for_another_chat(session: ChatSessionInfo) -> bool:
     return bool(
         metadata.delegated_by_session_id and not metadata.handed_off_from_expert_id
     )
-
-
-async def first_typed_row(session_id: str, user_id: str) -> ChatMessage | None:
-    page = await chat_db().get_chat_messages_paginated(
-        session_id,
-        limit=_CHILD_FIRST_ROWS,
-        user_id=user_id,
-        after_sequence=0,
-        before_sequence=_CHILD_FIRST_ROWS,
-    )
-    if page is None:
-        return None
-    return next((row for row in page.messages if is_typed_by_customer(row)), None)

@@ -104,7 +104,9 @@ async def track_chat(
         session_id=session_id,
         origin=ExpertTaskOrigin.TRACKED,
         origin_ref=f"{TRACKED_REF_PREFIX}{last}",
-        title=fallback_title([], ask_text(start) if start else page.session.title or ""),
+        title=fallback_title(
+            [], ask_text(start) if start else page.session.title or ""
+        ),
         expert_id=page.session.expert_id,
         start_message_id=start.id if start else None,
         start_sequence=start.sequence if start else None,

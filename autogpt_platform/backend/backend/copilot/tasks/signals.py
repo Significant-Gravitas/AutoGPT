@@ -109,8 +109,7 @@ def detect_signals(
     return [
         signal
         for call in tool_calls(rows)
-        if call.went_through
-        and (signal := _signal_of(call, question_open)) is not None
+        if call.went_through and (signal := _signal_of(call, question_open)) is not None
     ]
 
 
@@ -169,9 +168,7 @@ def merge_steps(
     return merged
 
 
-def start_message(
-    rows: Sequence[ChatMessage], at_sequence: int
-) -> ChatMessage | None:
+def start_message(rows: Sequence[ChatMessage], at_sequence: int) -> ChatMessage | None:
     """The newest row the customer typed at or before *at_sequence*."""
     for row in reversed(rows):
         if (row.sequence or 0) <= at_sequence and is_typed_by_customer(row):
@@ -254,9 +251,7 @@ def _handoff_signal(call: ToolCall) -> TaskSignal | None:
         return TaskSignal(**base, child_session_id=child)
     if status in _DELEGATION_DROPPED:
         return None
-    return TaskSignal(
-        **base, link=ExpertTaskLinkDraft(kind="child_chat", ref_id=child)
-    )
+    return TaskSignal(**base, link=ExpertTaskLinkDraft(kind="child_chat", ref_id=child))
 
 
 def _schedule_link(kind: str, result: Mapping[str, Any]) -> ExpertTaskLinkDraft | None:

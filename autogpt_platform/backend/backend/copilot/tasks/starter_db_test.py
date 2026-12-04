@@ -74,9 +74,7 @@ async def test_a_starter_task_starts_once_for_its_chat(user_id, tasks_on):
     )
 
 
-async def test_a_starter_task_without_a_title_is_named_by_its_prompt(
-    user_id, tasks_on
-):
+async def test_a_starter_task_without_a_title_is_named_by_its_prompt(user_id, tasks_on):
     chat_id = await new_chat(user_id)
 
     task = await starter.start_starter_task(
@@ -129,9 +127,7 @@ async def test_tracking_a_chat_names_the_task_by_its_last_ask(user_id, tasks_on)
     assert task.last_sequence == 3
 
 
-async def test_tracking_someone_elses_chat_is_refused(
-    user_id, other_user_id, tasks_on
-):
+async def test_tracking_someone_elses_chat_is_refused(user_id, other_user_id, tasks_on):
     chat_id = await new_chat(other_user_id)
 
     assert await starter.track_chat(user_id=user_id, session_id=chat_id) is None

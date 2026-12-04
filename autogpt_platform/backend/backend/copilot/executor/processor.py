@@ -78,8 +78,8 @@ from backend.copilot.response_model import (
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.dummy import stream_chat_completion_dummy
 from backend.copilot.service import strip_user_context_tags
-from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.stream_heartbeat import wrap_stream_with_heartbeat
+from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tools.agent_browser import (
     browser_daemon_may_run,
     close_browser_daemon,

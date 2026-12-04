@@ -46,9 +46,7 @@ async def _archived_chat_with_a_task(user_id: str) -> tuple[str, str]:
     return expert_id, task.id
 
 
-async def test_a_reset_cancels_the_tasks_of_the_chats_it_archived(
-    user_id, tasks_on
-):
+async def test_a_reset_cancels_the_tasks_of_the_chats_it_archived(user_id, tasks_on):
     expert_id, task_id = await _archived_chat_with_a_task(user_id)
 
     cancelled = await reset._cancel_tasks(user_id, expert_id)
@@ -73,9 +71,7 @@ async def test_with_tasks_off_a_reset_reads_no_task(user_id, mocker):
     assert task is not None and task.status == ExpertTaskStatus.WORKING
 
 
-async def test_a_task_store_that_fails_never_fails_the_reset(
-    user_id, tasks_on, mocker
-):
+async def test_a_task_store_that_fails_never_fails_the_reset(user_id, tasks_on, mocker):
     broken = MagicMock(cancel_chat_tasks=AsyncMock(side_effect=RuntimeError("x")))
     mocker.patch.object(reset, "expert_tasks_db", return_value=broken)
     expert_id, _ = await _archived_chat_with_a_task(user_id)

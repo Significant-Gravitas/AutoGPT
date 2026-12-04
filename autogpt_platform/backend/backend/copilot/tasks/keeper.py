@@ -75,7 +75,9 @@ async def keep_tasks_after_turn(turn: TurnEnd) -> None:
         logger.exception(f"Task keeper failed (turn {turn.turn_id[:8]})")
 
 
-async def read_chat(turn: TurnEnd, *, watermark: int, has_task: bool) -> ChatRead | None:
+async def read_chat(
+    turn: TurnEnd, *, watermark: int, has_task: bool
+) -> ChatRead | None:
     """The rows this run reads: those after *watermark* when the chat has a
     task, else the chat's end, of which only this turn's rows are new.
     None when the chat is gone or not the user's."""
@@ -116,7 +118,9 @@ async def keep_task(
             paused=turn.paused,
             waiting_review_ids=waiting_review_ids,
         )
-        decision = await _with_words(task, facts, await _with_jev(task, facts, derive(facts)))
+        decision = await _with_words(
+            task, facts, await _with_jev(task, facts, derive(facts))
+        )
         if decision is None:
             return
         changes, events = task_changes(
@@ -147,9 +151,7 @@ async def keep_task(
 
 async def _keep(turn: TurnEnd) -> None:
     db = expert_tasks_db()
-    open_tasks = await db.list_chat_tasks(
-        turn.session_id, turn.user_id, open_only=True
-    )
+    open_tasks = await db.list_chat_tasks(turn.session_id, turn.user_id, open_only=True)
     watermark = await db.chat_task_watermark(turn.session_id, turn.user_id)
     read = await read_chat(
         turn, watermark=watermark, has_task=bool(open_tasks) or watermark > 0

@@ -121,7 +121,6 @@ from backend.copilot.prompting import (
 )
 from backend.copilot.provider_failure import classify as classify_provider_failure
 from backend.copilot.rate_limit import build_budget_ctx
-from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.response_model import (
     StreamBaseResponse,
     StreamCheckpoint,
@@ -158,6 +157,7 @@ from backend.copilot.skill_invocation import (
     inject_skill_invocation,
 )
 from backend.copilot.stream_checkpoint import turn_checkpoint
+from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.thinking_stripper import ThinkingStripper as _ThinkingStripper
 from backend.copilot.token_tracking import (
     _extract_cache_creation_tokens,

@@ -71,7 +71,10 @@ def derive(facts: TaskFacts) -> Level1Decision | None:
     """The task as the facts have it; None when nothing new happened."""
     if facts.archived:
         return Level1Decision(
-            status=S.CANCELLED, reason="archived", steps=facts.steps, result=facts.result
+            status=S.CANCELLED,
+            reason="archived",
+            steps=facts.steps,
+            result=facts.result,
         )
     rows = facts.rows
     if not rows.fresh:
@@ -84,7 +87,11 @@ def derive(facts: TaskFacts) -> Level1Decision | None:
     status, reason, waiting_on = _status(facts, steps)
     if status == S.STUCK:
         steps = [
-            step.model_copy(update={"state": "failed"}) if step.state == "doing" else step
+            (
+                step.model_copy(update={"state": "failed"})
+                if step.state == "doing"
+                else step
+            )
             for step in steps
         ]
     return Level1Decision(
@@ -203,9 +210,7 @@ def _status_events(
     return events
 
 
-def _result(
-    before: ExpertTaskResult | None, rows: RowFacts
-) -> ExpertTaskResult | None:
+def _result(before: ExpertTaskResult | None, rows: RowFacts) -> ExpertTaskResult | None:
     if not rows.held and not rows.files:
         return before
     result = (before or ExpertTaskResult()).model_copy(deep=True)

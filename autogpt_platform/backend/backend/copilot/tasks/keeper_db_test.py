@@ -331,9 +331,7 @@ async def test_a_keeper_that_fails_inside_never_raises(user_id, mocker, caplog):
     assert "Task keeper failed" in caplog.text
 
 
-async def test_a_keeper_that_hangs_gives_up_at_its_time_limit(
-    user_id, mocker, caplog
-):
+async def test_a_keeper_that_hangs_gives_up_at_its_time_limit(user_id, mocker, caplog):
     hung = asyncio.Event()
 
     async def hang(*_args, **_kwargs):
