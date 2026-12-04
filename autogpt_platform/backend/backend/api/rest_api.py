@@ -916,7 +916,9 @@ class AgentServer(backend.util.service.AppProcess):
     @staticmethod
     async def test_delete_graph(graph_id: str, user_id: str):
         """Used for clean-up after a test run"""
-        ctx = await _test_request_context(user_id)
+        # The user may be gone already, with their organization and graphs;
+        # then there is nothing left of theirs to delete.
+        ctx = await _test_request_context(user_id, allow_missing=True)
         return await graphs_routes.delete_graph(
             graph_id, user_id, ctx, target_team_id=None
         )

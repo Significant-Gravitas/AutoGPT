@@ -23,7 +23,10 @@ async def test_roster_skips_nodes_but_detail_loads_workflow_chain(with_metrics):
         ),
         StoreListingVersion=None,
     )
-    row = prisma.models.Expert.model_construct(id="expert-1", Workflows=[workflow])
+    # Hired into the owner's organization, which they may still view.
+    row = prisma.models.Expert.model_construct(
+        id="expert-1", organizationId="org-1", Workflows=[workflow]
+    )
     client = SimpleNamespace(
         find_many=AsyncMock(return_value=[row]), find_first=AsyncMock(return_value=row)
     )
@@ -36,6 +39,9 @@ async def test_roster_skips_nodes_but_detail_loads_workflow_chain(with_metrics):
 
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=client),
+        patch.object(
+            experts_db, "has_live_resource_access", new=AsyncMock(return_value=True)
+        ),
         patch.object(experts_db, "_latest_runs", new=AsyncMock(return_value={})),
         patch.object(experts_db, "_weekly_spends", new=AsyncMock(return_value={})),
         patch.object(experts_db, "get_weekly_spend", new=AsyncMock(return_value=0)),
@@ -44,7 +50,9 @@ async def test_roster_skips_nodes_but_detail_loads_workflow_chain(with_metrics):
         ),
         patch.object(experts_db, "_to_model", side_effect=convert),
     ):
-        roster = await experts_db.list_experts("owner-1", with_metrics=with_metrics)
+        roster = await experts_db.list_experts(
+            "owner-1", with_metrics=with_metrics, organization_id="org-1"
+        )
         graph.Nodes = [
             prisma.models.AgentNode.model_construct(
                 agentBlockId="c0a8e994-ebf1-4a9c-a4d8-89d09c86741b",

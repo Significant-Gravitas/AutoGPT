@@ -139,6 +139,9 @@ def mock_embedding_functions():
 _seeded_template_ids: list[str] = []
 _seeded_user_ids: list[str] = []
 _seeded_skill_listing_ids: list[str] = []
+# Seed graphs a test moved to the official creator: no seed user's deletion
+# takes them along any more, so they are deleted by id.
+_transferred_graph_ids: list[str] = []
 
 # The hire as production calls it: returns before its setup job has run.
 _hire_without_waiting = experts_db.hire_expert
@@ -184,6 +187,8 @@ async def delete_rows_this_test_seeded():
     await _delete_seeded_rows(template_ids, user_ids)
     _seeded_template_ids.clear()
     _seeded_user_ids.clear()
+    await _delete_transferred_graphs(list(_transferred_graph_ids))
+    _transferred_graph_ids.clear()
     # Roster seeds need a Skills Hub listing for every bundled slug, so
     # _ensure_skill_listings creates the ones missing; skill_db_test.py's
     # fixture requires that table empty, so undo exactly those here.
@@ -238,6 +243,26 @@ async def _delete_seeded_rows(template_ids: list[str], user_ids: list[str]) -> N
         where={"userId": {"in": user_ids}}
     )
     await prisma.models.User.prisma().delete_many(where={"id": {"in": user_ids}})
+
+
+async def _delete_transferred_graphs(graph_ids: list[str]) -> None:
+    """Delete the seed graphs a test moved to the official creator, after
+    what still points at them: their listings, and the presets and library
+    entries that would block the delete."""
+    if not graph_ids:
+        return
+    of_the_graphs = {"agentGraphId": {"in": graph_ids}}
+    await prisma.models.StoreListing.prisma().delete_many(where=of_the_graphs)
+    presets = await prisma.models.AgentPreset.prisma().find_many(where=of_the_graphs)
+    preset_ids = [preset.id for preset in presets]
+    await prisma.models.AgentNodeExecutionInputOutput.prisma().delete_many(
+        where={"agentPresetId": {"in": preset_ids}}
+    )
+    await prisma.models.AgentPreset.prisma().delete_many(
+        where={"id": {"in": preset_ids}}
+    )
+    await prisma.models.LibraryAgent.prisma().delete_many(where=of_the_graphs)
+    await prisma.models.AgentGraph.prisma().delete_many(where={"id": {"in": graph_ids}})
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -645,6 +670,7 @@ async def _transfer_listing_to_official_creator(slv_id: str) -> None:
         where={"activeVersionId": slv_id}
     )
     assert listing is not None
+    _transferred_graph_ids.append(listing.agentGraphId)
     organization_id, _ = await orgs_db.get_user_default_team(
         store_assets.AUTOGPT_USER_ID
     )
@@ -1248,12 +1274,16 @@ async def test_first_job_install_rolls_back_library_agent_on_link_race(
     workflow is attached."""
     owner = await _create_seed_user()
     slv_id = await _seed_store_listing(server)
+    # Raised in its owner's personal workspace, where its workflows install.
+    organization_id, team_id = await orgs_db.get_user_default_team(owner.id)
     expert = await prisma.models.Expert.prisma().create(
         data={
             "ownerUserId": owner.id,
             "name": "Nova",
             "role": "",
             "identity": experts_db._raised_identity("Nova"),
+            "organizationId": organization_id,
+            "teamId": team_id,
         }
     )
     await prisma.models.ExpertWorkflow.prisma().create(
@@ -2383,7 +2413,7 @@ async def test_hire_existing_team_expert_fails_closed():
         patch.object(experts_db, "transaction", fake_transaction),
         patch.object(
             experts_db,
-            "get_user_default_team",
+            "resolve_expert_creation_scope",
             new=AsyncMock(return_value=("personal-org", "personal-team")),
         ),
         pytest.raises(experts_db.ExpertNotFoundError) as exc_info,
@@ -2443,7 +2473,7 @@ async def test_hire_raced_org_expert_fails_closed():
         patch.object(experts_db, "transaction", fake_transaction),
         patch.object(
             experts_db,
-            "get_user_default_team",
+            "resolve_expert_creation_scope",
             new=AsyncMock(return_value=("personal-org", "personal-team")),
         ),
         pytest.raises(experts_db.ExpertNotFoundError) as exc_info,
@@ -2517,9 +2547,10 @@ async def test_rehire_reattach_failure_restores_archived_state():
     expert_client = SimpleNamespace(update=AsyncMock(), find_unique=AsyncMock())
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=expert_client),
+        # The revived hire still works in the workspace saved on it.
         patch.object(
             experts_db,
-            "get_user_default_team",
+            "resolve_private_expert_tenancy",
             new=AsyncMock(return_value=("personal-org", "personal-team")),
         ),
         patch.object(
@@ -2816,7 +2847,7 @@ async def test_update_skills_resolves_a_library_skill_by_its_listed_name(
 
 
 def _slugs(slug):
-    async def _find(_user_id, names):
+    async def _find(_user_id, names, organization_id=None):
         return {name.strip().lower(): slug for name in names}
 
     return _find
@@ -3606,6 +3637,9 @@ async def test_the_scheduler_accepts_a_schedule_missing_a_required_input(
         user_id=test_user.id,
         graph_inputs={},
         graph_version=library_agent.agentGraphVersion,
+        # Where the hire installed it, as the scheduler reads it.
+        organization_id=library_agent.organizationId,
+        team_id_restriction=library_agent.teamId,
     )
 
 
@@ -5265,11 +5299,14 @@ async def test_list_pods_is_user_scoped(server: SpinTestServer, test_user, other
 @pytest.mark.asyncio(loop_scope="session")
 async def test_list_pods_uses_creation_order(server: SpinTestServer, test_user):
     now = datetime.now(timezone.utc)
+    # Pods belong to an organization; these are in the user's personal one.
+    organization_id, _ = await orgs_db.get_user_default_team(test_user.id)
     later = await prisma.models.ExpertPod.prisma().create(
         data={
             "userId": test_user.id,
             "name": _pod_name("Later"),
             "createdAt": now + timedelta(days=1),
+            "organizationId": organization_id,
         }
     )
     earlier = await prisma.models.ExpertPod.prisma().create(
@@ -5277,6 +5314,7 @@ async def test_list_pods_uses_creation_order(server: SpinTestServer, test_user):
             "userId": test_user.id,
             "name": _pod_name("Earlier"),
             "createdAt": now,
+            "organizationId": organization_id,
         }
     )
 
@@ -5420,6 +5458,9 @@ def _run_execution(**overrides) -> SimpleNamespace:
         "startedAt": None,
         "endedAt": None,
         "stats": None,
+        # Ran in a team of an organization.
+        "organizationId": "org-1",
+        "teamId": "team-1",
     }
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -5456,8 +5497,10 @@ def test_to_expert_run_uses_workflow_name_and_deep_link():
     assert run.output_type == "table"
     assert run.output_key == "result"
     assert run.needs_review is True
+    # Opened in the run's own organization and team.
     assert run.link == (
-        "/library/agents/library-agent-1?activeTab=runs&activeItem=exec-1"
+        "/library/agents/library-agent-1?organizationId=org-1&teamId=team-1"
+        "&activeTab=runs&activeItem=exec-1"
     )
 
 
@@ -6046,7 +6089,7 @@ async def test_update_skills_resolves_every_name_before_copying(
 ):
     copies: list[str] = []
 
-    async def _find(user_id, names):
+    async def _find(user_id, names, organization_id=None):
         return {n.strip().lower(): n for n in names if n != "missing"}
 
     async def _copy(user_id, expert_id, name):
@@ -6071,7 +6114,7 @@ async def test_update_skills_rejects_attach_and_remove_before_copying(
 ):
     copies: list[str] = []
 
-    async def _find(user_id, names):
+    async def _find(user_id, names, organization_id=None):
         return {n.strip().lower(): n for n in names}
 
     async def _copy(user_id, expert_id, name):
@@ -6130,7 +6173,7 @@ async def test_update_skills_drops_a_name_whose_source_vanished_before_the_copy(
     """The library lookup and the copy are separate awaits, so a skill can be
     deleted in between; the row must not end up listing it."""
 
-    async def _find(user_id, names):
+    async def _find(user_id, names, organization_id=None):
         return {n.strip().lower(): n for n in names}
 
     async def _copy(user_id, expert_id, name):
@@ -6374,7 +6417,7 @@ async def test_update_skills_failing_part_way_still_drops_the_cached_index(
     assert [s.name for s in listed] == ["deep-research"]
 
 
-async def _no_library_skills(_user_id, _names):
+async def _no_library_skills(_user_id, _names, organization_id=None):
     return {}
 
 
@@ -7017,7 +7060,9 @@ async def test_install_workflow_race_returns_winner_without_emitting(
             experts_db.library_db,
             "add_store_agent_to_library",
             new_callable=AsyncMock,
-            return_value=SimpleNamespace(id=winner.library_agent_id),
+            return_value=SimpleNamespace(
+                id=winner.library_agent_id, graph_id=winner.graph_id
+            ),
         ),
         patch.object(experts_db, "emit_funnel_event") as emit,
     ):

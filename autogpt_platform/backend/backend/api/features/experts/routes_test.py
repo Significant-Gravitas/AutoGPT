@@ -56,6 +56,9 @@ app.add_exception_handler(ConflictError, rest_app.exception_handlers[ConflictErr
 
 client = fastapi.testclient.TestClient(app)
 
+# The organization of mock_jwt_user's request context, which the routes pass on.
+REQUEST_ORG = "test-org"
+
 
 @pytest.fixture(autouse=True)
 def setup_app_auth(mock_jwt_user):
@@ -64,6 +67,45 @@ def setup_app_auth(mock_jwt_user):
     app.dependency_overrides[get_request_context] = mock_jwt_user["get_request_context"]
     yield
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def experts_in_the_requests_org(
+    mocker: pytest_mock.MockerFixture, mock_jwt_user
+) -> AsyncMock:
+    """Every expert route first checks, reading the database, that the expert
+    is the caller's in the request's organization; each one asked about here
+    is. Patched apart from the route's own ``experts_db`` reads."""
+    org_id = mock_jwt_user["get_request_context"]().org_id
+
+    async def in_the_requests_org(user_id: str, expert_id: str, **_kwargs):
+        return _make_expert(id=expert_id, organization_id=org_id)
+
+    lookup = AsyncMock(side_effect=in_the_requests_org)
+    mocker.patch(
+        "backend.api.features.experts.tenancy.experts_db",
+        return_value=SimpleNamespace(get_expert=lookup),
+    )
+    return lookup
+
+
+def test_an_expert_in_another_organization_is_not_found(
+    mocker: pytest_mock.MockerFixture, experts_in_the_requests_org: AsyncMock
+) -> None:
+    experts_in_the_requests_org.side_effect = None
+    experts_in_the_requests_org.return_value = _make_expert(
+        organization_id="another-org"
+    )
+    route_read = mocker.patch(
+        "backend.api.features.experts.routes.experts_db.get_expert",
+        new_callable=AsyncMock,
+        return_value=_make_expert(),
+    )
+
+    response = client.get("/experts/expert-1")
+
+    assert response.status_code == 404
+    route_read.assert_not_awaited()
 
 
 def _make_expert(**overrides) -> Expert:
@@ -339,7 +381,9 @@ def test_hire_expert_returns_expert(
     assert response.status_code == 200
     data = response.json()
     assert data["expert"]["id"] == "expert-1"
-    mock_hire.assert_awaited_once_with(test_user_id, "template-1", None, None)
+    mock_hire.assert_awaited_once_with(
+        test_user_id, "template-1", None, None, organization_id=REQUEST_ORG
+    )
 
 
 def test_hire_expert_passes_the_hiring_surface_through(
@@ -357,7 +401,13 @@ def test_hire_expert_passes_the_hiring_surface_through(
     )
 
     assert response.status_code == 200
-    mock_hire.assert_awaited_once_with(test_user_id, "template-1", None, "onboarding")
+    mock_hire.assert_awaited_once_with(
+        test_user_id,
+        "template-1",
+        None,
+        "onboarding",
+        organization_id=REQUEST_ORG,
+    )
 
 
 def test_hire_expert_rejects_an_unknown_surface(
@@ -467,6 +517,7 @@ def test_create_raised_expert_returns_expert(
         about=None,
         weekly_budget=None,
         attachments=[],
+        organization_id=REQUEST_ORG,
     )
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True), "expert_raise_default"
@@ -529,6 +580,7 @@ def test_create_raised_expert_passes_role_voice_budget_and_attachments(
                 kind="workflow", source="marketplace", id="listing-version-1"
             )
         ],
+        organization_id=REQUEST_ORG,
     )
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True), "expert_raise_attachments"
@@ -587,6 +639,7 @@ def test_create_raised_expert_forwards_about(
         about="Always cites a source.",
         weekly_budget=None,
         attachments=[],
+        organization_id=REQUEST_ORG,
     )
 
 
@@ -643,6 +696,7 @@ def test_create_raised_expert_reports_attachment_installation_failure(
                 kind="workflow", source="marketplace", id="listing-version-1"
             )
         ],
+        organization_id=REQUEST_ORG,
     )
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True),
@@ -703,6 +757,7 @@ def test_create_raised_expert_passes_avatar_and_color(
         about=None,
         weekly_budget=None,
         attachments=[],
+        organization_id=REQUEST_ORG,
     )
 
 
@@ -779,6 +834,7 @@ def test_create_raised_expert_treats_blank_avatar_and_color_as_unset(
         "about": None,
         "weekly_budget": None,
         "attachments": [],
+        "organization_id": REQUEST_ORG,
     }
 
 
@@ -986,7 +1042,7 @@ def test_list_expert_identities_returns_lifetime_roster_projection(
             "created_at": "2026-11-02T09:30:00Z",
         }
     ]
-    mock_list.assert_awaited_once_with(test_user_id)
+    mock_list.assert_awaited_once_with(test_user_id, organization_id=REQUEST_ORG)
 
 
 # ─── Runs ──────────────────────────────────────────────────────────────
@@ -1796,8 +1852,8 @@ def test_delete_then_list_excludes_archived(
 ) -> None:
     experts = [_make_expert(id="expert-1"), _make_expert(id="expert-2", name="Max")]
 
-    async def _list_experts(user_id: str) -> list[Expert]:
-        assert user_id == test_user_id
+    async def _list_experts(user_id: str, organization_id: str) -> list[Expert]:
+        assert (user_id, organization_id) == (test_user_id, REQUEST_ORG)
         return [e for e in experts if not e.is_archived]
 
     async def _archive_expert(user_id: str, expert_id: str) -> None:
@@ -1940,7 +1996,9 @@ def test_create_pod_returns_pod(
 
     assert response.status_code == 200
     assert response.json()["name"] == "Growth"
-    mock_create.assert_awaited_once_with(test_user_id, "Growth")
+    mock_create.assert_awaited_once_with(
+        test_user_id, "Growth", organization_id=REQUEST_ORG
+    )
     configured_snapshot.assert_match(
         json.dumps(response.json(), indent=2, sort_keys=True), "expert_pod_create"
     )
@@ -1959,7 +2017,9 @@ def test_create_pod_strips_name(
     response = client.post("/experts/pods", json={"name": "  Growth  "})
 
     assert response.status_code == 200
-    mock_create.assert_awaited_once_with(test_user_id, "Growth")
+    mock_create.assert_awaited_once_with(
+        test_user_id, "Growth", organization_id=REQUEST_ORG
+    )
 
 
 @pytest.mark.parametrize("name", ["", "   "])
@@ -2048,7 +2108,7 @@ def test_list_pods_returns_user_pods(
     # Membership is not embedded — clients group from Expert.pod_id, so the
     # listing must not carry a members payload at all.
     assert "members" not in data[0]
-    mock_list.assert_awaited_once_with(test_user_id)
+    mock_list.assert_awaited_once_with(test_user_id, organization_id=REQUEST_ORG)
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True), "expert_pods_list"
     )

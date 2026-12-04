@@ -173,10 +173,16 @@ async def test_empty_roster_skips_credential_reads():
 async def test_roster_includes_providers_only_when_metrics_are_requested(
     with_metrics, count_error
 ):
-    row = prisma.models.Expert.model_construct(id="expert-1", ownerUserId="owner-1")
+    # Hired into the owner's organization, which they may still view.
+    row = prisma.models.Expert.model_construct(
+        id="expert-1", ownerUserId="owner-1", organizationId="org-1"
+    )
     client = SimpleNamespace(find_many=AsyncMock(return_value=[row]))
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=client),
+        patch.object(
+            experts_db, "has_live_resource_access", new=AsyncMock(return_value=True)
+        ),
         patch.object(experts_db, "_latest_runs", new=AsyncMock(return_value={})),
         patch.object(experts_db, "_weekly_spends", new=AsyncMock(return_value={})),
         patch.object(
@@ -193,7 +199,9 @@ async def test_roster_includes_providers_only_when_metrics_are_requested(
             ),
         ) as counts,
     ):
-        roster = await experts_db.list_experts("owner-1", with_metrics=with_metrics)
+        roster = await experts_db.list_experts(
+            "owner-1", with_metrics=with_metrics, organization_id="org-1"
+        )
 
     assert client.find_many.await_args.kwargs["where"]["ownerUserId"] == "owner-1"
     has_metrics = with_metrics and not count_error
@@ -214,10 +222,16 @@ async def test_roster_includes_providers_only_when_metrics_are_requested(
 async def test_single_expert_includes_providers_only_when_asked(
     include_credentials, count_error
 ):
-    row = prisma.models.Expert.model_construct(id="expert-1", ownerUserId="owner-1")
+    # Hired into the owner's organization, which they may still view.
+    row = prisma.models.Expert.model_construct(
+        id="expert-1", ownerUserId="owner-1", organizationId="org-1"
+    )
     client = SimpleNamespace(find_first=AsyncMock(return_value=row))
     with (
         patch.object(prisma.models.Expert, "prisma", return_value=client),
+        patch.object(
+            experts_db, "has_live_resource_access", new=AsyncMock(return_value=True)
+        ),
         patch.object(experts_db, "_latest_runs", new=AsyncMock(return_value={})),
         patch.object(experts_db, "get_weekly_spend", new=AsyncMock(return_value=0)),
         patch.object(
