@@ -11,8 +11,8 @@ import httpx
 import pytest
 from autogpt_libs.auth import forget_account_state
 from autogpt_libs.auth.jwt_utils import get_jwt_payload
-from prisma.enums import AccountDeletionSource, APIKeyPermission
-from prisma.models import AccountDeletionRequest, APIKey, User
+from prisma.enums import AccountDeletionSource, APIKeyPermission, OrgMemberStatus
+from prisma.models import AccountDeletionRequest, APIKey, Organization, OrgMember, User
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from backend.api.rest_api import app as rest_app
@@ -137,14 +137,30 @@ async def test_an_api_key_request_counts_once_as_external(user_id, day, path):
     assert counts[user_id].model_dump() == {"internal": 0, "external": 1}
 
 
+@pytest.fixture
+async def former_members_key(user_id):
+    """A key issued in an organization while its owner was a member, which
+    the owner has since left."""
+    org = await Organization.prisma().create(
+        data={"name": "Left behind", "slug": f"left-{uuid4().hex[:12]}"}
+    )
+    await OrgMember.prisma().create(data={"orgId": org.id, "userId": user_id})
+    headers = await _api_key_headers(user_id, organization_id=org.id)
+    await OrgMember.prisma().update_many(
+        where={"orgId": org.id, "userId": user_id},
+        data={"status": OrgMemberStatus.REMOVED},
+    )
+    yield headers
+    await Organization.prisma().delete_many(where={"id": org.id})
+
+
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("path", ["/external-api/v1/me", "/api/v2/me"])
-async def test_a_former_members_key_is_counted_once_and_refused(user_id, day, path):
-    # Issued in an organization its owner is no longer a member of.
-    headers = await _api_key_headers(user_id, organization_id=str(uuid4()))
-
+async def test_a_former_members_key_is_counted_once_and_refused(
+    user_id, former_members_key, day, path
+):
     async with _client() as client:
-        response = await client.get(path, headers=headers)
+        response = await client.get(path, headers=former_members_key)
     await api_activity.flush()
 
     assert response.status_code == 403
