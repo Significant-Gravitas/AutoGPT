@@ -1290,6 +1290,8 @@ enum NotificationType {
   SUBSCRIPTION_RESUMED
   SUBSCRIPTION_ENDED
   TRIAL_UPDATE
+  // Otto's email when a task needs the customer or has a result.
+  TASK_UPDATE
 }
 
 // How often the Briefing is delivered. OFF is the "alerts only" / "pause"
@@ -1866,6 +1868,8 @@ model ExpertTask {
   @@index([userId, status, updatedAt])
   @@index([sessionId, status])
   @@index([fromSessionId])
+  // The task email pass: tasks in a state, changed in a window, every account.
+  @@index([status, updatedAt])
 }
 
 // What a task is tied to, as soft references: an approval card, a routine, a
