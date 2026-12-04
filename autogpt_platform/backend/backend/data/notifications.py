@@ -1,10 +1,10 @@
 """Payloads for every email the platform sends.
 
-Four product-notification families (Briefing, Alert, Verdict, Ops) plus the
-account/billing service messages. Each model is exactly the render context its
-Jinja template expects, minus the per-recipient values (`user_email`, `urls`)
-which the renderer injects — so a payload can be queued, persisted and replayed
-without carrying a copy of our own URLs around.
+Four product-notification families (Briefing, Alert, Verdict, Ops), Otto's
+task updates, and the account/billing service messages. Each model is exactly
+the render context its Jinja template expects, minus the per-recipient values
+(`user_email`, `urls`) which the renderer injects — so a payload can be
+queued, persisted and replayed without carrying a copy of our own URLs around.
 
 There is deliberately no per-run notification type. A finished run is evidence
 for the Briefing's highlights, not a message of its own.
@@ -262,6 +262,33 @@ class TrialUpdateData(LifecycleData):
     offer_version: str
 
 
+# ──────────────────────────── Task updates ────────────────────────────
+
+
+class TaskUpdateItem(BaseModel):
+    """One task in Otto's email: what it needs from the person, or what is ready."""
+
+    kind: Literal["needs_you", "ready"]
+    title: str
+    expert: str | None = Field(
+        default=None, description="The Expert who has the task; None is Otto."
+    )
+    waiting_on: str | None = None
+    summary: str | None = None
+    files: list[str] = Field(default_factory=list)
+    more_files: int = 0
+    url: str = Field(description="The task's chat, opened at the task's card.")
+
+
+class TaskUpdateData(BaseNotificationData):
+    """Otto's email when tasks need the person or have results. `tasks` arrives
+    most urgent first and already capped; the counts carry the rest."""
+
+    tasks: list[TaskUpdateItem] = Field(min_length=1)
+    more_needs_you: int = 0
+    more_ready: int = 0
+
+
 NotificationData = Union[
     BriefingData,
     AlertData,
@@ -274,6 +301,7 @@ NotificationData = Union[
     SubscriptionResumedData,
     SubscriptionEndedData,
     TrialUpdateData,
+    TaskUpdateData,
 ]
 
 _DATA_TYPES: dict[NotificationType, type[BaseNotificationData]] = {
@@ -288,6 +316,7 @@ _DATA_TYPES: dict[NotificationType, type[BaseNotificationData]] = {
     NotificationType.SUBSCRIPTION_RESUMED: SubscriptionResumedData,
     NotificationType.SUBSCRIPTION_ENDED: SubscriptionEndedData,
     NotificationType.TRIAL_UPDATE: TrialUpdateData,
+    NotificationType.TASK_UPDATE: TaskUpdateData,
 }
 
 # Which Jinja template family renders each type. The billing messages all share
@@ -304,6 +333,7 @@ _TEMPLATES: dict[NotificationType, str] = {
     NotificationType.SUBSCRIPTION_RESUMED: "lifecycle",
     NotificationType.SUBSCRIPTION_ENDED: "lifecycle",
     NotificationType.TRIAL_UPDATE: "trial",
+    NotificationType.TASK_UPDATE: "task_update",
 }
 
 # The `kind` slot the lifecycle template branches on.
@@ -355,6 +385,7 @@ _STREAMS: dict[NotificationType, DeliveryStream] = {
     NotificationType.SUBSCRIPTION_RESUMED: DeliveryStream.BILLING,
     NotificationType.SUBSCRIPTION_ENDED: DeliveryStream.BILLING,
     NotificationType.TRIAL_UPDATE: DeliveryStream.BILLING,
+    NotificationType.TASK_UPDATE: DeliveryStream.PRODUCT,
 }
 
 
@@ -375,6 +406,7 @@ class PassWorkKind(str, Enum):
     BRIEFING = "briefing"
     ALERT_FLUSH = "alert_flush"
     WELCOME = "welcome"
+    TASK_UPDATE = "task_update"
 
 
 class PassWorkEvent(BaseModel):

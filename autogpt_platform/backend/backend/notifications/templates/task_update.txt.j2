@@ -1,0 +1,49 @@
+{#- Plain-text part of Otto's task email, built from the same context as the HTML. -#}
+{%- import "_task_update_copy.j2" as copy with context -%}
+{%- set first = tasks[0] -%}
+{{ 'NEEDS YOU' if copy.needs_count else 'READY' }}
+
+
+{{ subject }}
+
+{% if copy.single %}
+Hi {{ first_name | default('there', true) }}, {{ copy.line(first) }}
+{% if first.kind == 'needs_you' and first.waiting_on %}
+
+{{ copy.needs_label(first) }}: {{ first.waiting_on }}
+{% elif first.summary %}
+
+The result: {{ first.summary }}
+{% endif %}
+{% if copy.files_line(first) %}
+{{ copy.files_line(first) }}
+{% endif %}
+
+{{ copy.action(first) }}: {{ first.url }}
+{% else %}
+Hi {{ first_name | default('there', true) }}, in this order:
+
+{% for t in tasks %}
+{{ loop.index }}. {{ copy.heading(t) }}
+{% if copy.detail(t) %}
+   {{ copy.detail(t) }}
+{% endif %}
+   {{ copy.action(t) }}: {{ t.url }}
+
+{% endfor %}
+{% if copy.more_line() %}
+{{ copy.more_line() }}
+
+{% endif %}
+Open Home: {{ urls.chat }}
+{% endif %}
+
+--
+{{ copy.footer_line() }}
+{{ copy.footer_link() }}: {{ urls.settings }}
+
+This is a product notification for the AutoGPT account for {{ user_email }}.
+AutoGPT: https://agpt.co
+AutoGPT, 3rd Floor, 1 Ashley Road, Altrincham, WA14 2DT, UK
+Unsubscribe: {{ urls.unsubscribe }}
+Discord: {{ urls.discord }}
