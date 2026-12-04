@@ -138,3 +138,42 @@ time. Levels 2 and 3 are seams in `keeper.py` that change nothing yet.
 An expert reset cancels the open tasks of the chats it archives
 (`reset._cancel_tasks`, best effort, tasks on only); the keeper also cancels a
 task whose chat is archived.
+
+## Otto's email
+
+`NotificationType.TASK_UPDATE` (templates `task_update.*`, product stream) is
+one email from Otto when tasks need the person or have a result, never for
+progress. It follows the Alerts switch, the daily cap on product email and the
+unsubscribe link, as the Alert does.
+
+- **When.** The scheduler job `send_due_task_updates` runs every
+  `TASK_EMAIL_CHECK_INTERVAL_SECS` (5 minutes), finds the accounts with a due
+  task and hands each to the notification work queue
+  (`PassWorkKind.TASK_UPDATE`). A task is due when it is `NEEDS_YOU`, or
+  `DONE` with a result not yet seen on Home, in a chat that is not archived,
+  unchanged for `TASK_EMAIL_QUIET_SECS` (10 minutes) and changed within
+  `TASK_EMAIL_LOOKBACK_HOURS` (48). Nothing is sent while tasks are off for the
+  account, or while the person wrote in one of their chats within
+  `TASK_EMAIL_ACTIVE_SECS` (10 minutes).
+- **Once per state.** The state is the status plus what the task waits on, or
+  plus the result's summary, fingerprinted in the query
+  (`backend/data/expert_task_emails.py`). An `email_sent` event with that key
+  is written under a lock on the task rows before the email is queued, so a
+  state is told about once and a changed state is told about again. A failed
+  publish loses that email rather than risk a second one.
+- **What it says.** Tasks that need the person first, then results, oldest
+  first within each; at most `TASK_EMAIL_MAX_TASKS` (5) are listed and the rest
+  counted. With one task the button opens its chat at its card; with several,
+  each task links to its card and the button opens Home.
+- **The link.** `/copilot?sessionId=<chat>#task-<task id>`
+  (`backend/copilot/tasks/card_link.py`). The chat's task card uses
+  `task-<task id>` as its element id.
+- **Chat approvals.** With tasks on, the chat's awaiting-review alert leaves
+  out approvals an open task holds (`find_task_by_link`). The keeper links an
+  approval after the alert was raised, so the alert engine re-derives each chat
+  alert right before an alert email goes out. With tasks off the alert is as it
+  was.
+- **Previews.** `task-update-needs-you`, `task-update-ready-with-file` and
+  `task-update-three-at-once` in `backend/notifications/design_system_fixtures.py`.
+- **Analytics.** `task_update_runner.on_task_email_queued` runs once per email
+  with the tasks it covers: the place for `expert_task_email_sent`.
