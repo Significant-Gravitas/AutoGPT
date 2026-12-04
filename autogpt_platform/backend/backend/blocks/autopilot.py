@@ -788,11 +788,16 @@ class AutoPilotBlock(Block):
                 )
                 return
 
-        if not await credit_db().has_live_resource_access(
-            execution_context.user_id,
-            execution_context.organization_id,
-            execution_context.team_id,
-            "execute",
+        # A run outside any organization has nothing to check (the check allows
+        # it), so it makes no call to the database manager.
+        if (
+            execution_context.organization_id is not None
+            and not await credit_db().has_live_resource_access(
+                execution_context.user_id,
+                execution_context.organization_id,
+                execution_context.team_id,
+                "execute",
+            )
         ):
             yield "session_id", sid
             yield "error", "The selected workspace is no longer available."
