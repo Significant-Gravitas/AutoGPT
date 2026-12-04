@@ -144,6 +144,7 @@ async def test_called_before_the_first_message_it_takes_that_message_on_the_firs
             session_id=chat_id,
             turn_id="turn-1",
             started_at=started_at,
+            ended_at=datetime.now(UTC),
             outcome="completed",
         )
     )

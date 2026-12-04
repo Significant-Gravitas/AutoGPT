@@ -104,6 +104,7 @@ async def _first_turn(user_id: str, chat_id: str, prompt: str) -> str:
             session_id=chat_id,
             turn_id="turn-1",
             started_at=started_at,
+            ended_at=datetime.now(UTC),
             outcome="completed",
         )
     )
