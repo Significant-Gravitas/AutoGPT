@@ -28,7 +28,6 @@ from backend.data.notifications import (
     NotificationEventModel,
     NotificationResult,
     PassWorkEvent,
-    TaskUpdateData,
     TrialUpdateData,
     get_notif_data_type,
 )
@@ -456,9 +455,7 @@ class NotificationManager(AppService):
             },
         )
         if event.type == NotificationType.TASK_UPDATE:
-            await task_update_runner.on_task_email_sent(
-                event.user_id, TaskUpdateData.model_validate(event.data.model_dump())
-            )
+            await task_update_runner.on_task_email_sent(event.user_id, event.data)
         return True
 
     async def _process_ops_notification(self, message: str) -> bool:

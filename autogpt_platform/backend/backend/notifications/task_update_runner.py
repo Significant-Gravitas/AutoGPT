@@ -19,7 +19,12 @@ from datetime import datetime, timedelta, timezone
 from backend.copilot.tasks.gating import tasks_enabled, tasks_may_be_on
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_emails import TaskEmailWindow
-from backend.data.notifications import PassWorkEvent, PassWorkKind, TaskUpdateData
+from backend.data.notifications import (
+    BaseNotificationData,
+    PassWorkEvent,
+    PassWorkKind,
+    TaskUpdateData,
+)
 from backend.notifications.queue import queue_notification_async, queue_pass_work
 from backend.notifications.task_updates import build_task_update, task_update_event
 from backend.util.logging import TruncatedLogger
@@ -82,14 +87,15 @@ async def send_task_update(user_id: str, now: datetime) -> bool:
     return True
 
 
-async def on_task_email_sent(user_id: str, data: TaskUpdateData) -> None:
-    """Runs once the email sender has really sent a task email, with what it
-    told the person about (``data.task_ids``). Analytics for a sent task email
-    belong here (SECRT-3924). Never raises: the email is out, and a failure
-    here must not make the consumer send it again."""
+async def on_task_email_sent(user_id: str, data: BaseNotificationData) -> None:
+    """Runs once the email sender has really sent a task email, with its
+    payload: ``task_ids`` names every task it told the person about. Analytics
+    for a sent task email belong here (SECRT-3924). Never raises: the email is
+    out, and a failure here must not make the consumer send it again."""
     try:
+        told = TaskUpdateData.model_validate(data.model_dump())
         logger.info(
-            f"Sent a task email to user {user_id} about {len(data.task_ids)} tasks"
+            f"Sent a task email to user {user_id} about {len(told.task_ids)} tasks"
         )
     except Exception:
         logger.exception("The task email sent hook failed")

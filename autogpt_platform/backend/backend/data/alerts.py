@@ -175,7 +175,9 @@ class MaturedAlertPage(BaseModel):
     exhausted: bool
 
 
-async def refresh_alert_condition_data(user_id: str, cause_key: str, data: dict) -> bool:
+async def refresh_alert_condition_data(
+    user_id: str, cause_key: str, data: dict
+) -> bool:
     """Replace a live condition's payload and nothing else: its status, send
     time and dedupe stay as they are, so this never makes it alert again.
     False when the user has no live condition with that key."""

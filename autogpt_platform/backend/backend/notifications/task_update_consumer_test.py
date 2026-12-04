@@ -10,6 +10,7 @@ import pytest
 from prisma.enums import NotificationType
 
 from backend.data.notifications import (
+    BaseNotificationData,
     NotificationEventModel,
     TaskUpdateData,
     TaskUpdateItem,
@@ -29,11 +30,9 @@ DATA = TaskUpdateData(
     ],
     task_ids=["t1"],
 )
-MESSAGE = (
-    NotificationEventModel[TaskUpdateData](
-        user_id="user-1", type=NotificationType.TASK_UPDATE, data=DATA
-    ).model_dump_json()
-)
+MESSAGE = NotificationEventModel[TaskUpdateData](
+    user_id="user-1", type=NotificationType.TASK_UPDATE, data=DATA
+).model_dump_json()
 
 
 @pytest.fixture(autouse=True)
@@ -109,3 +108,15 @@ async def test_the_sent_hook_does_not_run_for_an_email_that_failed():
 
     assert isinstance(outcome.handled, RuntimeError)
     outcome.sent_hook.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_sent_hook_never_raises_after_the_email_is_out():
+    """A raise here would make the consumer retry, and send the email again."""
+    with patch.object(
+        delivery.task_update_runner.logger, "info", side_effect=RuntimeError("down")
+    ):
+        await delivery.task_update_runner.on_task_email_sent("user-1", DATA)
+    await delivery.task_update_runner.on_task_email_sent(
+        "user-1", BaseNotificationData()
+    )

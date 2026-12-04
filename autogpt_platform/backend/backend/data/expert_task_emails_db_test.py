@@ -77,9 +77,7 @@ async def test_a_task_that_needs_you_and_a_finished_one_are_due(user_id):
 @pytest.mark.parametrize(
     "status", [S.WORKING, S.SCHEDULED, S.STUCK, S.CANCELLED, S.DONE]
 )
-async def test_other_states_and_a_finish_without_a_result_are_not_due(
-    user_id, status
-):
+async def test_other_states_and_a_finish_without_a_result_are_not_due(user_id, status):
     await _task(user_id, status)
 
     assert await _due(user_id) == []

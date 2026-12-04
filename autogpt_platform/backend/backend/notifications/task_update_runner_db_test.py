@@ -87,7 +87,11 @@ async def test_a_finished_task_with_a_result_is_emailed_once(user_id, queued):
 
     [email] = _emails(queued)
     [task] = email.data.tasks
-    assert (task.kind, task.expert, task.summary) == ("ready", None, "20 agencies found")
+    assert (task.kind, task.expert, task.summary) == (
+        "ready",
+        None,
+        "20 agencies found",
+    )
 
 
 async def test_a_task_is_emailed_again_once_its_state_changes(user_id, queued):
