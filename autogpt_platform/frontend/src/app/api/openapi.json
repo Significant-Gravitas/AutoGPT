@@ -41914,18 +41914,88 @@
       },
       "TrialReceipt": {
         "properties": {
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
           "ends_at": {
             "type": "string",
             "format": "date-time",
             "title": "Ends At"
           },
-          "finished": { "type": "integer", "title": "Finished", "default": 0 },
-          "scheduled": { "type": "integer", "title": "Scheduled", "default": 0 }
+          "duration_days": { "type": "integer", "title": "Duration Days" },
+          "plan": { "$ref": "#/components/schemas/TrialReceiptPlan" },
+          "finished": {
+            "type": "integer",
+            "title": "Finished",
+            "description": "Tasks finished during the trial."
+          },
+          "scheduled": {
+            "type": "integer",
+            "title": "Scheduled",
+            "description": "Tasks that run on a schedule now."
+          },
+          "started": {
+            "type": "integer",
+            "title": "Started",
+            "description": "Tasks started during the trial."
+          },
+          "finished_tasks": {
+            "items": { "$ref": "#/components/schemas/TaskView" },
+            "type": "array",
+            "title": "Finished Tasks",
+            "description": "The newest finished, in the order they finished."
+          },
+          "scheduled_tasks": {
+            "items": { "$ref": "#/components/schemas/TaskView" },
+            "type": "array",
+            "title": "Scheduled Tasks"
+          },
+          "starter": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HomeIdea" },
+              { "type": "null" }
+            ],
+            "description": "One task to start, when nothing was done."
+          }
         },
         "type": "object",
-        "required": ["ends_at"],
+        "required": [
+          "started_at",
+          "ends_at",
+          "duration_days",
+          "plan",
+          "finished",
+          "scheduled",
+          "started"
+        ],
         "title": "TrialReceipt",
-        "description": "The trial-end receipt; stays null until SECRT-3923."
+        "description": "What the trial added up to, shown on Home in its last day only, while\nit is set to turn into a paid plan. Counted from the task records over\nthe trial; the lists hold the newest few of each."
+      },
+      "TrialReceiptPlan": {
+        "properties": {
+          "tier": {
+            "type": "string",
+            "enum": ["BASIC", "PRO", "MAX", "BUSINESS"],
+            "title": "Tier"
+          },
+          "billing_cycle": {
+            "type": "string",
+            "enum": ["monthly", "yearly"],
+            "title": "Billing Cycle"
+          },
+          "unit_amount": {
+            "type": "integer",
+            "title": "Unit Amount",
+            "description": "In the currency's minor unit."
+          },
+          "currency": { "type": "string", "title": "Currency" }
+        },
+        "type": "object",
+        "required": ["tier", "billing_cycle", "unit_amount", "currency"],
+        "title": "TrialReceiptPlan",
+        "description": "The plan that starts when the trial ends, as the trial's accepted offer\nhas it: what billing will charge, never a price written here."
       },
       "TrialRejectionReason": {
         "type": "string",

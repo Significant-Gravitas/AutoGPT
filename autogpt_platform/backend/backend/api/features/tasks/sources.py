@@ -31,6 +31,7 @@ from backend.util.settings import Settings
 
 from .feed import compose_home_feed, to_ideas
 from .models import HomeFeed, HomeIdea, TaskDetail, TaskExpert, TaskView
+from .receipt import ReceiptReads, compose_receipt, read_receipt
 from .views import ViewInputs, task_detail, task_view
 
 logger = logging.getLogger(__name__)
@@ -58,15 +59,18 @@ class _FeedReads(BaseModel):
     finished_this_week: int
     people: _People
     attention: list[HomeAttentionItem]
+    receipt: ReceiptReads | None = None
 
 
 async def load_home_feed(
     user_id: str, now: datetime, ctx: RequestContext | None = None
 ) -> HomeFeed:
     """The Home feed: open tasks, the newest finished, who is on the team and
-    what else needs the customer. Ideas are read only on a quiet day."""
+    what else needs the customer, and in a trial's last day its receipt.
+    Ideas are read only on a quiet day, or for a receipt with nothing done."""
     reads = await _read_feed(user_id, now, ctx)
-    tasks = [*reads.open_tasks, *reads.finished]
+    receipt = reads.receipt
+    tasks = [*reads.open_tasks, *reads.finished, *(receipt.tasks if receipt else [])]
     inputs = await load_inputs(user_id, tasks, reads.people.experts)
 
     def compose(ideas: list[HomeIdea]) -> HomeFeed:
@@ -81,12 +85,29 @@ async def load_home_feed(
         )
 
     feed = compose([])
-    if feed.cards or feed.attention:
-        return feed
-    return compose(await _ideas(user_id, reads.people.experts))
+    quiet = not feed.cards and not feed.attention
+    ideas = (
+        await _ideas(user_id, reads.people.experts)
+        if quiet or (receipt is not None and receipt.is_empty)
+        else []
+    )
+    if quiet:
+        feed = compose(ideas)
+    if receipt is not None:
+        feed.receipt = compose_receipt(receipt, inputs, next(iter(ideas), None))
+    return feed
 
 
 async def _read_feed(
+    user_id: str, now: datetime, ctx: RequestContext | None
+) -> _FeedReads:
+    reads, receipt = await asyncio.gather(
+        _read_tasks(user_id, now, ctx), read_receipt(user_id, now)
+    )
+    return reads.model_copy(update={"receipt": receipt})
+
+
+async def _read_tasks(
     user_id: str, now: datetime, ctx: RequestContext | None
 ) -> _FeedReads:
     """Asks are read apart from working and scheduled tasks, so however many

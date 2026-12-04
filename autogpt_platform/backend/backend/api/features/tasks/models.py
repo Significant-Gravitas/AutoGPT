@@ -149,12 +149,36 @@ class HomeIdea(BaseModel):
     expert_template_id: str | None = None
 
 
-class TrialReceipt(BaseModel):
-    """The trial-end receipt; stays null until SECRT-3923."""
+class TrialReceiptPlan(BaseModel):
+    """The plan that starts when the trial ends, as the trial's accepted offer
+    has it: what billing will charge, never a price written here."""
 
+    tier: Literal["BASIC", "PRO", "MAX", "BUSINESS"]
+    billing_cycle: Literal["monthly", "yearly"]
+    unit_amount: int = Field(description="In the currency's minor unit.")
+    currency: str
+
+
+class TrialReceipt(BaseModel):
+    """What the trial added up to, shown on Home in its last day only, while
+    it is set to turn into a paid plan. Counted from the task records over
+    the trial; the lists hold the newest few of each."""
+
+    started_at: datetime
     ends_at: datetime
-    finished: int = 0
-    scheduled: int = 0
+    duration_days: int
+    plan: TrialReceiptPlan
+    finished: int = Field(description="Tasks finished during the trial.")
+    scheduled: int = Field(description="Tasks that run on a schedule now.")
+    started: int = Field(description="Tasks started during the trial.")
+    finished_tasks: list[TaskView] = Field(
+        default_factory=list,
+        description="The newest finished, in the order they finished.",
+    )
+    scheduled_tasks: list[TaskView] = Field(default_factory=list)
+    starter: HomeIdea | None = Field(
+        default=None, description="One task to start, when nothing was done."
+    )
 
 
 class HomeFeed(BaseModel):
