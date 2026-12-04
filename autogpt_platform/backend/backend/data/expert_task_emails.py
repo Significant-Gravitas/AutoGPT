@@ -142,7 +142,9 @@ async def record_task_emails_sent(
         )
         known = {(e.taskId, _state_key_of(e.data)) for e in told}
         new = [
-            s for s in sent if s.task_id in owned and (s.task_id, s.state_key) not in known
+            s
+            for s in sent
+            if s.task_id in owned and (s.task_id, s.state_key) not in known
         ]
         if new:
             await prisma.models.ExpertTaskEvent.prisma(tx).create_many(

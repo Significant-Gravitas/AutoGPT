@@ -39,7 +39,9 @@ def _patched(tasks_on: bool, reread: list[AlertConditionDTO]):
     return (
         db,
         switch,
-        patch.object(task_review_alerts, "get_database_manager_async_client", return_value=db),
+        patch.object(
+            task_review_alerts, "get_database_manager_async_client", return_value=db
+        ),
         patch.object(task_review_alerts, "tasks_enabled", switch),
     )
 

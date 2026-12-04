@@ -171,9 +171,13 @@ async def test_nothing_is_sent_inside_the_quiet_period(user_id, queued):
 
 
 async def test_several_tasks_go_in_one_email_most_urgent_first(user_id, queued):
-    await _task(user_id, ExpertTaskStatus.DONE, summary="A", title="Old result", minutes_ago=90)
+    await _task(
+        user_id, ExpertTaskStatus.DONE, summary="A", title="Old result", minutes_ago=90
+    )
     await _task(user_id, ExpertTaskStatus.NEEDS_YOU, title="New ask", minutes_ago=20)
-    await _task(user_id, ExpertTaskStatus.DONE, summary="B", title="New result", minutes_ago=15)
+    await _task(
+        user_id, ExpertTaskStatus.DONE, summary="B", title="New result", minutes_ago=15
+    )
     await _task(user_id, ExpertTaskStatus.NEEDS_YOU, title="Old ask", minutes_ago=60)
 
     assert await _send(user_id) is True

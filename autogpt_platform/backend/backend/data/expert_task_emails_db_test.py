@@ -158,15 +158,11 @@ async def test_an_emailed_state_is_not_due_until_it_changes(user_id):
     )
     [due] = await _due(user_id)
 
-    recorded = await expert_task_emails.record_task_emails_sent(
-        user_id, [due.sent()]
-    )
+    recorded = await expert_task_emails.record_task_emails_sent(user_id, [due.sent()])
 
     assert recorded == [due.sent()]
     assert await _due(user_id) == []
-    assert (
-        await expert_task_emails.record_task_emails_sent(user_id, [due.sent()]) == []
-    )
+    assert await expert_task_emails.record_task_emails_sent(user_id, [due.sent()]) == []
     events = await expert_tasks.list_task_events(task_id, user_id)
     assert events[-1].kind == "email_sent"
     assert events[-1].data == {"state_key": due.state_key, "status": "NEEDS_YOU"}
@@ -208,9 +204,7 @@ async def test_the_email_record_is_only_written_for_the_users_own_tasks(user_id)
     await _task(user_id, status=ExpertTaskStatus.NEEDS_YOU)
     [due] = await _due(user_id)
     async with task_user() as other:
-        recorded = await expert_task_emails.record_task_emails_sent(
-            other, [due.sent()]
-        )
+        recorded = await expert_task_emails.record_task_emails_sent(other, [due.sent()])
 
     assert recorded == []
     assert [d.task_id for d in await _due(user_id)] == [due.task_id]

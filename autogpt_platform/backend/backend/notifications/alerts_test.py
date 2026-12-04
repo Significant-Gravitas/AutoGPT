@@ -330,7 +330,9 @@ async def test_an_alert_whose_approvals_a_task_now_holds_is_not_emailed():
     """Otto's task email tells the person about those; the engine asks for the
     pending alerts again once each chat's review alert is re-derived."""
     pending = [_condition(AlertCause.AUTH_EXPIRED, AUTH)]
-    client = make_db_client(get_pending_alert_conditions=AsyncMock(return_value=pending))
+    client = make_db_client(
+        get_pending_alert_conditions=AsyncMock(return_value=pending)
+    )
     with patch("backend.notifications.alerts._db", return_value=client), patch(
         "backend.notifications.alerts.without_task_held_reviews",
         AsyncMock(return_value=[]),

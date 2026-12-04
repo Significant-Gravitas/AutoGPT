@@ -79,7 +79,9 @@ def test_each_task_links_to_its_card_and_names_who_has_it():
         expert=None,
         result=ExpertTaskResult(
             summary="Three subject lines to pick from.",
-            files=[ExpertTaskFile(id=f"f{i}", name=f"draft-{i}.docx") for i in range(5)],
+            files=[
+                ExpertTaskFile(id=f"f{i}", name=f"draft-{i}.docx") for i in range(5)
+            ],
         ),
     )
 

@@ -263,7 +263,9 @@ class NotificationManager(AppService):
     async def send_due_task_updates(self) -> None:
         """Queue Otto's task email for every account with a task that needs
         the person or has a result, once each state."""
-        self._spawn_pass("send_due_task_updates", task_update_runner.send_due_task_updates)
+        self._spawn_pass(
+            "send_due_task_updates", task_update_runner.send_due_task_updates
+        )
 
     def _spawn_pass(
         self, name: str, work: Callable[[], Coroutine[None, None, None]]

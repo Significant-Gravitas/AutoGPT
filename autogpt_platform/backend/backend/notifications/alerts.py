@@ -23,7 +23,6 @@ from pydantic import BaseModel
 
 from backend.data.alerts import AlertConditionDTO, MaturedAlertPage
 from backend.data.notifications import AlertData, AlertPrimary, NotificationEventModel
-from backend.notifications.task_review_alerts import without_task_held_reviews
 from backend.notifications.alert_causes import (
     SEVERITY,
     BaseCause,
@@ -31,6 +30,7 @@ from backend.notifications.alert_causes import (
     parse_cause,
     parse_schedule_skipped_key,
 )
+from backend.notifications.task_review_alerts import without_task_held_reviews
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.logging import TruncatedLogger
 from backend.util.settings import Settings

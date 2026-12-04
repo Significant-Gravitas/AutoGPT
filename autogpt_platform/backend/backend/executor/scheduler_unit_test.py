@@ -3744,4 +3744,7 @@ def test_ottos_task_email_pass_runs_on_its_configured_interval(monkeypatch):
     assert call.kwargs["id"] == "send_due_task_updates"
     assert (call.kwargs["trigger"], call.kwargs["seconds"]) == ("interval", 120)
     assert call.kwargs["max_instances"] == 1
-    assert call.kwargs["jobstore"] == scheduler_module.Jobstores.BATCHED_NOTIFICATIONS.value
+    assert (
+        call.kwargs["jobstore"]
+        == scheduler_module.Jobstores.BATCHED_NOTIFICATIONS.value
+    )
