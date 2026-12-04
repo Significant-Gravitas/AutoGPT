@@ -5,6 +5,7 @@ import pytest
 
 from backend.api.features.library import db
 from backend.api.features.library._schedule_info import _fetch_schedule_info
+from backend.api.features.library.model import ScheduleInfo
 from backend.data.includes import library_agent_include
 
 
@@ -78,7 +79,9 @@ async def test_schedule_info_is_keyed_by_exact_agent_scope(mocker) -> None:
 
     result = await _fetch_schedule_info("user-1", exact_scope=True)
 
-    assert result == {("graph-1", 3, "org-1", "team-b"): "2026-08-28T12:00:00+00:00"}
+    assert result == ScheduleInfo(
+        next_runs={("graph-1", 3, "org-1", "team-b"): "2026-08-28T12:00:00+00:00"}
+    )
 
 
 def test_library_agent_execution_include_is_exact_scope() -> None:

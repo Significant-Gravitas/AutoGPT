@@ -1086,7 +1086,7 @@ async def test_bulk_move_org_home_scope_excludes_team_agents(mocker):
     )
     mocker.patch("prisma.models.LibraryAgent.prisma", return_value=client)
 
-    with pytest.raises(NotFoundError, match="library agents"):
+    with pytest.raises(NotFoundError, match="not found in your library: agent-team-a"):
         await db.bulk_move_agents_to_folder(
             ["agent-team-a"],
             None,
@@ -1095,8 +1095,12 @@ async def test_bulk_move_org_home_scope_excludes_team_agents(mocker):
             team_id_restriction=None,
         )
 
+    # A library entry's ID or its workflow's ID, in the org home only.
     assert client.find_many.await_args.kwargs["where"] == {
-        "id": {"in": ["agent-team-a"]},
+        "OR": [
+            {"id": {"in": ["agent-team-a"]}},
+            {"agentGraphId": {"in": ["agent-team-a"]}},
+        ],
         "userId": "user-1",
         "isDeleted": False,
         "organizationId": "org-1",

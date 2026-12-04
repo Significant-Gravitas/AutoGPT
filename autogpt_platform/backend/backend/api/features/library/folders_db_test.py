@@ -9,7 +9,14 @@ import uuid
 from contextlib import asynccontextmanager
 
 import pytest
-from prisma.models import AgentGraph, LibraryAgent, LibraryFolder, User
+from prisma.models import (
+    AgentGraph,
+    LibraryAgent,
+    LibraryFolder,
+    Organization,
+    OrgMember,
+    User,
+)
 
 from backend.data.db import transaction
 from backend.data.user import get_or_create_user
@@ -19,6 +26,7 @@ from backend.util.test import SpinTestServer
 from .db import bulk_move_agents_to_folder
 
 _seeded_user_ids: list[str] = []
+_seeded_org_ids: list[str] = []
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +34,9 @@ async def _clean_seeded_rows():
     """Delete what each test made; every row belongs to a user from ``_user``."""
     yield
     user_ids = list(_seeded_user_ids)
+    org_ids = list(_seeded_org_ids)
     _seeded_user_ids.clear()
+    _seeded_org_ids.clear()
     if not user_ids:
         return
     # An entry blocks the delete of its folder and graph, so entries go first.
@@ -34,6 +44,7 @@ async def _clean_seeded_rows():
     await LibraryFolder.prisma().delete_many(where={"userId": {"in": user_ids}})
     await AgentGraph.prisma().delete_many(where={"userId": {"in": user_ids}})
     await User.prisma().delete_many(where={"id": {"in": user_ids}})
+    await Organization.prisma().delete_many(where={"id": {"in": org_ids}})
 
 
 async def _user() -> str:
@@ -48,9 +59,35 @@ async def _user() -> str:
     return user.id
 
 
-async def _folder(user_id: str) -> str:
+async def _organization(member: str) -> str:
+    """An organization the user is an active member of, which entries tagged
+    with it need."""
+    org = await Organization.prisma().create(
+        data={
+            "name": "Folder Move Org",
+            "slug": f"lib-folders-{uuid.uuid4().hex[:8]}",
+        }
+    )
+    _seeded_org_ids.append(org.id)
+    await OrgMember.prisma().create(
+        data={
+            "orgId": org.id,
+            "userId": member,
+            "isOwner": True,
+            "isAdmin": True,
+            "status": "ACTIVE",
+        }
+    )
+    return org.id
+
+
+async def _folder(user_id: str, organization_id: str | None = None) -> str:
     folder = await LibraryFolder.prisma().create(
-        data={"userId": user_id, "name": f"Folder {uuid.uuid4().hex[:8]}"}
+        data={
+            "userId": user_id,
+            "name": f"Folder {uuid.uuid4().hex[:8]}",
+            "organizationId": organization_id,
+        }
     )
     return folder.id
 
@@ -149,22 +186,24 @@ async def test_archived_agent_can_be_moved(server: SpinTestServer, by: str):
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_organization_moves_only_its_own_and_untagged_entries(
-    server: SpinTestServer,
-):
+async def test_organization_moves_only_its_own_entries(server: SpinTestServer):
+    """A request in an organization reaches only that organization's entries:
+    one tagged with another organization, or with none, stays where it is."""
     user = await _user()
-    folder = await _folder(user)
-    own, other, untagged = await _entries_of_one_graph(user, ["org-a", "org-b", None])
+    org_a, org_b = await _organization(user), await _organization(user)
+    folder = await _folder(user, org_a)
+    own, other, untagged = await _entries_of_one_graph(user, [org_a, org_b, None])
 
     moved = await bulk_move_agents_to_folder(
-        [own.agentGraphId], folder, user, organization_id="org-a"
+        [own.agentGraphId], folder, user, organization_id=org_a
     )
 
-    assert sorted(a.id for a in moved) == sorted([own.id, untagged.id])
+    assert [a.id for a in moved] == [own.id]
     assert await _folder_of(other.id) is None
+    assert await _folder_of(untagged.id) is None
     with pytest.raises(NotFoundError, match=other.id):
         await bulk_move_agents_to_folder(
-            [other.id], folder, user, organization_id="org-a"
+            [other.id], folder, user, organization_id=org_a
         )
     assert await _folder_of(other.id) is None
 
@@ -174,14 +213,15 @@ async def test_entry_re_tagged_after_the_lookup_is_not_moved(
     server: SpinTestServer, monkeypatch: pytest.MonkeyPatch
 ):
     user = await _user()
-    folder = await _folder(user)
-    (entry,) = await _entries_of_one_graph(user, ["org-a"])
+    org_a, org_b = await _organization(user), await _organization(user)
+    folder = await _folder(user, org_a)
+    (entry,) = await _entries_of_one_graph(user, [org_a])
 
     @asynccontextmanager
     async def re_tag_then_transaction():
-        # Another request moves the entry to org-b after the move's lookup.
+        # Another request moves the entry to org_b after the move's lookup.
         await LibraryAgent.prisma().update(
-            where={"id": entry.id}, data={"organizationId": "org-b"}
+            where={"id": entry.id}, data={"organizationId": org_b}
         )
         async with transaction() as tx:
             yield tx
@@ -190,7 +230,7 @@ async def test_entry_re_tagged_after_the_lookup_is_not_moved(
         "backend.api.features.library.db.transaction", re_tag_then_transaction
     )
     moved = await bulk_move_agents_to_folder(
-        [entry.id], folder, user, organization_id="org-a"
+        [entry.id], folder, user, organization_id=org_a
     )
 
     assert moved == []

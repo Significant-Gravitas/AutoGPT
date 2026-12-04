@@ -39,20 +39,57 @@ class _SchedulerStub:
         self.schedules = schedules
 
     async def get_graph_execution_schedules(
-        self, graph_id: str | None = None, user_id: str | None = None
+        self,
+        graph_id: str | None = None,
+        user_id: str | None = None,
+        organization_id: str | None = None,
+        team_ids: list[str] | None = None,
+        include_paused: bool = False,
     ) -> list[GraphExecutionJobInfo]:
         await self._misbehave()
         return [
             s
-            for s in self.schedules
-            if s.user_id == user_id and graph_id in (None, s.graph_id)
+            for s in self._visible(user_id, organization_id, team_ids)
+            if graph_id in (None, s.graph_id)
         ]
 
     async def get_execution_schedules(
-        self, user_id: str | None = None
+        self,
+        graph_id: str | None = None,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        kind: str | None = None,
+        organization_id: str | None = None,
+        team_ids: list[str] | None = None,
+        include_paused: bool = False,
     ) -> list[GraphExecutionJobInfo]:
         await self._misbehave()
-        return [s for s in self.schedules if s.user_id == user_id]
+        return [
+            s
+            for s in self._visible(user_id, organization_id, team_ids)
+            if kind in (None, "graph") and graph_id in (None, s.graph_id)
+        ]
+
+    def _visible(
+        self,
+        user_id: str | None,
+        organization_id: str | None,
+        team_ids: list[str] | None,
+    ) -> list[GraphExecutionJobInfo]:
+        """The caller's own schedules; with an organization, the ones at its
+        home or in one of *team_ids*, as the scheduler reads them."""
+        return [
+            s
+            for s in self.schedules
+            if s.user_id == user_id
+            and (
+                organization_id is None
+                or (
+                    s.organization_id == organization_id
+                    and s.team_id in (None, *(team_ids or []))
+                )
+            )
+        ]
 
     async def _misbehave(self) -> None:
         if self.mode == "hangs":
@@ -86,6 +123,8 @@ async def test_library_and_home_reads_do_not_wait_on_the_scheduler(
     assert agent is not None
 
     next_run = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    # A schedule runs in the organization and team of the workflow it was
+    # made for, which is how the library matches it to its entry.
     schedule = GraphExecutionJobInfo(
         id=f"schedule-{uuid.uuid4().hex[:8]}",
         name="Hourly",
@@ -95,6 +134,8 @@ async def test_library_and_home_reads_do_not_wait_on_the_scheduler(
         graph_version=graph.version,
         cron="0 * * * *",
         input_data={},
+        organization_id=agent.organization_id or "",
+        team_id=agent.team_id,
     )
     scheduler = _SchedulerStub(mode, [schedule])
     for module in (_schedule_info, home_service):

@@ -14,7 +14,6 @@ from pytest_snapshot.plugin import Snapshot
 
 from backend.api.rest_api import app as rest_app
 from backend.data.entitlement import enforce_payment_paywall
-from backend.data.execution import GraphExecutionMeta
 from backend.data.onboarding_steps import OnboardingStep
 from backend.util.exceptions import MissingConfigError, NotAuthorizedError
 from backend.util.models import MAX_PAGE, Pagination
@@ -663,9 +662,20 @@ def _team_preset(**overrides) -> library_model.LibraryAgentPreset:
 def test_executing_a_preset_checks_the_role_where_the_preset_lives(
     mocker: pytest_mock.MockFixture, test_user_id: str
 ) -> None:
-    """The run lands in the preset's own org and team, not the request's, so
-    the role there must allow it."""
+    """The run lands in the preset's own org and team, so the role there must
+    allow it."""
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
+    app.dependency_overrides[get_request_context] = lambda: RequestContext(
+        user_id=test_user_id,
+        org_id="org-1",
+        team_id="team-1",
+        is_org_owner=False,
+        is_org_admin=False,
+        is_org_billing_manager=False,
+        is_team_admin=False,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
     mocker.patch(
         "backend.api.features.library.routes.presets.db.get_preset",
         new_callable=AsyncMock,
@@ -696,14 +706,22 @@ def test_executing_a_preset_checks_the_role_where_the_preset_lives(
     add.assert_not_awaited()
 
 
-def test_executing_an_untagged_preset_checks_the_role_the_request_names(
-    mocker: pytest_mock.MockFixture,
+@pytest.mark.parametrize(
+    "organization_id,team_id",
+    [(None, None), ("org-1", "team-1")],
+    ids=["untagged", "another-team"],
+)
+def test_a_preset_outside_the_requested_scope_is_not_found_and_not_run(
+    mocker: pytest_mock.MockFixture, organization_id: str | None, team_id: str | None
 ) -> None:
+    """A preset runs only in its own org and team: from a scope that doesn't
+    hold it, untagged ones included, it is not found, and nothing runs in the
+    request's scope instead."""
     app.dependency_overrides[enforce_payment_paywall] = lambda: None
     mocker.patch(
         "backend.api.features.library.routes.presets.db.get_preset",
         new_callable=AsyncMock,
-        return_value=_team_preset(organization_id=None, team_id=None),
+        return_value=_team_preset(organization_id=organization_id, team_id=team_id),
     )
     role_check = mocker.patch(
         "backend.api.features.library.routes.presets.require_role_where_resource_lives",
@@ -712,28 +730,13 @@ def test_executing_an_untagged_preset_checks_the_role_the_request_names(
     add = mocker.patch(
         "backend.api.features.library.routes.presets.add_graph_execution",
         new_callable=AsyncMock,
-        return_value=GraphExecutionMeta.model_validate(
-            {
-                "id": "run-1",
-                "user_id": "test-user-id",
-                "graph_id": "graph-1",
-                "graph_version": 1,
-                "inputs": {},
-                "credential_inputs": None,
-                "nodes_input_masks": None,
-                "preset_id": "p-1",
-                "status": "QUEUED",
-                "stats": None,
-            }
-        ),
     )
 
     response = client.post("/presets/p-1/execute", json={})
 
-    assert response.status_code == 200, response.text
-    assert role_check.await_args.args[1:3] == ("test-org", "test-team")
-    assert add.await_args.kwargs["organization_id"] == "test-org"
-    assert add.await_args.kwargs["team_id"] == "test-team"
+    assert response.status_code == 404, response.text
+    role_check.assert_not_awaited()
+    add.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
