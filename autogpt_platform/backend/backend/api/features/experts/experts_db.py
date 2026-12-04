@@ -1004,7 +1004,9 @@ def _to_expert_run(
         source=_run_source(execution),
         started_at=execution.startedAt,
         ended_at=execution.endedAt,
-        link=run_link(library_agent_id, execution.id),
+        link=run_link(
+            library_agent_id, execution.id, execution.organizationId, execution.teamId
+        ),
         organization_id=execution.organizationId,
         team_id=execution.teamId,
     )
@@ -2202,13 +2204,13 @@ async def update_soul_fields(
     clobber each other; per-field validation mirrors ``update_soul`` via
     ``ExpertSoulFieldsPatch``.
     """
-    if await _owned_active_expert(user_id, expert_id) is None:
-        raise ExpertNotFoundError(expert_id)
     data = _soul_field_update_data(
         identity=identity,
         voice_preferences=voice_preferences,
         boundaries=boundaries,
     )
+    if await _owned_active_expert(user_id, expert_id) is None:
+        raise ExpertNotFoundError(expert_id)
 
     updated = await prisma.models.Expert.prisma().update_many(
         where={
@@ -2240,8 +2242,6 @@ async def update_soul_fields_if_current(
     expected_boundaries: str | None = None,
 ) -> bool:
     """Atomically patch Soul fields only when their previewed values still match."""
-    if await _owned_active_expert(user_id, expert_id) is None:
-        return False
     data = _soul_field_update_data(
         identity=identity,
         voice_preferences=voice_preferences,
@@ -2258,6 +2258,8 @@ async def update_soul_fields_if_current(
         if expected is None:
             raise ValueError(f"Expected value required for {field}")
         comparisons[field] = expected
+    if await _owned_active_expert(user_id, expert_id) is None:
+        return False
 
     updated = await prisma.models.Expert.prisma().update_many(
         where={
