@@ -6,7 +6,8 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from "@/components/molecules/Accordion/Accordion";
-import { beautifyString } from "@/lib/utils";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
+import { beautifyString, cn } from "@/lib/utils";
 import { NodeDataViewer } from "./components/NodeDataViewer/NodeDataViewer";
 import { ContentRenderer } from "./components/ContentRenderer";
 import { useNodeOutput } from "./useNodeOutput";
@@ -30,19 +31,29 @@ export const NodeDataRenderer = ({ nodeId }: { nodeId: string }) => {
   return (
     <div
       data-tutorial-id={`node-output`}
-      className="rounded-b-xl border-t border-border-base px-4 py-2"
+      className={cn(
+        "rounded-b-xl border-t border-border-base px-4 py-2",
+        HIDDEN_FROM_REPLAY,
+      )}
     >
-      <Accordion type="single" collapsible defaultValue="node-output">
-        <AccordionItem value="node-output" className="border-none">
-          <AccordionTrigger className="py-2 hover:no-underline">
-            <Text variant="body-semibold" tone="body">
+      <Accordion
+        type="single"
+        collapsible
+        defaultValue="node-output"
+        variant="plain"
+      >
+        <AccordionItem value="node-output">
+          <AccordionTrigger>
+            <Text variant="body" weight="semibold" tone="body">
               Node Output
             </Text>
           </AccordionTrigger>
-          <AccordionContent className="pt-2">
-            <div className="flex max-w-[350px] flex-col gap-4">
+          <AccordionContent>
+            <div className="flex max-w-[350px] flex-col gap-4 pt-2">
               <div className="space-y-2">
-                <Text variant="small-medium">Input</Text>
+                <Text variant="small" weight="medium">
+                  Input
+                </Text>
 
                 <ContentRenderer value={latestInputData} shortContent={true} />
 
@@ -75,7 +86,11 @@ export const NodeDataRenderer = ({ nodeId }: { nodeId: string }) => {
                   return (
                     <div key={key} className="flex flex-col gap-2">
                       <div className="flex items-center gap-2">
-                        <Text variant="small-semibold" tone="secondary">
+                        <Text
+                          variant="small"
+                          weight="semibold"
+                          tone="secondary"
+                        >
                           Pin:
                         </Text>
                         <Text variant="small" tone="body">
@@ -83,7 +98,11 @@ export const NodeDataRenderer = ({ nodeId }: { nodeId: string }) => {
                         </Text>
                       </div>
                       <div className="w-full space-y-2">
-                        <Text variant="small-semibold" tone="secondary">
+                        <Text
+                          variant="small"
+                          weight="semibold"
+                          tone="secondary"
+                        >
                           Data:
                         </Text>
                         <div className="relative space-y-2">

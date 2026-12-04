@@ -6,21 +6,40 @@ import {
   useGetV2GetASpecificPreset,
   usePatchV2UpdateAnExistingPreset,
 } from "@/app/api/__generated__/endpoints/presets/presets";
+import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
+import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import type { LibraryAgentPresetUpdatable } from "@/app/api/__generated__/models/libraryAgentPresetUpdatable";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { retryUnlessClientError } from "../../../helpers";
+import {
+  emptyRequiredNumbers,
+  missingInputsToast,
+  readFormValues,
+  withCalendarDates,
+} from "../../modals/RunAgentInputs/helpers";
+import { useSeedPresetForm } from "../shared/useSeedPresetForm";
 import { mergeTriggerPresetInputs, splitTriggerPresetInputs } from "./helpers";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 type Args = {
   triggerId: string;
   graphId: string;
+  // The schemas the form shows, so a stored date is read as the day it shows.
+  inputSchema?: LibraryAgent["input_schema"];
+  triggerConfigSchema?: NonNullable<
+    LibraryAgent["trigger_setup_info"]
+  >["config_schema"];
 };
 
-export function useSelectedTriggerView({ triggerId, graphId }: Args) {
+export function useSelectedTriggerView({
+  triggerId,
+  graphId,
+  inputSchema,
+  triggerConfigSchema,
+}: Args) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
@@ -41,17 +60,37 @@ export function useSelectedTriggerView({ triggerId, graphId }: Args) {
     Record<string, CredentialsMetaInput>
   >({});
 
-  useEffect(() => {
-    if (query.data) {
-      setName(query.data.name || "");
-      setDescription(query.data.description || "");
-      const split = splitTriggerPresetInputs(query.data.inputs);
-      setInputs(split.inputs);
-      setTriggerConfig(split.triggerConfig);
-      setMaskKey(split.maskKey);
-      setCredentials(query.data.credentials || {});
-    }
-  }, [query.data]);
+  // The stored inputs, split into the graph's and the trigger's, each date as
+  // the day the form shows.
+  function applyPresetInputs(args: {
+    presetInputs: Record<string, unknown> | undefined;
+    inputSchema: Args["inputSchema"];
+    triggerConfigSchema: Args["triggerConfigSchema"];
+  }) {
+    const split = splitTriggerPresetInputs(args.presetInputs);
+    setInputs(withCalendarDates(args.inputSchema, split.inputs));
+    setTriggerConfig(
+      withCalendarDates(args.triggerConfigSchema, split.triggerConfig),
+    );
+    setMaskKey(split.maskKey);
+  }
+
+  function seedForm(preset: LibraryAgentPreset) {
+    setName(preset.name || "");
+    setDescription(preset.description || "");
+    applyPresetInputs({
+      presetInputs: preset.inputs,
+      inputSchema,
+      triggerConfigSchema,
+    });
+    setCredentials(preset.credentials || {});
+  }
+
+  const applySaved = useSeedPresetForm({
+    presetID: triggerId,
+    preset: query.data,
+    seed: seedForm,
+  });
 
   const updateMutation = usePatchV2UpdateAnExistingPreset({
     mutation: {
@@ -60,6 +99,10 @@ export function useSelectedTriggerView({ triggerId, graphId }: Args) {
           toast({
             title: "Trigger updated",
           });
+          // The form takes what was stored, once; the refetch below is a
+          // re-read of the same preset, so it leaves the form alone.
+          const saved = okData(response);
+          if (saved) applySaved(saved);
           queryClient.invalidateQueries({
             queryKey: getGetV2GetASpecificPresetQueryKey(triggerId),
           });
@@ -94,6 +137,15 @@ export function useSelectedTriggerView({ triggerId, graphId }: Args) {
       return;
     }
 
+    const missing = [
+      ...emptyRequiredNumbers(inputSchema, inputs),
+      ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+    ];
+    if (missing.length > 0) {
+      toast(missingInputsToast(missing));
+      return;
+    }
+
     const updateData: LibraryAgentPresetUpdatable = {};
     if (name !== (query.data.name || "")) {
       updateData.name = name;
@@ -104,10 +156,11 @@ export function useSelectedTriggerView({ triggerId, graphId }: Args) {
     }
 
     // Send back the stored shape, so update_triggered_preset finds the trigger
-    // config where it keeps it.
+    // config where it keeps it, read as `readFormValues` reads a form's.
+    // Saving replaces every stored input, so nothing is merged over.
     const mergedInputs = mergeTriggerPresetInputs({
-      inputs,
-      triggerConfig,
+      inputs: readFormValues(inputSchema, inputs),
+      triggerConfig: readFormValues(triggerConfigSchema, triggerConfig),
       maskKey,
     });
 
@@ -145,18 +198,6 @@ export function useSelectedTriggerView({ triggerId, graphId }: Args) {
     query.isSuccess && !query.data
       ? { status: 404, statusText: "Not found" }
       : undefined;
-
-  useEffect(() => {
-    if (updateMutation.isSuccess && query.data) {
-      setName(query.data.name || "");
-      setDescription(query.data.description || "");
-      const split = splitTriggerPresetInputs(query.data.inputs);
-      setInputs(split.inputs);
-      setTriggerConfig(split.triggerConfig);
-      setMaskKey(split.maskKey);
-      setCredentials(query.data.credentials || {});
-    }
-  }, [updateMutation.isSuccess, query.data]);
 
   return {
     trigger: query.data,

@@ -1,3 +1,10 @@
+---
+description: The AutoGPT Platform runs continuous AI agents you build from blocks; see its architecture, supported LLM providers, licenses and ways to get started.
+layout:
+  description:
+    visible: false
+---
+
 # What is the AutoGPT Platform?
 
 The AutoGPT Platform is a groundbreaking system that revolutionizes AI utilization for businesses and individuals. It enables the creation, deployment, and management of continuous agents that work tirelessly on your behalf, bringing unprecedented efficiency and innovation to your workflows.
@@ -48,7 +55,7 @@ In the platform, you can create highly customized workflows to build agents. An 
 
 Blocks represent actions and are the building blocks of your workflows, including:
 
-* Connections to external services
+* [Connections to external services](https://agpt.co/integrations/)
 * Data processing tools
 * AI models for various tasks
 * Custom scripts or functions
@@ -79,6 +86,6 @@ This strategy allows us to share previously closed-source components, fostering 
 
 ## Ready to Get Started?
 
-* **Cloud:** Read the [Getting Started (Cloud)](getting-started-cloud.md) guide to start using the hosted platform immediately.
+* **Cloud:** Read the [Getting Started (Cloud)](getting-started-cloud.md) guide to start using the hosted platform immediately, or see [what each hosted plan costs](https://agpt.co/pricing/).
 * **Self-Host:** Run the whole platform from one Docker image, `significantgravitas/autogpt` on Docker Hub, with the [single-container guide](single-container.md), or read the [Self-Hosting Guide](getting-started.md) to run each service with Docker Compose on your own infrastructure.
 * **Build on it:** Run and build agents from your own code with the [AutoGPT Platform API](integrating/api-guide.md), or give Claude, Cursor or another AI tool access through its [MCP server](integrating/mcp-server.md).

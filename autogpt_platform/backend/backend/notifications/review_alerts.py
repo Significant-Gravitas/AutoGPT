@@ -8,6 +8,7 @@ approving the last item resolves the condition instead of leaving a stale alert
 behind.
 """
 
+import asyncio
 import logging
 from datetime import datetime
 from urllib.parse import quote
@@ -19,11 +20,16 @@ from prisma.types import PendingHumanReviewWhereInput
 
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.data import alerts as alerts_db
+from backend.data.alerts import LIVE_STATUSES
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
+from backend.notifications.push.triggers import push_review_waiting
 from backend.util.logging import TruncatedLogger
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[ReviewAlerts]")
+
+# Strong refs for in-flight phone pushes; asyncio only keeps weak ones.
+_push_tasks: set[asyncio.Task] = set()
 
 
 async def sync_awaiting_review(
@@ -56,12 +62,18 @@ async def sync_awaiting_review(
             return
         where["userId"] = user_id
         where["status"] = ReviewStatus.WAITING
+        # Before the count, so a push's badge always counts the review it claims.
+        newest = await _QueueEnd.prisma().find_first(
+            where=where,
+            # nodeExecId breaks ties, so parallel syncs agree on the newest.
+            order=[{"createdAt": "desc"}, {"nodeExecId": "desc"}],
+        )
         # Counted, not loaded: runs on every queue change, and rows carry payloads.
         count = await PendingHumanReview.prisma().count(where=where)
-        first = await _OldestWaiting.prisma().find_first(
+        first = await _QueueEnd.prisma().find_first(
             where=where, order={"createdAt": "asc"}
         )
-        if not count or first is None:
+        if not count or newest is None or first is None:
             await alerts_db.resolve_alert_condition(user_id, cause_key)
             return
 
@@ -80,12 +92,20 @@ async def sync_awaiting_review(
             count=count,
             since_label=f"{oldest.day} {oldest.strftime('%b %Y')}, {oldest.strftime('%H:%M')} UTC",
         )
+        previous_count = await _previous_count(user_id, cause_key)
         await alerts_db.raise_alert_condition(
             user_id=user_id,
             cause=AlertCause.AWAITING_REVIEW,
             cause_key=cause_key,
             data=cause.model_dump(mode="json"),
         )
+        task = asyncio.create_task(
+            push_review_waiting(
+                user_id, cause_key, cause, previous_count, newest.nodeExecId
+            )
+        )
+        _push_tasks.add(task)
+        task.add_done_callback(_push_tasks.discard)
     except Exception:
         logger.warning(
             f"Could not sync the awaiting-review alert for user {user_id} {scope}",
@@ -93,7 +113,28 @@ async def sync_awaiting_review(
         )
 
 
-class _OldestWaiting(BasePendingHumanReview):
+async def _previous_count(user_id: str, cause_key: str) -> int:
+    """The count the live alert last held, read before raising overwrites it.
+
+    A resolved condition counts from 0, so raising it again rings the phone
+    again. A failed read also counts from 0: it may ring the phone once more,
+    but must not stop the email alert from being raised.
+    """
+    try:
+        existing = await alerts_db.get_alert_condition(user_id, cause_key)
+    except Exception:
+        logger.warning(
+            f"Could not read the awaiting-review alert {cause_key} for user {user_id}",
+            exc_info=True,
+        )
+        return 0
+    if existing and existing.status in LIVE_STATUSES:
+        return existing.data.get("count", 0)
+    return 0
+
+
+class _QueueEnd(BasePendingHumanReview):
     """Prisma selects only the declared fields, so `payload` is never read."""
 
     createdAt: datetime
+    nodeExecId: str

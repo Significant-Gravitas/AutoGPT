@@ -46,6 +46,7 @@ from backend.api.features.library.triggers import (
 from backend.api.features.onboarding_dump import db as onboarding_dump_db
 from backend.api.features.orgs.db import (
     get_user_default_team,
+    is_active_member,
     resolve_default_tenancy,
     resolve_member_tenancy,
 )
@@ -89,6 +90,7 @@ from backend.data.account_erasure.sweep import start_account_erasure_sweep
 from backend.data.activity_event import create_activity_event
 from backend.data.alerts import (
     count_alerts_sent_since,
+    get_alert_condition,
     get_briefing_alert_conditions,
     get_pending_alert_conditions,
     get_users_with_matured_alerts,
@@ -104,7 +106,10 @@ from backend.data.analytics import (
 )
 from backend.data.auth.oauth import cleanup_expired_oauth_tokens
 from backend.data.auth.session import is_auth_session_active
-from backend.data.auth_ip_events import delete_expired_ip_events
+from backend.data.auth_ip_events import (
+    delete_expired_ip_events,
+    find_accounts_sharing_an_ip,
+)
 from backend.data.block import (
     get_blocks_needing_optimization,
     update_block_optimized_description,
@@ -144,6 +149,8 @@ from backend.data.execution import (
     get_latest_node_execution,
     get_node_execution,
     get_node_executions,
+    get_schedules_run_since,
+    mark_node_executions_moderated,
     set_execution_kv_data,
     update_graph_execution_start_time,
     update_graph_execution_stats,
@@ -184,6 +191,12 @@ from backend.data.human_review import (
     reopen_review,
     update_review_processed_status,
 )
+from backend.data.mobile_push_device import (
+    delete_mobile_push_device,
+    delete_mobile_push_devices_by_token,
+    get_deliverable_mobile_push_devices,
+    register_mobile_push_device,
+)
 from backend.data.onboarding import increment_onboarding_runs
 from backend.data.org_credit import get_org_credits as _get_org_credits_raw
 from backend.data.org_credit import get_personal_org_owner
@@ -213,6 +226,7 @@ from backend.data.understanding import (
 )
 from backend.data.user import (
     claim_welcome_email,
+    get_account_created_at,
     get_active_user_ids_in_timerange,
     get_auth_user_flag_fields,
     get_billing_email_recipient,
@@ -405,6 +419,7 @@ class DatabaseManager(AppService):
     get_child_graph_executions = _(get_child_graph_executions)
     get_graph_executions = _(get_graph_executions)
     get_graph_executions_count = _(get_graph_executions_count)
+    get_schedules_run_since = _(get_schedules_run_since)
     get_graph_execution = _(get_graph_execution)
     get_graph_execution_meta = _(get_graph_execution_meta)
     create_graph_execution = _(create_graph_execution)
@@ -413,6 +428,7 @@ class DatabaseManager(AppService):
     get_latest_node_execution = _(get_latest_node_execution)
     update_node_execution_status = _(update_node_execution_status)
     update_node_execution_status_batch = _(update_node_execution_status_batch)
+    mark_node_executions_moderated = _(mark_node_executions_moderated)
     update_graph_execution_start_time = _(update_graph_execution_start_time)
     update_graph_execution_stats = _(update_graph_execution_stats)
     upsert_execution_input = _(upsert_execution_input)
@@ -461,6 +477,8 @@ class DatabaseManager(AppService):
     is_account_closed = _(is_account_closed)
     # Exposed for the scheduler's auth-identity invariant monitor.
     heal_orphaned_auth_identities = _(heal_orphaned_auth_identities)
+    # Exposed for the scheduler's report of activity by accounts without a plan.
+    get_account_created_at = _(get_account_created_at)
     get_user_integrations = _(get_user_integrations)
     update_user_integrations = _(update_user_integrations)
     get_near_expiry_oauth_credentials = _(get_near_expiry_oauth_credentials)
@@ -536,6 +554,7 @@ class DatabaseManager(AppService):
 
     # ============ Sign-in IP log ============ #
     delete_expired_ip_events = _(delete_expired_ip_events)
+    find_accounts_sharing_an_ip = _(find_accounts_sharing_an_ip)
 
     # ============ Store ============ #
     get_store_agents = _(get_store_agents)
@@ -557,6 +576,7 @@ class DatabaseManager(AppService):
     delete_content_embedding = _(delete_content_embedding)
 
     # ============ Alerts ============ #
+    get_alert_condition = _(get_alert_condition)
     raise_alert_condition = _(raise_alert_condition)
     resolve_alert_condition = _(resolve_alert_condition)
     # The notification service drives the Alert and Briefing passes from here;
@@ -619,6 +639,10 @@ class DatabaseManager(AppService):
     cleanup_failed_push_subscriptions = _(
         cleanup_failed_subscriptions, name="cleanup_failed_push_subscriptions"
     )
+    register_mobile_push_device = _(register_mobile_push_device)
+    get_deliverable_mobile_push_devices = _(get_deliverable_mobile_push_devices)
+    delete_mobile_push_device = _(delete_mobile_push_device)
+    delete_mobile_push_devices_by_token = _(delete_mobile_push_devices_by_token)
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = _(reconcile_all_stripe_tiers)
@@ -635,6 +659,7 @@ class DatabaseManager(AppService):
     # ============ Platform Linking ============ #
     # ============ Orgs ============ #
     get_user_default_team = _(get_user_default_team)
+    is_active_member = _(is_active_member)
     resolve_default_tenancy = _(resolve_default_tenancy)
     resolve_member_tenancy = _(resolve_member_tenancy)
 
@@ -717,6 +742,7 @@ class DatabaseManager(AppService):
     parked_spend_decision = _(experts_spend_approval.parked_spend_decision)
     open_chat_spend_review = _(experts_spend_approval.open_chat_spend_review)
     expert_allowed_credential_ids = _(expert_credentials.expert_allowed_credential_ids)
+    seeded_expert_credential_ids = _(expert_credentials.seeded_expert_credential_ids)
     settle_credential_seed = _(expert_credentials.settle_credential_seed)
     update_soul = _(experts_db.update_soul)
     update_soul_if_current = _(experts_db.update_soul_if_current)
@@ -789,6 +815,7 @@ class DatabaseManager(AppService):
     # preview step uses to refuse a change that could never land.
     list_templates = _(experts_db.list_templates)
     get_template = _(experts_db.get_template)
+    get_held_template = _(experts_db.get_held_template)
     with_bundled_skills = _(experts_db.with_bundled_skills)
     hire_expert = _(experts_db.hire_expert)
     # A hire made in Otto's chat has no page to send its kickoff.
@@ -938,6 +965,7 @@ class DatabaseManagerClient(AppServiceClient):
     # Executions
     get_graph_executions = _(d.get_graph_executions)
     get_graph_executions_count = _(d.get_graph_executions_count)
+    get_graph_execution = _(d.get_graph_execution)
     get_graph_execution_meta = _(d.get_graph_execution_meta)
     get_node_executions = _(d.get_node_executions)
     update_node_execution_status = _(d.update_node_execution_status)
@@ -977,6 +1005,7 @@ class DatabaseManagerClient(AppServiceClient):
     get_user_email_by_id = _(d.get_user_email_by_id)
 
     # Alerts
+    get_alert_condition = _(d.get_alert_condition)
     raise_alert_condition = _(d.raise_alert_condition)
     resolve_alert_condition = _(d.resolve_alert_condition)
     count_scheduled_agents = _(d.count_scheduled_agents)
@@ -1033,11 +1062,13 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_graph_execution = d.get_graph_execution
     get_graph_execution_meta = d.get_graph_execution_meta
     get_graph_executions = d.get_graph_executions
+    get_schedules_run_since = d.get_schedules_run_since
     get_node_execution = d.get_node_execution
     get_node_executions = d.get_node_executions
     update_graph_execution_stats = d.update_graph_execution_stats
     update_node_execution_status = d.update_node_execution_status
     update_node_execution_status_batch = d.update_node_execution_status_batch
+    mark_node_executions_moderated = d.mark_node_executions_moderated
     upsert_execution_input = d.upsert_execution_input
     upsert_execution_output = d.upsert_execution_output
     get_execution_outputs_by_node_exec_id = d.get_execution_outputs_by_node_exec_id
@@ -1066,6 +1097,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     is_auth_user_banned = d.is_auth_user_banned
     is_account_closed = d.is_account_closed
     heal_orphaned_auth_identities = d.heal_orphaned_auth_identities
+    get_account_created_at = d.get_account_created_at
     get_user_integrations = d.get_user_integrations
     update_user_integrations = d.update_user_integrations
     get_near_expiry_oauth_credentials = d.get_near_expiry_oauth_credentials
@@ -1099,6 +1131,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     get_user_notification_preference = d.get_user_notification_preference
 
     # ============ Alerts ============ #
+    get_alert_condition = d.get_alert_condition
     raise_alert_condition = d.raise_alert_condition
     resolve_alert_condition = d.resolve_alert_condition
     count_scheduled_agents = d.count_scheduled_agents
@@ -1177,6 +1210,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Sign-in IP log ============ #
     delete_expired_ip_events = d.delete_expired_ip_events
+    find_accounts_sharing_an_ip = d.find_accounts_sharing_an_ip
 
     # ============ Store ============ #
     get_store_agents = d.get_store_agents
@@ -1242,6 +1276,10 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     delete_push_subscription = d.delete_push_subscription
     increment_push_fail_count = d.increment_push_fail_count
     cleanup_failed_push_subscriptions = d.cleanup_failed_push_subscriptions
+    register_mobile_push_device = d.register_mobile_push_device
+    get_deliverable_mobile_push_devices = d.get_deliverable_mobile_push_devices
+    delete_mobile_push_device = d.delete_mobile_push_device
+    delete_mobile_push_devices_by_token = d.delete_mobile_push_devices_by_token
 
     # ============ Subscription Reconciliation ============ #
     reconcile_all_stripe_tiers = d.reconcile_all_stripe_tiers
@@ -1254,6 +1292,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Platform Linking ============ #
     find_server_link_owner = d.find_server_link_owner
     get_user_default_team = d.get_user_default_team
+    is_active_member = d.is_active_member
     resolve_default_tenancy = d.resolve_default_tenancy
     resolve_member_tenancy = d.resolve_member_tenancy
     find_user_link_owner = d.find_user_link_owner
@@ -1321,6 +1360,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     parked_spend_decision = d.parked_spend_decision
     open_chat_spend_review = d.open_chat_spend_review
     expert_allowed_credential_ids = d.expert_allowed_credential_ids
+    seeded_expert_credential_ids = d.seeded_expert_credential_ids
     settle_credential_seed = d.settle_credential_seed
     update_soul = d.update_soul
     update_soul_if_current = d.update_soul_if_current
@@ -1386,6 +1426,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_expert_credentials = d.list_expert_credentials
     list_templates = d.list_templates
     get_template = d.get_template
+    get_held_template = d.get_held_template
     with_bundled_skills = d.with_bundled_skills
     hire_expert = d.hire_expert
     start_expert_kickoff = d.start_expert_kickoff

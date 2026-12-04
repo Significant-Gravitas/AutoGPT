@@ -1,4 +1,6 @@
+import asyncio
 import codecs
+import socket
 from unittest.mock import MagicMock
 from urllib.parse import urlparse
 
@@ -12,6 +14,7 @@ from backend.util.request import (
     Requests,
     Response,
     ResponseTooLargeError,
+    UnresolvableHostError,
     _is_cross_origin,
     _is_ip_blocked,
     _read_body,
@@ -21,7 +24,9 @@ from backend.util.request import (
     resolve_and_check_blocked,
     validate_url_host,
 )
+from backend.util.request_test_helpers import ENDS_WITHIN_SECONDS, local_requests, serve
 from backend.util.settings import Config
+from backend.util.url_redaction import is_credential_header
 
 
 @pytest.mark.parametrize(
@@ -281,6 +286,25 @@ async def test_ipv6_encoded_blocked_ip_bypass(
     else:
         url, _, ip_addresses = await validate_url_host(raw_url)
         assert ip_addresses  # Should have resolved IPs
+
+
+def _lookup_fails(*args, **kwargs):
+    raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+
+def _lookup_finds_nothing(*args, **kwargs):
+    return []
+
+
+@pytest.mark.parametrize("getaddrinfo", [_lookup_fails, _lookup_finds_nothing])
+async def test_a_host_with_no_address_is_unresolvable_not_blocked(
+    monkeypatch: pytest.MonkeyPatch, getaddrinfo
+):
+    """A caller can tell a host that's down from one that's refused."""
+    monkeypatch.setattr("socket.getaddrinfo", getaddrinfo)
+
+    with pytest.raises(UnresolvableHostError):
+        await resolve_and_check_blocked("agents.example")
 
 
 @pytest.mark.parametrize("host", ["::", "::1", "::ffff:127.0.0.1", "0.0.0.0"])
@@ -626,8 +650,10 @@ async def test_credentials_survive_a_same_origin_redirect():
 
 # The four ways a credential rides a redirect hop: a name in
 # ``SENSITIVE_HEADERS``, the two kwargs aiohttp turns into headers downstream of
-# the strip, and a name the caller declared sensitive. One origin decision in
-# the redirect branch has to cover all four, in both directions.
+# the strip, and a name the caller declared sensitive, one that
+# ``is_credential_header`` doesn't read as a credential's, so that only the
+# caller's naming it drops it. One origin decision in the redirect branch has
+# to cover all four, in both directions.
 CREDENTIAL_CARRIERS = [
     (
         {},
@@ -643,9 +669,9 @@ CREDENTIAL_CARRIERS = [
         "session=secret_session_value",
     ),
     (
-        {"sensitive_headers": ["X-Custom-Credential"]},
-        {"headers": {"X-Custom-Credential": "credential-value"}},
-        "X-Custom-Credential",
+        {"sensitive_headers": ["X-Passphrase"]},
+        {"headers": {"X-Passphrase": "credential-value"}},
+        "X-Passphrase",
         "credential-value",
     ),
 ]
@@ -792,7 +818,7 @@ def test_parse_url_names_the_host_a_backslashed_authority_resolves_to(
     assert parse_url(target).hostname == by_parse_url
 
 
-@pytest.mark.parametrize("header_name", ["X-Custom-Credential", "x-custom-credential"])
+@pytest.mark.parametrize("header_name", ["X-Passphrase", "x-passphrase"])
 @pytest.mark.parametrize(
     "new_url, expect_stripped",
     [
@@ -803,13 +829,15 @@ def test_parse_url_names_the_host_a_backslashed_authority_resolves_to(
 def test_caller_sensitive_headers_are_stripped_cross_origin(
     header_name: str, new_url: str, expect_stripped: bool
 ):
-    """Names passed as ``sensitive_headers`` join ``SENSITIVE_HEADERS``."""
+    """Names passed as ``sensitive_headers`` join ``SENSITIVE_HEADERS``, for a
+    name ``is_credential_header`` doesn't read as a credential's."""
+    assert not is_credential_header(header_name)
     headers = {header_name: "secret", "X-Keep": "kept"}
 
     result = _remove_insecure_headers(
         headers,
         _is_cross_origin(urlparse("https://example.com/a"), urlparse(new_url)),
-        sensitive_headers=["X-CUSTOM-Credential"],
+        sensitive_headers=["X-PASSphrase"],
     )
 
     assert (header_name not in result) is expect_stripped
@@ -826,7 +854,7 @@ async def test_sensitive_headers_are_not_replayed_across_a_cross_origin_redirect
     seen: dict[str, str | None] = {}
 
     async def collect(request: web.Request) -> web.Response:
-        seen["credential"] = request.headers.get("X-Custom-Credential")
+        seen["credential"] = request.headers.get("X-Passphrase")
         seen["accept"] = request.headers.get("Accept")
         return web.json_response({"ok": True})
 
@@ -839,7 +867,7 @@ async def test_sensitive_headers_are_not_replayed_across_a_cross_origin_redirect
 
     async def redirect(request: web.Request) -> web.Response:
         # Pinned, so the test cannot pass by the header never being sent.
-        seen["origin_credential"] = request.headers.get("X-Custom-Credential")
+        seen["origin_credential"] = request.headers.get("X-Passphrase")
         raise web.HTTPFound(f"http://127.0.0.1:{elsewhere_port}/collect")
 
     origin = web.Application()
@@ -852,12 +880,12 @@ async def test_sensitive_headers_are_not_replayed_across_a_cross_origin_redirect
     try:
         requests = Requests(
             trusted_origins=["127.0.0.1"],
-            sensitive_headers=["X-Custom-Credential"],
+            sensitive_headers=["X-Passphrase"],
         )
         await requests.get(
             f"http://127.0.0.1:{origin_port}/start",
             headers={
-                "X-Custom-Credential": "credential-value",
+                "X-Passphrase": "credential-value",
                 "Accept": "application/json",
             },
         )
@@ -1001,17 +1029,6 @@ async def test_untrusted_request_connects_only_to_the_pinned_address(
 # --- Response bodies are read under a size limit ---
 
 
-async def _serve(app: web.Application) -> tuple[web.AppRunner, str]:
-    runner = web.AppRunner(app)
-    await runner.setup()
-    await web.TCPSite(runner, "127.0.0.1", 0).start()
-    return runner, f"http://127.0.0.1:{runner.addresses[0][1]}"
-
-
-def _local_requests(**kwargs) -> Requests:
-    return Requests(trusted_origins=["127.0.0.1"], **kwargs)
-
-
 @pytest.mark.asyncio
 async def test_a_body_at_the_limit_is_read_in_full():
     async def exactly_at_limit(request: web.Request) -> web.Response:
@@ -1019,10 +1036,10 @@ async def test_a_body_at_the_limit_is_read_in_full():
 
     app = web.Application()
     app.router.add_get("/", exactly_at_limit)
-    runner, base = await _serve(app)
+    runner, base = await serve(app)
 
     try:
-        response = await _local_requests(max_response_bytes=4096).get(base)
+        response = await local_requests(max_response_bytes=4096).get(base)
     finally:
         await runner.cleanup()
 
@@ -1036,11 +1053,11 @@ async def test_a_body_over_the_limit_is_refused():
 
     app = web.Application()
     app.router.add_get("/", one_byte_over)
-    runner, base = await _serve(app)
+    runner, base = await serve(app)
 
     try:
         with pytest.raises(ResponseTooLargeError):
-            await _local_requests(max_response_bytes=4096).get(base)
+            await local_requests(max_response_bytes=4096).get(base)
     finally:
         await runner.cleanup()
 
@@ -1056,11 +1073,11 @@ async def test_a_stream_without_a_declared_length_stops_at_the_limit():
 
     app = web.Application()
     app.router.add_get("/", stream)
-    runner, base = await _serve(app)
+    runner, base = await serve(app)
 
     try:
         with pytest.raises(ResponseTooLargeError):
-            await _local_requests(max_response_bytes=16 * 1024).get(base)
+            await local_requests(max_response_bytes=16 * 1024).get(base)
     finally:
         await runner.cleanup()
 
@@ -1072,11 +1089,11 @@ async def test_an_error_body_over_the_limit_is_refused_too():
 
     app = web.Application()
     app.router.add_get("/", failing_with_a_long_body)
-    runner, base = await _serve(app)
+    runner, base = await serve(app)
 
     try:
         with pytest.raises(ResponseTooLargeError):
-            await _local_requests(max_response_bytes=4096, retry_max_attempts=1).get(
+            await local_requests(max_response_bytes=4096, retry_max_attempts=1).get(
                 base
             )
     finally:
@@ -1106,10 +1123,10 @@ async def test_a_head_response_is_not_refused_for_the_size_of_the_resource():
 
     app = web.Application()
     app.router.add_get("/", big)  # aiohttp answers HEAD for it too
-    runner, base = await _serve(app)
+    runner, base = await serve(app)
 
     try:
-        response = await _local_requests(max_response_bytes=4096).head(base)
+        response = await local_requests(max_response_bytes=4096).head(base)
     finally:
         await runner.cleanup()
 
@@ -1246,3 +1263,57 @@ def test_allowed_response_charsets_are_canonical_codec_names():
     assert {codecs.lookup(name).name for name in ALLOWED_RESPONSE_CHARSETS} == (
         ALLOWED_RESPONSE_CHARSETS
     )
+
+
+# --- Every hop is checked against the blocked ranges ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first_hop",
+    [[(302, None)], [(503, None), (302, None)]],
+    ids=["redirects", "throttled-then-redirects"],
+)
+async def test_a_redirect_to_an_address_the_client_does_not_trust_is_never_sent(
+    first_hop: list[tuple[int, str | None]],
+):
+    """Each hop is checked against the blocked ranges, a hop reached after a
+    retry included: the second origin is loopback, which the client does not
+    trust, so the request to it is refused before anything is sent."""
+    reached: list[str] = []
+
+    async def other(request: web.Request) -> web.Response:
+        reached.append(request.path)
+        return web.Response(text="reached")
+
+    other_app = web.Application()
+    other_app.router.add_route("*", "/{path:.*}", other)
+    other_runner, other_base = await serve(other_app)
+
+    served: list[int] = []
+
+    async def first(request: web.Request) -> web.Response:
+        status, _ = first_hop[min(len(served), len(first_hop) - 1)]
+        served.append(status)
+        if status == 302:
+            raise web.HTTPFound(f"{other_base}/secret")
+        return web.Response(status=status)
+
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", first)
+    runner, base = await serve(app)
+
+    try:
+        client = Requests(
+            trusted_origins=[base.removeprefix("http://")],
+            raise_for_status=False,
+            retry_max_attempts=3,
+            retry_max_wait=0,
+        )
+        with pytest.raises(ValueError, match="blocked or private IP"):
+            await asyncio.wait_for(client.get(f"{base}/a"), ENDS_WITHIN_SECONDS)
+    finally:
+        await runner.cleanup()
+        await other_runner.cleanup()
+
+    assert reached == []
