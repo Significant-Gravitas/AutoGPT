@@ -107,6 +107,13 @@ describe("GET /api/local-pc/windows-app", () => {
     ["GitHub has no newest release", answer(404)],
     ["GitHub is failing", answer(503)],
     ["the redirect names no address", answer(302)],
+    // Each names a release's own file, in an answer that is not GitHub's 302.
+    [
+      "GitHub answers the file and names an address",
+      answer(200, OF_THE_RELEASE),
+    ],
+    ["the redirect is a permanent one", answer(301, OF_THE_RELEASE)],
+    ["the redirect is a 307", answer(307, OF_THE_RELEASE)],
   ])("says unknown when %s", async (_case, reply) => {
     const fetchSpy = serve({ [NEWEST]: reply });
 
@@ -131,6 +138,10 @@ describe("GET /api/local-pc/windows-app", () => {
     ["a tag with a folder in it", `${RELEASES}/download/v1/extra/${FILE}`],
     ["a query", `${OF_THE_RELEASE}?to=https://example.com`],
     ["an address on this host", `/releases/download/v1/${FILE}`],
+    [
+      "an address that only ends as a release's own file does",
+      `https://example.com/?to=${OF_THE_RELEASE}`,
+    ],
   ])("follows no redirect to %s, and says unknown", async (_case, location) => {
     const fetchSpy = serve({ [NEWEST]: answer(302, location) });
 

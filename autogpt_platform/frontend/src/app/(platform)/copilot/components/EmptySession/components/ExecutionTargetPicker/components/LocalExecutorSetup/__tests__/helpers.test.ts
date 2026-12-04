@@ -301,6 +301,14 @@ describe("windowsAppFrom", () => {
       "https://github.com/Significant-Gravitas/AutoGPT/releases/download/v1/setup.exe",
     ],
     ["a script", "javascript:alert(1)"],
+    [
+      "an address that only ends as a release's own file does",
+      `https://example.com/?to=${RELEASED_WINDOWS_APP}`,
+    ],
+    [
+      "an address that only starts as a release's own file does",
+      `${RELEASED_WINDOWS_APP}?to=https://example.com`,
+    ],
     ["the newest release's address", NEWEST_WINDOWS_APP],
     ["no address", undefined],
     ["an address that is not text", 7],
