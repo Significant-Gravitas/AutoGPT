@@ -1,0 +1,110 @@
+import { useRouter } from "next/navigation";
+import {
+  markTaskSeen,
+  skipTask,
+} from "@/app/api/__generated__/endpoints/tasks/tasks";
+import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
+import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
+import type { TaskView } from "@/app/api/__generated__/models/taskView";
+import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
+import type { HomeTasksCallbacks } from "../HomeTasks/types";
+import { RETRY_ACTION } from "./cardHelpers";
+import { feedIdeas, ideaAsTask, taskChatHref } from "./helpers";
+import { useFeedAnswers } from "./useFeedAnswers";
+import type { useStickyCards } from "./useStickyCards";
+
+interface Args {
+  feed: HomeFeed | null;
+  /** Every card on the page by its id there. */
+  cards: Map<string, HomeTaskCard>;
+  sticky: ReturnType<typeof useStickyCards>;
+  suggestions: ReturnType<typeof useSuggestedTasks>;
+  refreshSoon: () => void;
+  reread: () => Promise<HomeFeed | null>;
+  onAnotherIdea: () => void;
+  onMessageExpert: (expertId: string | null) => void;
+}
+
+/** What every button on Home's cards does. */
+export function useFeedCallbacks({
+  feed,
+  cards,
+  sticky,
+  suggestions,
+  refreshSoon,
+  reread,
+  onAnotherIdea,
+  onMessageExpert,
+}: Args) {
+  const router = useRouter();
+  const answers = useFeedAnswers({ sticky, reread, refreshSoon });
+
+  // The task's chat, opened at the task's card.
+  function openChat(task: TaskView) {
+    router.push(taskChatHref(task));
+  }
+
+  // Starts a suggested task the way the suggestions list does: to its
+  // owner, marked sent with the chat it started.
+  function startIdea(id: string) {
+    const idea = feed
+      ? feedIdeas(feed).find((i) => i.suggested_task_id === id)
+      : null;
+    const task =
+      suggestions.allTasks.find((item) => item.id === id) ??
+      (idea ? ideaAsTask(idea) : null);
+    if (task) suggestions.sendTask(task);
+  }
+
+  return {
+    onAnswerApprovals(id, approvedIds, declinedIds) {
+      const card = cards.get(id);
+      if (card) return answers.answerApprovals(card, approvedIds, declinedIds);
+    },
+    onCardAction(id, actionId) {
+      const card = cards.get(id);
+      if (card && actionId === RETRY_ACTION) return answers.retry(card);
+    },
+    onNextStep(id, accept) {
+      const card = cards.get(id);
+      if (card) return answers.answerStep(card, accept);
+    },
+    onCardShown(view) {
+      const card = cards.get(view.id);
+      if (card?.kind !== "result" || sticky.wasSeenHere(view.id)) return;
+      sticky.markSeenHere(view.id);
+      void markTaskSeen(card.task.id).catch(() => undefined);
+    },
+    onSkip(id) {
+      const card = cards.get(id);
+      if (!card) return;
+      // The card is at the back here at once; a skip the server missed only
+      // means it is back in its place on the next visit.
+      sticky.markSkippedHere(id);
+      void skipTask(card.task.id).catch(() => undefined);
+    },
+    onOpenInChat(view) {
+      const card = cards.get(view.id);
+      if (card) openChat(card.task);
+    },
+    onOpenFile(_, fileId) {
+      window.open(
+        `/api/proxy/api/workspace/files/${encodeURIComponent(fileId)}/download`,
+        "_blank",
+        "noopener,noreferrer",
+      );
+    },
+    onStartIdea: (idea) => startIdea(idea.id),
+    onAcceptStarter: (starter) => startIdea(starter.id),
+    onAnotherIdea,
+    onMessageExpert,
+    onOpenFinishedTask(task) {
+      const done = feed?.finished?.find((item) => item.id === task.id);
+      if (done) openChat(done);
+    },
+    onOpenScheduledTask(task) {
+      const repeat = feed?.scheduled?.find((item) => item.id === task.id);
+      if (repeat) openChat(repeat);
+    },
+  } satisfies HomeTasksCallbacks;
+}
