@@ -11,10 +11,14 @@ from backend.blocks.text import (
 )
 from backend.util.user_regex import MAX_COMPILED_ITEMS, MAX_PATTERN_LENGTH
 
-# Refused before compiling: one too long, one that repeats past the limit.
 OVERSIZED_PATTERNS = [
-    ("a" * (MAX_PATTERN_LENGTH + 1), "too large"),
-    (f"a{{{MAX_COMPILED_ITEMS}}}", "repeats too much"),
+    pytest.param(
+        "(" * 3000, "Invalid regex pattern: .*nested too deeply", id="too-deep"
+    ),
+    pytest.param("a" * (MAX_PATTERN_LENGTH + 1), "too large", id="too-long"),
+    pytest.param(
+        f"a{{{MAX_COMPILED_ITEMS}}}", "repeats too much", id="repeats-too-much"
+    ),
 ]
 
 
@@ -199,9 +203,7 @@ async def test_extract_text_information_stops_searching_at_the_match_cap(mocker)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "pattern, reason", OVERSIZED_PATTERNS, ids=["too-long", "repeats-too-much"]
-)
+@pytest.mark.parametrize("pattern, reason", OVERSIZED_PATTERNS)
 async def test_extract_text_information_refuses_an_oversized_pattern_as_an_error(
     mocker, pattern: str, reason: str
 ):

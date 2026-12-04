@@ -90,7 +90,7 @@ class MatchTextPatternBlock(Block):
             )
         except TimeoutError as error:
             raise ValueError("Regex evaluation timed out.") from error
-        except regex.error as error:
+        except (regex.error, ValueError) as error:
             raise ValueError(f"Invalid regex pattern: {error}") from error
 
         if matched:
@@ -191,7 +191,7 @@ class ExtractTextInformationBlock(Block):
         # never "no match"
         try:
             pattern = compile_user_regex(input_data.pattern, flags)
-        except regex.error as error:
+        except (regex.error, ValueError) as error:
             raise ValueError(f"Invalid regex pattern: {error}") from error
 
         matches = []

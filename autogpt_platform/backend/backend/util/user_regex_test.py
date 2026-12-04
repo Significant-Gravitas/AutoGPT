@@ -52,3 +52,34 @@ def test_the_compiled_pattern_is_not_cached(mocker):
     compile_pattern.assert_called_once_with(
         r"\d+", regex.IGNORECASE, cache_pattern=False
     )
+
+
+@pytest.mark.parametrize("pattern", ["(?V0V1)a", "a{e<=4294967296}"])
+def test_invalid_versions_and_fuzzy_limits_raise_pattern_errors(pattern: str):
+    with pytest.raises(regex.error):
+        compile_user_regex(pattern)
+
+
+@pytest.mark.parametrize("pattern", [r"[^\d\D]", r"(?V1)[a&&[\PL\pL]]"])
+def test_case_insensitive_sets_compile(pattern: str):
+    assert compile_user_regex(pattern, regex.IGNORECASE).pattern == pattern
+
+
+@pytest.mark.parametrize(
+    "pattern",
+    ["(" * 3000 + ")" * 3000, "(?V1)" + "[" * 3000],
+    ids=["nested-groups", "nested-sets"],
+)
+def test_excessive_nesting_is_refused(pattern: str):
+    with pytest.raises(ValueError, match="nested too deeply"):
+        compile_user_regex(pattern)
+
+
+@pytest.mark.parametrize("stage", ["_parse", "regex.compile"])
+def test_internal_errors_are_chained_as_pattern_errors(mocker, stage: str):
+    failure = RuntimeError("unexpected compiler error")
+    mocker.patch(f"backend.util.user_regex.{stage}", side_effect=failure)
+
+    with pytest.raises(regex.error) as caught:
+        compile_user_regex("x")
+    assert caught.value.__cause__ is failure
