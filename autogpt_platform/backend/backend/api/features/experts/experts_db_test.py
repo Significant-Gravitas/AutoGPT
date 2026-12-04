@@ -90,9 +90,7 @@ FINANCE_AND_ANALYTICS_EXPERTS = ("Mina", "Theo", "Quinn")
 # cadence we have reviewed: a typo such as "* * * * *" burns users' credits, and
 # the catalog's own check only requires a string. Scheduling a new workflow, or
 # a new cron on one listed here, is a deliberate edit to this map.
-UNATTENDED_SAFE_PRELOADS = {
-    "personalized-morning-coffee-newsletter": {"40 7 * * *", "0 8 * * 1"},
-}
+UNATTENDED_SAFE_PRELOADS: dict[str, set[str]] = {}
 _WEEKDAYS = "monday|tuesday|wednesday|thursday|friday|saturday|sunday"
 # A day-one title or timing that reads as a recurring cadence or a time of
 # day ("weekly", "every Monday", "twice a week", "9am", "at 09:00"): "day 1",
@@ -4259,7 +4257,7 @@ async def test_seed_clears_removed_cadences_without_live_jobs(server: SpinTestSe
         assert await seed._clear_removed_cadences() >= 2
 
     scheduler.get_execution_schedules.assert_awaited_once_with(
-        user_id=owner_with_missing_job.id, kind="graph"
+        user_id=owner_with_missing_job.id, kind="graph", include_paused=True
     )
     scheduler.delete_schedule.assert_not_awaited()
     for workflow_id in (without_id.id, with_missing_job.id):
@@ -4269,6 +4267,82 @@ async def test_seed_clears_removed_cadences_without_live_jobs(server: SpinTestSe
         assert row is not None
         assert row.scheduleId is None
         assert row.scheduleCron is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_seed_deletes_a_paused_removed_cadence_job(server: SpinTestServer):
+    """A paused expert's job is listed only with include_paused; missed, the
+    seed cleared the row and left the job in the scheduler with no workflow."""
+    expected = await _load_roster_store_assets()
+    removed_slug, removed_cron = seed.REMOVED_TEMPLATE_CADENCES[0]
+    owner = await _create_seed_user()
+    template = await _seed_template(name="Maria", preload_listings=[])
+    hired = await experts_db.hire_expert(owner.id, template.id, None)
+    await prisma.models.ExpertWorkflow.prisma().create(
+        data={
+            "expertId": hired.expert.id,
+            "storeListingVersionId": expected[removed_slug],
+            "scheduleCron": removed_cron,
+            "scheduleId": "sched-paused",
+        }
+    )
+    paused = [SimpleNamespace(id="sched-paused")]
+    sched = AsyncMock()
+    sched.get_execution_schedules = AsyncMock(
+        side_effect=lambda **query: paused if query.get("include_paused") else []
+    )
+    sched.delete_schedule = AsyncMock()
+    with patch.object(seed, "get_scheduler_client", return_value=sched):
+        await seed._clear_removed_cadences()
+
+    sched.delete_schedule.assert_any_await("sched-paused", user_id=owner.id)
+
+
+@pytest.mark.parametrize("cron", ["40 7 * * *", "0 8 * * 1"])
+@pytest.mark.asyncio(loop_scope="session")
+async def test_seed_takes_the_newsletter_off_setup_needed_for_existing_hires(
+    server: SpinTestServer, cron: str
+):
+    """Frankie (daily) and Nadia (Mondays) hires kept the newsletter's cadence
+    with no schedule, because it needs inputs and a sign-in nobody gave, so
+    "Setup needed" listed it; the next seed run clears it and keeps the workflow."""
+    expected = await _load_roster_store_assets()
+    newsletter = expected["personalized-morning-coffee-newsletter"]
+    owner = await _create_seed_user()
+    template = await _seed_template(
+        name="Frankie", preload_listings=[newsletter], preload_crons={newsletter: cron}
+    )
+    scheduler = AsyncMock()
+    scheduler.get_execution_schedules = AsyncMock(return_value=[])
+    with (
+        patch.object(scheduling, "get_scheduler_client", return_value=scheduler),
+        patch.object(seed, "get_scheduler_client", return_value=scheduler),
+    ):
+        hired = await experts_db.hire_expert(owner.id, template.id, None)
+        [workflow] = hired.expert.workflows
+        assert (workflow.schedule_cron, workflow.schedule_id) == (cron, None)
+        listed = await expert_setup.list_setup_items(owner.id)
+        assert {"Your Email Address"} <= {
+            name
+            for item in listed
+            if item.workflow_id == workflow.id
+            for name in item.missing_inputs
+        }
+
+        await seed._clear_removed_cadences()
+
+        assert not [
+            item
+            for item in await expert_setup.list_setup_items(owner.id)
+            if item.workflow_id == workflow.id
+        ]
+    scheduler.add_execution_schedule.assert_not_awaited()
+    row = await prisma.models.ExpertWorkflow.prisma().find_unique(
+        where={"id": workflow.id}
+    )
+    assert row is not None
+    assert row.scheduleCron is None
+    assert row.libraryAgentId is not None
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -4409,7 +4483,7 @@ async def test_delete_live_schedule_updates_owner_cache():
         )
 
     scheduler.get_execution_schedules.assert_awaited_once_with(
-        user_id="owner-1", kind="graph"
+        user_id="owner-1", kind="graph", include_paused=True
     )
     scheduler.delete_schedule.assert_awaited_once_with(
         "sched-shared", user_id="owner-1"
