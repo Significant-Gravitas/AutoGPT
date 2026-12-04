@@ -162,7 +162,7 @@ def test_the_child_refuses_rows_it_runs_out_of_memory_encoding(
     ],
 )
 def test_a_cell_value_takes_the_form_the_backends_json_gives_it(value: object):
-    assert parquet_rows._json_value(value) == json.loads(backend_json.dumps(value))
+    assert json.dumps(parquet_rows._json_value(value)) == backend_json.dumps(value)
 
 
 @pytest.mark.parametrize(
