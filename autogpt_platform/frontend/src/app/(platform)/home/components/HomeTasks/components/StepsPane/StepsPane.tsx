@@ -41,11 +41,12 @@ const STEP_LOOK: Record<
     tone: "primary",
     label: "Stopped here",
   },
-  // The faint mark says "not yet"; the name stays readable (WCAG 1.4.3).
+  // The faint mark says "not yet"; the name stays readable (WCAG 1.4.3:
+  // `muted` measures 3.6:1 on the pane, `secondary` passes).
   todo: {
     icon: CheckmarkCircle02Icon,
     iconTone: "disabled",
-    tone: "muted",
+    tone: "secondary",
     label: "Not started",
   },
 };
