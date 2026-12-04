@@ -38,6 +38,7 @@ async def test_list_sessions_holds_live_scope_through_redis_and_response(
         chat_status="idle",
         metadata=SimpleNamespace(source_platform="web"),
         is_pinned=False,
+        is_multiplayer=False,
         expert_id=None,
         organization_id="org",
         team_id="team-a",
