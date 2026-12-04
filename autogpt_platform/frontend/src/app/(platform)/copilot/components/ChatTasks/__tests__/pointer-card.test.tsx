@@ -1,0 +1,201 @@
+import { getReassignTaskMockHandler } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
+import type { TaskView } from "@/app/api/__generated__/models/taskView";
+import { server } from "@/mocks/mock-server";
+import {
+  cleanup,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { flags, renderChat, serveChat } from "./chatHarness";
+import {
+  OTTO_SESSION,
+  SAM,
+  chatTasks,
+  handoffRow,
+  taskView,
+  userRow,
+} from "./fixtures";
+
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@/components/molecules/Toast/use-toast", () => ({
+  toast,
+  useToast: () => ({ toast }),
+}));
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) =>
+  (await import("./chatMocks")).flagMock(importOriginal as never),
+);
+vi.mock(
+  "use-stick-to-bottom",
+  async () => (await import("./chatMocks")).stickToBottomMock,
+);
+vi.mock(
+  "@/components/organisms/Conversation/Conversation",
+  async () => (await import("./chatMocks")).conversationMock,
+);
+vi.mock(
+  "../../ChatMessagesContainer/components/ChainMessageParts",
+  async () => (await import("./chatMocks")).chainMock,
+);
+vi.mock(
+  "../../ChatMessagesContainer/components/AssistantMessageActions",
+  async () => (await import("./chatMocks")).actionsMock,
+);
+vi.mock(
+  "framer-motion",
+  async () =>
+    (await import("../../ExpertTaskCard/__tests__/framerMotionMock"))
+      .framerMotionMock,
+);
+
+const ROWS = [
+  {
+    ...userRow(0, "Can someone follow up with yesterday's quote requests?"),
+    id: `${OTTO_SESSION}-seq-0`,
+  },
+  handoffRow(1, "chat-max"),
+];
+
+function pointer(overrides: Partial<TaskView> = {}) {
+  return taskView({
+    id: "task-max",
+    title: "Follow up with yesterday's quote requests",
+    session_id: "chat-max",
+    from_session_id: OTTO_SESSION,
+    origin: "HANDOFF",
+    standing: "Reading the 8 requests",
+    ...overrides,
+  });
+}
+
+beforeEach(() => {
+  flags.tasks = true;
+  toast.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+async function findPointer(name = "Follow up with yesterday's quote requests") {
+  return screen.findByRole("article", { name });
+}
+
+async function giveTo(card: HTMLElement, name: string) {
+  await userEvent.click(
+    within(card).getByRole("button", { name: "Give it to someone else" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", {
+      name: new RegExp(`^Give it to ${name},`),
+    }),
+  );
+}
+
+describe("the pointer card in the chat that handed the work over", () => {
+  test("says who has it, where it stands and links to their chat", async () => {
+    serveChat({ tasks: chatTasks([], [pointer()]) });
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    const card = await findPointer();
+    expect(within(card).getByText("Max, Sales Development Rep")).toBeDefined();
+    expect(within(card).getByText("Reading the 8 requests")).toBeDefined();
+    expect(within(card).getByText("It runs in Max's chat.")).toBeDefined();
+    expect(
+      within(card)
+        .getByRole("link", { name: "Open Max's chat" })
+        .getAttribute("href"),
+    ).toBe("/copilot?sessionId=chat-max#task-task-max");
+    expect(screen.queryByTestId("expert-task-card")).toBeNull();
+  });
+
+  test("giving it to someone else moves the pointer to them", async () => {
+    const state = { pointers: [pointer()] };
+    serveChat({ tasks: () => chatTasks([], state.pointers) });
+    const moved = new Date("2026-12-04T10:00:00Z");
+    const requests: unknown[] = [];
+    server.use(
+      getReassignTaskMockHandler(async ({ request }) => {
+        requests.push(await request.json());
+        const next = pointer({
+          id: "task-sam",
+          expert: SAM,
+          session_id: "chat-sam",
+          created_at: moved,
+          standing: null,
+        });
+        state.pointers = [
+          pointer({
+            status: "CANCELLED",
+            live_status: "CANCELLED",
+            finished_at: moved,
+          }),
+          next,
+        ];
+        return next;
+      }),
+    );
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    await giveTo(await findPointer(), "Sam");
+    await waitFor(() =>
+      expect(requests).toEqual([{ expert_id: "expert-sam" }]),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("link", { name: "Open Sam's chat" })
+          .getAttribute("href"),
+      ).toBe("/copilot?sessionId=chat-sam#task-task-sam"),
+    );
+    expect(screen.getAllByTestId("task-pointer-card")).toHaveLength(1);
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Sam has the task now." }),
+    );
+  });
+
+  test.each([
+    [
+      "Wait until the current step finishes, then try again.",
+      "Max is in the middle of a step. Try again when it's done.",
+    ],
+    [
+      "This task repeats on a schedule, so it stays with its Expert.",
+      "It repeats on a schedule, so it stays with Max.",
+    ],
+  ])(
+    "a refused move (%s) is explained in plain words",
+    async (detail, said) => {
+      serveChat({ tasks: chatTasks([], [pointer()]) });
+      server.use(
+        http.post("/api/proxy/api/tasks/:taskId/reassign", () =>
+          HttpResponse.json({ detail }, { status: 409 }),
+        ),
+      );
+      renderChat(ROWS, { sessionID: OTTO_SESSION });
+      await giveTo(await findPointer(), "Sam");
+      await waitFor(() =>
+        expect(toast).toHaveBeenCalledWith({
+          title: "Couldn't give it to Sam",
+          description: said,
+          variant: "destructive",
+        }),
+      );
+      expect(await findPointer()).toBeDefined();
+    },
+  );
+
+  test("the team to pick from leaves out who has it now", async () => {
+    serveChat({ tasks: chatTasks([], [pointer()]) });
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    const card = await findPointer();
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Give it to someone else" }),
+    );
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((item) => item.getAttribute("aria-label"))).toEqual([
+      "Give it to Sam, Executive Assistant",
+    ]);
+  });
+});
