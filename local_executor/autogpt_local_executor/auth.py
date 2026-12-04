@@ -36,6 +36,7 @@ from typing import IO, Any
 import httpx
 import keyring
 
+from . import sign_in_pages
 from .audit import _fallback_path
 from .config import ShimConfig, _canonical_endpoint
 
@@ -1060,6 +1061,7 @@ class OAuthFlow:
     ) -> tuple[_CallbackServer, list[str], list[str], int]:
         auth_code: list[str] = []
         oauth_error: list[str] = []
+        autogpt = sign_in_pages.autogpt_address(self._scope.authorize_url)
 
         class CallbackHandler(BaseHTTPRequestHandler):
             timeout = CALLBACK_READ_TIMEOUT_SECONDS
@@ -1081,31 +1083,31 @@ class OAuthFlow:
                 state = params.get("state", [""])[0]
                 if parsed.path != "/callback":
                     self.send_response(404)
-                    message = b"Not found"
-                elif not secrets.compare_digest(state.encode(), expected_state.encode()):
+                    self.end_headers()
+                    self.wfile.write(b"Not found")
+                    return
+                if not secrets.compare_digest(state.encode(), expected_state.encode()):
                     # Not this sign-in's redirect: a tab left from an earlier
                     # attempt, or any page the browser loaded requesting this
                     # URL. Refused, and the wait goes on, so neither can end
                     # the sign-in.
-                    self.send_response(400)
-                    message = (
-                        b"This sign-in link is not from the current attempt. "
-                        b"Finish signing in from the newest browser tab."
-                    )
+                    page = sign_in_pages.NOT_THIS_SIGN_IN
                 elif "error" in params:
                     oauth_error.append(_oauth_error_text(params))
-                    self.send_response(400)
-                    message = b"Authentication was denied or failed."
+                    page = sign_in_pages.REFUSED
                 elif "code" in params and params["code"][0]:
                     auth_code.append(params["code"][0])
-                    self.send_response(200)
-                    message = b"<h1>Authenticated! You can close this tab.</h1>"
+                    page = sign_in_pages.APPROVED
                 else:
                     oauth_error.append("No authorization code received")
-                    self.send_response(400)
-                    message = b"Authentication failed: no authorization code."
+                    page = sign_in_pages.UNFINISHED
+                body = sign_in_pages.render(page, autogpt)
+                self.send_response(page.status)
+                for header, value in sign_in_pages.HEADERS:
+                    self.send_header(header, value)
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(message)
+                self.wfile.write(body)
 
             def log_message(self, *args):
                 pass
