@@ -219,6 +219,8 @@ async def _resolve_for(expert_id: str | None, allowed: list[str]):
     from backend.copilot.tools.helpers import resolve_block_credentials
 
     experts = MagicMock()
+    # Saved in the account's own workspace, whose credentials it reads.
+    experts.resolve_private_expert_tenancy = AsyncMock(return_value=(None, None))
     experts.seeded_expert_credential_ids = AsyncMock(return_value=allowed)
     with (
         patch(
@@ -226,7 +228,12 @@ async def _resolve_for(expert_id: str | None, allowed: list[str]):
         ) as MockCredsMgr,
         patch("backend.data.db_accessors.experts_db", return_value=experts),
     ):
+        # The organization-scoped manager and store are the ones stubbed.
+        MockCredsMgr.return_value.scoped.return_value = MockCredsMgr.return_value
         MockCredsMgr.return_value.store = AsyncMock()
+        MockCredsMgr.return_value.store.scoped = MagicMock(
+            return_value=MockCredsMgr.return_value.store
+        )
         MockCredsMgr.return_value.store.get_all_creds.return_value = [
             _host_cred("ungranted-cred"),
             _host_cred("granted-cred"),
@@ -419,6 +426,8 @@ async def _match_with_pins(saved: list, requirements: dict, pins: dict):
                 AsyncMock(return_value=MagicMock(hgetall=AsyncMock(return_value={}))),
             ),
         ):
+            # The organization-scoped manager is the one stubbed.
+            creds_mgr.return_value.scoped.return_value = creds_mgr.return_value
             creds_mgr.return_value.store = AsyncMock()
             creds_mgr.return_value.store.get_all_creds.return_value = saved
             return await match_credentials_to_requirements(
