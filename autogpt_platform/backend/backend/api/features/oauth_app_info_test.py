@@ -5,10 +5,11 @@ import pytest
 from fastapi import HTTPException
 from prisma.enums import APIKeyPermission
 
-from backend.api.features import oauth, oauth_registration
+from backend.api.features import oauth, oauth_client_policy, oauth_registration
 from backend.data.auth.oauth import OAuthApplicationInfo
 
 REGISTERED = "https://client.example/callback"
+OTHER = "https://other.example/callback"
 
 
 @pytest.mark.asyncio
@@ -62,19 +63,68 @@ async def test_a_self_registered_app_is_shown_as_one_while_registration_is_on(
     assert info.self_registered
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redirect_uri", [REGISTERED, OTHER])
+async def test_app_info_refuses_an_app_that_sends_users_to_a_blocked_host(
+    monkeypatch: pytest.MonkeyPatch, redirect_uri: str
+):
+    """Through any of its redirect URIs, so the page offers no sign-in that
+    /token would refuse."""
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config,
+        "oauth_blocked_client_hosts",
+        ["client.example"],
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await _get_app_info(redirect_uri, also=OTHER)
+
+    assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_app_info_refuses_an_app_whose_link_scheme_is_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        oauth_client_policy.settings.config,
+        "oauth_blocked_client_hosts",
+        ["com.evil.app"],
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await _get_app_info(REGISTERED, also="com.evil.app:/callback")
+
+    assert error.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_app_info_accepts_a_desktop_apps_registered_link():
+    link = "cursor://anysphere.cursor-mcp/oauth/callback"
+
+    info = await _get_app_info(link, registered=link)
+
+    assert info.name == "Test app"
+
+
 def _allow_registration(monkeypatch: pytest.MonkeyPatch, enabled: bool) -> None:
     monkeypatch.setattr(
         oauth_registration.settings.config, "oauth_dynamic_client_registration", enabled
     )
 
 
-async def _get_app_info(redirect_uri: str | None, owner_id: str | None = "owner"):
+async def _get_app_info(
+    redirect_uri: str | None,
+    owner_id: str | None = "owner",
+    registered: str = REGISTERED,
+    also: str | None = None,
+):
     now = datetime.now(UTC)
     app = OAuthApplicationInfo(
         id="app-123",
         name="Test app",
         client_id="client-123",
-        redirect_uris=[REGISTERED],
+        redirect_uris=[registered, *([also] if also else [])],
         grant_types=["authorization_code"],
         scopes=[APIKeyPermission.READ_GRAPH],
         owner_id=owner_id,

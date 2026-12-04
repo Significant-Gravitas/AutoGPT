@@ -52,6 +52,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.oauth_client_policy import redirect_host_blocked
 from backend.api.features.oauth_registration import registration_enabled
 from backend.api.features.oauth_registration import router as registration_router
 from backend.api.utils.validation_errors import bounded_validation_errors
@@ -210,6 +211,7 @@ async def get_oauth_app_info(
         not app
         or not app.is_active
         or (app.owner_id is None and not registration_enabled())
+        or _blocked(app)
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -282,7 +284,7 @@ async def _get_valid_authorization_app(
     client_id: str, redirect_uri: str
 ) -> OAuthApplicationInfo:
     app = await get_oauth_application(client_id)
-    if not app or not app.is_active:
+    if not app or not app.is_active or _blocked(app):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid or inactive OAuth client",
@@ -293,6 +295,13 @@ async def _get_valid_authorization_app(
             detail="Invalid redirect_uri",
         )
     return app
+
+
+def _blocked(app: OAuthApplicationInfo) -> bool:
+    """Whether the blocklist cuts the app off: it sends users to a blocked
+    host. App info, /authorize and /token all ask, through any of its redirect
+    URIs, so no sign-in starts that /token would refuse."""
+    return any(redirect_host_blocked(uri) for uri in app.redirect_uris)
 
 
 @router.post("/authorize")
@@ -679,6 +688,14 @@ async def _issue_tokens(http_request: Request) -> TokenResponse:
             "unauthorized_client",
             "unauthorized_client: this server no longer accepts "
             "self-registered applications",
+        )
+    # Blocking a host cuts off the apps that send users there: no new access
+    # tokens, so the ones they hold run out within the hour.
+    if _blocked(app):
+        raise _TokenError(
+            status.HTTP_400_BAD_REQUEST,
+            "unauthorized_client",
+            "unauthorized_client: this application has been blocked",
         )
 
     # Handle authorization_code grant

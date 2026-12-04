@@ -26,7 +26,7 @@ export function NeededApp({ check, onRegister }: Props) {
       <div className="flex flex-col items-start gap-2">
         <Text variant="body" weight="medium" tone="body">
           {check.self_registration
-            ? "A client that sends people back to a website can't register itself. It needs an app that is allowed all of these permissions:"
+            ? "A client that can't register itself needs an app that is allowed all of these permissions:"
             : "An app for MCP clients has to be allowed all of these permissions:"}
         </Text>
         <ul
