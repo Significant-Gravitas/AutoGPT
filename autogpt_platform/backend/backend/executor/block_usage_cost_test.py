@@ -534,7 +534,7 @@ def test_every_executor_reader_of_an_input_model_reads_the_model_that_runs():
 
     assert {
         "cost_tracking.py::log_system_credential_cost",
-        "manager.py::execute_node",
+        "manager.py::_execute_node_authorized",
         "billing.py::_with_stop_estimate",
     } <= readers.keys()
     assert [

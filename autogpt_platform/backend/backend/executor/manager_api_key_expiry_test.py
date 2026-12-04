@@ -58,6 +58,8 @@ def _expired_key() -> APIKeyCredentials:
 def _processor(key: APIKeyCredentials) -> ExecutionProcessor:
     processor = ExecutionProcessor()
     processor.creds_manager = MagicMock(get=AsyncMock(return_value=key))
+    # A node reads credentials through the manager scoped to its run's org.
+    processor.creds_manager.scoped.return_value = processor.creds_manager
     return processor
 
 
@@ -106,6 +108,11 @@ async def test_an_expired_api_key_fails_the_node_as_the_users_error(
     db_client = MagicMock(
         upsert_execution_output=AsyncMock(),
         get_node_execution=AsyncMock(return_value=None),
+        # The node's error output is written under a live lease on its
+        # workspace.
+        acquire_live_resource_lease=AsyncMock(return_value="lease-1"),
+        release_live_resource_lease=AsyncMock(return_value=True),
+        is_live_resource_lease_active=AsyncMock(return_value=True),
     )
     with (
         patch("backend.data.graph.get_block", return_value=block),
@@ -138,7 +145,7 @@ async def test_an_expired_api_key_fails_the_node_as_the_users_error(
 
 @pytest.mark.asyncio
 async def test_a_dry_run_still_simulates_a_node_whose_key_expired():
-    async def simulate(block, input_data, user_id):
+    async def simulate(block, input_data, user_id, **_scope):
         yield "comment_id", "simulated"
 
     run = AsyncMock()

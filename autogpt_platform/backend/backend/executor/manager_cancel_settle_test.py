@@ -83,6 +83,11 @@ class _Run:
             get_node=AsyncMock(return_value=Node(id="node-1", block_id="block-1")),
             upsert_execution_output=AsyncMock(),
             get_node_execution=AsyncMock(return_value=None),
+            # The node runs and writes under live access to its workspace.
+            has_live_resource_access=AsyncMock(return_value=True),
+            acquire_live_resource_lease=AsyncMock(return_value="lease-1"),
+            release_live_resource_lease=AsyncMock(return_value=True),
+            is_live_resource_lease_active=AsyncMock(return_value=True),
         )
         self.charge_calls = 0
         self.update_node = AsyncMock()

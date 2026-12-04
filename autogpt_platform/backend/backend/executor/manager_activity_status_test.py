@@ -240,7 +240,7 @@ def _run_whose_start_moves_nothing(
         graph_version=1,
     )
     db_client = MagicMock()
-    db_client.get_graph_execution_meta.return_value = SimpleNamespace(
+    db_client.get_graph_execution_meta.return_value = _execution_meta(
         status=status, stats=None
     )
     db_client.get_graph_execution.return_value = (
@@ -343,7 +343,7 @@ def test_an_executors_refused_final_write_broadcasts_the_run_a_stop_ended():
     )
     stopped = SimpleNamespace(status=ExecutionStatus.TERMINATED)
     db_client = MagicMock()
-    db_client.get_graph_execution_meta.return_value = SimpleNamespace(
+    db_client.get_graph_execution_meta.return_value = _execution_meta(
         status=ExecutionStatus.RUNNING, stats=None
     )
     db_client.update_graph_execution_stats.return_value = None

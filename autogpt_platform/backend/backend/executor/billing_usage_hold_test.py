@@ -31,6 +31,7 @@ from backend.blocks.zerobounce.validate_emails import ValidateEmailsBlock
 from backend.data.block_cost_config import BLOCK_COSTS
 from backend.data.execution import ExecutionContext, ExecutionStatus, NodeExecutionEntry
 from backend.data.model import APIKeyCredentials, NodeExecutionStats
+from backend.executor import billing
 from backend.executor import utils as executor_utils
 from backend.executor.billing import (
     DEFAULT_USAGE_HOLD,
@@ -127,7 +128,11 @@ def _node_exec(block_id: str, inputs: dict | None = None) -> NodeExecutionEntry:
 
 
 @pytest.mark.usefixtures("usd_priced_search")
-def test_each_hold_is_taken_from_the_balance_and_refused_when_it_cant_be():
+def test_each_hold_is_taken_from_the_balance_and_refused_when_it_cant_be(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Nothing is charged where credits are off.
+    monkeypatch.setattr(billing.settings.config, "enable_credit", True)
     wallet = _Wallet(balance=DEFAULT_USAGE_HOLD + 1)
     charged: list[int | None] = []
     with (

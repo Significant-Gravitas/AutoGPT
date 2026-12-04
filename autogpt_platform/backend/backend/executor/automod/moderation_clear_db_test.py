@@ -68,11 +68,23 @@ async def user_and_graph() -> AsyncIterator[tuple[str, str]]:
                 "isActive": True,
             }
         )
+        # A run is only created for a workflow in its user's library.
+        await prisma.models.LibraryAgent.prisma().create(
+            data={
+                "userId": user_id,
+                "agentGraphId": graph_id,
+                "agentGraphVersion": 1,
+                "isCreatedByUser": True,
+            }
+        )
         yield user_id, graph_id
     finally:
         try:
             await prisma.models.AgentGraphExecution.prisma().delete_many(
                 where={"userId": user_id}
+            )
+            await prisma.models.LibraryAgent.prisma().delete_many(
+                where={"agentGraphId": graph_id}
             )
             await prisma.models.AgentGraph.prisma().delete_many(where={"id": graph_id})
             await prisma.models.User.prisma().delete_many(where={"id": user_id})
