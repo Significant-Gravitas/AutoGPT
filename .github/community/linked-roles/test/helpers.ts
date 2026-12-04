@@ -327,6 +327,7 @@ export interface FakeGitHubUser {
 export class FakeGitHub {
   users = new Map<number, FakeGitHubUser>();
   installationTokens: string[] = [];
+  revokedUserTokens = new Set<string>();
   searchFailure: number | null = null;
   private codes = new Map<string, { userId: number; challenge: string }>();
   private userTokens = new Map<string, number>();
@@ -364,7 +365,18 @@ export class FakeGitHub {
       return json({ access_token: token, token_type: "bearer", scope: "" });
     });
 
+    net.on("DELETE", new RegExp(`^https://api\\.github\\.com/applications/${CLIENT_ID.replace(".", "\\.")}/token$`), (request, _url, body) => {
+      if (request.headers.get("Authorization") !== `Basic ${btoa(`${CLIENT_ID}:github-client-secret`)}`) {
+        return json({ message: "Bad credentials" }, 401);
+      }
+      const token = (JSON.parse(body) as { access_token?: string }).access_token ?? "";
+      if (!this.userTokens.has(token)) return json({ message: "Not Found" }, 404);
+      this.revokedUserTokens.add(token);
+      return new Response(null, { status: 204 });
+    });
+
     net.on("GET", /^https:\/\/api\.github\.com\/user$/, (request) => {
+      if (this.revokedUserTokens.has(bearer(request) ?? "")) return json({ message: "Bad credentials" }, 401);
       const userId = this.userTokens.get(bearer(request) ?? "");
       const user = userId === undefined ? undefined : this.users.get(userId);
       if (userId === undefined || !user) return json({ message: "Bad credentials" }, 401);
@@ -382,6 +394,11 @@ export class FakeGitHub {
       if (!this.validInstallationToken(request)) return json({ message: "Bad credentials" }, 401);
       if (this.searchFailure !== null) return json({ message: "rate limited" }, this.searchFailure);
       const query = url.searchParams.get("q") ?? "";
+      // Only PRs in this repo count, so a query missing either qualifier is refused.
+      const terms = query.split(" ");
+      if (!terms.includes("repo:Significant-Gravitas/AutoGPT") || !terms.includes("is:pr")) {
+        return json({ message: "Validation Failed" }, 422);
+      }
       const login = /author:(\S+)/.exec(query)?.[1] ?? "";
       const user = [...this.users.values()].find((candidate) => candidate.login === login);
       const count = user ? (query.includes("is:merged") ? user.merged : user.opened) : 0;

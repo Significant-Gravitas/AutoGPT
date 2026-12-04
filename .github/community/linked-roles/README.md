@@ -26,7 +26,7 @@ It runs on Cloudflare (Workers Free, with a D1 database and a cron every five mi
 - **Two ways in.** `/link` is for people coming from GitHub, such as the first-PR comment: it asks Discord for permission to add them to the server, and adds them. `/linked-role` is the app's Linked Roles Verification URL, used from inside Discord (server menu → Linked Roles), and never asks to join servers.
 - **The GitHub Linked badge** is a Discord linked role. The Worker writes the badge's metadata once, when someone links, and the member claims the role in Discord: server menu → Linked Roles → GitHub Linked → Finish. Discord never grants a linked role by itself.
 - **Tier roles** are ordinary roles that the bot adds and removes. A member holds one tier role at a time.
-- **Moving a link.** One GitHub account links to one Discord account. If a second Discord account links the same GitHub account, the link moves: the first account loses its tier roles. The person who controls the GitHub account did the work.
+- **Moving a link.** One GitHub account links to one Discord account. If a second Discord account links the same GitHub account, the link moves: the first account loses its tier roles. The person who controls the GitHub account did the work. The Worker has no Discord token for the first account, so that account keeps its GitHub Linked connection, and can claim the badge again, until it signs in at `/unlink`. If Discord won't take the first account's tier role off, the link doesn't move and the person can try again.
 - **Counts only go up.** A recount that comes back lower (GitHub's search index can lag) never takes a role away.
 - **Nothing secret about members is stored.** The member's Discord token stays in an encrypted, ten-minute cookie while they sign in, and is revoked at the end. Their GitHub token is dropped as soon as the Worker knows who they are.
 
@@ -139,6 +139,8 @@ Their tier role stays until someone removes it in Discord. `/unlink` does both.
 **Logs.** Workers observability is on. The Worker logs JSON events, such as `apply_failed`, `recount_failed` and `cron_done`, with no account ids.
 
 **The CPU budget.** Workers Free allows 10 ms of CPU per request and per cron run, and 50 outbound requests per run. Waiting on Discord, GitHub or D1 isn't CPU. The expensive step is the RSA signature for the GitHub App token. The token is cached, encrypted, in D1, and the cron re-mints it once it has under ten minutes left, so the signature runs about once an hour. To check the budget, read P50 and P99 CPU time per route and for the cron in the Worker's metrics, and look for `exceededCpu` outcomes.
+
+**Throughput.** The cron handles `SYNC_BATCH_SIZE` members per run, 5 by default, which is about 1,440 a day. Members with new PRs, due roles and the daily recount share those slots, so with more than about 1,400 linked members the recount for everyone happens less often than daily. Members with new PRs still go first.
 
 If P99 nears the limit, try these in order:
 1. Lower `SYNC_BATCH_SIZE`.

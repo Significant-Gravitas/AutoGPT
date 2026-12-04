@@ -118,7 +118,7 @@ function linkedLine(env: Env, view: LinkedView): string[] {
       return [`You're linked as ${who}. ${BADGE_STEPS}`];
     case "guild_limit":
       return [
-        `You're linked as ${who}, but you're in 100 Discord servers, which is Discord's limit, so we couldn't add you to the AutoGPT server. Leave one, then join with ${inviteLink(env)}.`,
+        `You're linked as ${who}, but you've reached Discord's limit on how many servers you can join, so we couldn't add you to the AutoGPT server. Leave one, then join with ${inviteLink(env)}.`,
         BADGE_STEPS,
       ];
     default:
@@ -237,6 +237,7 @@ ${paragraphs(
   "What we don't store: Discord or GitHub tokens, email addresses, IP addresses or messages. Your Discord sign-in is used while you link, then revoked.",
   "We count how many people join through the link, without recording who.",
   "Discord shows a GitHub Linked connection with your GitHub username on your profile. It shows the username you had when you linked; link again to update it. Unlinking clears it.",
+  "If another Discord account links the same GitHub account, the link moves there and the old account loses its contributor roles. The old account keeps the GitHub Linked connection on its profile until it signs in to unlink.",
   `To unlink, go to <a href="/unlink">${escapeHtml(host(env))}/unlink</a> and sign in with Discord. We take off your contributor roles and delete your link.`,
   `The code is open source: <a href="${SOURCE_URL}">.github/community/linked-roles</a>.`,
 )}`,

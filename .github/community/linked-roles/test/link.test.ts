@@ -166,7 +166,7 @@ describe("linking", () => {
   });
 
   it.each([
-    ["guild_limit", (world: World) => world.discord.atGuildLimit.add("d7"), "you're in 100 Discord servers"],
+    ["guild_limit", (world: World) => world.discord.atGuildLimit.add("d7"), "you've reached Discord's limit on how many servers you can join"],
     [
       "error",
       (world: World) => {
@@ -384,6 +384,16 @@ describe("sign-in checks", () => {
     expect(response.status).toBe(500);
     expect(response.headers.get("Set-Cookie")).toContain("Max-Age=0");
     expect(allTokensRevoked(world)).toBe(true);
+  });
+
+  it("revokes the GitHub token once it has read who the member is", async () => {
+    world.github.users.set(140, { login: "revoked", opened: 1, merged: 0 });
+    world.discord.members.set("d40", { roles: [], pending: false });
+
+    const { response } = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "d40", githubUserId: 140 });
+
+    expect(response.status).toBe(200);
+    expect(world.github.revokedUserTokens.size).toBe(1);
   });
 
   it("never writes the Discord token to D1, and revokes it after linking", async () => {

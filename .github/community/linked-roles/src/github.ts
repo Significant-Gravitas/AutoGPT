@@ -1,5 +1,5 @@
 import { base64UrlJson, seal, signRs256, unseal } from "./crypto";
-import type { Deps, Env } from "./env";
+import { log, type Deps, type Env } from "./env";
 import { getAppToken, putAppToken } from "./store";
 
 const API = "https://api.github.com";
@@ -36,7 +36,7 @@ function parseUser(body: { id?: unknown; login?: unknown }, status: number, what
 }
 
 // The GitHub App's user sign-in, with PKCE. The token only identifies the
-// member and is dropped after `authenticatedUser`.
+// member, and is revoked once `authenticatedUser` has read who they are.
 export async function exchangeUserCode(
   env: Env,
   deps: Deps,
@@ -69,6 +69,26 @@ export async function authenticatedUser(deps: Deps, userToken: string): Promise<
   const response = await deps.fetch(`${API}/user`, { headers: apiHeaders(userToken) });
   if (!response.ok) throw new GitHubError(response.status, "user read");
   return parseUser(await response.json(), response.status, "user read");
+}
+
+// Best effort: the link doesn't depend on it.
+export async function revokeUserToken(env: Env, deps: Deps, userToken: string): Promise<void> {
+  try {
+    const response = await deps.fetch(`${API}/applications/${env.GITHUB_APP_CLIENT_ID}/token`, {
+      method: "DELETE",
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Basic ${btoa(`${env.GITHUB_APP_CLIENT_ID}:${env.GITHUB_CLIENT_SECRET}`)}`,
+        "Content-Type": "application/json",
+        "User-Agent": USER_AGENT,
+        "X-GitHub-Api-Version": "2022-11-28",
+      },
+      body: JSON.stringify({ access_token: userToken }),
+    });
+    if (!response.ok) log("github_token_revoke_failed", { status: response.status });
+  } catch (error) {
+    log("github_token_revoke_failed", { error: String(error) });
+  }
 }
 
 // Null when the account no longer exists.

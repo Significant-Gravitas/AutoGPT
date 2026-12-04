@@ -9,7 +9,14 @@ import {
   writeRoleConnection,
 } from "./discord";
 import { MINUTE, log, type Deps, type Env } from "./env";
-import { authenticatedUser, countPrs, exchangeUserCode, installationToken, type GitHubUser } from "./github";
+import {
+  authenticatedUser,
+  countPrs,
+  exchangeUserCode,
+  installationToken,
+  revokeUserToken,
+  type GitHubUser,
+} from "./github";
 import {
   bannedPage,
   linkedPage,
@@ -123,7 +130,12 @@ export async function githubCallback(request: Request, env: Env, deps: Deps): Pr
       session.pkceVerifier ?? "",
       `${env.PUBLIC_ORIGIN}/github/callback`,
     );
-    const github = await authenticatedUser(deps, githubToken);
+    let github: GitHubUser;
+    try {
+      github = await authenticatedUser(deps, githubToken);
+    } finally {
+      await revokeUserToken(env, deps, githubToken);
+    }
     const result = await completeLink(
       env,
       deps,
