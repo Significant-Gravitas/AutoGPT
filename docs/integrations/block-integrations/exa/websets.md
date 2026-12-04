@@ -1,7 +1,16 @@
+---
+description: Create, find, inspect and manage Exa Websets, persistent collections of web entities that Exa finds and checks against your criteria.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Websets
 <!-- MANUAL: file_description -->
 Blocks for creating, finding, inspecting and managing Exa websets, persistent collections of web entities that Exa finds and checks against your criteria.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Cancel Webset
 

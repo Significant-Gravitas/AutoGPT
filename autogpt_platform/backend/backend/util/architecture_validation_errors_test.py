@@ -7,6 +7,7 @@ from backend.util.architecture_test import (
     _annotation_names,
     _decorator_name,
     _iter_backend_py_files,
+    _parsed,
 )
 
 # ---------------------------------------------------------------------------
@@ -54,7 +55,7 @@ def test_api_reads_validation_errors_only_through_the_bounded_helper():
         if rel == _VALIDATION_ERROR_HELPER or rel in _NOT_REQUEST_VALIDATION:
             continue
         try:
-            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            tree = _parsed(py)
         except SyntaxError:
             continue
         offenders += [
