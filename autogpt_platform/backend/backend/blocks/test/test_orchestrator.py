@@ -1435,6 +1435,7 @@ async def test_tool_call_model_pin_overrides_exact_and_nested_defaults():
         tool_input={"input_#_a": 42},
     )
     charge.assert_awaited_once()
+    assert charge.await_args is not None
     entry = charge.await_args.args[0]
     assert merge_execution_input(entry.inputs.copy())["input"] == {"a": 42}
 
