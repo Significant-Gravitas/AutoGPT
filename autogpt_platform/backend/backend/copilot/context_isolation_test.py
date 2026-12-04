@@ -1,6 +1,7 @@
 """``get_workspace_manager`` derives the expert scope from the executing
 session placed in the context by the executor — never from arguments."""
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -23,7 +24,18 @@ def db():
     db.resolve_expert_workspace_scope = AsyncMock(
         return_value=WorkspaceScope(expert_id="expert-a", session_ids=["older"])
     )
-    with patch("backend.copilot.context.workspace_db", return_value=db):
+    # The chat's stored row, which the manager reads for its owner and its
+    # organization and team.
+    chats = MagicMock()
+    chats.get_chat_session_metadata = AsyncMock(
+        return_value=SimpleNamespace(
+            user_id="user-1", organization_id=None, team_id=None
+        )
+    )
+    with (
+        patch("backend.copilot.context.workspace_db", return_value=db),
+        patch("backend.copilot.context.chat_db", return_value=chats),
+    ):
         yield db
     set_execution_context(None, None)
 
