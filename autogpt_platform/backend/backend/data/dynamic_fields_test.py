@@ -1,4 +1,4 @@
-from itertools import permutations
+from itertools import chain, permutations
 from typing import Any
 
 import pytest
@@ -16,6 +16,7 @@ from backend.data.dynamic_fields import (
     merge_execution_input,
     parse_execution_output,
 )
+from backend.util.mock import MockObject
 
 
 @pytest.mark.parametrize(
@@ -169,19 +170,28 @@ def test_merge_execution_input_caps_total_list_padding(data: dict[str, Any]):
         merge_execution_input(data)
 
 
-@pytest.mark.parametrize(
-    "pins",
-    [
-        {"v_@_a": 1, "v_#_b": 2},
-        {"v_$_0": 1, "v_#_b": 2},
-        {"v_$_0": 1, "v_@_b": 2},
-        {"v_$_0_@_a": 1, "v_$_00_#_b": 2, "v_$_1_$_0": 3},
-    ],
-)
-def test_mixed_container_kinds_conflict_in_every_order(pins: dict[str, int]):
-    for order in permutations(pins.items()):
-        with pytest.raises(ValueError, match="conflicting container kinds"):
-            merge_execution_input(dict(order))
+@pytest.mark.parametrize("prefix", ["v", "v_#_child"])
+def test_last_pin_sets_the_container_kind_in_every_order(prefix: str):
+    pins = [(prefix + "_@_a", 1), (prefix + "_#_b", 2), (prefix + "_$_1", 3)]
+    for order in chain(permutations(pins, 2), permutations(pins)):
+        result = merge_execution_input(dict(order))["v"]
+        if prefix != "v":
+            result = result["child"]
+        last = order[-1]
+        if last == pins[0]:
+            assert isinstance(result, MockObject)
+            assert vars(result) == {"a": 1}
+        elif last == pins[1]:
+            assert result == {"b": 2}
+        else:
+            assert result == [None, 3]
+
+
+def test_last_pin_sets_the_terminal_value_or_list():
+    pins = [("v_#_a", "text"), ("v_#_a_$_0", "item")]
+    for order in permutations(pins):
+        result = merge_execution_input(dict(order))["v"]
+        assert result == {"a": "text" if order[-1] == pins[0] else ["item"]}
 
 
 @pytest.mark.parametrize(

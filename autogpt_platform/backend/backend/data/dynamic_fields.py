@@ -242,11 +242,12 @@ def parse_dynamic_field(field_name: str) -> tuple[str, list[tuple[str, str]]] | 
     return field_name[:pos], tokens
 
 
-def assert_safe_pin_name(name: str) -> None:
+def assert_safe_pin_name(name: str, *, is_output: bool = False) -> None:
     """
     Raise ValueError if a (possibly flattened) pin name encodes an unsafe
     dynamic path. Called where a pin name is stored so one never persists, and
     a backstop for the use-site guards in `_assign`/`parse_execution_output`.
+    Input pins can allocate list padding. Output selectors read existing slots.
     """
     delim, pos = _next_delim(name)
     if delim is None:
@@ -254,12 +255,14 @@ def assert_safe_pin_name(name: str) -> None:
     tokens = _tokenise_bounded(name[pos:])
     if tokens is None:
         return  # not a valid dynamic path; stored/handled as a raw scalar key
-    padding = _PaddingBudget()
+    padding = None if is_output else _PaddingBudget()
     for d, ident in tokens:
         if d == OBJC_SPLIT and not is_safe_object_attribute(ident):
             raise ValueError(f"unsafe object attribute in pin name {name!r}")
         if d == LIST_SPLIT:
-            padding.spend(_parse_list_index(ident) + 1)
+            index = _parse_list_index(ident)
+            if padding is not None:
+                padding.spend(index + 1)
 
 
 def _next_delim(s: str) -> tuple[str | None, int]:
@@ -420,10 +423,8 @@ def _assign(
     if delim == LIST_SPLIT:
         idx = _parse_list_index(ident)
 
-        if container is None:
+        if not isinstance(container, list):
             container = []
-        elif not isinstance(container, list):
-            container = list(container) if hasattr(container, "__iter__") else []
 
         padding.spend(idx + 1 - len(container))
         while len(container) <= idx:
@@ -433,10 +434,8 @@ def _assign(
 
     # ---------- dict ----------
     if delim == DICT_SPLIT:
-        if container is None:
+        if not isinstance(container, dict):
             container = {}
-        elif not isinstance(container, dict):
-            container = dict(container) if hasattr(container, "items") else {}
         container[ident] = _assign(container.get(ident), rest, value, padding)
         return container
 
@@ -444,10 +443,7 @@ def _assign(
     if delim == OBJC_SPLIT:
         if not is_safe_object_attribute(ident):
             raise ValueError(f"unsafe object attribute {ident!r}")
-        if container is None:
-            container = MockObject()
-        elif not hasattr(container, "__dict__"):
-            # If it's not an object, create a new one
+        if not hasattr(container, "__dict__"):
             container = MockObject()
         setattr(
             container,
@@ -459,33 +455,24 @@ def _assign(
     return value  # unreachable
 
 
-def _parse_input_paths(
-    data: dict[str, Any]
-) -> dict[str, tuple[str, list[tuple[str, str]]]]:
-    """Require dynamic pins to agree on the container at each shared path."""
-    paths = {}
-    kinds: dict[tuple[str | int, ...], str] = {}
-    for key in data:
-        parsed = parse_dynamic_field(key)
-        if parsed is None or not parsed[1]:
-            continue
-        base, tokens = parsed
-        path: tuple[str | int, ...] = (base,)
-        for delim, ident in tokens:
-            if kinds.setdefault(path, delim) != delim:
-                raise ValueError(
-                    f"conflicting container kinds for dynamic pins on {base!r}"
-                )
-            path += (_parse_list_index(ident) if delim == LIST_SPLIT else ident,)
-        paths[key] = parsed
-    return paths
+def apply_input_defaults(
+    data: dict[str, Any], defaults: dict[str, Any]
+) -> dict[str, Any]:
+    """Keep supplied inputs in their original order after all remaining defaults."""
+    result = {key: value for key, value in defaults.items() if key not in data}
+    result.update(data)
+    return result
 
 
 def merge_execution_input(data: dict[str, Any]) -> dict[str, Any]:
     """
     Reconstruct nested objects from a *flattened* dict of key → value.
 
-    Raises ValueError on conflicting container kinds or an unsafe or oversized path.
+    Pins are assigned in input order. A later pin replaces the value at its
+    path, including any incompatible container needed to reach that path.
+    Sibling entries in compatible containers are preserved.
+
+    Raises ValueError on an unsafe or oversized dynamic path.
 
     Args:
         data: Dictionary with potentially flattened dynamic field keys
@@ -496,10 +483,9 @@ def merge_execution_input(data: dict[str, Any]) -> dict[str, Any]:
     merged: dict[str, Any] = {}
     padding = _PaddingBudget()
 
-    paths = _parse_input_paths(data)
     for key, value in data.items():
-        parsed = paths.get(key)
-        if parsed is None:
+        parsed = parse_dynamic_field(key)
+        if parsed is None or not parsed[1]:
             # A plain key, or an invalid one kept as a scalar under the raw name
             merged[key] = value
             continue

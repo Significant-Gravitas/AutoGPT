@@ -12,6 +12,7 @@ from backend.blocks._base import BlockSchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.anysearch.extract import AnySearchExtractBlock
 from backend.blocks.autopilot import AutoPilotBlock
+from backend.blocks.basic import StoreValueBlock
 from backend.blocks.github.issues import GithubCommentBlock
 from backend.blocks.google._drive import GoogleDriveFile
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
@@ -26,7 +27,7 @@ from backend.data.execution import (
     ExecutionTrigger,
     GraphExecutionWithNodes,
 )
-from backend.data.graph import GraphSettings, Node
+from backend.data.graph import GraphSettings, Link, Node
 from backend.data.model import APIKeyCredentials, User
 from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
@@ -347,13 +348,30 @@ def test_merge_execution_input():
     assert items1[0]["value"] == "another_value"  # type: ignore
 
     # Test case 5: Mixed delimiter types in different orders
+    # the last one should replace the type
     data = {
         "mixed_$_0_#_key_@_attr": "value1",  # List -> Dict -> Object
         "mixed_#_key_$_0_@_attr": "value2",  # Dict -> List -> Object
         "mixed_@_attr_$_0_#_key": "value3",  # Object -> List -> Dict
     }
-    with pytest.raises(ValueError, match="conflicting container kinds"):
-        merge_execution_input(data)
+    result = merge_execution_input(data)
+    assert "mixed" in result
+    assert result["mixed"].attr[0]["key"] == "value3"
+
+
+def test_validate_exec_applies_linked_pin_after_all_defaults():
+    link = Link(
+        source_id="source", source_name="output", sink_id="sink", sink_name="input_#_a"
+    )
+    node = Node(
+        id=link.sink_id,
+        block_id=StoreValueBlock().id,
+        input_default={"input_#_a": 0, "input_#_a_$_0": 2},
+        input_links=[link],
+    )
+    data, message = validate_exec(node, {link.sink_name: 42})
+    assert data is not None, message
+    assert data["input"] == {"a": 42}
 
 
 @pytest.mark.asyncio
