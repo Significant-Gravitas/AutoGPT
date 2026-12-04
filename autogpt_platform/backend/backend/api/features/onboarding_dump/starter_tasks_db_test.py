@@ -3,6 +3,7 @@ owned by the Expert its chat is with; with tasks off it is what it was."""
 
 from collections.abc import AsyncIterator
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -32,12 +33,6 @@ async def user_id() -> AsyncIterator[str]:
 def tasks_on(mocker: MockerFixture) -> None:
     for module in (gating, starter):
         mocker.patch.object(module, "tasks_enabled", return_value=True)
-
-
-@pytest.fixture
-def tasks_off(mocker: MockerFixture) -> None:
-    for module in (gating, starter):
-        mocker.patch.object(module, "tasks_enabled", return_value=False)
 
 
 async def _store(user_id: str, rows: list[dict[str, Any]]) -> None:
@@ -127,7 +122,7 @@ async def test_hiding_a_row_and_undoing_it_starts_nothing(user_id: str, tasks_on
 
 
 async def test_with_tasks_off_starting_a_task_is_what_it_was(
-    user_id: str, tasks_off: None, mocker: MockerFixture
+    user_id: str, tasks_off: AsyncMock, mocker: MockerFixture
 ):
     record = mocker.spy(starter_tasks, "start_starter_task")
     await _store(user_id, [INVOICES, NEWSLETTER])
@@ -140,4 +135,5 @@ async def test_with_tasks_off_starting_a_task_is_what_it_was(
         ("open", None, None),
     ]
     assert await expert_tasks.list_expert_tasks(user_id) == []
+    tasks_off.assert_awaited_once_with(user_id)
     record.assert_not_called()
