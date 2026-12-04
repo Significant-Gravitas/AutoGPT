@@ -88,6 +88,19 @@ release builds nothing that wasn't already built and run.
 
 ---
 
+## Before a release reaches a deployment
+
+The downloads are no use on a deployment whose database lacks the
+executor's sign-in app: `autogpt-shim auth` is refused there. Before the
+first platform release that carries the downloads goes to a deployment, and
+after anything that changes the app's definition
+(`backend/api/features/local_executor/oauth_app.py`), an administrator opens
+**Admin › OAuth Apps** on that deployment and checks that the **Local PC
+sign-in** card says **Ready**. If it says **Not registered**, its button
+registers the app, owned by the account that presses it: use one that will
+stay. See
+[OAUTH_FLOW.md → Operator setup](OAUTH_FLOW.md#operator-setup-per-environment).
+
 ## What happens at a release
 
 Nothing has to be done for the executor. Publishing a platform release
