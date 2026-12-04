@@ -2,11 +2,12 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { AccessibilityInfo, AppState, Linking, Platform } from "react-native";
 
-import { saveShowPreviews, showPreviews } from "@/features/push/pushState";
+import { showPreviews } from "@/features/push/pushState";
 import {
   pushStatus,
   registerForPush,
   turnPushOff,
+  updatePreviews,
   type PushStatus,
 } from "@/features/push/registerForPush";
 import { useMountEffect } from "@/lib/useMountEffect";
@@ -14,13 +15,14 @@ import { useMountEffect } from "@/lib/useMountEffect";
 // Read from the phone, never saved with the rest of the cache.
 const PUSH_STATUS_KEY = ["push", "status"] as const;
 const TURN_ON_FAILED = "Couldn't turn on notifications. Try again.";
+const PREVIEWS_FAILED = "Couldn't change previews. Try again.";
 
 export function usePushGroup() {
   const queryClient = useQueryClient();
   const status = useQuery({ queryKey: PUSH_STATUS_KEY, queryFn: pushStatus });
   const [isChanging, setIsChanging] = useState(false);
   const [isShowingPreviews, setIsShowingPreviews] = useState(showPreviews);
-  const [isTurnOnFailed, setIsTurnOnFailed] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useMountEffect(() => {
     // Back from the phone's settings, where the permission may have changed.
@@ -43,26 +45,36 @@ export function usePushGroup() {
     }
   }
 
+  function showError(message: string) {
+    setError(message);
+    // The line is a live region, which only Android reads out.
+    if (Platform.OS === "ios") AccessibilityInfo.announceForAccessibility(message);
+  }
+
   async function setPushOn(isOn: boolean) {
     if (isChanging) return;
-    setIsTurnOnFailed(false);
+    setError(null);
     const next = await change(async () => {
       if (isOn) return registerForPush({ prompt: true });
       await turnPushOff();
       return "off";
     });
-    if (isOn && next === "off") {
-      setIsTurnOnFailed(true);
-      // The line is a live region, which only Android reads out.
-      if (Platform.OS === "ios") AccessibilityInfo.announceForAccessibility(TURN_ON_FAILED);
-    }
+    if (isOn && next === "off") showError(TURN_ON_FAILED);
   }
 
-  function setPreviews(isOn: boolean) {
+  async function setPreviews(isOn: boolean) {
     if (isChanging) return;
-    saveShowPreviews(isOn);
+    setError(null);
     setIsShowingPreviews(isOn);
-    void change(() => registerForPush({ prompt: false }));
+    setIsChanging(true);
+    try {
+      if (!(await updatePreviews(isOn))) {
+        setIsShowingPreviews(!isOn);
+        showError(PREVIEWS_FAILED);
+      }
+    } finally {
+      setIsChanging(false);
+    }
   }
 
   function openSettings() {
@@ -73,7 +85,7 @@ export function usePushGroup() {
     status: status.data ?? null,
     isChanging,
     isShowingPreviews,
-    turnOnError: isTurnOnFailed ? TURN_ON_FAILED : null,
+    error,
     setPushOn,
     setPreviews,
     openSettings,

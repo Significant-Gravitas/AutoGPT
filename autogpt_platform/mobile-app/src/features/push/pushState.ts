@@ -3,6 +3,10 @@ import * as SecureStore from "expo-secure-store";
 const ASKED_KEY = "autogpt.pushAsked";
 const PREVIEWS_KEY = "autogpt.pushPreviews";
 const OFF_KEY = "autogpt.pushOff";
+const REMOVAL_PENDING_KEY = "autogpt.pushRemovalPending";
+
+// Choices the store refused to write, held until the app restarts.
+const unsaved = new Map<string, string>();
 
 export function hasAskedForPush() {
   return read(ASKED_KEY) === "true";
@@ -29,7 +33,18 @@ export function savePushOff(value: boolean) {
   save(OFF_KEY, value);
 }
 
+/** Push was turned off but the server hasn't yet dropped this phone. */
+export function isRemovalPending() {
+  return read(REMOVAL_PENDING_KEY) === "true";
+}
+
+export function saveRemovalPending(value: boolean) {
+  save(REMOVAL_PENDING_KEY, value);
+}
+
 function read(key: string) {
+  const value = unsaved.get(key);
+  if (value !== undefined) return value;
   try {
     return SecureStore.getItem(key);
   } catch {
@@ -40,7 +55,8 @@ function read(key: string) {
 function save(key: string, value: boolean) {
   try {
     SecureStore.setItem(key, String(value));
+    unsaved.delete(key);
   } catch {
-    // A choice that can't be saved holds until the app restarts.
+    unsaved.set(key, String(value));
   }
 }

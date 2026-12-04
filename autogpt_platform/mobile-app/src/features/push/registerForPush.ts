@@ -6,7 +6,14 @@ import { Platform } from "react-native";
 import { registerDevice, removeDevice } from "@/lib/api/push";
 
 import { setUpChannels } from "./pushSetup";
-import { isPushOff, savePushOff, showPreviews } from "./pushState";
+import {
+  isPushOff,
+  isRemovalPending,
+  savePushOff,
+  saveRemovalPending,
+  saveShowPreviews,
+  showPreviews,
+} from "./pushState";
 
 export type PushStatus = "on" | "off" | "denied" | "unavailable";
 
@@ -16,7 +23,16 @@ interface RegisterOptions {
   devicePushToken?: Notifications.DevicePushToken;
 }
 
-let timesTurnedOff = 0;
+// Every request to the server about this phone runs here, one after another,
+// and reads the user's choices only when its turn comes, so the last choice
+// made is the last one the server stores.
+let queue: Promise<unknown> = Promise.resolve();
+
+function inTurn<T>(task: () => Promise<T>) {
+  const run = queue.then(task, task);
+  queue = run.catch(() => undefined);
+  return run;
+}
 
 export async function pushStatus(): Promise<PushStatus> {
   if (!canPush()) return "unavailable";
@@ -30,13 +46,48 @@ export async function pushStatus(): Promise<PushStatus> {
 }
 
 /** Never throws. With `prompt` false it asks nothing and respects the user's switch. */
-export async function registerForPush({
-  prompt,
-  devicePushToken,
-}: RegisterOptions): Promise<PushStatus> {
+export async function registerForPush(options: RegisterOptions): Promise<PushStatus> {
   if (!canPush()) return "unavailable";
-  if (!prompt && isPushOff()) return "off";
-  const turnedOffBefore = timesTurnedOff;
+  return inTurn(() => register(options));
+}
+
+/** Never throws: the switch is saved off even when the server can't be told,
+ * and the removal is tried again on each launch and return to the app. */
+export async function turnPushOff() {
+  savePushOff(true);
+  if (!canPush()) return;
+  saveRemovalPending(true);
+  await inTurn(removeThisPhone);
+}
+
+/** Saves the previews choice and tells the server. Returns false, with the
+ * old choice back in place, when the server could not be told. */
+export async function updatePreviews(isOn: boolean) {
+  if (!canPush()) {
+    saveShowPreviews(isOn);
+    return true;
+  }
+  return inTurn(async () => {
+    const before = showPreviews();
+    saveShowPreviews(isOn);
+    if (isPushOff()) return true;
+    try {
+      const permission = await Notifications.getPermissionsAsync();
+      if (!permission.granted) return true;
+      await sendRegistration();
+      return true;
+    } catch {
+      saveShowPreviews(before);
+      return false;
+    }
+  });
+}
+
+async function register({ prompt, devicePushToken }: RegisterOptions): Promise<PushStatus> {
+  if (!prompt && isPushOff()) {
+    if (isRemovalPending()) await removeThisPhone();
+    return "off";
+  }
   try {
     // Android 13 shows the permission prompt only once a channel exists.
     await setUpChannels();
@@ -47,35 +98,32 @@ export async function registerForPush({
     if (!permission.granted) {
       return permission.status === "denied" ? "denied" : "off";
     }
-    const token = await expoPushToken(devicePushToken);
-    await registerDevice({
-      expo_push_token: token,
-      platform: Platform.OS === "ios" ? "ios" : "android",
-      app_version: Constants.expoConfig?.version ?? null,
-      show_previews: showPreviews(),
-    });
-    // Turned off while this registration was in flight: its removal may have
-    // reached the server first.
-    if (timesTurnedOff !== turnedOffBefore) {
-      await removeDevice(token);
-      return "off";
-    }
+    await sendRegistration(devicePushToken);
   } catch {
     return "off";
   }
-  if (prompt) savePushOff(false);
+  if (prompt) {
+    savePushOff(false);
+    saveRemovalPending(false);
+  }
   return "on";
 }
 
-/** Never throws: the switch is saved off even when the server can't be told. */
-export async function turnPushOff() {
-  timesTurnedOff += 1;
-  savePushOff(true);
-  if (!canPush()) return;
+async function sendRegistration(devicePushToken?: Notifications.DevicePushToken) {
+  await registerDevice({
+    expo_push_token: await expoPushToken(devicePushToken),
+    platform: Platform.OS === "ios" ? "ios" : "android",
+    app_version: Constants.expoConfig?.version ?? null,
+    show_previews: showPreviews(),
+  });
+}
+
+async function removeThisPhone() {
   try {
     await removeDevice(await expoPushToken());
+    saveRemovalPending(false);
   } catch {
-    // The server drops the token once Expo reports it dead.
+    // Still pending: the next launch or return to the app tries again.
   }
 }
 

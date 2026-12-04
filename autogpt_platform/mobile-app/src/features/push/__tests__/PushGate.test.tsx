@@ -8,17 +8,21 @@ import { registerDevice, removeDevice } from "@/lib/api/push";
 import { currentUserID } from "@/lib/auth/nativeSession";
 
 import { PushGate } from "../PushGate";
-import { savePushOff } from "../pushState";
-import { pushStatus, turnPushOff } from "../registerForPush";
+import { isPushOff, savePushOff, saveShowPreviews, showPreviews } from "../pushState";
+import { pushStatus, turnPushOff, updatePreviews } from "../registerForPush";
 
 const SESSION = "0b6f3c1e-5d2a-4c8b-9f1e-2a3b4c5d6e7f";
 const TOKEN = "ExponentPushToken[phone]";
 
 const mockStore = new Map<string, string>();
+let mockStoreFails = false;
 
 jest.mock("expo-secure-store", () => ({
   getItem: (key: string) => mockStore.get(key) ?? null,
-  setItem: (key: string, value: string) => mockStore.set(key, value),
+  setItem: (key: string, value: string) => {
+    if (mockStoreFails) throw new Error("keychain locked");
+    mockStore.set(key, value);
+  },
 }));
 jest.mock("expo-device", () => ({ isDevice: true }));
 jest.mock("expo-constants", () => ({
@@ -82,6 +86,7 @@ const reply = {
 
 beforeEach(() => {
   mockStore.clear();
+  mockStoreFails = false;
   delete androidConfig.googleServicesFile;
   jest.mocked(currentUserID).mockReturnValue("user-1");
   notifications.getPermissionsAsync.mockResolvedValue({
@@ -179,25 +184,98 @@ it("opens a cold-launch tap once when it also reaches the listener", async () =>
   expect(router.push).toHaveBeenCalledTimes(2);
 });
 
-it("takes the phone off the server when push is turned off mid-registration", async () => {
-  let finishRegistering: () => void = () => {};
+function holdNextRegistration() {
+  let finish: () => void = () => {};
   jest.mocked(registerDevice).mockReturnValueOnce(
     new Promise((resolve) => {
-      finishRegistering = () => resolve(undefined);
+      finish = () => resolve(undefined);
     }),
   );
+  return () => finish();
+}
+
+it("takes the phone off the server when push is turned off mid-registration", async () => {
+  const finishRegistering = holdNextRegistration();
   await render(<PushGate />);
   await waitFor(() => expect(registerDevice).toHaveBeenCalledTimes(1));
 
-  await act(async () => turnPushOff());
-  expect(removeDevice).toHaveBeenCalledTimes(1);
-  await act(async () => finishRegistering());
+  let turnedOff: Promise<void> = Promise.resolve();
+  await act(async () => {
+    turnedOff = turnPushOff();
+  });
+  expect(isPushOff()).toBe(true);
+  expect(removeDevice).not.toHaveBeenCalled();
+  await act(async () => {
+    finishRegistering();
+    await turnedOff;
+  });
 
-  await waitFor(() => expect(removeDevice).toHaveBeenCalledTimes(2));
+  expect(removeDevice).toHaveBeenCalledTimes(1);
   expect(removeDevice).toHaveBeenLastCalledWith(TOKEN);
   expect(
-    jest.mocked(removeDevice).mock.invocationCallOrder[1],
+    jest.mocked(removeDevice).mock.invocationCallOrder[0],
   ).toBeGreaterThan(jest.mocked(registerDevice).mock.invocationCallOrder[0]);
+});
+
+it("tries the removal again on return to the app when turning off failed", async () => {
+  savePushOff(true);
+  jest.mocked(removeDevice).mockRejectedValueOnce(new Error("offline"));
+  await act(async () => turnPushOff());
+  expect(removeDevice).toHaveBeenCalledTimes(1);
+
+  await render(<PushGate />);
+  await waitFor(() => expect(removeDevice).toHaveBeenCalledTimes(2));
+  expect(removeDevice).toHaveBeenLastCalledWith(TOKEN);
+
+  await act(async () => foreground());
+  await settle();
+  expect(removeDevice).toHaveBeenCalledTimes(2);
+  expect(registerDevice).not.toHaveBeenCalled();
+});
+
+it("keeps a previews change made while a refresh is in flight", async () => {
+  const finishRegistering = holdNextRegistration();
+  await render(<PushGate />);
+  await waitFor(() => expect(registerDevice).toHaveBeenCalledTimes(1));
+
+  let saved: Promise<boolean> = Promise.resolve(true);
+  await act(async () => {
+    saved = updatePreviews(false);
+  });
+  await act(async () => {
+    finishRegistering();
+    await saved;
+  });
+
+  expect(registerDevice).toHaveBeenCalledTimes(2);
+  expect(registerDevice).toHaveBeenLastCalledWith(
+    expect.objectContaining({ show_previews: false }),
+  );
+  await expect(saved).resolves.toBe(true);
+});
+
+it("puts the previews choice back when the server can't be told", async () => {
+  jest.mocked(registerDevice).mockRejectedValueOnce(new Error("offline"));
+
+  await expect(updatePreviews(false)).resolves.toBe(false);
+
+  expect(showPreviews()).toBe(true);
+});
+
+it("holds choices the phone's store refuses to save", async () => {
+  mockStoreFails = true;
+  saveShowPreviews(false);
+  savePushOff(true);
+
+  expect(showPreviews()).toBe(false);
+  expect(isPushOff()).toBe(true);
+  await render(<PushGate />);
+  await settle();
+  expect(registerDevice).not.toHaveBeenCalled();
+
+  mockStoreFails = false;
+  saveShowPreviews(true);
+  savePushOff(false);
 });
 
 it("hides another account's push while the app is open", async () => {

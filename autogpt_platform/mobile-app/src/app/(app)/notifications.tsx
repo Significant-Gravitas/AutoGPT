@@ -22,21 +22,12 @@ export default function NotificationsScreen() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
 
-  function renderBody() {
+  // The Push group reads only this phone, so it shows whether or not the
+  // account's settings load.
+  function renderAccountSettings() {
     if (preferences && zone !== null) {
       return (
-        <ScrollView
-          contentContainerStyle={[
-            styles.content,
-            { paddingBottom: insets.bottom + spacing.xxl },
-          ]}
-        >
-          {screen.saveError ? (
-            <Text accessibilityLiveRegion="polite" style={styles.error}>
-              {screen.saveError}
-            </Text>
-          ) : null}
-          <PushGroup />
+        <>
           <SettingsGroup
             title="Email"
             note="Billing and account messages are always sent — they are about your account, not a promotion."
@@ -73,7 +64,7 @@ export default function NotificationsScreen() {
               </Pressable>
             ) : null}
           </SettingsGroup>
-        </ScrollView>
+        </>
       );
     }
     if (screen.isLoadError) {
@@ -99,7 +90,20 @@ export default function NotificationsScreen() {
         title="Notifications"
         left={<IconButton icon={ArrowLeft01Icon} label="Back" onPress={screen.goBack} />}
       />
-      {renderBody()}
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: insets.bottom + spacing.xxl },
+        ]}
+      >
+        {screen.saveError ? (
+          <Text accessibilityLiveRegion="polite" style={styles.error}>
+            {screen.saveError}
+          </Text>
+        ) : null}
+        <PushGroup />
+        {renderAccountSettings()}
+      </ScrollView>
     </View>
   );
 }

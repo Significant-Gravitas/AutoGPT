@@ -18,6 +18,10 @@ export function PushGroup() {
     void push.setPushOn(isOn);
   }
 
+  function handlePreviewsChange(isOn: boolean) {
+    void push.setPreviews(isOn);
+  }
+
   function renderRows() {
     if (push.status === "denied") {
       return [
@@ -45,10 +49,10 @@ export function PushGroup() {
         disabled={push.isChanging}
         onValueChange={handlePushChange}
       />,
-      push.turnOnError ? (
+      push.error ? (
         <View key="error" style={styles.row}>
           <Text accessibilityLiveRegion="polite" style={styles.error}>
-            {push.turnOnError}
+            {push.error}
           </Text>
         </View>
       ) : null,
@@ -58,7 +62,7 @@ export function PushGroup() {
         description="Show what a message says on the lock screen."
         value={push.isShowingPreviews}
         disabled={push.isChanging || !isOn}
-        onValueChange={push.setPreviews}
+        onValueChange={handlePreviewsChange}
       />,
     ];
   }

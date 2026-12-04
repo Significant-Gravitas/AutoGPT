@@ -3,8 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { AccessibilityInfo, AppState, Linking } from "react-native";
 
 import NotificationsScreen from "@/app/(app)/notifications";
-import { isPushOff, saveShowPreviews, showPreviews } from "@/features/push/pushState";
-import { pushStatus, registerForPush, turnPushOff } from "@/features/push/registerForPush";
+import { isPushOff, showPreviews } from "@/features/push/pushState";
+import {
+  pushStatus,
+  registerForPush,
+  turnPushOff,
+  updatePreviews,
+} from "@/features/push/registerForPush";
 import {
   getNotificationPreferences,
   getTimezone,
@@ -34,6 +39,7 @@ jest.mock("@/features/push/registerForPush", () => ({
   pushStatus: jest.fn(),
   registerForPush: jest.fn(),
   turnPushOff: jest.fn(async () => undefined),
+  updatePreviews: jest.fn(async () => true),
 }));
 jest.mock("@/features/push/pushState", () => ({
   hasAskedForPush: jest.fn(() => false),
@@ -137,20 +143,46 @@ it("turns push off and removes the phone", async () => {
 
 it("re-registers with previews off when the previews switch is turned off", async () => {
   jest.mocked(pushStatus).mockResolvedValue("on");
-  jest.mocked(registerForPush).mockResolvedValue("on");
   await renderScreen();
   await waitFor(() => expect(previewsSwitch()).toBeChecked());
 
   await fireEvent.press(previewsSwitch());
 
-  await waitFor(() =>
-    expect(previewsSwitch()).not.toBeChecked(),
+  await waitFor(() => expect(previewsSwitch()).not.toBeDisabled());
+  expect(previewsSwitch()).not.toBeChecked();
+  expect(updatePreviews).toHaveBeenCalledWith(false);
+  expect(registerForPush).not.toHaveBeenCalled();
+});
+
+it("puts previews back and keeps push on when the server can't be told", async () => {
+  const announce = jest
+    .spyOn(AccessibilityInfo, "announceForAccessibility")
+    .mockImplementation(() => {});
+  jest.mocked(pushStatus).mockResolvedValue("on");
+  jest.mocked(updatePreviews).mockResolvedValueOnce(false);
+  await renderScreen();
+  await waitFor(() => expect(previewsSwitch()).toBeChecked());
+
+  await fireEvent.press(previewsSwitch());
+
+  expect(await screen.findByText("Couldn't change previews. Try again.")).toBeTruthy();
+  expect(previewsSwitch()).toBeChecked();
+  expect(pushSwitch()).toBeChecked();
+  expect(announce).toHaveBeenCalledWith("Couldn't change previews. Try again.");
+});
+
+it("keeps the Push group when the account's settings don't load", async () => {
+  jest.mocked(pushStatus).mockResolvedValue("on");
+  jest.mocked(getNotificationPreferences).mockRejectedValue(new Error("offline"));
+  await render(
+    <QueryClientProvider client={client}>
+      <NotificationsScreen />
+    </QueryClientProvider>,
   );
-  expect(saveShowPreviews).toHaveBeenCalledWith(false);
-  expect(registerForPush).toHaveBeenCalledWith({ prompt: false });
-  expect(jest.mocked(saveShowPreviews).mock.invocationCallOrder[0]).toBeLessThan(
-    jest.mocked(registerForPush).mock.invocationCallOrder[0],
-  );
+
+  expect(await screen.findByText("Your settings didn't load. Try again.")).toBeTruthy();
+  await waitFor(() => expect(pushSwitch()).toBeChecked());
+  expect(previewsSwitch()).not.toBeDisabled();
 });
 
 it("shows the way to system settings when the phone has notifications denied", async () => {
