@@ -185,7 +185,9 @@ from ..prompting import (
     get_expert_oversight_supplement,
     get_team_building_supplement,
     get_sdk_supplement,
+    get_task_supplement,
 )
+from ..tasks.gating import tasks_enabled
 from ..response_model import (
     StreamBaseResponse,
     StreamCheckpoint,
@@ -2004,6 +2006,7 @@ async def _apply_building_mode_restart(
     message_id: str,
     log_prefix: str,
     provider_supplement: str = "",
+    task_supplement: str = "",
 ) -> StreamStatus:
     """Reconfigure *state* to relaunch the attempt with the guide in the
     system prompt, returning the status event to yield.
@@ -2054,6 +2057,7 @@ async def _apply_building_mode_restart(
         + get_chat_platform_supplement(session.metadata.source_platform)
         + graphiti_supplement
         + auto_mode_supplement
+        + task_supplement
         + building_suffix
         + expert_session_suffix
     )
@@ -5784,6 +5788,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             interactive=not is_unattended_turn(),
         )
         experts_enabled = bool(user_id)
+        # Off (and the prompt and tools as they were) unless tasks are on.
+        tasks_on = await tasks_enabled(user_id)
         delegation_supplement = get_delegation_supplement() if experts_enabled else ""
         oversight_supplement = get_expert_oversight_supplement(
             experts_enabled=experts_enabled, expert_id=session.expert_id
@@ -5794,6 +5800,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         chat_platform_supplement = get_chat_platform_supplement(
             session.metadata.source_platform
         )
+        task_supplement = get_task_supplement(tasks_on)
         # Append the builder-session block (graph id+name + full building
         # guide) AFTER the shared supplements so the system prompt is
         # byte-identical across turns of the same builder session — Claude's
@@ -5822,6 +5829,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             + chat_platform_supplement
             + graphiti_supplement
             + auto_mode_supplement
+            + task_supplement
             + builder_session_suffix
             + expert_session_suffix
         )
@@ -5903,7 +5911,9 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # above; the role split lives in the shared helper.
         disabled_tool_groups.extend(
             expert_tool_disabled_groups(
-                experts_enabled=experts_enabled, expert_id=session.expert_id
+                experts_enabled=experts_enabled,
+                expert_id=session.expert_id,
+                tasks_enabled=tasks_on,
             )
         )
 
@@ -6860,6 +6870,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     team_building_supplement=team_building_supplement,
                     graphiti_supplement=graphiti_supplement,
                     auto_mode_supplement=auto_mode_supplement,
+                    task_supplement=task_supplement,
                     use_e2b=use_e2b,
                     session_id=session_id,
                     message_id=message_id,

@@ -94,6 +94,7 @@ class TestApplyBuildingModeRestart:
         team_building_supplement: str = "",
         local_pc: bool = False,
         auto_mode_supplement: str = "",
+        task_supplement: str = "",
         use_e2b: bool = False,
         expert_id: str | None = None,
         sdk_options: ClaudeAgentOptions | MagicMock | None = None,
@@ -130,6 +131,7 @@ class TestApplyBuildingModeRestart:
             team_building_supplement=team_building_supplement,
             graphiti_supplement="",
             auto_mode_supplement=auto_mode_supplement,
+            task_supplement=task_supplement,
             use_e2b=use_e2b,
             session_id="sess-1",
             message_id="msg-1",
@@ -160,7 +162,7 @@ class TestApplyBuildingModeRestart:
         assert state.warm_context_base is None
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("supplement", ["delegation", "oversight"])
+    @pytest.mark.parametrize("supplement", ["delegation", "oversight", "task"])
     async def test_supplements_survive_the_restart(self, mocker, supplement):
         """The restart rebuilds the system prompt from its own parts.
 

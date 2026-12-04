@@ -766,3 +766,25 @@ class TestSandboxLifetime:
         result = prompting.get_sdk_supplement(use_e2b=True)
         assert "only `~/workspace` carries over" in result
         assert "`<sandbox_status>`" in result
+
+
+class TestTaskNotes:
+    """Task rules ride the system prompt only while tasks are on, so with
+    them off the prompt is the one every user had before."""
+
+    def test_tasks_off_adds_nothing(self):
+        assert prompting.get_task_supplement(False) == ""
+
+    def test_tasks_on_asks_for_a_to_do_list_before_leaving_work_running(self):
+        notes = prompting.get_task_supplement(True)
+
+        assert notes == prompting.TASK_NOTES
+        assert (
+            "If you will keep working after this reply, start a to-do list" in notes
+        )
+
+    def test_the_shared_notes_do_not_carry_the_task_rules(self):
+        assert "keep working after this reply" not in prompting.SHARED_TOOL_NOTES
+
+    def test_task_notes_say_task_never_job(self):
+        assert "job" not in prompting.TASK_NOTES.lower()

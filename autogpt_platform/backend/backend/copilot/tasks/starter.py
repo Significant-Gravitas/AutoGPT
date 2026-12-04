@@ -1,0 +1,114 @@
+"""The fifth signal: a person starts a task on purpose.
+
+Two entry points, for the API and onboarding to call:
+
+- ``start_starter_task``: a starter task picked on Home or in onboarding,
+  already sent to its chat as a message.
+- ``track_chat``: "track this chat" on a chat that is not a task yet.
+
+Both answer None, reading and writing nothing, while tasks are off.
+"""
+
+import logging
+
+from prisma.enums import ExpertTaskOrigin
+
+from backend.copilot.tasks.gating import tasks_enabled
+from backend.copilot.tasks.signals import ask_text, is_typed_by_customer
+from backend.copilot.tasks.start import first_typed_row
+from backend.copilot.tasks.words import TITLE_MAX_CHARS, fallback_title, trim_words
+from backend.data.db_accessors import chat_db, expert_tasks_db
+from backend.data.expert_task_models import ExpertTask, ExpertTaskDraft
+from backend.util.exceptions import NotAuthorizedError
+
+logger = logging.getLogger(__name__)
+
+STARTER_REF = "starter"
+TRACKED_REF_PREFIX = "tracked:"
+# Enough of a chat's end to find what the customer last asked.
+_TRACKED_TAIL_ROWS = 50
+
+
+async def start_starter_task(
+    *,
+    user_id: str,
+    session_id: str,
+    title: str,
+    prompt: str,
+    expert_id: str | None,
+    source: str,
+) -> ExpertTask | None:
+    """Record the starter task a person started in *session_id*.
+
+    Contract:
+    - Call it once the starter's message has been sent to the chat (in
+      onboarding, after ``suggested_tasks.update_suggested_tasks`` sees a row
+      newly become ``sent`` with a ``session_id``). It records the task; it
+      sends nothing and starts no turn.
+    - One per chat: keyed ``(session_id, "starter")``, so calling it again
+      returns the task the first call started.
+    - *title* names the task (the prompt, trimmed, when it is blank);
+      *expert_id* is the Expert doing it, None for Otto; *source* says where
+      it was started (``"onboarding"``, ``"home"``) and is only logged.
+    - Returns None, reading and writing nothing, while tasks are off for the
+      user; None too when the chat or the Expert is not the user's.
+    """
+    if not await tasks_enabled(user_id):
+        return None
+    first = await first_typed_row(session_id, user_id)
+    draft = ExpertTaskDraft(
+        user_id=user_id,
+        session_id=session_id,
+        origin=ExpertTaskOrigin.STARTER,
+        origin_ref=STARTER_REF,
+        title=trim_words(title, TITLE_MAX_CHARS) or fallback_title([], prompt),
+        expert_id=expert_id,
+        start_message_id=first.id if first else None,
+        start_sequence=first.sequence if first else None,
+    )
+    try:
+        task = await expert_tasks_db().create_expert_task(draft)
+    except NotAuthorizedError:
+        logger.warning(f"Starter task refused: chat {session_id[:8]} is not theirs")
+        return None
+    logger.info(f"Starter task {task.id[:8]} started from {source}")
+    return task
+
+
+async def track_chat(
+    *, user_id: str, session_id: str, turn_id: str | None = None
+) -> ExpertTask | None:
+    """Make *session_id* a task because the person asked to track it.
+
+    The chat's open task when it has one; otherwise a new task named after
+    what the customer last asked, kept from the chat's current end on. Asking
+    twice before anything new is said starts one task. None while tasks are
+    off, or when the chat is not the user's.
+    """
+    if not await tasks_enabled(user_id):
+        return None
+    db = expert_tasks_db()
+    open_tasks = await db.list_chat_tasks(session_id, user_id, open_only=True)
+    if open_tasks:
+        return open_tasks[-1]
+    page = await chat_db().get_chat_messages_paginated(
+        session_id, limit=_TRACKED_TAIL_ROWS, user_id=user_id
+    )
+    if page is None:
+        return None
+    rows = page.messages
+    last = max((row.sequence or 0 for row in rows), default=0)
+    start = next((row for row in reversed(rows) if is_typed_by_customer(row)), None)
+    draft = ExpertTaskDraft(
+        user_id=user_id,
+        session_id=session_id,
+        origin=ExpertTaskOrigin.TRACKED,
+        origin_ref=f"{TRACKED_REF_PREFIX}{last}",
+        title=fallback_title([], ask_text(start) if start else page.session.title or ""),
+        expert_id=page.session.expert_id,
+        start_message_id=start.id if start else None,
+        start_sequence=start.sequence if start else None,
+        last_sequence=last,
+        turn_id=turn_id,
+    )
+    return await db.create_expert_task(draft)

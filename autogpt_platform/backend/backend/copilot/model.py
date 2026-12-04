@@ -198,6 +198,7 @@ class ChatSessionMetadata(BaseModel):
     # Set by ``handoff_to_expert`` alongside the delegation fields: a handoff
     # transfers ownership rather than borrowing a teammate, so the receiving
     # expert can tell "this is now mine" from "report back to whoever asked".
+    # ``"otto"`` (``OTTO_HANDOFF_SENDER``) when Otto handed it over.
     handed_off_from_expert_id: str | None = None
 
     # What this session is for, set by the session itself so a teammate can

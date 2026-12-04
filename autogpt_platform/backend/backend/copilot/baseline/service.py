@@ -116,10 +116,12 @@ from backend.copilot.prompting import (
     get_expert_oversight_supplement,
     get_graphiti_supplement,
     get_provider_ceiling_supplement,
+    get_task_supplement,
     get_team_building_supplement,
 )
 from backend.copilot.provider_failure import classify as classify_provider_failure
 from backend.copilot.rate_limit import build_budget_ctx
+from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.response_model import (
     StreamBaseResponse,
     StreamCheckpoint,
@@ -2336,6 +2338,8 @@ async def stream_chat_completion_baseline(
             interactive=not is_unattended_turn(),
         )
         experts_enabled = bool(user_id)
+        # Off (and the prompt and tools as they were) unless tasks are on.
+        tasks_on = await tasks_enabled(user_id)
         delegation_supplement = get_delegation_supplement() if experts_enabled else ""
         oversight_supplement = get_expert_oversight_supplement(
             experts_enabled=experts_enabled, expert_id=session.expert_id
@@ -2346,6 +2350,7 @@ async def stream_chat_completion_baseline(
         chat_platform_supplement = get_chat_platform_supplement(
             session.metadata.source_platform
         )
+        task_supplement = get_task_supplement(tasks_on)
         # Append the builder-session block (graph id+name + full building guide)
         # AFTER the shared supplements so the system prompt is byte-identical
         # across turns of the same builder session — Claude's prompt cache keeps
@@ -2363,6 +2368,7 @@ async def stream_chat_completion_baseline(
             + chat_platform_supplement
             + graphiti_supplement
             + auto_mode_supplement
+            + task_supplement
             + builder_session_suffix
             + expert_session_suffix
         )
@@ -2765,7 +2771,9 @@ async def stream_chat_completion_baseline(
     # above; the role split lives in the shared helper.
     disabled_tool_groups.extend(
         expert_tool_disabled_groups(
-            experts_enabled=experts_enabled, expert_id=session.expert_id
+            experts_enabled=experts_enabled,
+            expert_id=session.expert_id,
+            tasks_enabled=tasks_on,
         )
     )
     # A hire's kickoff turn is a server-sent control message, so nothing on

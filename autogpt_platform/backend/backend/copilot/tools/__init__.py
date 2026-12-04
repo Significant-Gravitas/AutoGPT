@@ -257,7 +257,7 @@ DEFERRED_TOOL_NAMES: frozenset[str] = frozenset(TOOL_REGISTRY) - EAGER_CORE
 # a new group by extending ``ToolGroup`` and registering its members in
 # ``TOOL_GROUPS`` below.
 ToolGroup = Literal[
-    "graphiti", "experts", "expert_admin", "delegation", "expert_resources"
+    "graphiti", "experts", "expert_admin", "delegation", "expert_resources", "handoff"
 ]
 
 TOOL_GROUPS: dict[str, ToolGroup] = {
@@ -271,9 +271,10 @@ TOOL_GROUPS: dict[str, ToolGroup] = {
     # The intake card names the expert it belongs to, so it needs one.
     "expert_onboarding": "experts",
     "confirm_expert_soul_update": "experts",
-    # A handoff transfers a task between experts, so it needs a caller with
-    # an expert identity to hand it off from.
-    "handoff_to_expert": "experts",
+    # A handoff transfers a task to an expert. An expert session always may;
+    # a plain Otto session only while tasks are on, which is how Otto gives
+    # work to an expert so it runs in their chat.
+    "handoff_to_expert": "handoff",
     # Oversight of the team is the user's, exercised in the Otto chat:
     # an expert must not hire its own teammates, and must not read another
     # expert's chats.  The engines disable this group whenever the session
@@ -321,18 +322,21 @@ configure_tools(TOOL_REGISTRY, TOOL_GROUPS)
 
 
 def expert_tool_disabled_groups(
-    *, experts_enabled: bool, expert_id: str | None
+    *, experts_enabled: bool, expert_id: str | None, tasks_enabled: bool = False
 ) -> list[ToolGroup]:
     """Expert-team groups to disable for a turn — shared by both engines.
 
     For unauthenticated turns every team tool is hidden. Otherwise, the
     split follows the session role: an expert session loses the staffing
     tools (``expert_admin``), a plain Otto session loses the
-    expert-session tools (``experts``).
+    expert-session tools (``experts``) and, unless tasks are on for the
+    user, ``handoff``.
     """
     if not experts_enabled:
-        return ["experts", "expert_admin", "delegation", "expert_resources"]
-    return ["expert_admin"] if expert_id else ["experts"]
+        return ["experts", "expert_admin", "delegation", "expert_resources", "handoff"]
+    if expert_id:
+        return ["expert_admin"]
+    return ["experts"] if tasks_enabled else ["experts", "handoff"]
 
 
 # The tools ``autopilot_session_guard`` refuses off an interactive origin:

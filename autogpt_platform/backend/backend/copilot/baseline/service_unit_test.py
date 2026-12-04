@@ -3521,12 +3521,22 @@ class _StopAfterExpertsGate(Exception):
     ``experts_enabled`` — before any LLM call would be attempted."""
 
 
-async def _run_baseline_until_experts_gate(*, user_id: str | None) -> AsyncMock:
+async def _run_baseline_until_experts_gate(
+    *, user_id: str | None, tasks_on: bool = False
+) -> tuple[MagicMock, MagicMock]:
     """Capture expert authorization before the generator can make a provider call."""
     session = ChatSession.new("owner-1", dry_run=False)
     session.title = "already titled"  # skip the async title-generation task
 
     with (
+        patch(
+            "backend.copilot.baseline.service.tasks_enabled",
+            new=AsyncMock(return_value=tasks_on),
+        ),
+        patch(
+            "backend.copilot.baseline.service.get_task_supplement",
+            return_value="",
+        ) as task_mock,
         patch(
             "backend.copilot.baseline.service.build_expert_identity_suffix",
             new=AsyncMock(return_value=""),
@@ -3573,7 +3583,7 @@ async def _run_baseline_until_experts_gate(*, user_id: str | None) -> AsyncMock:
         ):
             pass
 
-    return oversight_mock
+    return oversight_mock, task_mock
 
 
 class _StopAtAttachments(Exception):
@@ -3664,8 +3674,16 @@ class TestBaselineExpertsAuthorization:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("user_id,expected", [(None, False), ("user-1", True)])
     async def test_expert_tools_require_authentication(self, user_id, expected):
-        oversight = await _run_baseline_until_experts_gate(user_id=user_id)
+        oversight, _ = await _run_baseline_until_experts_gate(user_id=user_id)
         oversight.assert_called_once_with(experts_enabled=expected, expert_id=None)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tasks_on", [False, True])
+    async def test_task_rules_are_asked_for_only_while_tasks_are_on(self, tasks_on):
+        _, task_rules = await _run_baseline_until_experts_gate(
+            user_id="user-1", tasks_on=tasks_on
+        )
+        task_rules.assert_called_once_with(tasks_on)
 
 
 class TestBaselineToolExecutorForwardsDisabledGroups:

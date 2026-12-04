@@ -40,6 +40,7 @@ from backend.copilot.sdk.session_waiter import (
     SessionResult,
     run_copilot_turn_via_queue,
 )
+from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.tree import SpawnRequest
 from backend.data.db_accessors import experts_db
 
@@ -67,6 +68,11 @@ logger = logging.getLogger(__name__)
 _OWNERSHIP_TAKEN: frozenset[SessionOutcome] = frozenset(
     {"running", "queued", "queued_for_slot", "completed"}
 )
+
+# Who handed the work over when it was Otto, who has no expert row. Recorded
+# as ``handed_off_from_expert_id`` so the receiving chat reads as handed over
+# (its questions reach Home, the caller cannot poll it) rather than delegated.
+OTTO_HANDOFF_SENDER = "otto"
 
 
 class _HandoffRefused(Exception):
@@ -144,7 +150,14 @@ class HandoffToExpertTool(BaseTool):
         if user_id is None:
             return self._error("Authentication required", session)
         target_id = expert_id.strip()
-        refusal = _request_refusal(target_id, prompt, session.expert_id)
+        refusal = _request_refusal(
+            target_id,
+            prompt,
+            session.expert_id,
+            otto_may_hand_off=(
+                session.expert_id is None and await tasks_enabled(user_id)
+            ),
+        )
         if refusal is not None:
             return self._error(refusal, session)
         try:
@@ -181,7 +194,7 @@ class HandoffToExpertTool(BaseTool):
             expert_id=target.id,
             delegated_by_expert_id=session.expert_id,
             delegated_by_session_id=session.session_id,
-            handed_off_from_expert_id=session.expert_id,
+            handed_off_from_expert_id=session.expert_id or OTTO_HANDOFF_SENDER,
             origin=child_session_origin(session.metadata),
             # Same cap delegation applies: an Ask-first chat cannot hand its
             # work to a thread that runs it unsupervised.
@@ -292,21 +305,24 @@ class HandoffToExpertTool(BaseTool):
 
 
 def _request_refusal(
-    target_id: str, prompt: str, caller_expert_id: str | None
+    target_id: str,
+    prompt: str,
+    caller_expert_id: str | None,
+    *,
+    otto_may_hand_off: bool = False,
 ) -> str | None:
     """Why this handoff can't even be attempted, or ``None`` if it can."""
     if not target_id:
         return "expert_id is required"
     if not prompt.strip():
         return "prompt is required"
-    if caller_expert_id is None:
-        # The ``experts`` tool group already hides and refuses this tool for a
-        # plain Otto session, so this is defence in depth — but the
-        # failure it prevents is silent rather than loud: ``_transfer`` would
-        # persist ``handed_off_from_expert_id`` as JSON null while still
-        # setting ``delegated_by_session_id``, and the Home pending-question
-        # predicate (``copilot/db.py``) reads the first with ``->>``, whose
-        # NULL then fails the ``IS NOT NULL`` re-admit arm. The receiving
+    if caller_expert_id is None and not otto_may_hand_off:
+        # The ``handoff`` tool group already hides and refuses this tool for a
+        # plain Otto session while tasks are off, so this is defence in depth.
+        # With tasks on Otto hands over too, recorded as
+        # ``OTTO_HANDOFF_SENDER``: a null ``handed_off_from_expert_id`` beside
+        # ``delegated_by_session_id`` would fail the Home pending-question
+        # predicate's re-admit arm (``copilot/db.py``) and the receiving
         # expert's question would vanish from Home with nothing logged.
         return (
             "Only an expert can hand a task over. Delegate it with "

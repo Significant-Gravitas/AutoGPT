@@ -1,0 +1,158 @@
+"""Tasks a person starts on purpose: a starter task, a tracked chat."""
+
+from collections.abc import AsyncIterator
+from unittest.mock import MagicMock
+
+import pytest
+import pytest_asyncio
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
+from prisma.models import ChatMessage as PrismaChatMessage
+
+from backend.copilot.tasks import starter
+from backend.data import expert_tasks
+from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def user_id() -> AsyncIterator[str]:
+    async with task_user() as created:
+        yield created
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def other_user_id() -> AsyncIterator[str]:
+    async with task_user() as created:
+        yield created
+
+
+@pytest.fixture
+def tasks_on(mocker):
+    return mocker.patch.object(starter, "tasks_enabled", return_value=True)
+
+
+@pytest.fixture
+def tasks_off(mocker):
+    mocker.patch.object(starter, "tasks_enabled", return_value=False)
+    return mocker.patch.object(starter, "expert_tasks_db")
+
+
+async def _say(session_id: str, sequence: int, role: str, text: str) -> None:
+    await PrismaChatMessage.prisma().create(
+        data={
+            "sessionId": session_id,
+            "role": role,
+            "content": text,
+            "sequence": sequence,
+        }
+    )
+
+
+async def test_a_starter_task_starts_once_for_its_chat(user_id, tasks_on):
+    expert_id = await new_expert(user_id)
+    chat_id = await new_chat(user_id, expert_id)
+    await _say(chat_id, 0, "user", "Find me three venues")
+
+    kwargs = dict(
+        user_id=user_id,
+        session_id=chat_id,
+        title="Find three venues",
+        prompt="Find me three venues",
+        expert_id=expert_id,
+        source="onboarding",
+    )
+    first = await starter.start_starter_task(**kwargs)
+    again = await starter.start_starter_task(**kwargs)
+
+    assert first is not None and again is not None and first.id == again.id
+    assert (first.origin, first.title, first.expert_id, first.start_sequence) == (
+        ExpertTaskOrigin.STARTER,
+        "Find three venues",
+        expert_id,
+        0,
+    )
+
+
+async def test_a_starter_task_without_a_title_is_named_by_its_prompt(
+    user_id, tasks_on
+):
+    chat_id = await new_chat(user_id)
+
+    task = await starter.start_starter_task(
+        user_id=user_id,
+        session_id=chat_id,
+        title="  ",
+        prompt="Summarise my inbox every morning",
+        expert_id=None,
+        source="home",
+    )
+
+    assert task is not None and task.title == "Summarise my inbox every morning"
+
+
+async def test_a_starter_task_in_someone_elses_chat_is_refused(
+    user_id, other_user_id, tasks_on
+):
+    chat_id = await new_chat(other_user_id)
+
+    task = await starter.start_starter_task(
+        user_id=user_id,
+        session_id=chat_id,
+        title="Mine now",
+        prompt="x",
+        expert_id=None,
+        source="home",
+    )
+
+    assert task is None
+    assert await expert_tasks.list_chat_tasks(chat_id, other_user_id) == []
+
+
+async def test_tracking_a_chat_names_the_task_by_its_last_ask(user_id, tasks_on):
+    chat_id = await new_chat(user_id)
+    await _say(chat_id, 0, "user", "Hi")
+    await _say(chat_id, 1, "assistant", "Hello")
+    await _say(chat_id, 2, "user", "Keep an eye on the supplier quotes")
+    await _say(chat_id, 3, "assistant", "Will do")
+
+    task = await starter.track_chat(user_id=user_id, session_id=chat_id)
+    again = await starter.track_chat(user_id=user_id, session_id=chat_id)
+
+    assert task is not None and again is not None and task.id == again.id
+    assert (task.origin, task.status, task.title, task.start_sequence) == (
+        ExpertTaskOrigin.TRACKED,
+        ExpertTaskStatus.WORKING,
+        "Keep an eye on the supplier quotes",
+        2,
+    )
+    assert task.last_sequence == 3
+
+
+async def test_tracking_someone_elses_chat_is_refused(
+    user_id, other_user_id, tasks_on
+):
+    chat_id = await new_chat(other_user_id)
+
+    assert await starter.track_chat(user_id=user_id, session_id=chat_id) is None
+
+
+@pytest.mark.parametrize("call", ["start", "track"])
+async def test_with_tasks_off_nothing_is_read_or_written(user_id, tasks_off, call):
+    chat_id = await new_chat(user_id)
+
+    if call == "start":
+        task = await starter.start_starter_task(
+            user_id=user_id,
+            session_id=chat_id,
+            title="x",
+            prompt="x",
+            expert_id=None,
+            source="home",
+        )
+    else:
+        task = await starter.track_chat(user_id=user_id, session_id=chat_id)
+
+    assert task is None
+    tasks_off.assert_not_called()
+    assert isinstance(tasks_off, MagicMock)

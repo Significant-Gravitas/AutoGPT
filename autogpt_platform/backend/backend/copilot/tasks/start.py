@@ -85,7 +85,7 @@ async def start_handoff_task(
     child = await chat_db().get_chat_session_metadata(child_id)
     if child is None or child.user_id != user_id:
         return None
-    first = await _first_typed_row(child_id, user_id)
+    first = await first_typed_row(child_id, user_id)
     draft = ExpertTaskDraft(
         user_id=user_id,
         session_id=child_id,
@@ -139,7 +139,7 @@ async def _create_as_handed_over(
     from_session_id = metadata.delegated_by_session_id
     if not (from_session_id and metadata.handed_off_from_expert_id):
         return None
-    first = await _first_typed_row(draft.session_id, draft.user_id)
+    first = await first_typed_row(draft.session_id, draft.user_id)
     task = await expert_tasks_db().create_expert_task(
         draft.model_copy(
             update={
@@ -175,7 +175,7 @@ def _works_for_another_chat(session: ChatSessionInfo) -> bool:
     )
 
 
-async def _first_typed_row(session_id: str, user_id: str) -> ChatMessage | None:
+async def first_typed_row(session_id: str, user_id: str) -> ChatMessage | None:
     page = await chat_db().get_chat_messages_paginated(
         session_id,
         limit=_CHILD_FIRST_ROWS,

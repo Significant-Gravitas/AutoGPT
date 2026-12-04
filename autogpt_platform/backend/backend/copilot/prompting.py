@@ -506,6 +506,20 @@ def get_expert_oversight_supplement(
 For "what did <expert> do or say", use `tool:list_expert_chats` then `tool:read_expert_chat`. Transcripts page newest-first; ask only for the window you need. """
 
 
+# Task rules, appended by both engines only while tasks are on for the user
+# (``tasks.gating.tasks_enabled``). Kept out of ``SHARED_TOOL_NOTES`` so a user
+# with tasks off gets the prompt they had before, byte for byte.
+TASK_NOTES = """
+
+### Tasks
+- If you will keep working after this reply, start a to-do list with `TodoWrite` before you reply. """
+
+
+def get_task_supplement(tasks_on: bool) -> str:
+    """The task rules while tasks are on for the user, else nothing."""
+    return TASK_NOTES if tasks_on else ""
+
+
 def get_graphiti_supplement() -> str:
     """Get the memory system instructions to append when Graphiti is enabled.
 
