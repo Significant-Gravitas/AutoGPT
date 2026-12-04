@@ -592,7 +592,7 @@ async def test_add_graph_execution_owner_mode_threads_owner_and_audits(
 ):
     """When ``resolve_execution_credentials_owner`` reports an OWNER-mode grant,
     the run threads the owner id onto the ExecutionContext, passes it into
-    validation, and emits the audit log line â€” no secrets, only ids."""
+    validation, and emits the audit log line — no secrets, only ids."""
     import logging
 
     from backend.data.execution import GraphExecutionWithNodes
@@ -672,7 +672,7 @@ async def test_add_graph_execution_owner_mode_threads_owner_and_audits(
     assert ctx.credentials_owner_id == "owner-9"
     assert ctx.credentials_grant_id == "grant-42"
 
-    # audit line names graph, owner, grant, consumer â€” and leaks no secret
+    # audit line names graph, owner, grant, consumer — and leaks no secret
     audit = [r.message for r in caplog.records if "OWNER-mode credentials" in r.message]
     assert audit, "expected an OWNER-mode audit log line"
     assert "owner-9" in audit[0]
@@ -693,7 +693,7 @@ async def test_add_graph_execution_via_rpc_returns_typed_user(
     Regression test: `add_graph_execution` accesses `user.timezone` on the User
     returned by `get_user_by_id`. This test verifies the downstream code path
     completes without AttributeError when `get_user_by_id` returns a proper typed
-    User model. Note: the mock returns a User directly â€” _get_return deserialization
+    User model. Note: the mock returns a User directly — _get_return deserialization
     is not exercised here; see TestGetReturn in util/service_test.py for that.
     """
     graph_id = "test-graph-id"
@@ -801,7 +801,7 @@ async def test_add_graph_execution_resolves_unique_scope_before_validation_via_r
     mocker: MockerFixture,
 ):
     """In the scheduler/executor process (no direct prisma), the born-tenanted
-    fallback must resolve tenancy through the DB-manager RPC client â€” NOT the
+    fallback must resolve tenancy through the DB-manager RPC client — NOT the
     direct prisma client, which would fail there and silently no-op, leaving
     scheduled executions (the primary leak source) untenanted."""
     mock_graph = mocker.MagicMock()
@@ -1184,7 +1184,7 @@ async def test_add_graph_execution_with_nodes_to_skip(mocker: MockerFixture):
     assert captured_kwargs["execution_context"].workspace_id == "test-workspace-id"
 
     # Regression: org/team must reach the RUNTIME ExecutionContext (not just
-    # the DB row) â€” billing and nested sub-graph runs read org from here.
+    # the DB row) — billing and nested sub-graph runs read org from here.
     assert captured_kwargs["execution_context"].organization_id == "org-1"
     assert captured_kwargs["execution_context"].team_id == "team-1"
 
@@ -1245,7 +1245,7 @@ async def test_add_graph_execution_resume_backfills_org_from_row(mocker: MockerF
         mocker.AsyncMock(return_value=None),
     )
 
-    # Resume must backfill tenancy from the row, never re-resolve a default â€”
+    # Resume must backfill tenancy from the row, never re-resolve a default —
     # re-resolving could re-tenant an existing row under a different org.
     mock_get_default_team = mocker.patch(
         "backend.api.features.orgs.db.get_user_default_team",
@@ -1564,7 +1564,7 @@ def test_credential_error_markers_cover_all_raise_sites():
 
 
 def test_credential_error_marker_matching_is_case_insensitive():
-    """The matcher lowercases inputs before comparing â€” ensure that
+    """The matcher lowercases inputs before comparing — ensure that
     stays true for each marker so log-normalised copies still match."""
     assert is_credential_validation_error_message(CRED_ERR_REQUIRED.upper())
     assert is_credential_validation_error_message(CRED_ERR_REQUIRED.lower())
@@ -1578,7 +1578,7 @@ def test_credential_error_marker_matching_is_case_insensitive():
 
 def test_non_credential_errors_are_not_matched():
     """Unrelated graph validation errors must not hit the credential
-    branch â€” otherwise the copilot would hide structural errors behind
+    branch — otherwise the copilot would hide structural errors behind
     the credential setup card."""
     assert not is_credential_validation_error_message("")
     assert not is_credential_validation_error_message(
@@ -1685,7 +1685,7 @@ async def test_validate_node_input_credentials_auto_creds_missing(
             "config": {"provider": "google", "type": "oauth2"},
         }
     }
-    # The auto-credentials validator respects optional fields â€” mark the
+    # The auto-credentials validator respects optional fields — mark the
     # spreadsheet field as required so the missing-cred error is recorded.
     mock_block.input_schema.get_required_fields.return_value = ["spreadsheet"]
     mock_node.block = mock_block
@@ -1801,7 +1801,7 @@ async def test_validate_node_input_credentials_auto_creds_optional_missing(
     mocker: MockerFixture,
 ):
     """When a node marks credentials optional and the auto-credential is
-    missing, validation should not record an error â€” the node is simply
+    missing, validation should not record an error — the node is simply
     marked for skip or runs without credentials."""
     from backend.executor.utils import _validate_node_input_credentials
 
@@ -1843,7 +1843,7 @@ async def test_validate_node_input_credentials_auto_creds_optional_missing(
         nodes_input_masks=None,
     )
 
-    # Optional auto-credential that's missing must NOT error â€” instead the
+    # Optional auto-credential that's missing must NOT error — instead the
     # node lands in nodes_to_skip so the executor doesn't try to run it.
     assert mock_node.id not in errors
     assert mock_node.id in nodes_to_skip
@@ -1854,7 +1854,7 @@ async def test_validate_node_input_credentials_auto_creds_uses_marker_prefix(
     mocker: MockerFixture,
 ):
     """Auto-credential errors must use ``CRED_ERR_*`` prefixes so the copilot
-    credential-race fallback recognises them â€” otherwise dry runs fail
+    credential-race fallback recognises them — otherwise dry runs fail
     before the user gets a chance to re-auth."""
     from backend.executor.utils import (
         _validate_node_input_credentials,
@@ -1864,7 +1864,7 @@ async def test_validate_node_input_credentials_auto_creds_uses_marker_prefix(
     mock_node = mocker.MagicMock()
     mock_node.id = "node-missing-auto-creds-key"
     mock_node.credentials_optional = False
-    # Missing _credentials_id entirely â€” e.g. after a fork.
+    # Missing _credentials_id entirely — e.g. after a fork.
     mock_node.input_default = {
         "spreadsheet": {
             "id": "file-123",
@@ -1901,7 +1901,7 @@ async def test_validate_node_input_credentials_auto_creds_uses_marker_prefix(
 async def test_validate_node_input_credentials_auto_creds_empty_string_id(
     mocker: MockerFixture,
 ):
-    """A ``_credentials_id`` set to an empty string is a corrupted state â€”
+    """A ``_credentials_id`` set to an empty string is a corrupted state —
     the validator must treat it like a missing credential, not silently
     pass. Without this guard, ``if cred_id and isinstance(cred_id, str)``
     evaluated to False and the node ran with no credentials injected."""
@@ -1993,7 +1993,7 @@ async def test_validate_node_input_credentials_auto_creds_optional_none_value_sk
     """Sentry HIGH regression: if input_default[field_name] is explicitly
     ``None`` (e.g. cleared by ``stripped_for_export`` on fork) and the field is
     optional, the validator previously silently skipped the whole
-    auto-credentials block â€” ``has_missing_credentials`` never flipped
+    auto-credentials block — ``has_missing_credentials`` never flipped
     true and the node never landed in ``nodes_to_skip``. Then
     ``_acquire_auto_credentials`` would hit ``field_data is None`` at
     runtime and raise ``ValueError`` instead of cleanly skipping.
@@ -2043,7 +2043,7 @@ async def test_validate_node_input_credentials_field_level_optional_none_value_s
     ``credentials_optional=False`` (the default) whose auto-credential field
     is optional on its own: annotated ``Optional[GoogleDriveFile]``, see
     ``_is_optional_picker``. The POST-LOOP guard used ``is_creds_optional``
-    (the node-level flag) only â€” so the node silently passed validation
+    (the node-level flag) only — so the node silently passed validation
     and crashed at runtime inside ``_acquire_auto_credentials`` with
     ``ValueError('No file selected')``.
 
@@ -2054,7 +2054,7 @@ async def test_validate_node_input_credentials_field_level_optional_none_value_s
 
     mock_node = mocker.MagicMock()
     mock_node.id = "node-field-optional-cleared"
-    # Node-level flag is False (the common case) â€” the field is only
+    # Node-level flag is False (the common case) — the field is only
     # field-level optional because it's absent from required_fields.
     mock_node.credentials_optional = False
     mock_node.input_default = {"spreadsheet": None}
@@ -2095,7 +2095,7 @@ async def test_validate_node_input_credentials_auto_creds_required_none_value_er
     ``input_default[field_name]`` is explicitly ``None`` and the field is
     required, the validator must surface a
     ``CRED_ERR_NOT_AVAILABLE_PREFIX`` error so the dry-run gate fires
-    before we enter `run()` â€” rather than silently letting the node pass
+    before we enter `run()` — rather than silently letting the node pass
     validation and crashing inside `_acquire_auto_credentials`."""
     from backend.executor.utils import (
         _validate_node_input_credentials,
@@ -2411,13 +2411,13 @@ async def test_add_graph_execution_paywall_blocks_paywalled_user(
 async def test_add_graph_execution_bypass_paywall_skips_check(
     mocker: MockerFixture,
 ):
-    """``bypass_paywall=True`` skips the paywall gate entirely â€” admin
+    """``bypass_paywall=True`` skips the paywall gate entirely — admin
     requeue paths must succeed even when the original user is NO_TIER."""
     paywall_mock = mocker.patch(
         "backend.executor.utils.require_entitlement",
         new=mocker.AsyncMock(side_effect=AssertionError("gate must not run")),
     )
-    # Stub everything downstream â€” we only care that the gate didn't fire.
+    # Stub everything downstream — we only care that the gate didn't fire.
     mocker.patch("backend.executor.utils.prisma").is_connected.return_value = True
     mocker.patch("backend.executor.utils.user_db")
     mocker.patch("backend.executor.utils.graph_db")
@@ -3722,7 +3722,7 @@ async def test_add_graph_execution_explicit_team_id_preserved_when_org_absent(
     mocker: MockerFixture,
 ):
     """An explicit team_id with no org must NOT be clobbered by the default-
-    team lookup â€” the fallback only fires when BOTH fields are unset."""
+    team lookup — the fallback only fires when BOTH fields are unset."""
     mock_edb, mock_resolve_scope = _mock_add_graph_execution_create_path(
         mocker, org_id="fallback-org", team_id="fallback-team"
     )
@@ -4605,10 +4605,10 @@ async def test_non_admin_requeue_keeps_silent_skip_when_cas_fails(
         mocker, expert_id=None, organization_id="org-1", team_id="team-1"
     )
     execution_store.update_graph_execution_stats = mocker.AsyncMock(return_value=None)
-    # Avoid the real paywall client (retries forever without a local service).
+    # Avoid the real entitlement client (retries forever without a local service).
     mocker.patch(
-        "backend.executor.utils.is_user_paywalled",
-        new=mocker.AsyncMock(return_value=False),
+        "backend.executor.utils.require_entitlement",
+        new=mocker.AsyncMock(return_value=None),
     )
 
     await add_graph_execution(
