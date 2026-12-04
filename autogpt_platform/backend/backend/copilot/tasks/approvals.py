@@ -117,9 +117,7 @@ def approval_group_key(task_id: str, link: ExpertTaskLink) -> str:
     """Approvals that share this key are one card on Home: the same task, the
     same subject (else the same tool) and the same park turn. A card parked in
     a later turn has another key, so it never joins an older group."""
-    subject = (
-        _text(link.data.get("subject_key")) or _text(link.data.get("tool")) or "-"
-    )
+    subject = _text(link.data.get("subject_key")) or _text(link.data.get("tool")) or "-"
     turn = _text(link.data.get("turn")) or f"link:{link.id}"
     return f"{task_id}|{subject}|{turn}"
 

@@ -565,7 +565,6 @@ def _wake_message(waiting: int, task_title: str | None = None) -> str:
     return f'Answers came in for the task "{task_title}". {line}'
 
 
-
 async def _waiting(user_id: str, session_id: str) -> int:
     """The chat's held calls still waiting for an answer."""
     try:

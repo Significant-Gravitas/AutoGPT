@@ -41,9 +41,7 @@ async def _title(
 ) -> str | None:
     db = expert_tasks_db()
     for review_id, tool_call_id in answered:
-        task = await db.find_task_by_link(
-            user_id, "approval", review_id, tool_call_id
-        )
+        task = await db.find_task_by_link(user_id, "approval", review_id, tool_call_id)
         if task is not None and task.session_id == session_id:
             return task.title
     open_tasks = await db.list_chat_tasks(session_id, user_id, open_only=True)

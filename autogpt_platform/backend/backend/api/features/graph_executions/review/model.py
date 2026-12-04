@@ -256,6 +256,10 @@ class ReviewRequest(BaseModel):
         False,
         description="Set by a chat's own queue, which can continue: no turn starts while other cards in the chat still wait",
     )
+    surface: Literal["home", "chat", "email"] | None = Field(
+        None,
+        description="Where the answer was given, for analytics only",
+    )
 
     @field_validator("reviews", mode="before")
     @classmethod

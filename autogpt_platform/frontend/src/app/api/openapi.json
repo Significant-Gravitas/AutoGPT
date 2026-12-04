@@ -36582,6 +36582,14 @@
             "title": "Wait For Other Cards",
             "description": "Set by a chat's own queue, which can continue: no turn starts while other cards in the chat still wait",
             "default": false
+          },
+          "surface": {
+            "anyOf": [
+              { "type": "string", "enum": ["home", "chat", "email"] },
+              { "type": "null" }
+            ],
+            "title": "Surface",
+            "description": "Where the answer was given, for analytics only"
           }
         },
         "type": "object",

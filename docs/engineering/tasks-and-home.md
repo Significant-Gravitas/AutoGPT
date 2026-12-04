@@ -138,3 +138,36 @@ time. Levels 2 and 3 are seams in `keeper.py` that change nothing yet.
 An expert reset cancels the open tasks of the chats it archives
 (`reset._cancel_tasks`, best effort, tasks on only); the keeper also cancels a
 task whose chat is archived.
+
+## Approvals
+
+Each approval card a turn parks is tied to the chat's open task by the keeper
+after the turn (nothing changes on the turn's own path). The link records the
+card's subject, its headline and the turn it was parked in, so Home can show
+the approvals of one kind from one park as one card
+(`tasks/approvals.py::approval_group_key`: same task, same subject, same park
+turn). A card parked in a later turn never joins an older group.
+
+- **What the answers came to.** An answered card's result row now says whether
+  the approved call worked (`metadata.held_call.succeeded`), since a tool's
+  error is still an approved run. Level 1 counts each answer: sent, not sent
+  (declined), failed, or can't confirm (the result was lost). A card shows the
+  counts as one line (`result_line`): "8 sent, 2 not sent", "9 sent, 1
+  failed".
+- **Statuses.** A declined action is never retried: its result row tells the
+  expert so. A failed action makes the task Stuck, never Done. A lost result
+  waits on the person: "Can't confirm 1. Please check." An approval that
+  expired ran nothing; the task waits on the new card the expert proposes. An
+  open question comes first: answered approvals wait behind it. An archived
+  chat (an expert reset) cancels the task.
+- **The wake line.** With tasks on, the row that wakes the expert after an
+  answer names the task: `Answers came in for the task "<title>".` followed by
+  the line it always had. With tasks off it is unchanged.
+- **One request, many answers.** `POST /api/review/action` already answers
+  many cards of one chat at once, each approved or declined, and wakes once.
+  It now takes an optional `surface` (`home`, `chat` or `email`), for
+  analytics only.
+- **Two answers at once.** An answer is written only while its card still
+  waits, so when the chat and Home answer the same card together exactly one
+  lands. The same answer twice reads as one; a different one is refused, and
+  the page that lost shows "Answered elsewhere".

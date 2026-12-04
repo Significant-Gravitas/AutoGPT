@@ -16,7 +16,10 @@ from prisma.models import (
     LibraryAgent,
     PendingHumanReview,
 )
-from prisma.types import PendingHumanReviewUpdateInput, PendingHumanReviewWhereInput
+from prisma.types import (
+    PendingHumanReviewUpdateManyMutationInput,
+    PendingHumanReviewWhereInput,
+)
 from pydantic import BaseModel, ValidationError
 
 from backend.api.features.graph_executions.review.model import (
@@ -853,7 +856,7 @@ async def process_all_reviews_for_execution(
         if has_data_changes and not review.editable:
             raise ValueError(f"Review {review.nodeExecId} is not editable")
 
-        update_data: PendingHumanReviewUpdateInput = {
+        update_data: PendingHumanReviewUpdateManyMutationInput = {
             "status": new_status,
             "reviewMessage": message,
             "wasEdited": has_data_changes,
@@ -863,11 +866,9 @@ async def process_all_reviews_for_execution(
         if has_data_changes:
             update_data["payload"] = SafeJson(reviewed_data)
 
-        task = PendingHumanReview.prisma().update(
-            where={"nodeExecId": review.nodeExecId},
-            data=update_data,
+        update_tasks.append(
+            _answer_if_waiting(review.nodeExecId, update_data, new_status)
         )
-        update_tasks.append(task)
 
     # Execute all updates in parallel and get updated reviews
     updated_reviews = await asyncio.gather(*update_tasks) if update_tasks else []
@@ -903,6 +904,30 @@ async def process_all_reviews_for_execution(
         )
 
     return result
+
+
+async def _answer_if_waiting(
+    node_exec_id: str,
+    data: PendingHumanReviewUpdateManyMutationInput,
+    status: ReviewStatus,
+) -> PendingHumanReview | None:
+    """Write an answer only while the card still waits. When a concurrent
+    answer landed between the read and this write, that one stands: the same
+    decision reads as this one's, and a different one is refused, so two
+    answers racing never both land."""
+    written = await PendingHumanReview.prisma().update_many(
+        where={"nodeExecId": node_exec_id, "status": ReviewStatus.WAITING},
+        data=data,
+    )
+    row = await PendingHumanReview.prisma().find_unique(
+        where={"nodeExecId": node_exec_id}
+    )
+    if written == 0 and (row is None or row.status != status):
+        raise ValueError(
+            f"Review {node_exec_id} was already processed with status "
+            f"{row.status if row else 'and is gone'}, cannot change to {status}"
+        )
+    return row
 
 
 async def update_review_processed_status(node_exec_id: str, processed: bool) -> None:
