@@ -20,6 +20,8 @@ test("Edit workflow on a library card opens the workflow's active version in the
     graph_version: 3,
     name: "Morning digest",
     can_access_graph: true,
+    organization_id: "org-1",
+    team_id: null,
   };
   const page = { total_pages: 1, current_page: 1 };
   server.use(
@@ -48,5 +50,9 @@ test("Edit workflow on a library card opens the workflow's active version in the
   const link = await screen.findByTestId(
     "library-agent-card-open-in-builder-link",
   );
-  expect(link.getAttribute("href")).toBe("/build?flowID=graph-1");
+  // No version, so the builder opens the active one, in the workflow's
+  // organization.
+  expect(link.getAttribute("href")).toBe(
+    "/build?flowID=graph-1&organizationId=org-1&teamId=__org_home__",
+  );
 });
