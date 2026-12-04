@@ -155,7 +155,9 @@ async def test_skill_batch_rechecks_quota_before_each_package(
     ] == ["/skills/skill-0/SKILL.md"] + (
         ["/skills/skill-2/SKILL.md"] if final_limit > 1 else []
     )
-    invalidate.assert_awaited_once_with("owner", None)
+    invalidate.assert_awaited_once_with(
+        "owner", None, organization_id="owner-personal-org"
+    )
 
 
 @pytest.mark.asyncio
@@ -179,4 +181,6 @@ async def test_package_publication_still_invalidates_on_success_or_uncertainty(
         expected = skills.StoredSkill if outcome == "stored" else RuntimeError
         assert all(isinstance(result, expected) for result in results)
 
-    invalidate.assert_awaited_once_with("owner", None)
+    invalidate.assert_awaited_once_with(
+        "owner", None, organization_id="owner-personal-org"
+    )

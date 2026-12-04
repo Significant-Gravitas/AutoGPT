@@ -63,10 +63,10 @@ def _no_redis_markers(monkeypatch):
     changed: set[str] = set()
     seen: dict[str, str] = {}
 
-    async def remember(user_id, expert_id, names):
+    async def remember(user_id, expert_id, names, *, organization_id=None):
         changed.update(names)
 
-    async def consume(user_id, expert_id):
+    async def consume(user_id, expert_id, *, organization_id=None):
         names = list(changed)
         changed.clear()
         return names

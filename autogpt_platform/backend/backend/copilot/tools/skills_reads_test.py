@@ -9,6 +9,7 @@ import pytest
 
 from backend.copilot.learning import retrieval
 from backend.copilot.tools import skills
+from backend.data.skill_scope import SkillRegistryScope
 from backend.util.testing import Rendezvous
 
 
@@ -44,6 +45,14 @@ async def test_a_turn_reads_updates_and_versions_together_after_listing(
     monkeypatch.setattr(skills, "_consume_updated", queued)
     monkeypatch.setattr(fake_learning_store, "list_heads", heads)
     monkeypatch.setattr(skills, "read_seen_index_revision", seen)
+    # The expert's skills live in the organization it is saved in.
+    monkeypatch.setattr(
+        fake_learning_store,
+        "resolve_skill_registry_scope",
+        AsyncMock(
+            return_value=SkillRegistryScope(organization_id="org-1", team_id="t")
+        ),
+    )
     defaults = skills.render_skills_index(skills.get_default_skills_for_index())
 
     notice = await skills.build_skills_update_notice(
@@ -52,10 +61,10 @@ async def test_a_turn_reads_updates_and_versions_together_after_listing(
 
     assert "New skills: mine." in notice
     assert "stopped" not in notice
-    owned.assert_awaited_once_with("user-1", "expert-1", None)
-    paused.assert_awaited_once_with("user-1", "expert-1")
-    queued.assert_awaited_once_with("user-1", "expert-1")
-    heads.assert_awaited_once_with("user-1", "expert-1")
+    owned.assert_awaited_once_with("user-1", "expert-1", None, organization_id="org-1")
+    paused.assert_awaited_once_with("user-1", "expert-1", organization_id="org-1")
+    queued.assert_awaited_once_with("user-1", "expert-1", organization_id="org-1")
+    heads.assert_awaited_once_with("user-1", "org:org-1:expert-1")
     seen.assert_awaited_once_with("chat-1")
 
 

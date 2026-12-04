@@ -534,10 +534,10 @@ async def test_a_copy_that_cannot_take_a_version_is_not_tried_again_for_it():
     v2 = _package("cold-email", "v2", "# Cold v2\n")
     noted: dict[str, str] = {}
 
-    async def read(user_id, expert_id):
+    async def read(user_id, expert_id, *, organization_id=None):
         return dict(noted)
 
-    async def write(user_id, expert_id, entries):
+    async def write(user_id, expert_id, entries, *, organization_id=None):
         noted.update(entries)
 
     with (
@@ -566,10 +566,10 @@ async def test_a_newer_publish_retries_a_copy_in_backoff_at_once():
     # The copy could not take v2 on an earlier turn; v3 has since been published.
     noted = {"cold-email": v2.version_id}
 
-    async def read(user_id, expert_id):
+    async def read(user_id, expert_id, *, organization_id=None):
         return dict(noted)
 
-    async def write(user_id, expert_id, entries):
+    async def write(user_id, expert_id, entries, *, organization_id=None):
         noted.update(entries)
 
     with (
