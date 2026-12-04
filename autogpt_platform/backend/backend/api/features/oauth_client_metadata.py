@@ -15,7 +15,7 @@ import asyncio
 import logging
 import re
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from fastapi import HTTPException, status
 from prisma.enums import APIKeyPermission
@@ -112,7 +112,9 @@ def is_metadata_document_client_id(client_id: str) -> bool:
         host = parts.hostname
     except ValueError:
         return False
-    segments = parts.path.split("/")
+    # The fetch decodes %2e and then resolves dot segments, so they're
+    # read as it reads them: otherwise the URL fetched isn't the ID.
+    segments = [unquote(segment) for segment in parts.path.split("/")]
     return (
         parts.scheme == "https"
         and bool(host)
@@ -238,7 +240,9 @@ async def _fetch(client_id: str) -> tuple[ClientMetadataDocument, int]:
         trusted_origins=[],
         raise_for_status=False,
         retry_max_attempts=1,
-        max_response_bytes=MAX_DOCUMENT_BYTES,
+        # Above the cut below, so a long body is cut rather than refused
+        # and an error page of any length still shows its status.
+        max_response_bytes=MAX_DOCUMENT_BYTES + 1,
     )
     try:
         # Requests' own timeout starts after it has looked the host up, so this
@@ -249,6 +253,7 @@ async def _fetch(client_id: str) -> tuple[ClientMetadataDocument, int]:
                 allow_redirects=False,
                 timeout=FETCH_TIMEOUT_SECONDS,
                 headers={"Accept": "application/json"},
+                max_body_bytes=MAX_DOCUMENT_BYTES,
             )
     except UnresolvableHostError as e:
         # A name that doesn't resolve is the host's failure, like a timeout.
@@ -265,14 +270,20 @@ async def _fetch(client_id: str) -> tuple[ClientMetadataDocument, int]:
             "the client's metadata document couldn't be reached"
         ) from e
     # A timeout or a rate limit is the host being unavailable too, not a
-    # refusal that every user of the client would then share.
-    if response.status >= 500 or response.status in (408, 429):
+    # refusal that every user of the client would then share. So is a 401 or
+    # 403, which is more often a firewall turning this server's address away
+    # than the client withdrawing its document.
+    if response.status >= 500 or response.status in (401, 403, 408, 429):
         raise DocumentUnreachable(
             f"the client's metadata document answered HTTP {response.status}"
         )
     if response.status != 200:
         raise ClientMetadataError(
             f"the client's metadata document answered HTTP {response.status}"
+        )
+    if len(response.content) > MAX_DOCUMENT_BYTES:
+        raise ClientMetadataError(
+            f"the client's metadata document is larger than {MAX_DOCUMENT_BYTES} bytes"
         )
     try:
         document = ClientMetadataDocument.model_validate_json(response.content)

@@ -64,6 +64,9 @@ async def test_a_document_on_a_private_address_is_never_fetched(client_id: str):
         (503, None, True),
         (429, None, True),
         (408, None, True),
+        # Often a firewall turning this server's address away.
+        (401, None, True),
+        (403, None, True),
         (200, TimeoutError(), True),
         (200, UnresolvableHostError("Unable to resolve IP address"), True),
         (404, None, False),
@@ -103,6 +106,41 @@ async def test_the_fetch_trusts_no_host_and_follows_no_redirect(
 
     assert fake.built["trusted_origins"] == []
     assert fake.calls[0][1]["allow_redirects"] is False
+    # A long body is cut, not refused, so an error page still shows its status.
+    assert (
+        fake.calls[0][1]["max_body_bytes"] == oauth_client_metadata.MAX_DOCUMENT_BYTES
+    )
+    assert fake.built["max_response_bytes"] > oauth_client_metadata.MAX_DOCUMENT_BYTES
+
+
+@pytest.mark.asyncio
+async def test_a_long_error_page_still_shows_the_host_is_down(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A maintenance page over the size limit is cut, and its 503 still lets
+    a stored copy stand in."""
+    page = b"x" * (oauth_client_metadata.MAX_DOCUMENT_BYTES + 1)
+    monkeypatch.setattr(
+        oauth_client_metadata, "Requests", _FakeRequests(_response(503, page))
+    )
+
+    with pytest.raises(DocumentUnreachable):
+        await oauth_client_metadata._fetch(CLIENT_ID)
+
+
+@pytest.mark.asyncio
+async def test_a_document_over_the_size_limit_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    body = b"x" * (oauth_client_metadata.MAX_DOCUMENT_BYTES + 1)
+    monkeypatch.setattr(
+        oauth_client_metadata, "Requests", _FakeRequests(_response(200, body))
+    )
+
+    with pytest.raises(ClientMetadataError, match="larger than") as error:
+        await oauth_client_metadata._fetch(CLIENT_ID)
+
+    assert not isinstance(error.value, DocumentUnreachable)
 
 
 @pytest.mark.asyncio

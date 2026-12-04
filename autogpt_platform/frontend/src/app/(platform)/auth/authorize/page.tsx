@@ -54,6 +54,9 @@ export default function AuthorizePage() {
         refetchOnMount: false,
         refetchOnWindowFocus: false,
         refetchOnReconnect: false,
+        // Each attempt can count against the user's new-client limit, and a
+        // 429 or 503 already says to try again shortly.
+        retry: false,
       },
     },
   );

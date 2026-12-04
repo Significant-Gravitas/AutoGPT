@@ -1,6 +1,7 @@
 """How long a client's metadata document, or its refusal, stands before the
 document is fetched again: markers in Redis, keyed by a hash of the client ID.
-When Redis can't answer, the document is fetched again."""
+When Redis can't answer within its time, connecting included, the document
+is fetched again."""
 
 import asyncio
 import hashlib
@@ -17,12 +18,9 @@ REDIS_TIMEOUT_SECONDS = 2
 async def still_fresh(client_id: str) -> bool:
     """Whether the stored copy of the document is recent enough to use."""
     try:
-        redis = await get_redis_async()
-        return bool(
-            await asyncio.wait_for(
-                redis.exists(_key("fresh", client_id)), timeout=REDIS_TIMEOUT_SECONDS
-            )
-        )
+        async with asyncio.timeout(REDIS_TIMEOUT_SECONDS):
+            redis = await get_redis_async()
+            return bool(await redis.exists(_key("fresh", client_id)))
     except Exception as e:
         logger.warning(f"Couldn't read a client metadata document's freshness: {e}")
         return False
@@ -36,10 +34,9 @@ async def recent_refusal(client_id: str) -> Optional[str]:
     """Why the document was refused within the last few minutes, if it was,
     so it isn't fetched again for each request until then."""
     try:
-        redis = await get_redis_async()
-        reason = await asyncio.wait_for(
-            redis.get(_key("refused", client_id)), timeout=REDIS_TIMEOUT_SECONDS
-        )
+        async with asyncio.timeout(REDIS_TIMEOUT_SECONDS):
+            redis = await get_redis_async()
+            reason = await redis.get(_key("refused", client_id))
     except Exception as e:
         logger.warning(f"Couldn't read a client metadata document's refusal: {e}")
         return None
@@ -57,9 +54,8 @@ def _key(kind: str, client_id: str) -> str:
 
 async def _set(key: str, value: str, seconds: int) -> None:
     try:
-        redis = await get_redis_async()
-        await asyncio.wait_for(
-            redis.set(key, value, ex=seconds), timeout=REDIS_TIMEOUT_SECONDS
-        )
+        async with asyncio.timeout(REDIS_TIMEOUT_SECONDS):
+            redis = await get_redis_async()
+            await redis.set(key, value, ex=seconds)
     except Exception as e:
         logger.warning(f"Couldn't record a client metadata document's state: {e}")

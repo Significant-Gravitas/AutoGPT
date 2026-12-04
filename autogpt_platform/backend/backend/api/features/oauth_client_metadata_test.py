@@ -64,6 +64,11 @@ def test_an_https_url_with_a_path_is_a_metadata_document_client_id(client_id: st
         "https://Agents.Example/client.json",
         "HTTPS://agents.example/client.json",
         "https://[2001:DB8::1]/client.json",
+        # Dot segments the fetch decodes and resolves to another path.
+        "https://agents.example/victim/%2e%2e/attacker/client.json",
+        "https://agents.example/victim/%2E%2E/attacker/client.json",
+        "https://agents.example/victim/.%2e/client.json",
+        "https://agents.example/%2e/client.json",
     ],
 )
 def test_anything_else_is_not_a_metadata_document_client_id(client_id: str):

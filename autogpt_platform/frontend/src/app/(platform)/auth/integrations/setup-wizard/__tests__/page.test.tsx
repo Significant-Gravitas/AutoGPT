@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { http, HttpResponse } from "msw";
 
 import {
   getGetOauthGetOauthAppInfoMockHandler200,
@@ -86,6 +87,28 @@ describe("IntegrationSetupWizardPage", () => {
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(window.location.href).toBe(PAGE);
   });
+
+  test.each([429, 503])(
+    "asks the user to try again shortly when app info answers %i",
+    async (status) => {
+      openWith({});
+      server.use(
+        http.get("/api/proxy/api/oauth/app/*", () =>
+          HttpResponse.json({ detail: "Try again shortly." }, { status }),
+        ),
+      );
+
+      render(<IntegrationSetupWizardPage />);
+
+      expect(await screen.findByText("Try Again Shortly")).toBeDefined();
+      expect(screen.queryByText("Invalid Request")).toBeNull();
+      expect(
+        screen.queryByText(
+          "Please contact the administrator of the app that sent you here.",
+        ),
+      ).toBeNull();
+    },
+  );
 
   test("cancelling returns the user to the redirect_uri the backend accepted", async () => {
     let requested: URL | undefined;

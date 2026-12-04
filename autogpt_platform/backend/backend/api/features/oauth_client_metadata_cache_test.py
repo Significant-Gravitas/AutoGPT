@@ -1,6 +1,7 @@
 """The Redis markers that say how long a client's metadata document, or its
 refusal, stands."""
 
+import asyncio
 from typing import Optional
 
 import pytest
@@ -68,3 +69,22 @@ async def test_when_redis_cant_answer_the_document_is_fetched_again(
     assert await recent_refusal(CLIENT_ID) is None
     await mark_fresh(CLIENT_ID, 600)
     await remember_refusal(CLIENT_ID, "it answered HTTP 404", 300)
+
+
+@pytest.mark.asyncio
+async def test_a_connection_that_never_comes_counts_against_the_time_too(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """A cold connection during an outage can wait through its own retries,
+    and a consent page would wait on each of them."""
+
+    async def never_connects() -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(oauth_client_metadata_cache, "get_redis_async", never_connects)
+    monkeypatch.setattr(oauth_client_metadata_cache, "REDIS_TIMEOUT_SECONDS", 0.05)
+
+    # The outer bound only stops a regression hanging the run.
+    assert not await asyncio.wait_for(still_fresh(CLIENT_ID), timeout=10)
+    assert await asyncio.wait_for(recent_refusal(CLIENT_ID), timeout=10) is None
+    await asyncio.wait_for(mark_fresh(CLIENT_ID, 600), timeout=10)

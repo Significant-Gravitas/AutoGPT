@@ -22,8 +22,12 @@ export function destinationOf(redirectURI: string) {
 // A limit, or a service that's down, is a moment's wait, not a missing app.
 export function appInfoErrorTitle(status: number | undefined) {
   if (status === 400) return "Invalid Request";
-  if (status === 429 || status === 503) return "Try Again Shortly";
+  if (isBusyAnswer(status)) return "Try Again Shortly";
   return "Application Not Found";
+}
+
+export function isBusyAnswer(status: number | undefined) {
+  return status === 429 || status === 503;
 }
 
 // Any program on the device can listen on a loopback port or take an app's
