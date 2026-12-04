@@ -4,10 +4,11 @@ import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
 import type { SuggestedTask } from "@/app/api/__generated__/models/suggestedTask";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { TeamMemberState } from "@/app/api/__generated__/models/teamMemberState";
-import { ANSWERED_ELSEWHERE } from "../HomeTasks/helpers";
+import { ANSWERED_ELSEWHERE, expertKey } from "../HomeTasks/helpers";
 import type {
   HomeFinishedTaskView,
   HomeScheduledTaskView,
+  HomeTaskCardView,
   HomeTaskIdeaView,
   HomeTasksView,
   HomeTeamMemberView,
@@ -33,13 +34,17 @@ export function toHomeTasksView(
 ): HomeTasksView {
   const ideas = feedIdeas(feed).map(toIdeaView);
   const firstVisit = isFirstVisit(feed) && ideas.length > 0;
+  const views = cards.map(({ card, answeredElsewhere }) => ({
+    ...toCardView(card, now),
+    id: viewIdOf(card),
+    answered: answeredElsewhere ? ANSWERED_ELSEWHERE : null,
+  }));
   return {
-    cards: cards.map(({ card, answeredElsewhere }) => ({
-      ...toCardView(card, now),
-      id: viewIdOf(card),
-      answered: answeredElsewhere ? ANSWERED_ELSEWHERE : null,
-    })),
-    team: (feed.team ?? []).map((member) => toTeamView(member, now)),
+    cards: views,
+    team: withCardOwners(
+      (feed.team ?? []).map((member) => toTeamView(member, now)),
+      views,
+    ),
     idea: firstVisit || !ideas.length ? null : ideas[ideaIndex % ideas.length],
     hasAnotherIdea: ideas.length > 1,
     finishedThisWeek: feed.finished_this_week ?? 0,
@@ -126,6 +131,31 @@ function toTeamView(member: TeamMemberState, now: Date): HomeTeamMemberView {
     nextRun: nextRunText(member.next_run_at, now),
     counts: { working, scheduled: member.scheduled ?? 0 },
   };
+}
+
+/** A card kept on screen after the feed let it go (a result already seen)
+ *  still has its Expert in the row, so the row and the cards agree. */
+function withCardOwners(
+  team: HomeTeamMemberView[],
+  cards: HomeTaskCardView[],
+): HomeTeamMemberView[] {
+  const known = new Set(team.map((member) => expertKey(member.expert)));
+  const missing = cards
+    .filter((card) => !card.answered && !known.has(expertKey(card.expert)))
+    .map((card) => card.expert)
+    .filter(
+      (expert, index, all) =>
+        all.findIndex((other) => expertKey(other) === expertKey(expert)) ===
+        index,
+    );
+  return [
+    ...team,
+    ...missing.map((expert) => ({
+      expert,
+      state: "ready" as const,
+      counts: { working: 0, scheduled: 0 },
+    })),
+  ];
 }
 
 function toFinishedView(task: TaskView, now: Date): HomeFinishedTaskView {

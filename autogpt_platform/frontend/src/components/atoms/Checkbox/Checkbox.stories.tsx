@@ -39,3 +39,7 @@ export const Disabled: Story = {
 export const DisabledChecked: Story = {
   args: { disabled: true, defaultChecked: true },
 };
+
+export const Large: Story = {
+  args: { size: "large", defaultChecked: true },
+};

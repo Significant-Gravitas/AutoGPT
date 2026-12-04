@@ -71,6 +71,7 @@ function PartRow({
     >
       <Checkbox
         id={tickId}
+        size="large"
         checked={isTicked}
         onCheckedChange={(value) => onTick(value === true)}
         aria-label={`Include ${part.title}`}
