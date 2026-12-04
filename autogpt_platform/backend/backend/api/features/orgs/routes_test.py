@@ -904,14 +904,17 @@ class TestOrgDbTransferOwnership:
 
         await transfer_ownership(ORG_ID, USER_ID, OTHER_USER_ID)
 
-        # First statement locks the org; second atomically selects one owner.
-        assert self.execute_raw.await_count == 2
-        raw_call_args = self.execute_raw.await_args_list[1]
-        sql = raw_call_args[0][0]
-        assert "isOwner" in sql
-        assert raw_call_args[0][1] == OTHER_USER_ID
-        assert raw_call_args[0][2] == ORG_ID
-        assert raw_call_args.kwargs["client"] is self.prisma
+        # The first statement locks the org. In the same transaction the held
+        # ownership is then released and the new owner promoted, in that
+        # order, so the one-owner index never holds two owners.
+        assert self.execute_raw.await_count == 3
+        release, promote = self.execute_raw.await_args_list[1:]
+        assert '"isOwner" = false' in release.args[0]
+        assert '"isOwner" = true' in release.args[0]
+        assert release.args[1:] == (ORG_ID, OTHER_USER_ID)
+        assert '"isOwner" = true, "isAdmin" = true' in promote.args[0]
+        assert promote.args[1:] == (ORG_ID, OTHER_USER_ID)
+        assert release.kwargs["client"] is promote.kwargs["client"] is self.prisma
 
     @pytest.mark.asyncio
     async def test_transfer_to_non_member_raises(self):
