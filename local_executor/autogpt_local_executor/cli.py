@@ -901,14 +901,10 @@ def _print_autostart_status() -> None:
     if status.disable_command:
         print(f"  disable: {status.disable_command}")
     for note in status.notes:
-        if on and note.startswith(_NOTES_OF_TURNING_IT_ON):
+        if on and status.enable_command and status.enable_command in note:
+            # A note that gives the same command, for the same step.
             continue
         print(f"  note: {note}")
-
-
-# How a note of `install`'s begins that says how to turn the service on
-# (install.status_for).
-_NOTES_OF_TURNING_IT_ON = ("Enable with:",)
 
 
 # ── `audit` subcommands ───────────────────────────────────────────────────────

@@ -60,21 +60,19 @@ def test_status_does_not_offer_the_step_that_turns_it_on_where_it_is_done(
     out = _status(world, monkeypatch, capsys)
 
     assert says in out
-    # Neither the command that turns it on nor a note of how to: whatever
-    # `install` words them as (install.status_for).
-    assert "  enable: " not in out
-    notes = install.status_for(platform, home).notes
-    of_turning_it_on = [note for note in notes if note.startswith(cli._NOTES_OF_TURNING_IT_ON)]
-    assert not any(f"  note: {note}\n" in out for note in of_turning_it_on)
-    if platform == "linux":
-        assert of_turning_it_on, notes
+    # The command that turns it on is nowhere in it: not as the step, and
+    # not in a note that gives it. Whatever `install` words them as
+    # (install.status_for).
+    status = install.status_for(platform, home)
+    assert status.enable_command
+    assert "  enable: " not in out and status.enable_command not in out
     # Asked, and told nothing.
     assert world.manager.did() == []
-    # What is still a choice stays: how to take it away, and on Linux how
-    # to keep it running after a logout.
+    # What is still a choice stays: how to take it away, every other
+    # note, and with them on Linux how to keep it running after a logout.
     assert "  disable: autogpt-shim uninstall\n" in out
-    for note in notes:
-        if note not in of_turning_it_on:
+    for note in status.notes:
+        if status.enable_command not in note:
             assert f"  note: {note}\n" in out
     if platform == "linux":
         assert "loginctl enable-linger" in out
