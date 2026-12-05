@@ -127,6 +127,34 @@ describe("Your team", () => {
     expect(memberNames()).toContain("Remy: Working on 2 tasks");
   });
 
+  test.each([
+    ["with a line", { line: "Found 9 of 15" }, "Found 9 of 15"],
+    ["with none", {}, "Working on a task"],
+  ])(
+    "a working teammate's sheet says so, %s, and never that they are free",
+    async (_, fields, said) => {
+      serveFeeds(
+        homeFeed({
+          team: [
+            member(frankie, "working", { working: 1, ...fields }),
+            member(null, "ready"),
+          ],
+        }),
+      );
+      renderTasksFeed();
+
+      const row = await screen.findByRole("region", { name: "Your team" });
+      await userEvent.click(
+        within(row).getByRole("button", { name: /^Frankie: / }),
+      );
+
+      const sheet = await screen.findByRole("dialog");
+      expect(within(sheet).getByText("Working now")).toBeDefined();
+      expect(within(sheet).getByText(said)).toBeDefined();
+      expect(within(sheet).queryByText(/is free/)).toBeNull();
+    },
+  );
+
   test("moves an Expert on as soon as their card is answered", async () => {
     serveFeeds(morning);
     capturePosts(/\/api\/review\/action$/, 200, {
