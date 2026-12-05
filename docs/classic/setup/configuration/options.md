@@ -7,7 +7,7 @@ You can set configuration variables via the `.env` file. If you don't have a `.e
 
 - `AUTHORISE_COMMAND_KEY`: Key response accepted when authorising commands. Default: y
 - `ANTHROPIC_API_KEY`: Set this if you want to use Anthropic models with AutoGPT
-- `AZURE_CONFIG_FILE`: Location of the Azure Config file relative to the AutoGPT root directory. Default: azure.yaml
+- `AZURE_CONFIG_FILE`: Location of the Azure Config file, relative to the folder you run AutoGPT in (or the `--workspace` folder). Default: azure.yaml
 - `COMPONENT_CONFIG_FILE`: Path to the component configuration file (json) for an agent. Optional
 - `DISABLED_COMMANDS`: Commands to disable. Use comma separated names of commands. See the list of commands from built-in components [here](../../forge/component-agent-introduction/built-in-components.md). Default: None
 - `ELEVENLABS_API_KEY`: ElevenLabs API Key. Optional.

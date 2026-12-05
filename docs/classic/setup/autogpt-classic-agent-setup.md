@@ -119,9 +119,11 @@ Free accounts are [limited](https://developers.openai.com/api/docs/guides/rate-l
 If you want to use GPT on an Azure instance, set `USE_AZURE` to `True` and
 make an Azure configuration file.
 
-Rename `azure.yaml.template` to `azure.yaml` and provide the relevant
-`azure_api_base`, `azure_api_version` and deployment IDs for the models that you
-want to use.
+Copy `azure.yaml.template` from `classic/original_autogpt/` to `azure.yaml` in the
+folder you run AutoGPT in (or the `--workspace` folder, if you set one), and provide
+the relevant `azure_endpoint`, `azure_api_version` and deployment IDs for the models
+that you want to use. To keep the file somewhere else, set `AZURE_CONFIG_FILE` in
+`.env` to its path.
 
 E.g. if you want to use `gpt-3.5-turbo` and `gpt-4-turbo`:
 
@@ -154,11 +156,13 @@ Keep an eye on your API costs on [the Usage page](https://platform.openai.com/ac
     ```ini
     ANTHROPIC_API_KEY=sk-ant-api03-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
     ```
-6. Set `SMART_LLM` and/or `FAST_LLM` to the Claude model you want to use.
+6. Set `SMART_LLM` and `FAST_LLM` to the Claude models you want to use.
+   If you leave one of them unset, it uses its OpenAI default, which needs `OPENAI_API_KEY`.
    See Anthropic's [models overview](https://platform.claude.com/docs/en/models/overview) for info on the available models.
    Example:
     ```ini
     SMART_LLM=claude-sonnet-4-6
+    FAST_LLM=claude-haiku-4-5-20251001
     ```
 
 {% hint style="warning" %}
@@ -181,20 +185,26 @@ Let us know your experience!
     ```ini
     GROQ_API_KEY=gsk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
     ```
-5. Set `SMART_LLM` and/or `FAST_LLM` to the Groq model you want to use.
+5. Set `SMART_LLM` and `FAST_LLM` to the Groq models you want to use.
+   If you leave one of them unset, it uses its OpenAI default, which needs `OPENAI_API_KEY`.
    See Groq's [models overview](https://console.groq.com/docs/models) for info on the available models.
    Example:
     ```ini
     SMART_LLM=mixtral-8x7b-32768
+    FAST_LLM=mixtral-8x7b-32768
     ```
 
 
 ### Llamafile
 
-With llamafile you can run models locally, which means no need to set up billing,
-and guaranteed data privacy.
+With llamafile you can run models locally, which means no need to set up billing.
 
 For more information and in-depth documentation, check out the [llamafile documentation](https://github.com/mozilla-ai/llamafile#readme).
+
+{% hint style="warning" %}
+If AutoGPT can't reach the llamafile server when it starts, it replaces the llamafile
+model with `gpt-4o-mini`. If `OPENAI_API_KEY` is set, your prompts then go to OpenAI.
+{% endhint %}
 
 {% hint style="warning" %}
 At the moment, llamafile only serves one model at a time. This means you can not
@@ -246,7 +256,8 @@ like `LlamafileProvider._adapt_chat_messages_for_mistral_instruct(..)` does.
 
    To force GPU acceleration, add `--force-gpu` to the command.
 
-2. In `.env`, set `SMART_LLM`/`FAST_LLM` or both to `mistral-7b-instruct-v0.2`
+2. In `.env`, set both `SMART_LLM` and `FAST_LLM` to `mistral-7b-instruct-v0.2`.
+   If you leave one of them unset, it uses its OpenAI default, which needs `OPENAI_API_KEY`.
 
 3. If the server is running on different address than `http://localhost:8080/v1`,
    set `LLAMAFILE_API_BASE` in `.env` to the right base URL

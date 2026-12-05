@@ -33,11 +33,15 @@ Everything else (subcommands, arguments) should work the same.
 {% hint style="info" %}
 **Usage with Docker**
 
-For use with Docker, replace `poetry run autogpt` in the examples with
-`docker compose run --rm auto-gpt`:
+For use with Docker, run the examples in the folder with your `docker-compose.yml`
+(`classic/original_autogpt` in a clone of the repository), and replace `poetry run autogpt`
+with `docker compose run --rm auto-gpt`. For `serve`, also add `--service-ports` so its port is published:
 
 * `docker compose run --rm auto-gpt run --continuous`
-* `docker compose run --rm auto-gpt serve`
+* `docker compose run --rm --service-ports auto-gpt serve`
+
+`--rm` removes the container when AutoGPT stops. To resume agents later, `docker-compose.yml`
+has to mount `/app/.autogpt`, as described in [Set up with Docker](docker.md#running-autogpt-with-docker).
 {% endhint %}
 
 ### `run` &ndash; CLI mode
@@ -209,8 +213,13 @@ in various ways:
 
 Agents can read and write files. This happens in the workspace: the folder you run AutoGPT in,
 or the one you set with `--workspace`. With `serve`, each agent works in its own `workspace` folder,
-which is in `.autogpt/agents/<agent_id>/`. Files outside of this folder can not be accessed by the
-agent *unless* `RESTRICT_TO_WORKSPACE` is set to `False`.
+which is in `.autogpt/agents/<agent_id>/`. The file commands can't access files outside this folder
+*unless* `RESTRICT_TO_WORKSPACE` is set to `False`.
+
+This limit doesn't cover code or shell commands that the agent runs. When AutoGPT runs in Docker,
+`execute_python_code` and `execute_python_file` run the code in AutoGPT's own container, where it
+can read and change any file and see the environment variables, including your API keys.
+Otherwise the code runs in a separate container that mounts only the workspace.
 
 {% hint style="warning" %}
 We do not recommend disabling `RESTRICT_TO_WORKSPACE`, unless AutoGPT is running in
