@@ -60,7 +60,7 @@ async def test_a_pick_is_sent_as_the_chats_own_answer(
     sent = send.await_args_list[0].kwargs
     assert sent["user_id"] == user_id and sent["session_id"] == chat
     # The chat's own question card sends these words for one question and
-    # one pick: QuestionDock/__tests__/answers-message.test.ts pins the same.
+    # one pick: QuestionDock/__tests__/helpers.test.ts pins the same text.
     assert sent["message"] == (
         "**Here are my answers:**\n\n"
         "> Which headline?\n\n"

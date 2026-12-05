@@ -532,12 +532,13 @@ async def test_several_questions_park_no_options(
 
 
 @pytest.mark.asyncio
-async def test_a_second_ask_in_the_same_turn_parks_both_without_options(
+async def test_a_second_ask_before_an_answer_is_parked_without_choices(
     tool: AskQuestionTool, session: ChatSession
 ):
     """The chat's question card joins every ask of the message into one
     answer, so a pick on Home, which answers one question, must not stand in
-    for both: they are parked together, to be answered in the chat."""
+    for both: the second is parked without its choices, to be answered in
+    the chat. The words stay the latest ask's, as the old Home shows them."""
     db = MagicMock()
     db.set_session_pending_question = AsyncMock()
     with patch(
@@ -558,7 +559,7 @@ async def test_a_second_ask_in_the_same_turn_parks_both_without_options(
 
     parked = session.metadata.pending_question
     assert parked is not None
-    assert parked.text == "Which list should I use?; Send on Monday or Friday?"
+    assert parked.text == "Send on Monday or Friday?"
     assert parked.options == [] and parked.allow_multiple is False
     last = db.set_session_pending_question.await_args
     assert last.args[2] == parked.text
