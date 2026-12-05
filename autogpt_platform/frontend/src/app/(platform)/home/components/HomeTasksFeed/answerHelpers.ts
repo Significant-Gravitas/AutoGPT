@@ -66,6 +66,34 @@ export function partsAnsweredElsewhere(
   return "This can't be answered right now. Try again in a moment.";
 }
 
+const QUESTION_ANSWERED = "This question was already answered.";
+const QUESTION_IN_CHAT = "This question is answered in the chat.";
+const USAGE_LIMIT =
+  "You've reached a usage limit. Open the chat to see when it resets.";
+
+/** What a pick that did not go says. The question answered or asked again
+ *  in the chat, or its task gone, means it was answered elsewhere. */
+export function questionFailure(error: unknown) {
+  const status = statusOf(error);
+  const detail = detailOf(error);
+  if (status === 404 || (status === 409 && detail === QUESTION_ANSWERED)) {
+    return { answered: true, message: ANSWER_FAILED };
+  }
+  if (status === 409 && detail === QUESTION_IN_CHAT) {
+    return { answered: false, message: "This one is answered in the chat." };
+  }
+  if (status === 409 && detail === "unsupported_connection") {
+    return {
+      answered: false,
+      message: "This chat can't take an answer from here. Open it to answer.",
+    };
+  }
+  if (status === 402 || status === 429) {
+    return { answered: false, message: USAGE_LIMIT };
+  }
+  return { answered: false, message: ANSWER_FAILED };
+}
+
 /** What a failed "try again" says, and whether the chat is in fact already
  *  working (a turn was running), which counts as on its way. */
 export function retryFailure(error: unknown, name: string) {
@@ -81,11 +109,7 @@ export function retryFailure(error: unknown, name: string) {
     };
   }
   if (status === 402 || status === 429) {
-    return {
-      busy: false,
-      message:
-        "You've reached a usage limit. Open the chat to see when it resets.",
-    };
+    return { busy: false, message: USAGE_LIMIT };
   }
   return {
     busy: false,

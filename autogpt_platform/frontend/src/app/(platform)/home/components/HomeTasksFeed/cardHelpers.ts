@@ -4,6 +4,7 @@ import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type {
   HomeTaskAction,
   HomeTaskCardView,
+  HomeTaskChoice,
   HomeTaskExpertView,
   HomeTaskFact,
   HomeTaskResult,
@@ -51,13 +52,27 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
         result: toResult(card, task),
         work: stepsWork(task, `What ${expert.name} did`),
       };
-    default:
+    default: {
+      const choices = choicesOf(card);
       return {
         ...base,
-        actions: askActions(card),
+        // A pick answers it here; the chat stays one quiet link away.
+        actions: choices ? [] : askActions(card),
+        choices,
         work: stepsWork(task, stepsTitle(card, expert)),
       };
+    }
   }
+}
+
+/** A question one pick answers offers its choices; one with several picks
+ *  or none is answered in the chat. */
+function choicesOf(card: HomeTaskCard): HomeTaskChoice[] | undefined {
+  const options = card.options ?? [];
+  if (card.kind !== "question" || !options.length || card.allow_multiple) {
+    return undefined;
+  }
+  return options.map((label, index) => ({ id: String(index), label }));
 }
 
 function askActions(card: HomeTaskCard): HomeTaskAction[] {

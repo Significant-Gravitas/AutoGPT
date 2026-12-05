@@ -120,7 +120,7 @@ const agencies = taskView("t-agencies", {
   },
 });
 
-/** A busy day: a stuck task, a question and a new result. */
+/** A busy day: a stuck task, a question with choices and a new result. */
 export const busyDayFeed = homeFeed({
   cards: [
     askCard(
@@ -133,6 +133,7 @@ export const busyDayFeed = homeFeed({
       "question",
       invoices,
       "One reminder bounced. Should I try their other address?",
+      { options: ["Yes, try the other address", "No, leave that one"] },
     ),
     askCard(
       "result",

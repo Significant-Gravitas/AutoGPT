@@ -1,5 +1,8 @@
 import { postV2ContinueSession } from "@/app/api/__generated__/endpoints/chat/chat";
-import { answerNextStep } from "@/app/api/__generated__/endpoints/tasks/tasks";
+import {
+  answerNextStep,
+  answerTaskQuestion,
+} from "@/app/api/__generated__/endpoints/tasks/tasks";
 import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
 import { okData } from "@/app/api/helpers";
@@ -12,6 +15,7 @@ import {
   isReviewConflict,
   nextStepFailure,
   partsAnsweredElsewhere,
+  questionFailure,
   retryFailure,
 } from "./answerHelpers";
 import { viewIdOf } from "./helpers";
@@ -94,6 +98,24 @@ export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
     });
   }
 
+  // The question's time goes back with the pick, so a question asked again
+  // since the card was read takes no answer meant for the one before.
+  function answerQuestion(card: HomeTaskCard, option: string) {
+    return sending(card, async () => {
+      try {
+        await answerTaskQuestion(card.task.id, {
+          option,
+          asked_at: card.created_at,
+        });
+        return landed();
+      } catch (error) {
+        const failure = questionFailure(error);
+        if (failure.answered) return afterConflict(card);
+        return { kind: "failed", message: failure.message };
+      }
+    });
+  }
+
   function answerStep(card: HomeTaskCard, accept: boolean) {
     const name = toExpertView(card.expert).name;
     return sending(card, async () => {
@@ -126,5 +148,5 @@ export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
     });
   }
 
-  return { answerApprovals, answerStep, retry };
+  return { answerApprovals, answerQuestion, answerStep, retry };
 }
