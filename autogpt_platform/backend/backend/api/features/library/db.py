@@ -820,7 +820,7 @@ async def update_agent_version_in_library(
             )
         if conflicts:
             conflict_ids = [conflict.id for conflict in conflicts]
-            await _reassign_conflict_workflows_in_tx(
+            duplicate_schedules = await _reassign_conflict_workflows_in_tx(
                 tx,
                 conflict_ids,
                 library_agent.id,
@@ -831,6 +831,8 @@ async def update_agent_version_in_library(
                 conflict_ids,
                 user_id,
             )
+        else:
+            duplicate_schedules = []
 
         lib = await prisma.models.LibraryAgent.prisma(tx).update(
             where={"id": library_agent.id},
@@ -864,6 +866,11 @@ async def update_agent_version_in_library(
     # similarity search results before the next create-time gate runs.
     assert lib.AgentGraph is not None  # for type checker
     schedule_library_agent_embedding(library_agent.id, user_id, lib.AgentGraph)
+
+    for schedule_id, expert_id in duplicate_schedules:
+        await expert_scheduling.delete_workflow_schedule(
+            schedule_id, user_id, expert_id
+        )
 
     return library_agent
 
@@ -1204,10 +1211,10 @@ async def _reassign_conflict_workflows_in_tx(
     conflict_ids: list[str],
     target_library_agent_id: str,
     user_id: str,
-) -> None:
+) -> list[tuple[str, str]]:
     """Move expert workflows off conflicting LibraryAgent entries to the
-    surviving entry; delete duplicates only when the expert already links it,
-    removing any live schedule first so orphaned schedules don't keep firing."""
+    surviving entry and return `(scheduleId, expertId)` pairs for duplicates
+    so their schedules can be deleted after the transaction commits."""
     conflict_workflows = await prisma.models.ExpertWorkflow.prisma(tx).find_many(
         where={
             "libraryAgentId": {"in": conflict_ids},
@@ -1216,7 +1223,7 @@ async def _reassign_conflict_workflows_in_tx(
         order={"createdAt": "asc"},
     )
     if not conflict_workflows:
-        return
+        return []
 
     existing_rows = await prisma.models.ExpertWorkflow.prisma(tx).find_many(
         where={"libraryAgentId": target_library_agent_id}
@@ -1224,10 +1231,11 @@ async def _reassign_conflict_workflows_in_tx(
     seen_experts = {row.expertId for row in existing_rows}
 
     move_ids: list[str] = []
-    duplicate_rows: list[prisma.models.ExpertWorkflow] = []
+    duplicate_schedules: list[tuple[str, str]] = []
     for wf in conflict_workflows:
         if wf.expertId in seen_experts:
-            duplicate_rows.append(wf)
+            if wf.scheduleId:
+                duplicate_schedules.append((wf.scheduleId, wf.expertId))
         else:
             seen_experts.add(wf.expertId)
             move_ids.append(wf.id)
@@ -1237,11 +1245,7 @@ async def _reassign_conflict_workflows_in_tx(
             where={"id": {"in": move_ids}},
             data={"libraryAgentId": target_library_agent_id},
         )
-    for wf in duplicate_rows:
-        if wf.scheduleId:
-            await expert_scheduling.delete_workflow_schedule(
-                wf.scheduleId, user_id, wf.expertId
-            )
+    return duplicate_schedules
 
 
 async def _hard_delete_library_agents_in_tx(

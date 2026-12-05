@@ -3162,40 +3162,31 @@ async def test_hard_delete_library_agents_in_tx_clears_workflows_first(mocker):
 @pytest.mark.asyncio
 async def test_reassign_conflict_workflows_moves_and_deletes_dup_schedule(mocker):
     """Conflicting workflows move to the surviving library agent unless the expert
-    already links it, in which case the duplicate's schedule is deleted first."""
+    already links it, in which case the duplicate's schedule is returned for
+    post-commit cleanup."""
     conflict_rows = [
         MagicMock(id="wf-move", expertId="exp-1", scheduleId="sched-keep"),
         MagicMock(id="wf-dup", expertId="exp-2", scheduleId="sched-drop"),
     ]
     existing_rows = [MagicMock(expertId="exp-2")]
-    order: list[str] = []
 
     async def fake_find_many(**kwargs):
         if kwargs["where"].get("libraryAgentId") == "la-keep":
             return existing_rows
         return conflict_rows
 
-    async def fake_update_many(**kwargs):
-        order.append("move")
-        return 1
-
-    async def fake_delete_schedule(schedule_id, user_id, expert_id):
-        order.append(f"del-sched:{schedule_id}")
-
     wf_client = MagicMock(
         find_many=AsyncMock(side_effect=fake_find_many),
-        update_many=AsyncMock(side_effect=fake_update_many),
+        update_many=AsyncMock(return_value=1),
     )
     mocker.patch("prisma.models.ExpertWorkflow.prisma", return_value=wf_client)
-    mocker.patch(
-        "backend.api.features.experts.scheduling.delete_workflow_schedule",
-        side_effect=fake_delete_schedule,
-    )
     tx = MagicMock()
 
-    await db._reassign_conflict_workflows_in_tx(tx, ["la-conflict"], "la-keep", "u-1")
+    schedules = await db._reassign_conflict_workflows_in_tx(
+        tx, ["la-conflict"], "la-keep", "u-1"
+    )
 
-    assert order == ["move", "del-sched:sched-drop"]
+    assert schedules == [("sched-drop", "exp-2")]
     wf_client.update_many.assert_awaited_once_with(
         where={"id": {"in": ["wf-move"]}},
         data={"libraryAgentId": "la-keep"},
