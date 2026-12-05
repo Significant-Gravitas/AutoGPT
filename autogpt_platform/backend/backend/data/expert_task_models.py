@@ -301,10 +301,12 @@ class AnsweredCard(BaseModel):
 
 
 class ExpertTaskApproval(BaseModel):
-    """An approval card, and the task it is tied to."""
+    """An approval card, and the task it is tied to by the link ``link_id``:
+    one per park, as a card's review id repeats across parks."""
 
     review_id: str
     tool_call_id: str
+    link_id: str
     task: ExpertTask
 
 

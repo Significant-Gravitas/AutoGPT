@@ -88,3 +88,32 @@ async def test_a_card_parked_again_counts_once_for_the_task_it_is_on(user_id, ca
 
     answered = sent(capture, "expert_task_answered")
     assert [a["task_id"] for a in answered] == [card.task.id]
+
+
+async def test_two_parks_of_one_card_answered_alike_are_two_answers(user_id, capture):
+    """The same call proposed again after its answer parks a new card under
+    the same review id, on the same task. Both answered the same way on the
+    same day are two answers, each under its own key, so PostHog keeps both;
+    a retry of either keeps its key."""
+    chat_id = await new_chat(user_id)
+    first = await propose(user_id, chat_id, 1, "call-1")
+    await turn_ends(user_id, chat_id, 1, [user_row(0, "Post the launch"), *first])
+    first_card = await _home_card(user_id)
+    capture.reset_mock()
+    await _answer_on_home(user_id, first_card)
+    await _answer_on_home(user_id, first_card)
+    ran = await approve_and_run(user_id, chat_id, 3)
+    await turn_ends(user_id, chat_id, 2, [ran, assistant_row(4, "Posted it.")])
+    again = await propose(user_id, chat_id, 6, "call-2")
+    await turn_ends(user_id, chat_id, 3, [user_row(5, "Post it again"), *again])
+    second_card = await _home_card(user_id)
+    await _answer_on_home(user_id, second_card)
+
+    assert second_card.task.id == first_card.task.id
+    keys = [
+        call.kwargs["uuid"]
+        for call in capture.call_args_list
+        if call.kwargs["event"] == "expert_task_answered"
+    ]
+    assert len(keys) == 3
+    assert keys[0] == keys[1] != keys[2]

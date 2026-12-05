@@ -29,7 +29,12 @@ from typing import Any
 from backend.copilot.tasks.approvals import card_of
 from backend.copilot.tasks.gating import TasksGroup
 from backend.data.db_accessors import expert_tasks_db
-from backend.data.expert_task_models import AnsweredCard, AnswerSurface, ExpertTask
+from backend.data.expert_task_models import (
+    AnsweredCard,
+    AnswerSurface,
+    ExpertTask,
+    ExpertTaskApproval,
+)
 from backend.util.task_analytics import (
     SURFACES,
     TaskAnswerSurface,
@@ -72,12 +77,12 @@ async def track_review_answers(
         ]
         async with asyncio.timeout(_TASKS_READ_TIMEOUT_S):
             held = await expert_tasks_db().find_tasks_by_approvals(user_id, cards)
-        by_task: dict[str, tuple[ExpertTask, list[str]]] = {}
+        by_task: dict[str, tuple[ExpertTask, list[ExpertTaskApproval]]] = {}
         for card in held:
-            by_task.setdefault(card.task.id, (card.task, []))[1].append(card.review_id)
+            by_task.setdefault(card.task.id, (card.task, []))[1].append(card)
         where: TaskAnswerSurface = one_of(surface, SURFACES)
-        for task, review_ids in by_task.values():
-            _send(task, group, where, review_ids, calls, approved)
+        for task, answered in by_task.values():
+            _send(task, group, where, answered, approved)
     except Exception:
         logger.warning("The answers' task events were not sent", exc_info=True)
 
@@ -86,19 +91,23 @@ def _send(
     task: ExpertTask,
     group: TasksGroup,
     surface: TaskAnswerSurface,
-    review_ids: list[str],
-    calls: Mapping[str, str],
+    answered: list[ExpertTaskApproval],
     approved: Mapping[str, bool],
 ) -> None:
-    answers = sorted(f"{r}:{calls[r]}:{approved[r]}" for r in review_ids)
+    """Keyed by each card's link, one per park: a card parked again under its
+    review id and answered alike is another answer, and a retry keeps its key."""
+    answers = sorted(
+        f"{a.review_id}:{a.tool_call_id}:{a.link_id}:{approved[a.review_id]}"
+        for a in answered
+    )
     digest = hashlib.sha256("|".join(answers).encode()).hexdigest()[:16]
-    yes = sum(approved[r] for r in review_ids)
+    yes = sum(approved[a.review_id] for a in answered)
     track_expert_task_approvals_answered(
         task=task,
         group=group,
         surface=surface,
         approved=yes,
-        declined=len(review_ids) - yes,
+        declined=len(answered) - yes,
         answered_at=datetime.now(UTC),
         dedup_key=f"{task.id}:answered:{digest}",
     )

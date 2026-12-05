@@ -38,13 +38,14 @@ async def find_tasks_by_approvals(
     found: list[ExpertTaskApproval] = []
     for card in cards:
         held = [row for row in rows if row.refId == card.review_id]
-        task = card_holder(held, card.parked_at).Task if held else None
-        if task is not None:
+        holder = card_holder(held, card.parked_at) if held else None
+        if holder is not None and holder.Task is not None:
             found.append(
                 ExpertTaskApproval(
                     review_id=card.review_id,
                     tool_call_id=card.tool_call_id,
-                    task=ExpertTask.from_db(task),
+                    link_id=holder.id,
+                    task=ExpertTask.from_db(holder.Task),
                 )
             )
     return found
