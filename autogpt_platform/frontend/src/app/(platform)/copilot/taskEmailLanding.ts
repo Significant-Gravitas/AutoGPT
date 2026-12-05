@@ -1,4 +1,6 @@
+import { ReviewRequestSurface } from "@/app/api/__generated__/models/reviewRequestSurface";
 import type { TaskEmailOpened } from "@/app/api/__generated__/models/taskEmailOpened";
+import { taskCardId } from "./components/ChatTasks/helpers";
 
 /** Otto's task email links into the app with `from=task_email`, the
  *  email's id, which of its links it was and the task (backend
@@ -32,7 +34,7 @@ export function readTaskEmailLanding(href: string): TaskEmailLanding | null {
   const taskId = opened?.task_id ?? null;
   MARKS.forEach((mark) => params.delete(mark));
   const hashRestored = Boolean(taskId && !url.hash);
-  if (taskId && hashRestored) url.hash = `task-${encodeURIComponent(taskId)}`;
+  if (taskId && hashRestored) url.hash = encodeURIComponent(taskCardId(taskId));
   return {
     opened,
     sessionId: params.get("sessionId"),
@@ -54,13 +56,15 @@ export function rememberTaskEmailChat(sessionId: string, emailId: string) {
  *  this tab opened that chat from a task email, else "chat". */
 export function chatAnswerSurface(
   sessionId: string | null | undefined,
-): "chat" | "email" {
-  if (!sessionId) return "chat";
+): ReviewRequestSurface {
+  const { chat, email } = ReviewRequestSurface;
+  if (!sessionId) return chat;
   try {
-    const key = `${CHAT_KEY_PREFIX}${sessionId}`;
-    return window.sessionStorage.getItem(key) ? "email" : "chat";
+    return window.sessionStorage.getItem(`${CHAT_KEY_PREFIX}${sessionId}`)
+      ? email
+      : chat;
   } catch {
-    return "chat";
+    return chat;
   }
 }
 

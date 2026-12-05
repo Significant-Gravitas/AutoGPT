@@ -18,8 +18,6 @@ interface Args {
   feed: HomeFeed | null;
   /** Every card on the page by its id there. */
   cards: Map<string, HomeTaskCard>;
-  /** The open cards' ids in Home's order, for the card events. */
-  order: string[];
   sticky: ReturnType<typeof useStickyCards>;
   suggestions: ReturnType<typeof useSuggestedTasks>;
   refreshSoon: () => void;
@@ -32,7 +30,6 @@ interface Args {
 export function useFeedCallbacks({
   feed,
   cards,
-  order,
   sticky,
   suggestions,
   refreshSoon,
@@ -42,7 +39,7 @@ export function useFeedCallbacks({
 }: Args) {
   const router = useRouter();
   const answers = useFeedAnswers({ sticky, reread, refreshSoon });
-  const events = useCardEvents({ order, group: feed?.tasks_group });
+  const events = useCardEvents(feed?.tasks_group);
 
   // The task's chat, opened at the task's card.
   function openChat(task: TaskView) {
@@ -74,18 +71,18 @@ export function useFeedCallbacks({
       const card = cards.get(id);
       if (card) return answers.answerStep(card, accept);
     },
-    onCardShown(view) {
+    onCardShown(view, place) {
       const card = cards.get(view.id);
       if (!card) return;
-      events.cardShown(card);
+      events.cardShown(card, place);
       if (card.kind !== "result" || sticky.wasSeenHere(view.id)) return;
       sticky.markSeenHere(view.id);
       void markTaskSeen(card.task.id).catch(() => undefined);
     },
-    onSkip(id) {
+    onSkip(id, place) {
       const card = cards.get(id);
       if (!card) return;
-      events.cardSkipped(card);
+      events.cardSkipped(card, place);
       // The card is at the back here at once; a skip the server missed only
       // means it is back in its place on the next visit.
       sticky.markSkippedHere(id);

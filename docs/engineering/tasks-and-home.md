@@ -712,7 +712,13 @@ the Tasks section of `docs/engineering/tracking-plan.md`; names are in
   only the group, `email_id`, `link` and `opened`.
 - **Home.** `home_task_card_shown` (once per card a visit) and
   `home_task_card_skipped`, from the browser. Home only renders with tasks
-  on. Answering a card is the server's `expert_task_answered` with
+  on, and like the server's senders the page sends nothing when the feed
+  names no group (`HomeFeed.tasks_group` is null when the group read failed
+  or the flag went off within the switch's minute). A card's `position` and
+  `cards_total` come from the card queue itself (`useCardQueue` passes the
+  card's place to `onCardShown` and `onSkip`): its place among the cards
+  still open, skipped ones at the back, however an earlier card was
+  answered. Answering a card is the server's `expert_task_answered` with
   `surface: home`, not a browser event.
 - **Limits.** Every sender goes through one gate,
   `backend/util/task_analytics.py::analytics_group`: no PostHog key reads

@@ -9,6 +9,7 @@ import {
   type EventName,
 } from "@/services/analytics/posthog-events";
 import type { HireRequestSurface } from "@/app/api/__generated__/models/hireRequestSurface";
+import type { HomeFeedTasksGroup } from "@/app/api/__generated__/models/homeFeedTasksGroup";
 import type { HomeTaskCardKind } from "@/app/api/__generated__/models/homeTaskCardKind";
 import type { ExpertThreadSource } from "@/services/experts/expert-thread-source";
 import * as Sentry from "@sentry/nextjs";
@@ -24,8 +25,10 @@ export type FunnelViewEvent =
 export interface HomeTaskCardEventProperties {
   task_id: string;
   card_kind: HomeTaskCardKind;
-  /** 0-based place among the open cards when it happened. */
+  /** 0-based place among the open cards when it happened, skipped cards at
+   *  the back; cards answered on this page or elsewhere are not open. */
   position: number;
+  /** How many cards were open. */
   cards_total: number;
   /** How many other waiting items the card holds up. */
   holds: number;
@@ -33,7 +36,7 @@ export interface HomeTaskCardEventProperties {
   expert_id: string | null;
   owner: "expert" | "otto";
   /** How tasks are on for the account: the test arm ("on") or the flag. */
-  tasks_group: "on" | "flag" | null;
+  tasks_group: NonNullable<HomeFeedTasksGroup>;
   /** Set for the test arm, so PostHog experiments can read it. */
   "$feature/expert-tasks-test"?: "on";
 }

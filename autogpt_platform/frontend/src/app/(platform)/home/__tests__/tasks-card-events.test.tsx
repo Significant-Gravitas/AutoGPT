@@ -62,6 +62,14 @@ function busy(tasksGroup: "on" | "flag") {
   });
 }
 
+function single(id: string, expert: typeof max, title: string) {
+  const task = taskView(id, { expert, title });
+  return approvalsCard(task, [emailPart(`${id}-1`, `${id}@example.com`)], {
+    id: `approvals-${id}-g1`,
+    ask: `OK to send the ${title.toLowerCase()}?`,
+  });
+}
+
 function sent(event: string) {
   return capture.mock.calls
     .filter(([name]) => name === event)
@@ -135,6 +143,64 @@ describe("Home's task card events", () => {
         tasks_group: "flag",
       },
     ]);
+  });
+
+  test("a card's place counts only the cards still open", async () => {
+    serveFeeds(
+      homeFeed({
+        cards: [
+          single("t-a", max, "Intro email"),
+          single("t-b", frankie, "Refund note"),
+          single("t-c", frankie, "Invoice reminder"),
+        ],
+        tasks_group: "flag",
+        team: [
+          member(max, "needs_you", { needs_you: 1 }),
+          member(frankie, "needs_you", { needs_you: 2 }),
+        ],
+      }),
+    );
+    capturePosts(/\/api\/review\/action$/, 200, {
+      approved_count: 1,
+      rejected_count: 0,
+      failed_count: 0,
+    });
+    capturePosts(/\/api\/tasks\/[^/]+\/skip$/);
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    await screen.findByRole("heading", { name: "OK to send the intro email?" });
+    await user.click(screen.getAllByRole("button", { name: /^Send/ })[0]);
+    await screen.findByRole("heading", { name: "OK to send the refund note?" });
+    await waitFor(() => expect(sent("home_task_card_shown")).toHaveLength(2));
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+
+    expect(sent("home_task_card_shown")[1]).toMatchObject({
+      task_id: "t-b",
+      position: 0,
+      cards_total: 2,
+    });
+    expect(sent("home_task_card_skipped")).toEqual([
+      expect.objectContaining({ task_id: "t-b", position: 0, cards_total: 2 }),
+    ]);
+  });
+
+  test("with no tasks group, no card event is sent", async () => {
+    serveFeeds(homeFeed({ ...busy("flag"), tasks_group: null }));
+    capturePosts(/\/api\/tasks\/[^/]+\/skip$/);
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    await screen.findByRole("article", { name: "OK to send this email?" });
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    await screen.findByRole("article", {
+      name: "Should the refund go back to the card?",
+    });
+
+    const cardEvents = capture.mock.calls.filter(([name]) =>
+      String(name).startsWith("home_task_card_"),
+    );
+    expect(cardEvents).toEqual([]);
   });
 
   test("no card event carries what the card says", async () => {

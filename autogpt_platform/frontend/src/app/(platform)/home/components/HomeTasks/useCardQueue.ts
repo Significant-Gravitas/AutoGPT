@@ -4,6 +4,7 @@ import {
   getDoneCount,
   getOpenCards,
   nextCardAfter,
+  placeOf,
 } from "./helpers";
 import type {
   HomeTaskAnswer,
@@ -64,7 +65,9 @@ export function useCardQueue(
     }
   }
 
-  useCardShown(current, callbacks.onCardShown);
+  useCardShown(current, (card) =>
+    callbacks.onCardShown?.(card, placeOf(card, open)),
+  );
 
   // The front moves on only when the answered card is the one in front: an
   // answer that lands after the person stepped away, or one given in an
@@ -175,7 +178,7 @@ export function useCardQueue(
         callbacks.onOpenInChat(card);
       },
       skip(card) {
-        callbacks.onSkip(card.id);
+        callbacks.onSkip(card.id, placeOf(card, open));
         const next = nextCardAfter(card, open);
         setSkipped((prev) => [...prev.filter((id) => id !== card.id), card.id]);
         show("Moved to the back. It still needs you.");

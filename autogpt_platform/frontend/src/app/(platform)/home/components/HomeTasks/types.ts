@@ -204,6 +204,14 @@ export interface HomeTasksView {
   hasAnotherIdea?: boolean;
 }
 
+/** Where a card stands among the open cards, as the queue has them. */
+export interface HomeTaskCardPlace {
+  /** 0-based, skipped cards at the back. */
+  position: number;
+  /** How many cards are open. */
+  total: number;
+}
+
 export interface HomeTasksCallbacks {
   onAnswerApprovals: (
     cardId: string,
@@ -215,9 +223,9 @@ export interface HomeTasksCallbacks {
   onCardAction?: (cardId: string, actionId: string) => HomeTaskAnswer;
   onNextStep?: (cardId: string, accept: boolean) => HomeTaskAnswer;
   /** The card at the front changed: it is on screen now. */
-  onCardShown?: (card: HomeTaskCardView) => void;
+  onCardShown?: (card: HomeTaskCardView, place: HomeTaskCardPlace) => void;
   onOpenFile?: (cardId: string, fileId: string) => void;
-  onSkip: (cardId: string) => void;
+  onSkip: (cardId: string, place: HomeTaskCardPlace) => void;
   onOpenInChat: (card: HomeTaskCardView) => void;
   onStartIdea: (idea: HomeTaskIdeaView) => void;
   onAnotherIdea: () => void;

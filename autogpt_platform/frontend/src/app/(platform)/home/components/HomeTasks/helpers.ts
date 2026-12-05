@@ -1,4 +1,5 @@
 import type {
+  HomeTaskCardPlace,
   HomeTaskCardView,
   HomeTaskExpertView,
   HomeTasksView,
@@ -126,6 +127,15 @@ export function getOpenCards(
     ...waiting.filter((card) => !isSkipped(card)),
     ...waiting.filter(isSkipped),
   ];
+}
+
+/** Where *card* stands among the *open* cards. */
+export function placeOf(
+  card: HomeTaskCardView,
+  open: HomeTaskCardView[],
+): HomeTaskCardPlace {
+  const position = open.findIndex((item) => item.id === card.id);
+  return { position: Math.max(0, position), total: open.length };
 }
 
 export const ANSWERED_ELSEWHERE = "Answered elsewhere";

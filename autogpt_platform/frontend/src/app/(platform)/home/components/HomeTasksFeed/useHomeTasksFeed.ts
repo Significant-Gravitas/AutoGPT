@@ -7,7 +7,6 @@ import {
 import { okData } from "@/app/api/helpers";
 import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
 import { useTrackFunnelViewOnce } from "@/services/experts/use-track-funnel-view-once";
-import { openCardOrder } from "./cardEvents";
 import { cardsById, toHomeTasksView } from "./helpers";
 import { useFeedCallbacks } from "./useFeedCallbacks";
 import { useStickyCards } from "./useStickyCards";
@@ -57,7 +56,6 @@ export function useHomeTasksFeed({
   const callbacks = useFeedCallbacks({
     feed,
     cards: cardsById(sticky.cards),
-    order: openCardOrder(view?.cards ?? [], sticky.skippedHere),
     sticky,
     suggestions,
     refreshSoon,
