@@ -30,6 +30,7 @@ from backend.copilot.tasks.rows import SIGN_IN_TYPES, ToolCall, tool_calls
 from backend.copilot.tasks.signals import (
     FILE_TOOL,
     FILE_WRITTEN_TYPE,
+    HOME_ANSWER_KEY,
     is_typed_by_customer,
     latest_todo,
 )
@@ -84,6 +85,8 @@ class RowFacts(BaseModel):
     sign_in_needed: bool = False
     customer_wrote_at: int | None = None
     """The sequence of the newest row the customer typed, if any."""
+    answered_on_home: bool = False
+    """The first of them is an answer picked on Home (``HOME_ANSWER_KEY``)."""
     pause: str | None = None
     """The pause marker's words, when the turn paused."""
 
@@ -146,16 +149,18 @@ def row_facts(rows: Sequence[ChatMessage], *, after_sequence: int) -> RowFacts:
         return RowFacts()
     calls = tool_calls(new)
     pauses = [pause for row in new if (pause := pause_of(row)) is not None]
+    typed = sorted(
+        (row for row in new if is_typed_by_customer(row)),
+        key=lambda row: row.sequence or 0,
+    )
     return RowFacts(
         fresh=True,
         latest_todo=latest_todo(calls),
         held=[answer for row in new if (answer := _held_answer(row)) is not None],
         files=_files(calls),
         sign_in_needed=_sign_in_needed(new, calls),
-        customer_wrote_at=max(
-            (row.sequence or 0 for row in new if is_typed_by_customer(row)),
-            default=None,
-        ),
+        customer_wrote_at=(typed[-1].sequence or 0) if typed else None,
+        answered_on_home=bool(typed) and _picked_on_home(typed[0]),
         pause=pauses[-1].summary if pauses else None,
     )
 
@@ -207,9 +212,8 @@ async def _own_rows(
     ]
     if holds_chat_facts:
         return rows.model_copy(update={"held": held})
-    return RowFacts(
-        fresh=rows.fresh, held=held, customer_wrote_at=rows.customer_wrote_at
-    )
+    own = rows.model_dump(include={"fresh", "customer_wrote_at", "answered_on_home"})
+    return RowFacts(**own, held=held)
 
 
 async def _held_by_a_task(user_id: str, answer: HeldAnswer) -> bool:
@@ -248,6 +252,10 @@ def _held_answer(row: ChatMessage) -> HeldAnswer | None:
         succeeded=succeeded if isinstance(succeeded, bool) else None,
         sequence=row.sequence or 0,
     )
+
+
+def _picked_on_home(row: ChatMessage) -> bool:
+    return (row.metadata or {}).get(HOME_ANSWER_KEY) is True
 
 
 def _files(calls: Sequence[ToolCall]) -> list[ExpertTaskFile]:

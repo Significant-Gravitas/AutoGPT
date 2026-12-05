@@ -150,23 +150,21 @@ describe("acting on the pointer card", () => {
     const state = { pointers: [pointer()] };
     serveChat({ tasks: () => chatTasks([], state.pointers) });
     const stopped: string[] = [];
-    const closed = pointer({ status: "CANCELLED", live_status: "CANCELLED" });
+    const closed = pointer({
+      status: "CANCELLED",
+      live_status: "CANCELLED",
+      cancel_reason: "untracked",
+    });
+    const taskReads: string[] = [];
     server.use(
       getStopTrackingTaskMockHandler(({ params }) => {
         stopped.push(String(params.taskId));
         state.pointers = [closed];
         return closed;
       }),
-      getGetTaskMockHandler({
-        ...closed,
-        events: [
-          {
-            id: "e1",
-            kind: "cancelled",
-            data: { reason: "untracked" },
-            created_at: new Date(),
-          },
-        ],
+      getGetTaskMockHandler(({ params }) => {
+        taskReads.push(String(params.taskId));
+        return { ...closed, events: [] };
       }),
     );
     renderChat(ROWS, { sessionID: OTTO_SESSION });
@@ -184,6 +182,11 @@ describe("acting on the pointer card", () => {
     expect(
       within(card).getByRole("link", { name: "Open Max's chat" }),
     ).toBeDefined();
+    expect(
+      within(card).getByRole("button", { name: "Track it" }),
+    ).toBeDefined();
     await waitFor(() => expect(document.activeElement).toBe(card));
+    // The list says why it closed: no card reads its task again.
+    expect(taskReads).toEqual([]);
   });
 });

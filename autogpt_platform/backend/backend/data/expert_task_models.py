@@ -48,6 +48,13 @@ ExpertTaskEventKind = Literal[
 APPROVAL_ASK = "approval"
 QUESTION_ASK = "question"
 WORDS_ASKS = ("sign_in", "paused", "unconfirmed")
+# The ``origin_ref`` of a task that a finished task's next step started, when
+# the person said yes to it (``api/features/tasks/next_step.py``).
+NEXT_STEP_REF_PREFIX = "next:"
+# Where the person answered a task's ask or took up its next step, as the app
+# says (Home, the chat, the chat opened from the task email); a caller that
+# names none (the API, a chat bot) reads "other" in the events.
+AnswerSurface = Literal["home", "chat", "email"]
 # The nullable columns a change can empty, which a None field cannot say.
 ExpertTaskClearable = Literal[
     "standing",
@@ -202,6 +209,9 @@ class ExpertTaskChanges(BaseModel):
     start_message_id: str | None = None
     """For a task recorded before the message that started it was saved."""
     start_sequence: int | None = None
+    from_session_id: str | None = None
+    """For a task tracked from the chat that handed its work out after it
+    started on its own."""
     clear: frozenset[ExpertTaskClearable] = frozenset()
 
     @model_validator(mode="after")
@@ -279,6 +289,23 @@ class ExpertTaskLink(BaseModel):
                 "updated_at": row.updatedAt,
             }
         )
+
+
+class AnsweredCard(BaseModel):
+    """An approval card answered: its review id, the call it names ("" for
+    an MCP tool's card, which names none) and when it was parked."""
+
+    review_id: str
+    tool_call_id: str = ""
+    parked_at: datetime | None = None
+
+
+class ExpertTaskApproval(BaseModel):
+    """An approval card, and the task it is tied to."""
+
+    review_id: str
+    tool_call_id: str
+    task: ExpertTask
 
 
 _STEPS = TypeAdapter(list[ExpertTaskStep])

@@ -7,8 +7,10 @@ import {
   attentionOnlyFeed,
   attentionUnderCardFeed,
   emailsAnsweredElsewhereFeed,
+  longChoicesFeed,
   nextStepFeed,
   oneEmailAnsweredElsewhereFeed,
+  questionWithChoicesFeed,
   stuckPartWayFeed,
 } from "./__fixtures__/feedEdges";
 import {
@@ -17,6 +19,17 @@ import {
   lotsWaitingFeed,
   quietDayFeed,
 } from "./__fixtures__/feedMoments";
+import {
+  asIfNow,
+  trialEmptyWeekFeed,
+  trialWeekFeed,
+  trialWeekWithCardFeed,
+} from "./__fixtures__/feedReceipt";
+import {
+  trialFirstTaskWaitingFeed,
+  trialLongWeekFeed,
+  trialUnderWayFeed,
+} from "./__fixtures__/feedReceiptStates";
 import { homeFeed } from "./__fixtures__/feeds";
 import { HomeTasksFeed } from "./HomeTasksFeed";
 
@@ -123,12 +136,63 @@ export const BusyDay: Story = {
   parameters: { msw: { handlers: serve(busyDayFeed) } },
 };
 
+/** The prototype's question with choices: what the pick decides on sits
+ *  beside them (above them on a phone). */
+export const QuestionWithChoices: Story = {
+  parameters: { msw: { handlers: serve(questionWithChoicesFeed) } },
+};
+
+/** Long, unbroken choices wrap inside their buttons at 360 px. */
+export const QuestionWithLongChoices: Story = {
+  parameters: {
+    msw: { handlers: serve(longChoicesFeed) },
+    viewport: { defaultViewport: "mobile1" },
+  },
+};
+
 export const QuietDay: Story = {
   parameters: { msw: { handlers: serve(quietDayFeed) } },
 };
 
 export const FirstVisit: Story = {
   parameters: { msw: { handlers: serve(firstVisitFeed) } },
+};
+
+/** The trial ends tomorrow: the week as a receipt before the card is
+ *  charged, "Keep my team", and "Change plan or cancel" in plain sight. */
+export const TrialEnds: Story = {
+  parameters: { msw: { handlers: serve(asIfNow(trialWeekFeed)) } },
+};
+
+/** The trial ends tomorrow and nothing was done: one task to start now,
+ *  and the way to cancel. */
+export const TrialEndsEmptyWeek: Story = {
+  parameters: { msw: { handlers: serve(asIfNow(trialEmptyWeekFeed)) } },
+};
+
+/** An email waits behind the receipt: the heading says so, and "Show what
+ *  needs you" lets it through for this visit. */
+export const TrialEndsWithWaiting: Story = {
+  parameters: { msw: { handlers: serve(asIfNow(trialWeekWithCardFeed)) } },
+};
+
+/** More than the card shows: "See all" opens the trial's own lists. */
+export const TrialEndsLongWeek: Story = {
+  parameters: { msw: { handlers: serve(asIfNow(trialLongWeekFeed)) } },
+};
+
+/** Nothing finished, but a task is under way: no second task, and "Keep
+ *  my team" lets Home carry on. */
+export const TrialEndsUnderWay: Story = {
+  parameters: { msw: { handlers: serve(asIfNow(trialUnderWayFeed)) } },
+};
+
+/** Nothing finished, and the first task waits on an approval: the heading
+ *  names who waits, no second task, and "Show what needs you". */
+export const TrialEndsFirstTaskWaiting: Story = {
+  parameters: {
+    msw: { handlers: serve(asIfNow(trialFirstTaskWaitingFeed)) },
+  },
 };
 
 export const Clear: Story = {

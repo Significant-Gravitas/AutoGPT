@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { folder } from "../../ApprovalQueue/__tests__/fixtures";
 import { flags, renderChat, serveChat } from "./chatHarness";
 import {
+  SESSION,
   assistantRow,
   chatTasks,
   resultRow,
@@ -64,19 +65,32 @@ describe("the chat with tasks off", () => {
     const review = folder("q1", "Quotes");
     serveChat({
       reviews: [review],
-      tasks: chatTasks([
-        taskView({
-          status: "NEEDS_YOU",
-          live_status: "NEEDS_YOU",
-          approvals: [
-            {
-              review_id: review.node_exec_id,
-              tool_call_id: "call-q1",
-              waiting: true,
-            },
-          ],
-        }),
-      ]),
+      tasks: chatTasks(
+        [
+          taskView({
+            status: "NEEDS_YOU",
+            live_status: "NEEDS_YOU",
+            approvals: [
+              {
+                review_id: review.node_exec_id,
+                tool_call_id: "call-q1",
+                waiting: true,
+              },
+            ],
+          }),
+          taskView({ id: "task-stuck", status: "STUCK", live_status: "STUCK" }),
+        ],
+        [
+          taskView({
+            id: "task-pointer",
+            session_id: "chat-sam",
+            from_session_id: SESSION,
+            status: "CANCELLED",
+            live_status: "CANCELLED",
+            cancel_reason: "untracked",
+          }),
+        ],
+      ),
     });
     const { container } = renderChat(ROWS);
 
@@ -98,6 +112,9 @@ describe("the chat with tasks off", () => {
     expect(
       screen.queryByRole("button", { name: "Track this chat" }),
     ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Track it" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
+    expect(requested.filter((path) => path.endsWith("/continue"))).toEqual([]);
     // Each transcript row holds just its message, nothing around it.
     for (const row of container.querySelectorAll("[data-key]")) {
       expect(row.children).toHaveLength(1);

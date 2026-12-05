@@ -4,8 +4,10 @@ import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type {
   HomeTaskAction,
   HomeTaskCardView,
+  HomeTaskChoice,
   HomeTaskExpertView,
   HomeTaskFact,
+  HomeTaskPreviewSection,
   HomeTaskResult,
   HomeTaskWork,
 } from "../HomeTasks/types";
@@ -51,13 +53,30 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
         result: toResult(card, task),
         work: stepsWork(task, `What ${expert.name} did`),
       };
-    default:
+    default: {
+      const choices = choicesOf(card);
+      const context = (choices && card.context) || null;
       return {
         ...base,
-        actions: askActions(card),
-        work: stepsWork(task, stepsTitle(card, expert)),
+        // A pick answers it here; the chat stays one quiet link away.
+        actions: choices ? [] : askActions(card),
+        choices,
+        work: context
+          ? contextWork(context, expert)
+          : stepsWork(task, stepsTitle(card, expert)),
       };
+    }
   }
+}
+
+/** A question one pick answers offers its choices; one with several picks
+ *  or none is answered in the chat. */
+function choicesOf(card: HomeTaskCard): HomeTaskChoice[] | undefined {
+  const options = card.options ?? [];
+  if (card.kind !== "question" || !options.length || card.allow_multiple) {
+    return undefined;
+  }
+  return options.map((label, index) => ({ id: String(index), label }));
 }
 
 function askActions(card: HomeTaskCard): HomeTaskAction[] {
@@ -78,6 +97,29 @@ function askActions(card: HomeTaskCard): HomeTaskAction[] {
     return [{ kind: "open_chat", label: "Connect it in the chat" }];
   }
   return [{ kind: "open_chat", label: "Answer in the chat" }];
+}
+
+/** What a pick decides on, as the Expert wrote it: the prototype's draft
+ *  pane beside the choices. */
+export function contextWork(
+  context: string,
+  expert: HomeTaskExpertView,
+): HomeTaskWork {
+  return {
+    kind: "preview",
+    sections: [contextSection(context, expert)],
+  };
+}
+
+export function contextSection(
+  context: string,
+  expert: HomeTaskExpertView,
+): HomeTaskPreviewSection {
+  return {
+    title: `What ${expert.name} wrote`,
+    paragraphs: [],
+    markdown: context,
+  };
 }
 
 function stepsTitle(card: HomeTaskCard, expert: HomeTaskExpertView) {

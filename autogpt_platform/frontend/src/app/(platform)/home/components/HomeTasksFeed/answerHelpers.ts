@@ -1,4 +1,6 @@
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
+import { continueText } from "@/app/(platform)/copilot/components/ChatTasks/continueTask";
+import { continueFailure } from "@/app/(platform)/copilot/continueFailure";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 export const ANSWER_FAILED = "Your answer didn't go through. Try again.";
@@ -66,29 +68,34 @@ export function partsAnsweredElsewhere(
   return "This can't be answered right now. Try again in a moment.";
 }
 
-/** What a failed "try again" says, and whether the chat is in fact already
- *  working (a turn was running), which counts as on its way. */
-export function retryFailure(error: unknown, name: string) {
+const QUESTION_ANSWERED = "This question was already answered.";
+const QUESTION_IN_CHAT = "This question is answered in the chat.";
+
+/** What a pick that did not go says. The question answered or asked again
+ *  in the chat, or its task gone, means it was answered elsewhere. A pick
+ *  whose turn could not start (no plan, the allowance spent, or too many
+ *  tasks running at once) says why as "try again" does: the chat refuses
+ *  a turn the same way on both routes. */
+export function questionFailure(error: unknown, name: string) {
   const status = statusOf(error);
   const detail = detailOf(error);
-  if (status === 409 && detail === "turn_in_progress") {
-    return { busy: true, message: `${name} is already working on it.` };
+  if (status === 404 || (status === 409 && detail === QUESTION_ANSWERED)) {
+    return { answered: true, message: ANSWER_FAILED };
   }
-  if (status === 409) {
+  if (status === 409 && detail === QUESTION_IN_CHAT) {
+    return { answered: false, message: "This one is answered in the chat." };
+  }
+  if (status === 409 && detail === "unsupported_connection") {
     return {
-      busy: false,
-      message: "This chat can't pick up from here. Open it to carry on.",
+      answered: false,
+      message: "This chat can't take an answer from here. Open it to answer.",
     };
   }
   if (status === 402 || status === 429) {
-    return {
-      busy: false,
-      message:
-        "You've reached a usage limit. Open the chat to see when it resets.",
-    };
+    const refused = continueFailure(error);
+    if (refused.kind !== "failed") {
+      return { answered: false, message: continueText(refused, name, "home") };
+    }
   }
-  return {
-    busy: false,
-    message: `${name} couldn't start again. Open the chat to see why.`,
-  };
+  return { answered: false, message: ANSWER_FAILED };
 }

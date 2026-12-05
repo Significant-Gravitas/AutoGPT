@@ -6,19 +6,31 @@ Tasks are on for a user when the ``expert-tasks`` flag is on for them
 before any task query when the answer is no, so with tasks off the product is
 what it was. An answer is kept for a minute per user; any failure reads as off.
 
-The arm is read only while PostHog may define the test group's flag: with no
-such flag, or no PostHog key at all, nobody can be enrolled, so no query is
-spent, and deleting the flag ends the test group. A read that takes longer than a second and a half reads as
+The first time anything asks for an account whose flag is off, the account
+is put in the test group (``experiments.assign``: PostHog's bucket for it,
+stored for good; its release conditions say who may be bucketed), the way
+backend-decided experiments assign at their decision point. An account the
+flag already turns on is never bucketed. The arm is read only while PostHog
+may define the test group's flag: with no such flag, or no PostHog key at
+all, nobody can be enrolled, so no query is spent, and deleting the flag ends
+the test group. A read that takes longer than a second and a half reads as
 off and is asked again next time, so a slow database never holds a turn.
+
+``tasks_group`` says which way tasks are on for an account, for analytics:
+every task event is sent only for an account in a group, and names it.
 """
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 from backend.data.db_accessors import experiments_db
-from backend.data.experiments import EXPERT_TASKS_ON_ARM, Experiment
+from backend.data.experiments import (
+    EXPERT_TASKS_ON_ARM,
+    Experiment,
+    ExperimentAssignment,
+)
 from backend.util.cache import cached
 from backend.util.feature_flag import (
     Flag,
@@ -31,6 +43,10 @@ from backend.util.feature_flag import (
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
+
+# How tasks are on for an account: its stored test arm is "on", or the flag.
+TasksGroup = Literal["on", "flag"]
+_GROUPS: tuple[TasksGroup, ...] = ("on", "flag")
 
 _KEEP_ANSWER_SECONDS = 60
 # The arm read rides on turns and page loads: past this it reads as off.
@@ -46,6 +62,24 @@ async def tasks_enabled(user_id: str | None) -> bool:
     except Exception:
         logger.warning("Could not tell whether tasks are on; off", exc_info=True)
         return False
+
+
+async def tasks_group(user_id: str | None) -> TasksGroup | None:
+    """How tasks are on for this user: "on" when their stored
+    ``expert-tasks-test`` arm is "on" (also when the flag is on for them too:
+    an account enrolled before the flag reached it is still in the test),
+    "flag" when only the flag turns them on, None when tasks are off. For an
+    account the flag leaves off, the first read enrols it, as
+    ``tasks_enabled`` does. Never raises: an error reads as None, so nothing
+    is sent."""
+    if not user_id:
+        return None
+    try:
+        group = await _read_group(user_id)
+    except Exception:
+        logger.warning("Could not tell the tasks group; none", exc_info=True)
+        return None
+    return next((g for g in _GROUPS if g == group), None)
 
 
 async def run_task_hook(
@@ -67,8 +101,11 @@ async def run_task_hook(
 
 
 async def on_tasks_test_arm(user_id: str | None) -> bool:
-    """Whether the user's stored ``expert-tasks-test`` arm is "on", without
-    reading the flag. Never raises: an error reads as off."""
+    """Whether the user's ``expert-tasks-test`` arm is "on", enrolling them on
+    the first read (``experiments.assign`` stores PostHog's arm for good),
+    without reading the flag. Ask only for an account the flag leaves off: an
+    account the flag turns on must never be bucketed. Never raises: an error
+    reads as off."""
     if not user_id:
         return False
     try:
@@ -94,6 +131,7 @@ def clear_tasks_enabled_cache() -> None:
     """Forget every kept answer, so the next read asks again."""
     _read_tasks_enabled.cache_clear()
     _read_on_arm.cache_clear()
+    _read_group.cache_clear()
 
 
 # None is never kept: the arm could not be read, so the next call asks again.
@@ -104,17 +142,43 @@ async def _read_tasks_enabled(user_id: str) -> bool | None:
     return await _read_on_arm(user_id)
 
 
+# "off" is kept; None could not be read, so the next call asks again.
+@cached(maxsize=10_000, ttl_seconds=_KEEP_ANSWER_SECONDS, cache_none=False)
+async def _read_group(user_id: str) -> TasksGroup | Literal["off"] | None:
+    if await is_feature_enabled(Flag.EXPERT_TASKS, user_id, default=False):
+        # Read only: an account the flag turns on is never enrolled.
+        return "on" if await _stored_on_arm(user_id) else "flag"
+    on = await _read_on_arm(user_id)
+    if on is None:
+        return None
+    return "on" if on else "off"
+
+
 # The limit is inside the kept read, so a caller giving up never cancels a read
 # another caller shares.
 @cached(maxsize=10_000, ttl_seconds=_KEEP_ANSWER_SECONDS, cache_none=False)
 async def _read_on_arm(user_id: str) -> bool | None:
+    """Whether the user's arm is "on", enrolling them on the first read."""
     if not _test_flag_may_exist():
         return False
+    return await _arm_is_on(experiments_db().assign, user_id)
+
+
+async def _stored_on_arm(user_id: str) -> bool:
+    """Whether a stored arm is "on", never enrolling; False on any failure."""
+    if not _test_flag_may_exist():
+        return False
+    read = experiments_db().get_experiment_assignment
+    return await _arm_is_on(read, user_id) is True
+
+
+async def _arm_is_on(
+    read: Callable[[str, Experiment], Awaitable[ExperimentAssignment | None]],
+    user_id: str,
+) -> bool | None:
     try:
         async with asyncio.timeout(_ARM_READ_TIMEOUT_S):
-            assignment = await experiments_db().get_experiment_assignment(
-                user_id, Experiment.EXPERT_TASKS
-            )
+            assignment = await read(user_id, Experiment.EXPERT_TASKS)
     except TimeoutError:
         logger.warning(
             f"The tasks test arm took over {_ARM_READ_TIMEOUT_S}s to read; off"

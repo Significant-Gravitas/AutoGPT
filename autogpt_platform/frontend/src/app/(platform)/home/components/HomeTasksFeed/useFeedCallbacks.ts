@@ -10,6 +10,7 @@ import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/Sugg
 import type { HomeTasksCallbacks } from "../HomeTasks/types";
 import { RETRY_ACTION } from "./cardHelpers";
 import { feedIdeas, ideaAsTask, taskChatHref } from "./helpers";
+import { useCardEvents } from "./useCardEvents";
 import { useFeedAnswers } from "./useFeedAnswers";
 import type { useStickyCards } from "./useStickyCards";
 
@@ -38,6 +39,7 @@ export function useFeedCallbacks({
 }: Args) {
   const router = useRouter();
   const answers = useFeedAnswers({ sticky, reread, refreshSoon });
+  const events = useCardEvents(feed?.tasks_group);
 
   // The task's chat, opened at the task's card.
   function openChat(task: TaskView) {
@@ -47,9 +49,13 @@ export function useFeedCallbacks({
   // Starts a suggested task the way the suggestions list does: to its
   // owner, marked sent with the chat it started.
   function startIdea(id: string) {
-    const idea = feed
-      ? feedIdeas(feed).find((i) => i.suggested_task_id === id)
-      : null;
+    const offered = feed
+      ? [
+          ...feedIdeas(feed),
+          ...(feed.receipt?.starter ? [feed.receipt.starter] : []),
+        ]
+      : [];
+    const idea = offered.find((i) => i.suggested_task_id === id);
     const task =
       suggestions.allTasks.find((item) => item.id === id) ??
       (idea ? ideaAsTask(idea) : null);
@@ -61,6 +67,12 @@ export function useFeedCallbacks({
       const card = cards.get(id);
       if (card) return answers.answerApprovals(card, approvedIds, declinedIds);
     },
+    onAnswerQuestion(id, choiceId) {
+      const card = cards.get(id);
+      const option = card?.options?.[Number(choiceId)];
+      if (card && option !== undefined)
+        return answers.answerQuestion(card, option);
+    },
     onCardAction(id, actionId) {
       const card = cards.get(id);
       if (card && actionId === RETRY_ACTION) return answers.retry(card);
@@ -69,15 +81,18 @@ export function useFeedCallbacks({
       const card = cards.get(id);
       if (card) return answers.answerStep(card, accept);
     },
-    onCardShown(view) {
+    onCardShown(view, place) {
       const card = cards.get(view.id);
-      if (card?.kind !== "result" || sticky.wasSeenHere(view.id)) return;
+      if (!card) return;
+      events.cardShown(card, place);
+      if (card.kind !== "result" || sticky.wasSeenHere(view.id)) return;
       sticky.markSeenHere(view.id);
       void markTaskSeen(card.task.id).catch(() => undefined);
     },
-    onSkip(id) {
+    onSkip(id, place) {
       const card = cards.get(id);
       if (!card) return;
+      events.cardSkipped(card, place);
       // The card is at the back here at once; a skip the server missed only
       // means it is back in its place on the next visit.
       sticky.markSkippedHere(id);
@@ -99,11 +114,17 @@ export function useFeedCallbacks({
     onAnotherIdea,
     onMessageExpert,
     onOpenFinishedTask(task) {
-      const done = feed?.finished?.find((item) => item.id === task.id);
+      const done = [
+        ...(feed?.finished ?? []),
+        ...(feed?.receipt?.finished_tasks ?? []),
+      ].find((item) => item.id === task.id);
       if (done) openChat(done);
     },
     onOpenScheduledTask(task) {
-      const repeat = feed?.scheduled?.find((item) => item.id === task.id);
+      const repeat = [
+        ...(feed?.scheduled ?? []),
+        ...(feed?.receipt?.scheduled_tasks ?? []),
+      ].find((item) => item.id === task.id);
       if (repeat) openChat(repeat);
     },
   } satisfies HomeTasksCallbacks;

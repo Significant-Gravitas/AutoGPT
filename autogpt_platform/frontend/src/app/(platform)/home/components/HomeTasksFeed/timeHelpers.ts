@@ -20,8 +20,14 @@ export function dayText(date: Date, now: Date) {
   const days = differenceInCalendarDays(now, date);
   if (days === 0) return "today";
   if (days === 1) return "yesterday";
-  if (days > 1 && days < 7) return format(date, "EEE");
-  return format(date, "MMM d");
+  return weekdayText(date, now);
+}
+
+/** "Mon" within the week, today and yesterday included, else "Nov 28": a
+ *  ledger's day column. */
+export function weekdayText(date: Date, now: Date) {
+  const days = differenceInCalendarDays(now, date);
+  return days >= 0 && days < 7 ? format(date, "EEE") : format(date, "MMM d");
 }
 
 /** "Waiting since yesterday": only for an ask older than today. */

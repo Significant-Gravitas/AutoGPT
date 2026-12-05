@@ -32,6 +32,8 @@ from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.data import expert_tasks
 from backend.data.expert_task_models import (
+    NEXT_STEP_REF_PREFIX,
+    AnswerSurface,
     ExpertTask,
     ExpertTaskChanges,
     ExpertTaskDraft,
@@ -48,7 +50,6 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-NEXT_REF_PREFIX = "next:"
 # The step's message id is derived from the task, so a resend is the same row.
 _MESSAGE_IDS = uuid.UUID("5d1f0e3a-8a49-4c35-9a4c-6b8f8e0f2a11")
 
@@ -61,13 +62,20 @@ class NextStepResult(BaseModel):
 
 
 async def answer_next_step(
-    user_id: str, task_id: str, *, accept: bool, ctx: RequestContext
+    user_id: str,
+    task_id: str,
+    *,
+    accept: bool,
+    ctx: RequestContext,
+    surface: AnswerSurface | None = None,
 ) -> NextStepResult:
+    """*surface* is where the answer was given, for the task events alone."""
     task = await own_task(user_id, task_id)
     step = task.next_step
     if step is None:
         raise HTTPException(status_code=409, detail="This task offered no next step.")
-    task, claimed = await _claim(user_id, task_id, "accepted" if accept else "declined")
+    state = "accepted" if accept else "declined"
+    task, claimed = await _claim(user_id, task_id, state, surface)
     if not claimed:
         return await _already_answered(user_id, task, accept)
     if not accept:
@@ -77,7 +85,9 @@ async def answer_next_step(
     return await _start_now(user_id, task, step, ctx)
 
 
-async def _claim(user_id: str, task_id: str, state: str) -> tuple[ExpertTask, bool]:
+async def _claim(
+    user_id: str, task_id: str, state: str, surface: AnswerSurface | None = None
+) -> tuple[ExpertTask, bool]:
     """Record the answer if the step is still offered; whether this call did."""
     claimed = [False]
 
@@ -87,9 +97,12 @@ async def _claim(user_id: str, task_id: str, state: str) -> tuple[ExpertTask, bo
         if step is None or not claimed[0]:
             return None
         kind = "next_step_accepted" if state == "accepted" else "next_step_declined"
+        data: dict[str, object] = {"repeats": step.cron is not None}
+        if surface:
+            data["surface"] = surface
         return (
             ExpertTaskChanges(next_step=step.model_copy(update={"state": state})),
-            [ExpertTaskEventDraft(kind=kind, data={"repeats": step.cron is not None})],
+            [ExpertTaskEventDraft(kind=kind, data=data)],
         )
 
     task = await write_task(user_id, task_id, answer)
@@ -105,7 +118,7 @@ async def _already_answered(
         raise HTTPException(status_code=409, detail="This step was already answered.")
     if not accept:
         return NextStepResult(task=task)
-    ref = f"{NEXT_REF_PREFIX}{task.id}"
+    ref = f"{NEXT_STEP_REF_PREFIX}{task.id}"
     started = await expert_tasks.list_chat_tasks(task.session_id, user_id)
     next_task = next((t for t in started if t.origin_ref == ref), None)
     return NextStepResult(task=task, next_task=next_task)
@@ -252,7 +265,7 @@ def _next_draft(
         user_id=task.user_id,
         session_id=task.session_id,
         origin=origin,
-        origin_ref=f"{NEXT_REF_PREFIX}{task.id}",
+        origin_ref=f"{NEXT_STEP_REF_PREFIX}{task.id}",
         title=step.title,
         expert_id=task.expert_id,
         status=status,

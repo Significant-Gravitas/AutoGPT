@@ -74,7 +74,7 @@ def tasks_test_arm(mocker):
     mocker.patch.object(
         gating,
         "experiments_db",
-        return_value=MagicMock(get_experiment_assignment=read),
+        return_value=MagicMock(assign=read, get_experiment_assignment=read),
     )
     yield read
     gating.clear_tasks_enabled_cache()

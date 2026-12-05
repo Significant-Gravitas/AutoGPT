@@ -373,4 +373,36 @@ describe("Trying a stuck step again", () => {
       await screen.findByRole("heading", { name: "You're clear" }),
     ).toBeDefined();
   });
+  test("too many chats running says so in the server's words, and the card stays", async () => {
+    const cap =
+      "You have 5 tasks already running. Please wait for one of them to finish before starting a new one.";
+    const stuck = taskView("t-stuck", {
+      status: "STUCK",
+      live_status: "STUCK",
+      expert: remy,
+      title: "December newsletter",
+      steps: [{ name: "Upload to Mailchimp", state: "failed" }],
+    });
+    serveFeeds(
+      homeFeed({
+        cards: [askCard("stuck", stuck, "I got stuck. Can you take a look?")],
+      }),
+    );
+    const posts = capturePosts(/\/api\/chat\/sessions\/[^/]+\/continue$/, 429, {
+      detail: cap,
+    });
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    await user.click(
+      await screen.findByRole("button", { name: "Try that step again" }),
+    );
+
+    expect(await screen.findByText(cap)).toBeDefined();
+    // Home has no composer: the server picks the model.
+    expect(posts.bodies).toEqual([null]);
+    expect(
+      screen.getByRole("button", { name: "Try that step again" }),
+    ).toBeDefined();
+  });
 });

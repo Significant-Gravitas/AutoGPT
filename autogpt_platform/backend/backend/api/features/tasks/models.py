@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.api.features.home.models import HomeAttentionItem
+from backend.copilot.tasks.gating import TasksGroup
 from backend.data.expert_task_models import (
     ExpertTaskNextStep,
     ExpertTaskResult,
@@ -20,6 +21,7 @@ HomeCardKind = Literal["approvals", "question", "stuck", "result", "setup"]
 TeamMemberStateName = Literal[
     "needs_you", "working", "new_result", "scheduled", "ready"
 ]
+TaskCancelReason = Literal["untracked", "reassigned", "expert_reset", "archived"]
 
 
 class TaskExpert(BaseModel):
@@ -41,6 +43,15 @@ class ApprovalLinkView(BaseModel):
         description='"waiting", "approved", "rejected", "expired", "closed", "unknown" or "failed".',
     )
     waiting: bool = Field(description="Its card still waits for an answer now.")
+
+
+class TaskMovedTo(BaseModel):
+    """Where a task given to someone else went."""
+
+    task_id: str = Field(description="The new task.")
+    session_id: str = Field(description="The chat it runs in now.")
+    expert_id: str | None = Field(description="Who has it now; null is Otto.")
+    expert_name: str = Field(description="Their name; empty when it did not load.")
 
 
 class TaskView(BaseModel):
@@ -68,6 +79,20 @@ class TaskView(BaseModel):
     seen: bool = False
     next_run_at: datetime | None = Field(
         default=None, description="A scheduled task's next run, when known."
+    )
+    cancel_reason: TaskCancelReason | None = Field(
+        default=None,
+        description="Why a cancelled task closed: tracking stopped, given to "
+        "someone else, its Expert reset, or its chat archived; null otherwise, "
+        "or when its log does not say.",
+    )
+    moved_to: TaskMovedTo | None = Field(
+        default=None, description="Where a task given to someone else went."
+    )
+    start_text: str | None = Field(
+        default=None,
+        description="The message the task started from, shortened, for its "
+        "quote; null when it did not start from one.",
     )
     created_at: datetime
     updated_at: datetime
@@ -119,6 +144,20 @@ class HomeTaskCard(BaseModel):
         default=0, description="How many other waiting items this one holds up."
     )
     approvals: list[ApprovalPart] = Field(default_factory=list)
+    options: list[str] = Field(
+        default_factory=list,
+        description="A question card's choices, as the chat asked it; empty "
+        "when it is answered in words.",
+    )
+    allow_multiple: bool = Field(
+        default=False, description="Several of `options` may be picked."
+    )
+    context: str | None = Field(
+        default=None,
+        description="For a question with `options`: what the Expert wrote in "
+        "the turn that asked it (the draft a pick decides on), in full; null "
+        "when it wrote nothing.",
+    )
 
 
 class TeamMemberState(BaseModel):
@@ -129,6 +168,11 @@ class TeamMemberState(BaseModel):
     working: int = 0
     scheduled: int = 0
     next_run_at: datetime | None = None
+    line: str | None = Field(
+        default=None,
+        description="What a working member is doing: the standing line of "
+        "their most recently updated working task; null when none.",
+    )
 
 
 class HomeFeedSummary(BaseModel):
@@ -150,12 +194,57 @@ class HomeIdea(BaseModel):
     expert_template_id: str | None = None
 
 
-class TrialReceipt(BaseModel):
-    """The trial-end receipt; stays null until SECRT-3923."""
+class TrialReceiptPlan(BaseModel):
+    """The plan that starts when the trial ends, as the trial's accepted offer
+    has it: what billing will charge, never a price written here."""
 
+    tier: Literal["BASIC", "PRO", "MAX", "BUSINESS"]
+    billing_cycle: Literal["monthly", "yearly"]
+    unit_amount: int = Field(description="In the currency's minor unit.")
+    currency: str
+
+
+class ReceiptScheduledTask(TaskView):
+    """A task on a schedule, with how often it runs as the scheduler has it."""
+
+    crons: list[str] = Field(
+        default_factory=list,
+        description="Unix cron, read in `timezone`. Empty when the scheduler "
+        "has no job for it or could not be read.",
+    )
+    timezone: str | None = Field(
+        default=None, description="The IANA zone the crons run in."
+    )
+
+
+class TrialReceipt(BaseModel):
+    """What the trial added up to, shown on Home in its last day only, while
+    it is set to turn into a paid plan. Counted from the task records over
+    the trial. The lists hold up to 50 of each: the newest finished, and the
+    scheduled ones set up first."""
+
+    started_at: datetime
     ends_at: datetime
-    finished: int = 0
-    scheduled: int = 0
+    duration_days: int
+    plan: TrialReceiptPlan
+    finished: int = Field(description="Tasks finished during the trial.")
+    scheduled: int = Field(description="Tasks that run on a schedule now.")
+    started: int = Field(description="Tasks started during the trial.")
+    has_had_task: bool = Field(
+        default=False,
+        description="The team has had a task at some time, before the trial too.",
+    )
+    finished_tasks: list[TaskView] = Field(
+        default_factory=list,
+        description="Finished during the trial, newest first.",
+    )
+    scheduled_tasks: list[ReceiptScheduledTask] = Field(
+        default_factory=list, description="On a schedule now, the first set up first."
+    )
+    starter: HomeIdea | None = Field(
+        default=None,
+        description="One task to start, when nothing finished and nothing repeats.",
+    )
 
 
 class HomeFeed(BaseModel):
@@ -175,18 +264,11 @@ class HomeFeed(BaseModel):
     finished: list[TaskView] = Field(default_factory=list)
     scheduled: list[TaskView] = Field(default_factory=list)
     receipt: TrialReceipt | None = None
-
-
-class TrackChatRequest(BaseModel):
-    session_id: str = Field(min_length=1, max_length=64)
-
-
-class ReassignTaskRequest(BaseModel):
-    expert_id: str = Field(min_length=1, max_length=64)
-
-
-class NextStepAnswer(BaseModel):
-    accept: bool
+    tasks_group: TasksGroup | None = Field(
+        default=None,
+        description="How tasks are on for the account, which Home's card events "
+        'carry: "on" is the expert-tasks-test arm, "flag" the expert-tasks flag.',
+    )
 
 
 class NextStepAnswerResponse(BaseModel):

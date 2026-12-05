@@ -11,7 +11,7 @@ from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskLink,
 )
-from backend.data.expert_task_reads import TaskChat
+from backend.data.expert_task_reads import AskingText, TaskChat
 
 from .feed import compose_home_feed
 from .models import HomeFeed, HomeIdea, TaskExpert
@@ -122,6 +122,8 @@ def compose(
     chats: dict[str, TaskChat] | None = None,
     ideas: Sequence[HomeIdea] = (),
     experts: dict[str, TaskExpert] | None = None,
+    asking_texts: dict[str, AskingText] | None = None,
+    asking_unread: bool = False,
 ) -> HomeFeed:
     chats = chats or {}
     every = [*tasks, *finished]
@@ -132,6 +134,7 @@ def compose(
         },
         reviews={review.node_exec_id: review for review in reviews},
         experts={"max": MAX, "remy": REMY} if experts is None else experts,
+        asking_texts=None if asking_unread else asking_texts or {},
     )
     return compose_home_feed(
         open_tasks=list(tasks),

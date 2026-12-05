@@ -71,7 +71,7 @@ export function CancelledNotice({
             loading={isTracking}
             onClick={onTrack}
           >
-            Track this chat
+            {elsewhere ? "Track it" : "Track this chat"}
           </Button>
         </div>
       ) : null}

@@ -1,5 +1,11 @@
-import { postV2ContinueSession } from "@/app/api/__generated__/endpoints/chat/chat";
-import { answerNextStep } from "@/app/api/__generated__/endpoints/tasks/tasks";
+import {
+  continueTask,
+  continueText,
+} from "@/app/(platform)/copilot/components/ChatTasks/continueTask";
+import {
+  answerNextStep,
+  answerTaskQuestion,
+} from "@/app/api/__generated__/endpoints/tasks/tasks";
 import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
 import { okData } from "@/app/api/helpers";
@@ -12,7 +18,7 @@ import {
   isReviewConflict,
   nextStepFailure,
   partsAnsweredElsewhere,
-  retryFailure,
+  questionFailure,
 } from "./answerHelpers";
 import { viewIdOf } from "./helpers";
 
@@ -94,11 +100,32 @@ export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
     });
   }
 
+  // The question's time goes back with the pick, so a question asked again
+  // since the card was read takes no answer meant for the one before.
+  function answerQuestion(card: HomeTaskCard, option: string) {
+    return sending(card, async () => {
+      try {
+        await answerTaskQuestion(card.task.id, {
+          option,
+          asked_at: card.created_at,
+        });
+        return landed();
+      } catch (error) {
+        const failure = questionFailure(error, toExpertView(card.expert).name);
+        if (failure.answered) return afterConflict(card);
+        return { kind: "failed", message: failure.message };
+      }
+    });
+  }
+
   function answerStep(card: HomeTaskCard, accept: boolean) {
     const name = toExpertView(card.expert).name;
     return sending(card, async () => {
       try {
-        const response = await answerNextStep(card.task.id, { accept });
+        const response = await answerNextStep(card.task.id, {
+          accept,
+          surface: "home",
+        });
         if (!accept) return landed();
         const repeats = Boolean(okData(response)?.routine_id);
         return landed(
@@ -115,16 +142,13 @@ export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
   function retry(card: HomeTaskCard) {
     const name = toExpertView(card.expert).name;
     return sending(card, async () => {
-      try {
-        await postV2ContinueSession(card.task.session_id, null);
-        return landed();
-      } catch (error) {
-        const failure = retryFailure(error, name);
-        if (failure.busy) return landed(failure.message);
-        return { kind: "failed", message: failure.message };
-      }
+      const outcome = await continueTask(card.task.session_id);
+      if (outcome.kind === "started") return landed();
+      const message = continueText(outcome, name, "home");
+      if (outcome.kind === "running") return landed(message);
+      return { kind: "failed", message };
     });
   }
 
-  return { answerApprovals, answerStep, retry };
+  return { answerApprovals, answerQuestion, answerStep, retry };
 }

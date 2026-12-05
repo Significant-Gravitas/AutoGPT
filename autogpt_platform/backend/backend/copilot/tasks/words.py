@@ -15,7 +15,7 @@ import functools
 import itertools
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from prisma.enums import ExpertTaskStatus
 from publicsuffixlist import PublicSuffixList
@@ -66,6 +66,21 @@ def approvals_line(count: int, *, new: bool = False) -> str:
     """What a task waiting on *count* approval cards waits on; *new* when
     each of them is new since the person was last told."""
     return f"Your OK on {count}{' new' * new} action{'s' * (count != 1)}"
+
+
+def unconfirmed_line(count: int) -> str:
+    """What a task waits on when *count* approved actions may have run."""
+    return f"Can't confirm {count}. Please check."
+
+
+def count_in(line: str | None, write: Callable[[int], str]) -> int | None:
+    """The count in *line* when *write* wrote it (``approvals_line`` or
+    ``unconfirmed_line``); None for any other line."""
+    found = re.search(r"\d+", line or "")
+    if found is None:
+        return None
+    count = int(found.group())
+    return count if write(count) == line else None
 
 
 def fallback_title(steps: Sequence[ExpertTaskStep], ask: str) -> str:

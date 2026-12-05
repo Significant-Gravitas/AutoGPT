@@ -1,6 +1,14 @@
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { busyDayFeed, lotsWaitingFeed } from "./feedMoments";
-import { askCard, homeFeed, hoursAgo, NOW, taskView } from "./feeds";
+import {
+  askCard,
+  homeFeed,
+  hoursAgo,
+  member,
+  NOW,
+  remy,
+  taskView,
+} from "./feeds";
 
 // The feeds behind the stories of what an answer can come back to: a
 // failure, an answer given elsewhere first, rows no card asks.
@@ -84,3 +92,55 @@ export const attentionUnderCardFeed = homeFeed({
 });
 
 export const attentionOnlyFeed = homeFeed({ attention: attentionItems });
+
+const headline = taskView("t-headline", {
+  title: "December newsletter",
+  expert: remy,
+  steps: [
+    { name: "Pulled this month's updates from your notes", state: "done" },
+    { name: "Wrote the draft", state: "done" },
+    { name: "Waiting for you to pick a headline", state: "doing" },
+    { name: "Schedule it for Thursday 9:00 AM", state: "todo" },
+  ],
+});
+
+/** The prototype's question with choices, in front: one pick answers it. */
+export const questionWithChoicesFeed = homeFeed({
+  cards: [
+    askCard(
+      "question",
+      headline,
+      "Which headline should the December newsletter go out with?",
+      {
+        options: [
+          "Your December order deadlines, in one place",
+          "Three things to do before the holidays",
+          "A short thank-you, and what's coming in January",
+        ],
+        context: [
+          "Here's the draft:",
+          "Order by **December 16** for delivery before the holidays. Custom frames need until December 9.",
+          "We are closed December 24 to January 1. Orders placed in that week ship from January 2.",
+          "Thank you for a great year. New sizes arrive in January.",
+        ].join("\n\n"),
+        created_at: hoursAgo(3),
+      },
+    ),
+  ],
+  team: [member(remy, "needs_you", { needs_you: 1 }), member(null, "ready")],
+});
+
+/** A question whose choices are long, unbroken links: each wraps inside its
+ *  button, on a phone too. */
+export const longChoicesFeed = homeFeed({
+  cards: [
+    askCard("question", headline, "Which link goes in the footer?", {
+      options: [
+        "https://brightline-studio.example/holiday-sale-2026/order-deadlines",
+        "orders-and-returns-team@brightline-studio.example",
+      ],
+      created_at: hoursAgo(3),
+    }),
+  ],
+  team: [member(remy, "needs_you", { needs_you: 1 }), member(null, "ready")],
+});

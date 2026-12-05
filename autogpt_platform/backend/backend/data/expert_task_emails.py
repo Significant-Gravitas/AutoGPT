@@ -28,11 +28,11 @@ from datetime import datetime, timedelta
 import prisma.models
 import prisma.types
 from prisma import Prisma
-from prisma.enums import ExpertTaskStatus
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from pydantic import BaseModel, Field, TypeAdapter
 
 from backend.data.db import query_raw_with_schema, transaction
-from backend.data.expert_task_email_sql import DUE, EMAIL_SENT, LOCK, USERS
+from backend.data.expert_task_email_sql import DUE, EMAIL_SENT, LOCK, SENT, USERS
 from backend.data.expert_task_models import ExpertTaskResult
 from backend.util.json import SafeJson
 
@@ -82,6 +82,8 @@ class TaskEmailDue(BaseModel):
     title: str
     status: ExpertTaskStatus
     expert_name: str | None
+    expert_id: str | None = None
+    origin: ExpertTaskOrigin | None = None
     waiting_on: str | None
     """What the task waits on, from its record."""
     ask: str | None = None
@@ -124,11 +126,16 @@ async def list_due_task_emails(
 
 
 async def record_task_emails_sent(
-    user_id: str, sent: list[TaskEmailSent], window: TaskEmailWindow
+    user_id: str,
+    sent: list[TaskEmailSent],
+    window: TaskEmailWindow,
+    *,
+    email_id: str | None = None,
 ) -> list[TaskEmailDue]:
     """Record that an email tells the person about these tasks, with every
-    item each holds, and return them as they stand now, for the email to be
-    built from.
+    item each holds and the email's own id (*email_id*, which its links
+    carry), and return them as they stand now, for the email to be built
+    from.
 
     The user's tasks are locked first and only then read again, by a statement
     that sees every write committed before the lock was granted. Only a state
@@ -146,9 +153,18 @@ async def record_task_emails_sent(
         told = [row for row in current if (row.task_id, row.state_key) in wanted]
         if told:
             await prisma.models.ExpertTaskEvent.prisma(tx).create_many(
-                data=[_sent_event(user_id, row) for row in told]
+                data=[_sent_event(user_id, row, email_id) for row in told]
             )
     return told
+
+
+async def task_email_was_sent(
+    user_id: str, email_id: str, task_id: str | None = None
+) -> bool:
+    """Whether the task email *email_id* went to the user, telling them about
+    *task_id* when one is named."""
+    rows = await query_raw_with_schema(SENT, user_id, email_id, task_id)
+    return bool(rows and rows[0]["sent"])
 
 
 async def sent_chat_message_since(user_id: str, since: datetime) -> bool:
@@ -188,13 +204,14 @@ def _params(window: TaskEmailWindow) -> tuple[datetime, datetime, datetime]:
 
 
 def _sent_event(
-    user_id: str, told: TaskEmailDue
+    user_id: str, told: TaskEmailDue, email_id: str | None
 ) -> prisma.types.ExpertTaskEventCreateWithoutRelationsInput:
+    email = {"email_id": email_id} if email_id else {}
     return {
         "taskId": told.task_id,
         "userId": user_id,
         "kind": EMAIL_SENT,
-        "data": SafeJson({"items": told.items, "status": told.status.value}),
+        "data": SafeJson({"items": told.items, "status": told.status.value, **email}),
     }
 
 
@@ -211,6 +228,8 @@ class _DueRow(BaseModel):
     title: str
     status: ExpertTaskStatus
     expert_name: str | None
+    expert_id: str | None
+    origin: ExpertTaskOrigin
     waiting_on: str | None
     ask: str | None
     cards: int

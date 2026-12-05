@@ -10,24 +10,31 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi import APIRouter, HTTPException, Security
 
 from backend.copilot.tasks import starter
-from backend.copilot.tasks.gating import tasks_enabled
+from backend.copilot.tasks.gating import tasks_enabled, tasks_group
 from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_models import ExpertTask
 
 from . import actions
+from .answer import answer_question
+from .email_opened import record_email_opened
 from .models import (
     ChatTasksResponse,
     HomeFeed,
-    NextStepAnswer,
     NextStepAnswerResponse,
-    ReassignTaskRequest,
     TaskDetail,
     TaskView,
-    TrackChatRequest,
 )
 from .next_step import answer_next_step
 from .reassign import reassign_task
+from .request_models import (
+    NextStepAnswer,
+    ReassignTaskRequest,
+    TaskAnswerRequest,
+    TaskEmailOpened,
+    TrackChatRequest,
+)
 from .sources import load_detail, load_home_feed, load_views
+from .tracking import tracking_source
 
 router = APIRouter(
     prefix="/tasks",
@@ -49,7 +56,9 @@ async def get_home_feed(
     user_id: str = Security(tasks_user),
     ctx: RequestContext = Security(get_request_context),
 ) -> HomeFeed:
-    return await load_home_feed(user_id, datetime.now(UTC), ctx)
+    feed = await load_home_feed(user_id, datetime.now(UTC), ctx)
+    feed.tasks_group = await tasks_group(user_id)
+    return feed
 
 
 @router.get("/chat/{session_id}", operation_id="list_chat_tasks")
@@ -69,14 +78,22 @@ async def list_chat_tasks(
 async def track_chat(
     request: TrackChatRequest, user_id: str = Security(tasks_user)
 ) -> TaskView:
-    chats = await expert_task_reads.get_task_chats(user_id, [request.session_id])
-    chat = chats.get(request.session_id)
-    if chat is None or chat.archived:
-        raise HTTPException(status_code=404, detail="Chat not found")
-    task = await starter.track_chat(user_id=user_id, session_id=request.session_id)
+    source = await tracking_source(user_id, request.session_id, request.from_session_id)
+    task = await starter.track_chat(
+        user_id=user_id, session_id=request.session_id, from_session_id=source
+    )
     if task is None:
         raise HTTPException(status_code=404, detail="Chat not found")
     return await _view(user_id, task)
+
+
+@router.post("/email-opened", operation_id="record_task_email_opened", status_code=204)
+async def record_task_email_opened(
+    request: TaskEmailOpened, user_id: str = Security(tasks_user)
+) -> None:
+    """The app was opened from a link in Otto's task email: for analytics
+    only, so it answers 204 whatever happens."""
+    await record_email_opened(user_id, request)
 
 
 @router.get("/{task_id}", operation_id="get_task")
@@ -114,6 +131,21 @@ async def reassign(
     return await _view(user_id, moved)
 
 
+@router.post("/{task_id}/answer", operation_id="answer_task_question")
+async def answer_task_question(
+    task_id: str,
+    request: TaskAnswerRequest,
+    user_id: str = Security(tasks_user),
+    ctx: RequestContext = Security(get_request_context),
+) -> TaskView:
+    """Answer the task's question with one of the choices it offered: the
+    pick goes to the chat as the person's answer."""
+    task = await answer_question(
+        user_id, task_id, option=request.option, asked_at=request.asked_at, ctx=ctx
+    )
+    return await _view(user_id, task)
+
+
 @router.post("/{task_id}/next-step", operation_id="answer_next_step")
 async def next_step(
     task_id: str,
@@ -121,7 +153,9 @@ async def next_step(
     user_id: str = Security(tasks_user),
     ctx: RequestContext = Security(get_request_context),
 ) -> NextStepAnswerResponse:
-    result = await answer_next_step(user_id, task_id, accept=request.accept, ctx=ctx)
+    result = await answer_next_step(
+        user_id, task_id, accept=request.accept, ctx=ctx, surface=request.surface
+    )
     started = [result.task, *([result.next_task] if result.next_task else [])]
     views = await load_views(user_id, started)
     return NextStepAnswerResponse(

@@ -12,7 +12,7 @@ import {
 
 // The prototype's week as the Home feed sends it, for the wired stories.
 // Every name is made up.
-function face(id: string, name: string, role: string): TaskExpert {
+export function face(id: string, name: string, role: string): TaskExpert {
   return {
     id: `expert-${id}`,
     name,
@@ -120,7 +120,7 @@ const agencies = taskView("t-agencies", {
   },
 });
 
-/** A busy day: a stuck task, a question and a new result. */
+/** A busy day: a stuck task, a question with choices and a new result. */
 export const busyDayFeed = homeFeed({
   cards: [
     askCard(
@@ -133,6 +133,7 @@ export const busyDayFeed = homeFeed({
       "question",
       invoices,
       "One reminder bounced. Should I try their other address?",
+      { options: ["Yes, try the other address", "No, leave that one"] },
     ),
     askCard(
       "result",
@@ -145,6 +146,7 @@ export const busyDayFeed = homeFeed({
     member(remy, "needs_you", { needs_you: 1 }),
     member(frankie, "needs_you", { needs_you: 1 }),
     member(max, "new_result", { new_results: 1 }),
+    member(lena, "working", { working: 1, line: "Found 9 of 15" }),
     member(jules, "scheduled", { scheduled: 1, next_run_at: TOMORROW_9AM }),
     member(null, "ready"),
   ],

@@ -19,6 +19,7 @@ from prisma.enums import ExpertTaskStatus
 from backend.copilot.tasks.approvals import approval_group_key
 from backend.copilot.tasks.level1 import QUESTION, SIGN_IN
 from backend.data.expert_task_models import ExpertTask
+from backend.data.expert_task_reads import AskingText, TaskChat
 
 from . import card_copy
 from .models import ApprovalPart, HomeCardKind, HomeTaskCard, TaskView
@@ -58,12 +59,9 @@ def _needs_cards(
     chat = inputs.chats.get(task.session_id)
     question = chat.question if chat is not None else None
     claims = task.waiting_on == QUESTION or not cards
-    if question and claims and task.session_id not in asked_in:
+    if chat is not None and question and claims and task.session_id not in asked_in:
         asked_in.add(task.session_id)
-        asked_at = chat.question_asked_at if chat is not None else None
-        cards.append(
-            _card("question", view, question, asked_at or _waiting_since(task))
-        )
+        cards.append(_question_card(task, view, chat, inputs.asking_texts))
     elif not cards and task.waiting_on == SIGN_IN:
         cards.append(_card("setup", view, card_copy.SETUP_ASK, _waiting_since(task)))
     elif not cards and (pause := card_copy.pause_ask(task.waiting_on)):
@@ -73,6 +71,34 @@ def _needs_cards(
         ask = card_copy.waiting_ask(task.waiting_on)
         cards.append(_card("question", view, ask, _waiting_since(task)))
     return cards
+
+
+def _question_card(
+    task: ExpertTask,
+    view: TaskView,
+    chat: TaskChat,
+    asking_texts: dict[str, AskingText] | None,
+) -> HomeTaskCard:
+    """The chat's own question, with the choices it offered and what the
+    Expert wrote when it asked: a pick decides on that, so a card that
+    cannot show all of it (too long, more than was read, or not read)
+    offers no choices."""
+    card = _card(
+        "question",
+        view,
+        chat.question or "",
+        chat.question_asked_at or _waiting_since(task),
+    )
+    written = (asking_texts or {}).get(task.session_id)
+    if asking_texts is None or not card_copy.picks_on_home(written):
+        return card
+    return card.model_copy(
+        update={
+            "options": chat.question_options,
+            "allow_multiple": chat.question_allow_multiple,
+            "context": written.text if written and chat.question_options else None,
+        }
+    )
 
 
 def _approval_cards(

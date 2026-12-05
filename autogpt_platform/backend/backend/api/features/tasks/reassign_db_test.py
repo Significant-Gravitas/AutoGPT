@@ -59,6 +59,14 @@ async def test_give_it_to_someone_else_moves_the_task(
     assert {view["id"] for view in pointers["pointers"]} == {task_id, moved["id"]}
     open_pointers = [v for v in pointers["pointers"] if v["status"] != "CANCELLED"]
     assert [v["id"] for v in open_pointers] == [moved["id"]]
+    [closed] = [v for v in pointers["pointers"] if v["id"] == task_id]
+    assert closed["cancel_reason"] == "reassigned"
+    assert closed["moved_to"] == {
+        "task_id": moved["id"],
+        "session_id": moved["session_id"],
+        "expert_id": remy_id,
+        "expert_name": "Scout",
+    }
 
 
 async def test_a_moved_task_keeps_its_chats_approval_mode(

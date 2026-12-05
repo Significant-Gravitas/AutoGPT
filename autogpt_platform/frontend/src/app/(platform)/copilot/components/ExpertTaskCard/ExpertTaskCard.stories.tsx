@@ -149,6 +149,12 @@ export const Stuck: Story = {
   },
 };
 
+/** "Ask … to try again" is on its way: the button waits, and a second press
+ *  asks nothing. */
+export const StuckTryingAgain: Story = {
+  args: { ...Stuck.args, isRetrying: true },
+};
+
 export const StoppedTracking: Story = {
   args: {
     status: "cancelled",

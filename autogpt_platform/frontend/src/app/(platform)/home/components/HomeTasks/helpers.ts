@@ -1,4 +1,5 @@
 import type {
+  HomeTaskCardPlace,
   HomeTaskCardView,
   HomeTaskExpertView,
   HomeTasksView,
@@ -17,7 +18,7 @@ export function needsAnswer(card: HomeTaskCardView) {
   return card.kind !== "result";
 }
 
-function listNames(names: string[]) {
+export function listNames(names: string[]) {
   if (names.length < 2) return names.join("");
   return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
 }
@@ -128,6 +129,15 @@ export function getOpenCards(
   ];
 }
 
+/** Where *card* stands among the *open* cards. */
+export function placeOf(
+  card: HomeTaskCardView,
+  open: HomeTaskCardView[],
+): HomeTaskCardPlace {
+  const position = open.findIndex((item) => item.id === card.id);
+  return { position: Math.max(0, position), total: open.length };
+}
+
 export const ANSWERED_ELSEWHERE = "Answered elsewhere";
 
 /** The card that takes this one's place: the one after it, else the first. */
@@ -151,6 +161,12 @@ export function getDoneCount(
 
 export const VISIBLE_STEPS = 3;
 
-export function finishedLabel(count: number) {
-  return `${plural(count, "task", "tasks")} finished this week`;
+/** "6 tasks finished this week", or over the trial while its receipt
+ *  leads. */
+export function finishedLabel(
+  count: number,
+  period: "week" | "trial" = "week",
+) {
+  const when = period === "trial" ? "during your trial" : "this week";
+  return `${plural(count, "task", "tasks")} finished ${when}`;
 }

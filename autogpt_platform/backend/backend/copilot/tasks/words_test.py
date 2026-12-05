@@ -10,10 +10,13 @@ from backend.copilot.tasks.words import (
     FILE_EXTENSIONS,
     RESULT_MAX_CHARS,
     TITLE_MAX_CHARS,
+    approvals_line,
     card_line,
+    count_in,
     fallback_result,
     fallback_standing,
     fallback_title,
+    unconfirmed_line,
 )
 from backend.data.expert_task_models import ExpertTaskFile, ExpertTaskResult
 
@@ -195,3 +198,24 @@ def test_the_fallbacks_drop_control_characters_a_text_column_refuses():
 
     assert fallback_standing(named, S.WORKING, None) == "Find flights"
     assert fallback_title(named, "") == "Find flights"
+
+
+@pytest.mark.parametrize("count", [1, 2, 12])
+def test_a_counted_waiting_line_reads_back_its_count(count):
+    assert count_in(approvals_line(count), approvals_line) == count
+    assert count_in(unconfirmed_line(count), unconfirmed_line) == count
+
+
+@pytest.mark.parametrize(
+    "line, write",
+    [
+        (None, approvals_line),
+        ("Your answer", approvals_line),
+        (approvals_line(2, new=True), approvals_line),
+        (unconfirmed_line(2), approvals_line),
+        (approvals_line(2), unconfirmed_line),
+        ("Paused: 3 runs left today.", unconfirmed_line),
+    ],
+)
+def test_any_other_line_has_no_count(line, write):
+    assert count_in(line, write) is None

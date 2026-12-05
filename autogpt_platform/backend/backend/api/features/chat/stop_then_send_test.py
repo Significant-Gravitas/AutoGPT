@@ -19,6 +19,7 @@ from httpx import ASGITransport, AsyncClient
 from redis.exceptions import RedisError
 
 from backend.api.features.chat import routes as chat_routes
+from backend.api.features.tasks.answer import answer_message
 from backend.copilot import pending_message_helpers
 from backend.copilot import pending_messages as pending_messages_module
 from backend.copilot import stream_registry
@@ -32,6 +33,7 @@ from backend.copilot.pending_messages import (
     peek_pending_messages,
     push_pending_message,
 )
+from backend.copilot.tasks.signals import HOME_ANSWER_KEY
 from backend.data import redis_client
 from backend.data.redis_helpers import as_str
 from backend.util.testing import is_tcp_port_reachable
@@ -450,6 +452,41 @@ async def test_a_cancel_that_fails_after_reaching_the_executor_keeps_the_queue_c
     )
 
     assert refused.turn_in_flight is False
+
+
+async def test_a_stop_gives_back_the_persons_follow_ups_and_a_pick_made_on_home(
+    mocker: pytest_mock.MockerFixture, session_id: str, test_user_id: str
+) -> None:
+    """A pick made on Home waits behind the running turn as the person's own
+    answer, and Home has closed its question, so the Stop gives it back with
+    what they typed. What another chat sent is not theirs to get back."""
+    await stream_registry.create_session(
+        session_id, test_user_id, "", "", turn_id=f"running-{uuid.uuid4().hex}"
+    )
+    picked_on_home = answer_message("Which day?", "Monday")
+    for message, metadata in (
+        ("typed while it ran", None),
+        (picked_on_home, {HOME_ANSWER_KEY: True}),
+        ("sent by another chat", {"from_session_id": "another-chat"}),
+    ):
+        queued = await queue_user_message(
+            session_id=session_id,
+            message=message,
+            metadata=metadata,
+            require_turn_in_flight=True,
+        )
+        assert queued.turn_in_flight is True
+    _stub_boundaries(mocker)
+    mocker.patch.object(chat_routes, "_CANCEL_CONFIRM_TIMEOUT_SECONDS", 0.05)
+
+    async with _client() as client:
+        cancelled = await client.post(f"/sessions/{session_id}/cancel")
+
+    assert cancelled.status_code == 200
+    assert cancelled.json()["discarded_messages"] == [
+        "typed while it ran",
+        picked_on_home,
+    ]
 
 
 async def test_a_stop_step_that_failed_reports_its_discards_as_unknown(

@@ -125,6 +125,7 @@ _NOT_SKIPPED = """(t."skippedAt" IS NULL OR item.at > t."skippedAt")"""
 _CANDIDATES = f"""
 SELECT t.id AS task_id, t."userId" AS user_id, t."sessionId" AS session_id,
   t.title, t.status::text AS status, x.name AS expert_name,
+  t."expertId" AS expert_id, t.origin::text AS origin,
   t."waitingOn" AS waiting_on, asked.ask, held.cards, held.new_cards,
   EXISTS (SELECT 1 FROM {_S}"ExpertTaskEvent" sent WHERE sent."taskId" = t.id
     AND sent.kind = '{EMAIL_SENT}') AS emailed_before,
@@ -168,3 +169,12 @@ ORDER BY untold_at, task_id"""
 LOCK = """SELECT id FROM {schema_prefix}"ExpertTask"
 WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb)) AND "userId" = $2
 ORDER BY id FOR UPDATE"""
+
+# $1 user, $2 the email's own id, $3 a task it told about (null: any task).
+# Through the user's tasks, then each task's events by its index.
+SENT = f"""SELECT EXISTS (
+  SELECT 1 FROM {_S}"ExpertTask" t
+  JOIN {_S}"ExpertTaskEvent" e ON e."taskId" = t.id
+  WHERE t."userId" = $1 AND ($3::text IS NULL OR t.id = $3)
+    AND e.kind = '{EMAIL_SENT}' AND e.data->>'email_id' = $2
+) AS sent"""

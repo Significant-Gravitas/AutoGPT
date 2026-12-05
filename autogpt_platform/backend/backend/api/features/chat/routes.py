@@ -123,6 +123,7 @@ from backend.copilot.pending_message_receipts import (
     pending_message_was_received,
 )
 from backend.copilot.pending_messages import (
+    PendingMessage,
     accept_client_message,
     claim_client_message,
     clear_pending_messages_unsafe,
@@ -168,6 +169,7 @@ from backend.copilot.service import (
     strip_injected_context_for_display,
 )
 from backend.copilot.session_permissions import resolve_session_permissions
+from backend.copilot.tasks.signals import HOME_ANSWER_KEY
 from backend.copilot.tools.e2b_sandbox import kill_sandbox
 from backend.copilot.tools.local_pc_machine import (
     MachineConnectionStaleError,
@@ -2238,9 +2240,8 @@ async def _stop_follow_ups_best_effort(session_id: str) -> list[str] | None:
     """Discard the follow-ups queued before the Stop and hold the turn's queue
     closed, in one step.
 
-    Returns the user's own discarded follow-ups for the client to give back
-    (an internal sender's entry carries metadata and is left out), or ``None``
-    when the step failed and what the queue held is unknown.
+    Returns the user's own discarded follow-ups for the client to give back,
+    or ``None`` when the step failed and what the queue held is unknown.
     """
     try:
         dropped = await stop_follow_ups(session_id)
@@ -2250,7 +2251,15 @@ async def _stop_follow_ups_best_effort(session_id: str) -> list[str] | None:
             exc_info=True,
         )
         return None
-    return [message.content for message in dropped if not message.metadata]
+    return [message.content for message in dropped if _written_by_them(message)]
+
+
+def _written_by_them(message: PendingMessage) -> bool:
+    """A follow-up the person wrote: one with no metadata, or a pick they made
+    on Home (``POST /api/tasks/{id}/answer``, which has closed the question,
+    so only the give-back keeps it). Other entries with metadata come from
+    internal senders, such as another chat."""
+    return not message.metadata or message.metadata.get(HOME_ANSWER_KEY) is True
 
 
 async def _clear_pending_best_effort(session_id: str) -> None:

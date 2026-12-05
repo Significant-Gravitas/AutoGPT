@@ -12,7 +12,12 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
-from backend.copilot.tasks.words import fallback_result, fallback_standing
+from backend.copilot.service import strip_injected_context_for_display
+from backend.copilot.tasks.words import (
+    fallback_result,
+    fallback_standing,
+    trim_words,
+)
 from backend.data.expert_task_links import WaitingCard, card_links
 from backend.data.expert_task_models import (
     OPEN_STATUSES,
@@ -21,11 +26,32 @@ from backend.data.expert_task_models import (
     ExpertTaskLink,
     ExpertTaskResult,
 )
-from backend.data.expert_task_reads import TaskChat
+from backend.data.expert_task_reads import AskingText, TaskChat
 
-from .models import ApprovalLinkView, TaskDetail, TaskEventView, TaskExpert, TaskView
+from .models import (
+    ApprovalLinkView,
+    TaskCancelReason,
+    TaskDetail,
+    TaskEventView,
+    TaskExpert,
+    TaskMovedTo,
+    TaskView,
+)
 
 _BUSY = frozenset({"running", "queued"})
+_CANCEL_REASONS: dict[str, TaskCancelReason] = {
+    "untracked": "untracked",
+    "reassigned": "reassigned",
+    "expert_reset": "expert_reset",
+}
+START_TEXT_MAX_CHARS = 200
+
+
+class TaskCadence(BaseModel):
+    """How often a scheduled task runs: its jobs' crons, in their zone."""
+
+    crons: list[str]
+    timezone: str
 
 
 class ViewInputs(BaseModel):
@@ -41,16 +67,29 @@ class ViewInputs(BaseModel):
     """Every Expert the user has had, by id."""
     next_runs: dict[str, datetime] = Field(default_factory=dict)
     """A scheduled task's next run, by task id."""
+    cadences: dict[str, TaskCadence] = Field(default_factory=dict)
+    """How often a scheduled task runs, by task id."""
+    close_events: dict[str, list[ExpertTaskEvent]] = Field(default_factory=dict)
+    """A cancelled task's ``cancelled`` and ``reassigned`` events, by task id."""
+    start_texts: dict[str, str] = Field(default_factory=dict)
+    """The saved text of the messages tasks started from, by message id."""
+    asking_texts: dict[str, AskingText] | None = Field(default_factory=dict)
+    """What a chat whose question one pick answers wrote when it asked, by
+    session id; absent when it wrote nothing; None when it could not be read
+    (Home only)."""
 
 
 def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
     links = inputs.links.get(task.id, [])
     waiting = {link.id for link in waiting_links(links, inputs.reviews)}
+    chat = inputs.chats.get(task.session_id)
+    live = live_status(task, chat)
+    reason = cancel_reason(live, chat, inputs.close_events.get(task.id, []))
     return TaskView(
         id=task.id,
         title=task.title,
         status=task.status,
-        live_status=live_status(task, inputs.chats.get(task.session_id)),
+        live_status=live,
         origin=task.origin,
         expert=expert_of(task.expert_id, inputs.experts),
         session_id=task.session_id,
@@ -70,6 +109,13 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
         skipped=is_skipped(task),
         seen=task.seen_at is not None,
         next_run_at=inputs.next_runs.get(task.id),
+        cancel_reason=reason,
+        moved_to=(
+            moved_to(inputs.close_events.get(task.id, []), inputs.experts)
+            if reason == "reassigned"
+            else None
+        ),
+        start_text=start_text(task, inputs.start_texts),
         created_at=task.created_at,
         updated_at=task.updated_at,
         finished_at=task.finished_at,
@@ -124,6 +170,65 @@ def live_status(task: ExpertTask, chat: TaskChat | None) -> ExpertTaskStatus:
     if chat is not None and chat.chat_status in _BUSY:
         return ExpertTaskStatus.WORKING
     return task.status
+
+
+def cancel_reason(
+    live: ExpertTaskStatus,
+    chat: TaskChat | None,
+    events: list[ExpertTaskEvent],
+) -> TaskCancelReason | None:
+    """Why the task closed without finishing, by its newest ``cancelled``
+    event; one that gives no reason (the keeper's, for an archived chat), an
+    open task in an archived chat, or a stopped one whose chat was archived
+    since, closed with its chat."""
+    if live != ExpertTaskStatus.CANCELLED:
+        return None
+    said = next(
+        (
+            event.data.get("reason")
+            for event in reversed(events)
+            if event.kind == "cancelled"
+        ),
+        None,
+    )
+    archived = chat is not None and chat.archived
+    # Stopped tracking says it can be tracked again, which needs the chat.
+    if isinstance(said, str) and said in _CANCEL_REASONS:
+        if not (said == "untracked" and archived):
+            return _CANCEL_REASONS[said]
+    return "archived" if archived else None
+
+
+def moved_to(
+    events: list[ExpertTaskEvent], experts: dict[str, TaskExpert]
+) -> TaskMovedTo | None:
+    """Where the task went, from its newest ``reassigned`` event."""
+    moved = next(
+        (event.data for event in reversed(events) if event.kind == "reassigned"),
+        {},
+    )
+    task_id, session_id = moved.get("to_task_id"), moved.get("to_session_id")
+    if not isinstance(task_id, str) or not isinstance(session_id, str):
+        return None
+    expert_id = moved.get("to_expert_id")
+    expert_id = expert_id if isinstance(expert_id, str) else None
+    expert = expert_of(expert_id, experts)
+    return TaskMovedTo(
+        task_id=task_id,
+        session_id=session_id,
+        expert_id=expert_id,
+        expert_name=expert.name if expert else "Otto",
+    )
+
+
+def start_text(task: ExpertTask, texts: dict[str, str]) -> str | None:
+    """The message the task started from, without the context the server put
+    in front of it, on one line and shortened for a quote."""
+    saved = texts.get(task.start_message_id or "")
+    if not saved:
+        return None
+    words = " ".join(strip_injected_context_for_display(saved).split())
+    return trim_words(words, START_TEXT_MAX_CHARS) or None
 
 
 def is_skipped(task: ExpertTask) -> bool:

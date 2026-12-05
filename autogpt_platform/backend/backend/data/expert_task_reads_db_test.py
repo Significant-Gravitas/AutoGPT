@@ -7,8 +7,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
+from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession, ExpertTask
 
+from backend.copilot import db as chat_db
 from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
@@ -16,7 +18,12 @@ from backend.data.expert_task_fixtures import (
     task_draft,
     task_user,
 )
-from backend.data.expert_task_models import ExpertTaskLinkDraft
+from backend.data.expert_task_models import (
+    ExpertTaskChanges,
+    ExpertTaskEventDraft,
+    ExpertTaskLinkDraft,
+)
+from backend.data.expert_task_reads import AskingText
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -91,9 +98,35 @@ async def test_task_chats_say_whether_each_runs_and_skip_other_users(
     assert not chats[running].archived
     assert chats[running].question == "Which city?"
     assert chats[running].question_asked_at == asked
+    # A question stored before options were kept reads with none.
+    assert chats[running].question_options == []
+    assert chats[running].question_allow_multiple is False
     assert chats[archived].archived
     assert chats[archived].chat_status == "idle"
     assert chats[archived].question is None
+
+
+@pytest.mark.parametrize("allow_multiple", [False, True])
+async def test_a_chats_question_comes_with_the_options_it_offered(
+    user_id, allow_multiple
+):
+    chat = await new_chat(user_id)
+    asked = datetime(2026, 12, 2, 10, 0, tzinfo=UTC)
+    await chat_db.set_session_pending_question(
+        chat,
+        user_id,
+        "Which headline?",
+        asked,
+        options=["Deadlines", "Thank you"],
+        allow_multiple=allow_multiple,
+    )
+
+    chats = await expert_task_reads.get_task_chats(user_id, [chat])
+
+    assert chats[chat].question == "Which headline?"
+    assert chats[chat].question_asked_at == asked
+    assert chats[chat].question_options == ["Deadlines", "Thank you"]
+    assert chats[chat].question_allow_multiple is allow_multiple
 
 
 async def test_finished_tasks_newest_first_and_counted_since(user_id, other_user_id):
@@ -123,3 +156,140 @@ async def test_finished_tasks_newest_first_and_counted_since(user_id, other_user
         )
         == 0
     )
+
+
+async def test_why_many_tasks_closed_comes_back_by_task(user_id, other_user_id):
+    chat = await new_chat(user_id)
+    stopped, moved, untouched = [
+        await expert_tasks.create_expert_task(
+            task_draft(user_id, chat, origin_ref=f"call-{n}")
+        )
+        for n in range(3)
+    ]
+    for task, events in (
+        (stopped, [ExpertTaskEventDraft(kind="cancelled", data={"reason": "x"})]),
+        (
+            moved,
+            [
+                ExpertTaskEventDraft(kind="reassigned", data={"to_task_id": "t2"}),
+                ExpertTaskEventDraft(kind="cancelled", data={"reason": "y"}),
+            ],
+        ),
+    ):
+        written = await expert_tasks.update_expert_task(
+            task.id,
+            user_id,
+            expected_version=task.version,
+            changes=ExpertTaskChanges(status=ExpertTaskStatus.CANCELLED),
+            events=events,
+        )
+        assert written is not None
+    ids = [stopped.id, moved.id, untouched.id]
+
+    events = await expert_task_reads.list_close_events(user_id, ids)
+
+    assert [event.kind for event in events[stopped.id]] == ["cancelled"]
+    assert [event.kind for event in events[moved.id]] == ["reassigned", "cancelled"]
+    assert untouched.id not in events
+    assert await expert_task_reads.list_close_events(other_user_id, ids) == {}
+    assert await expert_task_reads.list_close_events(user_id, []) == {}
+
+
+async def test_start_messages_of_many_tasks_come_back_by_id(user_id, other_user_id):
+    mine = await new_chat(user_id)
+    theirs = await new_chat(other_user_id)
+    rows = [
+        await PrismaChatMessage.prisma().create(
+            data={"sessionId": chat, "role": "user", "content": text, "sequence": 0}
+        )
+        for chat, text in ((mine, "Find 20 agencies"), (theirs, "Not yours"))
+    ]
+
+    texts = await expert_task_reads.get_start_texts(user_id, [row.id for row in rows])
+
+    assert texts == {rows[0].id: "Find 20 agencies"}
+    assert await expert_task_reads.get_start_texts(user_id, []) == {}
+
+
+async def _row(chat: str, n: int, role: str, content: str, **metadata) -> None:
+    await PrismaChatMessage.prisma().create(
+        data={
+            "sessionId": chat,
+            "role": role,
+            "content": content,
+            "sequence": n,
+            "metadata": SafeJson(metadata),
+        }
+    )
+
+
+async def test_what_a_question_is_about_is_what_was_written_since_the_person_wrote(
+    user_id, other_user_id
+):
+    """The turn that asked: the Expert's text after the person last wrote,
+    in order. Rows the platform wrote as the person (an answered approval)
+    are not the person writing; another user's chat reads as nothing."""
+    chat, quiet, theirs = (
+        await new_chat(user_id),
+        await new_chat(user_id),
+        await new_chat(other_user_id),
+    )
+    await _row(chat, 0, "user", "Draft the newsletter")
+    await _row(chat, 1, "assistant", "An old draft")
+    await _row(chat, 2, "user", "Make it shorter")
+    await _row(chat, 3, "assistant", "Order by December 16.")
+    await _row(chat, 4, "tool", '{"ok": true}')
+    await _row(chat, 5, "user", "Answers came in", held_calls_answered=["c1"])
+    await _row(chat, 6, "assistant", "  ")
+    await _row(chat, 7, "assistant", "We are closed December 24.")
+    await _row(quiet, 0, "user", "Which list?")
+    await _row(theirs, 0, "assistant", "Their draft")
+
+    texts = await expert_task_reads.get_asking_texts(user_id, [chat, quiet, theirs])
+
+    assert texts == {
+        chat: AskingText(
+            text="Order by December 16.\n\nWe are closed December 24.", whole=True
+        )
+    }
+
+
+async def test_what_a_question_is_about_reads_all_its_rows_up_to_the_bound(user_id):
+    chat = await new_chat(user_id)
+    rows = expert_task_reads.ASKING_TEXT_ROWS
+    for n in range(rows):
+        await _row(chat, n, "assistant", f"Part {n}")
+
+    [text] = (await expert_task_reads.get_asking_texts(user_id, [chat])).values()
+
+    assert text.whole is True
+    assert text.text.split("\n\n") == [f"Part {n}" for n in range(rows)]
+
+
+async def test_a_draft_written_before_more_rows_than_are_read_is_not_whole(user_id):
+    """A turn that writes the draft and then a short line between each of
+    many tool calls (each one a row of its own): the newest rows miss the
+    draft, so the text says it is not all that was written."""
+    chat = await new_chat(user_id)
+    await _row(chat, 0, "user", "Write the follow-up email")
+    await _row(chat, 1, "assistant", "Here is the draft. Use code THANKS20.")
+    rows = expert_task_reads.ASKING_TEXT_ROWS
+    for n in range(rows + 1):
+        await _row(chat, 2 + 2 * n, "tool", '{"ok": true}')
+        await _row(chat, 3 + 2 * n, "assistant", f"Checked contact {n}.")
+
+    [text] = (await expert_task_reads.get_asking_texts(user_id, [chat])).values()
+
+    assert text.whole is False
+    parts = text.text.split("\n\n")
+    assert len(parts) == rows and parts[0] == "Checked contact 1."
+
+
+async def test_a_row_longer_than_is_read_is_cut_and_not_whole(user_id):
+    chat = await new_chat(user_id)
+    await _row(chat, 0, "assistant", "x" * 10_000)
+
+    [text] = (await expert_task_reads.get_asking_texts(user_id, [chat])).values()
+
+    assert text.whole is False
+    assert len(text.text) == expert_task_reads.ASKING_TEXT_ROW_CHARS

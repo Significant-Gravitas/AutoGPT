@@ -809,6 +809,8 @@ def _names_its_node(node_exec_id: str) -> bool:
 async def process_all_reviews_for_execution(
     user_id: str,
     review_decisions: dict[str, tuple[ReviewStatus, SafeJsonData | None, str | None]],
+    *,
+    answered_elsewhere: set[str] | None = None,
 ) -> dict[str, PendingHumanReviewModel]:
     """Process all pending reviews for an execution with approve/reject decisions.
 
@@ -818,6 +820,9 @@ async def process_all_reviews_for_execution(
     Args:
         user_id: User ID for ownership validation
         review_decisions: Map of node_exec_id -> (status, reviewed_data, message)
+        answered_elsewhere: When given, gets the node_exec_ids another request
+            had already answered the same way, before this call or racing it:
+            returned, but not written by this call
 
     Returns:
         Dict of node_exec_id -> updated review model (includes already-processed reviews)
@@ -862,6 +867,9 @@ async def process_all_reviews_for_execution(
                 f"{review.status}, cannot change to {requested_status}"
             )
 
+    if answered_elsewhere is not None:
+        answered_elsewhere.update(r.nodeExecId for r in already_processed)
+
     # Log if we're handling a race condition (some reviews already processed)
     if already_processed:
         already_processed_ids = [r.nodeExecId for r in already_processed]
@@ -891,7 +899,9 @@ async def process_all_reviews_for_execution(
 
         answers.append((review.nodeExecId, update_data, new_status))
 
-    updated_reviews = await _answer_all(user_id, answers) if answers else []
+    updated_reviews = (
+        await _answer_all(user_id, answers, lost=answered_elsewhere) if answers else []
+    )
 
     # Re-derive the "waiting on your review" alert from the live queue, so
     # clearing the last item resolves it rather than leaving a stale alert.
@@ -930,14 +940,17 @@ async def process_all_reviews_for_execution(
 _Answer = tuple[str, PendingHumanReviewUpdateManyMutationInput, ReviewStatus]
 
 
-async def _answer_all(user_id: str, answers: list[_Answer]) -> list[PendingHumanReview]:
+async def _answer_all(
+    user_id: str, answers: list[_Answer], *, lost: set[str] | None = None
+) -> list[PendingHumanReview]:
     """Write a request's answers all or none, as the read before them refuses
     it whole: a card another answer took first rolls the rest back, so a
     grouped answer never half lands. In one order, so two grouped answers
-    sharing cards never deadlock."""
+    sharing cards never deadlock. *lost* gets each card another answer wrote
+    the same way first."""
     async with transaction() as tx:
         return [
-            await _answer_if_waiting(tx, user_id, node_exec_id, data, status)
+            await _answer_if_waiting(tx, user_id, node_exec_id, data, status, lost=lost)
             for node_exec_id, data, status in sorted(answers, key=lambda a: a[0])
         ]
 
@@ -948,11 +961,13 @@ async def _answer_if_waiting(
     node_exec_id: str,
     data: PendingHumanReviewUpdateManyMutationInput,
     status: ReviewStatus,
+    *,
+    lost: set[str] | None = None,
 ) -> PendingHumanReview:
     """Write an answer only while the card still waits. When a concurrent
     answer landed between the read and this write, that one stands: the same
-    decision reads as this one's, and a different one is refused, so two
-    answers racing never both land."""
+    decision reads as this one's (and the card goes in *lost*), and a
+    different one is refused, so two answers racing never both land."""
     written = await PendingHumanReview.prisma(client).update_many(
         where={
             "nodeExecId": node_exec_id,
@@ -969,6 +984,8 @@ async def _answer_if_waiting(
             f"Review {node_exec_id} was already processed with status "
             f"{row.status if row else 'and is gone'}, cannot change to {status}"
         )
+    if written == 0 and lost is not None:
+        lost.add(node_exec_id)
     return row
 
 

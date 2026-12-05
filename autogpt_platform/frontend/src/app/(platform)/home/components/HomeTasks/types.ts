@@ -36,6 +36,9 @@ export interface HomeTaskPreviewSection {
   /** Small line inside the paper: "Subject: …", "To Priya Nair, …". */
   meta?: string;
   paragraphs: string[];
+  /** The piece as the Expert wrote it, in markdown, shown in place of
+   *  `paragraphs`. */
+  markdown?: string;
 }
 
 /** One saved approval inside a grouped card. */
@@ -105,6 +108,9 @@ export interface HomeTaskCardView {
   actions?: HomeTaskAction[];
   approvals?: HomeTaskApprovalGroup | null;
   choices?: HomeTaskChoice[];
+  /** The right pane. A question with choices shows here what a pick decides
+   *  on (what the Expert wrote when it asked), and beside the choices where
+   *  there is no right pane, so no pick is made blind. */
   work?: HomeTaskWork | null;
   result?: HomeTaskResult | null;
   skipped?: boolean;
@@ -185,6 +191,42 @@ export interface HomeTaskStarters {
   starters: HomeTaskStarterView[];
 }
 
+/** The trial-end receipt, in a trial's last day: what the trial added up
+ *  to, counted by the server, and the plan that starts when it ends. */
+export interface HomeTrialReceiptView {
+  /** Names this trial, so "Keep my team" is remembered for it. */
+  key: string;
+  /** Who speaks on the card: Otto. */
+  from: HomeTaskExpertView;
+  /** On the person's own calendar; null when a clock change puts the end
+   *  further out than tomorrow, and `endsDate` says when. */
+  endsDay: "today" | "tomorrow" | null;
+  /** "9:00 AM". */
+  endsTime: string;
+  /** "Mon, Mar 9". */
+  endsDate: string;
+  /** What the trial is called in a sentence: "week" for a 7-day trial. */
+  period: "week" | "trial";
+  /** "Pro at $19 a month", from billing. */
+  plan: string;
+  finished: number;
+  scheduled: number;
+  /** Tasks started over the trial, finished or not. */
+  started: number;
+  /** The team has had a task at some time, before the trial too. */
+  hasHadTask: boolean;
+  /** Finished over the trial as the server sent them, newest first; "Mon"
+   *  as `when`. The card shows the newest few, "See all" every one. */
+  finishedTasks: HomeFinishedTaskView[];
+  /** On a schedule now, the first set up first; how often each runs as
+   *  its line, its next run as `when`. */
+  scheduledTasks: HomeScheduledTaskView[];
+  /** One task to start, when nothing finished and nothing repeats. */
+  starter: HomeTaskStarterView | null;
+  /** Where the plan is changed and the trial cancelled. */
+  billingHref: string;
+}
+
 export interface HomeTasksView {
   cards: HomeTaskCardView[];
   team: HomeTeamMemberView[];
@@ -202,6 +244,16 @@ export interface HomeTasksView {
   canStart?: boolean;
   /** Another idea is one click away. */
   hasAnotherIdea?: boolean;
+  /** In a trial's last day, Home leads with it. */
+  receipt?: HomeTrialReceiptView | null;
+}
+
+/** Where a card stands among the open cards, as the queue has them. */
+export interface HomeTaskCardPlace {
+  /** 0-based, skipped cards at the back. */
+  position: number;
+  /** How many cards are open. */
+  total: number;
 }
 
 export interface HomeTasksCallbacks {
@@ -215,9 +267,9 @@ export interface HomeTasksCallbacks {
   onCardAction?: (cardId: string, actionId: string) => HomeTaskAnswer;
   onNextStep?: (cardId: string, accept: boolean) => HomeTaskAnswer;
   /** The card at the front changed: it is on screen now. */
-  onCardShown?: (card: HomeTaskCardView) => void;
+  onCardShown?: (card: HomeTaskCardView, place: HomeTaskCardPlace) => void;
   onOpenFile?: (cardId: string, fileId: string) => void;
-  onSkip: (cardId: string) => void;
+  onSkip: (cardId: string, place: HomeTaskCardPlace) => void;
   onOpenInChat: (card: HomeTaskCardView) => void;
   onStartIdea: (idea: HomeTaskIdeaView) => void;
   onAnotherIdea: () => void;

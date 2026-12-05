@@ -7,16 +7,20 @@ import type { TeamMemberState } from "@/app/api/__generated__/models/teamMemberS
 import { getChatHref } from "@/app/(platform)/copilot/components/SuggestedTasks/helpers";
 import { ANSWERED_ELSEWHERE, expertKey } from "../HomeTasks/helpers";
 import type {
-  HomeFinishedTaskView,
-  HomeScheduledTaskView,
   HomeTaskCardView,
-  HomeTaskIdeaView,
   HomeTasksView,
   HomeTeamMemberView,
 } from "../HomeTasks/types";
-import { resultLine, toCardView } from "./cardHelpers";
+import { toCardView } from "./cardHelpers";
 import { toExpertView } from "./expertHelpers";
-import { finishedWhen, nextRunText, toDate } from "./timeHelpers";
+import { toReceiptView } from "./receiptHelpers";
+import {
+  toFinishedView,
+  toIdeaView,
+  toScheduledView,
+  toStarterView,
+} from "./rowHelpers";
+import { nextRunText, toDate } from "./timeHelpers";
 import type { FeedCard } from "./useStickyCards";
 
 interface ViewOptions {
@@ -58,12 +62,13 @@ export function toHomeTasksView(
     starter: firstVisit
       ? {
           intro: `${ideaCount(ideas.length)} from what you told Otto. Pick one to start.`,
-          starters: ideas.map((idea) => ({ ...idea, steps: [] })),
+          starters: feedIdeas(feed).map(toStarterView),
         }
       : null,
     attentionCount: feed.attention?.length ?? 0,
     startingId,
     canStart,
+    receipt: feed.receipt ? toReceiptView(feed.receipt, now) : null,
   };
 }
 
@@ -121,16 +126,6 @@ function ideaCount(count: number) {
   return COUNT_WORDS[count] ?? `${count} ideas`;
 }
 
-function toIdeaView(idea: HomeIdea): HomeTaskIdeaView & { title: string } {
-  return {
-    id: idea.suggested_task_id,
-    expert: toExpertView(idea.expert),
-    title: idea.title,
-    ask: idea.ask,
-    why: idea.why ?? "",
-  };
-}
-
 /** The suggested task an idea starts, as the suggestions list sends it. */
 export function ideaAsTask(idea: HomeIdea): SuggestedTask {
   return {
@@ -157,7 +152,9 @@ function toTeamView(member: TeamMemberState, now: Date): HomeTeamMemberView {
         : member.state === "new_result"
           ? member.new_results
           : undefined,
-    line: working > 1 ? `Working on ${working} tasks` : undefined,
+    // What they are doing; else how much, when it is more than one task.
+    line:
+      member.line || (working > 1 ? `Working on ${working} tasks` : undefined),
     nextRun: nextRunText(member.next_run_at, now),
     counts: { working, scheduled: member.scheduled ?? 0 },
   };
@@ -186,27 +183,6 @@ function withCardOwners(
       counts: { working: 0, scheduled: 0 },
     })),
   ];
-}
-
-function toFinishedView(task: TaskView, now: Date): HomeFinishedTaskView {
-  return {
-    id: task.id,
-    expert: toExpertView(task.expert),
-    title: task.title,
-    line: task.result?.summary || resultLine(task.result) || "Finished",
-    when: finishedWhen(task.finished_at ?? task.updated_at, now),
-  };
-}
-
-function toScheduledView(task: TaskView, now: Date): HomeScheduledTaskView {
-  const when = nextRunText(task.next_run_at, now);
-  return {
-    id: task.id,
-    expert: toExpertView(task.expert),
-    title: task.title,
-    line: task.standing || "Runs on its own",
-    when: when ? `${when.charAt(0).toUpperCase()}${when.slice(1)}` : undefined,
-  };
 }
 
 export function cardsById(cards: FeedCard[]) {

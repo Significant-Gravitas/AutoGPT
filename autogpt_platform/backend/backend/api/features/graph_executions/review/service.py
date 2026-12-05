@@ -25,12 +25,14 @@ from backend.copilot.gate.workflow import (
     step_of,
     step_rule_keys,
 )
+from backend.copilot.tasks.answer_analytics import track_review_answers
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
     get_graph_execution_meta,
     get_node_executions,
 )
+from backend.data.expert_task_models import AnswerSurface
 from backend.data.graph import get_graph_settings
 from backend.data.human_review import (
     create_auto_approval_record,
@@ -73,6 +75,7 @@ async def process_reviews(
     organization_id: Optional[str] = None,
     team_id: Optional[str] = None,
     wait_for_other_cards: bool = False,
+    surface: Optional[AnswerSurface] = None,
 ) -> ReviewOutcome:
     """Approve or reject reviews, then resume the run once none are pending.
 
@@ -80,6 +83,7 @@ async def process_reviews(
     that already knows it from the URL; without it the run is taken from the
     reviews themselves, which must then all belong to one. `wait_for_other_cards`
     is a chat queue's answer, which starts no turn while another card waits.
+    `surface` is where the answers were given, for the task events alone.
     """
     if not reviews:
         raise HTTPException(
@@ -123,6 +127,7 @@ async def process_reviews(
 
     # An auto-approved review takes the original data: approving future runs of
     # a block is not the place to also edit this one's payload.
+    answered_elsewhere: set[str] = set()
     updated_reviews = await process_all_reviews_for_execution(
         user_id=user_id,
         review_decisions={
@@ -133,6 +138,21 @@ async def process_reviews(
             )
             for review in reviews
         },
+        answered_elsewhere=answered_elsewhere,
+    )
+    # Only the cards this request answered: one another surface answered
+    # first (a stale tab, a retry, a race) was counted where it was answered.
+    await track_review_answers(
+        user_id,
+        surface=surface,
+        payloads={key: review.payload for key, review in reviews_map.items()},
+        approved={
+            review.node_exec_id: review.approved
+            for review in reviews
+            if reviews_map[review.node_exec_id].status == ReviewStatus.WAITING
+            and review.node_exec_id not in answered_elsewhere
+        },
+        parked_at={key: review.created_at for key, review in reviews_map.items()},
     )
 
     failed = await _record_auto_approvals(

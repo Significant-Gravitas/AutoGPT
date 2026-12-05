@@ -144,7 +144,13 @@ export const StoppedTracking: Story = {
   parameters: {
     msw: {
       handlers: storyHandlers({
-        tasks: [storyTask({ status: "CANCELLED", live_status: "CANCELLED" })],
+        tasks: [
+          storyTask({
+            status: "CANCELLED",
+            live_status: "CANCELLED",
+            cancel_reason: "untracked",
+          }),
+        ],
         pointers: [],
       }),
     },

@@ -12,16 +12,23 @@ records, and never repeats an earlier one word for word when something is
 new.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
+from uuid import uuid4
 
 from prisma.enums import ExpertTaskStatus, NotificationType
 
-from backend.copilot.tasks.card_link import task_card_path
+from backend.copilot.tasks.card_link import (
+    TaskEmailLink,
+    task_card_path,
+    task_email_home_path,
+)
 from backend.copilot.tasks.words import approvals_line, trim_words
 from backend.data.expert_task_emails import TaskEmailDue
 from backend.data.expert_task_models import APPROVAL_ASK
 from backend.data.notifications import (
     NotificationEventModel,
+    TaskEmailKind,
+    TaskEmailTold,
     TaskUpdateData,
     TaskUpdateItem,
 )
@@ -33,17 +40,34 @@ FILES_NAMED = 3
 
 
 def build_task_update(
-    due: list[TaskEmailDue], *, base_url: str, max_tasks: int
+    due: list[TaskEmailDue],
+    *,
+    base_url: str,
+    max_tasks: int,
+    email_id: str | None = None,
+    queued_at: datetime | None = None,
 ) -> TaskUpdateData:
-    """One email for every task in *due*, most urgent first."""
+    """One email for every task in *due*, most urgent first. Its links carry
+    the email's id (*email_id*, else a new one), so opening the app from it
+    is known (``card_link``); *queued_at* (else now) dates its sent events."""
+    email_id = email_id or str(uuid4())
     ordered = sorted(due, key=_urgency)
     listed, rest = ordered[:max_tasks], ordered[max_tasks:]
     waiting = sum(1 for task in rest if _needs_you(task))
+    single = len(ordered) == 1
+    base = base_url.rstrip("/")
     return TaskUpdateData(
-        tasks=[_item(task, base_url) for task in listed],
+        tasks=[
+            _item(task, base, email_id, "button" if single else "task")
+            for task in listed
+        ],
         more_needs_you=waiting,
         more_ready=len(rest) - waiting,
         task_ids=[task.task_id for task in ordered],
+        email_id=email_id,
+        told=[_told(task) for task in ordered],
+        home_url=None if single else f"{base}{task_email_home_path(email_id)}",
+        queued_at=queued_at or datetime.now(UTC),
     )
 
 
@@ -63,18 +87,34 @@ def _needs_you(task: TaskEmailDue) -> bool:
     return task.status is ExpertTaskStatus.NEEDS_YOU
 
 
-def _item(task: TaskEmailDue, base_url: str) -> TaskUpdateItem:
+def _told(task: TaskEmailDue) -> TaskEmailTold:
+    return TaskEmailTold(
+        task_id=task.task_id,
+        expert_id=task.expert_id,
+        origin=task.origin,
+        kind=_kind(task),
+    )
+
+
+def _kind(task: TaskEmailDue) -> TaskEmailKind:
+    return "needs_you" if _needs_you(task) else "ready"
+
+
+def _item(
+    task: TaskEmailDue, base: str, email_id: str, link: TaskEmailLink
+) -> TaskUpdateItem:
     files = [file.name for file in task.result.files] if task.result else []
     summary = task.result.summary if task.result else ""
+    path = task_card_path(task.session_id, task.task_id, email_id=email_id, link=link)
     return TaskUpdateItem(
-        kind="needs_you" if _needs_you(task) else "ready",
+        kind=_kind(task),
         title=trim_words(task.title, TITLE_MAX_CHARS) or task.title,
         expert=task.expert_name,
         waiting_on=_trimmed(_waiting_on(task), WAITING_ON_MAX_CHARS),
         summary=_trimmed(summary, SUMMARY_MAX_CHARS),
         files=files[:FILES_NAMED],
         more_files=max(0, len(files) - FILES_NAMED),
-        url=f"{base_url.rstrip('/')}{task_card_path(task.session_id, task.task_id)}",
+        url=f"{base}{path}",
     )
 
 

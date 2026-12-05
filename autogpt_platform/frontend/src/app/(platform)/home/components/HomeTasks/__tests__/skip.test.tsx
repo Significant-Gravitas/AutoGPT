@@ -12,7 +12,10 @@ describe("Skip for now", () => {
 
     await user.click(screen.getByRole("button", { name: "Skip for now" }));
 
-    expect(callbacks.onSkip).toHaveBeenCalledWith("n3");
+    expect(callbacks.onSkip).toHaveBeenCalledWith("n3", {
+      position: 0,
+      total: 3,
+    });
     expect(
       await screen.findByRole("heading", {
         name: "OK to refund Brightline Studio $240?",

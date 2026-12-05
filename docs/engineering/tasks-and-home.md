@@ -52,17 +52,24 @@ and off leaves chat, Home, prompts and tools exactly as they are today.
   returns before the hook's first task query when tasks are off.
 - **The browser** reads only `useGetFlag(Flag.EXPERT_TASKS)`.
   `GET /api/feature-flags` serves it as true for a user on the `on` arm, so
-  the page never reads experiment arms.
+  the page never reads experiment arms. It asks for the arm only when the
+  flag said no, and that ask enrols the account, so a signed-in account's
+  first page load is where most accounts join the test group.
 - **Locally:** `FORCE_FLAG_EXPERT_TASKS=true` in `backend/.env` and
   `NEXT_PUBLIC_FORCE_FLAG_EXPERT_TASKS=true` in `frontend/.env`.
 - **For one account on dev:** create the boolean flag `expert-tasks` in the
   Dev PostHog project, off for everyone, with one release condition on the
   person property `email` equal to that account's email (signed-in reads send
   `email`). The backend and the page follow within a few minutes.
-- **As a test group later:** make `expert-tasks-test` a multivariate flag with
-  arms `control` and `on`, and store each user's arm with
-  `experiments.assign`. A stored `on` turns tasks on for that user like the
-  flag does; `control` leaves them off.
+- **As a test group:** make `expert-tasks-test` a multivariate flag with
+  arms `control` and `on`; its release conditions say who may be in it. The
+  first time anything asks whether tasks are on for an account the flag
+  leaves off, the switch stores the account's arm (`experiments.assign`,
+  within the same 1.5 s limit), so accounts join the test where they would
+  first see tasks. A stored `on` turns tasks on for that user like the flag
+  does; `control` leaves them off. An account the `expert-tasks` flag already
+  turns on is never put in the test. `tasks_group(user_id)` says which way
+  tasks are on for an account (`on`, `flag`, or none), for the task events.
 - **The keeper's optional levels:** `CHAT_TASK_KEEPER_JEV_ENABLED=false` turns
   off the Jev checks and `CHAT_TASK_KEEPER_LLM_ENABLED=false` the small model,
   each on its own. The saved-facts level always runs while tasks are on.
@@ -558,17 +565,32 @@ chat never shows tasks.
   The task is the one whose approval was answered, else the newest one
   started before the update and not finished before it. Picking the quote pages older messages in,
   scrolls to the start and marks it and the card for a moment, and moves
-  focus to the card.
+  focus to the card. A start not paged in yet is quoted from the task
+  list's `start_text`; a task that did not start from a message quotes its
+  title.
 - **Moving a task.** A task given to someone else is cancelled and its new
   task begins the moment it closed, so the new owner's pointer takes the old
-  card's place. A closed card reads the task's log to say why it closed
-  (stopped, given to whom, or cancelled), so a card stale in another tab
-  says what really happened. A task that repeats on a schedule is not
+  card's place. A closed card says why it closed (stopped, given to whom,
+  or cancelled) from the task list's `cancel_reason` and `moved_to`, so a
+  card stale in another tab says what really happened once the list is
+  read again, and no card reads its task's log. A task that repeats on a schedule is not
   offered to anyone else, as the server refuses that move. After any action
   every task list is read again (both chats' and Home's), and focus goes to
   the card that shows the outcome when the control that had it is gone.
 - **Tracking.** A plain chat offers no way to track it, as in the
-  prototype; a stopped card offers "Track this chat" again.
+  prototype; a stopped card offers "Track this chat" again. In the chat
+  that handed the work out (Otto's), a stopped pointer offers "Track it":
+  it tracks the Expert's chat again from there (`from_session_id`), and
+  the new task's pointer takes the stopped card's place. When that chat
+  has an open task of its own already (tracked there, or a new to-do
+  list), that task's pointer takes the stopped card's place instead. Only
+  when that task was handed out from another chat already does a message
+  say "Max's chat is tracked already", and nothing changes here.
+- **Trying a stuck step again.** "Ask Max to try again" picks the task back
+  up through the chat's continue route (`ChatTasks/continueTask.ts`, which
+  Home's "Try that step again" shares), never as a message from the
+  person: a chat already working counts as on its way, and a usage limit
+  or a connection that can't pick up says so and starts nothing.
 - **Links.** `/copilot?sessionId=<chat>#task-<id>` (Otto's email, Home)
   scrolls to that card once the chat's tasks are in and the chat has
   settled, showing the card's loading shape until then. A jump first lets
@@ -603,9 +625,14 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   questions, paused chats, and schedules only when credits are out), then in
   bulk: every task's links, every task's chat (status, archived, open
   question), the waiting approval cards that are linked, and the scheduler
-  only when a task is scheduled. Ideas are read only when the feed has no
-  card. A feed of 50 open tasks makes the same reads as one with a single
-  task.
+  only when a task is scheduled. The billing trial
+  (`get_subscription_trial`) is read alongside the tasks, and in a trial's
+  last day so are the receipt's counts and lists (up to 50 finished and 50
+  scheduled, whose views share the bulk reads above). Ideas are read only on
+  a quiet day (no card, no Needs you row) or for a receipt with nothing
+  done. A feed of 50 open tasks makes the same reads as one with a single
+  task. Code: `sources.py` reads the tasks, `receipt.py` the receipt's,
+  `view_reads.py` what their views need besides them.
 - **Needs you rows.** `attention` holds the old Home's rows that no card
   shows (`feed.not_on_cards`): an approval card no task holds (one the keeper
   has not linked yet, or one in a thread with no task) as
@@ -628,7 +655,10 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   idea (the first open suggested task, asked in the expert's voice) and up to
   three more behind "Another idea".
 - **Acts.** `skip`, `seen`, `stop-tracking` (cancelled, reason "untracked"),
-  `track` (a chat becomes a TRACKED task), `reassign` (a new chat for the
+  `track` (a chat becomes a TRACKED task; with `from_session_id`, another of
+  the person's chats that is not archived and not the chat itself, the task
+  shows there as a pointer; tracking again after a stop starts a new task),
+  `answer` (below), `reassign` (a new chat for the
   other expert, handed over from the task's chat or from the chat that handed
   it out, so that chat's pointer follows the work; a message saying where the
   task stands is sent there as the person's; done steps carry over; the old
@@ -653,9 +683,193 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   chat, as when someone answers "yes" to an offer in text. The answer is
   claimed once on the task, so a double click starts one thing; when
   starting it fails the step is offered again.
-- **Not yet.** `receipt` stays null until the trial receipt lands. The card
-  for a next step shows its ask and button; the prompt behind a repeat
+- **Answering a question on Home.** A question the chat asked as one
+  question with choices keeps them on the chat's stored question
+  (`PendingQuestion.options`, `allow_multiple`; a question stored before
+  they existed reads with none), and its Home card carries them.
+  `POST /{task_id}/answer` with the pick and the card's `created_at` sends
+  the pick to the chat as the person's message, in the words the chat's own
+  question card sends (`**Here are my answers:**` and the question quoted),
+  through the same admission as the chat API (`chat_send.send_to_chat`),
+  once per question and pick. Its message carries the mark `home_answer`,
+  which the keeper reads, so the answer counts as given on Home (see
+  "Measuring it"). The chat treats it as the person's own message: when it
+  waits behind a running turn and the person presses Stop, the chat gives
+  it back with what they typed (the cancel route's `discarded_messages`,
+  put back in the composer), since Home has already closed the question.
+  What other chats send carries metadata too and is not given back. A
+  question answered or asked again since the card was read is refused as
+  "already answered" (Home then says "Answered elsewhere"); several
+  questions, several picks or no choices are answered in the chat. Times
+  are compared to the millisecond, as a browser holds them. Once the pick
+  is sent, the question is closed (only if it is still
+  the one answered): the answer can wait a while for its turn, and until
+  then Home would offer the same question again and take a second pick. An
+  Expert that asks again before the person answers has the new question
+  parked without choices, since the chat's card answers both together. The chat session response still sends the question as text and
+  time only; the choices stay with the tasks API.
+- **What a pick decides on.** A question card with choices carries
+  `context`: what the Expert wrote since the person last wrote in the chat
+  (the turn that asked), read for Home in one query for the chats asking
+  such a question. A pick should never be made blind: an Expert asking
+  "OK to send this?" shows the draft first, so Home shows it too. Only the
+  newest 12 of those messages are read, each up to 4,000 characters; one
+  more message is read to tell whether it wrote more than that (a turn
+  that writes the draft and then a short line between each of many tool
+  calls writes a message for each line). When that text is longer than
+  the card shows (2,000 characters), is missing older messages or the end
+  of one, or could not be read, the card offers no choices and the answer
+  route refuses a pick; the chat answers it.
+- **Why a task closed and how it started.** Every `TaskView` has
+  `cancel_reason` ("untracked", "reassigned", "expert_reset" or "archived";
+  null for one that did not close that way or whose log does not say),
+  `moved_to` for a task given to someone else (the new task, its chat and
+  its Expert) and `start_text` (the message it started from, without the
+  server's context, on one line and at most 200 characters). Each list
+  reads them in bulk: one read of the cancelled tasks' close events, one of
+  the start messages, whatever the number of tasks; a failure of either
+  costs only those fields. Home reads no start messages (only the chat
+  quotes them), so its `start_text` is null. A stopped task whose chat was
+  archived since says "archived": tracking it again needs the chat.
+- **Tracking again.** A chat tracked again in its own chat after tracking
+  was stopped keeps the chat it was handed out from, while that chat is
+  still the person's and open, so the pointer comes back there. "Track it"
+  from the handing chat on a chat that already has an open task of its own
+  (tracked there, or a new to-do list) records the handing chat on that
+  task when it was handed out from no chat, and its pointer takes the
+  stopped one's place. A task handed out from another chat already keeps
+  that chat, and the response's `from_session_id` names it, which the
+  handing chat reads as tracked already.
+- **The team row's line.** A working member's `line` says what their most
+  recently updated working task is doing: its standing line ("Found 9 of
+  15") when the task is stored as working. A task waiting on the person, or
+  stuck, also reads as working while its chat runs (right after an answer),
+  but its standing line still says what it waited on, so the step in
+  progress stands in for it.
+- **Not yet.** The card for a next step shows its ask and button; the prompt behind a repeat
   (`next_step.prompt`, which the task view carries) is not shown yet.
+
+## The trial-end receipt
+
+In the last day of a trial, Home leads with a receipt from Otto: what the
+trial added up to, before the card is charged. With tasks off, or on any
+other day, Home is as it always is.
+
+- **When it shows.** The feed's `receipt` is set only while the trial runs
+  with a card on file, will charge it when it ends (not cancelled, not paid
+  already) and ends within 24 hours. The trial, its end and the plan that
+  starts then come from the same billing record the billing page reads
+  (`get_subscription_trial`); the price is the trial's accepted offer, never
+  a number in the code. A cancelled trial gets no receipt: the card will not
+  be charged, and the billing page already says when access ends. A failed
+  billing read costs the receipt, never the feed.
+- **What it counts.** On the server, from the task records over the trial:
+  tasks finished since the trial started, tasks that run on a schedule now
+  (a task in an archived chat runs no more, so it does not count), tasks
+  started, and whether the team has ever had a task (before the trial too).
+  The rows come with the counts, up to 50 of each: the newest finished
+  first, and the scheduled ones in the order they were set up. Each
+  scheduled row carries its crons and their time zone, read from the same
+  scheduler read that gives its next run. When the scheduler cannot be
+  read, a task set up as a routine takes its crons from the routine's own
+  row (switched on, read through its owner) in the person's time zone, the
+  one its jobs were made in; it then has no next run, and a follow-up,
+  which has no row of its own, has no cadence either. The counts go past
+  the rows. Code: `backend/api/features/tasks/receipt.py` and
+  `cadences.py`, reads in `backend/data/expert_task_reads.py`.
+- **Left out on purpose.** "Decisions you made": a question answered in the
+  chat leaves no task record, so a count from approvals alone would be short.
+  "Apps connected": a saved connection carries no time it was made, so none
+  can be counted for the trial. Both come back when the records can count
+  them truthfully.
+- **A week with work.** Anything finished, or anything on a schedule: a
+  trial whose only work is a daily digest did run, so it gets the receipt
+  with "Tasks finished 0", not a starter. "Your first week with the team" (or
+  "Your trial with the team" for a trial that is not a week), the end and
+  the plan from billing, the two counts, "Keep my team", and "Change plan or
+  cancel", which goes to the billing page where the plan and the existing
+  cancel flow live. Beside it, "What the team finished" (the newest eight,
+  in the order they finished, each with its day) and "Runs on its own from
+  now on" (the first eight, each with how often it runs, such as "Every
+  weekday at 9:00 AM"; with no cadence to read, its next run, else "Runs on
+  its own");
+  each row opens the task's card in its chat. When there are more, "See all
+  25 finished tasks" and "See all 12 always-on tasks" open the receipt's own
+  lists ("Finished during your trial", "Always on"); past the 50 sent they
+  say "See the newest 50" and the sheet says "The newest 50 of 60."
+- **Below 580 px** the work pane is hidden. The links under the team row
+  count what the receipt counts ("9 tasks finished during your trial", "2
+  always-on tasks") and open the same receipt lists, so the card and the
+  links never disagree. Once the receipt is set aside they go back to the
+  feed's week and its always-on list. They use the body grey, not the
+  quieter one, which reads under 4.5:1 at their size.
+- **A week with nothing done.** Nothing finished and nothing repeats: "The
+  team hasn't had a real task yet" for a team that never had one, "The team
+  hasn't finished a task during your trial" for one that had (before the
+  trial, or started during it). One line, one starter task (the first open
+  suggested task, started the way Home starts any idea), and the same way to
+  cancel. With no suggestion left, the button addresses the message box to
+  Otto. While a task is being worked on, the card says so ("Max is on a task
+  now. You'll see it here when it's done."), offers no second task, and
+  offers "Keep my team" instead. The same goes for a task that waits on the
+  person (an approval, a question, a sign-in or a stuck step), which is
+  common for a first task: the heading names who waits ("Max needs you
+  before a task can finish.", or "Max and Remy need you on 2 things before
+  the work can finish."), no second task is offered, and "Show what needs
+  you" sits under the buttons.
+- **When the trial ends.** "Tomorrow", "today at 9:30 PM", or, on the night
+  the clocks change, the date ("Mon, Mar 9 at 12:10 AM"), read on the
+  person's own calendar as the trial card reads it.
+- **Keeping the team.** "Keep my team" says "Nothing else to do. Your plan
+  starts tomorrow." (or today), or only "Your plan starts tomorrow." when a
+  card waits behind the receipt, and Home carries on as usual. The answer is
+  kept for that trial in the browser (`home.trialReceipt.kept`), so the
+  receipt does not come back on the next visit.
+- **What waits behind it.** While the receipt leads, the cards behind it
+  wait, none is marked seen, and the rows under it read "Needs you" (no card
+  above asks anything). In a week with work the heading says how many wait
+  ("1 thing needs you after this."); in a week with nothing finished it
+  names who they wait on (above). "Show what needs you" lets them through
+  for this visit only: nothing was decided about the plan, so nothing is
+  kept and the receipt leads again next time.
+
+## Home
+
+Code: `home/components/HomeTasks/` draws the cards from a plain view model;
+`home/components/HomeTasksFeed/` reads `GET /api/tasks/home`, maps it onto
+that model and answers through the API. With tasks off Home is today's Home
+and asks for no tasks.
+
+- **A question with choices.** A question card whose chat asked one
+  question with choices shows them as buttons, as the prototype's headline
+  card does; picking one sends it (above), then the card says "Remy has your
+  answer: “…”.", focus moves to the next card (or the heading) and the feed
+  is read again soon. A question with several picks or none keeps "Answer
+  in the chat". What the Expert wrote when it asked shows as "What Remy
+  wrote" (markdown, as in the chat): in the right pane, and above the
+  choices on a narrow Home and in the Expert's sheet, where there is no
+  right pane. The pressed choice shows it is sending; when the pick does
+  not land, focus goes back to it. A pick the chat could not start a turn
+  for says why as "Try that step again" does (no plan, the usage limit, or
+  too many tasks running at once in the server's words). Long choices wrap
+  inside their buttons.
+- **Try that step again** on a stuck card uses the same continue helper as
+  the chat's card, and one reading of the continue route's errors
+  (`copilot/continueFailure.ts`, shared with the paused card's Keep going):
+  too many chats running says so in the server's words, not as a usage
+  limit. In the chat it runs on the composer's model, is busy while it
+  asks (a second press asks nothing), and is offered only where the chat
+  can follow the turn it starts (not in the side panels: the team page's
+  drawer, the builder's and memory's chats).
+- **The team row** shows a working teammate's `line` in place of "Working",
+  on one line; without one it says "Working", or how many tasks when there
+  are several. Their sheet shows the same under "Working now" and never
+  says they are free while they work.
+- **The first visit's starter** shows "What Max will do" only when the
+  starter has steps. Suggested tasks (`onboarding_dump/suggested_tasks.py`)
+  carry a title, a prompt, why and an owner, but no plan, so today the pane
+  is not shown rather than made up. It needs suggested tasks to carry their
+  steps first.
 
 ## Otto's email
 
@@ -752,9 +966,16 @@ email the limit drops is not sent later, and its tasks stay on Home.
   action"), so an email about something new never repeats an earlier one
   word for word. With one task the button opens its chat at its card; with
   several, each task links to its card and the button opens Home.
-- **The link.** `/copilot?sessionId=<chat>#task-<task id>`
+- **The link.** `/copilot?sessionId=<chat>&task=<task id>&from=task_email&email=<email id>&link=<button or task>#task-<task id>`
   (`backend/copilot/tasks/card_link.py`). The chat's task card uses
-  `task-<task id>` as its element id.
+  `task-<task id>` as its element id. Each email has its own id
+  (`TaskUpdateData.email_id`), made by `send_task_update` before the email
+  is recorded and kept on each task's `email_sent` record, so an open can be
+  checked against the person the email went to; the button of an email about several tasks
+  opens Home with the same marks and no task (`home_url`). The task id is in
+  the query as well as the hash because signing in loses the hash: the page
+  puts the hash back, records the open (see Measuring it) and drops the
+  marks, with tasks on only.
 - **Chat approvals.** With tasks on, the chat's awaiting-review alert leaves
   out the approvals of a task that needs the person (`find_task_by_link`,
   status NEEDS_YOU), since this email tells those and only those. A card
@@ -796,9 +1017,107 @@ email the limit drops is not sent later, and its tasks stay on Home.
 - **Previews.** `task-update-needs-you`, `task-update-ready-with-file` and
   `task-update-three-at-once` in `backend/notifications/design_system_fixtures.py`.
 - **Analytics.** `task_update_runner.on_task_email_sent` runs in the consumer
-  once a task email has really been sent, with the ids of every task it told
-  about (`TaskUpdateData.task_ids`): the place for `expert_task_email_sent`.
+  once a task email has really been sent and sends `expert_task_email_sent`
+  for each task it told about (`TaskUpdateData.told`: ids, owner, origin and
+  kind only). See Measuring it.
 - **Not yet.** A question or a credential request from a thread another chat
   delegated to (it works for that chat and has no task of its own) belongs
   to no task, so no email tells it; Home's list of open questions shows it.
   The task that delegated keeps working meanwhile.
+
+## Measuring it
+
+PostHog events for tasks (SECRT-3924). The full list with every property is
+the Tasks section of `docs/engineering/tracking-plan.md`; names are in
+`backend/util/posthog_events.py` and `frontend/src/services/analytics/posthog-events.ts`.
+
+- **Who.** Only accounts with tasks on send them. Every sender asks
+  `analytics_group(user_id)` (which reads `tasks_group`) first and sends
+  nothing without a group; with no PostHog key it asks nothing and reads
+  nothing. Each event names the group
+  (`tasks_group`: `on` for the test arm, `flag` for the flag), and the test
+  arm's events add `$feature/expert-tasks-test: on` so PostHog experiments
+  can read them. Home's card events take the group from the feed
+  (`HomeFeed.tasks_group`).
+- **What.** Ids, fixed words, counts, seconds and booleans. Never a title, an
+  ask, a step, a result, a file name, a prompt, an Expert's name or an email
+  address. A word read back from the task's log is sent only when it is one
+  of the known words, else `other`
+  (`backend/copilot/tasks/analytics_privacy_db_test.py` drives every event
+  with marked text and checks none of it comes out).
+- **From the task's log.** `expert_task_created`,
+  `expert_task_waiting_started`, `expert_task_answered` for a question,
+  `expert_task_finished`, `expert_task_stuck`, `expert_task_cancelled` and
+  the next step offered or accepted are sent by
+  `backend/data/expert_task_analytics.py` right after the write that logged
+  them commits, whoever wrote it (the keeper, the tasks API, the next-step
+  tool, an Expert's reset). A write that lost the version check, was rolled
+  back or found the task already there logs nothing, so it sends nothing.
+  Each is keyed by task, version and kind, so a retry is the same event.
+  Level 1 logs `needs_you` whenever the waiting words change, because the
+  email reads them, but marks whether the entry asks anything new
+  (`new_ask`): one of two cards answered changes "Your OK on 2 actions" to
+  "Your OK on 1 action" and starts no wait; a card added while the task
+  waits does, and so does a sign-in, a pause or a result to check asked
+  again after the person wrote in the chat (writing cleared the results
+  before it, so every result to check then is new, however many). The
+  person writing does not ask cards still waiting again.
+- **Answers.** An approval answer is sent by the review service once it is
+  stored (`backend/copilot/tasks/answer_analytics.py`), with where it was
+  given: Home sends `surface: home`; the chat sends `chat`, or `email` when
+  that chat was opened from the task email in the same tab (the page keeps
+  this in session storage); the API and chat bots read `other`. One event
+  per task per request, counting only the cards that request answered: a
+  card another surface had already answered the same way (a stale tab, a
+  retry, two answers at once) was counted there, so the event never counts
+  it twice or credits it to the wrong place
+  (`process_all_reviews_for_execution` reports those cards in
+  `answered_elsewhere`). A card that names no call (an MCP tool's, linked
+  under the chat's call id) counts for the task Home and the email show it
+  on: the one whose link, still waiting, was made first since the card was
+  parked (the review service passes when each card was parked;
+  `expert_task_links.approval_where` and `card_holder`), so a task that held
+  an earlier park of the same review id is not counted too. A question
+  counts as answered when the person writes back in its chat, or picks a
+  choice on Home (level 1 logs either, once). A pick on Home reaches the
+  chat as the person's message, marked as given on Home
+  (`backend/copilot/tasks/signals.py::HOME_ANSWER_KEY`, set by
+  `POST /api/tasks/{id}/answer`), so level 1 logs it with `surface: home`
+  and does not count it again as written in the chat. A next step taken up
+  says where too.
+- **The email.** `expert_task_email_sent` once the email has really gone,
+  one per task it told, keyed by the email's id and dated when it was
+  queued, so a redelivery is the same event even after midnight. The email's
+  id is made before it is recorded, kept on each task's `email_sent` record
+  and carried by its links. `expert_task_email_opened` when the app is
+  opened from one of its links: the page posts `POST /api/tasks/email-opened`
+  once (404 while tasks are off; 204 always otherwise, since it is only
+  analytics). It counts only when the email id is on one of the person's
+  `email_sent` records (and the named task's), so a forwarded email or a
+  made-up id sends nothing. Keyed by email and task at the open's own time:
+  the same link opened again the same day counts once, and a later day's
+  open is a new one.
+- **Properties.** Every event names the group. Events about one task carry
+  its id, owner, origin, status and chat; `expert_task_email_sent` has no
+  status or chat, and the email's Home button open (`opened: home`) carries
+  only the group, `email_id`, `link` and `opened`.
+- **Home.** `home_task_card_shown` (once per card a visit) and
+  `home_task_card_skipped`, from the browser. Home only renders with tasks
+  on, and like the server's senders the page sends nothing when the feed
+  names no group (`HomeFeed.tasks_group` is null when the group read failed
+  or the flag went off within the switch's minute). A card's `position` and
+  `cards_total` come from the card queue itself (`HomeTasksContent` passes
+  the shown card's place to `onCardShown`, `useCardQueue` a skipped card's
+  to `onSkip`): its place among the cards
+  still open, skipped ones at the back, however an earlier card was
+  answered. Answering a card is the server's `expert_task_answered` with
+  `surface: home`, not a browser event.
+- **Limits.** Every sender goes through one gate,
+  `backend/util/task_analytics.py::analytics_group`: no PostHog key reads
+  nothing, and the group read is cut off after a second. A sender's own
+  reads after it (the answered cards' tasks, the opened email's record and
+  task) are cut off after another second, and an answer with no task card
+  in it (a graph's own review) reads nothing at all. A send never raises:
+  analytics never holds a turn, fails a write or a request, or makes the
+  email consumer send twice.
+

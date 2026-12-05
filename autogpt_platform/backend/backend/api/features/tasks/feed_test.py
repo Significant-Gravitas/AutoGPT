@@ -3,8 +3,12 @@ quiet day offers. Pure: no database, no clock."""
 
 from datetime import timedelta
 
-from backend.data.expert_task_models import ExpertTaskResult
+import pytest
 
+from backend.data.expert_task_models import ExpertTaskResult
+from backend.data.expert_task_reads import AskingText
+
+from . import card_copy
 from .feed_fixtures import (
     MAX,
     NOW,
@@ -170,3 +174,97 @@ def test_an_expert_whose_name_did_not_load_still_owns_their_cards():
     assert owners["o"] is None
     rows = {row.expert.id if row.expert else "otto": row for row in feed.team}
     assert rows["max"].needs_you == 1 and rows["otto"].needs_you == 1
+
+
+@pytest.mark.parametrize("allow_multiple", [False, True])
+def test_a_question_card_offers_the_options_the_chat_asked_with(allow_multiple):
+    task = task_row("q", S.NEEDS_YOU, waiting_on="Your answer")
+    feed = compose(
+        [task],
+        chats={
+            "chat-q": chat_row(
+                "chat-q",
+                question="Which headline?",
+                question_options=["Deadlines", "Thank you"],
+                question_allow_multiple=allow_multiple,
+            )
+        },
+    )
+
+    [card] = feed.cards
+    assert card.kind == "question" and card.ask == "Which headline?"
+    assert card.options == ["Deadlines", "Thank you"]
+    assert card.allow_multiple is allow_multiple
+
+
+def _asking(**chat_fields):
+    task = task_row("q", S.NEEDS_YOU, waiting_on="Your answer")
+    chat = chat_row(
+        "chat-q",
+        question="OK to send this to the 12 people on the list?",
+        question_options=["Yes, send it", "No, change it"],
+        **chat_fields,
+    )
+    return task, {"chat-q": chat}
+
+
+def test_a_question_card_shows_what_the_pick_decides():
+    """The choices sit next to what the Expert wrote when it asked (the
+    draft a "Yes, send it" sends), so a pick is never made blind."""
+    task, chats = _asking()
+    draft = "Hi Lena,\n\nThanks for your order. It ships Monday."
+
+    [card] = compose(
+        [task], chats=chats, asking_texts={"chat-q": AskingText(text=draft)}
+    ).cards
+
+    assert card.options == ["Yes, send it", "No, change it"]
+    assert card.context == draft
+
+
+def test_a_question_whose_turn_wrote_nothing_offers_its_choices_alone():
+    task, chats = _asking()
+
+    [card] = compose([task], chats=chats).cards
+
+    assert card.options == ["Yes, send it", "No, change it"]
+    assert card.context is None
+
+
+_NOT_ALL_SHOWN = {
+    "too_long": AskingText(text="x" * (card_copy.ASKING_TEXT_MAX_CHARS + 1)),
+    "not_whole": AskingText(text="Checked contact 13.", whole=False),
+}
+
+
+@pytest.mark.parametrize("asking_texts", ["too_long", "not_whole", "unread"])
+def test_a_question_whose_subject_cannot_all_be_shown_is_answered_in_the_chat(
+    asking_texts,
+):
+    """Too long for the card, more than was read (short as what is left
+    may be), or not read: a pick on Home would decide something the person
+    cannot see there, so the chat answers it."""
+    task, chats = _asking()
+    written = _NOT_ALL_SHOWN.get(asking_texts)
+
+    [card] = compose(
+        [task],
+        chats=chats,
+        asking_texts={"chat-q": written} if written else None,
+        asking_unread=asking_texts == "unread",
+    ).cards
+
+    assert card.kind == "question"
+    assert card.options == [] and card.allow_multiple is False
+    assert card.context is None
+
+
+def test_an_ask_in_words_offers_no_options():
+    """Only the chat's own question has options; a pause or a plain wait
+    is answered in the chat."""
+    task = task_row("w", S.NEEDS_YOU, waiting_on="The client's reply")
+
+    [card] = compose([task]).cards
+
+    assert card.kind == "question"
+    assert card.options == [] and card.allow_multiple is False

@@ -3,14 +3,16 @@ chat API does: the same input cleanup and admission (paywall, allowance,
 connection), the user message saved inside the turn slot, then the turn.
 While a turn already runs in the chat the message waits for it as the
 customer's next message; at the running cap it joins the turn queue. Used
-when a click on a task card says "yes" to a step the Expert offered, and when
-a task moves to another Expert.
+when a click on a task card says "yes" to a step the Expert offered, when a
+task moves to another Expert, and when a question is answered on Home (its
+row marked as answered there).
 
 The text is written by the model, not typed by the person, so it gets the
 chat API's cleanup: server-only blocks are removed before it is saved,
 because the saved row is replayed as history on later turns."""
 
 import logging
+from typing import Any
 
 from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
@@ -44,12 +46,14 @@ async def send_to_chat(
     message: str,
     message_id: str,
     ctx: RequestContext,
+    metadata: dict[str, Any] | None = None,
 ) -> None:
-    """Send *message* (saved under *message_id*) to the user's chat. Raises
-    HTTPException as the chat API would: 404 for a chat that is not theirs,
-    422 when nothing is left of the message once cleaned, 402/429 when they
-    may not start a turn, 409 when it cannot be delivered. Sending the same
-    *message_id* again after a failed start starts the saved message's turn."""
+    """Send *message* (saved under *message_id*, with *metadata* on its row)
+    to the user's chat. Raises HTTPException as the chat API would: 404 for
+    a chat that is not theirs, 422 when nothing is left of the message once
+    cleaned, 402/429 when they may not start a turn, 409 when it cannot be
+    delivered. Sending the same *message_id* again after a failed start
+    starts the saved message's turn."""
     try:
         message = normalise_user_message(message)
     except EmptyUserMessage as exc:
@@ -57,14 +61,18 @@ async def send_to_chat(
     session = await _validate_and_get_writable_session(session_id, user_id)
     await _admit(session, user_id)
     try:
-        turn_id = await _start_turn(session, user_id, message, message_id, ctx)
+        turn_id = await _start_turn(
+            session, user_id, message, message_id, ctx, metadata=metadata
+        )
     except turn_queue.SessionNotIdle:
         turn_id = None
     except ConcurrentTurnLimitError:
-        await _enqueue(user_id, session, message, message_id)
+        await _enqueue(user_id, session, message, message_id, metadata)
         return
     if turn_id is None:
-        await _deliver_without_a_new_turn(session, user_id, message, message_id, ctx)
+        await _deliver_without_a_new_turn(
+            session, user_id, message, message_id, ctx, metadata
+        )
 
 
 async def _admit(session: ChatSessionInfo, user_id: str) -> None:
@@ -88,6 +96,7 @@ async def _start_turn(
     ctx: RequestContext,
     *,
     already_saved: bool = False,
+    metadata: dict[str, Any] | None = None,
 ) -> str | None:
     """Save the message and start its turn; None when the chat is busy or the
     message was saved before."""
@@ -96,6 +105,7 @@ async def _start_turn(
         user_id=user_id,
         message=message,
         message_id=message_id,
+        message_metadata=metadata,
         message_already_persisted=already_saved,
         require_fresh_slot=True,
         dedupe_content=False,
@@ -116,6 +126,7 @@ async def _deliver_without_a_new_turn(
     message: str,
     message_id: str,
     ctx: RequestContext,
+    metadata: dict[str, Any] | None,
 ) -> None:
     """No turn started. A message saved by an earlier try that could not
     start its turn gets that turn now (one already answered is done); any
@@ -132,6 +143,7 @@ async def _deliver_without_a_new_turn(
         session_id=session.session_id,
         message=message,
         require_turn_in_flight=True,
+        metadata=metadata,
         message_id=message_id,
     )
     if not queued.turn_in_flight:
@@ -159,7 +171,11 @@ async def _start_saved(
 
 
 async def _enqueue(
-    user_id: str, session: ChatSessionInfo, message: str, message_id: str
+    user_id: str,
+    session: ChatSessionInfo,
+    message: str,
+    message_id: str,
+    metadata: dict[str, Any] | None,
 ) -> None:
     """At the running cap, the message waits in the turn queue."""
     cap = get_inflight_turn_limit()
@@ -171,6 +187,7 @@ async def _enqueue(
             session_id=session.session_id,
             message=message,
             message_id=message_id,
+            message_metadata=metadata,
             llm_auth_provider=session.metadata.llm_auth_provider,
             llm_credential_id=session.metadata.llm_credential_id,
             permissions=(

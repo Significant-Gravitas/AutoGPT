@@ -89,11 +89,14 @@ export function startIndex(
 
 function cardsToPlace(tasks: TaskView[], pointers: TaskView[]): Pending[] {
   const remaining = [...pointers];
-  // The task a cancelled one was moved to was created the moment it closed.
+  // The task a cancelled one was moved to was created the moment it closed;
+  // a stopped pointer gives way to the one that tracked its chat again.
   function movedTo(view: TaskView): TaskView | null {
     if (view.status !== "CANCELLED") return null;
-    const index = remaining.findIndex((pointer) =>
-      sameInstant(pointer.created_at, view.finished_at),
+    const index = remaining.findIndex(
+      (pointer) =>
+        sameInstant(pointer.created_at, view.finished_at) ||
+        tracksAgain(view, pointer),
     );
     if (index < 0) return null;
     const [next] = remaining.splice(index, 1);
@@ -111,6 +114,19 @@ function cardsToPlace(tasks: TaskView[], pointers: TaskView[]): Pending[] {
     cards.push({ view: next, kind: "pointer", at: pointer, atKind: "pointer" });
   }
   return cards;
+}
+
+/** The chat's task shown from here since tracking stopped: tracked again,
+ *  or a task of its own (a new to-do list) that "Track it" pointed here. A
+ *  chat has one open task at a time, so any made after the stop is it. */
+function tracksAgain(stopped: TaskView, pointer: TaskView) {
+  return (
+    stopped.cancel_reason === "untracked" &&
+    Boolean(stopped.from_session_id) &&
+    pointer.session_id === stopped.session_id &&
+    pointer.from_session_id === stopped.from_session_id &&
+    new Date(pointer.created_at) >= new Date(stopped.finished_at ?? 0)
+  );
 }
 
 function anchorOf(card: Pending, args: Args): string | "trailing" | "hidden" {
