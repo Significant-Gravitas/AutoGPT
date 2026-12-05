@@ -152,7 +152,7 @@ class FindCapabilityTool(BaseTool):
         # runs in the cloud whatever computer the chat is on.
         computer = get_current_local_pc_access() if context != "graph" else None
         if computer is not None:
-            index = layered_index(index, _computer_entries(index, computer))
+            index = layered_index(index, _computer_entries(index, computer, hidden))
 
         def search(hidden_tools: frozenset[str]) -> SearchResult:
             return index.search(
@@ -172,6 +172,7 @@ class FindCapabilityTool(BaseTool):
                 _tools(search(hidden - CLOUD_DESKTOP_TOOLS)) & CLOUD_DESKTOP_TOOLS,
                 LOCAL_PC_COMPUTER_TOOL in _tools(result),
                 computer,
+                hidden,
             )
             if computer is not None
             else ""
@@ -228,16 +229,17 @@ class FindCapabilityTool(BaseTool):
 
 
 def _computer_entries(
-    index: CapabilityIndex, computer: LocalPCAccess
+    index: CapabilityIndex, computer: LocalPCAccess, hidden: frozenset[str]
 ) -> list[CapabilityEntry]:
     """What the chat's own computer adds to *index* (``sources/local_pc``).
     ``bash_exec`` describes itself by the turn's computer, so its listing here
-    is the tool's own words for this chat."""
+    is the tool's own words for this chat. *hidden* is what the turn hid: the
+    computer use entry names only tools the turn has."""
     bash_exec = configured_tool("bash_exec")
     return local_pc_entries(
         index,
         bash_exec.description if bash_exec is not None else None,
-        screen_tools=computer.screen_tools,
+        screen_tools=computer.screen_tools_with(hidden),
     )
 
 

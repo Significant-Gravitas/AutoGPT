@@ -5083,7 +5083,7 @@ async def _local_pc_access(
 async def _local_pc_screen_off(
     shim: LocalPCShim, session_id: str, user_id: str | None
 ) -> OffReason | None:
-    """Why this turn begins without screen control, or None when it has it.
+    """Why this turn begins without computer use, or None when it has it.
 
     The rollout flag comes first: while it is off the feature does not exist
     for the account, whatever the computer offers. Then what the computer
@@ -5867,7 +5867,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 "Claude Code CLI subscription (requires `claude login`)."
             )
 
-        # The turn's view of its computer, read once. The screen control
+        # The turn's view of its computer, read once. The computer use
         # tools are registered wherever the feature is rolled out to the
         # account, whether or not the computer offers it or this chat was
         # approved: the model finds what a connected computer can do in its
@@ -5883,7 +5883,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             local_pc_access is not None and local_pc_access.screen_tools
         )
         # The CLI subprocess's beta header still follows the whole gate, as it
-        # did: the flag, a computer that offers screen control and this chat's
+        # did: the flag, a computer that offers computer use and this chat's
         # approval, all at the start of the turn. A turn that begins without
         # one of them gets the OpenRouter-safe default env
         # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1), exactly as before.

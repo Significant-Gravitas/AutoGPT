@@ -15,7 +15,6 @@ from backend.copilot.context import (
     is_unattended_turn,
 )
 from backend.copilot.local_pc_access import (
-    SCREEN_TOOLS,
     LocalPCAccess,
     called_by_name,
     off_refusal,
@@ -121,7 +120,11 @@ def local_pc_refusal(name: str) -> str | None:
     does not give or has off, or None: outside a Local PC chat, and for any
     tool that is neither."""
     access = get_current_local_pc_access()
-    hidden = None if access is None else tool_refusal(name, access)
+    hidden = (
+        None
+        if access is None
+        else tool_refusal(name, access, get_current_hidden_tools())
+    )
     return hidden or off_on_the_computer(name)
 
 
@@ -133,8 +136,8 @@ def local_pc_answer(
     outside a Local PC chat.
 
     One the computer hides gets why, whether or not this deployment has the
-    tool at all (a cloud desktop tool without E2B is in no registry). Screen
-    control is two tools registered with the model directly, outside the
+    tool at all (a cloud desktop tool without E2B is in no registry). Computer
+    use is two tools registered with the model directly, outside the
     registry, and a search lists it (``capabilities/sources/local_pc``): an
     id naming one is told to call it by name.
     """
@@ -142,7 +145,8 @@ def local_pc_answer(
     if access is None:
         return None
     name = capability_id.strip().removeprefix("tool:")
-    hidden = why_unavailable(name, access)
+    turn_hid = get_current_hidden_tools()
+    hidden = why_unavailable(name, access, turn_hid)
     if hidden is not None:
         lead = "is not part of this chat" if describing else "did not run"
         return ErrorResponse(
@@ -150,12 +154,13 @@ def local_pc_answer(
             error="tool_disabled",
             session_id=session_id,
         ).from_outside()
-    if (
-        name not in SCREEN_TOOLS
-        or not access.screen_tools
-        or name in get_current_hidden_tools()
-    ):
+    # The computer use tools this turn has: one its permissions took away is
+    # neither "in your tool list" nor named as the way to use the other.
+    tools = access.screen_tools_with(turn_hid)
+    if name not in tools:
         return None
     return ErrorResponse(
-        message=called_by_name(name), error="call_by_name", session_id=session_id
+        message=called_by_name(name, tools),
+        error="call_by_name",
+        session_id=session_id,
     ).from_outside()

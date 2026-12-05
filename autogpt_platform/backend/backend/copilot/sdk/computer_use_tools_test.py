@@ -176,7 +176,7 @@ class TestGating:
                 ("computer_use",),
                 "approved",
                 "COMPUTER_USE_DISABLED",
-                "Screen control is not available for this account yet, and there "
+                "Computer use is not available for this account yet, and there "
                 "is nothing the user can switch on to get it.",
             ),
             (
@@ -184,7 +184,7 @@ class TestGating:
                 ("files",),
                 "approved",
                 "CAPABILITY_NOT_GRANTED",
-                'Screen control is off on "OFFICE-PC": AutoGPT on that computer is '
+                'Computer use is off on "OFFICE-PC": AutoGPT on that computer is '
                 "not offering it, which means it was turned off there or could "
                 "not start. To turn it on, the user starts AutoGPT on that "
                 "computer again without `--disable-computer-use`. This chat then "
@@ -195,7 +195,7 @@ class TestGating:
                 ("computer_use",),
                 "pending",
                 "COMPUTER_USE_CONSENT_REQUIRED",
-                "Screen control is off until the user allows it for this chat: the "
+                "Computer use is off until the user allows it for this chat: the "
                 "computer offers it, and this chat asks the user, with the request "
                 "showing in the chat itself. Once the user has allowed it, it works.",
             ),
@@ -220,7 +220,7 @@ class TestGating:
         says: str,
     ):
         """The two tools are in the tool list wherever the feature is rolled
-        out, so this is where the model learns screen control is off. It said
+        out, so this is where the model learns computer use is off. It said
         "Skip computer use" or "ask the user to approve Local PC computer use
         in the AutoGPT UI", which told the user nothing they could do
         (SECRT-3953). The refusal names the tool that was called."""

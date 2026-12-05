@@ -10,6 +10,11 @@ what ``dev`` has.
 
 Two checks, because each misses what the other finds: every string constant
 in the modules that word this text, and the text those modules produce.
+
+The same text has one name for seeing the screen and working the mouse and
+keyboard: "computer use", the name of its switch on the computer. A second
+name for it ("screen control") reads to a person as a second thing, and a
+search for one name would miss text written in the other.
 """
 
 import ast
@@ -25,6 +30,7 @@ from backend.copilot.capabilities.index import CapabilityIndex
 from backend.copilot.capabilities.sources.local_pc import local_pc_entries
 from backend.copilot.local_pc_access import (
     CLOUD_DESKTOP_TOOLS,
+    LOCAL_PC_COMPUTER_TOOL,
     SCREEN_TOOLS,
     LocalPCAccess,
     called_by_name,
@@ -185,9 +191,16 @@ def _produced_texts() -> list[str]:
             for name in SCREEN_TOOLS
             for reason in ("not_rolled_out", "not_offered", "not_approved", "declined")
         ]
-        texts += [tool_refusal(name, access) or "" for name in access.hidden_tools()]
-        texts.append(search_note(CLOUD_DESKTOP_TOOLS, True, access))
-    texts += [called_by_name(name) for name in SCREEN_TOOLS]
+        # With both computer use tools, and with each a permission can leave.
+        for took in (frozenset(), *(frozenset({name}) for name in SCREEN_TOOLS)):
+            hidden = access.hidden_tools() | took
+            texts += [
+                tool_refusal(name, access, hidden) or ""
+                for name in access.hidden_tools()
+            ]
+            texts.append(search_note(CLOUD_DESKTOP_TOOLS, True, access, hidden))
+    for tools in (SCREEN_TOOLS, *(frozenset({name}) for name in SCREEN_TOOLS)):
+        texts += [called_by_name(name, tools) for name in tools]
     for platform in ("windows", "linux"):
         shim = _shim(platform)
         texts += [
@@ -201,8 +214,9 @@ def _produced_texts() -> list[str]:
         ):
             texts.append(BashExecTool().description)
     texts += [description for _, description, _, _ in LOCAL_PC_COMPUTER_TOOLS]
-    for entry in local_pc_entries(CapabilityIndex([]), None, screen_tools=True):
-        texts += [entry.purpose, entry.description]
+    for tools in (SCREEN_TOOLS, frozenset({LOCAL_PC_COMPUTER_TOOL})):
+        for entry in local_pc_entries(CapabilityIndex([]), None, screen_tools=tools):
+            texts += [entry.purpose, entry.description, " ".join(entry.tags)]
     return texts
 
 
@@ -212,6 +226,29 @@ def test_no_text_the_model_is_given_names_this_codes_parts():
     assert any("on the user's Local PC" in text for text in texts)
     offenders = [text for text in texts if _internal_words(text)]
     assert not offenders, "\n\n".join(offenders[:5])
+
+
+_OTHER_NAME = re.compile(
+    r"screen[ -]control|control(?:s|ling)? (?:of )?the screen", re.I
+)
+
+
+def test_the_capability_has_one_name_in_every_text_the_model_is_given():
+    """ "Computer use", as its switch on the computer is named."""
+    texts = _produced_texts()
+    assert sum("omputer use" in text for text in texts) > 500
+    offenders = [text for text in texts if _OTHER_NAME.search(text)]
+    assert not offenders, "\n\n".join(offenders[:5])
+
+
+@pytest.mark.parametrize("module", _MODULES)
+def test_no_string_in_a_wording_module_has_another_name_for_it(module: str):
+    offenders = [
+        f"{module}:{line}: {text!r}"
+        for line, text in _prose_strings(_COPILOT / module)
+        if _OTHER_NAME.search(text)
+    ]
+    assert not offenders, "\n".join(offenders)
 
 
 def test_a_command_is_named_only_where_running_it_is_the_remedy():

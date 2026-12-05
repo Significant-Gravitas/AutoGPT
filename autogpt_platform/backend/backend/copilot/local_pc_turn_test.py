@@ -1,7 +1,7 @@
 """The owner's first use of a connected computer, replayed as a whole turn
 (SECRT-3953).
 
-He connected his Windows PC, where commands and screen control were off, and
+He connected his Windows PC, where commands and computer use were off, and
 asked "whats on my screen". Otto had no tool for either, searched for
 "screenshot screen capture" and got cloud tools, called ``start_desktop`` and
 a ``bash_exec`` it found by search, was told both were "not available in this
@@ -31,6 +31,8 @@ from backend.copilot.local_pc_turn_harness_test import (
 from backend.copilot.prompting import get_local_pc_sdk_supplement
 
 _SCREEN_TOOLS = {"local_pc_computer", "local_pc_computer_tools"}
+# The capability's name, and one word each for what it does.
+_SEARCHES = ("computer use", "screenshot", "screen", "click")
 
 
 @pytest.fixture(autouse=True, params=[None, "e2b-key"], ids=["no-e2b", "e2b"])
@@ -78,12 +80,12 @@ async def test_with_both_off_every_call_says_what_is_off_and_where_the_switch_is
     )
     assert "explicitly enabled" not in turn.descriptions["bash_exec"]
     assert (
-        "Screen control can be off on that computer or not yet allowed for this "
+        "Computer use can be off on that computer or not yet allowed for this "
         "chat: a call then says which, and what the user does."
         in turn.descriptions["local_pc_computer_tools"]
     )
     assert (
-        "If screen control is off, the call says why and what the user does."
+        "If computer use is off, the call says why and what the user does."
         in turn.descriptions["local_pc_computer"]
     )
     # Having the tools changed nothing else about the turn.
@@ -97,7 +99,7 @@ async def test_with_both_off_every_call_says_what_is_off_and_where_the_switch_is
 
     # Each call comes back with the reason and the switch, and reaches nothing.
     assert (
-        '`local_pc_computer` did not run. Screen control is off on \\"OFFICE-PC\\"'
+        '`local_pc_computer` did not run. Computer use is off on \\"OFFICE-PC\\"'
         in (screen)
     )
     assert "AutoGPT's icon by the clock" in screen
@@ -161,8 +163,8 @@ async def test_nothing_in_the_prompt_tells_the_model_what_is_off():
 @pytest.mark.parametrize(
     ("offered", "consent", "says"),
     [
-        (False, "approved", 'Screen control is off on \\"OFFICE-PC\\"'),
-        (True, "pending", "Screen control is off until the user allows it"),
+        (False, "approved", 'Computer use is off on \\"OFFICE-PC\\"'),
+        (True, "pending", "Computer use is off until the user allows it"),
         (True, "denied", "was asked to allow it for this chat and said no"),
     ],
 )
@@ -177,25 +179,95 @@ async def test_the_screen_tools_are_there_whatever_is_off_and_a_call_says_which(
     assert says in turn.answers[0]
     pc.computer.call.assert_not_awaited()
     # The tools being there is all that changed: the CLI subprocess starts as
-    # it did for a turn without screen control.
+    # it did for a turn without computer use.
     assert turn.cli_beta is False
 
 
-async def test_outside_the_rollout_there_is_no_screen_control_to_find():
+@pytest.mark.parametrize("screen", [False, True], ids=["off", "on"])
+async def test_a_search_by_its_name_or_by_what_it_does_leads_to_it(screen: bool):
+    """ "Computer use" is what the switch and every sentence about it say, so
+    it is what Otto searches for after reading one."""
+    pc = computer(commands=True, screen=screen)
+
+    turn = await chat(pc, [("find_capability", {"query": q}) for q in _SEARCHES])
+
+    assert _SCREEN_TOOLS <= turn.tools
+    for query, answer in zip(_SEARCHES, turn.answers, strict=True):
+        assert _found(answer)[0] == "local_pc_computer", query
+
+
+async def test_outside_the_rollout_the_tools_are_not_shown_at_all():
     """The feature does not exist for that account: no tool, no search
     result, no mention."""
     pc = computer(commands=True, screen=True)
 
     turn = await chat(
-        pc, [_THAT_DAY[0], _THAT_DAY[2]], rolled_out=False, consent="approved"
+        pc,
+        [*(("find_capability", {"query": q}) for q in _SEARCHES), _THAT_DAY[2]],
+        rolled_out=False,
+        consent="approved",
     )
-    search, desktop = turn.answers
+    *searches, desktop = turn.answers
 
     assert not turn.tools & _SCREEN_TOOLS
     assert not set(turn.descriptions) & _SCREEN_TOOLS
-    assert "local_pc_computer" not in search
+    for query, search in zip(_SEARCHES, searches, strict=True):
+        assert "local_pc_computer" not in search, query
+        assert "omputer use" not in json.loads(search)["message"], query
     assert "local_pc_computer" not in desktop
-    assert "so it has no cloud desktop." in desktop
+    assert desktop.endswith("so it has no cloud desktop.")
+
+
+@pytest.mark.parametrize(
+    ("taken", "left", "desktop_ends", "by_id_says"),
+    [
+        (
+            "local_pc_computer_tools",
+            "local_pc_computer",
+            "user's screen. Call `local_pc_computer` to see a window or act in "
+            "it. If computer use is off, the call says why.",
+            "`local_pc_computer` is in your tool list: call it by name, not "
+            "through run_capability or describe_capability. Call "
+            "`local_pc_computer` to see a window or act in it.",
+        ),
+        (
+            "local_pc_computer",
+            "local_pc_computer_tools",
+            "so it has no cloud desktop.",
+            "`local_pc_computer_tools` is in your tool list: call it by name, "
+            "not through run_capability or describe_capability.",
+        ),
+    ],
+)
+async def test_a_turn_whose_permissions_took_one_of_the_two_tools_is_not_sent_to_it(
+    taken: str, left: str, desktop_ends: str, by_id_says: str
+):
+    """The turn works out what it hides after it has read its computer. A
+    sentence that says how to use computer use names only what is left, in
+    the search, the cloud desktop's refusal and the answer to an id."""
+    pc = computer(commands=True, screen=True)
+
+    turn = await chat(
+        pc,
+        [
+            ("find_capability", {"query": "screenshot"}),
+            _THAT_DAY[2],
+            ("run_capability", {"id": f"tool:{left}", "input": {}}),
+        ],
+        taken=frozenset({taken}),
+    )
+    search, desktop, by_id = turn.answers
+
+    assert turn.tools & _SCREEN_TOOLS == {left}
+    assert set(turn.descriptions) & _SCREEN_TOOLS == {left}
+    listed = json.loads(search)["capabilities"]
+    assert ("local_pc_computer" in _found(search)) == (left == "local_pc_computer")
+    for listing in listed:
+        assert f"`{taken}`" not in listing["purpose"]
+    assert desktop.endswith(desktop_ends)
+    assert by_id_says in by_id
+    for answer in (json.loads(search)["message"], desktop, by_id):
+        assert f"`{taken}`" not in answer
 
 
 async def test_a_call_made_after_the_user_approves_in_the_same_turn_runs():
@@ -211,7 +283,7 @@ async def test_a_call_made_after_the_user_approves_in_the_same_turn_runs():
     )
 
     before, after = turn.answers
-    assert "Screen control is off until the user allows it" in before
+    assert "Computer use is off until the user allows it" in before
     assert "Inbox - Mail" in after
     pc.computer.call.assert_awaited_once()
     # Its CLI subprocess was started before the yes, without the beta.

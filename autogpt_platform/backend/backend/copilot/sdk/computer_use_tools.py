@@ -136,10 +136,10 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
     reaches the disk asks on its own card. None for a call too malformed to
     name one, which leaves the tool's own effect.
 
-    A call made while screen control is off is refused here, before the gate
-    decides anything: the tool is in the turn's list whether screen control
-    is on or not, and the gate would otherwise ask the user to approve, or
-    pay a supervisor to judge, an action that cannot run."""
+    A call made while computer use is off is refused here, before the gate
+    decides anything: the tool is in the turn's list whether computer use is
+    on or not, and the gate would otherwise ask the user to approve, or pay a
+    supervisor to judge, an action that cannot run."""
     tool, arguments = args.get("tool"), args.get("arguments") or {}
     if not isinstance(tool, str) or not isinstance(arguments, dict):
         return None
@@ -190,7 +190,7 @@ async def _require_computer_use(name: str) -> Gate | dict[str, Any]:
         return err(
             "NO_CONNECTED_COMPUTER",
             "This chat is not working on a computer of the user's right now, so "
-            "nothing ran. Screen control needs a chat that works on the user's "
+            "nothing ran. Computer use needs a chat that works on the user's "
             "own computer, with AutoGPT running there.",
         )
     guard = shim.capture_connection_guard()
@@ -238,7 +238,7 @@ def _off(
     shim: LocalPCShim | None,
     details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The error for a call of the tool *name* refused because screen control
+    """The error for a call of the tool *name* refused because computer use
     is off."""
     computer = LocalPCAccess(
         name=shim.display_name if shim is not None else "",
@@ -256,7 +256,7 @@ LOCAL_PC_COMPUTER_TOOLS: list[
         "driver's operating guidance (read it before acting: it works window by "
         "window, in the background, by accessibility element), the tools this "
         "computer offers, and the input schemas of the tools you name in `tools`. "
-        "Screen control can be off on that computer or not yet allowed for this "
+        "Computer use can be off on that computer or not yet allowed for this "
         "chat: a call then says which, and what the user does.",
         {
             "type": "object",
@@ -277,7 +277,7 @@ LOCAL_PC_COMPUTER_TOOLS: list[
         f"schema from `{LOCAL_PC_COMPUTER_TOOLS_TOOL}` describes. Returns what the "
         "driver said, screenshots included. An error result is the driver's own "
         "verdict: read it and adjust. Never repeat an action that may have "
-        "happened without reading the window's state first. If screen control "
+        "happened without reading the window's state first. If computer use "
         "is off, the call says why and what the user does.",
         {
             "type": "object",

@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from backend.copilot import context
 from backend.copilot.capabilities.ranking import ConnectionState
 from backend.copilot.model import ChatSession, LocalExecutionTargetMetadata
+from backend.copilot.permissions import CopilotPermissions
 from backend.copilot.response_model import StreamError
 from backend.copilot.sdk import retry_scenarios_test as scenarios
 from backend.copilot.sdk.cli_prelaunch_turn_test import _patched_turn
@@ -164,9 +165,11 @@ async def chat(
     *,
     rolled_out: bool = True,
     consent: str = "approved",
+    taken: frozenset[str] = frozenset(),
 ) -> Turn:
     """One turn of a chat on *shim* in which the model makes *calls*.
-    *consent* is this chat's approval when the turn begins."""
+    *consent* is this chat's approval when the turn begins. *taken* are tools
+    the turn's permissions take away."""
     turns = scenarios.TestStreamChatCompletionRetryIntegration()
     turn = Turn()
     launches: list[dict] = []
@@ -191,7 +194,7 @@ async def chat(
         }.items():
             stack.enter_context(patch(target, value))
         with _context_cleared_after():
-            events = [event async for event in _stream(session)]
+            events = [event async for event in _stream(session, taken)]
 
     assert not [e for e in events if isinstance(e, StreamError)], events
     assert len(clients) == 1
@@ -293,11 +296,12 @@ def _context_cleared_after() -> Iterator[None]:
         context.set_execution_context(None, None)
 
 
-def _stream(session: ChatSession) -> Any:
+def _stream(session: ChatSession, taken: frozenset[str]) -> Any:
     return stream_chat_completion_sdk(
         session_id="test-session-id",
         message=ASKED,
         is_user_message=True,
         user_id="test-user",
         session=session,
+        permissions=CopilotPermissions(tools=sorted(taken)) if taken else None,
     )
