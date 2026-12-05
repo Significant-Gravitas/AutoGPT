@@ -5,7 +5,7 @@ layout:
     visible: false
 ---
 
-# Contributing to the Docs
+# Contributing to the docs
 
 We welcome contributions to our documentation! Our docs are hosted on GitBook and published from GitHub.
 
@@ -31,7 +31,7 @@ We welcome contributions to our documentation! Our docs are hosted on GitBook an
 
 ## Adding a New Page
 
-1. Create a new markdown file in the folder for its section of the site: `docs/home/`, `docs/platform/` or `docs/integrations/`
+1. Create a new markdown file in the folder for its section of the site: `docs/home/`, `docs/platform/`, `docs/integrations/` or `docs/contribute/`
 2. Add the new page to that folder's `SUMMARY.md`. A page shows on the site only once it is listed there
 3. Submit a pull request to the `dev` branch
 

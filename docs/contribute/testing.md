@@ -1,4 +1,11 @@
-# Testing
+---
+description: Run the AutoGPT Platform's backend, frontend and Playwright tests, write new Playwright tests with page objects, and read the CI test reports when a check fails.
+layout:
+  description:
+    visible: false
+---
+
+# Running tests
 
 The AutoGPT Platform uses several test frameworks at different layers:
 
@@ -120,28 +127,12 @@ integration and Playwright reports also reject skipped tests; the
 allows one exact test ID to skip when Bash 3 is unavailable. The
 [unittest reporter](https://github.com/Significant-Gravitas/AutoGPT/blob/dev/.github/scripts/run_unittest_junit.py)
 enforces this policy, including class, module, and subtest skips. Backend skips must match exact test IDs in
-`.github/scripts/backend-allowed-skips.json`, seeded from the 136 existing skips
-per Python version in run 33918906861; a new skip fails validation. Do not add an
+`.github/scripts/backend-allowed-skips.json`; a new skip fails validation. Do not add an
 ID merely to make CI green: investigate and review the changed skip policy.
 An entirely skipped backend shard also fails.
 Wrapped commands and malformed backend/frontend reports produce a synthetic
 machine-readable error. Single-container validation instead uploads its original
 reports and leaves `status.json` marked `validated: false` if verification fails.
-
-### Manual dispatch
-
-The backend, frontend, full-stack, single-container, Classic, CodeQL, and block-docs
-workflows have no required manual-dispatch inputs. The separate advisory PR-overlap
-workflow still requires `pr_number`; it is not a CI-status checker. Backend
-dispatches can refresh a stacked PR's backend coverage with
-`gh workflow run platform-backend-ci.yml --ref <branch> -f pr_number=<PR-number>`;
-the optional `pr_number` only selects the Codecov upload target. Full-stack
-dispatches import caches by default; set `publish_build_cache` only when a test
-commit should deliberately refresh them. A manually dispatched single-container
-run builds, smoke-tests, and scans the image but cannot publish it; publication
-jobs are reachable only from a release event. Single-container validation also
-runs on every `dev` push and release, while pull requests trigger it only when
-appliance packaging inputs change.
 
 ### When CI fails
 
@@ -168,7 +159,7 @@ No matter what you do, you should **always** double check that your locators are
 If you need to debug a test, you can use the below command to open the test in the playwright test editor. This is helpful if you want to see the test in the browser and see the state of the page as the test sees it and the locators it uses.
 
 ```bash
-pnpm test --debug --test-name-pattern="test-name"
+pnpm test --debug --grep "test-name"
 ```
 
 #### Using vscode
@@ -226,12 +217,32 @@ We extend the `BasePage` class which contains shared methods for pages that have
 Each page object should be in its own file and be named like `page-name.page.ts`.
 A page object should contain methods that are actions that a user can do on that page. For example, clicking a button, filling out a form, etc. It should also contain the various helpful abstractions that are unique to that page. For example, the `BuildPage` has a method to connect blocks together.
 
-This is a shortened example of a page object for the profile page:
+This is a shortened version of the page object for the profile settings page:
 
-<!-- I know there's a floating } but it closes the imported code block and makes this a valid copy-able block -->
+```typescript title="frontend/src/playwright/pages/profile-form.page.ts"
+import { expect, Locator, Page } from "@playwright/test";
+import { BasePage } from "./base.page";
+import { getSelectors } from "../utils/selectors";
 
-```typescript title="frontend/src/playwright/pages/profile.page.ts"
---8<-- "autogpt_platform/frontend/src/playwright/pages/profile.page.ts:ProfilePageExample"
+export class ProfileFormPage extends BasePage {
+  constructor(page: Page) {
+    super(page);
+  }
+
+  async open(): Promise<void> {
+    await this.page.goto("/settings/profile");
+    await expect(this.page).toHaveURL(/\/settings\/profile/);
+  }
+
+  displayNameField(): Locator {
+    const { getField } = getSelectors(this.page);
+    return getField("Display name");
+  }
+
+  saveButton(): Locator {
+    const { getButton } = getSelectors(this.page);
+    return getButton("Save changes");
+  }
 }
 ```
 
@@ -239,7 +250,7 @@ This is a shortened example of a page object for the profile page:
 
 For tests, we use our page objects to create tests. Each test file should be in `autogpt_platform/frontend/src/playwright/` and be named like `test-name-happy-path.spec.ts`. A test file can contain multiple tests. Each of which should be related to the same conceptual function. For example, a test file for the build page could have tests for building agents, creating inputs and outputs, and connecting blocks. If you wanted to specifically test building agents, you could make a new test called `building-agents-happy-path.spec.ts`.
 
-Tests can inherit from one or more page objects, have pre-actions, and have post-actions, as well as many other features. You can learn more about the different features and how to use them [here](https://playwright.dev/docs/test-actions).
+Tests can inherit from one or more page objects, have pre-actions, and have post-actions, as well as many other features. You can learn more about the different features and how to use them in Playwright's [Writing tests](https://playwright.dev/docs/writing-tests) guide.
 
 A good focused (`unit` or `single concept`) test will:
 
