@@ -226,8 +226,7 @@ describe("emptyRequiredNumbers", () => {
 });
 
 describe("readFormValues for cleared date defaults", () => {
-  const dateForm: ObjectSchema = {
-    type: "object",
+  const dateForm = {
     properties: {
       due: {
         type: "string",
