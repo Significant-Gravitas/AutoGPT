@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest.mock import AsyncMock, call, patch
 
 import feedparser
@@ -286,6 +287,48 @@ async def test_a_failed_feed_read_logs_one_line(monkeypatch, caplog):
     assert "\n" not in record.getMessage()
 
 
+async def test_a_continuous_read_outputs_new_entries_and_skips_a_feed_over_the_limit(
+    monkeypatch,
+):
+    """Three polls of a live feed server: the second answer is over the feed limit
+    and outputs nothing, and the third outputs only the entry the first did not."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    old, new = ("old", now - timedelta(minutes=2)), ("new", now - timedelta(minutes=1))
+    answers = iter(
+        [_rss(old), _rss(old, ("unseen", new[1]), padding=4096), _rss(old, new)]
+    )
+
+    async def answer(_: web.Request) -> web.Response:
+        return web.Response(body=next(answers))
+
+    app = web.Application()
+    app.router.add_get("/feed.xml", answer)
+    runner, base = await serve(app)
+    trust_endpoints(monkeypatch, "127.0.0.1")
+    monkeypatch.setattr("backend.blocks.rss.MAX_FEED_SIZE", 2048)
+    monkeypatch.setattr(
+        "backend.blocks.rss.sleep",
+        AsyncMock(side_effect=[None, None, asyncio.CancelledError]),
+    )
+    input_data = ReadRSSFeedBlock.Input(
+        rss_url=f"{base}/feed.xml",
+        time_period=60,
+        polling_rate=60,
+        run_continuously=True,
+    )
+    polls: list[list[str]] = []
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            async for name, value in ReadRSSFeedBlock().run(input_data):
+                if name == "entries":
+                    polls.append([entry.title for entry in value])
+    finally:
+        await runner.cleanup()
+
+    assert polls == [["old"], [], ["new"]]
+
+
 async def serve_feed(status: int, body: bytes) -> tuple[web.AppRunner, str]:
     async def answer(_: web.Request) -> web.Response:
         return web.Response(status=status, body=body)
@@ -320,3 +363,15 @@ async def run_block(feed_xml: str) -> dict:
             else:
                 outputs[name] = value
     return outputs
+
+
+def _rss(*items: tuple[str, datetime], padding: int = 0) -> bytes:
+    entries = "".join(
+        f"<item><title>{title}</title><link>https://example.com/{title}</link>"
+        f"<pubDate>{format_datetime(date, usegmt=True)}</pubDate></item>"
+        for title, date in items
+    )
+    return (
+        '<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title>'
+        f"<description>{'x' * padding}</description>{entries}</channel></rss>"
+    ).encode()
