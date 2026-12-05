@@ -6,11 +6,13 @@ by ``(kind, ref_id, tool_call_id)`` so each thing belongs to one task. Every
 function takes the owner's user id and matches on it through the task.
 """
 
+from datetime import UTC, datetime
 from typing import Any
 
 import prisma.models
 from prisma.errors import UniqueViolationError
 
+from backend.data.db import transaction
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskLink,
@@ -45,23 +47,33 @@ def waits_on_card(link: ExpertTaskLink, payload: Any) -> bool:
 async def link_task(task_id: str, user_id: str, link: ExpertTaskLinkDraft) -> bool:
     """Tie the task to *link*. True once the link is this task's, made now or
     before; False when the task is not the user's or the link is another
-    task's."""
+    task's.
+
+    A new link marks the task changed (its ``updatedAt``, not its version):
+    a card appears on its task when it is linked, and Otto's task email reads
+    only tasks changed since its lookback, so a card must not depend on the
+    keeper's later write of the task, which can be lost."""
     task = await prisma.models.ExpertTask.prisma().find_first(
         where={"id": task_id, "userId": user_id}
     )
     if task is None:
         return False
     try:
-        await prisma.models.ExpertTaskLink.prisma().create(
-            data={
-                "taskId": task_id,
-                "kind": link.kind,
-                "refId": link.ref_id,
-                "toolCallId": link.tool_call_id,
-                "state": link.state,
-                "data": SafeJson(link.data),
-            }
-        )
+        async with transaction() as tx:
+            await prisma.models.ExpertTaskLink.prisma(tx).create(
+                data={
+                    "taskId": task_id,
+                    "kind": link.kind,
+                    "refId": link.ref_id,
+                    "toolCallId": link.tool_call_id,
+                    "state": link.state,
+                    "data": SafeJson(link.data),
+                }
+            )
+            await prisma.models.ExpertTask.prisma(tx).update_many(
+                where={"id": task_id, "userId": user_id},
+                data={"updatedAt": datetime.now(UTC)},
+            )
     except UniqueViolationError:
         existing = await prisma.models.ExpertTaskLink.prisma().find_unique(
             where={

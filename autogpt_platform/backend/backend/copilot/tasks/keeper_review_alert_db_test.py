@@ -6,21 +6,23 @@ card leaves the alert alone, and a failure there never fails the run."""
 
 import logging
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 from prisma.enums import AlertConditionStatus, ExpertTaskStatus
-from prisma.models import AlertCondition, PendingHumanReview
+from prisma.models import AlertCondition, ExpertTask, PendingHumanReview
 
 from backend.copilot.tasks import approvals, keeper
 from backend.copilot.tasks.approval_links_db_test import _park
 from backend.copilot.tasks.chat_rows_fixtures import save_rows, todo_call, user_row
 from backend.copilot.tasks.keeper import keep_tasks_after_turn
+from backend.copilot.tasks.keeper_asks_fixtures import due_at
 from backend.copilot.tasks.keeper_db_test import _turn
 from backend.data import expert_tasks
-from backend.data.expert_task_fixtures import new_chat, task_user
+from backend.data.expert_task_email_fixtures import LOOKBACK, QUIET
+from backend.data.expert_task_fixtures import new_chat, new_task, task_draft, task_user
 from backend.notifications import review_alerts
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -110,14 +112,7 @@ async def test_a_failed_alert_sync_is_logged_and_the_task_is_kept(
     assert await _alert_status(user_id, chat_id) == AlertConditionStatus.PENDING
 
 
-async def test_a_card_whose_task_never_asked_for_it_is_left_to_the_alert(
-    user_id, mocker
-):
-    """The keeper gives the card to a task, then its write fails: the task
-    holds the card but never asks for it, so the task email cannot tell it.
-    The chat's alert is held while a later run may still write the task,
-    then told."""
-    chat_id = await _parked_chat(user_id)
+def _keeper_write_fails_once(mocker) -> None:
     real = expert_tasks.update_expert_task
     calls = {"n": 0}
 
@@ -128,6 +123,17 @@ async def test_a_card_whose_task_never_asked_for_it_is_left_to_the_alert(
         return await real(*args, **kwargs)
 
     mocker.patch.object(expert_tasks, "update_expert_task", side_effect=fail_once)
+
+
+async def test_a_card_whose_task_never_asked_for_it_is_left_to_the_alert(
+    user_id, mocker
+):
+    """The keeper gives the card to a task, then its write fails: the task
+    holds the card but never asks for it, so the task email cannot tell it.
+    The chat's alert is held while a later run may still write the task,
+    then told."""
+    chat_id = await _parked_chat(user_id)
+    _keeper_write_fails_once(mocker)
 
     await keep_tasks_after_turn(_turn(user_id, chat_id))
 
@@ -143,3 +149,35 @@ async def test_a_card_whose_task_never_asked_for_it_is_left_to_the_alert(
     )
     assert await review_alerts.sync_chat_review_alert(user_id, chat_id) is False
     assert await _alert_status(user_id, chat_id) == AlertConditionStatus.PENDING
+
+
+async def test_a_new_card_of_a_task_that_has_long_needed_the_person_is_told(
+    user_id, mocker
+):
+    """The task has needed the person since before the email looks back when
+    a scheduled turn parks a new card in its chat (a routine pinned to the
+    chat, days later). The keeper gives the card to the task, then its write
+    is lost: the task still needs the person, so the chat's alert leaves the
+    card to Otto's task email, and the email tells it."""
+    chat_id = await new_chat(user_id)
+    task_id = await new_task(
+        task_draft(user_id, chat_id, last_sequence=1), ExpertTaskStatus.NEEDS_YOU
+    )
+    await ExpertTask.prisma().update(
+        where={"id": task_id},
+        data={"updatedAt": datetime.now(UTC) - LOOKBACK - timedelta(days=1)},
+    )
+    await save_rows(chat_id, await _park(user_id, chat_id, 2, "Invoice 2"))
+    await review_alerts.sync_awaiting_review(user_id, chat_session_id=chat_id)
+    _keeper_write_fails_once(mocker)
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id, scheduled=True))
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert (task.status, task.last_sequence) == (ExpertTaskStatus.NEEDS_YOU, 1)
+    assert await expert_tasks.list_task_links(task.id, user_id)
+    assert await review_alerts.sync_chat_review_alert(user_id, chat_id) is False
+    assert await _alert_status(user_id, chat_id) == AlertConditionStatus.RESOLVED
+    assert await due_at(user_id, datetime.now(UTC) + QUIET + timedelta(minutes=1)) == [
+        task_id
+    ]

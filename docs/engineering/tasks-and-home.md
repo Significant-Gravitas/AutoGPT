@@ -582,8 +582,11 @@ email the limit drops is not sent later, and its tasks stay on Home.
   `task-<task id>` as its element id.
 - **Chat approvals.** With tasks on, the chat's awaiting-review alert leaves
   out the approvals of a task that needs the person (`find_task_by_link`,
-  status NEEDS_YOU), since this email tells those and only those. A card a
-  task holds without asking for it (the keeper's write after the link was
+  status NEEDS_YOU), since this email tells those and only those. Linking
+  a card marks its task changed (`link_task` moves `updatedAt`), so the
+  email reads a new card of a task that has needed the person for longer
+  than its lookback, even when the keeper's write after the link is lost. A
+  card a task holds without asking for it (the keeper's write after the link was
   lost, or a scheduler read failed) is held back while that task has not
   read past the card's row, within the same hour as below, and then told by
   the alert. The keeper links an approval after the alert was raised, so the

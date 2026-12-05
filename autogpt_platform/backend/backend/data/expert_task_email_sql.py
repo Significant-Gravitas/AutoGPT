@@ -111,9 +111,9 @@ _TOLD = f"""EXISTS (
 _NOT_SKIPPED = """(t."skippedAt" IS NULL OR item.at > t."skippedAt")"""
 
 # $1 appeared_after: the lookback. The updatedAt bound only narrows the read
-# through the (status, updatedAt) index: the keeper writes the task after the
-# turn that parked a card or asked a question, and entering a state is a
-# write, so no item appeared after it.
+# through the (status, updatedAt) index: linking a card marks its task changed
+# (``link_task``), the keeper writes the task after the turn that asked a
+# question, and entering a state is a write, so no item appeared after it.
 _CANDIDATES = f"""
 SELECT t.id AS task_id, t."userId" AS user_id, t."sessionId" AS session_id,
   t.title, t.status::text AS status, x.name AS expert_name,

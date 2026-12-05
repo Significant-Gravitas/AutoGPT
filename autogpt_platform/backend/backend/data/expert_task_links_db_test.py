@@ -2,6 +2,7 @@
 happens to tasks when their chat, expert or user goes."""
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import pytest_asyncio
@@ -86,6 +87,33 @@ async def test_a_reused_review_id_with_a_new_call_is_a_new_link(user_id, chat_id
     await expert_task_links.link_task(task.id, user_id, later_card)
 
     assert len(await expert_task_links.list_task_links(task.id, user_id)) == 2
+
+
+async def test_a_new_link_marks_its_task_changed_and_a_repeat_does_not(
+    user_id, chat_id
+):
+    """A card linked to a task appears on it at the link, so the task reads
+    as changed then: Otto's task email reads only tasks changed within its
+    lookback, and the keeper's own write of the task may be lost after the
+    link was made."""
+    task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
+    long_ago = (datetime.now(UTC) - timedelta(days=3)).replace(microsecond=0)
+    await ExpertTask.prisma().update(
+        where={"id": task.id}, data={"updatedAt": long_ago}
+    )
+
+    assert await expert_task_links.link_task(task.id, user_id, REVIEW)
+    linked = await ExpertTask.prisma().find_unique_or_raise(where={"id": task.id})
+    [link] = await expert_task_links.list_task_links(task.id, user_id)
+    assert linked.updatedAt >= link.created_at > long_ago
+    assert linked.version == task.version
+
+    await ExpertTask.prisma().update(
+        where={"id": task.id}, data={"updatedAt": long_ago}
+    )
+    assert await expert_task_links.link_task(task.id, user_id, REVIEW)
+    again = await ExpertTask.prisma().find_unique_or_raise(where={"id": task.id})
+    assert again.updatedAt == long_ago
 
 
 async def test_a_links_state_changes_only_for_its_owner(

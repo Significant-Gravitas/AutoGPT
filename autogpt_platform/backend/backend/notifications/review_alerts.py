@@ -213,9 +213,10 @@ async def _task_of_each(
 
 def _untold(task: ExpertTask | None) -> bool:
     """An approval is the chat alert's to tell unless a task asks the person
-    for it: Otto's task email tells a task's cards only while it needs them.
-    A task that holds a card it does not ask for (its keeper's write was lost)
-    leaves the card to the alert."""
+    for it: Otto's task email tells a task's cards only while it needs them,
+    and reads a new one however long the task has needed them (linking the
+    card marks the task changed). A task that holds a card it does not ask
+    for (its keeper's write was lost) leaves the card to the alert."""
     return task is None or task.status != ExpertTaskStatus.NEEDS_YOU
 
 
