@@ -1,4 +1,5 @@
 import functools
+import ipaddress
 import json
 import logging
 import os
@@ -40,6 +41,50 @@ def _warn_single_bucket() -> None:
 T = TypeVar("T", bound=BaseSettings)
 
 _SERVICE_NAME = "MainProcess"
+
+# The Postmark REST API, the same root postmarker defaults to.
+POSTMARK_DEFAULT_API_URL = "https://api.postmarkapp.com/"
+# A POSTMARK_API_URL as written: a host of letters, digits, ".", "-" and "_"
+# (a compose service name, such as the journeys stack's scripted_model) or a
+# bracketed IPv6 address, an optional port and an optional "/". ASCII only:
+# without re.ASCII, IGNORECASE lets the long s (U+017F) and the Kelvin sign
+# (U+212A) match [a-z].
+_POSTMARK_ROOT = re.compile(
+    r"(?P<scheme>https?)://(?P<host>[a-z0-9._-]+|\[[0-9a-f:.]+\])"
+    r"(?::(?P<port>[0-9]{1,5}))?/?",
+    re.ASCII | re.IGNORECASE,
+)
+
+
+def _is_plain_host(host: str) -> bool:
+    """A host name whose every label starts with a letter or digit, or a
+    bracketed IPv6 address."""
+    if host.startswith("["):
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return False
+        return True
+    return all(label[:1].isalnum() for label in host.removesuffix(".").split("."))
+
+
+def _may_use_plain_http(host: str) -> bool:
+    """Loopback, or a single-label name such as a compose service: plain http
+    to either stays on this machine or its private network. Anywhere else the
+    server token and every reset link would cross the network in the clear.
+    A single label of digits, or one starting `0x`, is not a name: the
+    resolver reads it as an IPv4 address written as one number
+    (`134744072` and `0x08080808` are both 8.8.8.8)."""
+    try:
+        return ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        label = host.removesuffix(".")
+        is_number = label.isdigit() or label.startswith("0x")
+        return "." not in label and not is_number
+
+
+def _is_port(port: str | None) -> bool:
+    return port is None or 0 < int(port) <= 65535
 
 
 def get_service_name():
@@ -103,6 +148,14 @@ class UpdateTrackingModel(BaseModel, Generic[T]):
     @property
     def updated_fields(self):
         return self._updated_fields
+
+
+def _is_ip_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
 
 
 class Config(UpdateTrackingModel["Config"], BaseSettings):
@@ -664,6 +717,46 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         "only when E2B's cloud cannot reach this server at platform_base_url.",
     )
 
+    oauth_dynamic_client_registration: bool = Field(
+        default=True,
+        description="Let OAuth clients register themselves (RFC 7591), as MCP "
+        "clients do to sign in without a client ID. Registered clients are public, "
+        "must use PKCE, may send users to an https site, the loopback interface or "
+        "a desktop app, and get only the MCP server's permissions; the consent page "
+        "tells users the app is unreviewed and where it sends them. Turned off, no "
+        "client can register, and those that did can't sign in.",
+    )
+
+    oauth_client_id_metadata_documents: bool = Field(
+        default=True,
+        description="Let OAuth clients identify themselves with a Client ID "
+        "Metadata Document: an https URL as the client ID, serving the client's "
+        "name and redirect URIs, which Claude, ChatGPT and Claude Code use when a "
+        "server offers it. Such clients are public, must use PKCE and get only "
+        "the MCP server's permissions; the consent page shows the URL's host. "
+        "Turned off, no client ID is read as a document, and those clients "
+        "can't sign in.",
+    )
+
+    oauth_verified_client_hosts: List[str] = Field(
+        default=["claude.ai", "chatgpt.com"],
+        description="Hosts whose Client ID Metadata Documents the consent page "
+        "marks as verified, as a JSON list. Listing a host vouches for every "
+        "subdomain of it too, and its clients get no unreviewed-app warning. Any "
+        "other client is marked as one AutoGPT hasn't reviewed. A new client on "
+        "a listed host counts only against the signed-in user's limit on new "
+        "clients, not the shared one.",
+    )
+
+    oauth_blocked_client_hosts: List[str] = Field(
+        default=[],
+        description="Hosts an OAuth client may not send users to, each with its "
+        "subdomains, and desktop apps' link schemes (com.example.app), as a JSON "
+        "list. A registration that redirects to one is refused, and an app that "
+        "does can't start a sign-in or get a token, which cuts off an abusive "
+        "client quickly.",
+    )
+
     # Documented in docs/platform/client-ip.md: update it with any change here.
     trusted_proxies: str = Field(
         default="",
@@ -984,6 +1077,51 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         default="AutoGPT Platform <platform@agpt.co>",
         description="Sender for internal ops mail to the refunds team",
     )
+    # Operator configuration only: read from the environment, never from a
+    # request. The journeys stack points it at its fake Postmark
+    # (docker-compose.journeys.yml); hosted leaves it unset.
+    postmark_api_url: str = Field(
+        default=POSTMARK_DEFAULT_API_URL,
+        description=(
+            "Where Postmark API requests go: Postmark's own, or a relay or a "
+            "test stack's fake Postmark. A scheme, host and optional port, "
+            "https unless the host is loopback or a single-label name; blank "
+            "is Postmark's own, the only one hosted production accepts."
+        ),
+    )
+
+    @field_validator("postmark_api_url")
+    @classmethod
+    def validate_postmark_api_url(cls, v: str) -> str:
+        """An http(s) origin exactly as written, ending in a slash. postmarker
+        joins its endpoints onto it and `/email` replaces any path, and URL
+        parsers disagree on a host with a backslash, an `@` or a character no
+        host name has, so such a URL would be logged as one host and sent to
+        another. Anything but a plain host, an optional port and an optional
+        `/` is refused at startup, and so is plain http to anything but
+        loopback or a single-label name such as the journeys stack's
+        `scripted_model`."""
+        url = v.strip()
+        if not url:
+            return POSTMARK_DEFAULT_API_URL
+        root = _POSTMARK_ROOT.fullmatch(url)
+        if not root or not _is_plain_host(root["host"]) or not _is_port(root["port"]):
+            raise ValueError(
+                "POSTMARK_API_URL must be an http(s) origin: a host name or a "
+                "bracketed IPv6 address, an optional port and nothing else, "
+                "e.g. https://api.postmarkapp.com/"
+            )
+        scheme, host = root["scheme"].lower(), root["host"].lower()
+        if scheme == "http" and not _may_use_plain_http(host):
+            raise ValueError(
+                "POSTMARK_API_URL must use https unless it names this machine "
+                "(localhost, a loopback address) or a single-label host name "
+                "such as a compose service; a number such as 134744072 is an "
+                "IP address, not a name"
+            )
+        port = f":{root['port']}" if root["port"] else ""
+        return f"{scheme}://{host}{port}/"
+
     postmark_transactional_stream: str = Field(
         default="outbound",
         description=(
@@ -1420,6 +1558,26 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         with parse_trusted_proxies."""
         return v if parse_trusted_proxies(v) else ""
 
+    @field_validator("oauth_blocked_client_hosts")
+    @classmethod
+    def validate_oauth_blocked_client_hosts(cls, v: List[str]) -> List[str]:
+        """Refuse an entry written as a URL or with a port at startup: it would
+        never match a host or a link scheme, so the block would silently do
+        nothing. An IP address keeps its colons, and is kept as a browser
+        writes it, which is the only way a redirect's host can be written."""
+        entries = []
+        for raw_entry in v:
+            entry = raw_entry.strip()
+            if "/" in entry or (":" in entry and not _is_ip_address(entry)):
+                raise ValueError(
+                    "OAUTH_BLOCKED_CLIENT_HOSTS takes hosts (evil.example) and "
+                    f"desktop apps' link schemes (com.evil.app), not {raw_entry!r}"
+                )
+            if _is_ip_address(entry):
+                entry = str(ipaddress.ip_address(entry))
+            entries.append(entry)
+        return entries
+
     @field_validator("trusted_frontend_origins")
     @classmethod
     def validate_trusted_frontend_origins(cls, v: List[str]) -> List[str]:
@@ -1572,6 +1730,11 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     )
     vapid_claim_email: str = Field(
         default="mailto:push@agpt.co", description="VAPID contact email"
+    )
+    expo_push_access_token: str = Field(
+        default="",
+        description="Access token for Expo's push service; blank sends no "
+        "mobile push",
     )
 
     # OAuth server credentials for integrations

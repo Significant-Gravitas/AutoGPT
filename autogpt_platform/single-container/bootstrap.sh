@@ -125,11 +125,11 @@ migrate_database() {
   )
 }
 
-# The marketplace skills and the expert roster come from the public skills
-# catalog, published the way a deploy does it right after the migrations.
-# Idempotent, so a boot that changes nothing is a no-op. Best-effort: an
-# offline box (no GitHub, no SKILLS_CATALOG_PATH checkout) boots without the
-# catalog rather than not at all, and installed copies catch up lazily.
+# The marketplace skills and the expert roster come from the skills catalog
+# bundled in the image, published the way a deploy does it right after the
+# migrations. Idempotent, so a boot that changes nothing is a no-op.
+# Best-effort: a publish that fails boots without the catalog rather than not
+# at all, and installed copies catch up lazily.
 publish_skills_catalog() {
   if [[ "${AUTOGPT_PUBLISH_SKILLS:-1}" != "1" ]]; then
     log "skills catalog publish disabled (AUTOGPT_PUBLISH_SKILLS=${AUTOGPT_PUBLISH_SKILLS})"

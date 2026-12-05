@@ -22,6 +22,7 @@ from backend.util.request import Requests
 
 DEFAULT_CONTINUOUS_RUNTIME_SECONDS = 60 * 60
 MAX_CONTINUOUS_RUNTIME_SECONDS = 4 * 60 * 60
+MAX_FEED_SIZE = 10 * 1024 * 1024
 
 
 class RSSEntry(pydantic.BaseModel):
@@ -127,43 +128,30 @@ class ReadRSSFeedBlock(Block):
 
     @staticmethod
     async def parse_feed(url: str) -> dict[str, Any]:
-        # Security fix: Add protection against memory exhaustion attacks
-        MAX_FEED_SIZE = 10 * 1024 * 1024  # 10MB limit for RSS feeds
-
-        # Download feed content with size limit
         try:
-            response = await Requests(raise_for_status=True).get(url)
-
-            # Check content length if available
-            content_length = response.headers.get("Content-Length")
-            if content_length and int(content_length) > MAX_FEED_SIZE:
-                raise ValueError(
-                    f"Feed too large: {content_length} bytes exceeds {MAX_FEED_SIZE} limit"
-                )
-
-            # Get content with size limit
-            content = response.content
-            if len(content) > MAX_FEED_SIZE:
-                raise ValueError(f"Feed too large: exceeds {MAX_FEED_SIZE} byte limit")
-
-            # Parse with feedparser using the validated content
+            # The client holds the download to the feed limit while it reads,
+            # error responses included, so nothing over it is kept or logged.
+            response = await Requests(
+                raise_for_status=True, max_response_bytes=MAX_FEED_SIZE
+            ).get(url)
             # feedparser has built-in protection against XML attacks
-            return feedparser.parse(content)  # type: ignore
+            return feedparser.parse(response.content)  # type: ignore
         except Exception as e:
-            # Log error and return empty feed
-            logging.warning(f"Failed to parse RSS feed from {url}: {e}")
+            # Both are the feed server's to fill, so they go in as reprs:
+            # plain-text logs take a line break in either as a new line.
+            logging.warning(f"Failed to parse RSS feed from {url!r}: {e!r}")
             return {"entries": []}
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
         # The window cutoff is fixed at run start: advancing it to the newest
         # pub_date seen would skip entries from feeds that stamp local time as
-        # UTC and entries that appear late with an older pub_date. Links already
-        # emitted in this run are skipped instead; the set stays small because
+        # UTC and entries that appear late with an older pub_date. Entries already
+        # emitted in this run (by id, else link) are skipped instead; the set stays small because
         # the run is bounded by max_duration_seconds.
         window_start = datetime.now(timezone.utc) - timedelta(
             minutes=input_data.time_period
         )
-        emitted_links: set[str] = set()
+        emitted_keys: set[str] = set()
         deadline = monotonic() + input_data.max_duration_seconds
 
         while True:
@@ -181,10 +169,16 @@ class ReadRSSFeedBlock(Block):
                     # configured duration instead of failing at the executor cap.
                     break
             else:
-                feed = await asyncio.wait_for(
-                    self.parse_feed(input_data.rss_url),
-                    timeout=DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
-                )
+                try:
+                    feed = await asyncio.wait_for(
+                        self.parse_feed(input_data.rss_url),
+                        timeout=DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    raise TimeoutError(
+                        "Fetching the RSS feed timed out after "
+                        f"{DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS} seconds"
+                    ) from None
 
             all_entries = []
             undated_count = 0
@@ -200,7 +194,11 @@ class ReadRSSFeedBlock(Block):
                 if pub_date < window_start:
                     continue
                 link = entry.get("link", "")
-                if link and link in emitted_links:
+                # The entry id is the primary key and the link the fallback, so
+                # distinct ids sharing a link are both emitted and an entry with
+                # an id but no link is not repeated on every poll.
+                entry_key = entry.get("id") or link
+                if entry_key and entry_key in emitted_keys:
                     continue
 
                 rss_entry = RSSEntry(
@@ -213,8 +211,8 @@ class ReadRSSFeedBlock(Block):
                         tag["term"] for tag in entry.get("tags", []) if tag.get("term")
                     ],
                 )
-                if link:
-                    emitted_links.add(link)
+                if entry_key:
+                    emitted_keys.add(entry_key)
                 all_entries.append(rss_entry)
                 yield "entry", rss_entry
 

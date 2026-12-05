@@ -1,464 +1,459 @@
+import {
+  budgetHandlers,
+  renderChat,
+} from "@/app/(platform)/copilot/__tests__/budget-helpers";
+import {
+  sessionHandler,
+  TEST_BACKEND_BASE_URL,
+  TEST_SESSION_ID,
+} from "@/app/(platform)/copilot/__tests__/sse-helpers";
+import { resetCopilotChatRegistry } from "@/app/(platform)/copilot/copilotChatRegistry";
+import { useCopilotStreamStore } from "@/app/(platform)/copilot/copilotStreamStore";
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import { getPostV2CreateSessionMockHandler200 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import {
-  getGetExperimentalListLocalExecutorsQueryKey,
-  type getExperimentalListLocalExecutorsResponse,
-} from "@/app/api/__generated__/endpoints/copilot/copilot";
-import {
-  getGetExperimentalListLocalExecutorsMockHandler200,
-  getPostExperimentalListLocalExecutorDirectoriesMockHandler200,
-} from "@/app/api/__generated__/endpoints/copilot/copilot.msw";
+  getGetHomeDashboardMockHandler200,
+  getGetHomeDashboardResponseMock200,
+} from "@/app/api/__generated__/endpoints/home/home.msw";
 import type { DirectoryListRequest } from "@/app/api/__generated__/models/directoryListRequest";
+import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
 import { server } from "@/mocks/mock-server";
 import { Key, storage } from "@/services/storage/local-storage";
-import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  assistantTextChunks,
+  streamSseResponse,
+} from "@/tests/integrations/copilot-sse";
+import { focusManager, type QueryClient } from "@tanstack/react-query";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { ExecutionTargetPicker } from "../ExecutionTargetPicker";
 import { LAPTOP, STUDIO, WORKSTATION } from "./computers";
 
-const EXECUTORS_URL = "http://localhost:3000/api/proxy/api/copilot/executors";
-const CHECK_INTERVAL_MS = 3_000;
-const LAPTOP_CONNECTED = "Laptop · macOS connected. Choose it under Computer.";
+// The "Run on" row on the real new chat page, with one, two or no computers
+// connected to the account.
 
-type User = ReturnType<typeof userEvent.setup>;
+const PROXY = "http://localhost:3000/api/proxy/api";
+const EXECUTORS_URL = `${PROXY}/copilot/executors`;
+const CREATE_CHAT_URL = `${PROXY}/chat/sessions`;
+const EXECUTOR_STATUS_URL = `${PROXY}/copilot/sessions/:sessionId/executor`;
+const STREAM_URL = `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}/stream`;
+const CHECK_INTERVAL_MS = 3_000;
+const PROJECTS_PATH = "/Users/ada/Projects";
+const ROOM_LEFT = {
+  tier: "PRO",
+  daily: null,
+  weekly: null,
+  reset_cost: 0,
+  state: "ok",
+  limiting_window: null,
+  resets_at: null,
+} as const;
+
+const flags = vi.hoisted(() => ({ localPC: true }));
+
+vi.mock("@/services/environment", async (importActual) => {
+  const actual = await importActual<typeof import("@/services/environment")>();
+  return {
+    ...actual,
+    environment: {
+      ...actual.environment,
+      getAGPTServerBaseUrl: () => TEST_BACKEND_BASE_URL,
+    },
+  };
+});
+
+vi.mock("@/app/(platform)/copilot/helpers", async (importActual) => {
+  const actual =
+    await importActual<typeof import("@/app/(platform)/copilot/helpers")>();
+  return {
+    ...actual,
+    getCopilotAuthHeaders: async () => ({ "x-test-auth": "yes" }),
+  };
+});
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
-  useAuth: () => ({ user: { id: "user-1" } }),
+  useAuth: () => ({
+    user: { id: "user-1", email: "ada@example.com" },
+    isUserLoading: false,
+    isLoggedIn: true,
+  }),
 }));
 
-let connected = [WORKSTATION];
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/services/feature-flags/use-get-flag")
+    >();
+  function isOn(flag: string) {
+    return flag === actual.Flag.LOCAL_PC_EXECUTOR && flags.localPC;
+  }
+  return {
+    ...actual,
+    useGetFlag: isOn,
+    useFlagStatus: (flag: string) => ({
+      enabled: isOn(flag),
+      ready: true,
+      answered: true,
+    }),
+  };
+});
 
-function resetTargetStore() {
-  useCopilotUIStore.setState({
-    newChatExecutionTarget: { kind: "cloud" },
-    isExecutionTargetPickerOpen: false,
-    executionTargetError: null,
+let connected: ExecutorMachine[] = [WORKSTATION];
+let client: QueryClient;
+
+function newUser() {
+  return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+}
+
+type User = ReturnType<typeof newUser>;
+
+function renderPage() {
+  client = renderChat("").queryClient;
+}
+
+async function nextCheck() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS);
   });
 }
 
-function answerTheComputerList() {
-  server.use(
-    getGetExperimentalListLocalExecutorsMockHandler200(() => ({
-      executors: connected,
-    })),
-  );
+function runOn(name: string) {
+  return screen.findByRole("button", { name: `Run on: ${name}` });
 }
 
-function failTheComputerList() {
-  server.use(
-    http.get(EXECUTORS_URL, () =>
-      HttpResponse.json({ detail: "unavailable" }, { status: 500 }),
-    ),
-  );
+async function openTheMenu(user: User, current = "Cloud") {
+  await user.click(await runOn(current));
+  return screen.findByRole("menu");
 }
 
-async function openTheFolderDialog(user: User) {
-  await user.click(
-    screen.getByRole("button", { name: "Execution target: Cloud" }),
-  );
-  await user.click(
-    await screen.findByRole("menuitemradio", { name: /^Local PC/i }),
-  );
+function menuEntries() {
+  return screen
+    .getAllByRole("menuitemradio")
+    .map((item) => item.getAttribute("aria-label") ?? item.textContent);
+}
+
+async function chooseComputer(user: User, name: string, current = "Cloud") {
+  await openTheMenu(user, current);
+  await user.click(await screen.findByRole("menuitemradio", { name }));
+}
+
+async function chooseTheProjectsFolder(user: User, computer: string) {
   await screen.findByRole("dialog", {
-    name: /^Choose a Folder on Your Local PC$/i,
+    name: `Choose a Folder on ${computer}`,
   });
-  // The folder list of the chosen computer has loaded.
-  await screen.findByText("This folder has no subfolders.");
-}
-
-async function openTheSetupSteps(user: User) {
+  await user.click(await screen.findByRole("button", { name: "Projects" }));
   await user.click(
-    screen.getByRole("button", { name: "Connect Another Computer" }),
+    await screen.findByRole("button", { name: "Use This Folder" }),
   );
-  await screen.findByText("Connect a Computer");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 }
 
-async function checkAgain(user: User) {
-  await user.click(screen.getByRole("button", { name: "Check Again" }));
+function chosenTarget() {
+  return useCopilotUIStore.getState().newChatExecutionTarget;
 }
 
-async function untilACheckHasFailed(user: User) {
-  failTheComputerList();
-  await checkAgain(user);
-  await screen.findByText("Could Not Check Your Computers");
-}
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  focusManager.setFocused(true);
+  flags.localPC = true;
+  connected = [WORKSTATION];
+  resetCopilotChatRegistry();
+  useCopilotStreamStore.getState().resetAll();
+  sessionStorage.clear();
+  useCopilotUIStore.getState().resetNewChatExecutionTarget();
+  storage.set(Key.COPILOT_LOCAL_PC_WARNING_ACKED, "user-1");
+  server.use(
+    ...budgetHandlers({ usage: ROOM_LEFT }),
+    getGetHomeDashboardMockHandler200(
+      getGetHomeDashboardResponseMock200({
+        timezone: "UTC",
+        attention: [],
+        active_tasks: [],
+        upcoming_tasks: [],
+        agents: [],
+      }),
+    ),
+    http.get(EXECUTORS_URL, () => HttpResponse.json({ executors: connected })),
+    http.post(`${EXECUTORS_URL}/:machineID/directories`, async (info) => {
+      const body = (await info.request.json()) as DirectoryListRequest;
+      const opened = body.directory_ref === "projects-ref";
+      const projects = {
+        directory_ref: "projects-ref",
+        name: "Projects",
+        path: PROJECTS_PATH,
+      };
+      return HttpResponse.json({
+        connection_id: body.expected_connection_id,
+        browse_id: `browse-${info.params.machineID}`,
+        current: opened ? projects : null,
+        parent_ref: null,
+        entries: opened ? [] : [projects],
+        next_cursor: null,
+        truncated: false,
+        expires_at: 1,
+      });
+    }),
+  );
+});
 
-async function retry(user: User) {
-  await user.click(screen.getByRole("button", { name: "Retry" }));
-}
+afterEach(() => {
+  cleanup();
+  client?.clear();
+  focusManager.setFocused(undefined);
+  vi.useRealTimers();
+  storage.clean(Key.COPILOT_LOCAL_PC_WARNING_ACKED);
+  useCopilotUIStore.getState().resetNewChatExecutionTarget();
+});
 
-function chosenComputer() {
-  return screen.getByRole("combobox").textContent;
-}
+describe("the Run on row on the new chat page", () => {
+  test("sits under the composer, says Cloud, and offers to connect a first computer", async () => {
+    connected = [];
+    const user = newUser();
+    renderPage();
 
-async function choose(user: User, name: string) {
-  await user.click(screen.getByRole("combobox"));
-  await user.click(await screen.findByRole("option", { name }));
-  await waitFor(() => expect(chosenComputer()).toBe(name));
-  await screen.findByText("This folder has no subfolders.");
-}
+    const trigger = await runOn("Cloud");
+    const input = screen.getByLabelText(/chat message input/i);
+    expect(
+      input.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: /^(Choose folder|Folder: )/ }),
+    ).toBeNull();
 
-// The region screen readers hear from. It is in the dialog whatever the
-// dialog shows, since one that arrives already filled isn't read out.
-function readOutRegion() {
-  const region = document.querySelector('.sr-only[aria-live="polite"]');
-  if (!region) throw new Error("The dialog has no region to read out from");
-  return region;
-}
+    await openTheMenu(user);
+    await waitFor(() =>
+      expect(screen.queryByText("Looking for your computers…")).toBeNull(),
+    );
+    expect(menuEntries()).toEqual(["Cloud"]);
+    expect(
+      screen
+        .getByRole("menuitemradio", { name: "Cloud" })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+    await user.click(
+      screen.getByRole("menuitem", { name: "Connect a computer" }),
+    );
 
-// Once on screen beside the control, once in the region that reads it out.
-async function seesTheNotice(text: string) {
-  expect(await screen.findAllByText(text)).toHaveLength(2);
-  expect(readOutRegion().textContent).toBe(text);
-}
+    await screen.findByRole("dialog", { name: "Run Chats on a Computer" });
+    expect(
+      screen.getByRole("region", { name: "Connect a Computer" }),
+    ).toBeDefined();
+    expect(chosenTarget()).toEqual({ kind: "cloud" });
+  });
 
-describe("the folder dialog with more than one computer", () => {
-  beforeEach(() => {
-    // The dialog asks for the list again every 3 s. Here that check runs only
-    // when a test runs it, so no test depends on when it would have fired.
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    resetTargetStore();
-    storage.set(Key.COPILOT_LOCAL_PC_WARNING_ACKED, "user-1");
-    connected = [WORKSTATION];
-    answerTheComputerList();
+  test("lists one connected computer by name", async () => {
+    const user = newUser();
+    renderPage();
+
+    await openTheMenu(user);
+
+    await screen.findByRole("menuitemradio", { name: "Workstation, Windows" });
+    expect(menuEntries()).toEqual(["Cloud", "Workstation, Windows"]);
+    expect(
+      screen.getByRole("menuitem", { name: "Connect another computer" }),
+    ).toBeDefined();
+  });
+
+  test("runs the chat on the computer and in the folder chosen, of two", async () => {
+    connected = [WORKSTATION, LAPTOP];
+    const sent = vi.fn();
     server.use(
-      getPostExperimentalListLocalExecutorDirectoriesMockHandler200(
-        async ({ request }) => ({
-          connection_id: ((await request.json()) as DirectoryListRequest)
-            .expected_connection_id,
-          browse_id: "browse-1",
-          current: null,
-          parent_ref: null,
-          entries: [],
-          next_cursor: null,
-          truncated: false,
-          expires_at: 1,
+      http.post(CREATE_CHAT_URL, async ({ request }) => {
+        sent(await request.json());
+        return undefined;
+      }),
+      getPostV2CreateSessionMockHandler200({
+        id: TEST_SESSION_ID,
+        created_at: "2026-11-17T00:00:00Z",
+        user_id: "user-1",
+      }),
+      sessionHandler({ metadata: { dry_run: false, builder_graph_id: null } }),
+      http.get(EXECUTOR_STATUS_URL, () =>
+        HttpResponse.json({ kind: "none", computer_use_consent: "pending" }),
+      ),
+      http.post(STREAM_URL, ({ request }) =>
+        streamSseResponse(assistantTextChunks("On it."), {
+          abortSignal: request.signal,
         }),
       ),
     );
-  });
+    const user = newUser();
+    renderPage();
 
-  afterEach(() => {
-    vi.useRealTimers();
-    storage.clean(Key.COPILOT_LOCAL_PC_WARNING_ACKED);
-    resetTargetStore();
-  });
-
-  test("the setup steps can be brought up while a computer is connected", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-
-    expect(chosenComputer()).toBe("Workstation · Windows");
-    expect(screen.queryByText("Connect a Computer")).toBeNull();
-    const connectAnother = screen.getByRole("button", {
-      name: "Connect Another Computer",
-    });
-    expect(connectAnother.getAttribute("aria-expanded")).toBe("false");
-
-    await user.click(connectAnother);
-
-    expect(await screen.findByText("Connect a Computer")).toBeDefined();
-    expect(screen.getByText(/^pipx install git\+https:/)).toBeDefined();
-    expect(connectAnother.getAttribute("aria-expanded")).toBe("true");
-    // The chosen computer's folders stay in reach beside the steps.
-    expect(screen.getByText("This folder has no subfolders.")).toBeDefined();
-
-    await user.click(connectAnother);
-
-    expect(screen.queryByText("Connect a Computer")).toBeNull();
-    expect(document.activeElement).toBe(connectAnother);
-  });
-
-  test("says when another computer connects, and leaves the chosen one alone", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    connected = [WORKSTATION, LAPTOP];
-    await checkAgain(user);
-
-    await seesTheNotice(LAPTOP_CONNECTED);
-    expect(screen.queryByText("Connect a Computer")).toBeNull();
-    expect(chosenComputer()).toBe("Workstation · Windows");
-    expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject({
-      kind: "local",
-      machineID: WORKSTATION.machine_id,
-      connectionID: WORKSTATION.connection_id,
-    });
-  });
-
-  test("moves focus to the Computer menu when the steps close under it", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    connected = [WORKSTATION, LAPTOP];
-    await checkAgain(user);
-    await seesTheNotice(LAPTOP_CONNECTED);
-
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("combobox")),
-    );
-  });
-
-  test("leaves focus alone when a computer connects while it is elsewhere", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    // Focus goes into the steps and out again before the computer connects.
-    screen.getByRole("link", { name: /^Install pipx/ }).focus();
-    const cancel = screen.getByRole("button", { name: "Cancel" });
-    cancel.focus();
-    connected = [WORKSTATION, LAPTOP];
-    await act(() => vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS));
-    await seesTheNotice(LAPTOP_CONNECTED);
-
-    expect(screen.queryByText("Connect a Computer")).toBeNull();
-    expect(document.activeElement).toBe(cancel);
-  });
-
-  test("names a computer that connects the way the menu does", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    connected = [
-      WORKSTATION,
-      {
-        ...WORKSTATION,
-        machine_id: LAPTOP.machine_id,
-        connection_id: LAPTOP.connection_id,
-      },
-    ];
-    await checkAgain(user);
-
-    await seesTheNotice(
-      "Workstation · Windows · ID 36d78179 connected. Choose it under Computer.",
-    );
-    await user.click(screen.getByRole("combobox"));
-    expect(
-      (await screen.findAllByRole("option")).map(
-        (option) => option.textContent,
-      ),
-    ).toEqual([
-      "Workstation · Windows · ID 1c49dced",
-      "Workstation · Windows · ID 36d78179",
+    await openTheMenu(user);
+    await screen.findByRole("menuitemradio", { name: "Laptop, macOS" });
+    expect(menuEntries()).toEqual([
+      "Cloud",
+      "Workstation, Windows",
+      "Laptop, macOS",
     ]);
+    await user.click(
+      screen.getByRole("menuitemradio", { name: "Laptop, macOS" }),
+    );
+    await chooseTheProjectsFolder(user, "Laptop");
+
+    expect(await runOn("Laptop")).toBeDefined();
+    const folder = screen.getByRole("button", {
+      name: `Folder: ${PROJECTS_PATH}. Change folder`,
+    });
+    expect(folder.textContent).toBe("Projects");
+    expect(folder.getAttribute("title")).toBe(PROJECTS_PATH);
+
+    const input = screen.getByLabelText(/chat message input/i);
+    await user.type(input, "Tidy my Projects folder");
+    await user.click(screen.getByRole("button", { name: /^submit$/i }));
+
+    await waitFor(() => expect(sent).toHaveBeenCalledOnce());
+    expect(sent.mock.calls[0][0]).toMatchObject({
+      execution_target: {
+        kind: "local",
+        machine_id: LAPTOP.machine_id,
+        expected_connection_id: LAPTOP.connection_id,
+        browse_id: `browse-${LAPTOP.machine_id}`,
+        directory_ref: "projects-ref",
+      },
+    });
+  });
+
+  test("switches to another computer in one click, and keeps the folder when the same one is chosen again", async () => {
+    connected = [WORKSTATION, LAPTOP];
+    const user = newUser();
+    renderPage();
+    await chooseComputer(user, "Workstation, Windows");
+    await chooseTheProjectsFolder(user, "Workstation");
+
+    // The same computer again: nothing to choose, so nothing opens.
+    await chooseComputer(user, "Workstation, Windows", "Workstation");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(chosenTarget()).toMatchObject({
+      machineID: WORKSTATION.machine_id,
+      directoryRef: "projects-ref",
+    });
+
+    await chooseComputer(user, "Laptop, macOS", "Workstation");
+
+    // A folder belongs to its computer, so the other one's is asked for.
+    await screen.findByRole("dialog", { name: "Choose a Folder on Laptop" });
+    expect(chosenTarget()).toEqual({
+      kind: "local",
+      machineID: LAPTOP.machine_id,
+      machineLabel: "Laptop",
+      connectionID: LAPTOP.connection_id,
+      browseID: null,
+      directoryRef: null,
+      displayPath: null,
+    });
+    await chooseTheProjectsFolder(user, "Laptop");
+    expect(await runOn("Laptop")).toBeDefined();
+  });
+
+  test("shows a computer that connects, and drops one that goes, while the menu is open", async () => {
+    const user = newUser();
+    renderPage();
+    await openTheMenu(user);
+    await screen.findByRole("menuitemradio", { name: "Workstation, Windows" });
+
+    connected = [WORKSTATION, LAPTOP];
+    await nextCheck();
+    await screen.findByRole("menuitemradio", { name: "Laptop, macOS" });
+
+    connected = [LAPTOP];
+    await nextCheck();
+    await waitFor(() =>
+      expect(menuEntries()).toEqual(["Cloud", "Laptop, macOS"]),
+    );
+  });
+
+  test("keeps the chosen computer when it goes offline, and asks for the folder again when it is back", async () => {
+    connected = [WORKSTATION, LAPTOP];
+    const user = newUser();
+    renderPage();
+    await chooseComputer(user, "Laptop, macOS");
+    await chooseTheProjectsFolder(user, "Laptop");
+
+    connected = [WORKSTATION];
+    await openTheMenu(user, "Laptop");
+    // The list in hand is still fresh when the menu opens, so the next
+    // check is what finds the computer gone.
+    await nextCheck();
+
+    const offline = await screen.findByRole("menuitemradio", {
+      name: "Laptop, offline",
+    });
+    expect(offline.getAttribute("aria-disabled")).toBe("true");
+    expect(offline.getAttribute("aria-checked")).toBe("true");
+    expect(
+      await screen.findByText(
+        "Laptop is offline. Reconnect it, or choose another computer under Run on.",
+      ),
+    ).toBeDefined();
+    expect(chosenTarget()).toMatchObject({
+      machineID: LAPTOP.machine_id,
+      connectionID: null,
+      directoryRef: null,
+    });
+
+    connected = [WORKSTATION, { ...LAPTOP, connection_id: "connection-2b" }];
+    await nextCheck();
+
+    expect(
+      await screen.findByText("Laptop reconnected. Choose the folder again."),
+    ).toBeDefined();
+    expect(chosenTarget()).toMatchObject({
+      machineID: LAPTOP.machine_id,
+      connectionID: "connection-2b",
+      directoryRef: null,
+    });
+  });
+
+  test("offers a computer that connects while the setup steps are open", async () => {
+    const user = newUser();
+    renderPage();
+    await openTheMenu(user);
+    await user.click(
+      await screen.findByRole("menuitem", {
+        name: "Connect another computer",
+      }),
+    );
+    await screen.findByRole("dialog", { name: "Connect Another Computer" });
+
+    connected = [WORKSTATION, LAPTOP];
+    await user.click(screen.getByRole("button", { name: "Check Again" }));
+
+    const notice = await screen.findByText("Laptop · macOS connected.");
+    // Read out as it arrives: the region was there, empty, all along.
+    expect(notice.getAttribute("role")).toBe("status");
+    await user.click(screen.getByRole("button", { name: "Use Laptop" }));
+
+    await screen.findByRole("dialog", { name: "Choose a Folder on Laptop" });
+    expect(chosenTarget()).toMatchObject({ machineID: LAPTOP.machine_id });
   });
 
   test("names each computer when two connect at once", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    connected = [WORKSTATION, LAPTOP, STUDIO];
-    await checkAgain(user);
-
-    await seesTheNotice(
-      "Laptop · macOS and Studio · macOS connected. Choose one under Computer.",
-    );
-  });
-
-  test("keeps naming a computer that joined earlier when another joins", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    connected = [WORKSTATION, LAPTOP];
-    await checkAgain(user);
-    await seesTheNotice(LAPTOP_CONNECTED);
-    await openTheSetupSteps(user);
-    connected = [WORKSTATION, LAPTOP, STUDIO];
-    await checkAgain(user);
-
-    await seesTheNotice(
-      "Laptop · macOS and Studio · macOS connected. Choose one under Computer.",
-    );
-  });
-
-  test("stops naming a computer once it has been chosen", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    connected = [WORKSTATION, LAPTOP];
-    await checkAgain(user);
-    await seesTheNotice(LAPTOP_CONNECTED);
-
-    await choose(user, "Laptop · macOS");
-    expect(screen.queryAllByText(LAPTOP_CONNECTED)).toHaveLength(0);
-    await choose(user, "Workstation · Windows");
-
-    expect(screen.queryAllByText(LAPTOP_CONNECTED)).toHaveLength(0);
-  });
-
-  test("names a computer that connects at the moment another is chosen", async () => {
-    const user = userEvent.setup();
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
-
-    render(
-      <QueryClientProvider client={client}>
-        <ExecutionTargetPicker />
-      </QueryClientProvider>,
-    );
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    connected = [WORKSTATION, LAPTOP];
-    await checkAgain(user);
-    await seesTheNotice(LAPTOP_CONNECTED);
-
-    // The list's next answer and the person's choice reach one render. A
-    // click and a network answer can't be made to land together, so both are
-    // put where the picker reads them.
-    connected = [WORKSTATION, LAPTOP, STUDIO];
-    act(() => {
-      client.setQueryData<getExperimentalListLocalExecutorsResponse>(
-        getGetExperimentalListLocalExecutorsQueryKey(),
-        (answer) =>
-          answer?.status === 200
-            ? { ...answer, data: { executors: connected } }
-            : answer,
-      );
-      useCopilotUIStore.getState().setNewChatExecutionTarget({
-        kind: "local",
-        machineID: LAPTOP.machine_id,
-        machineLabel: LAPTOP.display_name,
-        connectionID: LAPTOP.connection_id,
-        browseID: null,
-        directoryRef: null,
-        displayPath: null,
-      });
-    });
-
-    await seesTheNotice("Studio · macOS connected. Choose it under Computer.");
-    expect(chosenComputer()).toBe("Laptop · macOS");
-  });
-
-  test("takes the notice away only when that computer disconnects", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    connected = [WORKSTATION, LAPTOP];
-    await checkAgain(user);
-    await seesTheNotice(LAPTOP_CONNECTED);
-
-    // Opening the steps again leaves it: only the list takes it away.
-    await openTheSetupSteps(user);
-    await seesTheNotice(LAPTOP_CONNECTED);
-    connected = [WORKSTATION];
-    await checkAgain(user);
-
-    await waitFor(() =>
-      expect(screen.queryAllByText(LAPTOP_CONNECTED)).toHaveLength(0),
-    );
-  });
-
-  test("keeps the steps open through a check that failed", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    await untilACheckHasFailed(user);
-    answerTheComputerList();
-    await retry(user);
-
-    expect(await screen.findByText("Connect a Computer")).toBeDefined();
-  });
-
-  test("says so when another computer connected while a check was failing", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    const regionBeforeTheFailure = readOutRegion();
-    await untilACheckHasFailed(user);
-    connected = [WORKSTATION, LAPTOP];
-    answerTheComputerList();
-    await retry(user);
-
-    await seesTheNotice(LAPTOP_CONNECTED);
-    expect(readOutRegion()).toBe(regionBeforeTheFailure);
-    expect(screen.queryByText("Connect a Computer")).toBeNull();
-  });
-
-  test("still says so when the chosen computer reconnected in the same check", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    connected = [{ ...WORKSTATION, connection_id: "connection-1b" }, LAPTOP];
-    await checkAgain(user);
-
-    await seesTheNotice(LAPTOP_CONNECTED);
-    expect(useCopilotUIStore.getState().newChatExecutionTarget).toMatchObject({
-      machineID: WORKSTATION.machine_id,
-      connectionID: "connection-1b",
-    });
-  });
-
-  test("puts the steps away when the dialog closes", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const user = newUser();
+    renderPage();
+    await openTheMenu(user);
     await user.click(
-      screen.getByRole("button", { name: "Choose a Local PC folder" }),
+      await screen.findByRole("menuitem", {
+        name: "Connect another computer",
+      }),
     );
-    await screen.findByText("This folder has no subfolders.");
+    await screen.findByRole("dialog", { name: "Connect Another Computer" });
 
-    expect(screen.queryByText("Connect a Computer")).toBeNull();
+    connected = [WORKSTATION, LAPTOP, STUDIO];
+    await nextCheck();
+
     expect(
-      screen
-        .getByRole("button", { name: "Connect Another Computer" })
-        .getAttribute("aria-expanded"),
-    ).toBe("false");
-  });
-
-  test("starts with the steps closed again once the last computer has gone", async () => {
-    const user = userEvent.setup();
-
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-    await openTheSetupSteps(user);
-    connected = [];
-    await checkAgain(user);
-    await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
-    connected = [WORKSTATION];
-    await checkAgain(user);
-    await screen.findByText("This folder has no subfolders.");
-
-    expect(screen.queryByText("Connect a Computer")).toBeNull();
-    expect(
-      screen
-        .getByRole("button", { name: "Connect Another Computer" })
-        .getAttribute("aria-expanded"),
-    ).toBe("false");
+      await screen.findByText(
+        "Laptop · macOS and Studio · macOS connected. Choose one under Run on.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^Use / })).toBeNull();
   });
 
   test("tells apart two computers that share a name", async () => {
-    const user = userEvent.setup();
     connected = [
       WORKSTATION,
       {
@@ -467,26 +462,76 @@ describe("the folder dialog with more than one computer", () => {
         connection_id: LAPTOP.connection_id,
       },
     ];
+    const user = newUser();
+    renderPage();
+    await openTheMenu(user);
 
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
-
-    await waitFor(() =>
-      expect(chosenComputer()).toBe("Workstation · Windows · ID 1c49dced"),
+    await screen.findByRole("menuitemradio", {
+      name: "Workstation · ID 1c49dced, Windows",
+    });
+    expect(menuEntries()).toEqual([
+      "Cloud",
+      "Workstation · ID 1c49dced, Windows",
+      "Workstation · ID 36d78179, Windows",
+    ]);
+    // What tells the two apart is an element of its own, which the row
+    // keeps whole when it cuts a long name short.
+    const first = screen.getByRole("menuitemradio", {
+      name: "Workstation · ID 1c49dced, Windows",
+    });
+    const idNote = within(first).getByText("· ID 1c49dced");
+    expect(idNote.className).toContain("shrink-0");
+    expect(within(first).getByText("Workstation").className).toContain(
+      "truncate",
     );
     expect(
       screen.getByText(/^Some of your computers have the same name\./),
     ).toBeDefined();
   });
 
-  test("leaves the names as they are when they differ", async () => {
-    const user = userEvent.setup();
+  test("works from the keyboard", async () => {
     connected = [WORKSTATION, LAPTOP];
+    const user = newUser();
+    renderPage();
+    const trigger = await runOn("Cloud");
 
-    render(<ExecutionTargetPicker />);
-    await openTheFolderDialog(user);
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menuitemradio", { name: "Laptop, macOS" });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole("menuitemradio", { name: "Cloud" }),
+      ),
+    );
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitemradio", { name: "Laptop, macOS" }),
+    );
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(
+      screen.getByRole("menuitem", { name: "Connect another computer" }),
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
 
-    expect(chosenComputer()).toBe("Workstation · Windows");
-    expect(screen.queryByText(/have the same name/)).toBeNull();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menuitemradio", { name: "Laptop, macOS" });
+    await user.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+
+    await screen.findByRole("dialog", { name: "Choose a Folder on Laptop" });
+    expect(chosenTarget()).toMatchObject({ machineID: LAPTOP.machine_id });
+  });
+
+  test("is not on the page with the flag off", async () => {
+    flags.localPC = false;
+    renderPage();
+
+    await screen.findByLabelText(/chat message input/i);
+
+    expect(screen.queryByRole("button", { name: /^Run on:/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^(Choose folder|Folder: )/ }),
+    ).toBeNull();
   });
 });

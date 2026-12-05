@@ -123,9 +123,9 @@ def test_cli_price_ratio_is_one_for_anthropic_and_unknown_models():
 
 
 def test_cli_price_ratio_covers_the_cli_pricing_kimi_like_sonnet():
-    # Sonnet is $3/$15 to Kimi K2.x's $0.60/$2.80: the larger ratio, output,
+    # Sonnet is $3/$15 to Kimi K2.6's $1.125/$5.25: the larger ratio, output,
     # is what keeps the backstop from firing before the real budget is spent.
-    assert cli_price_ratio(KIMI) == pytest.approx(15 / 2.80, rel=0.05)
+    assert cli_price_ratio(KIMI) == pytest.approx(15 / 5.25, rel=0.05)
 
 
 def _start(call_id: str, *, prompt: int = 0, parent: str | None = None) -> StreamEvent:

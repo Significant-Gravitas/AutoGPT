@@ -4,11 +4,14 @@ from typing import get_args
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import stripe
 from prisma.enums import NotificationType
 
 from backend.data.notifications import NotificationResult
+from backend.data.stripe_invoice_payments import PaymentFailure
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import AcceptedTrialOffer
+from backend.notifications import payment_failure_analytics
 from backend.notifications import trial as notices
 from backend.notifications.renderer import EmailUrls, render
 
@@ -399,6 +402,142 @@ async def test_only_conversion_invoice_triggers_trial_confirmation(
         notify.assert_awaited_once_with(subscription, "converted")
     else:
         notify.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("converted", [False, True])
+async def test_failed_conversion_charge_hands_its_invoice_to_the_notice(
+    trial, converted
+):
+    """Once the trial has converted, a failed charge is a paid plan's renewal.
+    It is left to the renewal email and its own event, renewal_failed."""
+    if converted:
+        trial = trial.model_copy(update={"converted_at": datetime.now(UTC)})
+    subscription = {
+        "id": "sub_1",
+        "customer": "cus_1",
+        "metadata": {
+            "user_id": trial.user_id,
+            "trial_enrollment_id": trial.id,
+            "trial_checkout_attempt": "0",
+        },
+    }
+    invoice = {
+        "id": "in_1",
+        "subscription": "sub_1",
+        "subscription_details": {"metadata": subscription["metadata"]},
+    }
+    with (
+        patch.object(
+            notices.stripe.Subscription,
+            "retrieve_async",
+            AsyncMock(return_value=subscription),
+        ),
+        patch.object(notices, "sync_subscription_from_stripe", AsyncMock()),
+        patch.object(
+            notices,
+            "credit_db",
+            return_value=MagicMock(
+                get_subscription_trial=AsyncMock(return_value=trial)
+            ),
+        ),
+        patch.object(notices, "notify_trial", AsyncMock()) as notify,
+    ):
+        assert await notices.on_trial_invoice(invoice, paid=False) is not converted
+    if converted:
+        notify.assert_not_awaited()
+    else:
+        notify.assert_awaited_once_with(
+            subscription, "payment_failed", failed_invoice=invoice
+        )
+
+
+_TRIAL_PROPERTIES = (
+    "trial_id",
+    "trial_offer_version",
+    "subscription_tier",
+    "billing_cycle",
+    "trial_duration_days",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stripe_answers", [True, False])
+async def test_payment_failed_event_says_why_the_charge_failed(
+    trial, stripe_answers, caplog
+):
+    """The event goes out either way: the notice is already queued and
+    claimed, so a failed lookup must not cost the event too."""
+    raw = {
+        "id": trial.subscription_id,
+        "customer": trial.customer_id,
+        "status": "past_due",
+        "trial_end": int(trial.ends_at.timestamp()),
+        "metadata": {
+            "trial_enrollment_id": trial.id,
+            "user_id": trial.user_id,
+            "trial_checkout_attempt": str(trial.checkout_attempt),
+        },
+    }
+    invoice = {"id": "in_1", "payment_intent": "pi_1"}
+    read_failure = AsyncMock(
+        return_value=PaymentFailure(
+            failure_reason="insufficient_funds",
+            failure_code="card_declined",
+            decline_code="insufficient_funds",
+            card_funding="prepaid",
+        ),
+        side_effect=(
+            None if stripe_answers else stripe.APIConnectionError("Stripe is down")
+        ),
+    )
+    with (
+        patch.object(notices, "stripe_call", AsyncMock(return_value=raw)),
+        patch.object(
+            notices,
+            "credit_db",
+            return_value=MagicMock(
+                get_subscription_trial=AsyncMock(return_value=trial)
+            ),
+        ),
+        patch.object(
+            notices,
+            "user_db",
+            return_value=MagicMock(
+                get_user_by_id=AsyncMock(
+                    return_value=SimpleNamespace(
+                        id="user-1", name="Sam", email="sam@example.com"
+                    )
+                )
+            ),
+        ),
+        patch.object(notices, "claim_once", AsyncMock(return_value=True)),
+        patch.object(notices, "queue_trial_audience_change", AsyncMock()),
+        patch.object(
+            notices,
+            "queue_notification_async",
+            AsyncMock(return_value=NotificationResult(success=True)),
+        ),
+        patch.object(payment_failure_analytics, "payment_failure", read_failure),
+        patch.object(notices, "_track_billing_event") as track,
+        caplog.at_level("WARNING", logger=payment_failure_analytics.logger.name),
+    ):
+        assert await notices.notify_trial(raw, "payment_failed", failed_invoice=invoice)
+    read_failure.assert_awaited_once_with(invoice)
+    event, user_id, properties = track.call_args.args
+    assert (event, user_id) == ("payment_failed", trial.user_id)
+    reason = {k: v for k, v in properties.items() if k not in _TRIAL_PROPERTIES}
+    if stripe_answers:
+        assert reason == {
+            "failure_reason": "insufficient_funds",
+            "failure_code": "card_declined",
+            "decline_code": "insufficient_funds",
+            "card_funding": "prepaid",
+        }
+    else:
+        assert reason == {}
+        assert "Could not read why invoice in_1 failed" in caplog.text
+    assert set(_TRIAL_PROPERTIES) <= set(properties)
 
 
 def _pending(trial: TrialState, left: timedelta, canceled_ago=timedelta(days=2)):

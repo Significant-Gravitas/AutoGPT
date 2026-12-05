@@ -1,0 +1,37 @@
+// The backend accepts https anywhere, http only on this computer, and an
+// app's own link scheme, so the scheme says where the user ends up, as does
+// https to the loopback interface.
+const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/;
+
+export function destinationOf(redirectURI: string) {
+  try {
+    const url = new URL(redirectURI);
+    const web = url.protocol === "http:" || url.protocol === "https:";
+    if (web && (url.protocol === "http:" || LOOPBACK_HOST.test(url.hostname)))
+      return { kind: "computer", label: url.host };
+    if (web) return { kind: "website", label: url.host };
+    const scheme = redirectURI.toLowerCase().startsWith(`${url.protocol}//`)
+      ? `${url.protocol}//`
+      : url.protocol;
+    return { kind: "app", label: scheme };
+  } catch {
+    return { kind: "website", label: redirectURI };
+  }
+}
+
+// A limit, or a service that's down, is a moment's wait, not a missing app.
+export function appInfoErrorTitle(status: number | undefined) {
+  if (status === 400) return "Invalid Request";
+  if (isBusyAnswer(status)) return "Try Again Shortly";
+  return "Application Not Found";
+}
+
+export function isBusyAnswer(status: number | undefined) {
+  return status === 429 || status === 503;
+}
+
+// Any program on the device can listen on a loopback port or take an app's
+// link, so a verified name proves nothing about who gets the user back.
+export function staysOnThisDevice(redirectURI: string) {
+  return destinationOf(redirectURI).kind !== "website";
+}

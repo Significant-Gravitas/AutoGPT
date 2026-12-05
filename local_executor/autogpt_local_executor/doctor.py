@@ -25,16 +25,22 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import platform_info
+from . import packaged, platform_info
 from .computer_use import CuaDriverBridge, DriverUnavailable, find_driver_binary, offered_tools
 from .computer_use.catalog import REVIEWED_DRIVER_VERSION, same_minor
-from .computer_use.driver import COMPUTER_USE_INSTALL, driver_environment, ensure_executable
+from .computer_use.driver import (
+    COMPUTER_USE_INSTALL,
+    driver_environment,
+    ensure_executable,
+    without_the_driver,
+)
 from .computer_use.mcp_client import McpError
 from .config import ShimConfig
 from .directory_browser import DirectoryBrowser
@@ -54,7 +60,7 @@ class CheckResult:
 
 def run_doctor(config: ShimConfig) -> int:
     """Run all checks, print results, return shell exit code."""
-    checks: list[CheckResult] = []
+    checks: list[CheckResult] = [_which_shim()]
     if config.session_id and config.session_id.strip():
         checks.append(_check_allowed_root(config))
     else:
@@ -69,6 +75,16 @@ def run_doctor(config: ShimConfig) -> int:
     if any(c.blocking for c in checks):
         return EX_CONFIG
     return 0
+
+
+def _which_shim() -> CheckResult:
+    """The shim that is reporting, as `--version` names it: its version
+    and, in a build made for a release, that release's tag. The version is
+    the same from one weekly release to the next, so the tag is what says
+    which download an install came from."""
+    from ._version import __version__
+
+    return CheckResult("INFO", "autogpt-shim", packaged.version_line(__version__))
 
 
 def _print_checks(checks: list[CheckResult]) -> None:
@@ -220,12 +236,20 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
             CheckResult(
                 "FAIL",
                 "cua-driver",
-                "not installed — add computer use's packages to this install with "
-                f"`{COMPUTER_USE_INSTALL}`",
+                "not installed — "
+                + without_the_driver(
+                    f"add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
+                ),
                 blocking=True,
             )
         ]
-    out = _driver_doctor(binary)
+    # cua-driver's own `doctor` is not run on macOS. There it also tidies up
+    # after older installs of cua-driver: it unloads and deletes the updater
+    # a cua-driver the person installed themselves may still be using (a
+    # LaunchAgent and a script), and no setting turns that off. The driver
+    # is asked its version instead, and the start below and the checks after
+    # it give the screen and the permissions.
+    out = _driver_by_its_version(binary) if plat == "darwin" else _driver_doctor(binary)
     if any(check.blocking for check in out):
         return out
     if plat == "linux":
@@ -241,6 +265,63 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
     if plat == "windows":
         out.append(_check_windows_elevation())
     return out
+
+
+# A version as cua-driver writes one: 0.38.0, and 0.38 as well.
+_VERSION = re.compile(r"\d+(?:\.\d+)+")
+
+
+def _another_version(binary: Path, version: str) -> CheckResult:
+    """What doctor says of a cua-driver that isn't the release the shim
+    works with, however its version was asked."""
+    return CheckResult(
+        "FAIL",
+        "cua-driver",
+        f"{binary} is {version or 'an unknown version'}; this shim works with "
+        f"cua-driver {REVIEWED_DRIVER_VERSION}",
+        blocking=True,
+    )
+
+
+def _driver_by_its_version(binary: Path) -> list[CheckResult]:
+    """Which cua-driver this is, from what `--version` prints: asking that
+    changes nothing on the computer, which the driver's `doctor` on macOS
+    does (_check_computer_use)."""
+    ensure_executable(binary)
+    try:
+        completed = subprocess.run(
+            [str(binary), "--version"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=DRIVER_COMMAND_SECONDS,
+            env=driver_environment(None),
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [
+            CheckResult("FAIL", "cua-driver", f"`{binary} --version` failed: {exc}", blocking=True)
+        ]
+    # It prints its name and then its version, and a build may print more
+    # after that. The version is the first thing written as one (numbers
+    # with dots between them), whatever is around it: a `v`, brackets, a
+    # full stop. Only that one is held to the release the shim works with:
+    # one that a later part of the line happens to name is not the
+    # driver's.
+    written = _VERSION.search(completed.stdout) if completed.returncode == 0 else None
+    version = written.group() if written else ""
+    if not same_minor(version):
+        return [_another_version(binary, version)]
+    return [
+        CheckResult("OK", "cua-driver", f"{version} at {binary}"),
+        CheckResult(
+            "INFO",
+            "cua-driver probes",
+            "cua-driver's own doctor is not run on macOS: it removes an older "
+            "cua-driver's updater (docs/CUA_DRIVER.md)",
+        ),
+    ]
 
 
 def _driver_doctor(binary: Path) -> list[CheckResult]:
@@ -261,23 +342,22 @@ def _driver_doctor(binary: Path) -> list[CheckResult]:
         )
         report = json.loads(completed.stdout)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
-        return [CheckResult("FAIL", "cua-driver", f"`{binary} doctor` failed: {exc}", True)]
-    if not isinstance(report, dict):
         return [
-            CheckResult("FAIL", "cua-driver", f"`{binary} doctor` printed no report object", True)
+            CheckResult("FAIL", "cua-driver", f"`{binary} doctor` failed: {exc}", blocking=True)
         ]
-    build = report.get("build")
-    version = str(build.get("version") or "") if isinstance(build, dict) else ""
-    if not same_minor(version):
+    if not isinstance(report, dict):
         return [
             CheckResult(
                 "FAIL",
                 "cua-driver",
-                f"{binary} is {version or 'an unknown version'}; this shim works with "
-                f"cua-driver {REVIEWED_DRIVER_VERSION}",
+                f"`{binary} doctor` printed no report object",
                 blocking=True,
             )
         ]
+    build = report.get("build")
+    version = str(build.get("version") or "") if isinstance(build, dict) else ""
+    if not same_minor(version):
+        return [_another_version(binary, version)]
     out = [CheckResult("OK", "cua-driver", f"{version} at {binary}")]
     probes = report.get("probes") or []
     readable = (
@@ -410,19 +490,23 @@ async def _check_macos_permissions(bridge: CuaDriverBridge) -> list[CheckResult]
                     "FAIL",
                     label,
                     f"not granted — System Settings → Privacy & Security → {label}, enable "
-                    f"{MACOS_GRANT_HOLDER}, then restart the local executor",
+                    f"{macos_grant_holder()}, then restart the local executor",
                     blocking=True,
                 )
             )
     return out
 
 
-# Who holds the macOS grants: the driver is a child of the shim, so macOS
-# asks for the app that started the shim.
-MACOS_GRANT_HOLDER = (
-    "the app that runs the local executor (your terminal, or for the autostart "
-    "service, the Python that runs it)"
-)
+def macos_grant_holder() -> str:
+    """Who holds the macOS grants: the driver is a child of the shim, so
+    macOS asks for the app that started the shim. Under launchd that is the
+    program the service starts: a Python, or the packaged shim itself,
+    which has none."""
+    service = "`autogpt-shim` itself" if packaged.is_packaged() else "the Python that runs it"
+    return (
+        "the app that runs the local executor (your terminal, or for the autostart "
+        f"service, {service})"
+    )
 
 
 def _request_macos_grants(missing: list[str]) -> None:
@@ -479,11 +563,11 @@ def _check_windows_elevation() -> CheckResult:
     except Exception:
         elevated = False
     if elevated:
-        return CheckResult("OK", "UAC", "running elevated — can drive UAC-elevated windows")
+        return CheckResult("OK", "UAC", "running elevated: can drive UAC-elevated windows")
     return CheckResult(
         "INFO",
         "UAC",
-        "not elevated — computer use cannot drive windows of apps running as Administrator",
+        "not elevated: computer use cannot drive windows of apps running as Administrator",
     )
 
 

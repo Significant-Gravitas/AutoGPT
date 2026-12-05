@@ -12,11 +12,14 @@ from backend.blocks._base import BlockSchema
 from backend.blocks.agent import AgentExecutorBlock
 from backend.blocks.anysearch.extract import AnySearchExtractBlock
 from backend.blocks.autopilot import AutoPilotBlock
+from backend.blocks.basic import StoreValueBlock
 from backend.blocks.github.issues import GithubCommentBlock
 from backend.blocks.google._drive import GoogleDriveFile
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
+from backend.blocks.io import AgentNumberInputBlock
 from backend.blocks.llm import AITextGeneratorBlock
 from backend.blocks.mcp.block import MCPToolBlock
+from backend.blocks.rss import ReadRSSFeedBlock
 from backend.data.dynamic_fields import merge_execution_input, parse_execution_output
 from backend.data.execution import (
     ExecutionContext,
@@ -24,7 +27,7 @@ from backend.data.execution import (
     ExecutionTrigger,
     GraphExecutionWithNodes,
 )
-from backend.data.graph import GraphSettings, Node
+from backend.data.graph import GraphSettings, Link, Node
 from backend.data.model import APIKeyCredentials, User
 from backend.executor.utils import (
     CRED_ERR_INVALID_PREFIX,
@@ -354,6 +357,32 @@ def test_merge_execution_input():
     result = merge_execution_input(data)
     assert "mixed" in result
     assert result["mixed"].attr[0]["key"] == "value3"
+
+
+@pytest.mark.parametrize(
+    "linked_pin,conflicting_default,expected",
+    [
+        ("input_#_a", "input_#_a_$_0", {"a": 42}),
+        ("input_#_a_$_0", "input_#_a", {"a": [42]}),
+        ("input_#_a", "input_#_a_#_b", {"a": 42}),
+        ("input_#_a_#_b", "input_#_a", {"a": {"b": 42}}),
+    ],
+)
+def test_validate_exec_applies_linked_pin_after_all_defaults(
+    linked_pin, conflicting_default, expected
+):
+    link = Link(
+        source_id="source", source_name="output", sink_id="sink", sink_name=linked_pin
+    )
+    node = Node(
+        id=link.sink_id,
+        block_id=StoreValueBlock().id,
+        input_default={linked_pin: 0, conflicting_default: 2},
+        input_links=[link],
+    )
+    data, message = validate_exec(node, {link.sink_name: 42})
+    assert data is not None, message
+    assert data["input"] == expected
 
 
 @pytest.mark.asyncio
@@ -4562,6 +4591,49 @@ def test_validate_exec_rejects_unset_required_credentials():
 
     assert data is None
     assert "'id' is a required property" in msg
+
+
+# ============ validate_exec: null for a number left empty ============ #
+# The Library's run form sends an emptied number with no default as null where
+# its schema takes null, or where a template's stored value must be cleared.
+
+
+def test_validate_exec_takes_null_for_a_number_input_as_no_value():
+    """A Number input's value is Optional[int]; null is no value."""
+    node = Node(block_id=AgentNumberInputBlock().id, input_default={"name": "n"})
+
+    data, msg = validate_exec(node, {"value": None})
+
+    assert data is not None, msg
+    assert data["value"] is None
+
+
+def test_validate_exec_takes_null_for_an_optional_integer_as_not_given():
+    """A plain int field with a default takes null too: the schema check
+    leaves a null out, and `Block._execute` builds the block's input without
+    it, as here, so the default applies."""
+    node = Node(
+        block_id=ReadRSSFeedBlock().id,
+        input_default={"rss_url": "https://example.com/rss", "polling_rate": 60},
+    )
+
+    data, msg = validate_exec(node, {"time_period": None})
+
+    assert data is not None, msg
+    given = {k: v for k, v in data.items() if v is not None}
+    assert ReadRSSFeedBlock.Input(**given).time_period == 1440
+
+
+def test_validate_exec_refuses_null_for_a_required_integer():
+    node = Node(
+        block_id=ReadRSSFeedBlock().id,
+        input_default={"rss_url": "https://example.com/rss"},
+    )
+
+    data, msg = validate_exec(node, {"polling_rate": None})
+
+    assert data is None
+    assert "'polling_rate' is a required property" in msg
 
 
 # ============ _validate_node_input_credentials: API key expiry ============ #
