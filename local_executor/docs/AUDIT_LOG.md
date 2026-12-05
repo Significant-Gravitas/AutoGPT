@@ -166,7 +166,9 @@ it, at its next record:
   **`AUDIT_RECORDS_REMOVED`** record first, with the sequence number and
   HMAC of the last record it knew, and says the same in its own log. If
   that record can't be written (a full disk), it stays owed and is the
-  first thing the next write puts in the log. A rotated file that can't be
+  first thing the next write puts in the log. If the log it took up is
+  removed in its turn before then, both records are owed, and the next
+  write puts them in the log in that order. A rotated file that can't be
   read counts as not holding the shim's last record: the shim doesn't hold
   back its writes over an old file. The log still verifies; `audit verify`
   and `verify-all` print a note for each such record they find. In a file

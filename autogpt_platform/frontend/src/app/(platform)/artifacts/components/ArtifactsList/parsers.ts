@@ -59,7 +59,8 @@ export function parseCsv(
   // The byte-capped fetch can cut mid-row, leaving a trailing partial line with
   // no terminating newline. Only drop the last line in that truncated case so
   // complete files keep every row.
-  const truncated = text.length > 0 && !/\r?\n\s*$/.test(text);
+  const trailingSpace = text.slice(text.trimEnd().length);
+  const truncated = text.length > 0 && !trailingSpace.includes("\n");
   const lines = text.split(/\r?\n/).filter((line) => line.trim().length > 0);
   if (truncated && lines.length > 1) lines.pop();
   if (lines.length === 0) return null;

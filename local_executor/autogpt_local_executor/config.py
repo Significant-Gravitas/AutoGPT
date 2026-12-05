@@ -92,6 +92,12 @@ HOSTED_PLATFORM_URL = "https://backend.agpt.co"
 HOSTED_PLATFORM_OAUTH_URL = "https://platform.agpt.co/auth"
 
 
+# How an address begins, as the program that fetches from it reads one: a
+# letter, then letters, digits, `+`, `.` and `-`, then a colon. Slashes
+# need not follow: `http:host/feed/` is an http address to it.
+_BEGINS_AS_AN_ADDRESS = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
+
+
 def _default_config_path() -> Path:
     """Per-OS config file location. Used by `load_config()`."""
     plat = platform_info.detect_platform()
@@ -152,6 +158,51 @@ class ShimConfig(BaseSettings):
         "platform's, whether by default or named, and to <platform_url>/auth "
         "(with http/https adjusted) for any other platform.",
     )
+
+    update_source: str | None = Field(
+        default=None,
+        description="For testing. Another place for the Windows app that Setup "
+        "installed to look for a newer version of itself, in place of the newest "
+        "platform release: a folder, or an address that starts with https://, "
+        "that holds a release's files. Read by the tray program alone.",
+    )
+
+    @field_validator("update_source")
+    @classmethod
+    def validate_update_source(cls, value: str | None) -> str | None:
+        """A folder, or an address that starts with `https://`. A package
+        fetched over plain http would be checked against a feed that came
+        the same way.
+
+        What is not such an address is handed to Velopack as a folder, and
+        Velopack decides for itself what it is: anything it can read as an
+        http or https address, it fetches from as one. It reads one where
+        a value begins as an address does (_BEGINS_AS_AN_ADDRESS), slashes
+        or none, `http:/host/feed/` and `http:host/feed/` among them. So a
+        value that begins that way is refused unless it starts with
+        `https://`: also `https:/host/`, which would be fetched from with
+        none of the limits the app sets for an address. A single letter
+        before the colon is a drive (`C:\feed`), and a folder. So is
+        anything that begins another way.
+
+        And nothing with a control character in it. Velopack's reading of
+        an address drops a tab or a line break wherever it stands, so
+        `ht<tab>tp://host/` would begin as no address here and be one
+        there."""
+        if value is None or not value.strip():
+            return None
+        value = value.strip()
+        if any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError("a folder or an https:// address, with no control character in it")
+        if value.lower().startswith("https://"):
+            return value
+        begins = _BEGINS_AS_AN_ADDRESS.match(value)
+        if begins is not None and len(begins[0]) > 2:
+            raise ValueError(
+                "an address must start with https://; anything else is a folder, "
+                "named by its path"
+            )
+        return value
 
     @field_validator("allowed_root", "audit_log_path", "recording_buffer_dir")
     @classmethod
@@ -400,9 +451,15 @@ def _non_directory_ancestor(path: Path) -> Path | None:
 def load_config(
     config_path: Path | None = None,
     overrides: dict[str, Any] | None = None,
+    *,
+    environment: bool = True,
 ) -> ShimConfig:
     """Layered config load: defaults → TOML file → env (via pydantic-settings)
     → caller overrides (dict, typically from CLI args).
+
+    Without `environment`, this process's environment is left out: for
+    working out what another start of the shim, made somewhere else, comes
+    to whatever this process happens to have set.
     """
     overrides = dict(overrides or {})
     file_overrides: dict[str, Any] = {}
@@ -450,9 +507,23 @@ def load_config(
                 file_overrides[key] = Path(file_overrides[key])
     # ShimConfig(**kwargs) ranks every kwarg above the environment, so the
     # environment is read here and layered over the file explicitly.
+    if not environment:
+        return _WithoutTheEnvironment(**{**file_overrides, **overrides})
     from_env = environment_settings()
     merged = {**file_overrides, **from_env, **overrides}
     return ShimConfig(**merged)
+
+
+class _WithoutTheEnvironment(ShimConfig):
+    """The settings as they are given, with nothing taken from this
+    process's environment: ShimConfig itself reads the AUTOGPT_SHIM_*
+    variables for every setting it is not handed."""
+
+    @classmethod
+    def settings_customise_sources(  # type: ignore[override]
+        cls, settings_cls: Any, init_settings: Any, **_the_other_sources: Any
+    ) -> tuple[Any, ...]:
+        return (init_settings,)
 
 
 def environment_variable(field: str) -> str:

@@ -1647,4 +1647,19 @@ next connection (a chat's until the machine's next session stops it, even if
 the chat reconnects first), so none starts during the close and the backoff
 only to be cut off; nothing ran, so each can be sent again, as after an idle
 detach.
+
+A machine connection that is paused on its own computer
+(`autogpt-shim pause`) is closed by the shim, and its chats' with it. A
+request that reaches it between the pause and the close is refused with
+`SHIM_OVERLOADED` (`details.reason: "paused"`): nothing ran. The shim makes
+no connection until it is resumed there.
+
+A machine's daemon can be asked on its own computer to stop if nothing is
+using the computer (the Windows app asks before it puts a newer version in
+place). The daemon decides: with a request under way on the machine
+connection or a chat's, or one that ended within the time the ask names, it
+goes on as it was. Otherwise it stops, and from the moment it decides the
+machine connection and every chat's refuse requests with `SHIM_OVERLOADED`
+(`details.reason: "stopping"`), so none starts only to be cut off: nothing
+ran, and each can be sent again once the computer is connected again.
 Any in-flight requests at disconnect time are considered failed; platform retries if safe.
