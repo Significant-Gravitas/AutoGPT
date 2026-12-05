@@ -189,11 +189,13 @@ describe("CreateOrganizationDialog", () => {
     await user.clear(slugInput);
     await user.type(slugInput, "Bad Slug!");
 
-    expect(
-      inDialog.getByText(
-        "Start with a lowercase letter or number, then lowercase letters, numbers, or hyphens",
-      ),
-    ).toBeDefined();
+    const slugErrorText = inDialog.getByText(
+      "Start with a lowercase letter or number, then lowercase letters, numbers, or hyphens",
+    );
+    expect(slugErrorText).toBeDefined();
+    expect(slugInput.getAttribute("aria-invalid")).toBe("true");
+    expect(slugInput.getAttribute("aria-describedby")).toBe(slugErrorText.id);
+    expect(slugErrorText.closest('[data-slot="input-field"]')).toBeNull();
     expect((submitButton as HTMLButtonElement).disabled).toBe(true);
 
     await user.clear(slugInput);

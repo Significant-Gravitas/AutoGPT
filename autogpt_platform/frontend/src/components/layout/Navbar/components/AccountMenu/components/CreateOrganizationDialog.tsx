@@ -65,33 +65,61 @@ export function CreateOrganizationDialog({
           className="flex flex-col gap-4"
           noValidate
         >
-          <Input
-            id="create-org-name"
-            label="Name"
-            placeholder="Acme Corp"
-            value={name}
-            onChange={handleNameChange}
-            error={nameError}
-            disabled={isPending}
-            maxLength={100}
-            autoFocus
-            wrapperClassName="!mb-0"
-          />
+          <div className="flex flex-col gap-1.5">
+            <Input
+              id="create-org-name"
+              label="Name"
+              placeholder="Acme Corp"
+              value={name}
+              onChange={handleNameChange}
+              error={Boolean(nameError)}
+              disabled={isPending}
+              maxLength={100}
+              autoFocus
+              aria-invalid={Boolean(nameError)}
+              aria-describedby={nameError ? "create-org-name-error" : undefined}
+              wrapperClassName="!mb-0"
+            />
+            {nameError ? (
+              <Text
+                id="create-org-name-error"
+                variant="small"
+                weight="medium"
+                tone="error"
+              >
+                {nameError}
+              </Text>
+            ) : null}
+          </div>
 
-          <Input
-            id="create-org-slug"
-            label="Slug"
-            placeholder="acme-corp"
-            hint="Lowercase letters, numbers, and hyphens"
-            value={slug}
-            onChange={handleSlugChange}
-            error={slugError}
-            disabled={isPending}
-            maxLength={100}
-            spellCheck={false}
-            autoComplete="off"
-            wrapperClassName="!mb-0"
-          />
+          <div className="flex flex-col gap-1.5">
+            <Input
+              id="create-org-slug"
+              label="Slug"
+              placeholder="acme-corp"
+              hint="Lowercase letters, numbers, and hyphens"
+              value={slug}
+              onChange={handleSlugChange}
+              error={Boolean(slugError)}
+              disabled={isPending}
+              maxLength={100}
+              spellCheck={false}
+              autoComplete="off"
+              aria-invalid={Boolean(slugError)}
+              aria-describedby={slugError ? "create-org-slug-error" : undefined}
+              wrapperClassName="!mb-0"
+            />
+            {slugError ? (
+              <Text
+                id="create-org-slug-error"
+                variant="small"
+                weight="medium"
+                tone="error"
+              >
+                {slugError}
+              </Text>
+            ) : null}
+          </div>
 
           <Input
             id="create-org-description"
