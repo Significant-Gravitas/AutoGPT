@@ -794,6 +794,7 @@ class DatabaseManager(AppService):
     list_versions_in_states = _(skill_versions_data.list_versions_in_states)
     invalidate_source_versions = _(skill_versions_data.invalidate_source_versions)
     latest_independent_version_id = _(skill_versions_data.latest_independent_version_id)
+    list_independent_version_ids = _(skill_versions_data.list_independent_version_ids)
     record_skill_deletion = _(skill_deletion_data.record_skill_deletion)
     add_suppression = _(skill_use_data.add_suppression)
     find_suppression = _(skill_use_data.find_suppression)
@@ -1405,6 +1406,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     list_versions_in_states = d.list_versions_in_states
     invalidate_source_versions = d.invalidate_source_versions
     latest_independent_version_id = d.latest_independent_version_id
+    list_independent_version_ids = d.list_independent_version_ids
     record_skill_deletion = d.record_skill_deletion
     add_suppression = d.add_suppression
     find_suppression = d.find_suppression
