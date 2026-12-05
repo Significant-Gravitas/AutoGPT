@@ -1,6 +1,14 @@
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
 import { busyDayFeed, lotsWaitingFeed } from "./feedMoments";
-import { askCard, homeFeed, hoursAgo, NOW, taskView } from "./feeds";
+import {
+  askCard,
+  homeFeed,
+  hoursAgo,
+  member,
+  NOW,
+  remy,
+  taskView,
+} from "./feeds";
 
 // The feeds behind the stories of what an answer can come back to: a
 // failure, an answer given elsewhere first, rows no card asks.
@@ -84,3 +92,34 @@ export const attentionUnderCardFeed = homeFeed({
 });
 
 export const attentionOnlyFeed = homeFeed({ attention: attentionItems });
+
+const headline = taskView("t-headline", {
+  title: "December newsletter",
+  expert: remy,
+  steps: [
+    { name: "Pulled this month's updates from your notes", state: "done" },
+    { name: "Wrote the draft", state: "done" },
+    { name: "Waiting for you to pick a headline", state: "doing" },
+    { name: "Schedule it for Thursday 9:00 AM", state: "todo" },
+  ],
+});
+
+/** The prototype's question with choices, in front: one pick answers it. */
+export const questionWithChoicesFeed = homeFeed({
+  cards: [
+    askCard(
+      "question",
+      headline,
+      "Which headline should the December newsletter go out with?",
+      {
+        options: [
+          "Your December order deadlines, in one place",
+          "Three things to do before the holidays",
+          "A short thank-you, and what's coming in January",
+        ],
+        created_at: hoursAgo(3),
+      },
+    ),
+  ],
+  team: [member(remy, "needs_you", { needs_you: 1 }), member(null, "ready")],
+});

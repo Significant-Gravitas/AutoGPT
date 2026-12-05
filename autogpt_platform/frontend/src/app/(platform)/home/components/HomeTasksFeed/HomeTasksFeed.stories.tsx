@@ -9,6 +9,7 @@ import {
   emailsAnsweredElsewhereFeed,
   nextStepFeed,
   oneEmailAnsweredElsewhereFeed,
+  questionWithChoicesFeed,
   stuckPartWayFeed,
 } from "./__fixtures__/feedEdges";
 import {
@@ -121,6 +122,10 @@ export const LotsWaiting: Story = {
 
 export const BusyDay: Story = {
   parameters: { msw: { handlers: serve(busyDayFeed) } },
+};
+
+export const QuestionWithChoices: Story = {
+  parameters: { msw: { handlers: serve(questionWithChoicesFeed) } },
 };
 
 export const QuietDay: Story = {
