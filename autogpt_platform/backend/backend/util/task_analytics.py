@@ -23,7 +23,6 @@ from datetime import datetime
 from typing import Any, Literal, TypeVar, get_args
 
 from backend.copilot.tasks.gating import TasksGroup, tasks_group
-from backend.data.experiments import EXPERT_TASKS_ON_ARM, Experiment
 from backend.data.expert_task_models import (
     NEXT_STEP_REF_PREFIX,
     AnswerSurface,
@@ -33,6 +32,7 @@ from backend.data.expert_task_models import (
 from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 from backend.util.product_analytics import track
+from backend.util.task_event_properties import task_properties
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +41,6 @@ W = TypeVar("W", bound=str)
 # The group read rides on turns, writes, requests and the email consumer:
 # past this it reads as no group, and nothing is sent.
 GROUP_READ_TIMEOUT_S = 1.0
-
-TEST_ARM_PROPERTY = f"$feature/{Experiment.EXPERT_TASKS.value}"
 
 TaskAnswerSurface = Literal[AnswerSurface, "other"]
 TaskWaitingFor = Literal["question", "approval", "sign_in", "unconfirmed", "paused"]
@@ -79,30 +77,6 @@ def one_of(value: object, known: tuple[W, ...]) -> W | Literal["other"]:
     """*value* when it is one of the *known* words, else "other": a word read
     from storage never reaches an event as free text."""
     return next((word for word in known if word == value), "other")
-
-
-def group_properties(group: TasksGroup) -> dict[str, Any]:
-    """The group, and the test arm PostHog experiments read for the "on" arm."""
-    properties: dict[str, Any] = {"tasks_group": group}
-    if group == "on":
-        properties[TEST_ARM_PROPERTY] = EXPERT_TASKS_ON_ARM
-    return properties
-
-
-def owner_properties(expert_id: str | None) -> dict[str, Any]:
-    return {"expert_id": expert_id, "owner": "expert" if expert_id else "otto"}
-
-
-def task_properties(task: ExpertTask, group: TasksGroup) -> dict[str, Any]:
-    """What every event about one task carries."""
-    return {
-        "task_id": task.id,
-        **owner_properties(task.expert_id),
-        "origin": task.origin.value.lower(),
-        "status": task.status.value.lower(),
-        "chat_session_id": task.session_id,
-        **group_properties(group),
-    }
 
 
 def track_expert_task_created(*, task: ExpertTask, group: TasksGroup) -> None:

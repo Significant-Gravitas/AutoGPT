@@ -13,7 +13,7 @@ from backend.data.expert_task_models import ExpertTask
 from backend.data.notifications import TaskEmailKind
 from backend.util.posthog_events import PostHogEvent
 from backend.util.product_analytics import track
-from backend.util.task_analytics import (
+from backend.util.task_event_properties import (
     group_properties,
     owner_properties,
     task_properties,
