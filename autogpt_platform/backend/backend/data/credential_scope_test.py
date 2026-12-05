@@ -104,12 +104,15 @@ def test_malformed_or_foreign_smtp_scope_rejected_and_matches_nothing(scope: str
         ("database", "postgresql://db.example.com:5432", True),
         ("database", "mysql://db.example.com", True),
         ("database", "mssql://[2001:db8::1]:1433", True),
+        ("zendesk", "https://acme.zendesk.com", True),
         # New logins for these providers must name their server
         ("smtp", None, False),
         ("smtp", "", False),
         ("database", "   ", False),
         ("database", "smtp://db.example.com", False),
         ("database", "postgres://db.example.com", False),
+        ("zendesk", None, False),
+        ("zendesk", "smtp://acme.zendesk.com", False),
         # Providers with a fixed server take no scope, but saving one is
         # refused rather than silently kept
         ("webshare_proxy", None, True),

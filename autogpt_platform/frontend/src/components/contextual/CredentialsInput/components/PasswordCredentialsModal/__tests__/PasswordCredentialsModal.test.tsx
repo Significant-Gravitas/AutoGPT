@@ -192,6 +192,24 @@ describe("PasswordCredentialsModal for a login sent to a server the workflow nam
     );
   });
 
+  it("saves a Zendesk login scoped to its account's https server", async () => {
+    const { createUserPasswordCredentials } = renderModal("zendesk", "Zendesk");
+    const user = userEvent.setup();
+
+    await user.type(await screen.findByLabelText("Server"), "acme.zendesk.com");
+    expect(screen.queryByText("Database type")).toBeNull();
+    await fillLogin(user);
+    await user.click(
+      screen.getByRole("button", { name: "Save & use this user login" }),
+    );
+
+    await waitFor(() =>
+      expect(createUserPasswordCredentials).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: "https://acme.zendesk.com" }),
+      ),
+    );
+  });
+
   it.each([
     ["smtp", "SMTP", "smtp://smtp.qa-own.invalid", SMTP_SERVER_MESSAGE],
     ["smtp", "SMTP", "smtp.example.com:99999", SMTP_SERVER_MESSAGE],
