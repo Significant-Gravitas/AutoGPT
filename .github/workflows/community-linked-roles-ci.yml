@@ -1,0 +1,58 @@
+name: Community - Linked Roles CI
+
+# The Worker behind roles.agpt.co (.github/community/linked-roles) is a
+# standalone TypeScript project that runs on Cloudflare, not in Actions. This
+# type-checks it and runs its tests in the Workers runtime with a local D1.
+
+on:
+  push:
+    branches: [master, dev]
+    paths:
+      - ".github/community/linked-roles/**"
+      - ".github/workflows/community-linked-roles-ci.yml"
+  pull_request:
+    paths:
+      - ".github/community/linked-roles/**"
+      - ".github/workflows/community-linked-roles-ci.yml"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: .github/community/linked-roles
+
+jobs:
+  test:
+    name: typecheck and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: .github/community/linked-roles/package.json
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24.22.1"
+          cache: "pnpm"
+          cache-dependency-path: .github/community/linked-roles/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Test
+        run: pnpm test
