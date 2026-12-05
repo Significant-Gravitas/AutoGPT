@@ -208,3 +208,56 @@ async def test_start_messages_of_many_tasks_come_back_by_id(user_id, other_user_
 
     assert texts == {rows[0].id: "Find 20 agencies"}
     assert await expert_task_reads.get_start_texts(user_id, []) == {}
+
+
+async def _row(chat: str, n: int, role: str, content: str, **metadata) -> None:
+    await PrismaChatMessage.prisma().create(
+        data={
+            "sessionId": chat,
+            "role": role,
+            "content": content,
+            "sequence": n,
+            "metadata": SafeJson(metadata),
+        }
+    )
+
+
+async def test_what_a_question_is_about_is_what_was_written_since_the_person_wrote(
+    user_id, other_user_id
+):
+    """The turn that asked: the Expert's text after the person last wrote,
+    in order. Rows the platform wrote as the person (an answered approval)
+    are not the person writing; another user's chat reads as nothing."""
+    chat, quiet, theirs = (
+        await new_chat(user_id),
+        await new_chat(user_id),
+        await new_chat(other_user_id),
+    )
+    await _row(chat, 0, "user", "Draft the newsletter")
+    await _row(chat, 1, "assistant", "An old draft")
+    await _row(chat, 2, "user", "Make it shorter")
+    await _row(chat, 3, "assistant", "Order by December 16.")
+    await _row(chat, 4, "tool", '{"ok": true}')
+    await _row(chat, 5, "user", "Answers came in", held_calls_answered=["c1"])
+    await _row(chat, 6, "assistant", "  ")
+    await _row(chat, 7, "assistant", "We are closed December 24.")
+    await _row(quiet, 0, "user", "Which list?")
+    await _row(theirs, 0, "assistant", "Their draft")
+
+    texts = await expert_task_reads.get_asking_texts(user_id, [chat, quiet, theirs])
+
+    assert texts == {chat: "Order by December 16.\n\nWe are closed December 24."}
+
+
+async def test_what_a_question_is_about_is_read_to_a_bound(user_id):
+    chat = await new_chat(user_id)
+    rows = expert_task_reads.ASKING_TEXT_ROWS
+    for n in range(rows + 3):
+        await _row(chat, n, "assistant", f"Part {n}")
+    await _row(chat, rows + 3, "assistant", "x" * 10_000)
+
+    [text] = (await expert_task_reads.get_asking_texts(user_id, [chat])).values()
+
+    parts = text.split("\n\n")
+    assert len(parts) == rows and parts[0] == "Part 4"
+    assert len(parts[-1]) == expert_task_reads.ASKING_TEXT_ROW_CHARS + 1

@@ -25,6 +25,7 @@ from backend.data.expert_task_models import (
     ExpertTaskEvent,
     ExpertTaskLink,
 )
+from backend.data.expert_task_reads import TaskChat
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.settings import Settings
@@ -67,7 +68,7 @@ async def load_home_feed(
     what else needs the customer. Ideas are read only on a quiet day."""
     reads = await _read_feed(user_id, now, ctx)
     tasks = [*reads.open_tasks, *reads.finished]
-    inputs = await load_inputs(user_id, tasks, reads.people.experts)
+    inputs = await load_inputs(user_id, tasks, reads.people.experts, home=True)
 
     def compose(ideas: list[HomeIdea]) -> HomeFeed:
         return compose_home_feed(
@@ -124,15 +125,20 @@ async def load_detail(
 
 
 async def load_inputs(
-    user_id: str, tasks: Sequence[ExpertTask], experts: dict[str, TaskExpert]
+    user_id: str,
+    tasks: Sequence[ExpertTask],
+    experts: dict[str, TaskExpert],
+    *,
+    home: bool = False,
 ) -> ViewInputs:
-    """Links, chats, why closed ones closed, the messages they started from,
-    waiting approval cards and next runs for *tasks*."""
+    """Links, chats, why closed ones closed, waiting approval cards and next
+    runs for *tasks*; for the chat, the messages they started from; for
+    *home*, what each question with choices is about."""
     links, chats, close_events, start_texts = await asyncio.gather(
         expert_task_reads.list_links_for_tasks([task.id for task in tasks], user_id),
         expert_task_reads.get_task_chats(user_id, [task.session_id for task in tasks]),
         _close_events(user_id, tasks),
-        _start_texts(user_id, tasks),
+        _no_texts() if home else _start_texts(user_id, tasks),
     )
     open_ids = {task.id for task in tasks if task.is_open}
     review_ids = sorted(
@@ -145,8 +151,10 @@ async def load_inputs(
         }
     )
     scheduled = [task for task in tasks if task.status == ExpertTaskStatus.SCHEDULED]
-    reviews, next_runs = await asyncio.gather(
-        _waiting_reviews(user_id, review_ids), _next_runs(user_id, scheduled, links)
+    reviews, next_runs, asking_texts = await asyncio.gather(
+        _waiting_reviews(user_id, review_ids),
+        _next_runs(user_id, scheduled, links),
+        _asking_texts(user_id, chats) if home else _no_texts(),
     )
     return ViewInputs(
         links=links,
@@ -156,6 +164,7 @@ async def load_inputs(
         next_runs=next_runs,
         close_events=close_events,
         start_texts=start_texts,
+        asking_texts=asking_texts,
     )
 
 
@@ -204,6 +213,31 @@ async def _start_texts(user_id: str, tasks: Sequence[ExpertTask]) -> dict[str, s
     except Exception:
         logger.warning(f"Tasks could not load start messages for {_log(user_id)}")
         return {}
+
+
+async def _asking_texts(
+    user_id: str, chats: dict[str, TaskChat]
+) -> dict[str, str] | None:
+    """What each chat asking a question one pick answers wrote when it asked;
+    None when it could not be read, so no card offers a pick blind."""
+    asking = [
+        chat.session_id
+        for chat in chats.values()
+        if chat.question and chat.question_options and not chat.question_allow_multiple
+    ]
+    if not asking:
+        return {}
+    try:
+        return await expert_task_reads.get_asking_texts(user_id, asking)
+    except Exception:
+        logger.warning(
+            f"Tasks could not load what questions are about for {_log(user_id)}"
+        )
+        return None
+
+
+async def _no_texts() -> dict[str, str]:
+    return {}
 
 
 def _log(user_id: str) -> str:

@@ -7,6 +7,7 @@ import pytest
 
 from backend.data.expert_task_models import ExpertTaskResult
 
+from . import card_copy
 from .feed_fixtures import (
     MAX,
     NOW,
@@ -193,6 +194,59 @@ def test_a_question_card_offers_the_options_the_chat_asked_with(allow_multiple):
     assert card.kind == "question" and card.ask == "Which headline?"
     assert card.options == ["Deadlines", "Thank you"]
     assert card.allow_multiple is allow_multiple
+
+
+def _asking(**chat_fields):
+    task = task_row("q", S.NEEDS_YOU, waiting_on="Your answer")
+    chat = chat_row(
+        "chat-q",
+        question="OK to send this to the 12 people on the list?",
+        question_options=["Yes, send it", "No, change it"],
+        **chat_fields,
+    )
+    return task, {"chat-q": chat}
+
+
+def test_a_question_card_shows_what_the_pick_decides():
+    """The choices sit next to what the Expert wrote when it asked (the
+    draft a "Yes, send it" sends), so a pick is never made blind."""
+    task, chats = _asking()
+    draft = "Hi Lena,\n\nThanks for your order. It ships Monday."
+
+    [card] = compose([task], chats=chats, asking_texts={"chat-q": draft}).cards
+
+    assert card.options == ["Yes, send it", "No, change it"]
+    assert card.context == draft
+
+
+def test_a_question_whose_turn_wrote_nothing_offers_its_choices_alone():
+    task, chats = _asking()
+
+    [card] = compose([task], chats=chats).cards
+
+    assert card.options == ["Yes, send it", "No, change it"]
+    assert card.context is None
+
+
+@pytest.mark.parametrize("asking_texts", ["too_long", "unread"])
+def test_a_question_whose_subject_cannot_all_be_shown_is_answered_in_the_chat(
+    asking_texts,
+):
+    """Too long for the card, or not read: a pick on Home would decide
+    something the person cannot see there, so the chat answers it."""
+    task, chats = _asking()
+    too_long = {"chat-q": "x" * (card_copy.ASKING_TEXT_MAX_CHARS + 1)}
+
+    [card] = compose(
+        [task],
+        chats=chats,
+        asking_texts=too_long if asking_texts == "too_long" else None,
+        asking_unread=asking_texts == "unread",
+    ).cards
+
+    assert card.kind == "question"
+    assert card.options == [] and card.allow_multiple is False
+    assert card.context is None
 
 
 def test_an_ask_in_words_offers_no_options():

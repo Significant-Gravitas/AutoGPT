@@ -20,6 +20,10 @@ WHY_NOW: dict[HomeCardKind, str] = {
     "stuck": "Nothing more runs until it's sorted.",
 }
 PAUSE_WHY = "Nothing more runs until you pick it up."
+ASKING_TEXT_MAX_CHARS = 2_000
+"""The most of what the Expert wrote when it asked that a question card
+shows. Past it, the card could not show all a pick decides on, so the
+question is answered in the chat."""
 _PAUSED_FOR: dict[PauseReason, str] = {
     "daily": "I paused to stay within today's budget.",
     "weekly": "I paused to stay within this week's budget.",
@@ -144,3 +148,9 @@ def without_held_bytes(review: PendingHumanReviewModel) -> PendingHumanReviewMod
         return review
     payload = {k: v for k, v in review.payload.items() if k != "content"}
     return review.model_copy(update={"payload": payload})
+
+
+def picks_on_home(written: str | None) -> bool:
+    """Whether a pick on Home may answer a question whose asking turn wrote
+    *written* (None: nothing): the card shows all of it."""
+    return written is None or len(written) <= ASKING_TEXT_MAX_CHARS

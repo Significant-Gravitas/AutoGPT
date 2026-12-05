@@ -532,6 +532,40 @@ async def test_several_questions_park_no_options(
 
 
 @pytest.mark.asyncio
+async def test_a_second_ask_in_the_same_turn_parks_both_without_options(
+    tool: AskQuestionTool, session: ChatSession
+):
+    """The chat's question card joins every ask of the message into one
+    answer, so a pick on Home, which answers one question, must not stand in
+    for both: they are parked together, to be answered in the chat."""
+    db = MagicMock()
+    db.set_session_pending_question = AsyncMock()
+    with patch(
+        "backend.copilot.tools.ask_question.chat_db", MagicMock(return_value=db)
+    ):
+        await tool._execute(
+            user_id=None,
+            session=session,
+            questions=[{"question": "Which list should I use?"}],
+        )
+        await tool._execute(
+            user_id=None,
+            session=session,
+            questions=[
+                {"question": "Send on Monday or Friday?", "options": ["Mon", "Fri"]}
+            ],
+        )
+
+    parked = session.metadata.pending_question
+    assert parked is not None
+    assert parked.text == "Which list should I use?; Send on Monday or Friday?"
+    assert parked.options == [] and parked.allow_multiple is False
+    last = db.set_session_pending_question.await_args
+    assert last.args[2] == parked.text
+    assert last.kwargs == {"options": [], "allow_multiple": False}
+
+
+@pytest.mark.asyncio
 async def test_a_failed_write_never_costs_the_user_the_question(
     tool: AskQuestionTool, session: ChatSession
 ):

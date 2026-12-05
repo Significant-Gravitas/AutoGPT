@@ -61,7 +61,7 @@ def _needs_cards(
     claims = task.waiting_on == QUESTION or not cards
     if chat is not None and question and claims and task.session_id not in asked_in:
         asked_in.add(task.session_id)
-        cards.append(_question_card(task, view, chat))
+        cards.append(_question_card(task, view, chat, inputs.asking_texts))
     elif not cards and task.waiting_on == SIGN_IN:
         cards.append(_card("setup", view, card_copy.SETUP_ASK, _waiting_since(task)))
     elif not cards and (pause := card_copy.pause_ask(task.waiting_on)):
@@ -73,18 +73,29 @@ def _needs_cards(
     return cards
 
 
-def _question_card(task: ExpertTask, view: TaskView, chat: TaskChat) -> HomeTaskCard:
-    """The chat's own question, with the choices it offered."""
+def _question_card(
+    task: ExpertTask,
+    view: TaskView,
+    chat: TaskChat,
+    asking_texts: dict[str, str] | None,
+) -> HomeTaskCard:
+    """The chat's own question, with the choices it offered and what the
+    Expert wrote when it asked: a pick decides on that, so a card that
+    cannot show all of it (too long, or not read) offers no choices."""
     card = _card(
         "question",
         view,
         chat.question or "",
         chat.question_asked_at or _waiting_since(task),
     )
+    written = (asking_texts or {}).get(task.session_id)
+    if asking_texts is None or not card_copy.picks_on_home(written):
+        return card
     return card.model_copy(
         update={
             "options": chat.question_options,
             "allow_multiple": chat.question_allow_multiple,
+            "context": written if chat.question_options else None,
         }
     )
 

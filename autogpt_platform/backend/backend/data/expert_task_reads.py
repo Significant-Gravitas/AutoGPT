@@ -14,6 +14,8 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.copilot.model import PendingQuestion
+from backend.data.db import query_raw_with_schema
+from backend.data.expert_task_email_sql import PERSON_WROTE
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskEvent,
@@ -21,6 +23,30 @@ from backend.data.expert_task_models import (
 )
 
 CLOSE_EVENT_KINDS = ("cancelled", "reassigned")
+ASKING_TEXT_ROWS = 12
+"""The Expert's newest rows read for what a question is about."""
+ASKING_TEXT_ROW_CHARS = 4_000
+"""Each row read up to this many characters: past it, a card that shows it
+cannot show all of it anyway."""
+# The text the Expert wrote since the person last wrote in each chat: the
+# turn that asked the chat's question (a question stays open until the
+# person writes). $1 chats, $2 user, $3 characters per row, $4 rows.
+_ASKING_TEXTS = f"""
+SELECT s.id AS session_id, a.content
+FROM {{schema_prefix}}"ChatSession" s
+CROSS JOIN LATERAL (
+  SELECT left(r.content, $3::int) AS content, r.sequence
+  FROM {{schema_prefix}}"ChatMessage" r
+  WHERE r."sessionId" = s.id AND r.role = 'assistant'
+    AND coalesce(r.content, '') ~ '[^[:space:]]'
+    AND r.sequence > coalesce((
+      SELECT max(m.sequence) FROM {{schema_prefix}}"ChatMessage" m
+      WHERE m."sessionId" = s.id AND {PERSON_WROTE}), -1)
+  ORDER BY r.sequence DESC
+  LIMIT $4::int
+) a
+WHERE s.id = ANY($1::text[]) AND s."userId" = $2
+ORDER BY s.id, a.sequence"""
 
 
 class TaskChat(BaseModel):
@@ -104,6 +130,27 @@ async def get_start_texts(user_id: str, message_ids: Sequence[str]) -> dict[str,
         }
     )
     return {row.id: row.content or "" for row in rows}
+
+
+async def get_asking_texts(user_id: str, session_ids: Sequence[str]) -> dict[str, str]:
+    """What the Expert wrote in each of the user's chats among *session_ids*
+    since the person last wrote there, oldest first, blank-line separated,
+    keyed by session id; chats where it wrote nothing are absent. Each row
+    is cut past ``ASKING_TEXT_ROW_CHARS``, and only the newest
+    ``ASKING_TEXT_ROWS`` are read."""
+    if not session_ids:
+        return {}
+    rows = await query_raw_with_schema(
+        _ASKING_TEXTS,
+        sorted(set(session_ids)),
+        user_id,
+        ASKING_TEXT_ROW_CHARS + 1,
+        ASKING_TEXT_ROWS,
+    )
+    texts: defaultdict[str, list[str]] = defaultdict(list)
+    for row in rows:
+        texts[row["session_id"]].append(str(row["content"]).strip())
+    return {session_id: "\n\n".join(parts) for session_id, parts in texts.items()}
 
 
 async def list_waiting_tasks(user_id: str, *, limit: int = 500) -> list[ExpertTask]:

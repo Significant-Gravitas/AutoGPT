@@ -62,6 +62,10 @@ class ViewInputs(BaseModel):
     """A cancelled task's ``cancelled`` and ``reassigned`` events, by task id."""
     start_texts: dict[str, str] = Field(default_factory=dict)
     """The saved text of the messages tasks started from, by message id."""
+    asking_texts: dict[str, str] | None = Field(default_factory=dict)
+    """What a chat whose question one pick answers wrote when it asked, by
+    session id; absent when it wrote nothing; None when it could not be read
+    (Home only)."""
 
 
 def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:

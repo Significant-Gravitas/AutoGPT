@@ -1167,6 +1167,26 @@ async def clear_session_pending_question(session_id: str, user_id: str) -> None:
     )
 
 
+async def clear_answered_pending_question(
+    session_id: str, user_id: str, asked_at: datetime
+) -> None:
+    """Drop the pending question only while it is the one asked at
+    *asked_at*: an answer sent from outside the chat closes the question it
+    answered, never one the chat asked since."""
+    await db.execute_raw_with_schema(
+        'UPDATE {schema_prefix}"ChatSession" SET "metadata" = '
+        "\"metadata\" - 'pending_question' "
+        'WHERE "id" = $1 AND "userId" = $2 '
+        "AND \"metadata\"->'pending_question'->>'asked_at' ~ "
+        "'^[0-9]+-[0-9]+-[0-9]+[T ][0-9]+:[0-9]+' "
+        "AND (\"metadata\"->'pending_question'->>'asked_at')::timestamptz "
+        "= $3::timestamptz",
+        session_id,
+        user_id,
+        asked_at.isoformat(),
+    )
+
+
 #  The columns the grouped sidebar read and the pending-question read select
 #  (they read through subqueries, not straight from the table) = every field
 #  ``ChatSessionInfo.from_db`` reads

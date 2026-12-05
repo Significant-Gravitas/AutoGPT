@@ -150,6 +150,12 @@ class HomeTaskCard(BaseModel):
     allow_multiple: bool = Field(
         default=False, description="Several of `options` may be picked."
     )
+    context: str | None = Field(
+        default=None,
+        description="For a question with `options`: what the Expert wrote in "
+        "the turn that asked it (the draft a pick decides on), in full; null "
+        "when it wrote nothing.",
+    )
 
 
 class TeamMemberState(BaseModel):

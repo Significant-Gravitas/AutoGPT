@@ -4,9 +4,11 @@ The pick goes to the task's chat as the person's message, in the same words
 the chat's own question card sends (``buildAnswersMessage`` in the frontend's
 ``QuestionDock/helpers.ts``, which ``experts/onboarding.py`` also reads), and
 the same way the chat API admits a message (``send_to_chat``). Only one
-question with choices, one pick, can be answered here; anything else is
-answered in the chat. A question the chat answered or asked again since the
-card was read takes no answer from Home: it was answered elsewhere.
+question with choices, one pick, can be answered here, and only when its
+card shows all the Expert wrote when it asked; anything else is answered in
+the chat. A question the chat answered or asked again since the
+card was read takes no answer from Home: it was answered elsewhere. A
+question answered from Home is closed once the answer is sent.
 """
 
 import uuid
@@ -15,9 +17,11 @@ from datetime import datetime
 from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 
+from backend.copilot import db as chat_db
 from backend.data import expert_task_reads
 from backend.data.expert_task_models import ExpertTask
 
+from . import card_copy
 from .actions import own_task
 from .chat_send import send_to_chat
 
@@ -53,6 +57,9 @@ async def answer_question(
         raise HTTPException(status_code=409, detail=ANSWERED)
     if not chat.question_options or chat.question_allow_multiple:
         raise HTTPException(status_code=409, detail=IN_THE_CHAT)
+    written = await expert_task_reads.get_asking_texts(user_id, [task.session_id])
+    if not card_copy.picks_on_home(written.get(task.session_id)):
+        raise HTTPException(status_code=409, detail=IN_THE_CHAT)
     if option not in chat.question_options:
         raise HTTPException(status_code=422, detail="That is not one of the choices.")
     await send_to_chat(
@@ -67,15 +74,21 @@ async def answer_question(
         ),
         ctx=ctx,
     )
+    # The answer may wait a while for its turn (the turn queue, or a turn
+    # running in the chat), and only the turn clears the question: closed
+    # now, Home stops offering it and a second pick is turned away.
+    await chat_db.clear_answered_pending_question(
+        task.session_id, user_id, chat.question_asked_at
+    )
     return task
+
+
+def answer_message(question: str, option: str) -> str:
+    """The answer as the chat's question card sends it."""
+    return f"**Here are my answers:**\n\n> {question}\n\n{option}\n\nPlease proceed."
 
 
 def _to_ms(moment: datetime) -> datetime:
     """*moment* to the millisecond: a browser holds a time no finer, and the
     question's time comes back from it."""
     return moment.replace(microsecond=moment.microsecond // 1000 * 1000)
-
-
-def answer_message(question: str, option: str) -> str:
-    """The answer as the chat's question card sends it."""
-    return f"**Here are my answers:**\n\n> {question}\n\n{option}\n\nPlease proceed."

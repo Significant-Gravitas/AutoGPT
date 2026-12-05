@@ -31316,6 +31316,11 @@
             "title": "Allow Multiple",
             "description": "Several of `options` may be picked.",
             "default": false
+          },
+          "context": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Context",
+            "description": "For a question with `options`: what the Expert wrote in the turn that asked it (the draft a pick decides on), in full; null when it wrote nothing."
           }
         },
         "type": "object",
@@ -34961,30 +34966,6 @@
         "title": "PendingInstallInfo",
         "description": "The caller added the bot to a server but hasn't linked an account yet.\n\n``open_bot_url`` deep-links into the bot's chat on the platform, where the\nnext step (the bot's Link Account prompt) is waiting."
       },
-      "PendingQuestion": {
-        "properties": {
-          "text": { "type": "string", "title": "Text" },
-          "asked_at": {
-            "type": "string",
-            "format": "date-time",
-            "title": "Asked At"
-          },
-          "options": {
-            "items": { "type": "string" },
-            "type": "array",
-            "title": "Options"
-          },
-          "allow_multiple": {
-            "type": "boolean",
-            "title": "Allow Multiple",
-            "default": false
-          }
-        },
-        "type": "object",
-        "required": ["text", "asked_at"],
-        "title": "PendingQuestion",
-        "description": "The last unanswered question a session asked the user."
-      },
       "PhaseUsage": {
         "properties": {
           "phase": {
@@ -36184,7 +36165,7 @@
           },
           "pending_question": {
             "anyOf": [
-              { "$ref": "#/components/schemas/PendingQuestion" },
+              { "$ref": "#/components/schemas/PublicPendingQuestion" },
               { "type": "null" }
             ]
           }
@@ -36371,6 +36352,20 @@
         "type": "object",
         "required": ["kind", "machine_id", "allowed_root", "revision"],
         "title": "PublicLocalExecutionTargetMetadata"
+      },
+      "PublicPendingQuestion": {
+        "properties": {
+          "text": { "type": "string", "title": "Text" },
+          "asked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Asked At"
+          }
+        },
+        "type": "object",
+        "required": ["text", "asked_at"],
+        "title": "PublicPendingQuestion",
+        "description": "The last unanswered question a session asked the user, as the chat\nsession response sends it."
       },
       "PushSubscribeRequest": {
         "properties": {

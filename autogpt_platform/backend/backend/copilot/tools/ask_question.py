@@ -127,7 +127,8 @@ async def _mark_pending(
 ) -> None:
     """Park the question on the session so Home can surface it, with its
     options when it is one question with choices (one pick on Home cannot
-    answer several questions).
+    answer several questions, nor a question asked after another that is
+    still open).
 
     Best-effort: a failure here costs the user a "Needs You" row, and must
     never cost them the answer they were about to be asked for.
@@ -136,6 +137,13 @@ async def _mark_pending(
     only = questions[0] if len(questions) == 1 else None
     options = list(only.options) if only else []
     allow_multiple = bool(options) and only is not None and only.allow_multiple
+    earlier = session.metadata.pending_question
+    if earlier is not None:
+        # Asked again before the user answered (in this turn, or a turn the
+        # user did not start): the chat's card answers every ask together,
+        # so they are parked together, with no choices one pick could take.
+        text = f"{earlier.text}; {text}"
+        options, allow_multiple = [], False
     session.metadata.pending_question = PendingQuestion(
         text=text, asked_at=asked_at, options=options, allow_multiple=allow_multiple
     )
