@@ -176,18 +176,4 @@ describe("stop tracking and track again", () => {
     expect(card.dataset.status).toBe("working");
     expect(within(card).queryByText("Stopped tracking")).toBeNull();
   });
-
-  test("a stuck task's button says it asks the Expert to try again", async () => {
-    const stuck = { status: "STUCK", live_status: "STUCK" } as const;
-    serveChat({
-      tasks: chatTasks([
-        taskView({ ...stuck, waiting_on: "9 sent, 1 failed." }),
-      ]),
-    });
-    renderChat(ROWS);
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Ask Max to try again" }),
-    );
-    expect(chatActions.onSend).toHaveBeenCalledWith("Please try that again.");
-  });
 });

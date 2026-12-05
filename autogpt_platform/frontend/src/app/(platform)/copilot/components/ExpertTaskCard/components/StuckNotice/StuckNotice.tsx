@@ -8,7 +8,7 @@ import {
 
 interface Props {
   reason?: string | null;
-  /** Who is asked to try again: the button sends them a message. */
+  /** Who is asked to try again: the button has them pick the task back up. */
   expertName: string;
   onRetry?: () => void;
 }

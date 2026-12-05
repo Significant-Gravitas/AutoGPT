@@ -1,4 +1,7 @@
-import { postV2ContinueSession } from "@/app/api/__generated__/endpoints/chat/chat";
+import {
+  continueTask,
+  continueText,
+} from "@/app/(platform)/copilot/components/ChatTasks/continueTask";
 import {
   answerNextStep,
   answerTaskQuestion,
@@ -16,7 +19,6 @@ import {
   nextStepFailure,
   partsAnsweredElsewhere,
   questionFailure,
-  retryFailure,
 } from "./answerHelpers";
 import { viewIdOf } from "./helpers";
 
@@ -137,14 +139,11 @@ export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
   function retry(card: HomeTaskCard) {
     const name = toExpertView(card.expert).name;
     return sending(card, async () => {
-      try {
-        await postV2ContinueSession(card.task.session_id, null);
-        return landed();
-      } catch (error) {
-        const failure = retryFailure(error, name);
-        if (failure.busy) return landed(failure.message);
-        return { kind: "failed", message: failure.message };
-      }
+      const outcome = await continueTask(card.task.session_id);
+      if (outcome === "started") return landed();
+      const message = continueText(outcome, name, "home");
+      if (outcome === "busy") return landed(message);
+      return { kind: "failed", message };
     });
   }
 

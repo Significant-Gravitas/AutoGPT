@@ -5,11 +5,13 @@ import {
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { useContext } from "react";
 import { CopilotChatActionsContext } from "../CopilotChatActionsProvider/useCopilotChatActions";
+import { toast } from "@/components/molecules/Toast/use-toast";
 import { actionErrorText, attempt } from "./actionErrors";
+import { continueTask, continueText } from "./continueTask";
 import { useSettleTasks } from "./useSettleTasks";
 
 /** What a person does with where a task ended: take up the next step it
- *  offers, let Home know its result was seen, or ask the Expert to try a
+ *  offers, let Home know its result was seen, or have the Expert try a
  *  stuck step again. */
 export function useTaskResultActions() {
   const chat = useContext(CopilotChatActionsContext);
@@ -31,6 +33,25 @@ export function useTaskResultActions() {
     return answer !== null;
   }
 
+  // Picks the stuck task back up, as Home's "Try that step again" does: a
+  // chat already working counts as on its way.
+  async function retry(view: TaskView) {
+    const name = view.expert?.name || "Otto";
+    const outcome = await continueTask(view.session_id);
+    if (outcome !== "started" && outcome !== "busy") {
+      toast({
+        title: "Couldn't start again",
+        description: continueText(outcome, name, "chat"),
+        variant: "destructive",
+      });
+      return;
+    }
+    if (outcome === "busy")
+      toast({ title: continueText(outcome, name, "chat") });
+    chat?.onBackendTurn?.();
+    settle(view.id);
+  }
+
   function markSeen(view: TaskView) {
     // Seen only keeps Home tidy; the card shows the result either way.
     seen.mutate({ taskId: view.id }, { onSuccess: () => settle(null) });
@@ -39,8 +60,7 @@ export function useTaskResultActions() {
   return {
     answerNextStep,
     markSeen,
-    // Sends "Please try that again." to the Expert, as the person.
-    retry: chat ? () => chat.onSend("Please try that again.") : undefined,
+    retry,
     isAnsweringNextStep: nextStep.isPending,
   };
 }

@@ -93,26 +93,3 @@ export function questionFailure(error: unknown) {
   }
   return { answered: false, message: ANSWER_FAILED };
 }
-
-/** What a failed "try again" says, and whether the chat is in fact already
- *  working (a turn was running), which counts as on its way. */
-export function retryFailure(error: unknown, name: string) {
-  const status = statusOf(error);
-  const detail = detailOf(error);
-  if (status === 409 && detail === "turn_in_progress") {
-    return { busy: true, message: `${name} is already working on it.` };
-  }
-  if (status === 409) {
-    return {
-      busy: false,
-      message: "This chat can't pick up from here. Open it to carry on.",
-    };
-  }
-  if (status === 402 || status === 429) {
-    return { busy: false, message: USAGE_LIMIT };
-  }
-  return {
-    busy: false,
-    message: `${name} couldn't start again. Open the chat to see why.`,
-  };
-}
