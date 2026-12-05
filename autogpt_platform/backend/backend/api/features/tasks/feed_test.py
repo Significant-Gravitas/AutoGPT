@@ -6,6 +6,7 @@ from datetime import timedelta
 import pytest
 
 from backend.data.expert_task_models import ExpertTaskResult
+from backend.data.expert_task_reads import AskingText
 
 from . import card_copy
 from .feed_fixtures import (
@@ -213,7 +214,9 @@ def test_a_question_card_shows_what_the_pick_decides():
     task, chats = _asking()
     draft = "Hi Lena,\n\nThanks for your order. It ships Monday."
 
-    [card] = compose([task], chats=chats, asking_texts={"chat-q": draft}).cards
+    [card] = compose(
+        [task], chats=chats, asking_texts={"chat-q": AskingText(text=draft)}
+    ).cards
 
     assert card.options == ["Yes, send it", "No, change it"]
     assert card.context == draft
@@ -228,19 +231,26 @@ def test_a_question_whose_turn_wrote_nothing_offers_its_choices_alone():
     assert card.context is None
 
 
-@pytest.mark.parametrize("asking_texts", ["too_long", "unread"])
+_NOT_ALL_SHOWN = {
+    "too_long": AskingText(text="x" * (card_copy.ASKING_TEXT_MAX_CHARS + 1)),
+    "not_whole": AskingText(text="Checked contact 13.", whole=False),
+}
+
+
+@pytest.mark.parametrize("asking_texts", ["too_long", "not_whole", "unread"])
 def test_a_question_whose_subject_cannot_all_be_shown_is_answered_in_the_chat(
     asking_texts,
 ):
-    """Too long for the card, or not read: a pick on Home would decide
-    something the person cannot see there, so the chat answers it."""
+    """Too long for the card, more than was read (short as what is left
+    may be), or not read: a pick on Home would decide something the person
+    cannot see there, so the chat answers it."""
     task, chats = _asking()
-    too_long = {"chat-q": "x" * (card_copy.ASKING_TEXT_MAX_CHARS + 1)}
+    written = _NOT_ALL_SHOWN.get(asking_texts)
 
     [card] = compose(
         [task],
         chats=chats,
-        asking_texts=too_long if asking_texts == "too_long" else None,
+        asking_texts={"chat-q": written} if written else None,
         asking_unread=asking_texts == "unread",
     ).cards
 

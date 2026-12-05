@@ -24,7 +24,7 @@ from backend.data.expert_task_models import (
     ExpertTaskLink,
     ExpertTaskResult,
 )
-from backend.data.expert_task_reads import TaskChat
+from backend.data.expert_task_reads import AskingText, TaskChat
 
 from .models import (
     ApprovalLinkView,
@@ -62,7 +62,7 @@ class ViewInputs(BaseModel):
     """A cancelled task's ``cancelled`` and ``reassigned`` events, by task id."""
     start_texts: dict[str, str] = Field(default_factory=dict)
     """The saved text of the messages tasks started from, by message id."""
-    asking_texts: dict[str, str] | None = Field(default_factory=dict)
+    asking_texts: dict[str, AskingText] | None = Field(default_factory=dict)
     """What a chat whose question one pick answers wrote when it asked, by
     session id; absent when it wrote nothing; None when it could not be read
     (Home only)."""

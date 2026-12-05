@@ -23,6 +23,7 @@ from backend.data.expert_task_models import (
     ExpertTaskEventDraft,
     ExpertTaskLinkDraft,
 )
+from backend.data.expert_task_reads import AskingText
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -246,18 +247,49 @@ async def test_what_a_question_is_about_is_what_was_written_since_the_person_wro
 
     texts = await expert_task_reads.get_asking_texts(user_id, [chat, quiet, theirs])
 
-    assert texts == {chat: "Order by December 16.\n\nWe are closed December 24."}
+    assert texts == {
+        chat: AskingText(
+            text="Order by December 16.\n\nWe are closed December 24.", whole=True
+        )
+    }
 
 
-async def test_what_a_question_is_about_is_read_to_a_bound(user_id):
+async def test_what_a_question_is_about_reads_all_its_rows_up_to_the_bound(user_id):
     chat = await new_chat(user_id)
     rows = expert_task_reads.ASKING_TEXT_ROWS
-    for n in range(rows + 3):
+    for n in range(rows):
         await _row(chat, n, "assistant", f"Part {n}")
-    await _row(chat, rows + 3, "assistant", "x" * 10_000)
 
     [text] = (await expert_task_reads.get_asking_texts(user_id, [chat])).values()
 
-    parts = text.split("\n\n")
-    assert len(parts) == rows and parts[0] == "Part 4"
-    assert len(parts[-1]) == expert_task_reads.ASKING_TEXT_ROW_CHARS + 1
+    assert text.whole is True
+    assert text.text.split("\n\n") == [f"Part {n}" for n in range(rows)]
+
+
+async def test_a_draft_written_before_more_rows_than_are_read_is_not_whole(user_id):
+    """A turn that writes the draft and then a short line between each of
+    many tool calls (each one a row of its own): the newest rows miss the
+    draft, so the text says it is not all that was written."""
+    chat = await new_chat(user_id)
+    await _row(chat, 0, "user", "Write the follow-up email")
+    await _row(chat, 1, "assistant", "Here is the draft. Use code THANKS20.")
+    rows = expert_task_reads.ASKING_TEXT_ROWS
+    for n in range(rows + 1):
+        await _row(chat, 2 + 2 * n, "tool", '{"ok": true}')
+        await _row(chat, 3 + 2 * n, "assistant", f"Checked contact {n}.")
+
+    [text] = (await expert_task_reads.get_asking_texts(user_id, [chat])).values()
+
+    assert text.whole is False
+    parts = text.text.split("\n\n")
+    assert len(parts) == rows and parts[0] == "Checked contact 1."
+
+
+async def test_a_row_longer_than_is_read_is_cut_and_not_whole(user_id):
+    chat = await new_chat(user_id)
+    await _row(chat, 0, "assistant", "x" * 10_000)
+
+    [text] = (await expert_task_reads.get_asking_texts(user_id, [chat])).values()
+
+    assert text.whole is False
+    assert len(text.text) == expert_task_reads.ASKING_TEXT_ROW_CHARS

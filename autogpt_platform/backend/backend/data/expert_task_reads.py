@@ -24,10 +24,11 @@ from backend.data.expert_task_models import (
 
 CLOSE_EVENT_KINDS = ("cancelled", "reassigned")
 ASKING_TEXT_ROWS = 12
-"""The Expert's newest rows read for what a question is about."""
+"""The Expert's newest rows read for what a question is about. One more is
+read to tell whether it wrote more than that."""
 ASKING_TEXT_ROW_CHARS = 4_000
 """Each row read up to this many characters: past it, a card that shows it
-cannot show all of it anyway."""
+cannot show all of it anyway. One more is read to tell whether it was cut."""
 # The text the Expert wrote since the person last wrote in each chat: the
 # turn that asked the chat's question (a question stays open until the
 # person writes). $1 chats, $2 user, $3 characters per row, $4 rows.
@@ -47,6 +48,16 @@ CROSS JOIN LATERAL (
 ) a
 WHERE s.id = ANY($1::text[]) AND s."userId" = $2
 ORDER BY s.id, a.sequence"""
+
+
+class AskingText(BaseModel):
+    """What the Expert wrote in a chat since the person last wrote there."""
+
+    text: str
+    whole: bool = True
+    """False when it wrote more than was read: rows older than the newest
+    ``ASKING_TEXT_ROWS``, or the end of a row past ``ASKING_TEXT_ROW_CHARS``,
+    are missing from ``text``."""
 
 
 class TaskChat(BaseModel):
@@ -132,12 +143,15 @@ async def get_start_texts(user_id: str, message_ids: Sequence[str]) -> dict[str,
     return {row.id: row.content or "" for row in rows}
 
 
-async def get_asking_texts(user_id: str, session_ids: Sequence[str]) -> dict[str, str]:
+async def get_asking_texts(
+    user_id: str, session_ids: Sequence[str]
+) -> dict[str, AskingText]:
     """What the Expert wrote in each of the user's chats among *session_ids*
     since the person last wrote there, oldest first, blank-line separated,
     keyed by session id; chats where it wrote nothing are absent. Each row
     is cut past ``ASKING_TEXT_ROW_CHARS``, and only the newest
-    ``ASKING_TEXT_ROWS`` are read."""
+    ``ASKING_TEXT_ROWS`` are read; a text missing some of what was written
+    is not ``whole``."""
     if not session_ids:
         return {}
     rows = await query_raw_with_schema(
@@ -145,12 +159,12 @@ async def get_asking_texts(user_id: str, session_ids: Sequence[str]) -> dict[str
         sorted(set(session_ids)),
         user_id,
         ASKING_TEXT_ROW_CHARS + 1,
-        ASKING_TEXT_ROWS,
+        ASKING_TEXT_ROWS + 1,
     )
-    texts: defaultdict[str, list[str]] = defaultdict(list)
+    contents: defaultdict[str, list[str]] = defaultdict(list)
     for row in rows:
-        texts[row["session_id"]].append(str(row["content"]).strip())
-    return {session_id: "\n\n".join(parts) for session_id, parts in texts.items()}
+        contents[row["session_id"]].append(str(row["content"]))
+    return {session_id: _asking_text(parts) for session_id, parts in contents.items()}
 
 
 async def list_waiting_tasks(user_id: str, *, limit: int = 500) -> list[ExpertTask]:
@@ -186,6 +200,18 @@ async def count_finished_tasks(user_id: str, since: datetime) -> int:
             "finishedAt": {"gte": since},
         }
     )
+
+
+def _asking_text(contents: list[str]) -> AskingText:
+    """The rows read, oldest first, as one text: the oldest dropped when one
+    more than ``ASKING_TEXT_ROWS`` was read, each cut to
+    ``ASKING_TEXT_ROW_CHARS``."""
+    kept = contents[-ASKING_TEXT_ROWS:]
+    whole = len(kept) == len(contents) and all(
+        len(content) <= ASKING_TEXT_ROW_CHARS for content in kept
+    )
+    text = "\n\n".join(content[:ASKING_TEXT_ROW_CHARS].strip() for content in kept)
+    return AskingText(text=text, whole=whole)
 
 
 def _task_chat(row: prisma.models.ChatSession) -> TaskChat:

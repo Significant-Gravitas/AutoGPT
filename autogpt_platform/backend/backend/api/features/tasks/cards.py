@@ -19,7 +19,7 @@ from prisma.enums import ExpertTaskStatus
 from backend.copilot.tasks.approvals import approval_group_key
 from backend.copilot.tasks.level1 import QUESTION, SIGN_IN
 from backend.data.expert_task_models import ExpertTask
-from backend.data.expert_task_reads import TaskChat
+from backend.data.expert_task_reads import AskingText, TaskChat
 
 from . import card_copy
 from .models import ApprovalPart, HomeCardKind, HomeTaskCard, TaskView
@@ -77,11 +77,12 @@ def _question_card(
     task: ExpertTask,
     view: TaskView,
     chat: TaskChat,
-    asking_texts: dict[str, str] | None,
+    asking_texts: dict[str, AskingText] | None,
 ) -> HomeTaskCard:
     """The chat's own question, with the choices it offered and what the
     Expert wrote when it asked: a pick decides on that, so a card that
-    cannot show all of it (too long, or not read) offers no choices."""
+    cannot show all of it (too long, more than was read, or not read)
+    offers no choices."""
     card = _card(
         "question",
         view,
@@ -95,7 +96,7 @@ def _question_card(
         update={
             "options": chat.question_options,
             "allow_multiple": chat.question_allow_multiple,
-            "context": written if chat.question_options else None,
+            "context": written.text if written and chat.question_options else None,
         }
     )
 

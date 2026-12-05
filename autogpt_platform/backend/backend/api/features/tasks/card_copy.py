@@ -9,6 +9,7 @@ from backend.copilot.tasks.level1 import PAUSED, QUESTION
 from backend.copilot.tasks.words import fallback_result
 from backend.copilot.turn_pause import PauseReason, TurnPause
 from backend.data.expert_task_models import ExpertTask
+from backend.data.expert_task_reads import AskingText
 
 from .models import ApprovalPart, HomeCardKind, TaskView
 
@@ -150,7 +151,10 @@ def without_held_bytes(review: PendingHumanReviewModel) -> PendingHumanReviewMod
     return review.model_copy(update={"payload": payload})
 
 
-def picks_on_home(written: str | None) -> bool:
+def picks_on_home(written: AskingText | None) -> bool:
     """Whether a pick on Home may answer a question whose asking turn wrote
-    *written* (None: nothing): the card shows all of it."""
-    return written is None or len(written) <= ASKING_TEXT_MAX_CHARS
+    *written* (None: nothing): the card shows all of it, so all of it was
+    read and it is short enough to show."""
+    if written is None:
+        return True
+    return written.whole and len(written.text) <= ASKING_TEXT_MAX_CHARS

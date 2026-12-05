@@ -11,7 +11,7 @@ from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskLink,
 )
-from backend.data.expert_task_reads import TaskChat
+from backend.data.expert_task_reads import AskingText, TaskChat
 
 from .feed import compose_home_feed
 from .models import HomeFeed, HomeIdea, TaskExpert
@@ -122,7 +122,7 @@ def compose(
     chats: dict[str, TaskChat] | None = None,
     ideas: Sequence[HomeIdea] = (),
     experts: dict[str, TaskExpert] | None = None,
-    asking_texts: dict[str, str] | None = None,
+    asking_texts: dict[str, AskingText] | None = None,
     asking_unread: bool = False,
 ) -> HomeFeed:
     chats = chats or {}

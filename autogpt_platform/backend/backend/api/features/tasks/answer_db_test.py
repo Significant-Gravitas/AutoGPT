@@ -11,6 +11,7 @@ from prisma.enums import ExpertTaskStatus
 from prisma.models import ChatMessage, ChatSession
 
 from backend.copilot import db as chat_db
+from backend.data import expert_task_reads
 from backend.data.expert_task_fixtures import new_chat, new_task, task_draft
 
 from . import answer, card_copy
@@ -195,21 +196,36 @@ async def test_a_question_one_pick_cannot_answer_stays_for_the_chat(
     send.assert_not_awaited()
 
 
+def _one_long_row() -> list[tuple[str, str]]:
+    return [("assistant", "x" * (card_copy.ASKING_TEXT_MAX_CHARS + 1))]
+
+
+def _draft_then_many_short_rows() -> list[tuple[str, str]]:
+    """A turn that writes the draft, then a line between each of many tool
+    calls: each line after a tool result is a row of its own."""
+    rows = [("assistant", "Here is the draft. Use code THANKS20 at checkout.")]
+    for n in range(expert_task_reads.ASKING_TEXT_ROWS + 1):
+        rows += [("tool", '{"ok": true}'), ("assistant", f"Checked contact {n}.")]
+    return rows
+
+
+@pytest.mark.parametrize(
+    "written",
+    [_one_long_row, _draft_then_many_short_rows],
+    ids=["too_long", "more_rows_than_read"],
+)
 async def test_a_question_about_more_than_home_can_show_is_answered_in_the_chat(
-    user_id, client_for, tasks_on, mocker
+    user_id, client_for, tasks_on, mocker, written
 ):
     """The card offers no choices when what the Expert wrote when it asked
-    is too long to show; a pick sent anyway, from a card read before, is
-    turned away the same way."""
+    is too long to show, or more than was read (the draft first, then many
+    short lines): a pick sent anyway, from a card read before, is turned
+    away the same way."""
     chat, task_id = await _asking(user_id)
-    await ChatMessage.prisma().create(
-        data={
-            "sessionId": chat,
-            "role": "assistant",
-            "content": "x" * (card_copy.ASKING_TEXT_MAX_CHARS + 1),
-            "sequence": 1,
-        }
-    )
+    for n, (role, content) in enumerate(written(), start=1):
+        await ChatMessage.prisma().create(
+            data={"sessionId": chat, "role": role, "content": content, "sequence": n}
+        )
     send = mocker.patch.object(answer, "send_to_chat", new=AsyncMock())
 
     async with client_for(user_id) as client:

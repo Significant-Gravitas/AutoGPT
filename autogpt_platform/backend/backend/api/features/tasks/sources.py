@@ -25,7 +25,7 @@ from backend.data.expert_task_models import (
     ExpertTaskEvent,
     ExpertTaskLink,
 )
-from backend.data.expert_task_reads import TaskChat
+from backend.data.expert_task_reads import AskingText, TaskChat
 from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.settings import Settings
@@ -154,7 +154,7 @@ async def load_inputs(
     reviews, next_runs, asking_texts = await asyncio.gather(
         _waiting_reviews(user_id, review_ids),
         _next_runs(user_id, scheduled, links),
-        _asking_texts(user_id, chats) if home else _no_texts(),
+        _asking_texts(user_id, chats) if home else _not_asking(),
     )
     return ViewInputs(
         links=links,
@@ -217,7 +217,7 @@ async def _start_texts(user_id: str, tasks: Sequence[ExpertTask]) -> dict[str, s
 
 async def _asking_texts(
     user_id: str, chats: dict[str, TaskChat]
-) -> dict[str, str] | None:
+) -> dict[str, AskingText] | None:
     """What each chat asking a question one pick answers wrote when it asked;
     None when it could not be read, so no card offers a pick blind."""
     asking = [
@@ -237,6 +237,10 @@ async def _asking_texts(
 
 
 async def _no_texts() -> dict[str, str]:
+    return {}
+
+
+async def _not_asking() -> dict[str, AskingText]:
     return {}
 
 
