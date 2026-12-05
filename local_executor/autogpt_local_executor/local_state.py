@@ -154,16 +154,24 @@ def own_folder() -> Path:
 
 def name_of_a_start(config: ShimConfig, arguments: Sequence[str]) -> str:
     """A name for one start of the daemon: the AutoGPT it connects to and
-    signs in at, the arguments it is started with, and the program's
-    version.
+    signs in at, every setting it was given, the arguments it is started
+    with, and the program's version.
 
     The daemon says it of its own start (DaemonState.started_as). `connect`
     makes it for the start it would have the service manager make, and
     takes what runs for that start only where the daemon says the same: a
-    daemon that connects to another AutoGPT (a config file that was changed
-    under it), one started from an entry that has changed since, and one of
-    an earlier version each say another name. The entry's file can't tell:
-    it says what would be started, not what was.
+    daemon that connects to another AutoGPT, or runs with another setting
+    (a config file that was changed under it: the name this computer has
+    in AutoGPT, say), one started from an entry that has changed since,
+    and one of an earlier version each say another name. The entry's file
+    can't tell: it says what would be started, not what was.
+
+    The settings are the ones `config` was given, by its file, its
+    environment and its options, and not the ones it left at their
+    defaults: a default is worked out by each process for itself (the
+    folder a start is made in is part of one), and the daemon and
+    `connect` are two. For the same reason this is asked before a start
+    gives itself a setting (the computer's ID, daemon.resolve_machine_id).
 
     A name and not the things themselves: the arguments can hold a folder,
     and the state file holds none."""
@@ -172,10 +180,25 @@ def name_of_a_start(config: ShimConfig, arguments: Sequence[str]) -> str:
 
     start = [
         asdict(CredentialScope.from_config(config)),
+        config.model_dump(mode="json", exclude_unset=True),
         list(arguments),
         packaged.version_line(__version__),
     ]
     told = json.dumps(start, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(told.encode()).hexdigest()[:16]
+
+
+def name_of_a_sign_in(config: ShimConfig) -> str:
+    """A name for the sign-in a daemon with these settings uses: the
+    AutoGPT it connects to and the pages it signs in at, which is what a
+    stored sign-in is kept under (auth.CredentialScope).
+
+    A daemon's state is kept for each address it connects to (folder), and
+    one address can be signed in to through more than one set of pages. So
+    "connected", read from that folder, is not yet "with the sign-in this
+    run would use": `connect` takes it for that only where the daemon says
+    this name."""
+    told = json.dumps(asdict(CredentialScope.from_config(config)), sort_keys=True)
     return hashlib.sha256(told.encode()).hexdigest()[:16]
 
 
@@ -210,6 +233,10 @@ class State:
     # it connects to and signs in at, the arguments it was started with and
     # its version, as one name. None in a state from before there was one.
     started_as: str | None = None
+    # The sign-in it uses (name_of_a_sign_in): the AutoGPT it connects to
+    # and the pages it signs in at, as one name. None in a state from
+    # before there was one.
+    signs_in_as: str | None = None
     # In a last word whose reason is IDLE: the ask the daemon stopped for
     # (IdleStop.id).
     answered: str | None = None
@@ -281,6 +308,7 @@ def read(
             live=held["phase"] != STOPPED and fresh and (runs or process_runs)(pid),
             run=_a_name(held.get("run")),
             started_as=_a_name(held.get("started_as")),
+            signs_in_as=_a_name(held.get("signs_in_as")),
             answered=_a_name(held.get("answered")),
         )
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
@@ -690,10 +718,13 @@ class DaemonState:
         state._put(state._payload())
         return state
 
-    def started_as(self, name: str) -> None:
-        """Say what this daemon was started as (name_of_a_start), in every
-        word it writes from here on, its last one included."""
+    def started_as(self, name: str, signs_in_as: str | None = None) -> None:
+        """Say what this daemon was started as (name_of_a_start) and which
+        sign-in it uses (name_of_a_sign_in), in every word it writes from
+        here on, its last one included."""
         self._fields["started_as"] = name
+        if signs_in_as is not None:
+            self._fields["signs_in_as"] = signs_in_as
         self._put(self._payload())
 
     def set(

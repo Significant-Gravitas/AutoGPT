@@ -3811,8 +3811,16 @@ def test_status_says_when_a_daemon_runs_for_another_address(
     finally:
         other.close("stopped")
 
-    assert "This computer: Not running." in out
-    assert "1 other `autogpt-shim start` is running" in out
+    # Not "Not running.", which read as the computer's: of the address
+    # that was asked about, by its name, and what the other one says.
+    assert "This computer: Not running." not in out
+    assert (
+        "This computer: Not running for https://backend.agpt.co, the AutoGPT this was asked "
+        "about.\n"
+        "  1 other `autogpt-shim start` is running on this computer for another AutoGPT "
+        "address (Connected since "
+    ) in out
+    assert "): `status` with the --platform-url or --config it was started with shows it." in out
 
 
 @pytest.mark.asyncio

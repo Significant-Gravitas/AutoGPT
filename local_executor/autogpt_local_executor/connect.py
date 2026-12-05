@@ -72,7 +72,7 @@ import sys
 import threading
 import time
 import webbrowser
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -132,10 +132,31 @@ SAYS_CONNECTED_BY_HAND = f"{SAYS_CONNECTED_NOW}, by an AutoGPT that was started 
 SAYS_BY_HAND_AND_AT_LOGIN = (
     f"{SAYS_CONNECTED_BY_HAND}, and is set to connect by itself each time you log in."
 )
-SAYS_NOBODY_AT_THE_SCREEN = (
-    f"{SAYS_CONNECTED_NOW}, and AutoGPT starts by itself the next time you log in at this "
-    "Mac's screen. Nobody is logged in there as you, so what connects it now was left running."
+SAYS_LEFT_RUNNING = (
+    f"{SAYS_CONNECTED_NOW}, and what connects it was left running: nobody is logged in at "
+    "this Mac's screen as you, and that login is where AutoGPT's own start loads it."
 )
+SAYS_NOT_RUNNING_ON_THIS_MAC = (
+    "AutoGPT is installed and signed in on this Mac. It is not running now: nobody is logged "
+    "in at this Mac's screen as you, and that login is where it runs."
+)
+SAYS_AT_THE_NEXT_LOGIN_THERE = (
+    "AutoGPT starts by itself the next time you log in at this Mac's screen."
+)
+# What is said in place of "starts at each login" where the service manager
+# could not be asked: unknown, and never taken for yes or for no.
+SAYS_AT_LOGIN_NOT_CHECKED = (
+    "Whether it connects by itself each time you log in could not be checked"
+)
+SAYS_SIGN_IN_NOT_READ = "Whether it is signed in can't be read until the keychain can be"
+SAYS_START_AT_LOGIN_NOT_CHECKED = (
+    "whether it is set to start at login could not be checked from this terminal"
+)
+SAYS_SIGN_IN_CANCELLED = "The sign-in was cancelled on AutoGPT's page."
+# What AutoGPT's own page sends back when the person presses Cancel on it
+# (the platform's `deny_authorization`). Anything else that comes back as
+# `access_denied` is AutoGPT's own refusal, and carries its reason.
+_CANCELLED_BY_THE_PERSON = "access_denied: User denied access"
 SAYS_AN_EARLIER_VERSION_WAS_LEFT = (
     "An earlier version of AutoGPT is running on this Mac, and was left as it is. This version "
     "starts where you are logged in at the Mac's screen, and nobody is logged in there as you, "
@@ -159,6 +180,7 @@ SAYS_NOT_SIGNED_IN_BUT_AT_LOGIN = (
 )
 SAYS_WAITING_TO_CONNECT = "Waiting for this computer to connect to AutoGPT..."
 SAYS_SET_UP = "AutoGPT is signed in on this computer and starts each time you log in"
+SAYS_SIGNED_IN_ONLY = "AutoGPT is signed in on this computer"
 SAYS_START_IT_YOURSELF = (
     "To connect this computer now, start AutoGPT yourself. It stays connected for as long "
     "as this runs:"
@@ -171,6 +193,12 @@ SAYS_WINDOWS = (
 SAYS_KEEPS_RUNNING_WHILE_LOGGED_IN = (
     "AutoGPT runs here while you are logged in to this computer. To keep it running after "
     "you log out, run: loginctl enable-linger"
+)
+# What that command does not give: the keychain keeps the sign-in, and a
+# desktop's keychain is locked from a restart until somebody logs in there.
+SAYS_AFTER_A_RESTART = (
+    "After this computer restarts, AutoGPT connects once its keychain is unlocked. A "
+    "desktop's own keychain is unlocked by logging in at the desktop."
 )
 
 
@@ -192,11 +220,20 @@ def says_where_the_sign_in_ends(port: int) -> str:
     )
 
 
-def says_how_to_unlock(platform: str) -> str:
+def says_how_to_unlock(platform: str, *, connects_by_itself: bool = False) -> str:
+    """What to do about a keychain that can't be read yet. On Linux, where
+    AutoGPT is set to start at login, unlocking is all it takes if a
+    sign-in is kept: systemd starts the service again until it can read
+    the keychain, so nothing has to be run a second time."""
     if platform == "darwin":
         return (
             "Unlock the keychain by logging in at this Mac's screen, or in this terminal with "
             '"security unlock-keychain", then run this again:'
+        )
+    if connects_by_itself:
+        return (
+            "Log in at this computer's own desktop, which unlocks the keychain: if AutoGPT is "
+            "signed in, it then connects by itself. If it does not, run this again:"
         )
     return "Unlock the keychain by logging in at this computer's own desktop, then run this again:"
 
@@ -244,8 +281,31 @@ def run(args: Any) -> int:
         return SETTING
     global_args = cli._service_global_args(args, environment)
     computer = Computer(platform=platform, run=install.run_command, say=say, uid=install._user_id())
+    from .config import ConfigFileError
+
     try:
-        entry = wanted_entry(platform, config, args.config, global_args, run=computer.run)
+        entry = wanted_entry(platform, args.config, global_args, run=computer.run)
+    except (ValidationError, ConfigFileError) as exc:
+        # What the service gets is the config file and the entry's options,
+        # and nothing of this terminal: a setting only the terminal has
+        # made this run's own settings load.
+        problem = (
+            "; ".join(
+                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+                for error in exc.errors(
+                    include_input=False, include_context=False, include_url=False
+                )
+            )
+            if isinstance(exc, ValidationError)
+            else str(exc)
+        )
+        print(
+            "Configuration error: AutoGPT started at login gets the config file and the "
+            "options of this command, and nothing this terminal has set. With those alone "
+            f"its settings can't be used ({problem}). Set what is missing in {config_file}.",
+            file=sys.stderr,
+        )
+        return SETTING
     except ValueError:
         # A control character in a path or an address (install.render_template).
         print(
@@ -499,6 +559,8 @@ class Entry:
     text: str
     write: Callable[[], install.AutostartStatus]
     started_as: str
+    # The sign-in a daemon started from it uses (local_state.name_of_a_sign_in).
+    signs_in_as: str = ""
 
     @property
     def as_wanted(self) -> bool:
@@ -510,21 +572,57 @@ class Entry:
         except (OSError, ValueError):
             return False
 
+    def held(self) -> bytes | None:
+        """What the file holds now, or None where there is none. Raises
+        OSError where one is there and can't be read."""
+        try:
+            return self.path.read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def put_back(self, before: bytes | None) -> bool:
+        """Leave the file as it was before this run wrote it: gone, or
+        holding `before`. Returns whether it is."""
+        try:
+            if before is None:
+                self.path.unlink(missing_ok=True)
+            else:
+                self.path.write_bytes(before)
+        except OSError:
+            return False
+        return True
+
+
+def what_a_start_comes_to(arguments: Sequence[str]) -> ShimConfig:
+    """The settings of a daemon that a service manager starts with these
+    arguments: the config file they name, or the one at the default place,
+    and the options among them. Nothing of this process's environment,
+    which such a daemon doesn't get. Raises what a config that can't be
+    loaded raises (pydantic's ValidationError, config.ConfigFileError)."""
+    from . import cli
+
+    parsed = cli._build_parser().parse_args(list(arguments))
+    return cli._build_config(parsed, environment=False)
+
 
 def wanted_entry(
     platform: str,
-    config: ShimConfig,
     config_path: Path | None,
     global_args: tuple[str, ...],
     *,
     run: install.CommandRunner,
     home: Path | None = None,
+    comes_to: Callable[[Sequence[str]], ShimConfig] = what_a_start_comes_to,
 ) -> Entry:
-    """The entry `install` would write for these options, and the name a
-    daemon started from it gives its start: `config` is what such a daemon
-    comes to, with the entry's own arguments."""
+    """The entry `install` would write for these options, and the names a
+    daemon started from it gives its start and its sign-in. They are made
+    from what such a daemon comes to (`comes_to`, handed the entry's own
+    arguments): the settings the service will load, and not this run's
+    own, which may hold what only this terminal has set."""
     template = "launchd.plist.template" if platform == "darwin" else "systemd.service.template"
     context = install.build_context(config_path, global_args=global_args)
+    arguments = context.start_argv[len(context.shim_command) :]
+    service = comes_to(arguments)
 
     def write() -> install.AutostartStatus:
         return install.install_autostart(
@@ -539,9 +637,8 @@ def wanted_entry(
         path=install.target_path_for(platform, home),
         text=install.render_template(template, context),
         write=write,
-        started_as=local_state.name_of_a_start(
-            config, context.start_argv[len(context.shim_command) :]
-        ),
+        started_as=local_state.name_of_a_start(service, arguments),
+        signs_in_as=local_state.name_of_a_sign_in(service),
     )
 
 
@@ -578,8 +675,10 @@ class Service:
     # Whether it starts the service at each login as things stand. systemd:
     # the unit is enabled, and read as its file is now. launchd: the job is
     # not turned off, and no entry of an earlier version starts beside it.
-    at_login: bool = False
-    # Why not, in words for a person, where it doesn't.
+    # None where that could not be asked: neither yes nor no, and said as
+    # neither.
+    at_login: bool | None = False
+    # Why not, or why it could not be asked, in words for a person.
     not_at_login: str = ""
     # The process it runs the service as now, or None where it runs none.
     # Only that process is the service manager's own: a daemon that says
@@ -647,11 +746,11 @@ class Systemd:
             loaded=True,
         )
 
-    def would_stop_what_runs(self) -> bool:
-        """Whether writing the entry would stop an AutoGPT that runs with
-        nothing to take its place (Launchd). Never, here: nothing is
-        stopped until systemd is told to start it again."""
-        return False
+    def would_stop_what_runs(self) -> str | None:
+        """Why writing the entry would stop an AutoGPT that runs with
+        nothing to take its place (Launchd), or None. Never, here:
+        nothing is stopped until systemd is told to start it again."""
+        return None
 
     def start(self, seen: Service) -> str | None:
         """Have systemd read the entry, start the service at each login,
@@ -704,53 +803,74 @@ class Launchd:
         if here.failure is not None:
             return Service(reachable=False, said=here.failure)
         elsewhere = self._run(["launchctl", "print", f"user/{self._uid}/{self.label}"], ASK_SECONDS)
+        at_login: bool | None = True
         not_at_login = ""
-        if self._turned_off():
+        off, said = self._turned_off()
+        if off is None:
+            at_login = None
+            not_at_login = f"launchd did not say whether it was told to keep it off ({said})."
+        elif off:
+            at_login = False
             not_at_login = "launchd was told to keep it off."
         elif self._former_entry().is_file():
+            at_login = False
             not_at_login = "an entry of an earlier version of AutoGPT is still in place."
         runs = here if here.succeeded else elsewhere
         return Service(
             reachable=True,
-            at_login=not not_at_login,
+            at_login=at_login,
             not_at_login=not_at_login,
             pid=_process_of(runs.output) if runs.succeeded else None,
             loaded=here.succeeded,
             elsewhere=elsewhere.succeeded,
         )
 
-    def _turned_off(self) -> bool:
+    def _turned_off(self) -> tuple[bool | None, str]:
         """Whether the job is turned off, as `launchctl disable` and
         `unload -w` leave it: launchd then loads it at no login, and goes
-        on running one that was loaded before. Where launchd can't be
-        asked (nobody is logged in at the screen) it is taken for on: the
-        start turns it on before it loads it."""
+        on running one that was loaded before. None, with what launchctl
+        said, where launchd's list of what it keeps off was not had: it
+        gave no answer, or there is no login session to ask it of (nobody
+        is logged in at the screen). That is not "on". A list that was
+        had and does not name the job is: on is what a job is until
+        launchd is told otherwise."""
         listed = self._run(["launchctl", "print-disabled", self._session], ASK_SECONDS)
         if not listed.succeeded:
-            return False
+            return None, listed.said()
         said = re.search(rf'"{re.escape(self.label)}"\s*=>\s*(\w+)', listed.output)
         # "disabled" in the list as it is written now, "true" as it was.
-        return said is not None and said.group(1) in ("disabled", "true")
+        return said is not None and said.group(1) in ("disabled", "true"), ""
 
     def _former_entry(self) -> Path:
         home = self._home or Path.home()
         return home / "Library" / "LaunchAgents" / f"{self.former_label}.plist"
 
-    def would_stop_what_runs(self) -> bool:
-        """Whether writing the entry now would stop an AutoGPT that runs
-        with nothing to take its place. `install` takes an earlier
-        version's LaunchAgent away as it writes this one's
-        (install._forget_former_launchagent): it unloads it, wherever it
-        is loaded. With nobody logged in at the Mac's screen this one is
-        loaded nowhere until somebody is, and the earlier one, loaded in
-        the background session as over SSH, is then all that runs."""
+    def would_stop_what_runs(self) -> str | None:
+        """Why writing the entry now would stop an AutoGPT that runs with
+        nothing to take its place, in words for a person, or None.
+        `install` takes an earlier version's LaunchAgent away as it
+        writes this one's (install._forget_former_launchagent): it
+        unloads it, wherever it is loaded. With nobody logged in at the
+        Mac's screen this one is loaded nowhere until somebody is, and
+        the earlier one, loaded in the background session as over SSH, is
+        then all that runs. Where launchd gives no answer for the login
+        session, that somebody is logged in there is not known either."""
         session = self._run(["launchctl", "print", self._session], ASK_SECONDS)
-        if session.failure is not None or session.succeeded:
-            return False
+        if session.succeeded:
+            return None
         earlier = self._run(
             ["launchctl", "print", f"user/{self._uid}/{self.former_label}"], ASK_SECONDS
         )
-        return earlier.succeeded
+        if not earlier.succeeded:
+            return None
+        if session.failure is not None:
+            return (
+                "An earlier version of AutoGPT is running on this Mac, and was left as it is. "
+                "This version starts where you are logged in at the Mac's screen, and launchd "
+                f"could not be asked whether you are ({session.failure}), so nothing was put "
+                "in the earlier one's place. Run this again:"
+            )
+        return SAYS_AN_EARLIER_VERSION_WAS_LEFT
 
     def start(self, seen: Service) -> str | None:
         """Have launchd load the entry as it is on disk in the login
@@ -760,7 +880,10 @@ class Launchd:
         # screen there is no session to load it in, and a job that runs in
         # the background session is then all that connects this Mac.
         session = self._run(["launchctl", "print", self._session], ASK_SECONDS)
-        if session.failure is None and not session.succeeded:
+        if session.failure is not None:
+            # No answer is not a yes: nothing is let go of on it.
+            return f"launchd could not be asked for the login session ({session.failure})."
+        if not session.succeeded:
             return NO_LOGIN_AT_THE_SCREEN
         # An entry of the earlier label would start a second one beside
         # this at each login. `install` takes it away when it writes the
@@ -784,6 +907,28 @@ class Launchd:
             ["launchctl", "bootstrap", self._session, str(self._entry.path)], START_SECONDS
         )
         return None if took.succeeded else f"launchd said: {took.said()}"
+
+
+def is_on(platform: str, *, run: install.CommandRunner, uid: int, home: Path | None = None) -> bool:
+    """Whether the service manager says, now, that it starts AutoGPT at
+    each login and runs it: for `status`, which then doesn't offer the
+    step that turns it on. False where it says otherwise, and where it
+    could not be asked."""
+
+    def never() -> install.AutostartStatus:
+        raise AssertionError("the service manager is only asked here")
+
+    entry = Entry(path=install.target_path_for(platform, home), text="", write=never, started_as="")
+    computer = Computer(platform=platform, run=run, say=lambda _line: None, uid=uid)
+    manager = Launchd if platform == "darwin" else Systemd
+    seen = manager(computer, entry, home).look()
+    return (
+        seen.reachable
+        and seen.at_login is True
+        and seen.loaded
+        and not seen.elsewhere
+        and seen.pid is not None
+    )
 
 
 def says_what_is_left_of_an_earlier_version(
@@ -853,8 +998,11 @@ class Connect:
         manager = Launchd if computer.platform == "darwin" else Systemd
         self._service: Systemd | Launchd = manager(computer, entry, home)
         # Whether AutoGPT is set to start at login, as the service manager
-        # last said: what a run that stops short says of the computer.
-        self._at_login = False
+        # last said (None where it could not be asked), and whether the
+        # daemon last said it is connected: what a run that stops short
+        # says of the computer.
+        self._at_login: bool | None = False
+        self._connected = False
 
     def run(self) -> int:
         say = self.computer.say
@@ -865,9 +1013,11 @@ class Connect:
             say(SAYS_ALREADY_CONNECTED)
             return CONNECTED
         signed_in_now = False
-        # A computer that is connected is signed in: its keychain is not
-        # asked, which may ask the person in turn.
-        if not (state is not None and state.connected):
+        # A computer that is connected with the sign-in this run would use
+        # is signed in: its keychain is not asked, which may ask the
+        # person in turn. One that is connected with another sign-in, or
+        # does not say with which, is not known to be.
+        if not self._signed_in_as_this_run_would(state):
             kept = self._kept_sign_in()
             if kept is None:
                 return NOT_CONNECTED
@@ -910,10 +1060,17 @@ class Connect:
         return self._report(state)
 
     def _look(self) -> tuple[Service, local_state.State | None]:
-        """What the service manager and the daemon say now."""
+        """What the service manager and the daemon say now. What a line
+        says of the computer is said from the last of these looks, and
+        from nothing an earlier one heard."""
         seen = self._service.look()
-        self._at_login = seen.reachable and seen.at_login and self.entry.path.is_file()
-        return seen, self._state()
+        state = self._state()
+        if not seen.reachable or seen.at_login is None:
+            self._at_login = None
+        else:
+            self._at_login = seen.at_login and self.entry.path.is_file()
+        self._connected = state is not None and state.connected
+        return seen, state
 
     def _as_this_run_would_have_it(self, seen: Service, state: local_state.State | None) -> bool:
         """Whether nothing is left for this run to write or to start: the
@@ -923,14 +1080,17 @@ class Connect:
         entry is now, enabled and running: the daemon's process is the
         one it runs. And the daemon says it was started as this run would
         start it, in the state it keeps for this AutoGPT: not for another
-        (a config file changed under it), not from an entry that has
-        changed since, not by an earlier version.
+        or with another setting (a config file changed under it), not
+        from an entry that has changed since, not by an earlier version.
+
+        Each of these has to be a yes. Where the service manager could
+        not be asked one of them, that is no yes.
 
         The entry's file has to hold what this run wants as well, since
         it is what the next login starts. It is never taken for more."""
         return (
             seen.reachable
-            and seen.at_login
+            and seen.at_login is True
             and seen.loaded
             and not seen.elsewhere
             and seen.pid is not None
@@ -940,6 +1100,16 @@ class Connect:
             and state.started_as == self.entry.started_as
             and self.entry.as_wanted
         )
+
+    def _signed_in_as_this_run_would(self, state: local_state.State | None) -> bool:
+        """Whether the daemon says it is connected with the sign-in this
+        run's entry uses. A daemon's state is kept for the address it
+        connects to, and one address can be signed in to through more
+        than one set of pages: "connected" there is not yet "with this
+        sign-in". Nor is it where the daemon, of an earlier version, does
+        not say which it uses. The keychain is then what knows whether
+        this run's is kept."""
+        return state is not None and state.connected and state.signs_in_as == self.entry.signs_in_as
 
     @staticmethod
     def _by_hand(seen: Service, state: local_state.State | None) -> bool:
@@ -983,22 +1153,37 @@ class Connect:
         return None
 
     def _no_sign_in_for_the_keychain(self, problem: Exception | None, did: str) -> None:
-        """Say that the keychain kept this computer from signing in, what
-        is true of the computer now, and what to do. `problem` is the
-        keychain's failure, or None where it gave no answer in time. Never
-        the failure's own text: one from a write can hold what was being
-        written."""
+        """Say that the keychain kept this run from going on, what is
+        known of the computer, and what to do. `problem` is the keychain's
+        failure, or None where it gave no answer in time. Never the
+        failure's own text: one from a write can hold what was being
+        written.
+
+        A keychain that can't be read says nothing of whether a sign-in
+        is kept in it: only a write that failed, of a sign-in just made,
+        leaves the computer known to be without one."""
         say = self.computer.say
         linux = self.computer.platform != "darwin"
         keeps = "it is where AutoGPT keeps its sign-in"
-        then = says_how_to_unlock(self.computer.platform)
+        wrote = did != "read"
+        then = says_how_to_unlock(
+            self.computer.platform,
+            connects_by_itself=self._at_login is True and not wrote and not self._connected,
+        )
         if problem is None:
             say(
                 f"This computer's keychain did not answer within {KEYCHAIN_SECONDS:g} seconds, "
-                f"and {keeps}. It may be waiting, on this computer's screen, for your password."
+                f"and {keeps}. It may be waiting, on this computer's screen, for your password. "
+                "If nothing there asks for one, the keychain may have only just been made, at "
+                "this account's first login at the desktop: log out there and in again."
             )
         elif isinstance(problem, keyring.errors.NoKeyringError | keyring.errors.InitError):
-            said = "This computer has no keychain, and one is where AutoGPT keeps its sign-in."
+            # From this terminal: a session that is no login of the
+            # person's own reaches no keychain on a computer that has one.
+            said = (
+                "No keychain can be reached from this terminal, and one is where AutoGPT keeps "
+                "its sign-in."
+            )
             if linux:
                 said += (
                     " On Linux the keychain is the Secret Service, which GNOME Keyring and "
@@ -1017,11 +1202,33 @@ class Connect:
                 f"This computer's keychain could not be {did} ({type(problem).__name__}), and "
                 f"{keeps}. It may be locked."
             )
-        say(self._says_not_signed_in())
+        say(self._says_how_it_is_left(signed_in=False if wrote else None))
         say(then)
         say(f"  {self._typed('connect')}")
 
-    def _says_not_signed_in(self) -> str:
+    def _says_how_it_is_left(self, *, signed_in: bool | None) -> str:
+        """What is known of a computer this run leaves without having
+        started anything. `signed_in` is False where no sign-in is kept
+        (the keychain said so, and none was made), and None where the
+        keychain could not be read. Whether it starts at login is the
+        service manager's last word: yes, no, or not to be had."""
+        here = f"AutoGPT is installed on {self._here()}"
+        if signed_in is None:
+            if self._connected:
+                return (
+                    f"{SAYS_CONNECTED_NOW}. Whether the sign-in this run would use is kept "
+                    "can't be read until the keychain can be, so nothing was changed."
+                )
+            if self._at_login is None:
+                return f"{here}. {SAYS_SIGN_IN_NOT_READ}, and {SAYS_START_AT_LOGIN_NOT_CHECKED}."
+            if self._at_login:
+                return f"{here} and set to start at login. {SAYS_SIGN_IN_NOT_READ}."
+            return f"{here}, and not set to start at login. {SAYS_SIGN_IN_NOT_READ}."
+        if self._at_login is None:
+            return (
+                f"{here}, but it is not signed in. Whether it is set to start at login could "
+                "not be checked from this terminal."
+            )
         return SAYS_NOT_SIGNED_IN_BUT_AT_LOGIN if self._at_login else SAYS_NOT_SIGNED_IN
 
     def _sign_in(self) -> bool:
@@ -1033,8 +1240,12 @@ class Connect:
         try:
             self._sign_in_in_a_browser(self._ask)
         except OAuthDenied as exc:
-            # AutoGPT's own reason, kept to printable text (auth).
-            say(f"AutoGPT refused the sign-in: {exc}")
+            if str(exc) == _CANCELLED_BY_THE_PERSON:
+                # The person pressed Cancel there: nobody refused them.
+                say(SAYS_SIGN_IN_CANCELLED)
+            else:
+                # AutoGPT's own reason, kept to printable text (auth).
+                say(f"AutoGPT refused the sign-in: {exc}")
         except SignInTimedOut:
             say("Nobody signed in within 5 minutes.")
         except CallbackPortsBusy:
@@ -1053,7 +1264,7 @@ class Connect:
         else:
             say(SAYS_SIGNED_IN)
             return True
-        say(self._says_not_signed_in())
+        say(self._says_how_it_is_left(signed_in=False))
         say("To try again:")
         say(f"  {self._typed('connect')}")
         return False
@@ -1105,8 +1316,8 @@ class Connect:
             # Before the entry is written: with nothing to hand it to, it
             # would be a file that starts nothing.
             self._not_started(
-                f"AutoGPT is installed and signed in on {self._here()}, but was not set to "
-                "start at login, and is not running",
+                f"AutoGPT is installed and signed in on {self._here()}, but this run could not "
+                "set it to start at login or start it",
                 self._no_service_manager(seen),
             )
             return None
@@ -1115,10 +1326,17 @@ class Connect:
             "start at login and started"
         )
         if not self.entry.as_wanted:
-            if self._service.would_stop_what_runs():
-                self.computer.say(SAYS_AN_EARLIER_VERSION_WAS_LEFT)
+            left_running = self._service.would_stop_what_runs()
+            if left_running is not None:
+                self.computer.say(left_running)
                 self.computer.say(f"  {self._typed('connect')}")
                 return None
+            # What the file holds before this run writes it, to put back
+            # where the write turns out to leave two that start at login.
+            try:
+                before, can_put_back = self.entry.held(), True
+            except OSError:
+                before, can_put_back = None, False
             try:
                 written = self.entry.write()
             except (install.AutostartError, OSError, ValueError) as exc:
@@ -1135,12 +1353,23 @@ class Connect:
                 written.former_stuck, written.former_entry_problem
             )
             if left is not None:
+                if written.former_entry_problem is not None:
+                    # The earlier version's entry is still in its place,
+                    # and this one, left beside it, would be loaded with
+                    # it at the next login. `install` writes this one
+                    # first, so that a write that fails leaves the earlier
+                    # one to start: what it wrote is taken back here.
+                    if not (can_put_back and self.entry.put_back(before)):
+                        left += (
+                            f". {self.entry.path} could not be put back as it was either, so "
+                            "both would start at the next login: remove one of the two"
+                        )
                 self._not_started(could_not_start, left)
                 return None
         began = self.computer.clock()
         problem = self._service.start(seen)
         if problem == NO_LOGIN_AT_THE_SCREEN:
-            self._nobody_at_the_screen(seen, state)
+            self._nobody_at_the_screen()
             return None
         if problem is not None:
             self._not_started(could_not_start, problem)
@@ -1160,25 +1389,52 @@ class Connect:
             'a session that is no login of your own ("su", say).'
         )
 
-    def _nobody_at_the_screen(self, seen: Service, state: local_state.State | None) -> None:
-        """Say how a Mac is left that nobody is logged in at: the entry is
-        written, launchd loads it at the next login there, and nothing
-        that runs was touched."""
+    def _connected_and_not_checked(self, seen: Service) -> None:
+        """Say that the computer is connected, and that whether it
+        connects by itself at each login could not be checked, with why:
+        the service manager, whose word that is, could not be asked. Who
+        started what is connected is its word too, and is not said."""
         say = self.computer.say
+        why = seen.not_at_login if seen.reachable else self._no_service_manager(seen)
+        say(f"{SAYS_CONNECTED_NOW}. {SAYS_AT_LOGIN_NOT_CHECKED}: {why}")
+        if seen.reachable or self.computer.platform == "darwin":
+            say("To check it, run this again:")
+        else:
+            say(
+                "To check it and set it, run this again from a terminal of your own login, at "
+                "this computer's desktop or over SSH:"
+            )
+        say(f"  {self._typed('connect')}")
+
+    def _nobody_at_the_screen(self) -> None:
+        """Say how a Mac is left that nobody is logged in at: the entry is
+        written, and nothing that runs was touched. That launchd loads
+        the entry at the next login there is said only where launchd
+        says it does not keep the job off, which it may not be able to
+        say with nobody logged in."""
+        say = self.computer.say
+        seen, state = self._look()
+        if seen.at_login is True:
+            next_login = SAYS_AT_THE_NEXT_LOGIN_THERE
+        elif seen.at_login is None:
+            next_login = (
+                "Its start-at-login entry is written. Whether launchd starts it the next time "
+                f"you log in at this Mac's screen could not be checked: {seen.not_at_login} "
+                "Run this again after that login to be sure."
+            )
+        else:
+            next_login = (
+                "Its start-at-login entry is written, but it does not start at the next login "
+                f"as things stand: {seen.not_at_login} Run this again after you log in at this "
+                "Mac's screen."
+            )
         if state is not None and state.connected:
-            if self._by_hand(seen, state):
-                say(
-                    f"{SAYS_CONNECTED_BY_HAND}, and AutoGPT starts by itself the next time you "
-                    "log in at this Mac's screen."
-                )
-            else:
-                say(SAYS_NOBODY_AT_THE_SCREEN)
+            connected = (
+                SAYS_CONNECTED_BY_HAND + "." if self._by_hand(seen, state) else SAYS_LEFT_RUNNING
+            )
+            say(f"{connected} {next_login}")
             return
-        say(
-            "AutoGPT is installed and signed in on this Mac, and starts the next time you log "
-            "in at its screen. It is not running now: nobody is logged in there as you, and "
-            "that login is where it runs."
-        )
+        say(f"{SAYS_NOT_RUNNING_ON_THIS_MAC} {next_login}")
         say(SAYS_START_IT_YOURSELF)
         say(f"  {self._typed('start')}")
 
@@ -1186,15 +1442,32 @@ class Connect:
         """Say how the computer is left where AutoGPT could not be set to
         start at login and started, and why. How it is left is asked now,
         after what was tried: a step that failed may have stopped what
-        ran, or left it running. A computer that is connected is said to
+        ran, or left it running, and may have come after the step that
+        turned the service on. A computer that is connected is said to
         be, by hand only where the service manager says the daemon is not
-        its own, and is not told to start what runs."""
+        its own, and is not told to start what runs. `left` is how one
+        that is not connected is left, where the service manager does not
+        say that it starts at login."""
         say = self.computer.say
         seen, state = self._look()
         if state is not None and state.connected:
+            if self._at_login is None:
+                self._connected_and_not_checked(seen)
+                return
             connected = SAYS_CONNECTED_BY_HAND if self._by_hand(seen, state) else SAYS_CONNECTED_NOW
-            say(f"{connected}, but it could not be set to start at login: {reason}")
+            if self._at_login:
+                say(
+                    f"{connected}, and is set to connect by itself each time you log in, but "
+                    f"this run did not finish: {reason}"
+                )
+            else:
+                say(f"{connected}, but it could not be set to start at login: {reason}")
             return
+        if self._at_login:
+            left = (
+                f"AutoGPT is installed and signed in on {self._here()} and set to start at "
+                "login, but it could not be started now"
+            )
         say(f"{left}: {reason}")
         say(SAYS_START_IT_YOURSELF)
         say(f"  {self._typed('start')}")
@@ -1220,51 +1493,69 @@ class Connect:
             computer.sleep(POLL_SECONDS)
 
     def _report(self, state: local_state.State | None) -> int:
+        """The last lines. The service manager and the daemon are asked
+        once more, and what is said is what they say now: a daemon that
+        said "connected" to the wait and has ended since is not
+        connected, and "starts each time you log in" is the service
+        manager's word at this look."""
         say = self.computer.say
         if state is not None and state.connected:
-            return self._report_connected(state)
+            seen, state = self._look()
+            if state is not None and state.connected:
+                return self._report_connected(seen, state)
+        else:
+            self._look()
+        if self._at_login:
+            set_up = SAYS_SET_UP
+        elif self._at_login is None:
+            set_up = f"{SAYS_SIGNED_IN_ONLY} (whether it starts at each login could not be checked)"
+        else:
+            set_up = f"{SAYS_SIGNED_IN_ONLY} (it is not set to start at each login)"
         if state is not None and state.live and state.phase == local_state.PAUSED:
             say(
                 "AutoGPT is set to start at login on this computer, but it is paused, so it "
                 "is not connected. To connect it:"
+                if self._at_login
+                else "AutoGPT is paused on this computer, so it is not connected. To connect it:"
             )
             say(f"  {self._typed('resume')}")
             return NOT_CONNECTED
         if state is None or (not state.live and state.phase != local_state.STOPPED):
             # Nothing was heard of this start, or its daemon is gone
             # without a last word.
-            say(f"{SAYS_SET_UP}, but it is not running. Its log says why:")
+            say(f"{set_up}, but it is not running. Its log says why:")
             say(f"  {self._log}")
             return NOT_CONNECTED
         if state.phase == local_state.STOPPED:
             if state.why in local_state.NO_SIGN_IN:
                 say(
-                    f"{SAYS_SET_UP}, but AutoGPT did not accept its sign-in, so it is not "
+                    f"{set_up}, but AutoGPT did not accept its sign-in, so it is not "
                     "connected. Its log says why:"
                 )
             else:
                 why = local_state.WHY.get(state.why or "", local_state.WHY["ended"])
-                say(f'{SAYS_SET_UP}, but it is not connected. It says: "{why}" Its log:')
+                say(f'{set_up}, but it is not connected. It says: "{why}" Its log:')
             say(f"  {self._log}")
             return NOT_CONNECTED
         say(
-            f'{SAYS_SET_UP}, but it has not connected yet. It says: "'
+            f'{set_up}, but it has not connected yet. It says: "'
             f'{local_state.describe(state)}" It keeps trying. To see how it is doing:'
         )
         say(f"  {self._typed('status')}")
         return NOT_CONNECTED
 
-    def _report_connected(self, state: local_state.State) -> int:
-        """The last line, of a computer whose daemon says it is
-        connected. The service manager is asked once more, and each half
-        of the line is said only of what it says now: that it starts the
-        service at each login, and whether the daemon is its own."""
+    def _report_connected(self, seen: Service, state: local_state.State) -> int:
+        """The last line, of a computer whose daemon says it is connected
+        at the look made for it. Each half is said only of what was heard
+        then: that the service manager starts the service at each login,
+        and whether the daemon is its own. Where it could not be asked,
+        neither is said."""
         say = self.computer.say
-        seen, _state = self._look()
-        if not (seen.reachable and seen.at_login and self.entry.as_wanted):
+        if self._at_login is None:
+            self._connected_and_not_checked(seen)
+            return NOT_CONNECTED
+        if not (seen.at_login and self.entry.as_wanted):
             why = seen.not_at_login or f"{self.entry.path} is not as this run wrote it."
-            if not seen.reachable:
-                why = self._no_service_manager(seen)
             say(
                 f"{SAYS_CONNECTED_NOW}, but it is not set to connect by itself each time you "
                 f"log in: {why}"
@@ -1276,6 +1567,7 @@ class Connect:
         say(SAYS_CONNECTED)
         if self._ends_at_logout():
             say(SAYS_KEEPS_RUNNING_WHILE_LOGGED_IN)
+            say(SAYS_AFTER_A_RESTART)
         return CONNECTED
 
     def _ends_at_logout(self) -> bool:

@@ -879,6 +879,9 @@ def test_status_of_an_installed_entry_says_how_to_enable_and_disable_it(
 ) -> None:
     _installed(platform_name, home)
     monkeypatch.setattr(install_mod, "_current_platform_for_install", lambda: platform_name)
+    # The service manager, which `status` asks whether the step is done
+    # already, can't be asked here: the step is offered.
+    monkeypatch.setattr(install_mod, "run_command", lambda argv, timeout: _missing_tool(argv))
 
     cli._print_autostart_status()
 

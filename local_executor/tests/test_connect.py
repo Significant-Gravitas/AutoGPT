@@ -292,6 +292,116 @@ async def test_a_daemon_says_it_was_started_as_the_entry_starts_it(
     assert name(config, started_with[1:]) != entry.started_as
 
 
+def _no_service_manager_is_asked(argv: Sequence[str], timeout: float) -> Any:
+    raise AssertionError(f"no service manager is asked anything here: {argv}")
+
+
+async def test_the_name_of_a_start_is_made_from_what_the_service_loads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With nothing stood in for the settings: the config file is read as
+    the program reads it. `connect` is run in a terminal that has a
+    setting of its own, which the service does not get, and names the
+    entry's start from the file and the entry's options alone. A real
+    `start` with those arguments, in the service's environment, writes
+    that name. A setting changed in the file is another name."""
+    config_file = tmp_path / "config.toml"
+    config_file.write_text('display_name = "Office"\n', encoding="utf-8")
+    home = tmp_path / "home"
+
+    def entry() -> connect.Entry:
+        return connect.wanted_entry(
+            "linux",
+            config_file,
+            ("--platform-url", BACKEND),
+            run=_no_service_manager_is_asked,
+            home=home,
+        )
+
+    # In the terminal `connect` is run in.
+    monkeypatch.setenv("AUTOGPT_SHIM_MAX_CONCURRENT", "7")
+    monkeypatch.setenv("AUTOGPT_SHIM_DISPLAY_NAME", "As this terminal has it")
+    wanted = entry()
+    wanted.write()
+    started_with = shlex.split(
+        next(
+            line.removeprefix("ExecStart=")
+            for line in wanted.path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("ExecStart=")
+        )
+    )
+    assert started_with == [
+        PROGRAM,
+        "--config",
+        str(config_file),
+        "--platform-url",
+        BACKEND,
+        "start",
+    ]
+
+    # As systemd starts it: with none of that terminal's settings.
+    monkeypatch.delenv("AUTOGPT_SHIM_MAX_CONCURRENT")
+    monkeypatch.delenv("AUTOGPT_SHIM_DISPLAY_NAME")
+    monkeypatch.setattr(sys, "argv", started_with)
+    config = cli._build_config(cli._build_parser().parse_args(started_with[1:]))
+    assert config.display_name == "Office"
+
+    class Ran:
+        ended_why = "ended"
+
+        def __init__(self, **given: Any) -> None:
+            pass
+
+        async def run(self) -> None:
+            return None
+
+    monkeypatch.setattr("autogpt_local_executor.daemon.ShimDaemon", Ran)
+    # The start gives itself the computer's ID, as the real one does: the
+    # name is made before that.
+    monkeypatch.setattr(
+        "autogpt_local_executor.daemon.resolve_machine_id",
+        lambda config: setattr(config, "machine_id", "made-at-this-start") or "m",
+    )
+
+    assert await cli._cmd_start(config) == 0
+
+    said = local_state.read(local_state.folder(config))
+    assert said is not None
+    assert (said.started_as, said.signs_in_as) == (wanted.started_as, wanted.signs_in_as)
+    # The file as it is: the same name, however often it is asked.
+    assert entry().started_as == wanted.started_as
+    # A setting of the file's changed: the name this computer has in AutoGPT.
+    config_file.write_text('display_name = "Workshop"\n', encoding="utf-8")
+    changed = entry()
+    assert changed.text == wanted.text
+    assert changed.started_as != wanted.started_as
+    assert changed.signs_in_as == wanted.signs_in_as
+
+
+def test_settings_the_service_cannot_load_end_it_before_the_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The config file holds a setting that can't be used, and this
+    terminal a variable that sets it right. This run's own settings load;
+    the service, which gets the file and no variable, would end at every
+    start."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    config_file = tmp_path / "config.toml"
+    config_file.write_text("max_concurrent = 0\n", encoding="utf-8")
+    monkeypatch.setenv("AUTOGPT_SHIM_MAX_CONCURRENT", "3")
+
+    assert _main(tmp_path, "--config", str(config_file), "connect", config=False) == connect.SETTING
+
+    said = capsys.readouterr()
+    assert said.err.startswith(
+        "Configuration error: AutoGPT started at login gets the config file and the options of "
+        "this command, and nothing this terminal has set. With those alone its settings can't "
+        "be used (max_concurrent: "
+    )
+    assert said.err.rstrip().endswith(f"Set what is missing in {config_file}.")
+    assert _OPENED == [] and systemd.did() == []
+
+
 def test_connected_to_another_autogpt_it_is_started_again_for_this_one(linux: World) -> None:
     """The entry names the AutoGPT to connect to, and systemd goes by what
     it read: the service that runs is started again with the new one."""
@@ -473,6 +583,13 @@ def test_ctrl_c_while_it_waits_for_the_sign_in_ends_it_with_the_command_to_go_on
 
 # ── The keychain ─────────────────────────────────────────────────────────────
 
+# Of a computer that is not set to start at login, whose keychain could not
+# be read: whether a sign-in is kept there is not known, and not said.
+_NOT_SET_UP_AND_NOT_READ = (
+    "AutoGPT is installed on this computer, and not set to start at login. Whether it is "
+    "signed in can't be read until the keychain can be."
+)
+
 
 @pytest.mark.parametrize(
     ("problem", "says"),
@@ -480,10 +597,10 @@ def test_ctrl_c_while_it_waits_for_the_sign_in_ends_it_with_the_command_to_go_on
         (
             keyring.errors.NoKeyringError("No recommended backend was available."),
             [
-                "This computer has no keychain, and one is where AutoGPT keeps its sign-in. On "
-                "Linux the keychain is the Secret Service, which GNOME Keyring and KWallet "
-                "provide and a login at the computer's own desktop unlocks.",
-                connect.SAYS_NOT_SIGNED_IN,
+                "No keychain can be reached from this terminal, and one is where AutoGPT keeps "
+                "its sign-in. On Linux the keychain is the Secret Service, which GNOME Keyring "
+                "and KWallet provide and a login at the computer's own desktop unlocks.",
+                _NOT_SET_UP_AND_NOT_READ,
                 "Run this from a terminal on that desktop, or set a keychain up, then run:",
             ],
         ),
@@ -491,7 +608,7 @@ def test_ctrl_c_while_it_waits_for_the_sign_in_ends_it_with_the_command_to_go_on
             keyring.errors.KeyringLocked("Failed to unlock the collection!"),
             [
                 "This computer's keychain is locked, and it is where AutoGPT keeps its sign-in.",
-                connect.SAYS_NOT_SIGNED_IN,
+                _NOT_SET_UP_AND_NOT_READ,
                 "Unlock the keychain by logging in at this computer's own desktop, then run "
                 "this again:",
             ],
@@ -501,7 +618,7 @@ def test_ctrl_c_while_it_waits_for_the_sign_in_ends_it_with_the_command_to_go_on
             [
                 "This computer's keychain could not be read (RuntimeError), and it is where "
                 "AutoGPT keeps its sign-in. It may be locked.",
-                connect.SAYS_NOT_SIGNED_IN,
+                _NOT_SET_UP_AND_NOT_READ,
                 "Unlock the keychain by logging in at this computer's own desktop, then run "
                 "this again:",
             ],
@@ -547,8 +664,10 @@ def test_a_keychain_that_does_not_answer_is_given_up_and_said_to_be_waited_for(
         "Waiting for this computer's keychain, which may be asking for your password on its "
         "screen...",
         "This computer's keychain did not answer within 0.2 seconds, and it is where AutoGPT "
-        "keeps its sign-in. It may be waiting, on this computer's screen, for your password.",
-        connect.SAYS_NOT_SIGNED_IN,
+        "keeps its sign-in. It may be waiting, on this computer's screen, for your password. "
+        "If nothing there asks for one, the keychain may have only just been made, at this "
+        "account's first login at the desktop: log out there and in again.",
+        _NOT_SET_UP_AND_NOT_READ,
         "Unlock the keychain by logging in at this computer's own desktop, then run this again:",
         "  autogpt-shim connect",
     ]
@@ -619,8 +738,8 @@ def test_with_no_service_manager_it_signs_in_and_says_how_to_start_it(
     assert linux.sign_in.times == 1
     assert linux.said[3:] == [
         "Signed in.",
-        "AutoGPT is installed and signed in on this computer, but was not set to start at "
-        "login, and is not running: the service manager that would start it (systemd's, for "
+        "AutoGPT is installed and signed in on this computer, but this run could not set it to "
+        "start at login or start it: the service manager that would start it (systemd's, for "
         f"your account) can't be reached from this terminal ({said}). That is usual in a "
         'container, and in a session that is no login of your own ("su", say).',
         "To connect this computer now, start AutoGPT yourself. It stays connected for as long "
@@ -641,15 +760,19 @@ def test_a_connected_computer_with_no_service_manager_is_not_said_to_be_stopped_
     manager could not be asked, and from a session that can't reach it
     ("su") the service itself may be what connects the computer."""
     linux.systemd.no_manager = "Failed to connect to bus: No medium found"
-    linux.daemon.by_hand()
+    linux.by_hand()
 
     assert linux.connect() == connect.NOT_CONNECTED
 
     assert linux.said == [
-        "This computer is connected to AutoGPT now, but it could not be set to start at login: "
-        "the service manager that would start it (systemd's, for your account) can't be "
-        "reached from this terminal (Failed to connect to bus: No medium found). That is usual "
-        'in a container, and in a session that is no login of your own ("su", say).'
+        "This computer is connected to AutoGPT now. Whether it connects by itself each time you "
+        "log in could not be checked: the service manager that would start it (systemd's, for "
+        "your account) can't be reached from this terminal (Failed to connect to bus: No "
+        "medium found). That is usual in a container, and in a session that is no login of "
+        'your own ("su", say).',
+        "To check it and set it, run this again from a terminal of your own login, at this "
+        "computer's desktop or over SSH:",
+        "  autogpt-shim connect",
     ]
     # Connected is signed in: nobody is sent to a browser, or asked by a keychain.
     assert linux.keychain_read == 0 and linux.sign_in.times == 0
@@ -663,7 +786,7 @@ def test_a_computer_connected_by_hand_is_set_to_start_at_login_all_the_same(
     what connects the computer is still the one started by hand. Both
     halves of the last line are true, and it does not say that the
     terminal can be closed: the one that connects it may run in it."""
-    linux.daemon.by_hand()
+    linux.by_hand()
 
     assert linux.connect() == connect.CONNECTED
 
@@ -680,13 +803,13 @@ def test_a_computer_connected_by_hand_is_set_to_start_at_login_all_the_same(
 
 def test_on_a_mac_connected_by_hand_with_nobody_at_the_screen_it_says_so(mac: World) -> None:
     mac.launchd.login = False
-    mac.daemon.by_hand()
+    mac.by_hand()
 
     assert mac.connect() == connect.NOT_CONNECTED
 
     assert mac.said == [
-        "This computer is connected to AutoGPT now, by an AutoGPT that was started by hand, "
-        "and AutoGPT starts by itself the next time you log in at this Mac's screen."
+        "This computer is connected to AutoGPT now, by an AutoGPT that was started by hand. "
+        f"{_NEXT_LOGIN_NOT_CHECKED}"
     ]
     assert _plist(mac).is_file()
 
@@ -907,7 +1030,14 @@ def test_over_ssh_it_says_that_autogpt_ends_with_the_login(
         "AutoGPT runs here while you are logged in to this computer. To keep it running after "
         "you log out, run: loginctl enable-linger"
     )
-    assert linux.said[1:] == [connect.SAYS_CONNECTED, *([note] if noted else [])]
+    # It keeps AutoGPT running after a logout. It does not carry it over
+    # a restart: on the computer this was run on, the keychain stayed
+    # locked until somebody logged in at the desktop.
+    after_a_restart = (
+        "After this computer restarts, AutoGPT connects once its keychain is unlocked. A "
+        "desktop's own keychain is unlocked by logging in at the desktop."
+    )
+    assert linux.said[1:] == [connect.SAYS_CONNECTED, *([note, after_a_restart] if noted else [])]
     asked = [call for call in linux.systemd.calls if call.startswith("loginctl")]
     assert bool(asked) is ("SSH_CONNECTION" in environ)
 
@@ -922,6 +1052,16 @@ def test_a_setting_only_this_terminal_has_is_named(linux: World) -> None:
 
 
 # ── macOS ────────────────────────────────────────────────────────────────────
+
+# With nobody logged in at the Mac's screen, launchd has no login session
+# to say whether it keeps the job off: that it starts at the next login
+# there is not promised.
+_NEXT_LOGIN_NOT_CHECKED = (
+    "Its start-at-login entry is written. Whether launchd starts it the next time you log in "
+    "at this Mac's screen could not be checked: launchd did not say whether it was told to "
+    f"keep it off (Could not find domain for user gui: {UID}). Run this again after that login "
+    "to be sure."
+)
 
 
 def test_on_a_mac_it_loads_the_entry_in_the_login_session(mac: World) -> None:
@@ -998,9 +1138,9 @@ def test_on_a_mac_nobody_is_logged_in_at_it_starts_at_the_next_login_there(mac: 
 
     assert _plist(mac).is_file()
     assert mac.said == [
-        "AutoGPT is installed and signed in on this Mac, and starts the next time you log in at "
-        "its screen. It is not running now: nobody is logged in there as you, and that login "
-        "is where it runs.",
+        "AutoGPT is installed and signed in on this Mac. It is not running now: nobody is "
+        "logged in at this Mac's screen as you, and that login is where it runs. "
+        f"{_NEXT_LOGIN_NOT_CHECKED}",
         connect.SAYS_START_IT_YOURSELF,
         "  autogpt-shim start",
     ]
@@ -1013,9 +1153,11 @@ def test_on_a_mac_what_launchd_says_of_an_entry_it_does_not_take_is_quoted(mac: 
 
     assert mac.connect() == connect.NOT_CONNECTED
 
+    # Its entry is in place and launchd does not keep it off, which is
+    # asked after the step that failed: only the start now did not happen.
     assert mac.said[0] == (
-        "AutoGPT is installed and signed in on this computer, but could not be set to start at "
-        "login and started: launchd said: Bootstrap failed: 5: Input/output error"
+        "AutoGPT is installed and signed in on this Mac and set to start at login, but it "
+        "could not be started now: launchd said: Bootstrap failed: 5: Input/output error"
     )
     assert mac.said[1:] == [connect.SAYS_START_IT_YOURSELF, "  autogpt-shim start"]
 
@@ -1027,9 +1169,9 @@ def test_on_a_mac_with_no_launchctl_it_says_launchd_could_not_be_asked(mac: Worl
     assert mac.connect() == connect.NOT_CONNECTED
 
     assert mac.said[0] == (
-        "AutoGPT is installed and signed in on this Mac, but was not set to start at login, "
-        "and is not running: launchd, which would start it, could not be asked (`launchctl` "
-        "was not found on PATH)."
+        "AutoGPT is installed and signed in on this Mac, but this run could not set it to "
+        "start at login or start it: launchd, which would start it, could not be asked "
+        "(`launchctl` was not found on PATH)."
     )
     assert not _plist(mac).exists()
 
@@ -1109,7 +1251,8 @@ def test_on_a_mac_a_locked_keychain_says_how_to_unlock_it_there(mac: World) -> N
 
     assert mac.said == [
         "This computer's keychain is locked, and it is where AutoGPT keeps its sign-in.",
-        connect.SAYS_NOT_SIGNED_IN,
+        "AutoGPT is installed on this Mac, and not set to start at login. Whether it is signed "
+        "in can't be read until the keychain can be.",
         "Unlock the keychain by logging in at this Mac's screen, or in this terminal with "
         '"security unlock-keychain", then run this again:',
         "  autogpt-shim connect",
@@ -1424,6 +1567,9 @@ def test_on_a_mac_an_earlier_entry_that_cannot_be_removed_keeps_this_one_from_lo
     assert [call for call in mac.launchd.did() if "bootstrap" in call] == [], mac.launchd.did()
     assert mac.daemon.starts == 0
     assert any("Operation not permitted" in line for line in mac.said), mac.said
+    # Nor is it left beside the earlier one for the next login to load
+    # both: there was none of this version's before, and there is none now.
+    assert former.is_file() and not mac.launchd.file.exists()
 
 
 def test_on_a_mac_a_job_that_is_turned_off_and_still_loaded_is_turned_on(mac: World) -> None:
@@ -1454,10 +1600,12 @@ def test_a_service_that_does_not_start_again_is_not_said_to_be_started_by_hand(
     assert linux.connect() == connect.NOT_CONNECTED
 
     assert not any("by hand" in line for line in linux.said), linux.said
+    # systemd turned it on and then did not start it: both are said, as
+    # systemd has them after the step that failed.
     assert linux.said[0] == (
-        "AutoGPT is installed and signed in on this computer, but could not be set to start at "
-        "login and started: systemd did not start it. It said: Job for autogpt-shim.service "
-        "failed."
+        "AutoGPT is installed and signed in on this computer and set to start at login, but it "
+        "could not be started now: systemd did not start it. It said: Job for "
+        "autogpt-shim.service failed."
     )
 
 
@@ -1495,11 +1643,15 @@ def test_on_a_mac_an_earlier_version_that_may_still_run_is_looked_for_at_every_s
 
     assert mac.launchd.did() == []
     assert mac.daemon.starts == 1 and mac.daemon.runs
+    # Its entry was taken away, so what a login starts is this version
+    # alone: that half holds, and is said with what was left undone.
+    assert not mac.launchd.former_file.exists()
     assert mac.said == [
-        "This computer is connected to AutoGPT now, but it could not be set to start at login: "
-        "an earlier version of AutoGPT that starts at login may still be running, and the two "
-        f"would run together: `launchctl print gui/{UID}/{FORMER_LABEL}` did not finish within "
-        f"10 s. Stop it with: launchctl bootout gui/$(id -u)/{FORMER_LABEL}"
+        "This computer is connected to AutoGPT now, and is set to connect by itself each time "
+        "you log in, but this run did not finish: an earlier version of AutoGPT that starts at "
+        "login may still be running, and the two would run together: `launchctl print "
+        f"gui/{UID}/{FORMER_LABEL}` did not finish within 10 s. Stop it with: launchctl bootout "
+        f"gui/$(id -u)/{FORMER_LABEL}"
     ]
 
 
@@ -1514,9 +1666,9 @@ def test_on_a_mac_nobody_is_at_says_what_connects_it_was_left_running(mac: World
     assert mac.connect() == connect.NOT_CONNECTED
 
     assert mac.said == [
-        "This computer is connected to AutoGPT now, and AutoGPT starts by itself the next time "
-        "you log in at this Mac's screen. Nobody is logged in there as you, so what connects "
-        "it now was left running."
+        "This computer is connected to AutoGPT now, and what connects it was left running: "
+        "nobody is logged in at this Mac's screen as you, and that login is where AutoGPT's "
+        f"own start loads it. {_NEXT_LOGIN_NOT_CHECKED}"
     ]
     assert launchd.did() == []
 
@@ -1549,6 +1701,33 @@ def test_on_a_mac_nobody_is_at_an_earlier_version_that_runs_is_left_running(mac:
     ]
 
 
+def test_on_a_mac_an_earlier_version_that_runs_is_left_where_launchd_gives_no_answer(
+    mac: World,
+) -> None:
+    """launchd does not say whether somebody is logged in at the screen.
+    That is no yes: the earlier version, which runs in the background
+    session, is not unloaded for an entry that may load nowhere."""
+    mac.kept = True
+    launchd = mac.launchd
+    launchd.session_cannot_be_asked = True
+    launchd.former = {f"user/{UID}"}
+    launchd.former_file.parent.mkdir(parents=True)
+    launchd.former_file.write_text("<plist/>", encoding="utf-8")
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert launchd.did() == []
+    assert launchd.former == {f"user/{UID}"} and launchd.former_file.is_file()
+    assert not launchd.file.exists()
+    assert mac.said == [
+        "An earlier version of AutoGPT is running on this Mac, and was left as it is. This "
+        "version starts where you are logged in at the Mac's screen, and launchd could not be "
+        f"asked whether you are (`launchctl print gui/{UID}` did not finish within 10 s), so "
+        "nothing was put in the earlier one's place. Run this again:",
+        "  autogpt-shim connect",
+    ]
+
+
 def test_on_a_mac_nobody_is_at_an_earlier_versions_entry_that_runs_nothing_is_replaced(
     mac: World,
 ) -> None:
@@ -1566,9 +1745,10 @@ def test_on_a_mac_nobody_is_at_an_earlier_versions_entry_that_runs_nothing_is_re
     assert not launchd.former_file.exists()
     assert launchd.file.is_file()
     assert launchd.did() == []
-    assert mac.said[0].startswith(
-        "AutoGPT is installed and signed in on this Mac, and starts the next time you log in "
-        "at its screen."
+    assert mac.said[0] == (
+        "AutoGPT is installed and signed in on this Mac. It is not running now: nobody is "
+        "logged in at this Mac's screen as you, and that login is where it runs. "
+        f"{_NEXT_LOGIN_NOT_CHECKED}"
     )
 
 
@@ -1585,12 +1765,13 @@ def test_on_a_mac_an_earlier_version_that_may_still_run_keeps_this_one_from_load
     assert mac.connect() == connect.NOT_CONNECTED
 
     assert [call for call in mac.launchd.did() if "bootstrap" in call] == []
+    assert not mac.launchd.former_file.exists()
     assert mac.said == [
-        "AutoGPT is installed and signed in on this computer, but could not be set to start at "
-        "login and started: an earlier version of AutoGPT that starts at login may still be "
-        f"running, and the two would run together: `launchctl print gui/{UID}/{FORMER_LABEL}` "
-        "did not finish within 10 s. Stop it with: launchctl bootout gui/$(id -u)/"
-        f"{FORMER_LABEL}",
+        "AutoGPT is installed and signed in on this Mac and set to start at login, but it "
+        "could not be started now: an earlier version of AutoGPT that starts at login may "
+        "still be running, and the two would run together: `launchctl print "
+        f"gui/{UID}/{FORMER_LABEL}` did not finish within 10 s. Stop it with: launchctl bootout "
+        f"gui/$(id -u)/{FORMER_LABEL}",
         connect.SAYS_START_IT_YOURSELF,
         "  autogpt-shim start",
     ]
@@ -1620,9 +1801,9 @@ def test_on_a_mac_a_job_launchd_does_not_turn_on_is_said(mac: World) -> None:
     assert mac.connect() == connect.NOT_CONNECTED
 
     assert mac.said[0] == (
-        "AutoGPT is installed and signed in on this computer, but could not be set to start at "
-        "login and started: launchd did not turn it on. It said: Could not enable service: 1: "
-        "Operation not permitted"
+        "AutoGPT is installed and signed in on this Mac and set to start at login, but it "
+        "could not be started now: launchd did not turn it on. It said: Could not enable "
+        "service: 1: Operation not permitted"
     )
     assert [call for call in mac.launchd.did() if "bootstrap" in call] == []
 
@@ -1793,6 +1974,279 @@ def test_what_was_seen_before_a_slow_keychain_is_not_acted_on_after_it(linux: Wo
 
     assert linux.systemd.did() == _THE_WHOLE_OF_IT
     assert linux.daemon.starts == 3
+
+
+# ── What it cannot ask, it does not know ─────────────────────────────────────
+#
+# Seen on a real computer (a Debian 13 desktop, in an end-to-end run of the
+# command), and in the second read of pull request #17819. One family
+# again: where `connect` could not ask, it said what it would have heard
+# from the answer it took for granted. Unknown is said as unknown.
+
+_NO_BUS = (
+    "Failed to connect to user scope bus via local transport: $DBUS_SESSION_BUS_ADDRESS and "
+    "$XDG_RUNTIME_DIR not defined"
+)
+_CANNOT_REACH_SYSTEMD = (
+    "the service manager that would start it (systemd's, for your account) can't be reached "
+    f"from this terminal ({_NO_BUS}). That is usual in a container, and in a session that is "
+    'no login of your own ("su", say).'
+)
+_SIGN_IN_NOT_READ = "Whether it is signed in can't be read until the keychain can be"
+
+
+def test_from_a_shell_that_cannot_reach_systemd_a_connected_computer_is_said_to_be_connected_only(
+    linux: World,
+) -> None:
+    """`su - you` from another account, on a computer the service
+    connects. systemd can't be asked from there, so who started what is
+    connected, and whether it starts at login, are both unknown: on the
+    computer this was seen on, systemd had started it and the unit was
+    enabled, and `connect` said "started by hand" and "could not be set"."""
+    linux.connected_before()
+    linux.systemd.no_manager = _NO_BUS
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [
+        "This computer is connected to AutoGPT now. Whether it connects by itself each time you "
+        f"log in could not be checked: {_CANNOT_REACH_SYSTEMD}",
+        "To check it and set it, run this again from a terminal of your own login, at this "
+        "computer's desktop or over SSH:",
+        "  autogpt-shim connect",
+    ]
+    assert linux.keychain_read == 0 and linux.sign_in.times == 0
+    assert linux.systemd.did() == []
+    assert linux.daemon.starts == 1 and linux.daemon.runs
+
+
+def test_a_locked_keychain_on_a_computer_that_is_set_up_is_not_said_to_be_signed_out(
+    linux: World,
+) -> None:
+    """After a restart with nobody at the desktop: the unit is enabled,
+    the sign-in is kept, and the keychain that keeps it is locked. A login
+    at the desktop is all it takes, and nothing has to be run again."""
+    linux.connected_before()
+    linux.daemon.stop("waiting")
+    linux.kept = keyring.errors.KeyringLocked("Failed to unlock the collection!")
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [
+        "This computer's keychain is locked, and it is where AutoGPT keeps its sign-in.",
+        f"AutoGPT is installed on this computer and set to start at login. {_SIGN_IN_NOT_READ}.",
+        "Log in at this computer's own desktop, which unlocks the keychain: if AutoGPT is "
+        "signed in, it then connects by itself. If it does not, run this again:",
+        "  autogpt-shim connect",
+    ]
+    assert not any("not signed in" in line for line in linux.said)
+    assert linux.systemd.did() == []
+
+
+def test_with_neither_a_keychain_nor_systemd_in_reach_neither_is_said_to_be_missing(
+    linux: World,
+) -> None:
+    """A `su` shell again, on a computer that is set up and not connected
+    just now. "This computer has no keychain" and "not set to start at
+    login" were both said of one that has both."""
+    linux.connected_before()
+    linux.daemon.stop("waiting")
+    linux.systemd.no_manager = _NO_BUS
+    linux.kept = keyring.errors.NoKeyringError("No recommended backend was available.")
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [
+        "No keychain can be reached from this terminal, and one is where AutoGPT keeps its "
+        "sign-in. On Linux the keychain is the Secret Service, which GNOME Keyring and KWallet "
+        "provide and a login at the computer's own desktop unlocks.",
+        f"AutoGPT is installed on this computer. {_SIGN_IN_NOT_READ}, and whether it is set to "
+        "start at login could not be checked from this terminal.",
+        "Run this from a terminal on that desktop, or set a keychain up, then run:",
+        "  autogpt-shim connect",
+    ]
+
+
+def test_a_sign_in_that_fails_where_systemd_cannot_be_reached_says_nothing_of_the_login(
+    linux: World,
+) -> None:
+    linux.systemd.no_manager = _NO_BUS
+    linux.sign_in.ends_with = auth.SignInTimedOut("OAuth callback timed out")
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said[-3:] == [
+        "AutoGPT is installed on this computer, but it is not signed in. Whether it is set to "
+        "start at login could not be checked from this terminal.",
+        "To try again:",
+        "  autogpt-shim connect",
+    ]
+
+
+def test_a_sign_in_the_person_cancelled_is_not_said_to_be_refused_by_autogpt(
+    linux: World,
+) -> None:
+    """Cancel on AutoGPT's own page comes back as `access_denied`, with
+    these words (the platform's `deny_authorization`)."""
+    linux.sign_in.ends_with = auth.OAuthDenied("access_denied: User denied access")
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said[-4:] == [
+        "The sign-in was cancelled on AutoGPT's page.",
+        connect.SAYS_NOT_SIGNED_IN,
+        "To try again:",
+        "  autogpt-shim connect",
+    ]
+    assert not any("refused" in line for line in linux.said)
+
+
+def test_on_a_mac_a_launchd_that_does_not_say_whether_the_job_is_kept_off_is_not_taken_for_on(
+    mac: World,
+) -> None:
+    """Connected, loaded, its file as wanted, and turned off (`launchctl
+    disable`): launchd loads it at no login. Its list of what it keeps
+    off did not answer, and that was read as "not kept off"."""
+    mac.connected_before()
+    mac.launchd.off = True
+    no_answer = "`launchctl print-disabled gui/501` did not finish within 10 s"
+    mac.launchd.refuses["print-disabled"] = (None, "", no_answer)  # type: ignore[assignment]
+
+    status = mac.connect()
+
+    assert connect.SAYS_ALREADY_CONNECTED not in mac.said
+    assert connect.SAYS_CONNECTED not in mac.said
+    assert status == connect.NOT_CONNECTED
+    # Not known to be on, so the whole of it is done, which turns it on.
+    assert f"launchctl enable gui/{UID}/{LABEL}" in mac.launchd.did()
+    assert not mac.launchd.off
+    assert mac.said == [
+        connect.SAYS_WAITING_TO_CONNECT,
+        "This computer is connected to AutoGPT now. Whether it connects by itself each time you "
+        "log in could not be checked: launchd did not say whether it was told to keep it off "
+        f"({no_answer}).",
+        "To check it, run this again:",
+        "  autogpt-shim connect",
+    ]
+
+
+def test_on_a_mac_a_launchd_that_cannot_be_asked_for_the_login_session_has_nothing_unloaded(
+    mac: World,
+) -> None:
+    """Whether somebody is logged in at the screen is asked before
+    anything is let go of. No answer is not a yes."""
+    mac.connected_before()
+    process = mac.daemon.pid
+    mac.launchd.off = True  # something for this run to do
+    mac.launchd.session_cannot_be_asked = True
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert mac.launchd.did() == []
+    assert mac.daemon.runs and mac.daemon.pid == process
+
+
+def test_a_daemon_that_ended_before_the_last_line_is_not_said_to_be_connected(
+    linux: World,
+) -> None:
+    """It said "connected", and was gone by the look that is made for the
+    last line. What that look hears of the daemon is what is said."""
+    linux.kept = True
+
+    def meanwhile(looks_before: int) -> None:
+        # The run's first look, the one after the keychain, and then the
+        # one for the last line.
+        if looks_before == 2:
+            linux.daemon.stop("crashed")
+
+    linux.systemd.meanwhile = meanwhile
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert connect.SAYS_CONNECTED not in linux.said
+    assert linux.said[0] == connect.SAYS_WAITING_TO_CONNECT
+    assert linux.said[1].startswith(f"{connect.SAYS_SET_UP}, but it is not connected. It says: ")
+    assert linux.said[2:] == [f"  {linux.log}"]
+
+
+@pytest.mark.parametrize(
+    ("says", "kept", "signs_in"),
+    [("another", False, 1), ("another", True, 0), (None, True, 0), (None, False, 1)],
+    ids=["another, none kept", "another, one kept", "none said, one kept", "none said, none kept"],
+)
+def test_a_daemon_started_by_hand_with_another_sign_in_does_not_stand_for_this_runs(
+    linux: World, says: str | None, kept: bool, signs_in: int
+) -> None:
+    """One AutoGPT can be signed in to through more than one set of
+    pages, and a daemon's state is kept for the address it connects to.
+    So a daemon somebody started with another set of pages says
+    "connected" where this run reads. The entry this run writes uses its
+    own sign-in at the next login: whether that one is kept is the
+    keychain's to say, and it was not asked."""
+    linux.options = ("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+    other = ShimConfig(platform_url=BACKEND, platform_oauth_url="https://other.example.com/auth")
+    linux.daemon.by_hand(local_state.name_of_a_sign_in(other) if says else None)
+    linux.kept = kept
+
+    assert linux.connect() == connect.CONNECTED, linux.said
+
+    assert linux.keychain_read == 1
+    assert linux.sign_in.times == signs_in
+    assert linux.said[-1] == connect.SAYS_BY_HAND_AND_AT_LOGIN
+    assert linux.daemon.pid == BY_HAND and linux.daemon.runs
+
+
+def test_a_setting_changed_inside_the_config_file_starts_the_service_again(
+    linux: World, tmp_path: Path
+) -> None:
+    """The name this computer has in AutoGPT, say. The entry's text, its
+    arguments, the AutoGPT and the version are all as they were, and the
+    daemon that runs has the name it read when it started."""
+    linux.config_path = tmp_path / "config.toml"
+    linux.config_path.write_text("", encoding="utf-8")
+    linux.config_file_says = {"display_name": "Office"}
+    linux.connected_before()
+    assert linux.connect() == connect.CONNECTED
+    assert linux.said == [connect.SAYS_ALREADY_CONNECTED]
+    linux.forget()
+    linux.config_file_says = {"display_name": "Workshop"}
+    assert linux.entry.as_wanted
+
+    assert linux.connect() == connect.CONNECTED
+
+    assert connect.SAYS_ALREADY_CONNECTED not in linux.said
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+    assert linux.daemon.starts == 2
+    assert linux.said[-1] == connect.SAYS_CONNECTED
+
+
+def test_on_a_mac_this_versions_entry_is_put_back_where_the_earlier_one_cannot_be_removed(
+    mac: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The earlier version's entry stays in ~/Library/LaunchAgents, and
+    this version's, written beside it, would be loaded with it at the
+    next login: two for one computer. What was there before this run is
+    put back: here an entry of this version's own, from an earlier run."""
+    mac.kept = True
+    launchd = mac.launchd
+    launchd.file.parent.mkdir(parents=True)
+    launchd.file.write_text("<plist>as an earlier run left it</plist>", encoding="utf-8")
+    former = launchd.former_file
+    former.write_text("<plist/>", encoding="utf-8")
+    unlink = Path.unlink
+
+    def refused(path: Path, missing_ok: bool = False) -> None:
+        if path == former:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", refused)
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert launchd.file.read_text(encoding="utf-8") == "<plist>as an earlier run left it</plist>"
+    assert former.is_file()
+    assert [call for call in launchd.did() if "bootstrap" in call] == []
 
 
 # ── The settings only this terminal has ──────────────────────────────────────
@@ -2827,7 +3281,15 @@ def test_real_launchd_has_no_login_session_for_an_account_nobody_is_logged_in_as
     service._run = run
 
     seen = service.look()
-    assert seen == connect.Service(reachable=True, at_login=True)
+    assert seen.reachable and not seen.loaded and not seen.elsewhere and seen.pid is None
+    # Whether launchd keeps the job off is its list for that session to
+    # say. With no such session it may not answer, and that is then
+    # "could not be asked": never a yes that nothing was heard for.
+    assert seen.at_login in (True, None), seen
+    if seen.at_login is None:
+        assert seen.not_at_login.startswith(
+            "launchd did not say whether it was told to keep it off ("
+        ), seen
     del asked[:]
     # As if launchd had it loaded in both sessions: neither is let go of.
     why = service.start(connect.Service(reachable=True, loaded=True, elsewhere=True))

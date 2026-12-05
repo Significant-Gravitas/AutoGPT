@@ -78,9 +78,11 @@ class Daemon:
         self.comes_to: list[list[tuple[float, str, str | None]]] = [
             [(0.0, local_state.STARTING, None), (1.0, local_state.CONNECTED, None)]
         ]
-        # The process that runs it, and what it says it was started as.
+        # The process that runs it, what it says it was started as, and
+        # the sign-in it says it uses.
         self.pid: int | None = None
         self.started_as: str | None = None
+        self.signs_in_as: str | None = None
         self._started_at: float | None = None
         # When it was told to stop, and the reason its last word gives.
         self._ended: tuple[float, str] | None = None
@@ -98,17 +100,20 @@ class Daemon:
             written_at=self._clock.now if at is None else at,
             live=phase != local_state.STOPPED,
             started_as=self.started_as,
+            signs_in_as=self.signs_in_as,
         )
 
-    def start(self, pid: int, started_as: str | None) -> None:
+    def start(self, pid: int, started_as: str | None, signs_in_as: str | None = None) -> None:
         self.starts += 1
-        self.pid, self.started_as = pid, started_as
+        self.pid, self.started_as, self.signs_in_as = pid, started_as, signs_in_as
         self._started_at, self._ended = self._clock.now, None
 
-    def by_hand(self) -> None:
-        """Started by somebody in a terminal, and connected."""
+    def by_hand(self, signs_in_as: str | None = None) -> None:
+        """Started by somebody in a terminal, and connected. `signs_in_as`
+        is the sign-in it says it uses: none, as a version from before a
+        daemon said one."""
         self.comes_to = [[(0.0, local_state.CONNECTED, None)]]
-        self.start(BY_HAND, "as somebody typed it")
+        self.start(BY_HAND, "as somebody typed it", signs_in_as)
 
     def stop(self, why: str = "stopped") -> None:
         if self.runs:
@@ -171,6 +176,10 @@ class Systemd:
         self.another_process: int | None = None
         self.linger = "no"
         self.calls: list[str] = []
+        # What happens on the computer as systemd is asked what it has of
+        # the unit, handed how many times it was asked before.
+        self.meanwhile: Callable[[int], None] | None = None
+        self.looks = 0
 
     @property
     def file(self) -> Path:
@@ -211,6 +220,9 @@ class Systemd:
             return result(1, self.refuses[verb])
         if verb == "show":
             assert list(argv[4:]) == [UNIT], argv
+            if self.meanwhile is not None:
+                self.meanwhile(self.looks)
+            self.looks += 1
             return result(0, self._shown(argv[3]))
         if verb == "daemon-reload":
             self.read = self._on_disk()
@@ -290,6 +302,8 @@ class Launchd:
         # whether launchd can be asked about it.
         self.former: set[str] = set()
         self.former_cannot_be_asked = False
+        # launchctl gives no answer for the login session itself.
+        self.session_cannot_be_asked = False
         self.calls: list[str] = []
 
     @property
@@ -350,6 +364,10 @@ class Launchd:
         if target.count("/") == 1:
             # The session itself.
             assert target == f"gui/{UID}", target
+            if self.session_cannot_be_asked:
+                return result(
+                    None, failure=f"`launchctl print {target}` did not finish within 10 s"
+                )
             return result(0, "gui/501 = {\n}\n") if self.login else self._no_session()
         session, _slash, label = target.rpartition("/")
         if label == FORMER_LABEL:
@@ -454,6 +472,8 @@ class World:
         self.options: tuple[str, ...] = ()
         self.config_path: Path | None = None
         self.config_file_names = HOSTED_PLATFORM_URL
+        # The file's other settings, as it holds them now.
+        self.config_file_says: dict[str, Any] = {}
         self.notes: tuple[str, ...] = ()
         self.log = home / "logs" / "autogpt.err.log"
 
@@ -470,8 +490,11 @@ class World:
         address = given.get("--platform-url")
         if address is None:
             address = self.config_file_names if "--config" in given else HOSTED_PLATFORM_URL
+        from_the_file = self.config_file_says if "--config" in given else {}
         return ShimConfig(
-            platform_url=address, platform_oauth_url=given.get("--platform-oauth-url")
+            platform_url=address,
+            platform_oauth_url=given.get("--platform-oauth-url"),
+            **from_the_file,
         )
 
     @property
@@ -498,8 +521,18 @@ class World:
         if daemon.runs:
             return None
         self._next_pid += 1
-        daemon.start(self._next_pid, local_state.name_of_a_start(config, list(arguments)))
+        daemon.start(
+            self._next_pid,
+            local_state.name_of_a_start(config, list(arguments)),
+            local_state.name_of_a_sign_in(config),
+        )
         return (config.platform_url, self._next_pid)
+
+    def by_hand(self) -> None:
+        """Somebody started AutoGPT in a terminal, for the AutoGPT this
+        run is asked for and with the sign-in it would use, and it is
+        connected."""
+        self.daemon.by_hand(local_state.name_of_a_sign_in(self._named(self._arguments())))
 
     # ── The run ──────────────────────────────────────────────────────────
 
@@ -524,11 +557,13 @@ class World:
     def entry(self) -> connect.Entry:
         return connect.wanted_entry(
             self.platform,
-            self._named(self._arguments()),
             self.config_path,
             self.options,
             run=self.manager,
             home=self.home,
+            # What a daemon started with the entry's arguments comes to
+            # on this computer: `start` is the last of them.
+            comes_to=lambda arguments: self._named(arguments[:-1]),
         )
 
     def connect(self) -> int:

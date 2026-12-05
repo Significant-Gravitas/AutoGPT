@@ -26,7 +26,7 @@ import signal
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -393,6 +393,12 @@ async def _cmd_start(config) -> int:
     )
 
     daemon = None
+    # What this start is, by name, and the sign-in it uses: asked before it
+    # gives itself any setting (local_state.name_of_a_start).
+    named = (
+        local_state.name_of_a_start(config, sys.argv[1:]),
+        local_state.name_of_a_sign_in(config),
+    )
     # What this computer's other programs read of the machine's connection
     # (local_state), and the reason its last word gives for the stop.
     state = None
@@ -430,9 +436,10 @@ async def _cmd_start(config) -> int:
                 state = local_state.DaemonState.open(config)
             except local_state.AlreadyRunning as exc:
                 return _already_running(exc.pid)
-            # Its own word of what it was started as, which `connect` holds
-            # the service manager's start to (local_state.name_of_a_start).
-            state.started_as(local_state.name_of_a_start(config, sys.argv[1:]))
+            # Its own word of what it was started as and of the sign-in it
+            # uses, which `connect` holds the service manager's start to
+            # (local_state.name_of_a_start, name_of_a_sign_in).
+            state.started_as(*named)
         # The shim's own ID for this computer, unless the person set one: the
         # first start makes the value it is derived from (machine_identity).
         # Of all the commands, only this one does.
@@ -540,14 +547,21 @@ def _cmd_status(config, args) -> None:
         # that is connected would be wrong.
         print("This computer: a legacy session's connection is not reported here.")
     else:
-        print(f"This computer: {local_state.describe(state)}")
-        others = 0 if state is not None and state.live else _running_for_another_address(where)
+        others = [] if state is not None and state.live else _running_for_other_addresses(where)
+        described = local_state.describe(state)
+        if others and described == local_state.NOT_RUNNING:
+            # Of this address alone, which is said: after `connect` for
+            # another AutoGPT, a plain `status` asks about the hosted one,
+            # and "Not running." read as the computer's.
+            described = f"Not running for {config.platform_url}, the AutoGPT this was asked about."
+        print(f"This computer: {described}")
         if others:
-            # "Not running." is said of this address alone.
+            how = "; ".join(local_state.describe(other) for other in others)
             print(
-                f"  {others} other `autogpt-shim start` {'is' if others == 1 else 'are'} "
-                "running on this computer for another AutoGPT address: `status` with "
-                "the --platform-url or --config it was started with shows it."
+                f"  {len(others)} other `autogpt-shim start` "
+                f"{'is' if len(others) == 1 else 'are'} running on this computer for another "
+                f"AutoGPT address ({how}): `status` with the --platform-url or --config it "
+                "was started with shows it."
             )
         # The persistent daemon's, and said of it alone: a legacy session
         # for the same address reads none of this, and its connection is
@@ -633,15 +647,20 @@ def _running_for_another_address(where: Path) -> int:
     """How many daemons run for another address than `where`'s: each has a
     state folder of its own beside it (local_state.folder), which a pause
     here doesn't reach."""
+    return len(_running_for_other_addresses(where))
+
+
+def _running_for_other_addresses(where: Path) -> list[Any]:
+    """What each daemon says of itself that runs for another address than
+    `where`'s (local_state.State)."""
     from . import local_state
 
     try:
-        beside = [folder for folder in where.parent.iterdir() if folder != where]
+        beside = sorted(folder for folder in where.parent.iterdir() if folder != where)
     except OSError:
-        return 0
-    return sum(
-        1 for folder in beside if (state := local_state.read(folder)) is not None and state.live
-    )
+        return []
+    states = (local_state.read(folder) for folder in beside)
+    return [state for state in states if state is not None and state.live]
 
 
 async def _cmd_revoke(config) -> int:
@@ -672,7 +691,11 @@ async def _cmd_revoke(config) -> int:
             "before `revoke`."
         )
         return 0
-    print("Tokens revoked. Run `autogpt-shim auth` to re-authenticate.")
+    if sys.platform == "win32":
+        print("Tokens revoked. Run `autogpt-shim auth` to re-authenticate.")
+    else:
+        # `connect` signs in and starts it again, in one step (macOS, Linux).
+        print("Tokens revoked. Run `autogpt-shim connect` to sign in and connect again.")
     return 0
 
 
@@ -861,12 +884,31 @@ def _print_autostart_status() -> None:
         # The enable command names the entry's file, and the notes describe it.
         print("  set up with: autogpt-shim install")
         return
-    if status.enable_command:
+    # Whether the service manager has it turned on and runs it now. Where
+    # it does, the step that turns it on is done, and is not offered as
+    # one left to do. Where it does not, or could not be asked, the step
+    # is given as before.
+    on = False
+    if plat in ("linux", "wsl2", "darwin"):
+        from . import connect
+
+        on = connect.is_on(plat, run=_install.run_command, uid=getattr(os, "getuid", lambda: 0)())
+    if on:
+        by = "launchd has it loaded" if plat == "darwin" else "systemd has it turned on"
+        print(f"  starts at login: yes ({by}, and runs it now)")
+    elif status.enable_command:
         print(f"  enable: {status.enable_command}")
     if status.disable_command:
         print(f"  disable: {status.disable_command}")
     for note in status.notes:
+        if on and note.startswith(_NOTES_OF_TURNING_IT_ON):
+            continue
         print(f"  note: {note}")
+
+
+# How a note of `install`'s begins that says how to turn the service on
+# (install.status_for).
+_NOTES_OF_TURNING_IT_ON = ("Enable with:",)
 
 
 # ── `audit` subcommands ───────────────────────────────────────────────────────

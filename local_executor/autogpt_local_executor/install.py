@@ -536,7 +536,9 @@ def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
             )
         else:
             notes = notes + (
-                "For start-without-login on headless boxes: `loginctl enable-linger $USER`.",
+                "To keep it running after you log out: `loginctl enable-linger $USER`. After "
+                "a restart it connects once the keychain is unlocked, which a desktop's own "
+                "keychain is when you log in at the desktop.",
             )
         return AutostartStatus(
             platform=platform_name,
