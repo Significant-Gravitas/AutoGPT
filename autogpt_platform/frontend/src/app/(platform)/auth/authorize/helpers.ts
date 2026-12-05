@@ -1,3 +1,5 @@
+import { APIKeyPermission } from "@/app/api/__generated__/models/aPIKeyPermission";
+
 // The backend accepts https anywhere, http only on this computer, and an
 // app's own link scheme, so the scheme says where the user ends up, as does
 // https to the loopback interface.
@@ -19,7 +21,16 @@ export function destinationOf(redirectURI: string) {
   }
 }
 
-const CONNECT_A_COMPUTER = "CONNECT_LOCAL_EXECUTOR";
+function returnsToThisComputer(redirectURI: string) {
+  try {
+    return (
+      destinationOf(redirectURI).kind === "computer" &&
+      LOOPBACK_HOST.test(new URL(redirectURI).hostname)
+    );
+  } catch {
+    return false;
+  }
+}
 
 // The page that asks about "this computer" is true only of the instance's
 // own app for it, asking for that connection and nothing else, with the
@@ -33,8 +44,8 @@ export function connectsThisComputer(
   return (
     app.local_pc === true &&
     requestedScopes.length === 1 &&
-    requestedScopes[0] === CONNECT_A_COMPUTER &&
-    destinationOf(redirectURI).kind === "computer"
+    requestedScopes[0] === APIKeyPermission.CONNECT_LOCAL_EXECUTOR &&
+    returnsToThisComputer(redirectURI)
   );
 }
 

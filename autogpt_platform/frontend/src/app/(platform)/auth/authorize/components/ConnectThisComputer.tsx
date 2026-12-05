@@ -9,6 +9,7 @@ import {
   ComputerIcon,
   Folder01Icon,
 } from "@hugeicons/core-free-icons";
+import { useState } from "react";
 
 // Said in full before the person connects, the screen first, since it is
 // the most that can be asked of a computer.
@@ -41,6 +42,18 @@ export function ConnectThisComputer({
   onConnect,
   onCancel,
 }: Props) {
+  const [isConnecting, setIsConnecting] = useState(false);
+
+  function handleConnect() {
+    setIsConnecting(true);
+    onConnect();
+  }
+
+  function handleCancel() {
+    setIsConnecting(false);
+    onCancel();
+  }
+
   return (
     <AuthCard title="Connect This Computer">
       <div className="flex w-full flex-col gap-6">
@@ -88,16 +101,18 @@ export function ConnectThisComputer({
         <div className="flex flex-col gap-3">
           <Button
             variant="primary"
-            onClick={onConnect}
+            onClick={handleConnect}
             disabled={isWorking}
             textSize="body-md"
             className="w-full"
           >
-            {isWorking ? "Connecting…" : "Connect this computer"}
+            {isWorking && isConnecting
+              ? "Connecting…"
+              : "Connect this computer"}
           </Button>
           <Button
             variant="secondary"
-            onClick={onCancel}
+            onClick={handleCancel}
             disabled={isWorking}
             textSize="body-md"
             className="w-full"

@@ -8,6 +8,10 @@ import {
   getPostOauthDenyAuthorizationMockHandler200,
 } from "@/app/api/__generated__/endpoints/oauth/oauth.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import {
+  ImpersonationState,
+  setImpersonationViewer,
+} from "@/lib/impersonation";
 import { server } from "@/mocks/mock-server";
 import {
   fireEvent,
@@ -102,6 +106,8 @@ function serveAutoGPTsOwnApp(scopes = ["CONNECT_LOCAL_EXECUTOR"]) {
 describe("AuthorizePage, for AutoGPT's own app on a computer", () => {
   afterEach(() => {
     useAuthStore.setState({ user: null });
+    ImpersonationState.clear();
+    setImpersonationViewer(null);
   });
 
   test("asks about this computer under AutoGPT's logo, and names no application", async () => {
@@ -172,6 +178,56 @@ describe("AuthorizePage, for AutoGPT's own app on a computer", () => {
         "The AutoGPT app on this computer is asking to connect it to your account, person@example.com.",
       ),
     ).toBeDefined();
+  });
+
+  test("names no account while an admin is acting as someone else", async () => {
+    useAuthStore.setState({
+      user: { id: "admin-1", email: "admin@example.com" } as never,
+    });
+    setImpersonationViewer({ id: "admin-1", role: "admin" });
+    ImpersonationState.set("someone-elses-user-id", "admin-1");
+    openFromThisComputer();
+    serveAutoGPTsOwnApp();
+
+    render(<AuthorizePage />);
+
+    expect(
+      await screen.findByText(
+        "The AutoGPT app on this computer is asking to connect it to your account.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText(/admin@example\.com/)).toBeNull();
+  });
+
+  test("cancelling does not say the computer is being connected", async () => {
+    let letDenialAnswer = () => {};
+    const denialHeld = new Promise<void>((resolve) => {
+      letDenialAnswer = resolve;
+    });
+    openFromThisComputer();
+    serveAutoGPTsOwnApp();
+    server.use(
+      getPostOauthDenyAuthorizationMockHandler200(async () => {
+        await denialHeld;
+        return { redirect_url: `${THIS_COMPUTER}?error=access_denied` };
+      }),
+    );
+
+    render(<AuthorizePage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Connect this computer" })
+          .hasAttribute("disabled"),
+      ).toBe(true),
+    );
+    expect(screen.queryByText("Connecting…")).toBeNull();
+    letDenialAnswer();
+    await waitFor(() =>
+      expect(window.location.href).toContain("error=access_denied"),
+    );
   });
 
   test("connecting approves exactly what was asked, and goes where the backend points", async () => {
@@ -271,6 +327,11 @@ describe("AuthorizePage, for AutoGPT's own app on a computer", () => {
       scopes: ["CONNECT_LOCAL_EXECUTOR"],
     },
     {
+      why: "the browser would be sent to another computer",
+      open: { redirect_uri: "http://192.168.1.20:41899/callback" },
+      scopes: ["CONNECT_LOCAL_EXECUTOR"],
+    },
+    {
       why: "the browser would be sent to another app's link",
       open: { redirect_uri: "someapp://callback" },
       scopes: ["CONNECT_LOCAL_EXECUTOR"],
@@ -299,6 +360,7 @@ describe("AuthorizePage, for AutoGPT's own app on a computer", () => {
         name: "AutoGPT Local PC Connection",
         scopes: ["CONNECT_LOCAL_EXECUTOR"],
         self_registered: false,
+        local_pc: false,
       }),
     );
 
@@ -326,6 +388,7 @@ describe("AuthorizePage", () => {
         name: "AutoGPT Local PC Connection",
         scopes: ["CONNECT_LOCAL_EXECUTOR"],
         self_registered: false,
+        local_pc: false,
       }),
     );
 

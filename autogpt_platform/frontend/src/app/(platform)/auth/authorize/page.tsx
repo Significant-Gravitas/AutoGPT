@@ -18,6 +18,7 @@ import { CheckmarkBadge01Icon, Image01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
+import { ImpersonationState } from "@/lib/impersonation";
 import { ClientIdentity } from "./components/ClientIdentity";
 import { ConnectThisComputer } from "./components/ConnectThisComputer";
 import { LocalAppNotice } from "./components/LocalAppNotice";
@@ -77,7 +78,12 @@ export default function AuthorizePage() {
   if (!state) missingParams.push("state");
   if (!codeChallenge) missingParams.push("code_challenge");
 
-  const account = useAuthStore((state) => state.user?.email ?? null);
+  // The account the computer would be connected to. An admin acting as
+  // someone else approves for that person (the same read puts their id on
+  // the request), whose address the page does not have: it names nobody
+  // rather than the wrong account.
+  const signedInAs = useAuthStore((store) => store.user?.email ?? null);
+  const account = ImpersonationState.get() ? null : signedInAs;
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [authorizeError, setAuthorizeError] = useState<string | null>(null);
 
