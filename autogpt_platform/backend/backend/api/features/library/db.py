@@ -57,7 +57,11 @@ from backend.util.models import Pagination
 from backend.util.product_analytics import track_listing_added_to_library
 from backend.util.settings import Config
 from backend.util.sql import escape_like
-from backend.util.text_limits import MAX_INSTRUCTIONS_LENGTH, MAX_LONG_NAME_LENGTH
+from backend.util.text_limits import (
+    MAX_INSTRUCTIONS_LENGTH,
+    MAX_LONG_NAME_LENGTH,
+    MAX_NAME_LENGTH,
+)
 from backend.util.url_redaction import mask_credential
 
 from . import model as library_model
@@ -1769,7 +1773,8 @@ async def create_folder_with_unique_name(
     color: Optional[str] = None,
 ) -> library_model.LibraryFolder:
     """
-    Creates a folder, appending (2), (3), etc. if name exists.
+    Creates a folder, appending (2), (3), etc. if name exists, and shortening
+    the name so the suffix stays within the name limit.
 
     Args:
         user_id: The ID of the user.
@@ -1782,7 +1787,11 @@ async def create_folder_with_unique_name(
         The created LibraryFolder.
     """
     for i in itertools.count():
-        name = base_name if i == 0 else f"{base_name} ({i + 1})"
+        if i == 0:
+            name = base_name
+        else:
+            suffix = f" ({i + 1})"
+            name = base_name[: MAX_NAME_LENGTH - len(suffix)] + suffix
         try:
             return await create_folder(
                 user_id=user_id,
