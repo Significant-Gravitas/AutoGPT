@@ -1,4 +1,6 @@
 import { useState } from "react";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
+import { Button } from "@/components/atoms/Button/Button";
 import { createRoot } from "react-dom/client";
 import * as Atom from "@/components/atoms/Tooltip/BaseTooltip";
 import { InformationTooltip } from "@/components/molecules/InformationTooltip/InformationTooltip";
@@ -12,6 +14,22 @@ function TooltipFixture({ variant }: { variant: string }) {
     );
   }
   const { TooltipProvider, Tooltip, TooltipTrigger, TooltipContent } = Atom;
+  if (variant === "icon-menu") {
+    return (
+      <TooltipProvider>
+        <DropdownMenu.Root>
+          <DropdownMenu.Trigger asChild>
+            <Button variant="icon" aria-label="More actions">
+              ...
+            </Button>
+          </DropdownMenu.Trigger>
+          <DropdownMenu.Content sideOffset={12}>
+            <DropdownMenu.Item>Menu action</DropdownMenu.Item>
+          </DropdownMenu.Content>
+        </DropdownMenu.Root>
+      </TooltipProvider>
+    );
+  }
   const content = (
     <TooltipContent side="bottom">An overlapping tooltip</TooltipContent>
   );
