@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 import requests
-from postmarker.exceptions import ClientError
+from postmarker.exceptions import ClientError, TransportError
 
 from backend.notifications import email as delivery
 from backend.util.settings import AppEnvironment, BehaveAs
@@ -71,16 +71,18 @@ def test_neither_client_follows_a_redirect(
     sender = _self_hosted_sender(root, monkeypatch)
     assert sender.postmark is not None and sender.postmark_lookups is not None
     try:
-        with pytest.raises(requests.TooManyRedirects):
+        with pytest.raises(TransportError) as send_error:
             sender.send_email_or_raise(
                 "sam@example.com", "Reset your password", "<p>Reset</p>", "Reset"
             )
-        with pytest.raises(requests.TooManyRedirects):
+        assert isinstance(send_error.value.__cause__, requests.TooManyRedirects)
+        with pytest.raises(TransportError) as lookup_error:
             sender.postmark_lookups.call(
                 "GET",
                 "message-streams/outbound/suppressions/dump",
                 EmailAddress="sam@example.com",
             )
+        assert isinstance(lookup_error.value.__cause__, requests.TooManyRedirects)
     finally:
         sender.postmark.session.close()
         sender.postmark_lookups.session.close()
