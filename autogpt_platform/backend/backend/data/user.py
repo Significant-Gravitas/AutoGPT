@@ -160,7 +160,8 @@ async def _get_or_create_user(user_data: dict) -> UserCreationResult:
         try:
             forget_user_email_verification(user.id)
         except Exception:
-            # Mail eligibility only, and the entry expires on its own.
+            # The entry expires on its own, so a held grant arrives at the
+            # next sign-in after that rather than at this one.
             logger.warning(
                 "Failed to drop the cached email verification of %s",
                 user.id,
