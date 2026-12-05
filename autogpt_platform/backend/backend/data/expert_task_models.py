@@ -291,23 +291,4 @@ class ExpertTaskLink(BaseModel):
         )
 
 
-class AnsweredCard(BaseModel):
-    """An approval card answered: its review id, the call it names ("" for
-    an MCP tool's card, which names none) and when it was parked."""
-
-    review_id: str
-    tool_call_id: str = ""
-    parked_at: datetime | None = None
-
-
-class ExpertTaskApproval(BaseModel):
-    """An approval card, and the task it is tied to by the link ``link_id``:
-    one per park, as a card's review id repeats across parks."""
-
-    review_id: str
-    tool_call_id: str
-    link_id: str
-    task: ExpertTask
-
-
 _STEPS = TypeAdapter(list[ExpertTaskStep])

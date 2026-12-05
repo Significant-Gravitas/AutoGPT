@@ -4,12 +4,9 @@ Served from ``expert_tasks`` with the other task functions."""
 
 import prisma.models
 
+from backend.data.expert_task_approval_models import AnsweredCard, ExpertTaskApproval
 from backend.data.expert_task_links import approval_where, card_holder
-from backend.data.expert_task_models import (
-    AnsweredCard,
-    ExpertTask,
-    ExpertTaskApproval,
-)
+from backend.data.expert_task_models import ExpertTask
 
 
 async def find_tasks_by_approvals(

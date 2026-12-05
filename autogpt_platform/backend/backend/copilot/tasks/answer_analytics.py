@@ -29,12 +29,8 @@ from typing import Any
 from backend.copilot.tasks.approvals import card_of
 from backend.copilot.tasks.gating import TasksGroup
 from backend.data.db_accessors import expert_tasks_db
-from backend.data.expert_task_models import (
-    AnsweredCard,
-    AnswerSurface,
-    ExpertTask,
-    ExpertTaskApproval,
-)
+from backend.data.expert_task_approval_models import AnsweredCard, ExpertTaskApproval
+from backend.data.expert_task_models import AnswerSurface, ExpertTask
 from backend.util.task_analytics import (
     SURFACES,
     TaskAnswerSurface,
