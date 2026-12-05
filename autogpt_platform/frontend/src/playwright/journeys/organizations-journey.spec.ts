@@ -60,10 +60,6 @@ const ENTRY_IGNORES_ORG = {
   issue: "https://github.com/Significant-Gravitas/AutoGPT/issues/17534",
   bug: "#17534: a workflow's Library page opens from another organization",
 };
-const CREATE_ORG_DOES_NOTHING = {
-  issue: "https://github.com/Significant-Gravitas/AutoGPT/issues/17535",
-  bug: "#17535: Create organization does nothing",
-};
 
 // The builder's reads of a workflow the active organization doesn't hold:
 // refused by design, which the builder says, then leaves for the Library.
@@ -407,25 +403,17 @@ test.describe("organizations journey: links", () => {
 });
 
 test.describe("organizations journey: making one", () => {
-  test(
-    "Create organization in the account menu opens a dialog to make one",
-    {
-      annotation: { type: "issue", description: CREATE_ORG_DOES_NOTHING.issue },
-    },
-    async ({ page, journeyUser: _user }) => {
-      await openLibrary(page);
-      const menu = await openOrgMenu(page);
-      await menu.getByRole("button", { name: "Create organization" }).click();
-      const pinned = pinKnownFailure(
-        CREATE_ORG_DOES_NOTHING.bug,
-        "Create organization should open a dialog to make one",
-      );
-      await expect(
-        page.getByRole("dialog", { name: "Create organization", exact: true }),
-        pinned,
-      ).toBeVisible();
-    },
-  );
+  test("Create organization in the account menu opens a dialog to make one", async ({
+    page,
+    journeyUser: _user,
+  }) => {
+    await openLibrary(page);
+    const menu = await openOrgMenu(page);
+    await menu.getByRole("button", { name: "Create organization" }).click();
+    await expect(
+      page.getByRole("dialog", { name: "Create organization", exact: true }),
+    ).toBeVisible();
+  });
 });
 
 // ── Set-up and reading only this journey does ──────────────────────────

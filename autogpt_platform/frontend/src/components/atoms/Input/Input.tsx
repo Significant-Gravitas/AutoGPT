@@ -24,7 +24,7 @@ export interface TextFieldProps
   id: string;
   hideLabel?: boolean;
   decimalCount?: number; // Only used for type="amount"
-  error?: string;
+  error?: string | boolean;
   hint?: ReactNode;
   size?: "small" | "medium";
   labelVariant?: Variant;
@@ -317,9 +317,10 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
     >
       {input}
       <span
+        aria-hidden={typeof error !== "string" || undefined}
         className={cn(
-          "absolute top-full left-0 mt-1 transition-opacity duration-200",
-          error ? "opacity-100" : "opacity-0",
+          "pointer-events-none absolute top-full left-0 mt-1 transition-opacity duration-200",
+          typeof error === "string" && error ? "opacity-100" : "opacity-0",
         )}
       >
         <Text
@@ -330,7 +331,7 @@ const TextField = forwardRef<InputElement, TextFieldProps>(function TextField(
           tone="error"
           className="block"
         >
-          {error || " "}{" "}
+          {typeof error === "string" && error ? error : " "}{" "}
           {/* Always render with space to maintain consistent height calculation */}
         </Text>
       </span>

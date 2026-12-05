@@ -13,18 +13,15 @@ import {
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
+import { useAccountMenuCreateOrg } from "./CreateOrganizationDialog";
 
 export function AccountMenuOrgList() {
   const { orgs, teams, activeOrg, activeTeam, switchOrg, switchTeam } =
     useOrgTeamSwitcher();
+  const openCreateOrg = useAccountMenuCreateOrg();
 
-  // UI-only for now. To wire this up: call the generated
-  // `usePostV2CreateOrganization` hook (POST /api/orgs) with a
-  // `CreateOrgRequest` ({ name, slug, description? }); on success invalidate
-  // the org list query so `OrgTeamProvider` refetches GET /api/orgs, then
-  // `switchOrg(newOrg.id)` to make the new org active.
   function handleCreateOrganization() {
-    // TODO: connect to backend (usePostV2CreateOrganization) + revalidate orgs.
+    openCreateOrg?.();
   }
 
   const createOrgButton = (
