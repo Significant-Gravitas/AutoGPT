@@ -564,10 +564,14 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   questions, paused chats, and schedules only when credits are out), then in
   bulk: every task's links, every task's chat (status, archived, open
   question), the waiting approval cards that are linked, and the scheduler
-  only when a task is scheduled. Ideas are read only when the feed has no
-  card. A feed of 50 open tasks makes the same reads as one with a single
-  task. Code: `sources.py` reads the tasks, `view_reads.py` what their views
-  need besides them.
+  only when a task is scheduled. The billing trial
+  (`get_subscription_trial`) is read alongside the tasks, and in a trial's
+  last day so are the receipt's counts and lists (up to 50 finished and 50
+  scheduled, whose views share the bulk reads above). Ideas are read only on
+  a quiet day (no card, no Needs you row) or for a receipt with nothing
+  done. A feed of 50 open tasks makes the same reads as one with a single
+  task. Code: `sources.py` reads the tasks, `receipt.py` the receipt's,
+  `view_reads.py` what their views need besides them.
 - **Needs you rows.** `attention` holds the old Home's rows that no card
   shows (`feed.not_on_cards`): an approval card no task holds (one the keeper
   has not linked yet, or one in a thread with no task) as
