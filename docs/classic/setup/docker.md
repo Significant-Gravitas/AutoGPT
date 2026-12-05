@@ -59,7 +59,8 @@ services:
     env_file:
       - .env
     ports:
-      - "8000:8000"  # remove this if you just want to run a single agent in TTY mode
+      ## the API has no authentication, so publish it on localhost only
+      - "127.0.0.1:8000:8000"  # remove this if you just want to run a single agent in TTY mode
     profiles: ["exclude-from-up"]
     volumes:
       ## keep agent state between runs
@@ -87,6 +88,7 @@ services:
     ```
 7. _Optional: mount configuration file._
       If you have a component configuration file, for example `config.json`, place it next to `docker-compose.yml`, uncomment the lines in `docker-compose.yml` that mount it, and set `COMPONENT_CONFIG_FILE=/app/config.json` in `.env`.
+      Component configuration files aren't supported in v0.4.7 and earlier.
       To learn more about configuring, see [Component configuration](../forge/component-agent-introduction/components.md#json-configuration)
 
 {% hint style="info" %}
@@ -108,6 +110,8 @@ changes to the codebase.
    from step 3 onwards and excluding `poetry install` steps.
 3. To keep agent state between runs, add `- ./.autogpt:/app/.autogpt` under `volumes`
    in `docker-compose.yml`.
+4. The API has no authentication, so publish it on localhost only: in `docker-compose.yml`,
+   change `"8000:8000"` under `ports` to `"127.0.0.1:8000:8000"`.
 
 ## Running AutoGPT with Docker
 
@@ -118,10 +122,12 @@ docker compose run --rm auto-gpt
 ```
 
 This creates and starts an AutoGPT container, and removes it after the application stops.
-This does not mean your agents will be lost: their state is stored in the folders that
+This does not mean your agents will be lost: their state is stored in `/app/.autogpt`, which
 `docker-compose.yml` mounts. In `run` mode, the files the agent writes go to `/app`, which
 isn't mounted. To keep them, set a mounted folder as the workspace, e.g. `run --workspace /app/data`
-with the Basic Setup.
+with the Basic Setup. Agent state is then stored in `/app/data/.autogpt`, so resume each agent
+with the workspace it was saved in. AutoGPT also looks for `azure.yaml` in the workspace: if you
+use Azure, put it in `data` or set `AZURE_CONFIG_FILE` to its absolute path in the container.
 
 Subcommands and arguments work the same as described in the [user guide](usage.md#command-line-interface):
 

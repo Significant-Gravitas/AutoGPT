@@ -41,7 +41,8 @@ with `docker compose run --rm auto-gpt`. For `serve`, also add `--service-ports`
 * `docker compose run --rm --service-ports auto-gpt serve`
 
 `--rm` removes the container when AutoGPT stops. To resume agents later, `docker-compose.yml`
-has to mount `/app/.autogpt`, as described in [Set up with Docker](docker.md#running-autogpt-with-docker).
+has to mount the workspace's `.autogpt` folder (`/app/.autogpt` by default), as described in
+[Set up with Docker](docker.md#running-autogpt-with-docker).
 {% endhint %}
 
 ### `run` &ndash; CLI mode
