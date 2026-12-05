@@ -47,7 +47,7 @@ Search Google Maps for businesses and other places that match a text query. Retu
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-Calls the Places API (New) Text Search endpoint with the query and an `X-Goog-FieldMask` header, so Google returns only the fields the block outputs. Results come 20 to a page, and the block follows `nextPageToken` until it has `max_results` places (up to 60). Each place has its name, address, phone, rating, review count, website, place ID, coordinates and Google Maps link, so you can pass it to other Google Maps blocks.
+Calls the Places API (New) Text Search endpoint with the query and an `X-Goog-FieldMask` header, so Google returns only the fields the block outputs. Results come 20 to a page, and the block follows `nextPageToken` until it has `max_results` places (up to 60). Each place has its name, address, phone, rating, review count, website, place ID, coordinates and Google Maps link, so you can pass it to blocks that take a place ID, coordinates or a link.
 
 Name the area in the query, e.g. `pizza in Rome`. Google only applies a radius around a centre point, which this block doesn't take, so `radius` is kept for existing workflows but isn't sent. The Maps API key's Google Cloud project needs Places API (New) enabled. Because the block asks for the phone, website and rating, Google bills each page at its Enterprise Text Search rate.
 <!-- END MANUAL -->

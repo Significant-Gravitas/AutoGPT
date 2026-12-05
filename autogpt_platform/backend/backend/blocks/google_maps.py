@@ -40,6 +40,7 @@ TEST_CREDENTIALS_INPUT = {
 
 SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
 PAGE_SIZE = 20
+SEARCH_TIMEOUT = aiohttp.ClientTimeout(total=30)
 # Text Search bills each page by the most expensive field requested: the
 # phone, website, rating and review count make it the Enterprise rate.
 SEARCH_FIELDS = ",".join(
@@ -202,13 +203,14 @@ class GoogleMapsSearchBlock(Block):
         Returns the places found and the number of requests Google answered.
         If a later page fails, the places from the earlier pages are kept.
 
-        `radius` is accepted for existing agents, but a radius needs a centre
+        `radius` is accepted for existing workflows, but a radius needs a centre
         point, which the block doesn't have, so it isn't sent.
         """
         places: list[Place] = []
         requests = 0
         page_token = ""
-        while len(places) < max_results:
+        max_requests = -(-max_results // PAGE_SIZE)
+        while len(places) < max_results and requests < max_requests:
             try:
                 response = await self._search_page(
                     api_key,
@@ -251,6 +253,7 @@ class GoogleMapsSearchBlock(Block):
                 },
                 json=body,
                 allow_redirects=False,
+                timeout=SEARCH_TIMEOUT,
             )
         except (aiohttp.ClientError, TimeoutError) as error:
             raise ValueError(

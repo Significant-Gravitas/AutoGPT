@@ -78,6 +78,7 @@ async def test_search_request(monkeypatch):
         "X-Goog-FieldMask": SEARCH_FIELDS,
     }
     assert kwargs["allow_redirects"] is False
+    assert kwargs["timeout"] == google_maps.SEARCH_TIMEOUT
     for field in ("places.nationalPhoneNumber", "places.rating", "nextPageToken"):
         assert field in SEARCH_FIELDS.split(",")
 
@@ -179,6 +180,19 @@ async def test_errors_stop_the_search(monkeypatch):
     monkeypatch.setattr(google_maps, "Requests", fake)
     with pytest.raises(ValueError, match="isn't enabled"):
         await GoogleMapsSearchBlock().search_places(KEY, "pizza", 0, 5)
+
+
+@pytest.mark.asyncio
+async def test_search_stops_after_the_pages_max_results_needs(monkeypatch):
+    fake = _FakeRequests(
+        _page(0, "page-2"), _page(0, "page-3", start=20), _page(0, "page-4")
+    )
+    monkeypatch.setattr(google_maps, "Requests", fake)
+    places, requests = await GoogleMapsSearchBlock().search_places(
+        KEY, "empty pages", 0, 25
+    )
+    assert places == []
+    assert requests == len(fake.calls) == 2
 
 
 @pytest.mark.asyncio
