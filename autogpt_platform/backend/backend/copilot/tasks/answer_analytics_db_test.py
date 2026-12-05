@@ -16,6 +16,7 @@ from backend.copilot.tasks.answer_analytics import track_review_answers
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_draft, task_user
 from backend.data.expert_task_models import ExpertTask, ExpertTaskLinkDraft
+from backend.util import task_analytics
 from backend.util.task_analytics_fixtures import (
     capture_events,
     sent,
@@ -144,6 +145,23 @@ async def test_an_answer_from_anywhere_else_reads_other(user_id, capture, surfac
 
     [answered] = sent(capture, "expert_task_answered")
     assert answered["surface"] == "other"
+
+
+async def test_an_answer_with_no_gate_card_reads_nothing(user_id, monkeypatch):
+    """A graph's own review is no task's card: not even the group is read."""
+    group = AsyncMock(return_value="flag")
+    monkeypatch.setattr(task_analytics, "tasks_group", group)
+    capture = capture_events(monkeypatch)
+
+    await track_review_answers(
+        user_id,
+        surface="home",
+        payloads={"review-graph": {"data": "a graph's own review"}},
+        approved={"review-graph": True},
+    )
+
+    group.assert_not_awaited()
+    assert task_events(capture) == []
 
 
 async def test_with_tasks_off_no_task_is_read(user_id, monkeypatch):

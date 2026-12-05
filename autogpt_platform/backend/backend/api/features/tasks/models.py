@@ -10,8 +10,10 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.api.features.home.models import HomeAttentionItem
+from backend.copilot.tasks.card_link import TaskEmailLink
 from backend.copilot.tasks.gating import TasksGroup
 from backend.data.expert_task_models import (
+    AnswerSurface,
     ExpertTaskNextStep,
     ExpertTaskResult,
     ExpertTaskStep,
@@ -193,7 +195,7 @@ class ReassignTaskRequest(BaseModel):
 
 class NextStepAnswer(BaseModel):
     accept: bool
-    surface: Literal["home", "chat", "email"] | None = Field(
+    surface: AnswerSurface | None = Field(
         default=None, description="Where the answer was given, for analytics only."
     )
 
@@ -207,7 +209,7 @@ class TaskEmailOpened(BaseModel):
         max_length=64,
         description="The task the link opens; none for the button to Home.",
     )
-    link: Literal["button", "task"] = Field(
+    link: TaskEmailLink = Field(
         description="The email's one button, or a task's own line."
     )
 

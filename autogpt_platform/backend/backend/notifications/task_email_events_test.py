@@ -10,6 +10,7 @@ import pytest
 
 from backend.data.notifications import TaskEmailTold, TaskUpdateData, TaskUpdateItem
 from backend.notifications import task_update_runner
+from backend.util import task_analytics
 from backend.util.task_analytics_fixtures import (
     capture_events,
     sent,
@@ -116,7 +117,7 @@ async def test_each_event_is_dated_when_the_email_was_queued(capture):
 async def test_the_test_arm_is_named_on_each_event(
     capture, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setattr(task_update_runner, "tasks_group", AsyncMock(return_value="on"))
+    monkeypatch.setattr(task_analytics, "tasks_group", AsyncMock(return_value="on"))
 
     await task_update_runner.on_task_email_sent("user-1", _EMAIL)
 
@@ -141,7 +142,7 @@ async def test_with_no_posthog_key_the_group_is_not_even_asked(
 ):
     switch_tasks(monkeypatch, on=True)
     group = AsyncMock(return_value="flag")
-    monkeypatch.setattr(task_update_runner, "tasks_group", group)
+    monkeypatch.setattr(task_analytics, "tasks_group", group)
 
     await task_update_runner.on_task_email_sent("user-1", _EMAIL)
 
@@ -163,8 +164,8 @@ async def test_a_slow_group_read_gives_up_without_raising(
         await asyncio.Event().wait()
         return "flag"
 
-    monkeypatch.setattr(task_update_runner, "tasks_group", slow)
-    monkeypatch.setattr(task_update_runner, "_EVENTS_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(task_analytics, "tasks_group", slow)
+    monkeypatch.setattr(task_analytics, "GROUP_READ_TIMEOUT_S", 0.01)
 
     await task_update_runner.on_task_email_sent("user-1", _EMAIL)
 

@@ -13,7 +13,7 @@ from prisma.enums import ExpertTaskStatus
 from prisma.models import ExpertTask as ExpertTaskRow
 
 from backend.api.features.tasks import actions
-from backend.data import expert_task_analytics, expert_tasks
+from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import (
     new_chat,
     new_expert,
@@ -26,6 +26,7 @@ from backend.data.expert_task_models import (
     ExpertTaskEventDraft,
     ExpertTaskStep,
 )
+from backend.util import task_analytics
 from backend.util.task_analytics_fixtures import (
     capture_events,
     sent,
@@ -369,7 +370,7 @@ async def test_with_tasks_off_nothing_is_sent(user_id, monkeypatch):
 
 async def test_with_no_posthog_key_the_group_is_never_read(user_id, monkeypatch):
     group = AsyncMock(return_value="flag")
-    monkeypatch.setattr(expert_task_analytics, "tasks_group", group)
+    monkeypatch.setattr(task_analytics, "tasks_group", group)
 
     await _task(user_id, origin_ref="call-no-key")
 
@@ -387,13 +388,13 @@ async def test_a_failing_send_never_fails_the_write(user_id, capture):
 async def test_a_slow_group_read_gives_up_and_the_write_stands(
     user_id, capture, monkeypatch
 ):
-    monkeypatch.setattr(expert_task_analytics, "_GROUP_READ_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(task_analytics, "GROUP_READ_TIMEOUT_S", 0.01)
 
     async def never_answers(_user_id: str) -> str:
         await asyncio.Event().wait()
         return "flag"
 
-    monkeypatch.setattr(expert_task_analytics, "tasks_group", never_answers)
+    monkeypatch.setattr(task_analytics, "tasks_group", never_answers)
 
     # hang-cap: generous; without the read's own limit this never returns.
     async with asyncio.timeout(10):

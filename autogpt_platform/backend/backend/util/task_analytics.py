@@ -5,8 +5,9 @@ Each event carries the task's id, its owner (an Expert, or Otto), how it
 started and the group tasks are on through for the account (``tasks_group``:
 "on" is the ``expert-tasks-test`` arm, which also adds the
 ``$feature/expert-tasks-test`` property PostHog experiments read; "flag" is
-the ``expert-tasks`` flag). The callers ask for the group first and send
-nothing without one, so an account with tasks off never sends a task event.
+the ``expert-tasks`` flag). Every sender asks ``analytics_group`` first and
+sends nothing without a group, so an account with tasks off never sends a
+task event, and with no PostHog key nothing is read at all.
 
 Never customer content: every property is an id, an enum, a count, a number
 of seconds or a boolean. A task's title, steps, standing and waiting lines,
@@ -16,24 +17,34 @@ words (``one_of``). The task email's events are in ``task_email_analytics``;
 ``tracking-plan.md`` lists each event.
 """
 
+import asyncio
+import logging
 from datetime import datetime
 from typing import Any, Literal, TypeVar, get_args
 
-from backend.copilot.tasks.gating import TasksGroup
+from backend.copilot.tasks.gating import TasksGroup, tasks_group
 from backend.data.experiments import EXPERT_TASKS_ON_ARM, Experiment
 from backend.data.expert_task_models import (
     NEXT_STEP_REF_PREFIX,
+    AnswerSurface,
     ExpertTask,
     ExpertTaskResult,
 )
+from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 from backend.util.product_analytics import track
 
+logger = logging.getLogger(__name__)
+
 W = TypeVar("W", bound=str)
+
+# The group read rides on turns, writes, requests and the email consumer:
+# past this it reads as no group, and nothing is sent.
+GROUP_READ_TIMEOUT_S = 1.0
 
 TEST_ARM_PROPERTY = f"$feature/{Experiment.EXPERT_TASKS.value}"
 
-TaskAnswerSurface = Literal["home", "chat", "email", "other"]
+TaskAnswerSurface = Literal[AnswerSurface, "other"]
 TaskWaitingFor = Literal["question", "approval", "sign_in", "unconfirmed", "paused"]
 TaskFinishReason = Literal[
     "all_steps_done", "jev_finished", "jev_steps_done", "llm_finished"
@@ -42,26 +53,32 @@ TaskStuckReason = Literal["failed", "action_failed"]
 TaskCancelReason = Literal["archived", "untracked", "reassigned", "expert_reset"]
 TaskAnswerDecision = Literal["approved", "declined", "mixed", "replied"]
 
-SURFACES: tuple[TaskAnswerSurface, ...] = get_args(TaskAnswerSurface)
+SURFACES: tuple[AnswerSurface, ...] = get_args(AnswerSurface)
 WAITING_FOR: tuple[TaskWaitingFor, ...] = get_args(TaskWaitingFor)
 FINISH_REASONS: tuple[TaskFinishReason, ...] = get_args(TaskFinishReason)
 STUCK_REASONS: tuple[TaskStuckReason, ...] = get_args(TaskStuckReason)
 CANCEL_REASONS: tuple[TaskCancelReason, ...] = get_args(TaskCancelReason)
 
 
+async def analytics_group(user_id: str) -> TasksGroup | None:
+    """The group to send the account's task events with: the one gate every
+    sender asks first. None, so nothing is sent, with no PostHog key (then
+    nothing is read), with tasks off for the account, or when the read fails
+    or takes longer than ``GROUP_READ_TIMEOUT_S``. Never raises."""
+    if posthog_client.get_posthog_client() is None:
+        return None
+    try:
+        async with asyncio.timeout(GROUP_READ_TIMEOUT_S):
+            return await tasks_group(user_id)
+    except Exception:
+        logger.warning("Could not read the tasks group; no task events", exc_info=True)
+        return None
+
+
 def one_of(value: object, known: tuple[W, ...]) -> W | Literal["other"]:
     """*value* when it is one of the *known* words, else "other": a word read
     from storage never reaches an event as free text."""
     return next((word for word in known if word == value), "other")
-
-
-def surface_of(value: object) -> TaskAnswerSurface:
-    """Where an answer was given, from a caller or the event log: one of the
-    known places, else "other"."""
-    for surface in SURFACES:
-        if surface == value:
-            return surface
-    return "other"
 
 
 def group_properties(group: TasksGroup) -> dict[str, Any]:

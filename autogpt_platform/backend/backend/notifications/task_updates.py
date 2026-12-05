@@ -13,7 +13,6 @@ new.
 """
 
 from datetime import UTC, datetime
-from typing import Literal
 from uuid import uuid4
 
 from prisma.enums import ExpertTaskStatus, NotificationType
@@ -28,6 +27,7 @@ from backend.data.expert_task_emails import TaskEmailDue
 from backend.data.expert_task_models import APPROVAL_ASK
 from backend.data.notifications import (
     NotificationEventModel,
+    TaskEmailKind,
     TaskEmailTold,
     TaskUpdateData,
     TaskUpdateItem,
@@ -91,12 +91,12 @@ def _told(task: TaskEmailDue) -> TaskEmailTold:
     return TaskEmailTold(
         task_id=task.task_id,
         expert_id=task.expert_id,
-        origin=task.origin.value if task.origin else None,
+        origin=task.origin,
         kind=_kind(task),
     )
 
 
-def _kind(task: TaskEmailDue) -> Literal["needs_you", "ready"]:
+def _kind(task: TaskEmailDue) -> TaskEmailKind:
     return "needs_you" if _needs_you(task) else "ready"
 
 

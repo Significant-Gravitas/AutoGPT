@@ -123,7 +123,7 @@ class PostHogEvent(StrEnum):
     # the write commits), backend/copilot/tasks/answer_analytics.py (an
     # approval answer, with where it was given),
     # backend/notifications/task_update_runner.py (the task email really
-    # sent) and backend/api/features/tasks/routes.py (the email opened).
+    # sent) and backend/api/features/tasks/email_opened.py (the email opened).
     EXPERT_TASK_CREATED = "expert_task_created"
     EXPERT_TASK_WAITING_STARTED = "expert_task_waiting_started"
     EXPERT_TASK_ANSWERED = "expert_task_answered"

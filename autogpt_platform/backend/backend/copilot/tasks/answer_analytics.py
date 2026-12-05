@@ -10,8 +10,10 @@ another surface had already answered the same way (a stale tab, a retry of a
 stored answer, two answers racing) was counted where it was answered, and an
 answer that disagrees with a stored one raises before this runs. So a plain
 retry of an answer already stored sends nothing, and a card no task holds
-sends nothing. Nothing is read with no PostHog key, and no task is read for
-an account in no tasks group. Never raises; cut off after a second.
+sends nothing. A request with no gate card (a graph's own review) reads
+nothing at all; nothing is read with no PostHog key, and no
+task is read for an account in no tasks group (``analytics_group``). Never
+raises; the tasks read is cut off after a second.
 """
 
 import asyncio
@@ -22,61 +24,54 @@ from datetime import UTC, datetime
 from typing import Any
 
 from backend.copilot.tasks.approvals import card_of
-from backend.copilot.tasks.gating import TasksGroup, tasks_group
+from backend.copilot.tasks.gating import TasksGroup
 from backend.data.db_accessors import expert_tasks_db
-from backend.data.expert_task_models import ExpertTask
-from backend.util import posthog_client
+from backend.data.expert_task_models import AnswerSurface, ExpertTask
 from backend.util.task_analytics import (
+    SURFACES,
     TaskAnswerSurface,
-    surface_of,
+    analytics_group,
+    one_of,
     track_expert_task_approvals_answered,
 )
 
 logger = logging.getLogger(__name__)
 
-_TIMEOUT_S = 1.0
+_TASKS_READ_TIMEOUT_S = 1.0
 
 
 async def track_review_answers(
     user_id: str,
     *,
-    surface: str | None,
+    surface: AnswerSurface | None,
     payloads: Mapping[str, Any],
     approved: Mapping[str, bool],
 ) -> None:
     """*payloads* are the answered cards' payloads by review id, *approved*
     each card's answer."""
     try:
-        if posthog_client.get_posthog_client() is None:
+        calls = {
+            review_id: card.tool_call_id
+            for review_id, payload in payloads.items()
+            if review_id in approved and (card := card_of(review_id, payload))
+        }
+        if not calls:
             return
-        async with asyncio.timeout(_TIMEOUT_S):
-            await _track(user_id, surface, payloads, approved)
+        group = await analytics_group(user_id)
+        if group is None:
+            return
+        async with asyncio.timeout(_TASKS_READ_TIMEOUT_S):
+            held = await expert_tasks_db().find_tasks_by_approvals(
+                user_id, list(calls.items())
+            )
+        by_task: dict[str, tuple[ExpertTask, list[str]]] = {}
+        for card in held:
+            by_task.setdefault(card.task.id, (card.task, []))[1].append(card.review_id)
+        where: TaskAnswerSurface = one_of(surface, SURFACES)
+        for task, review_ids in by_task.values():
+            _send(task, group, where, review_ids, calls, approved)
     except Exception:
         logger.warning("The answers' task events were not sent", exc_info=True)
-
-
-async def _track(
-    user_id: str,
-    surface: str | None,
-    payloads: Mapping[str, Any],
-    approved: Mapping[str, bool],
-) -> None:
-    group = await tasks_group(user_id)
-    if group is None:
-        return
-    calls = {
-        review_id: card.tool_call_id
-        for review_id, payload in payloads.items()
-        if review_id in approved and (card := card_of(review_id, payload))
-    }
-    if not calls:
-        return
-    held = await expert_tasks_db().find_tasks_by_approvals(user_id, list(calls.items()))
-    by_task: dict[str, tuple[ExpertTask, list[str]]] = {}
-    for card in held:
-        by_task.setdefault(card.task.id, (card.task, []))[1].append(card.review_id)
-    for task, review_ids in by_task.values():
-        _send(task, group, surface_of(surface), review_ids, calls, approved)
 
 
 def _send(

@@ -68,8 +68,10 @@ async def tasks_group(user_id: str | None) -> TasksGroup | None:
     """How tasks are on for this user: "on" when their stored
     ``expert-tasks-test`` arm is "on" (also when the flag is on for them too:
     an account enrolled before the flag reached it is still in the test),
-    "flag" when only the flag turns them on, None when tasks are off. Never
-    raises: an error reads as None, so nothing is sent."""
+    "flag" when only the flag turns them on, None when tasks are off. For an
+    account the flag leaves off, the first read enrols it, as
+    ``tasks_enabled`` does. Never raises: an error reads as None, so nothing
+    is sent."""
     if not user_id:
         return None
     try:
@@ -99,8 +101,11 @@ async def run_task_hook(
 
 
 async def on_tasks_test_arm(user_id: str | None) -> bool:
-    """Whether the user's stored ``expert-tasks-test`` arm is "on", without
-    reading the flag. Never raises: an error reads as off."""
+    """Whether the user's ``expert-tasks-test`` arm is "on", enrolling them on
+    the first read (``experiments.assign`` stores PostHog's arm for good),
+    without reading the flag. Ask only for an account the flag leaves off: an
+    account the flag turns on must never be bucketed. Never raises: an error
+    reads as off."""
     if not user_id:
         return False
     try:
@@ -137,16 +142,16 @@ async def _read_tasks_enabled(user_id: str) -> bool | None:
     return await _read_on_arm(user_id)
 
 
-# "" is off, kept; None could not be read, so the next call asks again.
+# "off" is kept; None could not be read, so the next call asks again.
 @cached(maxsize=10_000, ttl_seconds=_KEEP_ANSWER_SECONDS, cache_none=False)
-async def _read_group(user_id: str) -> str | None:
+async def _read_group(user_id: str) -> TasksGroup | Literal["off"] | None:
     if await is_feature_enabled(Flag.EXPERT_TASKS, user_id, default=False):
         # Read only: an account the flag turns on is never enrolled.
         return "on" if await _stored_on_arm(user_id) else "flag"
     on = await _read_on_arm(user_id)
     if on is None:
         return None
-    return "on" if on else ""
+    return "on" if on else "off"
 
 
 # The limit is inside the kept read, so a caller giving up never cancels a read

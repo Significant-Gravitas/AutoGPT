@@ -32,6 +32,7 @@ from backend.data.execution import (
     get_graph_execution_meta,
     get_node_executions,
 )
+from backend.data.expert_task_models import AnswerSurface
 from backend.data.graph import get_graph_settings
 from backend.data.human_review import (
     create_auto_approval_record,
@@ -74,7 +75,7 @@ async def process_reviews(
     organization_id: Optional[str] = None,
     team_id: Optional[str] = None,
     wait_for_other_cards: bool = False,
-    surface: Optional[str] = None,
+    surface: Optional[AnswerSurface] = None,
 ) -> ReviewOutcome:
     """Approve or reject reviews, then resume the run once none are pending.
 

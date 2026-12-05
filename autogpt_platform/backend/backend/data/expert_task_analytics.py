@@ -17,27 +17,23 @@ where it was given), ``finished``, ``stuck``, ``cancelled``,
 is sent when the email really goes.
 
 Nothing is read with no PostHog key, and nothing is sent for an account in
-no tasks group. The group read is cut off after a second. Never raises.
+no tasks group (``analytics_group``). Never raises.
 """
 
-import asyncio
 import logging
 from collections.abc import Callable, Sequence
 
 from prisma.enums import ExpertTaskStatus
 
-from backend.copilot.tasks.gating import TasksGroup, tasks_group
+from backend.copilot.tasks.gating import TasksGroup
 from backend.data.expert_task_models import (
     QUESTION_ASK,
     ExpertTask,
     ExpertTaskEventDraft,
 )
-from backend.util import posthog_client
 from backend.util import task_analytics as events
 
 logger = logging.getLogger(__name__)
-
-_GROUP_READ_TIMEOUT_S = 1.0
 _STATUSES = tuple(status.value for status in ExpertTaskStatus)
 
 Written = Sequence[ExpertTaskEventDraft]
@@ -50,10 +46,7 @@ async def send_written_events(task: ExpertTask, written: Written) -> None:
     if not sendable:
         return
     try:
-        if posthog_client.get_posthog_client() is None:
-            return
-        async with asyncio.timeout(_GROUP_READ_TIMEOUT_S):
-            group = await tasks_group(task.user_id)
+        group = await events.analytics_group(task.user_id)
         if group is None:
             return
         for event in sendable:
@@ -160,7 +153,7 @@ def _accepted(
         task=task,
         group=group,
         is_recurring=event.data.get("repeats") is True,
-        surface=events.surface_of(event.data.get("surface")),
+        surface=events.one_of(event.data.get("surface"), events.SURFACES),
     )
 
 

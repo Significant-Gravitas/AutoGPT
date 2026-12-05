@@ -1,7 +1,8 @@
 """The task events' senders: names, properties, dedup keys and the group."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
@@ -267,7 +268,7 @@ def test_email_sent(capture: Mock) -> None:
         group="on",
         task_id="task-1",
         expert_id=None,
-        origin="TODO_LIST",
+        origin=ExpertTaskOrigin.TODO_LIST,
         kind="needs_you",
         email_id="email-1",
         tasks_in_email=4,
@@ -324,4 +325,34 @@ def test_a_word_from_storage_is_kept_only_when_known(value, expected) -> None:
     [("home", "home"), ("email", "email"), ("Slack", "other"), (None, "other")],
 )
 def test_where_an_answer_was_given_is_a_known_place_or_other(value, expected) -> None:
-    assert task_analytics.surface_of(value) == expected
+    assert task_analytics.one_of(value, task_analytics.SURFACES) == expected
+
+
+async def test_with_no_posthog_key_the_group_is_never_read(monkeypatch) -> None:
+    monkeypatch.setattr(posthog_client, "get_posthog_client", lambda: None)
+    group = AsyncMock(return_value="flag")
+    monkeypatch.setattr(task_analytics, "tasks_group", group)
+
+    assert await task_analytics.analytics_group("user-1") is None
+    group.assert_not_awaited()
+
+
+@pytest.mark.parametrize("group", ["on", "flag", None])
+async def test_the_group_events_are_sent_with(capture, monkeypatch, group) -> None:
+    monkeypatch.setattr(task_analytics, "tasks_group", AsyncMock(return_value=group))
+
+    assert await task_analytics.analytics_group("user-1") == group
+
+
+async def test_a_slow_or_failing_group_read_is_no_group(capture, monkeypatch) -> None:
+    async def never_answers(_: str) -> str:
+        await asyncio.Event().wait()
+        return "flag"
+
+    monkeypatch.setattr(task_analytics, "GROUP_READ_TIMEOUT_S", 0.01)
+    monkeypatch.setattr(task_analytics, "tasks_group", never_answers)
+    assert await task_analytics.analytics_group("user-1") is None
+
+    broken = AsyncMock(side_effect=ConnectionError("database down"))
+    monkeypatch.setattr(task_analytics, "tasks_group", broken)
+    assert await task_analytics.analytics_group("user-1") is None

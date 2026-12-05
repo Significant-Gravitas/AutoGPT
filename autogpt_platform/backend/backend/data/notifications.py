@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Generic, Literal, Optional, TypeVar, Union
 
-from prisma.enums import BriefingFrequency, NotificationType
+from prisma.enums import BriefingFrequency, ExpertTaskOrigin, NotificationType
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from backend.util.logging import TruncatedLogger
@@ -265,10 +265,14 @@ class TrialUpdateData(LifecycleData):
 # ──────────────────────────── Task updates ────────────────────────────
 
 
+# What a task email tells about a task: it needs the person, or it is ready.
+TaskEmailKind = Literal["needs_you", "ready"]
+
+
 class TaskUpdateItem(BaseModel):
     """One task in Otto's email: what it needs from the person, or what is ready."""
 
-    kind: Literal["needs_you", "ready"]
+    kind: TaskEmailKind
     title: str
     expert: str | None = Field(
         default=None, description="The Expert who has the task; None is Otto."
@@ -286,8 +290,8 @@ class TaskEmailTold(BaseModel):
 
     task_id: str
     expert_id: str | None = None
-    origin: str | None = None
-    kind: Literal["needs_you", "ready"]
+    origin: ExpertTaskOrigin | None = None
+    kind: TaskEmailKind
 
 
 class TaskUpdateData(BaseNotificationData):

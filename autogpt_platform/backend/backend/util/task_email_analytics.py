@@ -4,10 +4,13 @@ it told, and the app opened from one of its links. The same rules as
 customer content."""
 
 from datetime import datetime
-from typing import Literal
 
+from prisma.enums import ExpertTaskOrigin
+
+from backend.copilot.tasks.card_link import TaskEmailLink
 from backend.copilot.tasks.gating import TasksGroup
 from backend.data.expert_task_models import ExpertTask
+from backend.data.notifications import TaskEmailKind
 from backend.util.posthog_events import PostHogEvent
 from backend.util.product_analytics import track
 from backend.util.task_analytics import (
@@ -16,9 +19,6 @@ from backend.util.task_analytics import (
     task_properties,
 )
 
-TaskEmailKind = Literal["needs_you", "ready"]
-TaskEmailLink = Literal["button", "task"]
-
 
 def track_expert_task_email_sent(
     *,
@@ -26,7 +26,7 @@ def track_expert_task_email_sent(
     group: TasksGroup,
     task_id: str,
     expert_id: str | None,
-    origin: str | None,
+    origin: ExpertTaskOrigin | None,
     kind: TaskEmailKind,
     email_id: str,
     tasks_in_email: int,
@@ -44,7 +44,7 @@ def track_expert_task_email_sent(
         {
             "task_id": task_id,
             **owner_properties(expert_id),
-            "origin": origin.lower() if origin else None,
+            "origin": origin.value.lower() if origin else None,
             "kind": kind,
             "email_id": email_id,
             "tasks_in_email": tasks_in_email,

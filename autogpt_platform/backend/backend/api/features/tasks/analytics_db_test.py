@@ -11,6 +11,7 @@ from backend.data import expert_tasks
 from backend.data.expert_task_email_fixtures import record_sent
 from backend.data.expert_task_fixtures import new_chat, new_task, task_draft
 from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskNextStep
+from backend.util import task_analytics
 from backend.util.task_analytics_fixtures import (
     capture_events,
     sent,
@@ -240,8 +241,9 @@ async def test_with_no_posthog_key_the_email_opened_route_reads_nothing(
     switch_tasks(monkeypatch, on=True)
     group = AsyncMock(return_value="flag")
     read = AsyncMock()
-    monkeypatch.setattr(email_opened, "tasks_group", group)
+    monkeypatch.setattr(task_analytics, "tasks_group", group)
     monkeypatch.setattr(email_opened.expert_tasks, "get_expert_task", read)
+    monkeypatch.setattr(email_opened.expert_tasks, "task_email_was_sent", read)
 
     async with client_for(user_id) as client:
         status = await _opened(

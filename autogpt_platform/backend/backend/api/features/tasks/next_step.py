@@ -26,6 +26,7 @@ from backend.copilot import db as chat_db
 from backend.data import expert_tasks
 from backend.data.expert_task_models import (
     NEXT_STEP_REF_PREFIX,
+    AnswerSurface,
     ExpertTask,
     ExpertTaskChanges,
     ExpertTaskDraft,
@@ -42,7 +43,6 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-NEXT_REF_PREFIX = NEXT_STEP_REF_PREFIX
 # The step's message id is derived from the task, so a resend is the same row.
 _MESSAGE_IDS = uuid.UUID("5d1f0e3a-8a49-4c35-9a4c-6b8f8e0f2a11")
 
@@ -60,7 +60,7 @@ async def answer_next_step(
     *,
     accept: bool,
     ctx: RequestContext,
-    surface: str | None = None,
+    surface: AnswerSurface | None = None,
 ) -> NextStepResult:
     """*surface* is where the answer was given, for the task events alone."""
     task = await own_task(user_id, task_id)
@@ -79,7 +79,7 @@ async def answer_next_step(
 
 
 async def _claim(
-    user_id: str, task_id: str, state: str, surface: str | None = None
+    user_id: str, task_id: str, state: str, surface: AnswerSurface | None = None
 ) -> tuple[ExpertTask, bool]:
     """Record the answer if the step is still offered; whether this call did."""
     claimed = [False]
@@ -111,7 +111,7 @@ async def _already_answered(
         raise HTTPException(status_code=409, detail="This step was already answered.")
     if not accept:
         return NextStepResult(task=task)
-    ref = f"{NEXT_REF_PREFIX}{task.id}"
+    ref = f"{NEXT_STEP_REF_PREFIX}{task.id}"
     started = await expert_tasks.list_chat_tasks(task.session_id, user_id)
     next_task = next((t for t in started if t.origin_ref == ref), None)
     return NextStepResult(task=task, next_task=next_task)
@@ -248,7 +248,7 @@ def _next_draft(
         user_id=task.user_id,
         session_id=task.session_id,
         origin=origin,
-        origin_ref=f"{NEXT_REF_PREFIX}{task.id}",
+        origin_ref=f"{NEXT_STEP_REF_PREFIX}{task.id}",
         title=step.title,
         expert_id=task.expert_id,
         status=status,

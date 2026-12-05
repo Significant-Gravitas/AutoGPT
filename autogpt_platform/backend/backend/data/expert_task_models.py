@@ -51,6 +51,10 @@ WORDS_ASKS = ("sign_in", "paused", "unconfirmed")
 # The ``origin_ref`` of a task that a finished task's next step started, when
 # the person said yes to it (``api/features/tasks/next_step.py``).
 NEXT_STEP_REF_PREFIX = "next:"
+# Where the person answered a task's ask or took up its next step, as the app
+# says (Home, the chat, the chat opened from the task email); a caller that
+# names none (the API, a chat bot) reads "other" in the events.
+AnswerSurface = Literal["home", "chat", "email"]
 # The nullable columns a change can empty, which a None field cannot say.
 ExpertTaskClearable = Literal[
     "standing",

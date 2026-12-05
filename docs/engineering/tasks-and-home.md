@@ -52,7 +52,9 @@ and off leaves chat, Home, prompts and tools exactly as they are today.
   returns before the hook's first task query when tasks are off.
 - **The browser** reads only `useGetFlag(Flag.EXPERT_TASKS)`.
   `GET /api/feature-flags` serves it as true for a user on the `on` arm, so
-  the page never reads experiment arms.
+  the page never reads experiment arms. It asks for the arm only when the
+  flag said no, and that ask enrols the account, so a signed-in account's
+  first page load is where most accounts join the test group.
 - **Locally:** `FORCE_FLAG_EXPERT_TASKS=true` in `backend/.env` and
   `NEXT_PUBLIC_FORCE_FLAG_EXPERT_TASKS=true` in `frontend/.env`.
 - **For one account on dev:** create the boolean flag `expert-tasks` in the
@@ -652,8 +654,9 @@ the Tasks section of `docs/engineering/tracking-plan.md`; names are in
 `backend/util/posthog_events.py` and `frontend/src/services/analytics/posthog-events.ts`.
 
 - **Who.** Only accounts with tasks on send them. Every sender asks
-  `tasks_group(user_id)` first and sends nothing without a group; with no
-  PostHog key it asks nothing and reads nothing. Each event names the group
+  `analytics_group(user_id)` (which reads `tasks_group`) first and sends
+  nothing without a group; with no PostHog key it asks nothing and reads
+  nothing. Each event names the group
   (`tasks_group`: `on` for the test arm, `flag` for the flag), and the test
   arm's events add `$feature/expert-tasks-test: on` so PostHog experiments
   can read them. Home's card events take the group from the feed
@@ -711,7 +714,12 @@ the Tasks section of `docs/engineering/tracking-plan.md`; names are in
   `home_task_card_skipped`, from the browser. Home only renders with tasks
   on. Answering a card is the server's `expert_task_answered` with
   `surface: home`, not a browser event.
-- **Limits.** Reading the group is cut off after a second (1.5 s for the
-  opened route), and a send never raises: analytics never holds a turn,
-  fails a write or a request, or makes the email consumer send twice.
+- **Limits.** Every sender goes through one gate,
+  `backend/util/task_analytics.py::analytics_group`: no PostHog key reads
+  nothing, and the group read is cut off after a second. A sender's own
+  reads after it (the answered cards' tasks, the opened email's record and
+  task) are cut off after another second, and an answer with no task card
+  in it (a graph's own review) reads nothing at all. A send never raises:
+  analytics never holds a turn, fails a write or a request, or makes the
+  email consumer send twice.
 
