@@ -66,7 +66,7 @@ def block_requires_graph_run(block: AnyBlockSchema) -> bool:
     ``node_exec_id`` parameters on ``block.run``, which direct block execution
     does not supply.
     """
-    if is_graph_only_block(block):
+    if hasattr(block, "block_type") and is_graph_only_block(block):
         return True
     run_fn = getattr(block, "run", None)
     if not callable(run_fn):
