@@ -51,6 +51,8 @@ model AuthSession {
   userId         String
   user           AuthUser @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  MobilePushDevices MobilePushDevice[]
+
   @@index([userId])
   @@map("UserAuthSession")
 }
@@ -251,6 +253,7 @@ model User {
   NotificationBatches   UserNotificationBatch[]
   AlertConditions       AlertCondition[]
   PushSubscriptions     PushSubscription[]
+  MobilePushDevices     MobilePushDevice[]
   FeedbackPrompts       FeedbackPrompt[]
   PendingHumanReviews   PendingHumanReview[]
   Workspace             UserWorkspace?
@@ -1441,6 +1444,32 @@ model PushSubscription {
   @@unique([userId, endpoint])
 }
 
+model MobilePushDevice {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The auth session that registered this phone. Signing out, a password
+  // reset or closing the account deletes the session, and the row with it.
+  authSessionId String
+  AuthSession   AuthSession @relation(fields: [authSessionId], references: [id], onDelete: Cascade)
+
+  // One phone, one account at a time: registering moves the token.
+  expoPushToken String  @unique
+  platform      String // "ios" | "android"
+  appVersion    String?
+  showPreviews  Boolean @default(true)
+
+  failCount    Int       @default(0)
+  lastFailedAt DateTime?
+
+  @@index([userId])
+  @@index([authSessionId])
+}
+
 // For the library page
 // It is a user controlled list of agents, that they will see in their library
 model LibraryAgent {
@@ -1572,6 +1601,12 @@ model Expert {
   sourceTemplateId String?
   SourceTemplate   Expert?  @relation("ExpertFromTemplate", fields: [sourceTemplateId], references: [id])
   HiredCopies      Expert[] @relation("ExpertFromTemplate")
+
+  // Template-only, written by every catalog publish and never copied to a
+  // hire: a draft shows only to staff (the `expert-drafts` flag), and an access
+  // flag shows the template only to users that PostHog flag is on for.
+  isDraft    Boolean @default(false)
+  accessFlag String?
 
   isArchived Boolean @default(false)
 
@@ -3370,34 +3405,38 @@ model OAuthApplication {
   id        String   @id @default(uuid())
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  // Last authorization or token issue, kept for a client that registered
+  // itself: the cleanup deletes one after 30 days without either
+  lastUsedAt DateTime @default(now())
 
   // Application metadata
   name             String
   description      String?
   logoUrl          String? // URL to app logo stored in GCS
   clientId         String  @unique
-  clientSecret     String // Hashed with Scrypt (same as API keys)
-  clientSecretSalt String // Salt for Scrypt hashing
+  // Hashed with Scrypt (same as API keys); null for a client that registered
+  // itself, which is public
+  clientSecret     String?
+  clientSecretSalt String? // Salt for Scrypt hashing
 
   // OAuth configuration
   redirectUris String[] // Allowed callback URLs
   grantTypes   String[]           @default(["authorization_code", "refresh_token"])
   scopes       APIKeyPermission[] // Which permissions the app can request
 
-  // Application management
-  ownerId  String
-  Owner    User    @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  // Application management; no owner for a client that registered itself
+  ownerId  String?
+  Owner    User?   @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   isActive Boolean @default(true)
 
   // Public clients (e.g. native desktop apps, mobile apps, SPAs) cannot
   // safely keep a `clientSecret`. For these, PKCE (RFC 7636) is the only
   // credential — the secret check in `validate_client_credentials` is
-  // skipped when `isPublic && grant uses PKCE`. `clientSecret` /
-  // `clientSecretSalt` are still required at the column level (they hold
-  // a random placeholder for public clients); the auth path simply
-  // never compares them. autogpt-local-executor (the desktop shim
-  // that drives the platform from a user's machine) is the first
-  // first-party public client.
+  // skipped when `isPublic && grant uses PKCE`. A first-party public client
+  // holds a random placeholder `clientSecret`, and a client that registered
+  // itself holds none; the auth path never compares either.
+  // autogpt-local-executor (the desktop shim that drives the platform from a
+  // user's machine) is the first first-party public client.
   isPublic Boolean @default(false)
 
   // Relations
@@ -3462,6 +3501,7 @@ model OAuthAccessToken {
 
   @@index([token]) // For token lookup
   @@index([userId, applicationId])
+  @@index([applicationId]) // For the client cleanup and the delete cascade
   @@index([expiresAt]) // For cleanup
   @@index([refreshFamilyId])
 }
@@ -3489,6 +3529,7 @@ model OAuthRefreshToken {
 
   @@index([token]) // For token lookup
   @@index([userId, applicationId])
+  @@index([applicationId]) // For the client cleanup and the delete cascade
   @@index([expiresAt]) // For cleanup
   @@index([familyId])
 }

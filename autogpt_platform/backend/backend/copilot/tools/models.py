@@ -592,6 +592,7 @@ class ExecutionOutputInfo(BaseModel):
     inputs_summary: dict[str, Any] | None = None
     node_executions: list[dict[str, Any]] | None = None
     nodes_failed: list[NodeFailureSummary] | None = None
+    run_error: str | None = None
 
 
 class AgentOutputResponse(ToolResponseBase):

@@ -384,8 +384,19 @@ async def _cmd_start(config) -> int:
     task = asyncio.current_task()
     sigterm_handled = False
     if task is not None:
+
+        def stop_for_the_signal() -> None:
+            # The run is ending from the signal, not from when the cancel
+            # has closed its session, which takes as long as its requests
+            # take to be let go: a refresh of the sign-in asked for
+            # meanwhile sends nothing, and the time the service manager
+            # gives is counted from here (ShimDaemon.ending).
+            if daemon is not None:
+                daemon.ending()
+            task.cancel()
+
         try:
-            loop.add_signal_handler(signal.SIGTERM, task.cancel)
+            loop.add_signal_handler(signal.SIGTERM, stop_for_the_signal)
             sigterm_handled = True
         except (NotImplementedError, RuntimeError, ValueError):
             pass
@@ -452,7 +463,9 @@ async def _cmd_start(config) -> int:
         return 77
     except (KeyboardInterrupt, asyncio.CancelledError):
         # On Ctrl+C, asyncio.run cancels this task; KeyboardInterrupt only
-        # reaches code that runs outside the event loop.
+        # reaches code that runs outside the event loop. (Where the stop was
+        # the daemon's yes to an ask to stop if nothing is using this
+        # computer, its last word says that instead: DaemonState.close.)
         why = "stopped"
         if daemon is not None:
             await daemon.stop()
@@ -462,6 +475,13 @@ async def _cmd_start(config) -> int:
             loop.remove_signal_handler(signal.SIGTERM)
         if state is not None:
             state.close(why)
+    if state is not None and state.said_yes:
+        # Its yes to an ask to stop if nothing is using this computer, for
+        # an asker whose only other word of it is the last one just
+        # written, which a folder that stalls keeps from being written.
+        from . import supervise
+
+        return supervise.IDLE_STOP
     return 0
 
 

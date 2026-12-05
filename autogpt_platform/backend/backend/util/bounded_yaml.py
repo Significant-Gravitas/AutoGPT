@@ -44,17 +44,22 @@ def load_bounded_yaml(
     if len(text.encode("utf-8")) > max_bytes:
         raise YAMLLimitError(f"{subject} is larger than {_format_bytes(max_bytes)}.")
     loader_class = _DepthLimitedLoader if allow_anchors else _NoAnchorLoader
-    loader = loader_class(text, subject)
     try:
-        node = loader.get_single_node()
-        if node is None:
-            return None
-        _check_expanded_document(node, subject, max_expanded_bytes)
-        return loader.construct_document(node)
+        loader = loader_class(text, subject)
+        try:
+            node = loader.get_single_node()
+            if node is None:
+                return None
+            _check_expanded_document(node, subject, max_expanded_bytes)
+            return loader.construct_document(node)
+        finally:
+            loader.dispose()
     except RecursionError:
         raise _too_deep(subject) from None
-    finally:
-        loader.dispose()
+    except (yaml.YAMLError, YAMLLimitError, MemoryError):
+        raise
+    except Exception as exc:
+        raise yaml.YAMLError(f"{subject} contains invalid YAML.") from exc
 
 
 class _DepthLimitedLoader(yaml.SafeLoader):
