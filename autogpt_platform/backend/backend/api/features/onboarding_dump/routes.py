@@ -21,6 +21,7 @@ from backend.api.features.onboarding_dump import (
 from backend.api.features.onboarding_dump.models import (
     ALLOWED_AUDIO_MIME_TYPES,
     MAX_PART_BYTES,
+    MAX_PARTS,
     MAX_RECORDING_BYTES,
     RECORDING_ID_PATTERN,
     DumpStatusResponse,
@@ -58,7 +59,7 @@ async def upload_brain_dump_part(
     user_id: Annotated[str, Security(get_user_id)],
     file: UploadFile,
     recording_id: Annotated[str, Form(pattern=RECORDING_ID_PATTERN)],
-    part_index: Annotated[int, Form(ge=0)],
+    part_index: Annotated[int, Form(ge=0, lt=MAX_PARTS)],
     resent: Annotated[bool, Form()] = False,
 ) -> UploadPartResponse:
     """Accept one MediaRecorder timeslice blob.
