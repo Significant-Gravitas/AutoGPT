@@ -12,7 +12,8 @@ interface Props {
   receipt: HomeTrialReceiptView;
   /** Something waits on the person behind the receipt. */
   hasWaiting: boolean;
-  /** A task is being worked on now: no second one is offered. */
+  /** A task is being worked on now, or waits on the person: no second one
+   *  is offered. */
   isUnderWay: boolean;
   isStarting: boolean;
   canStart: boolean;
@@ -23,7 +24,8 @@ interface Props {
 }
 
 /** A trial with nothing done: one line, one task to start now (or, with
- *  one under way, a way to let Home carry on), and the way to cancel. */
+ *  one under way or waiting on the person, a way to let Home carry on),
+ *  and the way to cancel. */
 export function ReceiptEmptyWeek({
   receipt,
   hasWaiting,

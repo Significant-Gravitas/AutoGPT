@@ -1,4 +1,11 @@
-import { homeFeed, idea, member } from "./feeds";
+import {
+  approvalsCard,
+  emailPart,
+  homeFeed,
+  idea,
+  member,
+  taskView,
+} from "./feeds";
 import {
   done,
   receipt,
@@ -11,7 +18,8 @@ import {
 } from "./feedReceipt";
 
 // More of the receipt's moments, for stories: a long week, and a trial
-// whose first task is under way. Every name is made up.
+// whose first task is under way or waits on the person. Every name is made
+// up.
 
 const { max, frankie, remy } = receiptFaces;
 
@@ -64,6 +72,32 @@ export const trialUnderWayFeed = homeFeed({
     member(remy, "ready"),
   ],
   summary: { needs_you: 0, new_results: 0, working: 1 },
+  receipt: receipt({
+    finished: 0,
+    scheduled: 0,
+    started: 1,
+    finished_tasks: [],
+    scheduled_tasks: [],
+    starter: idea("idea-next", "Plan the January newsletter", remy),
+  }),
+});
+
+/** Nothing finished yet, and the first task waits on an approval. */
+export const trialFirstTaskWaitingFeed = homeFeed({
+  ...trialEmptyWeekFeed,
+  idea: null,
+  cards: [
+    approvalsCard(
+      taskView("t-first", { expert: max, title: "Find 20 design studios" }),
+      [emailPart("e1", "studio@example.com")],
+    ),
+  ],
+  team: [
+    member(null, "ready"),
+    member(max, "needs_you", { needs_you: 1 }),
+    member(remy, "ready"),
+  ],
+  summary: { needs_you: 1, new_results: 0, working: 0 },
   receipt: receipt({
     finished: 0,
     scheduled: 0,

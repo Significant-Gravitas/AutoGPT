@@ -24,6 +24,7 @@ import {
   trialWeekWithCardFeed,
 } from "./__fixtures__/feedReceipt";
 import {
+  trialFirstTaskWaitingFeed,
   trialLongWeekFeed,
   trialUnderWayFeed,
 } from "./__fixtures__/feedReceiptStates";
@@ -168,6 +169,14 @@ export const TrialEndsLongWeek: Story = {
  *  my team" lets Home carry on. */
 export const TrialEndsUnderWay: Story = {
   parameters: { msw: { handlers: serve(asIfNow(trialUnderWayFeed)) } },
+};
+
+/** Nothing finished, and the first task waits on an approval: the heading
+ *  names who waits, no second task, and "Show what needs you". */
+export const TrialEndsFirstTaskWaiting: Story = {
+  parameters: {
+    msw: { handlers: serve(asIfNow(trialFirstTaskWaitingFeed)) },
+  },
 };
 
 export const Clear: Story = {

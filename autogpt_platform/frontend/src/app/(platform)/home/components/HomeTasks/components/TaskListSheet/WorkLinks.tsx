@@ -14,7 +14,9 @@ interface Props {
 }
 
 /** Finished work and repeating tasks, each one click from Home:
- *  "6 tasks finished this week", "2 always-on tasks". */
+ *  "6 tasks finished this week", "2 always-on tasks". The body grey, since
+ *  below 580 px they are the only way into the receipt's lists, and the
+ *  quieter one reads under AA at this size. */
 export function WorkLinks({
   finished,
   scheduled,
@@ -30,7 +32,7 @@ export function WorkLinks({
         <Button
           variant="ghost"
           size="small"
-          tone="quiet"
+          tone="body"
           onClick={(event) => onOpenFinished(event.currentTarget)}
         >
           {finishedLabel(finished, period)}
@@ -40,7 +42,7 @@ export function WorkLinks({
         <Button
           variant="ghost"
           size="small"
-          tone="quiet"
+          tone="body"
           onClick={(event) => onOpenScheduled(event.currentTarget)}
         >
           {plural(scheduled, "always-on task", "always-on tasks")}

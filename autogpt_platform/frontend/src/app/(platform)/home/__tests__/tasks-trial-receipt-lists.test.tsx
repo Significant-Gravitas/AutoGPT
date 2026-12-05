@@ -241,3 +241,23 @@ test("the links under the team row count what the receipt counts, and open its l
   const always = await screen.findByRole("dialog", { name: "Always on" });
   expect(sheetRows(always)).toHaveLength(2);
 });
+
+test("the links under the team row read at a passing contrast, with the receipt and after it", async () => {
+  serveFeeds(trialWeekFeed);
+  const user = userEvent.setup();
+  renderTasksFeed();
+
+  // The muted grey reads at about 3.7:1 on the page, under the 4.5:1 that
+  // text this size needs. Below 580 px these are the way into the lists.
+  function expectReadable(name: string) {
+    const link = screen.getByRole("button", { name });
+    expect(link.className).not.toMatch(/(^|\s)text-foreground-tertiary/);
+  }
+  const card = await receiptCard(WEEK);
+  expectReadable("5 tasks finished during your trial");
+  expectReadable("2 always-on tasks");
+
+  await user.click(within(card).getByRole("button", { name: "Keep my team" }));
+  expectReadable("5 tasks finished this week");
+  expectReadable("2 always-on tasks");
+});

@@ -561,7 +561,8 @@ other day, Home is as it always is.
   count what the receipt counts ("9 tasks finished during your trial", "2
   always-on tasks") and open the same receipt lists, so the card and the
   links never disagree. Once the receipt is set aside they go back to the
-  feed's week and its always-on list.
+  feed's week and its always-on list. They use the body grey, not the
+  quieter one, which reads under 4.5:1 at their size.
 - **A week with nothing done.** Nothing finished and nothing repeats: "The
   team hasn't had a real task yet" for a team that never had one, "The team
   hasn't finished a task during your trial" for one that had (before the
@@ -570,7 +571,12 @@ other day, Home is as it always is.
   cancel. With no suggestion left, the button addresses the message box to
   Otto. While a task is being worked on, the card says so ("Max is on a task
   now. You'll see it here when it's done."), offers no second task, and
-  offers "Keep my team" instead.
+  offers "Keep my team" instead. The same goes for a task that waits on the
+  person (an approval, a question, a sign-in or a stuck step), which is
+  common for a first task: the heading names who waits ("Max needs you
+  before a task can finish.", or "Max and Remy need you on 2 things before
+  the work can finish."), no second task is offered, and "Show what needs
+  you" sits under the buttons.
 - **When the trial ends.** "Tomorrow", "today at 9:30 PM", or, on the night
   the clocks change, the date ("Mon, Mar 9 at 12:10 AM"), read on the
   person's own calendar as the trial card reads it.
@@ -581,10 +587,11 @@ other day, Home is as it always is.
   receipt does not come back on the next visit.
 - **What waits behind it.** While the receipt leads, the cards behind it
   wait, none is marked seen, and the rows under it read "Needs you" (no card
-  above asks anything). The heading names how many wait ("1 thing needs you
-  after this."), and "Show what needs you" lets them through for this visit
-  only: nothing was decided about the plan, so nothing is kept and the
-  receipt leads again next time.
+  above asks anything). In a week with work the heading says how many wait
+  ("1 thing needs you after this."); in a week with nothing finished it
+  names who they wait on (above). "Show what needs you" lets them through
+  for this visit only: nothing was decided about the plan, so nothing is
+  kept and the receipt leads again next time.
 
 ## Otto's email
 

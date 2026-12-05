@@ -69,6 +69,11 @@ export function workingNames(team: HomeTeamMemberView[]) {
     .map((member) => member.expert.name);
 }
 
+/** Who the cards wait on, each once, in the cards' order. */
+export function waitingNames(cards: HomeTaskCardView[]) {
+  return [...new Set(cards.map((card) => card.expert.name))];
+}
+
 export function getTeamSummary(team: HomeTeamMemberView[]) {
   const count = (state: HomeTeamMemberView["state"]) =>
     team.filter((member) => member.state === state).length;

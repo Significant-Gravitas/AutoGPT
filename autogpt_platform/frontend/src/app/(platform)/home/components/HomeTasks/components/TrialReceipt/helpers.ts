@@ -17,6 +17,8 @@ export const UNDER_WAY_LINE =
 export interface ReceiptSurroundings {
   /** Cards behind it that wait on an answer. */
   waiting: number;
+  /** Who those cards wait on, by name, each once. */
+  waitingOn: string[];
   /** Who is working on a task now, by name. */
   working: string[];
 }
@@ -36,7 +38,7 @@ export function endsWhen(receipt: HomeTrialReceiptView) {
 
 export function getReceiptHeading(
   receipt: HomeTrialReceiptView,
-  { waiting, working }: ReceiptSurroundings,
+  { waiting, waitingOn, working }: ReceiptSurroundings,
 ): HomeTasksHeading {
   const title = `Your trial ends ${endsWhen(receipt)}`;
   if (!isEmptyWeek(receipt)) {
@@ -47,6 +49,10 @@ export function getReceiptHeading(
       title,
       line: `Before the card is charged, here is what the ${receipt.period} added up to.${after}`,
     };
+  }
+  // A task waits on the person: that is the thing to do, not a new one.
+  if (waiting > 0) {
+    return { title, line: getWaitingLine(waiting, waitingOn) };
   }
   if (working.length === 1) {
     return {
@@ -64,6 +70,15 @@ export function getReceiptHeading(
     title,
     line: "Nothing finished during your trial. One task now would show you what the team is for.",
   };
+}
+
+/** "Max needs you before a task can finish."; with more waiting, everyone
+ *  it waits on and how many things. */
+function getWaitingLine(waiting: number, names: string[]) {
+  const who = names.length ? listNames(names) : "Your team";
+  if (waiting === 1) return `${who} needs you before a task can finish.`;
+  const verb = names.length > 1 ? "need" : "needs";
+  return `${who} ${verb} you on ${waiting} things before the work can finish.`;
 }
 
 export function getReceiptTitle(receipt: HomeTrialReceiptView) {

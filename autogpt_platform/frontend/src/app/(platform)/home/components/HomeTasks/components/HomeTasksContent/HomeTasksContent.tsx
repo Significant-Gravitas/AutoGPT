@@ -1,7 +1,7 @@
 import { type ReactNode, useId } from "react";
 import { Text } from "@/components/atoms/Text/Text";
 import { getHeading, needsAnswer } from "../../helpers";
-import { liveTeam, workingNames } from "../../teamHelpers";
+import { liveTeam, waitingNames, workingNames } from "../../teamHelpers";
 import type { HomeTasksCallbacks, HomeTasksView } from "../../types";
 import { useCardQueue } from "../../useCardQueue";
 import { useCardShown } from "../../useCardShown";
@@ -39,10 +39,15 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
   // shown (a result's is what marks it seen) and none asks above the rows.
   const current = receipt ? null : queue.current;
   useCardShown(current, callbacks.onCardShown);
-  const waiting = queue.open.filter(needsAnswer).length;
+  const needs = queue.open.filter(needsAnswer);
+  const waiting = needs.length;
   const working = workingNames(team);
   const heading = receipt
-    ? getReceiptHeading(receipt, { waiting, working })
+    ? getReceiptHeading(receipt, {
+        waiting,
+        waitingOn: waitingNames(needs),
+        working,
+      })
     : getHeading(view, queue.open);
   const lists = getWorkLists(view, receipt);
   useFocusOnMount(headingId, queue.focusFor(FOCUS_HEADING));

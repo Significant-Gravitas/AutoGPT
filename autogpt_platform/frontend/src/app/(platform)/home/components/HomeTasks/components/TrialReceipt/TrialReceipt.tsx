@@ -12,7 +12,7 @@ interface Props {
   receipt: HomeTrialReceiptView;
   /** Something waits on the person behind the receipt. */
   hasWaiting: boolean;
-  /** A task is being worked on now. */
+  /** A task is being worked on now, or waits on the person. */
   isUnderWay: boolean;
   startingId: string | null;
   canStart: boolean;

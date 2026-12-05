@@ -212,7 +212,7 @@ describe("the trial-end receipt, a week with nothing done", () => {
     );
   });
 
-  test("a trial whose tasks never finished says that, and lets the waiting card through for this visit", async () => {
+  test("a trial whose task waits on the person says who waits, and lets the waiting card through for this visit", async () => {
     serveFeeds(
       homeFeed({
         ...trialWeekWithCardFeed,
@@ -232,12 +232,16 @@ describe("the trial-end receipt, a week with nothing done", () => {
     const user = userEvent.setup();
     const { unmount } = renderTasksFeed();
 
+    expect(
+      await screen.findByText("Max needs you before a task can finish."),
+    ).toBeDefined();
     const card = await receiptCard(
       "The team hasn't finished a task during your trial",
     );
+    // What waits is the thing to do: no second task is offered.
     expect(
-      within(card).getByRole("button", { name: "Give Otto this task" }),
-    ).toBeDefined();
+      within(card).queryByRole("button", { name: "Give Otto this task" }),
+    ).toBeNull();
     await user.click(
       within(card).getByRole("button", { name: "Show what needs you" }),
     );
@@ -245,8 +249,8 @@ describe("the trial-end receipt, a week with nothing done", () => {
       await screen.findByRole("article", { name: "OK to send this email?" }),
     ).toBeDefined();
 
-    // Showing what waits keeps nothing: the receipt, its task and its way
-    // to cancel lead Home again on the next visit.
+    // Showing what waits keeps nothing: the receipt and its way to cancel
+    // lead Home again on the next visit.
     unmount();
     renderTasksFeed();
     expect(

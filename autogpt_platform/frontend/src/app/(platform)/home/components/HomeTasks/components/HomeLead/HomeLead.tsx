@@ -58,7 +58,7 @@ export function HomeLead({
         <TrialReceipt
           receipt={trial.receipt}
           hasWaiting={waiting > 0}
-          isUnderWay={working.length > 0}
+          isUnderWay={working.length > 0 || waiting > 0}
           startingId={view.startingId ?? null}
           canStart={view.canStart ?? true}
           onKeep={() => trial.keep({ hasWaiting: waiting > 0 })}
