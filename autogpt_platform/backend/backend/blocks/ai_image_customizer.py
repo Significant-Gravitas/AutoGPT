@@ -2,8 +2,6 @@ from enum import Enum
 from typing import Literal
 
 from pydantic import SecretStr
-from replicate.client import Client as ReplicateClient
-from replicate.helpers import FileOutput
 
 from backend.blocks._base import (
     Block,
@@ -13,6 +11,7 @@ from backend.blocks._base import (
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks.replicate._helper import run_prediction
 from backend.data.execution import ExecutionContext
 from backend.data.model import (
     APIKeyCredentials,
@@ -183,8 +182,6 @@ class AIImageCustomizerBlock(Block):
         aspect_ratio: str,
         output_format: str,
     ) -> MediaFileType:
-        client = ReplicateClient(api_token=api_key.get_secret_value())
-
         input_params: dict = {
             "prompt": prompt,
             "aspect_ratio": aspect_ratio,
@@ -195,14 +192,9 @@ class AIImageCustomizerBlock(Block):
         if images:
             input_params["image_input"] = [str(img) for img in images]
 
-        output: FileOutput | str = await client.async_run(  # type: ignore
-            model_name,
-            input=input_params,
-            wait=False,
-        )
+        prediction = await run_prediction(api_key, model_name, input_params)
 
-        if isinstance(output, FileOutput):
-            return MediaFileType(output.url)
+        output = prediction.output
         if isinstance(output, str):
             return MediaFileType(output)
 
