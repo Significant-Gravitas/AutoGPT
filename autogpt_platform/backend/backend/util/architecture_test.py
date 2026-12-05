@@ -1060,22 +1060,26 @@ def test_sandbox_output_is_read_through_a_limit():
 
 
 # ---------------------------------------------------------------------------
-# Rule: zip members and workbooks are read through the capped readers
+# Rule: zip members, workbooks and Parquet files are read through the capped readers
 # ---------------------------------------------------------------------------
 #
 # Motivation: backend/util/zip_member.py reads a zip member under a byte cap,
-# and check_xlsx_unpacked_size and check_xlsx_sheet_size apply the .xlsx caps
-# before pandas reads a workbook. A read that goes around them has no cap.
+# check_xlsx_unpacked_size and check_xlsx_sheet_size apply the .xlsx caps
+# before pandas reads a workbook, and util/parquet_rows.py reads a Parquet
+# file in a child process under its limits. A read that goes around them has no cap.
 
 _ZIP_MEMBER_MODULE = "util/zip_member.py"
 _READ_EXCEL_MODULES = frozenset(
     {"util/file_content_parser.py", "blocks/spreadsheet.py"}
 )
 _ZIP_READ_METHODS = frozenset({"read", "open", "extract", "extractall"})
+_PARQUET_CHILD_MODULE = "util/parquet_rows.py"
+_PARQUET_READS = frozenset({"read_parquet", "ParquetFile"})
+_FILE_READS = frozenset({"read_excel", *_PARQUET_READS})
 _XLSX_CHECKS = ("check_xlsx_unpacked_size", "check_xlsx_sheet_size")
 
 
-def test_zip_members_and_workbooks_are_read_through_the_capped_readers():
+def test_zip_members_workbooks_and_parquet_files_are_read_through_the_capped_readers():
     offenders: list[str] = []
     for py in sorted(_iter_backend_py_files()):
         rel = py.relative_to(BACKEND_ROOT).as_posix()
@@ -1088,7 +1092,9 @@ def test_zip_members_and_workbooks_are_read_through_the_capped_readers():
         for call, line in _uncapped_archive_reads(tree):
             if call == "read_excel" and rel in _READ_EXCEL_MODULES:
                 continue
-            if call != "read_excel" and rel == _ZIP_MEMBER_MODULE:
+            if call in _PARQUET_READS and rel == _PARQUET_CHILD_MODULE:
+                continue
+            if call.startswith("ZipFile.") and rel == _ZIP_MEMBER_MODULE:
                 continue
             offenders.append(f"{rel}:{line} {call}")
         if rel in _READ_EXCEL_MODULES:
@@ -1098,13 +1104,15 @@ def test_zip_members_and_workbooks_are_read_through_the_capped_readers():
             )
 
     assert not offenders, (
-        "Zip members are read through backend/util/zip_member.py, and a workbook "
+        "Zip members are read through backend/util/zip_member.py, a workbook "
         "is checked with check_xlsx_unpacked_size and check_xlsx_sheet_size "
-        "before pandas reads it.\n\n"
+        "before pandas reads it, and a Parquet file is read in "
+        "backend/util/parquet_rows.py's child process.\n\n"
         "Offenders:\n  " + "\n  ".join(offenders) + "\n\n"
         "Fix: read the member with zip_member.read_member / iter_member, or call "
         "both checks in the function that calls read_excel and add the module to "
-        "_READ_EXCEL_MODULES."
+        "_READ_EXCEL_MODULES, or read a Parquet file with "
+        "parquet_rows.read_parquet_rows."
     )
 
 
@@ -1221,6 +1229,9 @@ def _sandbox_reads_in(tree: ast.Module) -> list[tuple[int, str]]:
         ("with open(f) as z:\n    z.read()", []),
         ("pd.read_excel(f)", ["read_excel"]),
         ("from pandas import read_excel\nread_excel(f)", ["read_excel"]),
+        ("pd.read_parquet(f)", ["read_parquet"]),
+        ("pq.ParquetFile(f).metadata", ["ParquetFile"]),
+        ("from pyarrow.parquet import ParquetFile\nParquetFile(f)", ["ParquetFile"]),
     ],
 )  # fmt: skip
 def test_archive_read_scan_reads_each_form(source: str, expected: list[str]):
@@ -1282,10 +1293,13 @@ def _uncapped_archive_reads(tree: ast.Module) -> list[tuple[str, int]]:
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        if (isinstance(func, ast.Attribute) and func.attr == "read_excel") or (
-            isinstance(func, ast.Name) and func.id == "read_excel"
-        ):
-            found.append(("read_excel", node.lineno))
+        called = (
+            func.attr
+            if isinstance(func, ast.Attribute)
+            else func.id if isinstance(func, ast.Name) else None
+        )
+        if called in _FILE_READS:
+            found.append((called, node.lineno))
             continue
         if not isinstance(func, ast.Attribute) or func.attr not in _ZIP_READ_METHODS:
             continue
