@@ -441,7 +441,7 @@ def _no_choices_client() -> MagicMock:
 
 
 @pytest.mark.asyncio
-async def test_the_judge_asks_for_no_reasoning_and_logs_why_a_verdict_is_missing(
+async def test_the_judge_asks_for_a_json_verdict_without_reasoning_and_logs_why_one_is_missing(
     llm, caplog
 ):
     # Thinking counts against the 100-token cap on Haiku 5.5, so a judge that
@@ -455,6 +455,20 @@ async def test_the_judge_asks_for_no_reasoning_and_logs_why_a_verdict_is_missing
     assert rejection is not None and rejection.reason == "judge_malformed"
     kwargs = client.chat.completions.create.await_args.kwargs
     assert kwargs["extra_body"] == {"reasoning": {"enabled": False}}
+    # Held to a verdict by the provider: prose would parse as no verdict
+    assert kwargs["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "reply",
+            "strict": True,
+            "schema": {
+                "type": "object",
+                "properties": {"usable": {"type": "boolean"}},
+                "required": ["usable"],
+                "additionalProperties": False,
+            },
+        },
+    }
     assert "judge_malformed (finish_reason=length, 5 chars)" in caplog.text
 
 
