@@ -115,25 +115,45 @@ describe("A question with choices on Home", () => {
     expect(await screen.findByText("Answered elsewhere")).toBeDefined();
   });
 
-  test("a pick that can't go now stays on the card and says why", async () => {
-    serveFeeds(homeFeed({ cards: [questionCard()] }));
-    capturePosts(/\/api\/tasks\/[^/]+\/answer$/, 429, {
-      detail: "Usage limit reached",
-    });
-    const user = userEvent.setup();
-    renderTasksFeed();
+  const USAGE_LIMIT =
+    "You've reached a usage limit. Open the chat to see when it resets.";
+  const TURN_CAP =
+    "You've reached the limit of 3 active tasks (running + queued). Please wait for one of your current tasks to finish before starting a new one.";
 
-    await user.click(
-      within(await card()).getByRole("button", { name: HEADLINES[0] }),
-    );
+  test.each([
+    [
+      "a spent allowance",
+      429,
+      {
+        kind: "usage_limit",
+        message: "Usage limit reached",
+        authProvider: "platform",
+        resetsAt: null,
+        retryable: false,
+      },
+      USAGE_LIMIT,
+    ],
+    ["too many tasks running at once", 429, TURN_CAP, TURN_CAP],
+    ["no plan", 402, "Payment required", "Choose a plan to keep going."],
+  ])(
+    "a pick that can't go for %s stays on the card and says why",
+    async (reason, status, detail, said) => {
+      serveFeeds(homeFeed({ cards: [questionCard()] }));
+      capturePosts(/\/api\/tasks\/[^/]+\/answer$/, status, { detail });
+      const user = userEvent.setup();
+      renderTasksFeed();
 
-    expect(
-      await screen.findByText(
-        "You've reached a usage limit. Open the chat to see when it resets.",
-      ),
-    ).toBeDefined();
-    expect(await card()).toBeDefined();
-  });
+      await user.click(
+        within(await card()).getByRole("button", { name: HEADLINES[0] }),
+      );
+
+      expect(await screen.findByText(said)).toBeDefined();
+      if (reason !== "a spent allowance") {
+        expect(screen.queryByText(USAGE_LIMIT)).toBeNull();
+      }
+      expect(await card()).toBeDefined();
+    },
+  );
 
   test("shows what the pick decides on, as the Expert wrote it", async () => {
     const draft =

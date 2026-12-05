@@ -111,7 +111,7 @@ export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
         });
         return landed();
       } catch (error) {
-        const failure = questionFailure(error);
+        const failure = questionFailure(error, toExpertView(card.expert).name);
         if (failure.answered) return afterConflict(card);
         return { kind: "failed", message: failure.message };
       }

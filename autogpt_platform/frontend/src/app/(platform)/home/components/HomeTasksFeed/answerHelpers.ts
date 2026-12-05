@@ -1,4 +1,6 @@
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
+import { continueText } from "@/app/(platform)/copilot/components/ChatTasks/continueTask";
+import { continueFailure } from "@/app/(platform)/copilot/continueFailure";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 export const ANSWER_FAILED = "Your answer didn't go through. Try again.";
@@ -68,12 +70,13 @@ export function partsAnsweredElsewhere(
 
 const QUESTION_ANSWERED = "This question was already answered.";
 const QUESTION_IN_CHAT = "This question is answered in the chat.";
-const USAGE_LIMIT =
-  "You've reached a usage limit. Open the chat to see when it resets.";
 
 /** What a pick that did not go says. The question answered or asked again
- *  in the chat, or its task gone, means it was answered elsewhere. */
-export function questionFailure(error: unknown) {
+ *  in the chat, or its task gone, means it was answered elsewhere. A pick
+ *  whose turn could not start (no plan, the allowance spent, or too many
+ *  tasks running at once) says why as "try again" does: the chat refuses
+ *  a turn the same way on both routes. */
+export function questionFailure(error: unknown, name: string) {
   const status = statusOf(error);
   const detail = detailOf(error);
   if (status === 404 || (status === 409 && detail === QUESTION_ANSWERED)) {
@@ -89,7 +92,10 @@ export function questionFailure(error: unknown) {
     };
   }
   if (status === 402 || status === 429) {
-    return { answered: false, message: USAGE_LIMIT };
+    const refused = continueFailure(error);
+    if (refused.kind !== "failed") {
+      return { answered: false, message: continueText(refused, name, "home") };
+    }
   }
   return { answered: false, message: ANSWER_FAILED };
 }
