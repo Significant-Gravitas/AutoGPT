@@ -10,6 +10,7 @@ from backend.util.bounded_yaml import (
     YAMLLimitError,
     load_bounded_yaml,
 )
+from backend.util.yaml_test_helpers import MALFORMED_YAML_SCALARS
 
 
 def _load(text: str, *, allow_anchors: bool = True, **limits: int):
@@ -156,7 +157,33 @@ def test_invalid_yaml_raises_a_yaml_error() -> None:
         _load("key: [unclosed")
 
 
+@pytest.mark.parametrize("malformed_yaml_scalar", MALFORMED_YAML_SCALARS)
 def test_malformed_yaml_scalar_raises_yaml_error(malformed_yaml_scalar: str) -> None:
     with pytest.raises(yaml.YAMLError, match="Test YAML") as exc:
         _load(malformed_yaml_scalar)
     assert exc.value.__cause__ is not None
+
+
+def test_unexpected_error_in_check_expanded_document_is_not_masked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def boom(*_args, **_kwargs) -> None:
+        raise RuntimeError("internal checker bug")
+
+    monkeypatch.setattr(bounded_yaml, "_check_expanded_document", boom)
+
+    with pytest.raises(RuntimeError, match="internal checker bug"):
+        _load("key: value")
+
+
+@pytest.mark.parametrize("method_name", ["get_single_node", "construct_document"])
+def test_memory_error_during_loading_propagates_unchanged(
+    monkeypatch: pytest.MonkeyPatch, method_name: str
+) -> None:
+    def oom(self, *_args, **_kwargs):
+        raise MemoryError("out of memory")
+
+    monkeypatch.setattr(bounded_yaml._DepthLimitedLoader, method_name, oom)
+
+    with pytest.raises(MemoryError, match="out of memory"):
+        _load("key: value")

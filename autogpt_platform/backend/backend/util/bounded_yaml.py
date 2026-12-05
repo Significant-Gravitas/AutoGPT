@@ -1,8 +1,11 @@
 """Safe YAML loading within limits on input size, expanded size and nesting."""
 
-from typing import Any, NoReturn
+from collections.abc import Callable
+from typing import Any, NoReturn, TypeVar
 
 import yaml
+
+_T = TypeVar("_T")
 
 # Deepest nesting of lists and mappings a document may have, counted through aliases.
 MAX_YAML_DEPTH = 32
@@ -44,16 +47,20 @@ def load_bounded_yaml(
     if len(text.encode("utf-8")) > max_bytes:
         raise YAMLLimitError(f"{subject} is larger than {_format_bytes(max_bytes)}.")
     loader_class = _DepthLimitedLoader if allow_anchors else _NoAnchorLoader
+    loader = _run_pyyaml(subject, lambda: loader_class(text, subject))
     try:
-        loader = loader_class(text, subject)
-        try:
-            node = loader.get_single_node()
-            if node is None:
-                return None
-            _check_expanded_document(node, subject, max_expanded_bytes)
-            return loader.construct_document(node)
-        finally:
-            loader.dispose()
+        node = _run_pyyaml(subject, loader.get_single_node)
+        if node is None:
+            return None
+        _check_expanded_document(node, subject, max_expanded_bytes)
+        return _run_pyyaml(subject, lambda: loader.construct_document(node))
+    finally:
+        loader.dispose()
+
+
+def _run_pyyaml(subject: str, fn: Callable[[], _T]) -> _T:
+    try:
+        return fn()
     except RecursionError:
         raise _too_deep(subject) from None
     except (yaml.YAMLError, YAMLLimitError, MemoryError):
