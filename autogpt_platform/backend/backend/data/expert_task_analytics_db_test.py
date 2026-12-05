@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
+from prisma.actions import ExpertTaskEventActions
 from prisma.enums import ExpertTaskStatus
 from prisma.models import ExpertTask as ExpertTaskRow
 
@@ -114,7 +115,10 @@ async def test_waiting_started_and_a_new_ask_while_waiting(user_id, capture):
     )
     assert waiting is not None
     await _write(
-        waiting, ExpertTaskEventDraft(kind="needs_you", data={"ask": "sign_in"})
+        waiting,
+        ExpertTaskEventDraft(
+            kind="needs_you", data={"ask": "sign_in", "new_ask": True}
+        ),
     )
 
     first, second = sent(capture, "expert_task_waiting_started")
@@ -122,6 +126,20 @@ async def test_waiting_started_and_a_new_ask_while_waiting(user_id, capture):
     assert (second["waiting_for"], second["new_ask"]) == ("sign_in", True)
     assert first["$insert_id"] != second["$insert_id"]
     assert task_events(capture) == ["expert_task_waiting_started"] * 2
+
+
+async def test_the_same_wait_in_new_words_is_no_new_ask(user_id, capture):
+    """One of two approvals answered: level 1 logs the new words for the
+    email, but nothing new was asked, so no wait starts."""
+    task = await _task(user_id)
+    waiting = await _write(task, status=ExpertTaskStatus.NEEDS_YOU)
+    assert waiting is not None
+    capture.reset_mock()
+
+    fewer = {"ask": "approval", "new_ask": False}
+    await _write(waiting, ExpertTaskEventDraft(kind="needs_you", data=fewer))
+
+    assert task_events(capture) == []
 
 
 async def test_a_question_answered_in_the_chat(user_id, capture):
@@ -274,6 +292,37 @@ async def test_a_write_that_lost_the_version_check_sends_nothing(user_id, captur
 
     assert lost is None
     assert task_events(capture) == []
+
+
+async def test_a_rolled_back_write_sends_nothing_and_its_redo_sends_once(
+    user_id, capture, monkeypatch
+):
+    """The events go out only after the write commits: a write whose event
+    insert fails is rolled back and sends nothing; the redo sends its own."""
+    task = await _task(user_id)
+    capture.reset_mock()
+    insert = ExpertTaskEventActions.create_many
+    failures = iter([RuntimeError("insert failed")])
+
+    async def fails_once(self, *args, **kwargs):
+        if (failure := next(failures, None)) is not None:
+            raise failure
+        return await insert(self, *args, **kwargs)
+
+    monkeypatch.setattr(ExpertTaskEventActions, "create_many", fails_once)
+    stuck = (
+        _entered(ExpertTaskStatus.WORKING, ExpertTaskStatus.STUCK, "failed"),
+        ExpertTaskEventDraft(kind="stuck"),
+    )
+
+    with pytest.raises(RuntimeError):
+        await _write(task, *stuck, status=ExpertTaskStatus.STUCK)
+    assert task_events(capture) == []
+    stored = await ExpertTaskRow.prisma().find_unique(where={"id": task.id})
+    assert stored is not None and stored.version == task.version
+
+    assert await _write(task, *stuck, status=ExpertTaskStatus.STUCK) is not None
+    assert task_events(capture) == ["expert_task_stuck"]
 
 
 async def test_a_write_another_user_names_sends_nothing(user_id, capture):

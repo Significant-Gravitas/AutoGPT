@@ -9,7 +9,13 @@ import pytest_asyncio
 
 from backend.copilot.tasks import keeper
 from backend.copilot.tasks.chat_rows_fixtures import assistant_row, todo_call, user_row
-from backend.copilot.tasks.keeper_asks_fixtures import question, reply, turn_ends
+from backend.copilot.tasks.keeper_asks_fixtures import (
+    approve,
+    card,
+    question,
+    reply,
+    turn_ends,
+)
 from backend.data.expert_task_fixtures import new_chat, task_user
 from backend.util.task_analytics_fixtures import (
     capture_events,
@@ -88,4 +94,29 @@ async def test_a_question_asked_then_answered_in_the_chat(user_id, capture):
         "expert_task_created",
         "expert_task_waiting_started",
         "expert_task_answered",
+    ]
+
+
+async def test_a_wait_starts_again_only_when_something_new_is_asked(user_id, capture):
+    """One of two cards answered shrinks the wait, which asks nothing new; a
+    card parked while the task still waits is a new ask."""
+    chat_id = await new_chat(user_id)
+    parked = [
+        *await card(user_id, chat_id, 1, "call-a"),
+        *await card(user_id, chat_id, 3, "call-b"),
+    ]
+    await turn_ends(user_id, chat_id, 1, [user_row(0, "Email the venues"), *parked])
+
+    answered = await approve(chat_id, 5, "call-a")
+    await turn_ends(user_id, chat_id, 2, [answered, assistant_row(6, "Sent one.")])
+    shrunk = sent(capture, "expert_task_waiting_started")
+
+    another = await card(user_id, chat_id, 7, "call-c")
+    await turn_ends(user_id, chat_id, 3, another)
+
+    waits = sent(capture, "expert_task_waiting_started")
+    assert [(w["waiting_for"], w["new_ask"]) for w in shrunk] == [("approval", False)]
+    assert [(w["waiting_for"], w["new_ask"]) for w in waits] == [
+        ("approval", False),
+        ("approval", True),
     ]

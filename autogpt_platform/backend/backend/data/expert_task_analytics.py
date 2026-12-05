@@ -8,7 +8,8 @@ was rolled back, or found the task already created writes no event row, and
 sends nothing. Each sent kind appears at most once in a write, so
 ``(task, version, kind)`` names it.
 
-Mapped: ``created``, ``needs_you`` (waiting started), ``answered`` for a
+Mapped: ``created``, ``needs_you`` (waiting started: entering NEEDS_YOU, or
+a new ask while it waits, which level 1 marks ``new_ask``), ``answered`` for a
 question (an approval answer is sent by the review service, which knows
 where it was given), ``finished``, ``stuck``, ``cancelled``,
 ``next_step_offered`` and ``next_step_accepted``. The rest are not sent:
@@ -45,7 +46,7 @@ _Sender = Callable[[ExpertTask, TasksGroup, ExpertTaskEventDraft, Written], None
 
 async def send_written_events(task: ExpertTask, written: Written) -> None:
     """Send the events of one committed write of *task* (as written)."""
-    sendable = [event for event in written if _is_sent(event)]
+    sendable = [event for event in written if _is_sent(event, written)]
     if not sendable:
         return
     try:
@@ -61,9 +62,15 @@ async def send_written_events(task: ExpertTask, written: Written) -> None:
         logger.warning(f"Task {task.id[:8]}: its events were not sent", exc_info=True)
 
 
-def _is_sent(event: ExpertTaskEventDraft) -> bool:
+def _is_sent(event: ExpertTaskEventDraft, written: Written) -> bool:
     if event.kind == "answered":
         return event.data.get("kind") == QUESTION_ASK
+    if event.kind == "needs_you":
+        # New words for a wait that asks nothing new (one of two cards
+        # answered) are for the email alone.
+        return _entered(written, ExpertTaskStatus.NEEDS_YOU) is not None or (
+            event.data.get("new_ask") is True
+        )
     return event.kind in _SENDERS
 
 

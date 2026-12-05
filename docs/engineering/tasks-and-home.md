@@ -671,6 +671,11 @@ the Tasks section of `docs/engineering/tracking-plan.md`; names are in
   tool, an Expert's reset). A write that lost the version check, was rolled
   back or found the task already there logs nothing, so it sends nothing.
   Each is keyed by task, version and kind, so a retry is the same event.
+  Level 1 logs `needs_you` whenever the waiting words change, because the
+  email reads them, but marks whether the entry asks anything new
+  (`new_ask`): one of two cards answered changes "Your OK on 2 actions" to
+  "Your OK on 1 action" and starts no wait; a card added while the task
+  waits does.
 - **Answers.** An approval answer is sent by the review service once it is
   stored (`backend/copilot/tasks/answer_analytics.py`), with where it was
   given: Home sends `surface: home`; the chat sends `chat`, or `email` when

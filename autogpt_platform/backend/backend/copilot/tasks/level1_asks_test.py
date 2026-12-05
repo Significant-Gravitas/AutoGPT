@@ -53,7 +53,8 @@ def test_new_words_while_the_task_needs_you_are_logged(before, facts, waiting_on
 
     assert (changes.status, changes.waiting_on) == (None, waiting_on)
     assert [e.kind for e in events] == ["needs_you", "keeper_decision"]
-    assert events[0].data == {"waiting_on": waiting_on, "ask": ask}
+    assert events[0].data["waiting_on"] == waiting_on
+    assert events[0].data["ask"] == ask
 
 
 @pytest.mark.parametrize(
@@ -99,7 +100,12 @@ def test_a_new_item_in_the_same_words_is_logged(before, facts, item):
     _, events = _events(status=S.NEEDS_YOU, waiting_on=before, **facts)
 
     [asked] = [e for e in events if e.kind == "needs_you"]
-    assert asked.data == {"waiting_on": before, "ask": asked.data["ask"], "item": item}
+    assert asked.data == {
+        "waiting_on": before,
+        "ask": asked.data["ask"],
+        "item": item,
+        "new_ask": True,
+    }
 
 
 @pytest.mark.parametrize(
@@ -168,3 +174,55 @@ def test_each_needs_you_entry_names_its_kind_of_ask(facts, ask):
     [asked] = [e for e in events if e.kind == "needs_you"]
     assert asked.data["ask"] == ask
     assert (ask in WORDS_ASKS) == (ask not in (APPROVAL_ASK, QUESTION_ASK))
+
+
+TWO_UNCONFIRMED = "Can't confirm 2. Please check."
+ONE_UNCONFIRMED = "Can't confirm 1. Please check."
+
+
+@pytest.mark.parametrize(
+    "before, facts",
+    [
+        (TWO, {"waiting_approvals": 1}),
+        (TWO_UNCONFIRMED, {"result": ExpertTaskResult(unconfirmed=2, to_check=1)}),
+    ],
+)
+def test_fewer_of_the_same_ask_is_logged_as_no_new_ask(before, facts):
+    """One of two approvals answered, or one of two results checked: the
+    email reads the new words, but nothing new was asked."""
+    _, events = _events(status=S.NEEDS_YOU, waiting_on=before, **facts)
+
+    [asked] = [e for e in events if e.kind == "needs_you"]
+    assert asked.data["new_ask"] is False
+
+
+@pytest.mark.parametrize(
+    "before, facts",
+    [
+        (ONE, {"waiting_approvals": 2}),
+        (ONE_UNCONFIRMED, {"result": ExpertTaskResult(unconfirmed=2, to_check=2)}),
+        (ONE, {"question_open": True}),
+        (ANSWER, {"waiting_approvals": 2}),
+        (ONE_UNCONFIRMED, {"waiting_approvals": 1}),
+        (ONE, {"rows": {"sign_in_needed": True}}),
+        (
+            ANSWER,
+            {"question_open": True, "asks": TaskAsks(question="q:2", logged="q:1")},
+        ),
+    ],
+)
+def test_more_of_an_ask_another_kind_or_a_new_item_is_a_new_ask(before, facts):
+    """A card or a result to check added, another kind of ask, or a new
+    question while the task already waited."""
+    _, events = _events(status=S.NEEDS_YOU, waiting_on=before, **facts)
+
+    [asked] = [e for e in events if e.kind == "needs_you"]
+    assert asked.data["new_ask"] is True
+
+
+def test_entering_needs_you_carries_no_new_ask_mark():
+    """Entering is the start of a wait; its status change says so."""
+    _, events = _events(waiting_approvals=2)
+
+    [asked] = [e for e in events if e.kind == "needs_you"]
+    assert "new_ask" not in asked.data
