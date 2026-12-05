@@ -82,6 +82,7 @@ async def set_link_states(task: ExpertTask, decision: Level1Decision) -> None:
             ref_id=link.review_id,
             tool_call_id=link.tool_call_id,
             state=link.state,
+            answered_at=link.sequence,
         )
 
 

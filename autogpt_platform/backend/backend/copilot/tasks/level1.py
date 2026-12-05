@@ -87,6 +87,8 @@ class LinkState(BaseModel):
     review_id: str
     tool_call_id: str
     state: str
+    sequence: int = 0
+    """The answer's place in the chat."""
 
 
 def derive(facts: TaskFacts) -> Level1Decision | None:
@@ -168,7 +170,10 @@ def task_changes(
 def link_states(decision: Level1Decision) -> list[LinkState]:
     return [
         LinkState(
-            review_id=a.review_id, tool_call_id=a.tool_call_id, state=link_state(a)
+            review_id=a.review_id,
+            tool_call_id=a.tool_call_id,
+            state=link_state(a),
+            sequence=a.sequence,
         )
         for a in decision.answered
         if a.review_id

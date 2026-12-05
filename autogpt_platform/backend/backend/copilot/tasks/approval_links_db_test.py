@@ -110,6 +110,7 @@ async def test_a_new_approval_in_a_later_turn_never_joins_an_older_group(user_id
         "subject_key": "gmail:send",
         "generation": "gen-Invoice 1",
         "turn": "turn-1",
+        "sequence": 1,
     }
     assert links["review-Invoice 3"].data["turn"] == "turn-2"
     assert task.waiting_on == "Your OK on 3 actions"

@@ -628,12 +628,16 @@ email the limit drops is not sent later, and its tasks stay on Home.
     each proposal is linked on its own: it is still one item, one action
     for level 1 and one part of one card on Home, held by its first link
     made since it was parked (`expert_task_links.card_links`), the rule the
-    email dates it by. Its answer names no call either, so it closes each
-    of the task's links of that review made before the review was parked
-    again; a link made since holds the new card. While it waits it stays
-    with the task that linked it first: the same call proposed again once
-    a newer task is open in the chat is not linked to that one too
-    (`link_task`);
+    email dates it by. Its answer names no call either, so it answers each
+    of the task's links of that review still waiting whose call was
+    proposed before the answer in the chat (each link records its call's
+    place in the chat); a link proposed after holds the card parked again,
+    however the keeper's runs fall. Only a task with such a link counts
+    the answer: an older task's link of the same review, answered before,
+    is an earlier park's (`expert_task_links.answers_link`). While it
+    waits it stays with the task that linked it first: the same call
+    proposed again once a newer task is open in the chat is not linked to
+    that one too (`link_task`);
   - the chat's open question, whether or not a card comes before it in the
     waiting line, known by its words (case and spacing aside) and the time
     of the person's last own message in the chat before it was asked. A

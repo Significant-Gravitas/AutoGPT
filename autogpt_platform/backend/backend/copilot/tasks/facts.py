@@ -37,7 +37,7 @@ from backend.copilot.tasks.start import ChatRead
 from backend.copilot.turn_pause import pause_of
 from backend.data.db_accessors import expert_tasks_db, experts_db
 from backend.data.expert_task_asks import TaskAsks
-from backend.data.expert_task_links import WaitingCard, card_links, holds_call
+from backend.data.expert_task_links import WaitingCard, answers_link, card_links
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskFile,
@@ -192,12 +192,16 @@ async def _own_rows(
 ) -> RowFacts:
     """*rows* as far as they are *task*'s: the answers to its own cards, and,
     for the task that holds the chat's facts, the rest of them along with
-    the answers no task's card holds."""
+    the answers no task's card holds. An answer that names no call is the
+    task's only when it answers one of its links still waiting
+    (``answers_link``): an older task's answered link of the same review id
+    is an earlier park's."""
     held = [
         answer
         for answer in rows.held
         if any(
-            holds_call(link, answer.review_id, answer.tool_call_id) for link in links
+            answers_link(link, answer.review_id, answer.tool_call_id, answer.sequence)
+            for link in links
         )
         or (holds_chat_facts and not await _held_by_a_task(task.user_id, answer))
     ]

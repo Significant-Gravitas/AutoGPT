@@ -253,7 +253,7 @@ def _approval_link(
         ref_id=review_id,
         tool_call_id=call.call_id,
         state="waiting",
-        data={"tool": tool, "headline": headline},
+        data={"tool": tool, "headline": headline, "sequence": call.sequence},
     )
 
 

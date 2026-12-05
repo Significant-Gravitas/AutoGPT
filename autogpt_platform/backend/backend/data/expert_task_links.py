@@ -52,6 +52,34 @@ def holds_call(link: ExpertTaskLink, review_id: str, tool_call_id: str) -> bool:
     )
 
 
+def answers_link(
+    link: ExpertTaskLink, review_id: str, tool_call_id: str, answered_at: int
+) -> bool:
+    """Whether an answer to *review_id* naming *tool_call_id*, at chat
+    sequence *answered_at*, answers *link*. One that names a call answers
+    that call's link. One that names none answers the card its review id
+    parked last before it: each link of that id still waiting whose call was
+    proposed before the answer (``proposed_before``). A link of an earlier
+    park was answered then; one proposed after holds the card parked again."""
+    if not holds_call(link, review_id, tool_call_id):
+        return False
+    if tool_call_id:
+        return True
+    return link.state in (None, "waiting") and proposed_before(link, answered_at)
+
+
+def proposed_before(
+    link: ExpertTaskLink, answered_at: int, parked_at: datetime | None = None
+) -> bool:
+    """Whether *link*'s call was proposed before the answer at chat sequence
+    *answered_at*; with no sequence on either, whether the link was made
+    before its card was parked again (*parked_at*)."""
+    proposed = link.data.get("sequence")
+    if isinstance(proposed, int) and answered_at:
+        return proposed < answered_at
+    return parked_at is None or link.created_at < parked_at
+
+
 def waits_on_card(link: ExpertTaskLink, payload: Any) -> bool:
     """Whether *link* still waits on the WAITING card stored under its review
     id, whose payload is *payload*: the link has no answer yet, and the card
@@ -137,12 +165,13 @@ async def update_task_link_state(
     tool_call_id: str = "",
     state: str,
     data: dict[str, Any] | None = None,
+    answered_at: int = 0,
 ) -> bool:
     """Set a link's state (and replace its data when given). False when no
-    such link of the user's task exists. An answer that names no call
-    answers the card its review id parked last, held by each of the task's
-    links of that id still waiting and made before the id was parked again:
-    one made since holds the new card."""
+    such link of the user's task exists. An answer that names no call, at
+    chat sequence *answered_at*, answers the card its review id parked last
+    before it: each of the task's links of that id still waiting whose call
+    was proposed before the answer (``answers_link``)."""
     changes: prisma.types.ExpertTaskLinkUpdateManyMutationInput = {"state": state}
     if data is not None:
         changes["data"] = SafeJson(data)
@@ -153,9 +182,7 @@ async def update_task_link_state(
         "Task": {"is": {"userId": user_id}},
     }
     if kind == "approval" and not tool_call_id:
-        where["OR"] = _WAITING
-        if (parked := await _parked_at(ref_id, user_id)) is not None:
-            where["createdAt"] = {"lt": parked}
+        where["id"] = {"in": await _answered(task_id, user_id, ref_id, answered_at)}
     else:
         where["toolCallId"] = tool_call_id
     written = await prisma.models.ExpertTaskLink.prisma().update_many(
@@ -203,6 +230,24 @@ async def find_task_by_link(
     since = [row for row in rows if parked_at is None or row.createdAt >= parked_at]
     task = (since or rows)[0].Task
     return ExpertTask.from_db(task) if task is not None else None
+
+
+async def _answered(
+    task_id: str, user_id: str, review_id: str, answered_at: int
+) -> list[str]:
+    """The task's links an answer naming no call at *answered_at* answers."""
+    rows = await prisma.models.ExpertTaskLink.prisma().find_many(
+        where={
+            "taskId": task_id,
+            "kind": "approval",
+            "refId": review_id,
+            "OR": _WAITING,
+            "Task": {"is": {"userId": user_id}},
+        }
+    )
+    parked = await _parked_at(review_id, user_id)
+    links = [ExpertTaskLink.from_db(row) for row in rows]
+    return [link.id for link in links if proposed_before(link, answered_at, parked)]
 
 
 def _call_of(payload: Any) -> str:

@@ -183,7 +183,11 @@ def test_an_approval_waiting_starts_a_task_linked_to_the_card_and_its_call():
         signal.link.tool_call_id,
         signal.link.state,
     ) == ("approval", "review-1", "call-send", "waiting")
-    assert signal.link.data == {"tool": "send_email", "headline": "Send the intro"}
+    assert signal.link.data == {
+        "tool": "send_email",
+        "headline": "Send the intro",
+        "sequence": 1,
+    }
 
 
 def test_an_approval_with_no_card_starts_nothing():
