@@ -57,6 +57,27 @@ def test_a_task_closed_with_its_chat_reads_as_archived():
     assert task_view(still_open, inputs).cancel_reason == "archived"
 
 
+def test_a_stopped_task_whose_chat_was_archived_since_reads_as_archived():
+    """Tracking it again needs the chat; once the chat is archived (its
+    Expert was reset), the task says it closed with its chat, so nothing
+    offers to track it. One moved elsewhere, or closed by the reset, keeps
+    its own reason."""
+    gone = {"gone": chat_row("gone", archived=True)}
+    stopped = task_row("s", S.CANCELLED, session_id="gone")
+    moved = task_row("m", S.CANCELLED, session_id="gone")
+    reset = task_row("r", S.CANCELLED, session_id="gone")
+    inputs = _inputs(
+        _event("s", "cancelled", reason="untracked"),
+        _event("m", "cancelled", reason="reassigned"),
+        _event("r", "cancelled", reason="expert_reset"),
+        chats=gone,
+    )
+
+    assert task_view(stopped, inputs).cancel_reason == "archived"
+    assert task_view(moved, inputs).cancel_reason == "reassigned"
+    assert task_view(reset, inputs).cancel_reason == "expert_reset"
+
+
 def test_an_open_or_finished_task_has_no_cancel_reason():
     for status in (S.WORKING, S.NEEDS_YOU, S.DONE):
         view = task_view(task_row("t", status), _inputs())

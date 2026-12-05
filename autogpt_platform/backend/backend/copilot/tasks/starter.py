@@ -18,7 +18,11 @@ from backend.copilot.tasks.signals import ask_text, is_typed_by_customer
 from backend.copilot.tasks.start import first_typed_row
 from backend.copilot.tasks.words import TITLE_MAX_CHARS, fallback_title, trim_words
 from backend.data.db_accessors import chat_db, expert_tasks_db
-from backend.data.expert_task_models import ExpertTask, ExpertTaskDraft
+from backend.data.expert_task_models import (
+    ExpertTask,
+    ExpertTaskChanges,
+    ExpertTaskDraft,
+)
 from backend.util.exceptions import NotAuthorizedError
 
 logger = logging.getLogger(__name__)
@@ -83,8 +87,8 @@ async def track_chat(
     what the customer last asked, kept from the chat's current end on. Asking
     twice before anything new is said starts one task; asking again after
     tracking stopped starts a new one. *from_session_id* is the chat that
-    handed the work out (the caller checks it is the user's), where the new
-    task shows as a pointer. None while tasks are off, or when the chat is
+    handed the work out (the caller checks it is the user's), where the
+    task shows as a pointer; an open task handed out from no chat takes it. None while tasks are off, or when the chat is
     not the user's.
     """
     if not await tasks_enabled(user_id):
@@ -93,7 +97,7 @@ async def track_chat(
     tasks = await db.list_chat_tasks(session_id, user_id)
     open_tasks = [task for task in tasks if task.is_open]
     if open_tasks:
-        return open_tasks[-1]
+        return await _shown_from(open_tasks[-1], from_session_id)
     page = await chat_db().get_chat_messages_paginated(
         session_id, limit=_TRACKED_TAIL_ROWS, user_id=user_id
     )
@@ -128,6 +132,22 @@ def _tracked_ref(last: int, tasks: list[ExpertTask]) -> str:
     if all(task.origin_ref != ref for task in tasks):
         return ref
     return f"{ref}:{len(tasks)}"
+
+
+async def _shown_from(task: ExpertTask, from_session_id: str | None) -> ExpertTask:
+    """The chat's open task, shown as handed out from *from_session_id* when
+    it was handed out from no chat (tracked in its own chat, or started
+    there): one version-checked write; a lost write keeps the task as read."""
+    if from_session_id is None or task.from_session_id is not None:
+        return task
+    written = await expert_tasks_db().update_expert_task(
+        task.id,
+        task.user_id,
+        expected_version=task.version,
+        changes=ExpertTaskChanges(from_session_id=from_session_id),
+        events=[],
+    )
+    return written or task
 
 
 async def _starter_draft(

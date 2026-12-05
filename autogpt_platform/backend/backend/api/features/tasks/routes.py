@@ -30,6 +30,7 @@ from .models import (
 from .next_step import answer_next_step
 from .reassign import reassign_task
 from .sources import load_detail, load_home_feed, load_views
+from .tracking import tracking_source
 
 router = APIRouter(
     prefix="/tasks",
@@ -71,13 +72,7 @@ async def list_chat_tasks(
 async def track_chat(
     request: TrackChatRequest, user_id: str = Security(tasks_user)
 ) -> TaskView:
-    source = request.from_session_id
-    if source == request.session_id:
-        raise HTTPException(status_code=422, detail="A chat can't track itself.")
-    wanted = [request.session_id, *([source] if source else [])]
-    chats = await expert_task_reads.get_task_chats(user_id, wanted)
-    if any(chats.get(chat) is None or chats[chat].archived for chat in wanted):
-        raise HTTPException(status_code=404, detail="Chat not found")
+    source = await tracking_source(user_id, request.session_id, request.from_session_id)
     task = await starter.track_chat(
         user_id=user_id, session_id=request.session_id, from_session_id=source
     )

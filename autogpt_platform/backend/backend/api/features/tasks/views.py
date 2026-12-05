@@ -168,8 +168,9 @@ def cancel_reason(
     events: list[ExpertTaskEvent],
 ) -> TaskCancelReason | None:
     """Why the task closed without finishing, by its newest ``cancelled``
-    event; one that gives no reason (the keeper's, for an archived chat), or
-    an open task in an archived chat, closed with its chat."""
+    event; one that gives no reason (the keeper's, for an archived chat), an
+    open task in an archived chat, or a stopped one whose chat was archived
+    since, closed with its chat."""
     if live != ExpertTaskStatus.CANCELLED:
         return None
     said = next(
@@ -180,11 +181,12 @@ def cancel_reason(
         ),
         None,
     )
+    archived = chat is not None and chat.archived
+    # Stopped tracking says it can be tracked again, which needs the chat.
     if isinstance(said, str) and said in _CANCEL_REASONS:
-        return _CANCEL_REASONS[said]
-    if chat is not None and chat.archived:
-        return "archived"
-    return None
+        if not (said == "untracked" and archived):
+            return _CANCEL_REASONS[said]
+    return "archived" if archived else None
 
 
 def moved_to(

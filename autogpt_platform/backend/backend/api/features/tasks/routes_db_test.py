@@ -205,6 +205,29 @@ async def test_fifty_open_items_come_back_with_a_fixed_number_of_reads(
     assert max_row["needs_you"] == 50 == feed["summary"]["needs_you"]
 
 
+async def test_home_reads_no_start_messages(user_id, client_for, tasks_on, mocker):
+    """Only the chat quotes the message a task started from; Home, read every
+    minute, never reads those messages."""
+    chat = await new_chat(user_id)
+    ask = await ChatMessage.prisma().create(
+        data={"sessionId": chat, "role": "user", "content": "Book it", "sequence": 0}
+    )
+    task_id = await new_task(
+        task_draft(user_id, chat, start_message_id=ask.id, start_sequence=0),
+        ExpertTaskStatus.STUCK,
+    )
+    starts = mocker.spy(expert_task_reads, "get_start_texts")
+
+    async with client_for(user_id) as client:
+        feed = (await client.get("/api/tasks/home")).json()
+        chat_tasks = (await client.get(f"/api/tasks/chat/{chat}")).json()
+
+    assert [card["task"]["id"] for card in feed["cards"]] == [task_id]
+    assert feed["cards"][0]["task"]["start_text"] is None
+    assert chat_tasks["tasks"][0]["start_text"] == "Book it"
+    assert starts.call_count == 1
+
+
 async def test_the_oldest_asks_stay_on_home_however_many_tasks_repeat(
     user_id, client_for, tasks_on, mocker
 ):
@@ -302,6 +325,89 @@ async def test_tracking_from_the_chat_that_handed_it_out_shows_its_pointer(
     assert tracked.status_code == 200
     assert tracked.json()["from_session_id"] == otto_chat
     assert [view["id"] for view in pointers["pointers"]] == [tracked.json()["id"]]
+
+
+async def test_tracking_again_in_the_chat_keeps_the_chat_it_was_handed_out_from(
+    user_id, client_for, tasks_on
+):
+    """Stopped from the pointer, then tracked again from the Expert's own
+    chat: the pointer comes back in the chat that handed the work out."""
+    otto_chat = await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    async with client_for(user_id) as client:
+        first = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": otto_chat},
+        )
+        await client.post(f"/api/tasks/{first.json()['id']}/stop-tracking")
+        again = await client.post("/api/tasks/track", json={"session_id": expert_chat})
+        pointers = (await client.get(f"/api/tasks/chat/{otto_chat}")).json()
+
+    assert again.status_code == 200
+    assert again.json()["id"] != first.json()["id"]
+    assert again.json()["from_session_id"] == otto_chat
+    assert again.json()["id"] in [view["id"] for view in pointers["pointers"]]
+
+
+async def test_tracking_again_keeps_no_handing_chat_that_is_gone(
+    user_id, client_for, tasks_on
+):
+    otto_chat = await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    async with client_for(user_id) as client:
+        first = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": otto_chat},
+        )
+        await client.post(f"/api/tasks/{first.json()['id']}/stop-tracking")
+        await ChatSession.prisma().update(
+            where={"id": otto_chat}, data={"archivedAt": datetime.now(UTC)}
+        )
+        again = await client.post("/api/tasks/track", json={"session_id": expert_chat})
+
+    assert again.status_code == 200
+    assert again.json()["from_session_id"] is None
+
+
+async def test_tracking_a_chat_tracked_another_way_shows_its_pointer_here(
+    user_id, client_for, tasks_on
+):
+    """The Expert's chat has an open task of its own (tracked there, or a new
+    to-do list): "Track it" in the chat that handed it out points to that
+    task, so the stopped pointer there gives way to it."""
+    otto_chat = await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    async with client_for(user_id) as client:
+        own = await client.post("/api/tasks/track", json={"session_id": expert_chat})
+        tracked = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": otto_chat},
+        )
+        pointers = (await client.get(f"/api/tasks/chat/{otto_chat}")).json()
+
+    assert tracked.status_code == 200
+    assert tracked.json()["id"] == own.json()["id"]
+    assert tracked.json()["from_session_id"] == otto_chat
+    assert [view["id"] for view in pointers["pointers"]] == [own.json()["id"]]
+
+
+async def test_a_chat_handed_out_elsewhere_keeps_its_own_handing_chat(
+    user_id, client_for, tasks_on
+):
+    first_otto, second_otto = await new_chat(user_id), await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    async with client_for(user_id) as client:
+        own = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": first_otto},
+        )
+        other = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": second_otto},
+        )
+
+    assert other.json()["id"] == own.json()["id"]
+    assert other.json()["from_session_id"] == first_otto
 
 
 async def test_tracking_from_a_chat_that_is_not_theirs_or_itself_is_refused(
