@@ -21,6 +21,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { refetchLibraryAgentLists } from "@/services/library/refetch-library-agents";
 import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -130,9 +131,7 @@ export function AgentCardMenu({ agent }: AgentCardMenuProps) {
     try {
       await deleteAgent({ libraryAgentId: agent.id });
 
-      await queryClient.refetchQueries({
-        queryKey: getGetV2ListLibraryAgentsQueryKey(),
-      });
+      await refetchLibraryAgentLists(queryClient);
 
       toast({ title: "Workflow deleted" });
       setShowDeleteDialog(false);
