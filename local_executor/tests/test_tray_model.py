@@ -367,6 +367,7 @@ def test_no_word_a_person_reads_names_a_part_of_the_program() -> None:
         words += [said.heading, *said.text.split("\n\n"), *said.buttons]
     for allowed in EVERY_ALLOWED:
         words += welcome(signed_in=True, starts_at_login=False, allowed=allowed).text.split("\n\n")
+        words += [said for said in [model.settings_not_read(allowed)] if said]
     words += local_state.NO_COMPUTER_USE.values()
     words += [model.UPDATE_TITLE, *model.UPDATE_TEXT.split("\n\n")]
     words += model.UPDATE_UNSURE_TEXT.split("\n\n")
@@ -553,6 +554,28 @@ def test_a_switch_that_the_computers_settings_fix_cant_be_chosen(
     entry = _entry(_facts(state, **{own: setting, fixed: fixed_to}), action)
 
     assert (entry.checked, entry.enabled) == (fixed_to, False)
+
+
+@pytest.mark.parametrize(("action", "own", "fixed"), SWITCHES)
+@pytest.mark.parametrize("fixed_to", [True, False], ids=["read as on", "read as off"])
+def test_a_fixed_switch_shows_what_the_daemon_that_runs_has(
+    action: Action, own: str, fixed: str, fixed_to: bool
+) -> None:
+    """What the settings fix is what the program read when it started. A
+    config file changed since is read by the daemon that is started next
+    (a choice of the other switch starts one), and the entry went on
+    showing what the program had read: commands that ran, unticked. While
+    a daemon runs, the tick is what it runs with; the entry stays greyed."""
+    runs_with = not fixed_to
+    live = _facts(_state(CONNECTED, **{own: runs_with}), **{own: True, fixed: fixed_to})
+
+    entry = _entry(live, action)
+
+    assert (entry.checked, entry.enabled) == (runs_with, False)
+    # With none running, a daemon's last word is of a run that is over.
+    for state in (None, _state(STOPPED, why="stopped", **{own: runs_with})):
+        stopped = _entry(_facts(state, keeping=False, **{own: True, fixed: fixed_to}), action)
+        assert (stopped.checked, stopped.enabled) == (fixed_to, False)
 
 
 def test_one_switch_says_nothing_of_the_other() -> None:
@@ -965,6 +988,36 @@ def test_the_dialog_says_what_autogpt_can_do_here_and_where_to_turn_it_off(
     said = welcome(signed_in=False, starts_at_login=False, allowed=allowed)
 
     assert said.text.split("\n\n")[1] == says
+
+
+@pytest.mark.parametrize(
+    ("allowed", "says"),
+    [
+        (
+            Allowed(computer_use=False, commands=False),
+            "AutoGPT couldn't read its saved settings, so screen control and commands are off. "
+            "To turn screen control or commands on, choose its icon, then Computer use or "
+            "Commands.",
+        ),
+        (
+            Allowed(computer_use=False, commands_in_menu=False),
+            "AutoGPT couldn't read its saved settings, so screen control is off. To turn "
+            "screen control on, choose its icon, then Computer use.",
+        ),
+        (
+            Allowed(commands=False, computer_use_in_menu=False),
+            "AutoGPT couldn't read its saved settings, so commands are off. To turn commands "
+            "on, choose its icon, then Commands.",
+        ),
+        (Allowed(computer_use_in_menu=False, commands_in_menu=False), None),
+    ],
+)
+def test_what_is_said_of_saved_settings_that_cant_be_read(
+    allowed: Allowed, says: str | None
+) -> None:
+    """Of the switches the menu can change, which are off for want of what
+    was kept; nothing of one the computer's own settings fix."""
+    assert model.settings_not_read(allowed) == says
 
 
 def test_the_dialog_lists_only_what_is_on() -> None:

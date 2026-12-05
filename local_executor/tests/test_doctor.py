@@ -1016,6 +1016,103 @@ async def test_a_chats_check_that_passes_takes_back_what_the_machines_start_said
     assert said._fields["computer_use_problem"] is None
 
 
+@pytest.mark.parametrize(
+    ("grants", "missing"),
+    [
+        ({"accessibility": False, "screen_recording": True}, "accessibility"),
+        ({"accessibility": True, "screen_recording": False}, "screen_recording"),
+        ({}, "accessibility+screen_recording"),
+    ],
+)
+async def test_a_grant_taken_away_since_an_earlier_check_is_no_longer_offered(
+    tmp_path, monkeypatch, fake_log, grants: dict, missing: str
+) -> None:
+    """HELLO offers computer use on macOS once a check has passed, by a
+    yes kept on the driver every session shares. A check that found a
+    grant missing ended the session, so the yes never outlived the grant.
+    It goes on now, and left the yes standing: a session whose own check
+    had just found Accessibility gone offered computer use, and took back
+    the line that said why it was not working."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    daemon = _daemon(_with_driver(tmp_path))
+    try:
+        await daemon._preflight_or_raise()
+        assert daemon._computer_handler.driver.permissions_granted is True
+        assert "computer_use" in (await daemon._build_hello()).payload.capabilities
+
+        # The grant is taken away in System Settings. (The fake reads its
+        # permissions when it starts, so it is a new one that says so, with
+        # the earlier yes as the driver in its place would have it.)
+        await daemon._computer_handler.close()
+        monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps(grants))
+        daemon._computer_handler._driver = fake_bridge(platform="darwin")
+        daemon._computer_handler.driver.permissions_granted = True
+
+        await daemon._preflight_or_raise()
+        hello = await daemon._build_hello()
+    finally:
+        await daemon._computer_handler.close()
+
+    assert daemon._computer_handler.driver.permissions_granted is False
+    assert "computer_use" not in hello.payload.capabilities
+    assert {"files", "shell"} <= set(hello.payload.capabilities)
+    assert daemon._computer_use_problem == missing
+
+
+async def test_a_chats_check_that_finds_a_grant_gone_tells_the_machines_state(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """The grants are the app's, not the chat's. The machine's start found
+    them, and says computer use works; a chat's session, started after one
+    was taken away, finds it missing. A chat has no state of its own, so
+    `status` and the tray went on saying nothing was wrong."""
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps({"accessibility": False}))
+    said = DaemonState(tmp_path / "state")
+    parent = _daemon(_with_driver(tmp_path))
+    parent._computer_handler.driver.permissions_granted = True
+    child = _daemon(_with_driver(tmp_path, session_id="chat-1"))
+    parent._computer_handler.share_with(child._computer_handler)
+    child._chat_work = said
+    try:
+        await child._preflight_or_raise()
+        hello = await child._build_hello()
+    finally:
+        await parent._computer_handler.close()
+
+    assert said.computer_use_problem == "accessibility+screen_recording"
+    assert parent._computer_handler.driver.permissions_granted is False
+    assert "computer_use" not in hello.payload.capabilities
+
+
+async def test_the_machines_next_hello_keeps_the_grant_a_chat_found_missing(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """The machine's own check passed when it started, so it has no word
+    of its own for why computer use is left out of its next HELLO: it
+    says the one the chat's check gave, by name, and not a vaguer one."""
+    from autogpt_local_executor.audit import AuditWriter
+    from autogpt_local_executor.daemon import ShimDaemon
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    config = _with_driver(tmp_path)
+    said = DaemonState(tmp_path / "state")
+    said.computer_use_works("screen_recording")
+    audit = AuditWriter(path=config.audit_log_path, audit_key=b"a" * 32)
+    machine = ShimDaemon(config=config, token_store=MagicMock(), audit=audit, local_state=said)
+    machine._computer_handler._driver = fake_bridge(platform="darwin")
+    try:
+        hello = await machine._build_hello()
+    finally:
+        await machine._computer_handler.close()
+
+    assert "computer_use" not in hello.payload.capabilities
+    assert said.computer_use_problem == "screen_recording"
+
+
 async def test_run_stops_the_driver_its_check_started_when_the_start_then_fails(
     tmp_path, monkeypatch, fake_log
 ) -> None:

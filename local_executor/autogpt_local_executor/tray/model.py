@@ -347,6 +347,31 @@ def _what_it_can_do(allowed: Allowed) -> str:
     return f"{said} {turn}, choose its icon, then {entries}."
 
 
+def settings_not_read(allowed: Allowed) -> str | None:
+    """What the program says when it starts and can't read what it had
+    kept of the menu's two switches (app._saved): that they are off, which
+    is where it starts them then, and where to turn one on. Of the
+    switches the menu can change, and nothing where it can change neither:
+    those are as the computer's own settings have them."""
+    switches = [
+        (name, entry)
+        for name, entry, in_menu in (
+            (what_is_on.SCREEN_CONTROL, COMPUTER_USE, allowed.computer_use_in_menu),
+            (what_is_on.COMMANDS, COMMANDS, allowed.commands_in_menu),
+        )
+        if in_menu
+    ]
+    if not switches:
+        return None
+    names = [name for name, _entry in switches]
+    turn = what_is_on.to_turn(names, [False] * len(names))
+    entries = " or ".join(entry for _name, entry in switches)
+    return (
+        f"{NAME} couldn't read its saved settings, so {what_is_on.off(names)}. "
+        f"{turn}, choose its icon, then {entries}."
+    )
+
+
 def _headline(facts: Facts) -> tuple[Icon, str]:
     """The icon, and the state in a sentence: the menu's first line and the
     tooltip's second."""
@@ -427,10 +452,12 @@ def _switch(
     where choosing it changes that.
 
     `setting` is the program's own, which it starts its daemon with.
-    `fixed` is what the computer's own settings say, if they say: a daemon
-    reads those for itself, so the entry shows them, ticked or not, and
+    `fixed` is what the computer's own settings said when the program read
+    them, if they said: a daemon reads those for itself, so the entry
     can't be chosen. `runs_with` is what the daemon that runs says of
-    itself."""
+    itself, which is what the tick shows while one runs: the settings can
+    have changed since the program read them, and a daemon started since
+    runs as they are now. Commands that run must never show as off."""
     state = facts.state
     running = state is not None and state.live
     if running and not facts.keeping:
@@ -439,7 +466,7 @@ def _switch(
         # own setting is for the daemon it starts, and changes nothing here.
         return replace(entry, enabled=False, checked=runs_with)
     if fixed is not None:
-        return replace(entry, enabled=False, checked=fixed)
+        return replace(entry, enabled=False, checked=runs_with if running else fixed)
     if running and runs_with != setting:
         # The program's own daemon runs with the other: as the computer's
         # own settings have it since the program read them, or for the
@@ -495,6 +522,7 @@ __all__ = [
     "by_itself",
     "idle",
     "other_connection",
+    "settings_not_read",
     "view",
     "welcome",
 ]

@@ -1980,8 +1980,12 @@ class ShimDaemon:
                 and not self._computer_handler.driver.permissions_granted
             ):
                 driver_found = False
-                # What the check found, where it said (a grant by name).
+                # What the check found, where it said (a grant by name):
+                # this session's own, else the one a chat's check told the
+                # machine's state of.
                 said = self._computer_use_problem
+                if said is None and self._local_state is not None:
+                    said = self._local_state.computer_use_problem
                 problem = (
                     "not_starting" if said in (None, "missing", "no_desktop") else said,
                     "no check of the macOS permissions has passed. Run `autogpt-shim doctor`.",
@@ -3540,14 +3544,26 @@ class ShimDaemon:
                 # longer so. (The machine's own HELLO says it for itself.)
                 self._chat_work.computer_use_works()
             return
+        # HELLO goes by this, for every session that shares the driver. A
+        # grant that an earlier check found and this one doesn't (taken away
+        # in System Settings since) must not leave computer use offered: a
+        # check that found one missing used to end the session, and now
+        # goes on, so it takes the earlier yes back itself.
+        driver.permissions_granted = False
         labels = {"accessibility": "Accessibility", "screen_recording": "Screen Recording"}
+        problem = "+".join(missing)
         self._computer_use_works(
-            "+".join(missing),
+            problem,
             f"{' and '.join(labels[name] for name in missing)} permission not granted to "
             "the app that runs the local executor. Run `autogpt-shim doctor` to have macOS "
             "ask for it, grant it in System Settings, under Privacy & Security, then start "
             "the shim again.",
         )
+        if self._chat_work is not None:
+            # The grants are the app's, not the chat's: what a chat's check
+            # found missing is what this computer's other programs are
+            # told, as what it found granted is (above).
+            self._chat_work.computer_use_works(problem)
 
     def _computer_use_works(self, problem: str | None = None, detail: str = "") -> None:
         """Say whether computer use, which is turned on, works on this

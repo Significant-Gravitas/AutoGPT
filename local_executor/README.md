@@ -597,7 +597,10 @@ config file or the environment sets one (`enable_computer_use`,
 `enable_shell`), its entry shows what they say, ticked or not, and is
 greyed: it is changed where it was set. Where computer use is on and
 can't work on this computer, a line under the menu's first says so, and
-why.
+why. If the app can't read what it had kept of the two (its file is
+damaged, say), it starts with both off and says so: a choice of yours may
+be in there, and only a computer that has kept nothing starts with both
+on.
 
 The first window the app shows after Setup says the same before anything
 is connected: "While Otto is working for you, AutoGPT can see the screen
@@ -616,6 +619,9 @@ program or the autostart service, never both:
   program, and with it the connection. A task that was installed for
   another AutoGPT address (`install` with `--platform-url` or `--config`,
   for a platform of your own) is not this program's to replace, and stays.
+  A task that was set up without commands or without computer use
+  (`install --disable-shell`, `--disable-computer-use`) hands that on: the
+  menu's switch for it goes off, and stays off until you choose it.
 - While a daemon you started another way has the connection (a terminal's
   `autogpt-shim start`), the tray program starts none: it shows that
   daemon's state, and its Pause works on it. Computer use and Commands

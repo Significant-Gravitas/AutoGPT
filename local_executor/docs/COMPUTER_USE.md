@@ -240,7 +240,10 @@ autostart service, `launchctl kickstart -k gui/$(id -u)/co.agpt.shim`). The
 shim checks once when it starts and once at the start of each chat's
 session, and offers computer use from the first check that passes; macOS
 can keep a running program from seeing a permission it was given after it
-started, which is why the restart.
+started, which is why the restart. A permission taken away while the
+shim runs is found gone by the next chat's check: computer use is not
+offered from then on, to that chat or a later one, and `status` says which
+permission is missing.
 
 Until 2026-12 a shim with computer use on and a permission missing exited
 with code 78, and launchd started it again every ten seconds or so until

@@ -33,10 +33,18 @@ def can_do(*, computer_use: bool, commands: bool, files: str = WORKS_WITH_FILES)
     if commands:
         does.append(RUNS_COMMANDS)
     said = f"While Otto is working for you, AutoGPT can {_listed(does)} on this computer."
-    off = [name for name, on in ((SCREEN_CONTROL, computer_use), (COMMANDS, commands)) if not on]
-    if off:
-        said += f" {_sentence(' and '.join(off))} {_are(off)} off."
+    turned_off = [
+        name for name, on in ((SCREEN_CONTROL, computer_use), (COMMANDS, commands)) if not on
+    ]
+    if turned_off:
+        said += f" {_sentence(off(turned_off))}."
     return said
+
+
+def off(names: Sequence[str]) -> str:
+    """That `names` are off, as the words of a sentence: "screen control
+    and commands are off"."""
+    return f"{' and '.join(names)} {_are(names)} off"
 
 
 def beyond_the_folders(
@@ -84,5 +92,6 @@ __all__ = [
     "SCREEN_CONTROL",
     "beyond_the_folders",
     "can_do",
+    "off",
     "to_turn",
 ]

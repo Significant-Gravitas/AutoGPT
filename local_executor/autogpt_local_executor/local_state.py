@@ -748,6 +748,12 @@ class DaemonState:
             self._fields["computer_use_problem"] = problem
             self._changed = True
 
+    @property
+    def computer_use_problem(self) -> str | None:
+        """Why computer use is not working, as last said, or None."""
+        problem = self._fields["computer_use_problem"]
+        return problem if isinstance(problem, str) else None
+
     def work_started(self) -> None:
         """A chat's request is being handled."""
         self._working += 1

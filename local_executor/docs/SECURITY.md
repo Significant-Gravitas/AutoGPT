@@ -259,7 +259,7 @@ normal network access. OS isolation and destination approval are future work.
 | Read files in allowed_root | ✅ | — |
 | Write files in allowed_root | ✅ | — |
 | Execute shell commands | ✅ unrestricted user-level access | `start --disable-shell`, `enable_shell = false`, or **Commands** in the Windows app's menu turns it off |
-| Access files outside allowed_root | ❌ | Expand allowed_root (explicit) |
+| Access files outside allowed_root through `FILE_*` operations | ❌ | Expand allowed_root (explicit). The jail is the file operations' alone: commands and computer use, both on unless turned off, reach files outside it with the person's own access |
 | Take screenshots | ✅ where the platform grants the chat computer use | `start --disable-computer-use`, `enable_computer_use = false`, or **Computer use** in the Windows app's menu turns it off |
 | Inject mouse/keyboard | ✅ where the platform grants the chat computer use | The same setting as screenshots |
 | Launch programs with arguments | ✅ with computer use | Part of computer use (same setting and grant). Like commands, this is user-account-level access: a launched program, or a terminal driven by keyboard input, runs whatever it is given. A launch with a command line, a program's path, extra arguments, links or an inspector port waits for the person's approval in the chat, unless the chat runs Unsupervised or the person set a standing rule on an earlier approval card ("from now on"), which approves later launches of that kind whatever their arguments. A launch by an app's name alone needs no approval and starts only an installed app: on Linux, where cua-driver would run a name as a command line or open a file of that name, the shim sends it the matched app's own launch command instead, and no name ([CUA_DRIVER.md](CUA_DRIVER.md#residual-risk)). The computer-use handler audits each launch it takes with its arguments kept whole, as a command's record keeps its command line, so an `audit export` holds them too ([AUDIT_LOG.md](AUDIT_LOG.md#reading-and-exporting)); best effort (a launch goes ahead if its record can't be written). |
@@ -322,6 +322,17 @@ menu. It starts the daemon with `--disable-computer-use` or
 file is: a program that can write it can turn back on, for the tray
 program's next start, what a person turned off in the menu, as it could
 by writing `enable_computer_use` or `enable_shell` into `config.toml`.
+
+Off is not lost by accident. A `tray.json` that is there and can't be
+read, or holds something the tray program didn't write, may hold a choice
+to turn one off: the tray program starts with both off then, and says so,
+and only a computer that has kept nothing starts with both on. A service
+that `autogpt-shim install` set up without one of them
+(`--disable-shell`, `--disable-computer-use`, or a config file it names)
+hands that on to the tray program that takes its place, which keeps it as
+if it had been chosen in the menu. And on macOS a permission check that
+finds Accessibility or Screen Recording gone takes back the yes an
+earlier check gave, so computer use stops being offered.
 
 ---
 
