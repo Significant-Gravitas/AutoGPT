@@ -518,9 +518,11 @@ ORG_BALANCE_UNGATED: dict[str, str] = {
 
 # How deep the walk below follows calls. ``/home`` reaches the credit model
 # three hops down (get_home_dashboard -> build_home_dashboard ->
-# _load_home_source_data -> _get_credits), so 4 leaves one hop of headroom;
-# raising it to 6 adds no further routes.
-_CREDIT_MODEL_MAX_HOPS = 4
+# _load_home_source_data -> _get_credits), the new Home's feed five
+# (get_home_feed -> load_home_feed -> _read_feed -> _read_tasks ->
+# build_attention_items -> _get_credits), so 6 leaves one hop of headroom;
+# raising it to 8 adds no further routes.
+_CREDIT_MODEL_MAX_HOPS = 6
 _WALKED_MODULES = ("backend.api.", "backend.data.")
 
 

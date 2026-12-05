@@ -20,9 +20,10 @@ from backend.copilot.rate_limit import enforce_payment_paywall
 # These check in the handler, because whether the request does paid work
 # depends on its input: a chat's model route (the platform needs a plan, a
 # ChatGPT connection needs Max via enforce_codex_access_http), or a search
-# with a query to embed. A task's move to another Expert and a yes to its next
-# step start their turn the way a chat's message does (chat_send.send_to_chat);
-# a yes on a cadence sets up a routine, which needs a plan; a no runs nothing.
+# with a query to embed. A task's move to another Expert, a pick on Home that
+# answers its question and a yes to its next step start their turn the way a
+# chat's message does (chat_send.send_to_chat); a yes on a cadence sets up a
+# routine, which needs a plan; a no runs nothing.
 CHECKED_IN_HANDLER = {
     "POST /api/chat/sessions",
     "POST /api/chat/sessions/{session_id}/continue",
@@ -32,6 +33,7 @@ CHECKED_IN_HANDLER = {
     "GET /api/integrations/codex/credentials/{credential_id}/account",
     "GET /api/integrations/codex/credentials/{credential_id}/rate-limits",
     "GET /api/search/global",
+    "POST /api/tasks/{task_id}/answer",
     "POST /api/tasks/{task_id}/next-step",
     "POST /api/tasks/{task_id}/reassign",
 }
@@ -323,7 +325,9 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/skill-learning/skills/{name}/outcome",
     "POST /api/skill-learning/skills/{name}/policy",
     # Tracking makes a chat the account has a task and runs nothing; the
-    # chat's turns check the paywall. Skip and seen only mark the task.
+    # chat's turns check the paywall. Skip and seen only mark the task, and
+    # the app opened from Otto's task email is only counted.
+    "POST /api/tasks/email-opened",
     "POST /api/tasks/track",
     "POST /api/tasks/{task_id}/seen",
     "POST /api/tasks/{task_id}/skip",
