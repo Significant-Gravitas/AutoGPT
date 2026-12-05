@@ -9,6 +9,7 @@ import logging
 import time
 import uuid
 from asyncio import sleep
+from time import time as wall_clock
 
 from fastapi import APIRouter, WebSocket
 from pydantic import BaseModel, ValidationError
@@ -347,12 +348,12 @@ async def _close_when_access_ends(
 
     A token that has expired closes with 4401 however that is noticed: the
     companion renews it and reconnects, where 4428 ends its sign-in."""
-    while (remaining := expires_at - time.time()) > 0:
+    while (remaining := expires_at - wall_clock()) > 0:
         await _wait_for_recheck(recheck, min(remaining, _TOKEN_RECHECK_SECONDS))
-        if expires_at - time.time() <= 0:
+        if expires_at - wall_clock() <= 0:
             break
         if not await _token_still_active(websocket):
-            if expires_at - time.time() <= 0:
+            if expires_at - wall_clock() <= 0:
                 # It ran out while it was looked up, and the lookup calls an
                 # expired token inactive too.
                 break

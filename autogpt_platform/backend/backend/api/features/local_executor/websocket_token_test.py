@@ -86,21 +86,21 @@ async def test_a_token_that_expires_during_a_recheck_closes_as_expired(
     """A lookup answers "not active" for an expired token as for a revoked
     one. 4428 would end the companion's connection for good, when all it
     has to do is renew the token, as it does every hour."""
-    expires_at = int(time.time()) + 1
-    if expires_at - time.time() < 0.2:
-        # Room for the recheck to start before the token runs out.
-        expires_at += 1
+    clock = SimpleNamespace(now=1_000.0)
+    monkeypatch.setattr(ws_module, "wall_clock", lambda: clock.now)
+    expires_at = 1_060
 
-    async def introspect(*_args: object, **_kwargs: object) -> SimpleNamespace:
-        while time.time() < expires_at:
-            await asyncio.sleep(0.01)
+    def runs_out_meanwhile(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        clock.now = expires_at + 0.5
         return SimpleNamespace(active=False)
 
+    introspect = AsyncMock(side_effect=runs_out_meanwhile)
     monkeypatch.setattr(ws_module, "introspect_token", introspect)
     websocket = _websocket()
 
     await ws_module._close_when_access_ends(websocket, expires_at)
 
+    introspect.assert_awaited_once()
     websocket.close.assert_awaited_once_with(code=4401, reason="Access token expired")
 
 
