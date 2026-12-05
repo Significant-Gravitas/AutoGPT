@@ -2627,9 +2627,10 @@ async def validate_graph_execution_permissions(
     # Step 3: Apply permission logic
     # INVARIANT: execution must never be more permissive than read access
     # (`get_graph()` / `graph_in_library_filter()`). The one sanctioned
-    # exception is SECRT-1125: a non-owner may EXECUTE a marketplace-listed
-    # graph they are denied read of, because the graph -- and its run's
-    # intermediate outputs -- would let them reconstruct a non-public graph.
+    # exception is SECRT-1125: a marketplace-listed graph may be EXECUTED by
+    # someone denied read of it -- a non-owner, or its owner from another
+    # organization -- because the graph and its run's intermediate outputs
+    # would let them reconstruct a non-public graph.
     if not (
         owner_grants_access
         # The owner's own library entry is scoped the same way, because the read
