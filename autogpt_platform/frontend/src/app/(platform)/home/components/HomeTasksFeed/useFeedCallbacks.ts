@@ -7,7 +7,7 @@ import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
-import type { HomeTasksCallbacks } from "../HomeTasks/types";
+import type { HomeTasksCallbacks } from "../HomeTasks/handlerTypes";
 import { RETRY_ACTION } from "./cardHelpers";
 import { feedIdeas, ideaAsTask, taskChatHref } from "./helpers";
 import { useCardEvents } from "./useCardEvents";

@@ -9,10 +9,10 @@ import {
 } from "@/components/molecules/Sheet/Sheet";
 import type {
   HomeScheduledTaskView,
-  HomeTaskCardHandlers,
   HomeTaskCardView,
   HomeTeamMemberView,
 } from "../../types";
+import type { HomeTaskCardHandlers } from "../../handlerTypes";
 import { useSheetSide } from "../../useSheetSide";
 import { AskCard } from "../AskCard/AskCard";
 import { ExpertFace } from "../ExpertByline/ExpertByline";

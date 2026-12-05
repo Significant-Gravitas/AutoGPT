@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef } from "react";
 import type {
   HomeTaskAction,
-  HomeTaskCardHandlers,
   HomeTaskCardView,
   HomeTaskChoice,
 } from "../../types";
+import type { HomeTaskCardHandlers } from "../../handlerTypes";
 import { noneTickedReason } from "../GroupedApprovals/helpers";
 import { useApprovalTicks } from "../GroupedApprovals/useApprovalTicks";
 import {

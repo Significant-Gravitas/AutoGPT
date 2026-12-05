@@ -3,9 +3,9 @@ import { expertKey } from "./helpers";
 import type {
   HomeTaskCardView,
   HomeTaskExpertView,
-  HomeTasksCallbacks,
   HomeTasksView,
 } from "./types";
+import type { HomeTasksCallbacks } from "./handlerTypes";
 
 /** The Expert sheet, the finished-work sheet and the scheduled sheet. They
  *  open from state, not from a trigger, so each one remembers what opened

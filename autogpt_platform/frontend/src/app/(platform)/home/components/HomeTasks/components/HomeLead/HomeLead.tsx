@@ -1,9 +1,6 @@
 import { type ReactNode, useState } from "react";
-import type {
-  HomeTaskCardView,
-  HomeTasksCallbacks,
-  HomeTasksView,
-} from "../../types";
+import type { HomeTaskCardView, HomeTasksView } from "../../types";
+import type { HomeTasksCallbacks } from "../../handlerTypes";
 import type { useCardQueue } from "../../useCardQueue";
 import type { useTrialReceipt } from "../../useTrialReceipt";
 import { CardStack } from "../CardStack/CardStack";

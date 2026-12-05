@@ -3,7 +3,7 @@ import type { HomeFeedTasksGroup } from "@/app/api/__generated__/models/homeFeed
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
 import { ExpertsFunnelEvent } from "@/services/analytics/posthog-events";
 import { trackFunnel } from "@/services/experts/experts-analytics";
-import type { HomeTaskCardPlace } from "../HomeTasks/types";
+import type { HomeTaskCardPlace } from "../HomeTasks/handlerTypes";
 import { cardEventProperties } from "./cardEvents";
 import { viewIdOf } from "./helpers";
 

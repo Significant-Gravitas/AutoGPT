@@ -1,6 +1,7 @@
 import { type ReactNode, useId } from "react";
 import { Text } from "@/components/atoms/Text/Text";
-import type { HomeTaskCardHandlers, HomeTaskCardView } from "../../types";
+import type { HomeTaskCardView } from "../../types";
+import type { HomeTaskCardHandlers } from "../../handlerTypes";
 import { AskWork } from "../AskCard/components/AskWork";
 import { QuietLinks } from "../AskCard/components/QuietLinks";
 import { hasWorkPane } from "../AskCard/helpers";

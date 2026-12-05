@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import type { HomeTaskCardHandlers, HomeTaskCardView } from "../../types";
+import type { HomeTaskCardView } from "../../types";
+import type { HomeTaskCardHandlers } from "../../handlerTypes";
 import type { AutoFocus } from "../../useFocusOnMount";
 import { AskCard } from "../AskCard/AskCard";
 import { ResultCard } from "../ResultCard/ResultCard";

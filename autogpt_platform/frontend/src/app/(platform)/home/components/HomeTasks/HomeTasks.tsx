@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
 import { HomeTasksSkeleton } from "./components/HomeTasksSkeleton/HomeTasksSkeleton";
 import { HomeTasksContent } from "./components/HomeTasksContent/HomeTasksContent";
-import type { HomeTasksCallbacks, HomeTasksView } from "./types";
+import type { HomeTasksView } from "./types";
+import type { HomeTasksCallbacks } from "./handlerTypes";
 
 interface Props extends HomeTasksCallbacks {
   view: HomeTasksView | null;

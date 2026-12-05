@@ -10,7 +10,7 @@ import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import type { HomeTaskCard } from "@/app/api/__generated__/models/homeTaskCard";
 import { okData } from "@/app/api/helpers";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
-import type { HomeTaskAnswerOutcome } from "../HomeTasks/types";
+import type { HomeTaskAnswerOutcome } from "../HomeTasks/handlerTypes";
 import { reviewIdOf } from "./approvalCard";
 import { toExpertView } from "./expertHelpers";
 import {

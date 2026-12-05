@@ -6,12 +6,12 @@ import {
   nextCardAfter,
   placeOf,
 } from "./helpers";
+import type { HomeTaskCardView } from "./types";
 import type {
   HomeTaskAnswer,
   HomeTaskCardHandlers,
-  HomeTaskCardView,
   HomeTasksCallbacks,
-} from "./types";
+} from "./handlerTypes";
 import { useCardAnswers, without } from "./useCardAnswers";
 import { useConfirmation } from "./useConfirmation";
 import { FOCUS_HEADING, useFrontCard } from "./useFrontCard";

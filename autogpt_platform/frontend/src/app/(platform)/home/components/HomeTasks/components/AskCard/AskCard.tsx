@@ -1,7 +1,8 @@
 import { Text } from "@/components/atoms/Text/Text";
 import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
-import type { HomeTaskCardHandlers, HomeTaskCardView } from "../../types";
+import type { HomeTaskCardView } from "../../types";
+import type { HomeTaskCardHandlers } from "../../handlerTypes";
 import { CardShell } from "../CardShell/CardShell";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertByline } from "../ExpertByline/ExpertByline";

@@ -1,9 +1,9 @@
 import type {
-  HomeTaskCardPlace,
   HomeTaskCardView,
   HomeTaskExpertView,
   HomeTasksView,
 } from "./types";
+import type { HomeTaskCardPlace } from "./handlerTypes";
 
 export function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
