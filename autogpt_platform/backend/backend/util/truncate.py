@@ -5,12 +5,14 @@ from itertools import accumulate, chain
 from typing import Any
 
 LIST_MAX = 2**12
-# Match MAX_STORED_JSON_DEPTH in backend/executor/input_depth.py.
+# MAX_STORED_JSON_DEPTH in backend/executor/input_depth.py, which a test checks;
+# importing it here would pull the executor's database models into util.
 _MAX_DEPTH = 127
 # A list's "… (omitted N items)…" item: 19 characters plus N's digits, quotes and ", ".
 _LIST_MARKER_COST = 23
 
 DICT_OMISSION_MARKER = "… (omitted {count} keys)"
+DEPTH_MARKER = "… (nested too deeply)…"
 
 # ---------------------------------------------------------------------------
 #  String helpers
@@ -230,7 +232,7 @@ def _exceeds_depth_limit(value: Any) -> bool:
 
 def _cut_depth(value: Any, remaining: int) -> Any:
     if isinstance(value, (list, dict)) and remaining == 0:
-        return "… (nested too deeply)…"
+        return DEPTH_MARKER
     if isinstance(value, list):
         # Truncation keeps no item between head and tail, so those stay as they
         # are, still counted by the omission marker.

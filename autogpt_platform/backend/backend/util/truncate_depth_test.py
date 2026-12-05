@@ -3,7 +3,8 @@ from typing import Any
 
 import pytest
 
-from backend.util.truncate import LIST_MAX, truncate
+from backend.executor.input_depth import MAX_STORED_JSON_DEPTH
+from backend.util.truncate import _MAX_DEPTH, DEPTH_MARKER, LIST_MAX, truncate
 
 
 def _nested(shape: str, depth: int, leaf: Any) -> Any:
@@ -20,7 +21,7 @@ def _nested(shape: str, depth: int, leaf: Any) -> Any:
 def test_truncate_deep_containers(shape: str, depth: int):
     value = _nested(shape, depth, 1)
     boundary = _nested(shape, 127, 1)
-    cut = _nested(shape, 127, "… (nested too deeply)…")
+    cut = _nested(shape, 127, DEPTH_MARKER)
 
     assert truncate(boundary, 100_000) == boundary
     assert truncate(value, 100_000) == cut
@@ -60,3 +61,19 @@ def test_truncate_skips_the_middle_of_a_long_list(deep: bool):
     omitted = re.fullmatch(r"… \(omitted (\d+) items\)…", markers[0])
     assert omitted
     assert len(result) - 1 + int(omitted.group(1)) == len(value)
+
+
+def test_truncate_depth_matches_the_executor():
+    assert _MAX_DEPTH == MAX_STORED_JSON_DEPTH
+
+
+@pytest.mark.parametrize("shape", ["list", "dict", "alternating"])
+def test_truncate_cuts_a_deep_item_after_shallow_siblings(shape: str):
+    value = [[1], {"a": 2}, _nested(shape, 500, 1)]
+
+    # The outer list is level 1, so the deep item keeps 126 levels of its own.
+    assert truncate(value, 100_000) == [
+        [1],
+        {"a": 2},
+        _nested(shape, 126, DEPTH_MARKER),
+    ]
