@@ -49,7 +49,7 @@ Do NOT skip these steps. If any command reports errors, fix them and re-run unti
 - No `dark:` Tailwind classes — the design system handles dark mode (`design-system/no-dark-variant`)
 - Use Next.js `<Link>` for internal navigation — never raw `<a>` tags
 - No `any` types unless the value genuinely can be anything
-- No linter suppressors (`// @ts-ignore`, `// eslint-disable`) — fix the actual issue
+- No linter suppressors (`// @ts-ignore`, `// eslint-disable`, `// oxlint-disable`) — fix the actual issue. The only exceptions, each on one line for one rule with the reason after `--`, are a `design-system/*` rule the code cannot meet (see "Taste" below), `no-restricted-syntax` on a domain object's `.key` field (root `AGENTS.md`, "Keyboard handling") and `@next/next/no-img-element` where `next/image` cannot load the image
 - **React Compiler folders** — the compiler builds the folders in `reactCompilerSources` (`next.config.mjs`: the copilot and the chat organisms `Conversation`, `Message` and `PromptInput`). There the `react-hooks` compiler rules and `exhaustive-deps` are errors (warnings everywhere else), oxlint's `autogpt/no-manual-memo` rejects new `useMemo`/`useCallback`, `"use memo"`/`"use no memo"` and any `memo()` without a `// memo-boundary: <why>` comment above it, and `autogpt/no-hookless-use-function` rejects a `use*` function that calls no hook. `src/reactCompilerCoverage.test.ts` fails on any compiler bailout missing from its `KNOWN_BAILOUTS`. Code written before these rules is grandfathered (`.eslintrc.json` overrides, `scripts/eslint-rules/manual-memo-baseline.json`); those lists can only shrink, and the tests fail when an entry is fixed but not removed
 - **File length** — keep files under ~200 lines; extract sub-components or hooks into their own files when a file grows beyond this
 - **Function/component length** — keep render functions and hooks under ~50 lines; extract named helpers or sub-components when they grow longer
@@ -68,7 +68,7 @@ The full rules are in `docs/engineering/design-system.md`; `pnpm lint` enforces 
 - **Primitives own their look.** Pick a `variant`, `size` or `tone`; `className` is for layout (on `Text` also truncation, line clamping, wrapping, breaking, `text-balance`/`text-pretty` and alignment). Text goes through the `Text` atom, icons through the `Icon` atom with Hugeicons.
 - **No legacy UI:** nothing from `src/components/__legacy__`, `legacy/` paths, `@/components/ui`, `LegacyButton` or `legacy-*` Button variants.
 - **No arbitrary values** except layout and transitions; no inline `style` for static values; no classes Tailwind does not generate.
-- **Suppressions say why:** `// oxlint-disable-next-line design-system/<rule> -- <reason>`, one line, one rule.
+- **No suppressions** unless the code cannot meet a rule; then `// oxlint-disable-next-line design-system/<rule> -- <reason>`, one line, one rule, and never for a colour rule (`ds-colour-exempt.json` holds those).
 - **Pixels:** a change to `src/components/**`, `globals.css` or `tailwind*.ts` comes with before/after screenshots at 1440 and 390 px in the PR, or "no pixel change" and how you checked.
 - After removing violations, or moving, renaming or splitting a file, run `pnpm lint:ds-baseline` and commit the baseline. Lint fails new violations, counts above the baseline and counts below it (`design-system/baseline-outdated`, until the lower count is committed); only a count equal to the baseline passes.
 
@@ -94,10 +94,9 @@ The full rules are in `docs/engineering/design-system.md`; `pnpm lint` enforces 
 See @CONTRIBUTING.md for complete patterns. Quick reference:
 
 1. **Pages**: Create in `src/app/(platform)/feature-name/page.tsx`
-   - Extract component logic into custom hooks grouped by concern, not by component. Each hook should represent a cohesive domain of functionality (e.g., useSearch, useFilters, usePagination) rather than bundling all state into one useComponentState hook.
-     - Put each hook in its own `.ts` file
+   - Put its logic in a `usePageName.ts` hook; when that grows, split it by concern (e.g. `useSearch`, `useFilters`, `usePagination`), one hook per `.ts` file, never one catch-all hook
    - Put sub-components in local `components/` folder
-   - Component props should be `type Props = { ... }` (not exported) unless it needs to be used outside the component
+   - Component props should be `interface Props { ... }` (not exported) unless the interface needs to be used outside the component
 2. **Components**: Structure as `ComponentName/ComponentName.tsx` + `useComponentName.ts` + `helpers.ts`
    - Use design system components from `src/components/` (atoms, molecules, organisms)
    - Never use `src/components/__legacy__/*`
