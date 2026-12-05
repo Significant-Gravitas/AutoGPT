@@ -95,7 +95,28 @@ async def test_the_same_call_twice_at_once_opens_one_card_and_says_it_waits(
     assert call.review_id == row.nodeExecId
     assert call.tool_call_id == cards[row.nodeExecId].payload["tool_call_id"]
     assert call.tool_call_id in _CALL_IDS
+    [losing] = [reply for reply in replies if _ALREADY_WAITING in reply]
+    assert _names_the_card_call(losing, call.tool_call_id)
     assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+async def test_the_same_call_a_moment_later_is_told_which_call_the_result_names(
+    user_id,
+):
+    """The second call finds the first one's card waiting. Its result will
+    name the first call, so the reply says so, never "this call"."""
+    session = await _ask_first_chat(user_id)
+
+    first = await _one_call(user_id, session, _CALL_IDS[0])
+    second = await _one_call(user_id, session, _CALL_IDS[1])
+
+    assert _ALREADY_WAITING not in first and "naming this call" in first
+    assert _ALREADY_WAITING in second
+    assert _names_the_card_call(second, _CALL_IDS[0])
+
+
+def _names_the_card_call(reply: str, card_call_id: str) -> bool:
+    return f"naming call {card_call_id}" in reply and "naming this call" not in reply
 
 
 async def _ask_first_chat(user_id: str) -> ChatSession:
@@ -105,6 +126,24 @@ async def _ask_first_chat(user_id: str) -> ChatSession:
     assert reloaded is not None
     reloaded.messages.append(ChatMessage(role="user", content="Post 'Ship it'"))
     return await upsert_chat_session(reloaded)
+
+
+async def _one_call(user_id: str, session: ChatSession, call_id: str) -> str:
+    """One call through the in-process MCP server; what it tells the model."""
+    set_execution_context(
+        user_id,
+        session,
+        envelope=root_envelope("turn-1", session_id=session.session_id),
+    )
+    try:
+        server = create_copilot_mcp_server()["instance"]
+        async with create_connected_server_and_client_session(server) as client:
+            result = await client.call_tool(
+                "run_capability", _SENT_ARGS, meta={"claudecode/toolUseId": call_id}
+            )
+    finally:
+        set_execution_context(None, None)
+    return json.loads(result.content[0].text)["message"]
 
 
 async def _both_at_once(user_id: str, session: ChatSession) -> list[str]:

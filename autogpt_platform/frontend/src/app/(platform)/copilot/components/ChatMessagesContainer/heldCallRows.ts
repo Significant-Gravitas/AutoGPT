@@ -162,7 +162,7 @@ export function getHeldOutcomes(
   messages: UIMessage<unknown, UIDataTypes, UITools>[],
 ): Map<string, HeldOutcome> {
   const outcomes = new Map<string, HeldOutcome>();
-  // Held calls not yet paired with a result, oldest first per review id.
+  // Held calls not yet paired with a result, by the review id they wait on.
   const unanswered = new Map<string, string[]>();
   for (const message of messages) {
     const held = heldCallMetadata(message.metadata);
@@ -191,15 +191,14 @@ export function getHeldOutcomes(
       card: held.card,
     };
     outcomes.set(held.toolCallId, outcome);
-    // The SDK engine records a stand-in id, not the model's; the review id
-    // pairs the result with the earliest held call still waiting on it.
-    const waiting = held.reviewId ? unanswered.get(held.reviewId) : undefined;
-    if (!waiting?.length) continue;
-    const index = waiting.includes(held.toolCallId)
-      ? waiting.indexOf(held.toolCallId)
-      : 0;
-    outcomes.set(waiting[index], outcome);
-    waiting.splice(index, 1);
+    // Every call still waiting on the card settles with it: an identical call
+    // told the card already waits gets no result of its own, and the SDK
+    // engine may record a stand-in id, not the model's.
+    if (!held.reviewId) continue;
+    for (const toolCallId of unanswered.get(held.reviewId) ?? []) {
+      outcomes.set(toolCallId, outcome);
+    }
+    unanswered.delete(held.reviewId);
   }
   return outcomes;
 }

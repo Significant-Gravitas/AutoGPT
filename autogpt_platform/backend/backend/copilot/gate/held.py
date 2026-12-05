@@ -273,6 +273,32 @@ async def kept_for_its_card(user_id: str, session_id: str, call: HeldCall) -> bo
     return False
 
 
+async def card_call_id(user_id: str, session_id: str, review_id: str) -> str | None:
+    """The call whose late result the card open under *review_id* delivers:
+    the held call stored for that card. An identical call told the card is
+    already waiting gets its answer through this one. None when the card or
+    its call cannot be read, or the call has no id (an MCP tool's)."""
+    try:
+        rows = await review_db().get_reviews_by_node_exec_ids([review_id], user_id)
+        held = await _held(session_id)
+    except Exception:
+        logger.warning(f"Gate could not read the call of card {review_id}")
+        return None
+    card = rows.get(review_id)
+    if card is None:
+        return None
+    return next(
+        (
+            call.tool_call_id
+            for call in held.values()
+            if call.review_id == review_id
+            and call.tool_call_id
+            and _of_card(call, card)
+        ),
+        None,
+    )
+
+
 async def forget(session_id: str, call: HeldCall) -> None:
     """Drop a call whose card was never opened; nothing can answer it."""
     await _claim(session_id, call)
