@@ -87,7 +87,7 @@ def main() -> None:
         if exit_code:
             sys.exit(exit_code)
     elif args.command == "revoke":
-        exit_code = asyncio.run(_cmd_revoke(config))
+        exit_code = asyncio.run(_cmd_revoke(config, args))
         if exit_code:
             sys.exit(exit_code)
     elif args.command == "doctor":
@@ -663,7 +663,10 @@ def _running_for_other_addresses(where: Path) -> list[Any]:
     return [state for state in states if state is not None and state.live]
 
 
-async def _cmd_revoke(config) -> int:
+async def _cmd_revoke(config, args=None) -> int:
+    """`args` is the parsed command line the settings came from, for the
+    line that says how to sign in again; with none, that line names
+    `auth`."""
     from .auth import CredentialScopeError, KeychainTokenStore, OAuthFlow, SignInBusyError
 
     store = KeychainTokenStore(config)
@@ -691,11 +694,19 @@ async def _cmd_revoke(config) -> int:
             "before `revoke`."
         )
         return 0
-    if sys.platform == "win32":
-        print("Tokens revoked. Run `autogpt-shim auth` to re-authenticate.")
+    from . import connect
+
+    if args is not None and connect.takes(args):
+        # `connect` signs in and starts it again, in one step. Typed as
+        # `connect` types its own commands, with the options this `revoke`
+        # was given: a bare `connect` is for the hosted AutoGPT, and would
+        # set this computer to start for that one.
+        again = connect.typed_with(args)("connect")
+        print(f"Tokens revoked. Run `{again}` to sign in and connect again.")
     else:
-        # `connect` signs in and starts it again, in one step (macOS, Linux).
-        print("Tokens revoked. Run `autogpt-shim connect` to sign in and connect again.")
+        # Where `connect` would only refuse (a session_id, a setting the
+        # service would not get) or does nothing (Windows).
+        print("Tokens revoked. Run `autogpt-shim auth` to re-authenticate.")
     return 0
 
 

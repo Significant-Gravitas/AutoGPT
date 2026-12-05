@@ -230,7 +230,14 @@ said only of a daemon whose process the service manager says is not its
 own.
 
 **Yes, no, or could not be asked.** Each of those answers is one of
-three, and the third is never read as either of the others. systemd that
+three, and the third is never read as either of the others. A command
+that ran to its end and said no is an answer (`launchctl print` ends with
+an error of its own for a job it does not have); one that was not found,
+or did not finish, is none. That holds for every ask: launchd's for the
+job in the background session (nothing is let go of where it gives no
+answer, and the run says that it did not finish), its for an earlier
+version's job, systemd's two properties where its answer lacks one, and
+the login manager's for whether the account lingers. systemd that
 can't be reached (`su` from another account has no session of yours to
 reach it through), and launchd whose `print-disabled` gives no answer,
 or has no login session to answer for, leave "starts at each login"

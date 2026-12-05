@@ -174,7 +174,9 @@ class Systemd:
         # has for the AutoGPT: a start of the unit on its way out, beside
         # a daemon somebody started by hand.
         self.another_process: int | None = None
-        self.linger = "no"
+        # What loginctl says of whether the account lingers; None where
+        # it gives no answer.
+        self.linger: str | None = "no"
         self.calls: list[str] = []
         # What happens on the computer as systemd is asked what it has of
         # the unit, handed how many times it was asked before.
@@ -205,6 +207,8 @@ class Systemd:
         self.calls.append(" ".join(argv))
         if argv[0] == "loginctl":
             assert list(argv) == ["loginctl", "show-user", str(UID), "--property=Linger"]
+            if self.linger is None:
+                return result(None, failure="`loginctl` was not found on PATH")
             return result(0, f"Linger={self.linger}\n")
         assert list(argv[:2]) == ["systemctl", "--user"], argv
         if self.missing:
@@ -304,6 +308,8 @@ class Launchd:
         self.former_cannot_be_asked = False
         # launchctl gives no answer for the login session itself.
         self.session_cannot_be_asked = False
+        # Nor for the job in the background session.
+        self.background_cannot_be_asked = False
         self.calls: list[str] = []
 
     @property
@@ -377,6 +383,8 @@ class Launchd:
                 )
             return result(0, f"{target} = {{\n}}\n") if session in self.former else self._none()
         assert label == LABEL, target
+        if self.background_cannot_be_asked and session == f"user/{UID}":
+            return result(None, failure=f"`launchctl print {target}` did not finish within 10 s")
         if session not in self.loaded:
             return self._none()
         pid = self._pid(session)
@@ -476,6 +484,11 @@ class World:
         self.config_file_says: dict[str, Any] = {}
         self.notes: tuple[str, ...] = ()
         self.log = home / "logs" / "autogpt.err.log"
+        # What happens on the computer just after the daemon's state was
+        # read, handed how many times it was read before: between a look
+        # and what `connect` does next.
+        self.after_a_read: Callable[[int], None] | None = None
+        self.reads = 0
 
     # ── The daemons, by the AutoGPT each is for ──────────────────────────
 
@@ -583,12 +596,19 @@ class World:
             entry=self.entry,
             kept=self._kept,
             sign_in=self.sign_in,
-            state=lambda: self.daemon.read(),
+            state=self._read,
             typed=self.typed,
             log=self.log,
             notes=self.notes,
             home=self.home,
         ).run()
+
+    def _read(self) -> local_state.State | None:
+        read = self.daemon.read()
+        before, self.reads = self.reads, self.reads + 1
+        if self.after_a_read is not None:
+            self.after_a_read(before)
+        return read
 
     def connected_before(self) -> None:
         """As a first run left it: signed in, the entry written and taken
@@ -603,3 +623,5 @@ class World:
         self.manager.calls.clear()
         self.browser.clear()
         self.keychain_read = 0
+        self.reads = 0
+        self.systemd.looks = 0

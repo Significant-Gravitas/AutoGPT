@@ -194,6 +194,10 @@ SAYS_KEEPS_RUNNING_WHILE_LOGGED_IN = (
     "AutoGPT runs here while you are logged in to this computer. To keep it running after "
     "you log out, run: loginctl enable-linger"
 )
+SAYS_LOGOUT_NOT_CHECKED = (
+    "Whether AutoGPT keeps running here after you log out could not be checked. If it stops "
+    "then, run: loginctl enable-linger"
+)
 # What that command does not give: the keychain keeps the sign-in, and a
 # desktop's keychain is locked from a restart until somebody logs in there.
 SAYS_AFTER_A_RESTART = (
@@ -241,11 +245,13 @@ def says_how_to_unlock(platform: str, *, connects_by_itself: bool = False) -> st
 # ── The command ──────────────────────────────────────────────────────────────
 
 
+# The kinds of computer `connect` has a start at login for.
+_HAS_A_START_AT_LOGIN = ("linux", "wsl2", "darwin")
+
+
 def run(args: Any) -> int:
     """`autogpt-shim connect`, from the parsed command line. Returns the
     exit status."""
-    from . import cli
-    from .config import environment_settings
     from .doctor import _printable
 
     def say(text: str) -> None:
@@ -258,11 +264,11 @@ def run(args: Any) -> int:
     # refusal would otherwise come out ahead of it.
     sys.stdout.flush()
     platform = install._current_platform_for_install()
-    typed = _typed_with(args)
+    typed = typed_with(args)
     if platform == "windows":
         say(SAYS_WINDOWS)
         return NOT_CONNECTED
-    if platform not in ("linux", "wsl2", "darwin"):
+    if platform not in _HAS_A_START_AT_LOGIN:
         say(
             f"AutoGPT can't set itself to start at login on this kind of computer ({platform}). "
             "Sign this computer in, then start it:"
@@ -271,49 +277,11 @@ def run(args: Any) -> int:
         say(f"  {typed('start')}")
         return NOT_CONNECTED
     _quiet_the_request_log()
-    config = _config(args)
-    if config is None:
+    ready = _ready(args, platform, refuse=lambda line: print(line, file=sys.stderr))
+    if ready is None:
         return SETTING
-    environment = environment_settings()
-    config_file = args.config if args.config is not None else install.default_config_path()
-    notes = _what_the_service_will_not_get(args, config, environment, config_file)
-    if notes is None:
-        return SETTING
-    global_args = cli._service_global_args(args, environment)
+    config, entry, notes = ready
     computer = Computer(platform=platform, run=install.run_command, say=say, uid=install._user_id())
-    from .config import ConfigFileError
-
-    try:
-        entry = wanted_entry(platform, args.config, global_args, run=computer.run)
-    except (ValidationError, ConfigFileError) as exc:
-        # What the service gets is the config file and the entry's options,
-        # and nothing of this terminal: a setting only the terminal has
-        # made this run's own settings load.
-        problem = (
-            "; ".join(
-                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
-                for error in exc.errors(
-                    include_input=False, include_context=False, include_url=False
-                )
-            )
-            if isinstance(exc, ValidationError)
-            else str(exc)
-        )
-        print(
-            "Configuration error: AutoGPT started at login gets the config file and the "
-            "options of this command, and nothing this terminal has set. With those alone "
-            f"its settings can't be used ({problem}). Set what is missing in {config_file}.",
-            file=sys.stderr,
-        )
-        return SETTING
-    except ValueError:
-        # A control character in a path or an address (install.render_template).
-        print(
-            "Configuration error: a path or an address this run was given holds a character "
-            "that can't be written into the start-at-login entry.",
-            file=sys.stderr,
-        )
-        return SETTING
     connect = Connect(
         computer,
         entry=entry,
@@ -333,6 +301,74 @@ def run(args: Any) -> int:
         return INTERRUPTED
 
 
+def takes(args: Any) -> bool:
+    """Whether `connect`, run in this terminal with the options `args`
+    holds, would go on to connect the computer: this is a kind of
+    computer it has a start at login for, and it goes by the settings.
+
+    For another command that names `connect` as what to run next
+    (`revoke`). Where `connect` would only end with a refusal (a
+    session_id, a setting the service would not get, Windows) such a
+    command names the one that works there. It is the check `connect`
+    itself makes (_ready), with nothing said, so the two can't come to
+    differ."""
+    platform = install._current_platform_for_install()
+    if platform not in _HAS_A_START_AT_LOGIN:
+        return False
+    return _ready(args, platform, refuse=lambda _line: None) is not None
+
+
+def _ready(
+    args: Any, platform: str, *, refuse: Callable[[str], None]
+) -> tuple[ShimConfig, Entry, list[str]] | None:
+    """What a run goes by: its settings, the start-at-login entry it
+    wants, and the notes to give of settings the service won't get. None
+    once `refuse` was handed why it can't go by them, a line at a time.
+    Nothing is signed in, written or started here."""
+    from . import cli
+    from .config import ConfigFileError, environment_settings
+
+    config = _config(args, refuse)
+    if config is None:
+        return None
+    environment = environment_settings()
+    config_file = args.config if args.config is not None else install.default_config_path()
+    notes = _what_the_service_will_not_get(args, config, environment, config_file, refuse)
+    if notes is None:
+        return None
+    global_args = cli._service_global_args(args, environment)
+    try:
+        entry = wanted_entry(platform, args.config, global_args, run=install.run_command)
+    except (ValidationError, ConfigFileError) as exc:
+        # What the service gets is the config file and the entry's options,
+        # and nothing of this terminal: a setting only the terminal has
+        # made this run's own settings load.
+        problem = (
+            "; ".join(
+                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+                for error in exc.errors(
+                    include_input=False, include_context=False, include_url=False
+                )
+            )
+            if isinstance(exc, ValidationError)
+            else str(exc)
+        )
+        refuse(
+            "Configuration error: AutoGPT started at login gets the config file and the "
+            "options of this command, and nothing this terminal has set. With those alone "
+            f"its settings can't be used ({problem}). Set what is missing in {config_file}."
+        )
+        return None
+    except ValueError:
+        # A control character in a path or an address (install.render_template).
+        refuse(
+            "Configuration error: a path or an address this run was given holds a character "
+            "that can't be written into the start-at-login entry."
+        )
+        return None
+    return config, entry, notes
+
+
 def _quiet_the_request_log() -> None:
     """Keep the HTTP client's line for each request out of the terminal:
     what `connect` prints is read by a person, and that line names the
@@ -343,7 +379,7 @@ def _quiet_the_request_log() -> None:
             logging.getLogger(name).setLevel(logging.WARNING)
 
 
-def _typed_with(args: Any) -> Callable[[str], str]:
+def typed_with(args: Any) -> Callable[[str], str]:
     """How a command of this program is typed in this terminal to reach the
     same AutoGPT: the options this run was given, and the program by its
     name where that name runs it here, else by its full path. Straight
@@ -372,10 +408,11 @@ def _same_file(one: str, other: str) -> bool:
         return False
 
 
-def _config(args: Any) -> ShimConfig | None:
-    """The settings `connect` goes by, or None once it has said why they
-    can't be used. An address the command line gave is named by its option,
-    and never repeated: one with a password in it is not one to print."""
+def _config(args: Any, refuse: Callable[[str], None]) -> ShimConfig | None:
+    """The settings `connect` goes by, or None once `refuse` was handed
+    why they can't be used. An address the command line gave is named by
+    its option, and never repeated: one with a password in it is not one
+    to print."""
     from . import cli
     from .config import ConfigFileError
 
@@ -386,21 +423,20 @@ def _config(args: Any) -> ShimConfig | None:
             setting = ".".join(str(part) for part in error["loc"])
             option = ADDRESS_OPTIONS.get(setting)
             if option is not None and getattr(args, setting, None) is not None:
-                print(says_refused_address(option), file=sys.stderr)
+                refuse(says_refused_address(option))
             else:
-                print(f"Configuration error ({setting}): {error['msg']}", file=sys.stderr)
+                refuse(f"Configuration error ({setting}): {error['msg']}")
         return None
     except ConfigFileError as exc:
-        print(f"Configuration error: {exc}", file=sys.stderr)
+        refuse(f"Configuration error: {exc}")
         return None
     if config.session_id and config.session_id.strip():
         # Its daemon keeps no state to wait on, and holds one chat's
         # connection, not the computer's.
-        print(
+        refuse(
             '"connect" is for this computer\'s own connection to AutoGPT, and a session_id is '
             "set (with --session-id, AUTOGPT_SHIM_SESSION_ID or in the config file), which "
-            "ties it to one chat. Take it out, then run this again.",
-            file=sys.stderr,
+            "ties it to one chat. Take it out, then run this again."
         )
         return None
     return config
@@ -476,10 +512,14 @@ _NOT_THE_SERVICES = (
 
 
 def _what_the_service_will_not_get(
-    args: Any, config: ShimConfig, environment: dict[str, Any], config_file: Path
+    args: Any,
+    config: ShimConfig,
+    environment: dict[str, Any],
+    config_file: Path,
+    refuse: Callable[[str], None],
 ) -> list[str] | None:
     """The notes to give of the settings only this terminal has, or None
-    once it has said why this run can't go by one of them
+    once `refuse` was handed why this run can't go by one of them
     (TERMINAL_SETTINGS). AutoGPT started at login starts in another folder
     and without this terminal's environment. Asked before anything is
     done, so that a run that can't end well signs nobody in."""
@@ -490,11 +530,10 @@ def _what_the_service_will_not_get(
         and "allowed_root" not in environment
         and not config.allowed_root.is_absolute()
     ):
-        print(
+        refuse(
             f"Configuration error: allowed_root in {config_file} is {config.allowed_root}, "
             "a relative path, which AutoGPT started at login would take from the folder it "
-            "starts in. Make it absolute there, or pass --allowed-root.",
-            file=sys.stderr,
+            "starts in. Make it absolute there, or pass --allowed-root."
         )
         return None
     # The config's settings as the environment gives them, in whatever
@@ -508,18 +547,16 @@ def _what_the_service_will_not_get(
         decision = TERMINAL_SETTINGS.get(name, Terminal.NOTED)
         if decision is Terminal.ANOTHER_AUTOGPT:
             refused = True
-            print(
+            refuse(
                 f"Configuration error: {name} {_NOT_THE_SERVICES}, so it would look for "
-                f"another AutoGPT's sign-in. Set it in {config_file} instead.",
-                file=sys.stderr,
+                f"another AutoGPT's sign-in. Set it in {config_file} instead."
             )
         elif decision is Terminal.ANOTHER_FOLDER:
             refused = True
-            print(
+            refuse(
                 f"Configuration error: {name} {_NOT_THE_SERVICES}, so it would keep what it "
                 "says of itself in another folder than the one this run reads. Take it out "
-                "of this terminal, then run this again.",
-                file=sys.stderr,
+                "of this terminal, then run this again."
             )
         elif decision is Terminal.NOTED:
             notes.append(f"Note: {name} {_NOT_THE_SERVICES}. Set it in {config_file} to keep it.")
@@ -686,10 +723,13 @@ class Service:
     pid: int | None = None
     # launchd: loaded in the account's login session, the one at the Mac's
     # screen, and loaded in its background session, where one loaded over
-    # SSH lands, with no keychain and no screen.
+    # SSH lands, with no keychain and no screen. The second is None where
+    # launchd gave no answer for it: not known to be there, and not known
+    # not to be.
     loaded: bool = False
-    elsewhere: bool = False
-    # The service manager's own words, where it couldn't be asked.
+    elsewhere: bool | None = False
+    # The service manager's own words, where it couldn't be asked: at
+    # all, or (launchd) for the background session.
     said: str = ""
 
 
@@ -731,16 +771,25 @@ class Systemd:
             )
         running = says["ActiveState"].strip() not in install._SYSTEMD_NOT_RUNNING
         process = says.get("MainPID", "").strip()
-        enabled = says.get("UnitFileState", "").strip() == "enabled"
-        read = says.get("NeedDaemonReload", "").strip() != "yes"
-        not_at_login = ""
-        if not enabled:
-            not_at_login = "systemd does not have it turned on."
-        elif not read:
-            not_at_login = "systemd has not read its entry as it is now."
+        at_login: bool | None
+        if "UnitFileState" not in says or "NeedDaemonReload" not in says:
+            # It answered, and without one of the two: neither a yes nor
+            # a no. (It gives both for any unit, one it has never heard
+            # of included.)
+            at_login = None
+            not_at_login = (
+                "systemd did not say whether it has the unit turned on and read as its file "
+                "is now."
+            )
+        elif says["UnitFileState"].strip() != "enabled":
+            at_login, not_at_login = False, "systemd does not have it turned on."
+        elif says["NeedDaemonReload"].strip() != "no":
+            at_login, not_at_login = False, "systemd has not read its entry as it is now."
+        else:
+            at_login, not_at_login = True, ""
         return Service(
             reachable=True,
-            at_login=enabled and read,
+            at_login=at_login,
             not_at_login=not_at_login,
             pid=int(process) if running and process.isdigit() and int(process) > 0 else None,
             loaded=True,
@@ -822,7 +871,10 @@ class Launchd:
             not_at_login=not_at_login,
             pid=_process_of(runs.output) if runs.succeeded else None,
             loaded=here.succeeded,
-            elsewhere=elsewhere.succeeded,
+            # An answer either way is an answer (launchctl ends with an
+            # error of its own for a job it does not have). None is not.
+            elsewhere=None if elsewhere.failure is not None else elsewhere.succeeded,
+            said=elsewhere.failure or "",
         )
 
     def _turned_off(self) -> tuple[bool | None, str]:
@@ -861,6 +913,20 @@ class Launchd:
         earlier = self._run(
             ["launchctl", "print", f"user/{self._uid}/{self.former_label}"], ASK_SECONDS
         )
+        if earlier.failure is not None:
+            # No answer: that none runs there is not known either.
+            nobody = (
+                "Nobody is logged in at this Mac's screen as you, which is where this version "
+                "of AutoGPT starts"
+                if session.failure is None
+                else "launchd could not be asked whether you are logged in at this Mac's "
+                f"screen, which is where this version of AutoGPT starts ({session.failure})"
+            )
+            return (
+                f"{nobody}, and launchd could not be asked whether an earlier version runs in "
+                f"the background ({earlier.failure}). Nothing was changed, so that one that "
+                "runs is not stopped. Run this again:"
+            )
         if not earlier.succeeded:
             return None
         if session.failure is not None:
@@ -885,6 +951,31 @@ class Launchd:
             return f"launchd could not be asked for the login session ({session.failure})."
         if not session.succeeded:
             return NO_LOGIN_AT_THE_SCREEN
+        if seen.elsewhere is None:
+            # Whether a second one is loaded in the background session
+            # was asked and not answered. Letting go of the one at the
+            # screen and loading it again would leave that unknown, and
+            # the stop of both (install._stop_launchd) gives up half way
+            # where launchd does not answer: nothing is let go of.
+            return (
+                "launchd could not be asked whether it has it loaded in the background session "
+                f"as well ({seen.said})."
+            )
+        if not self._former_entry().is_file():
+            # With no entry of the earlier label in place, what takes one
+            # away below (install._forget_former_launchagent) reads no
+            # answer from launchd as no such job. One can be loaded from
+            # a file that has gone since, so launchd is asked here, and
+            # no answer is said as that.
+            for where in (self._session, f"user/{self._uid}"):
+                earlier = self._run(
+                    ["launchctl", "print", f"{where}/{self.former_label}"], ASK_SECONDS
+                )
+                if earlier.failure is not None:
+                    return (
+                        "launchd could not be asked whether an earlier version of AutoGPT is "
+                        f"loaded ({earlier.failure})."
+                    )
         # An entry of the earlier label would start a second one beside
         # this at each login. `install` takes it away when it writes the
         # entry, and only then: here it is looked for at every start.
@@ -926,7 +1017,7 @@ def is_on(platform: str, *, run: install.CommandRunner, uid: int, home: Path | N
         seen.reachable
         and seen.at_login is True
         and seen.loaded
-        and not seen.elsewhere
+        and seen.elsewhere is False
         and seen.pid is not None
     )
 
@@ -978,7 +1069,7 @@ class Connect:
         sign_in: Callable[[Callable[[str, int], None]], None],
         # The daemon's state for this AutoGPT (local_state.read).
         state: Callable[[], local_state.State | None],
-        # How a command of the program is typed here (_typed_with).
+        # How a command of the program is typed here (typed_with).
         typed: Callable[[str], str],
         # Where the service's daemon logs.
         log: Path,
@@ -1027,10 +1118,14 @@ class Connect:
                 signed_in_now = True
         # Asked again: the keychain may have taken a minute and the
         # sign-in five, and a daemon with no sign-in ends meanwhile.
+        # The moment is taken first: what a daemon found running at this
+        # look writes after it is this run's to hear, a last word for a
+        # sign-in AutoGPT refused among it.
+        looked_at = self.computer.clock()
         seen, state = self._look()
         if not signed_in_now and self._as_this_run_would_have_it(seen, state):
             # It runs as this run would start it, and is on its way.
-            began = self.computer.clock()
+            began = looked_at
         else:
             started = self._start(seen, state)
             if started is None:
@@ -1092,7 +1187,7 @@ class Connect:
             seen.reachable
             and seen.at_login is True
             and seen.loaded
-            and not seen.elsewhere
+            and seen.elsewhere is False
             and seen.pid is not None
             and state is not None
             and state.live
@@ -1565,22 +1660,25 @@ class Connect:
             say(SAYS_BY_HAND_AND_AT_LOGIN)
             return CONNECTED
         say(SAYS_CONNECTED)
-        if self._ends_at_logout():
-            say(SAYS_KEEPS_RUNNING_WHILE_LOGGED_IN)
+        ends_at_logout = self._ends_at_logout()
+        if ends_at_logout is not False:
+            say(SAYS_KEEPS_RUNNING_WHILE_LOGGED_IN if ends_at_logout else SAYS_LOGOUT_NOT_CHECKED)
             say(SAYS_AFTER_A_RESTART)
         return CONNECTED
 
-    def _ends_at_logout(self) -> bool:
+    def _ends_at_logout(self) -> bool | None:
         """Whether the service ends when this session does: on Linux, one
         that came in over SSH, for an account systemd doesn't keep a
-        manager running for (lingering). Unknown is no."""
+        manager running for (lingering). None where the login manager
+        did not say whether the account lingers: not known, and said so."""
         computer = self.computer
         if computer.platform == "darwin" or not computer.environ.get("SSH_CONNECTION"):
             return False
         asked = computer.run(
             ["loginctl", "show-user", str(computer.uid), "--property=Linger"], ASK_SECONDS
         )
-        return asked.succeeded and asked.output.strip() == "Linger=no"
+        lingers = {"Linger=yes": False, "Linger=no": True}
+        return lingers.get(asked.output.strip()) if asked.succeeded else None
 
 
 __all__ = [

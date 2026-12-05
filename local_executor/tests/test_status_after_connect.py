@@ -7,7 +7,6 @@ person to `auth`, which is one part of what `connect` does.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +116,43 @@ def test_on_a_mac_status_offers_the_step_for_a_job_launchd_keeps_off(
     assert f"{LABEL}.plist" in out
 
 
+def test_on_a_mac_status_offers_the_step_where_launchd_does_not_answer_for_the_background(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Whether a second one is loaded in the background session was not
+    answered: that is not "on, and nothing left to do"."""
+    world = World(home, "darwin")
+    monkeypatch.setattr(install, "_monotonic", world.clock)
+    monkeypatch.setattr(install, "_sleep", world.clock.sleep)
+    world.connected_before()
+    world.launchd.background_cannot_be_asked = True
+
+    out = _status(world, monkeypatch, capsys)
+
+    assert "starts at login: yes" not in out
+    assert "  enable: launchctl load " in out
+
+
+def test_the_removal_steps_name_an_audit_log_that_was_put_elsewhere() -> None:
+    """With `audit_log_path` set, the record is in neither folder the
+    steps name. It is to be copied or removed before its key goes: the
+    key is what it can be checked with."""
+    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+    removing = readme[readme.index("### Removing it") : readme.index("### Running it")]
+    removing = " ".join(removing.split())
+
+    assert (
+        "If you set `audit_log_path` (in the config file, or as `AUTOGPT_SHIM_AUDIT_LOG_PATH`)"
+        in removing
+    )
+    assert "an audit log at an `audit_log_path` of your own with them" in removing
+    assert "do either before its key goes" in removing
+    from autogpt_local_executor.config import ShimConfig, environment_variable
+
+    assert "audit_log_path" in ShimConfig.model_fields
+    assert environment_variable("audit_log_path") == "AUTOGPT_SHIM_AUDIT_LOG_PATH"
+
+
 def test_the_note_about_logging_out_does_not_promise_a_start_without_a_login() -> None:
     """With a desktop's keychain, AutoGPT started after a restart can't
     read its sign-in until somebody has logged in at the desktop."""
@@ -133,33 +169,3 @@ def test_the_note_about_logging_out_does_not_promise_a_start_without_a_login() -
         "After this computer restarts, AutoGPT connects once its keychain is unlocked. A "
         "desktop's own keychain is unlocked by logging in at the desktop."
     )
-
-
-@pytest.mark.parametrize(
-    ("platform", "command"), [("linux", "connect"), ("darwin", "connect"), ("win32", "auth")]
-)
-async def test_revoke_names_the_command_that_connects_this_computer_again(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    platform: str,
-    command: str,
-) -> None:
-    """`connect` is the one command on a Mac and on Linux. On Windows it
-    only says that AutoGPT is an app there, so `auth` stays."""
-    from autogpt_local_executor.auth import OAuthFlow
-    from autogpt_local_executor.config import ShimConfig
-
-    async def revoked(self: OAuthFlow) -> bool:
-        return True
-
-    monkeypatch.setattr(OAuthFlow, "revoke_tokens", revoked)
-    monkeypatch.setattr(sys, "platform", platform)
-
-    assert await cli._cmd_revoke(ShimConfig(audit_log_path=tmp_path / "audit.log")) == 0
-
-    said = capsys.readouterr().out
-    assert said.startswith("Tokens revoked. ")
-    assert f"`autogpt-shim {command}`" in said
-    if command == "connect":
-        assert said == "Tokens revoked. Run `autogpt-shim connect` to sign in and connect again.\n"

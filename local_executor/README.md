@@ -593,7 +593,9 @@ AutoGPT this computer signed in to, with the settings that sign-in was made
 with, which go before the command (`autogpt-shim --platform-url <address>
 revoke`, with the same `--platform-oauth-url` if one was given, or
 `autogpt-shim --config <file> revoke`). Look for `Tokens revoked.` each
-time: where no sign-in is kept for those settings, it says that nothing was
+time (the command it names after that, `connect` with the same settings
+or `auth`, is for signing in again, which you are not doing here): where
+no sign-in is kept for those settings, it says that nothing was
 revoked, and nothing is left to revoke or to delete for them. Go on when
 each has given one of those two answers. A revoke that failed gives
 neither: it keeps its sign-in to be tried again, and the steps after this
@@ -652,14 +654,19 @@ Three things stay after any of these, and a later install uses them again:
   (`audit.log`), the record of what was done on this computer through
   AutoGPT. Nothing above deletes it, so that removing the shim doesn't
   take that record with it. (On Windows the logs are inside the folder
-  the PowerShell lines remove, as said there.)
+  the PowerShell lines remove, as said there.) If you set `audit_log_path`
+  (in the config file, or as `AUTOGPT_SHIM_AUDIT_LOG_PATH`), the audit log
+  is the file that names, on any OS, and it is in neither of these
+  folders nor removed by anything above.
 - The audit log's key, in your system's keychain under the name
   `autogpt-local-executor`. The sign-in is kept under the same name, and
   `autogpt-shim revoke` is what removes it: without that step it stays too.
 
-To leave nothing behind, delete those two folders (copy `audit.log` out
-first if you want to keep the record; without its key in the keychain it
-can still be read, and no longer be checked), and delete what the keychain
+To leave nothing behind, delete those two folders, and an audit log at an
+`audit_log_path` of your own with them. Copy the audit log out first if
+you want to keep the record, and do either before its key goes: without
+the key in the keychain the log can still be read, and no longer be
+checked. Then delete what the keychain
 holds under that name with your system's own tool: Keychain Access on macOS,
 Credential Manager on Windows, and on Linux whichever app shows your keyring
 (Passwords and Keys, KWallet Manager). On Windows there can be several

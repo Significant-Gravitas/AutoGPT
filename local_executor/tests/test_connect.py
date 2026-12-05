@@ -2269,6 +2269,164 @@ def test_on_a_mac_this_versions_entry_is_put_back_where_the_earlier_one_cannot_b
     assert [call for call in launchd.did() if "bootstrap" in call] == []
 
 
+# ── The third read: the last of the kind ─────────────────────────────────────
+
+
+def test_a_stop_written_between_the_look_and_the_wait_is_this_runs_to_hear(linux: World) -> None:
+    """The service runs as this run would start it and has not connected
+    yet, so nothing is started: it is waited for. AutoGPT refuses its
+    sign-in just after the look that found it running. What it wrote then
+    is of this run, and is what sends the person to sign in again: the
+    wait counted only what was written after a moment that was taken
+    after the look, and waited a minute for nothing."""
+    linux.connected_before()
+    linux.daemon.comes_to = [
+        linux.daemon.comes_to[0],
+        [(0.0, local_state.CONNECTING, "retrying")],
+        [(0.0, local_state.STARTING, None), (1.0, local_state.CONNECTED, None)],
+    ]
+    linux.systemd.start()
+    linux.forget()
+
+    def meanwhile(reads_before: int) -> None:
+        # The run's first look, and then the one after the keychain,
+        # whose answer is the one it goes by.
+        if reads_before == 1:
+            linux.clock.sleep(1)
+            linux.daemon.stop("refused")
+            linux.clock.sleep(1)
+
+    linux.after_a_read = meanwhile
+
+    assert linux.connect() == connect.CONNECTED, linux.said
+
+    assert connect.SAYS_SIGNING_IN_AGAIN in linux.said
+    assert linux.sign_in.times == 1
+    assert linux.daemon.starts == 3
+    assert linux.said[-1] == connect.SAYS_CONNECTED
+
+
+def test_on_a_mac_a_launchd_that_does_not_answer_for_the_background_session_is_no_not_there(
+    mac: World,
+) -> None:
+    """Loaded and connected in the login session, as this run would have
+    it. Whether the job is loaded in the background session as well, a
+    second one for the same computer, was asked and not answered: that
+    was read as "not there", and the run said nothing was left to do."""
+    mac.connected_before()
+    process = mac.daemon.pid
+    mac.launchd.background_cannot_be_asked = True
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert connect.SAYS_ALREADY_CONNECTED not in mac.said
+    # Nor is anything let go of on no answer: what connects it runs on.
+    assert mac.launchd.did() == []
+    assert mac.daemon.runs and mac.daemon.pid == process
+    assert mac.said == [
+        "This computer is connected to AutoGPT now, and is set to connect by itself each time "
+        "you log in, but this run did not finish: launchd could not be asked whether it has it "
+        f"loaded in the background session as well (`launchctl print user/{UID}/{LABEL}` did "
+        "not finish within 10 s)."
+    ]
+
+
+def test_on_a_mac_nobody_is_at_an_earlier_version_launchd_cannot_be_asked_about_is_left(
+    mac: World,
+) -> None:
+    """Nobody is logged in at the screen, and launchd gives no answer for
+    the earlier version's job. That it does not run is not known, and
+    writing this version's entry would unload it if it does."""
+    mac.kept = True
+    launchd = mac.launchd
+    launchd.login = False
+    launchd.former_cannot_be_asked = True
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert launchd.did() == []
+    assert not launchd.file.exists()
+    assert mac.said == [
+        "Nobody is logged in at this Mac's screen as you, which is where this version of "
+        "AutoGPT starts, and launchd could not be asked whether an earlier version runs in the "
+        f"background (`launchctl print user/{UID}/{FORMER_LABEL}` did not finish within 10 s). "
+        "Nothing was changed, so that one that runs is not stopped. Run this again:",
+        "  autogpt-shim connect",
+    ]
+
+
+def test_on_a_mac_an_earlier_version_launchd_cannot_be_asked_about_is_not_taken_for_none(
+    mac: World,
+) -> None:
+    """No entry of an earlier version is in ~/Library/LaunchAgents, and
+    launchd gives no answer for its job, which may be loaded all the
+    same (from a file that has gone since). That none is, is not known:
+    this version is not loaded beside what may run."""
+    mac.kept = True
+    mac.launchd.former_cannot_be_asked = True
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert [call for call in mac.launchd.did() if "bootstrap" in call] == [], mac.launchd.did()
+    assert mac.daemon.starts == 0
+    assert mac.said[0] == (
+        "AutoGPT is installed and signed in on this Mac and set to start at login, but it "
+        "could not be started now: launchd could not be asked whether an earlier version of "
+        f"AutoGPT is loaded (`launchctl print gui/{UID}/{FORMER_LABEL}` did not finish within "
+        "10 s)."
+    )
+
+
+@pytest.mark.parametrize("left_out", ["UnitFileState", "NeedDaemonReload"])
+def test_what_systemd_does_not_say_is_not_taken_for_said(linux: World, left_out: str) -> None:
+    """systemd answers, and its answer lacks whether the unit is turned
+    on, or whether it was read as its file is now. Neither is then a yes,
+    nor a no."""
+    linux.connected_before()
+    shown = Systemd._shown
+
+    def without(self: Systemd, asked: str) -> str:
+        return "".join(
+            line
+            for line in shown(self, asked).splitlines(keepends=True)
+            if not line.startswith(f"{left_out}=")
+        )
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Systemd, "_shown", without)
+        status = linux.connect()
+
+    assert status == connect.NOT_CONNECTED
+    assert connect.SAYS_ALREADY_CONNECTED not in linux.said
+    assert linux.said[-3:] == [
+        "This computer is connected to AutoGPT now. Whether it connects by itself each time you "
+        "log in could not be checked: systemd did not say whether it has the unit turned on and "
+        "read as its file is now.",
+        "To check it, run this again:",
+        "  autogpt-shim connect",
+    ]
+
+
+def test_over_ssh_a_login_manager_that_does_not_answer_is_not_taken_for_lingering(
+    linux: World,
+) -> None:
+    """Whether the account lingers was asked and not answered. "You can
+    close this terminal" was then said with nothing after it, as of an
+    account that lingers."""
+    linux.kept = True
+    linux.environ = {"SSH_CONNECTION": "203.0.113.7 50000 203.0.113.8 22"}
+    linux.systemd.linger = None
+
+    assert linux.connect() == connect.CONNECTED
+
+    assert linux.said[1:] == [
+        connect.SAYS_CONNECTED,
+        "Whether AutoGPT keeps running here after you log out could not be checked. If it "
+        "stops then, run: loginctl enable-linger",
+        connect.SAYS_AFTER_A_RESTART,
+    ]
+
+
 # ── The settings only this terminal has ──────────────────────────────────────
 
 
@@ -2694,6 +2852,101 @@ def test_a_setting_of_this_terminal_the_service_will_not_see_is_noted(
     assert "AUTOGPT_SHIM_PLATFORM_URL" not in said
 
 
+def _revoked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *arguments: str,
+    config: str | None = None,
+    platform: str = "linux",
+) -> tuple[str, str]:
+    """`autogpt-shim <arguments> revoke`, where AutoGPT answers that the
+    sign-in is ended: the last line it prints, and what it says on its
+    other stream. `config` is what a config file it is given holds."""
+    _through_the_command_line(tmp_path, monkeypatch, platform=platform)
+    named = []
+    if config is not None:
+        (tmp_path / "config.toml").write_text(config, encoding="utf-8")
+        named = ["--config", str(tmp_path / "config.toml")]
+
+    async def ended(self: auth.OAuthFlow) -> bool:
+        return True
+
+    monkeypatch.setattr(auth.OAuthFlow, "revoke_tokens", ended)
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", *named, *arguments, "revoke"])
+    capsys.readouterr()
+    cli.main()  # ends 0, by returning
+    said = capsys.readouterr()
+    return said.out.rstrip("\n").splitlines()[-1], said.err
+
+
+def test_revoke_names_connect_for_the_autogpt_it_was_run_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A bare `autogpt-shim connect` is for the hosted AutoGPT. Printed
+    after a `revoke` for another, and run as printed where the hosted one
+    can sign in, it would write this computer's start-at-login entry for
+    the hosted one and start the service again for it."""
+    for_another = ("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+
+    said, _err = _revoked(tmp_path, monkeypatch, capsys, *for_another)
+
+    assert said == (
+        f"Tokens revoked. Run `autogpt-shim --platform-url {BACKEND} --platform-oauth-url "
+        f"{SIGN_IN_PAGES} connect` to sign in and connect again."
+    )
+    # By the helper `connect` types its own commands with: the two can't drift.
+    args = cli._build_parser().parse_args([*for_another, "revoke"])
+    assert f"`{connect.typed_with(args)('connect')}`" in said
+
+
+def test_revoke_names_connect_with_the_config_file_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    said, _err = _revoked(tmp_path, monkeypatch, capsys, config="")
+
+    assert said == (
+        f"Tokens revoked. Run `autogpt-shim --config {tmp_path / 'config.toml'} connect` to "
+        "sign in and connect again."
+    )
+
+
+def test_revoke_for_the_hosted_autogpt_names_the_short_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    said, _err = _revoked(tmp_path, monkeypatch, capsys)
+
+    assert said == "Tokens revoked. Run `autogpt-shim connect` to sign in and connect again."
+
+
+@pytest.mark.parametrize(
+    "why", ["a session of one chat", "a setting only this terminal has", "windows"]
+)
+def test_revoke_names_auth_where_connect_would_not_take_it_from_there(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    why: str,
+) -> None:
+    """`connect` ends 78 for a session_id, and for a setting the service
+    would not get, and on Windows it only says that AutoGPT is an app
+    there. `auth` is what signs in again in each, as it did before."""
+    if why == "a setting only this terminal has":
+        monkeypatch.setenv("AUTOGPT_SHIM_OAUTH_CLIENT_ID", "another-client")
+
+    said, err = _revoked(
+        tmp_path,
+        monkeypatch,
+        capsys,
+        config='session_id = "chat-1"\n' if why == "a session of one chat" else None,
+        platform="windows" if why == "windows" else "linux",
+    )
+
+    assert said == "Tokens revoked. Run `autogpt-shim auth` to re-authenticate."
+    # And nothing of why `connect` would not: that is asked, not said.
+    assert "Configuration error" not in err and "session_id" not in err
+
+
 def test_on_windows_it_says_that_autogpt_is_an_app_there_and_does_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2779,11 +3032,11 @@ def test_the_command_is_typed_by_its_path_where_its_name_does_not_run_it(
     monkeypatch.setattr(connect, "_same_file", lambda one, other: one == other)
 
     monkeypatch.setattr("shutil.which", lambda name, path=None: None)
-    not_on_path = connect._typed_with(arguments)("connect")
+    not_on_path = connect.typed_with(arguments)("connect")
     monkeypatch.setattr("shutil.which", lambda name, path=None: "/usr/bin/autogpt-shim")
-    another_first = connect._typed_with(arguments)("connect")
+    another_first = connect.typed_with(arguments)("connect")
     monkeypatch.setattr("shutil.which", lambda name, path=None: home)
-    on_path = connect._typed_with(arguments)("connect")
+    on_path = connect.typed_with(arguments)("connect")
 
     options = ["--config", str(tmp_path / "my config.toml"), "--platform-url", BACKEND]
     assert shlex.split(not_on_path) == [home, *options, "connect"]
