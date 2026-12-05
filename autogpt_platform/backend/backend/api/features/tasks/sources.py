@@ -126,10 +126,13 @@ async def load_detail(
 async def load_inputs(
     user_id: str, tasks: Sequence[ExpertTask], experts: dict[str, TaskExpert]
 ) -> ViewInputs:
-    """Links, chats, waiting approval cards and next runs for *tasks*."""
-    links, chats = await asyncio.gather(
+    """Links, chats, why closed ones closed, the messages they started from,
+    waiting approval cards and next runs for *tasks*."""
+    links, chats, close_events, start_texts = await asyncio.gather(
         expert_task_reads.list_links_for_tasks([task.id for task in tasks], user_id),
         expert_task_reads.get_task_chats(user_id, [task.session_id for task in tasks]),
+        _close_events(user_id, tasks),
+        _start_texts(user_id, tasks),
     )
     open_ids = {task.id for task in tasks if task.is_open}
     review_ids = sorted(
@@ -151,6 +154,8 @@ async def load_inputs(
         reviews=reviews,
         experts=experts,
         next_runs=next_runs,
+        close_events=close_events,
+        start_texts=start_texts,
     )
 
 
@@ -174,6 +179,35 @@ async def _people(user_id: str) -> _People:
         key=lambda identity: (identity.created_at is None, identity.created_at),
     )
     return _People(experts=experts, roster=[experts[i.id] for i in joined])
+
+
+async def _close_events(
+    user_id: str, tasks: Sequence[ExpertTask]
+) -> dict[str, list[ExpertTaskEvent]]:
+    """Why the cancelled ones closed; read only when one is cancelled."""
+    cancelled = [task.id for task in tasks if task.status == ExpertTaskStatus.CANCELLED]
+    if not cancelled:
+        return {}
+    try:
+        return await expert_task_reads.list_close_events(user_id, cancelled)
+    except Exception:
+        logger.warning(f"Tasks could not load why tasks closed for {_log(user_id)}")
+        return {}
+
+
+async def _start_texts(user_id: str, tasks: Sequence[ExpertTask]) -> dict[str, str]:
+    starts = [task.start_message_id for task in tasks if task.start_message_id]
+    if not starts:
+        return {}
+    try:
+        return await expert_task_reads.get_start_texts(user_id, starts)
+    except Exception:
+        logger.warning(f"Tasks could not load start messages for {_log(user_id)}")
+        return {}
+
+
+def _log(user_id: str) -> str:
+    return user_id[:_LOG_ID_CHARS]
 
 
 async def _waiting_reviews(

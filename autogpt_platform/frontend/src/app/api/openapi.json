@@ -40620,6 +40620,29 @@
             "title": "Next Run At",
             "description": "A scheduled task's next run, when known."
           },
+          "cancel_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["untracked", "reassigned", "expert_reset", "archived"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Cancel Reason",
+            "description": "Why a cancelled task closed: tracking stopped, given to someone else, its Expert reset, or its chat archived; null otherwise, or when its log does not say."
+          },
+          "moved_to": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskMovedTo" },
+              { "type": "null" }
+            ],
+            "description": "Where a task given to someone else went."
+          },
+          "start_text": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Start Text",
+            "description": "The message the task started from, shortened, for its quote; null when it did not start from one."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -40693,6 +40716,34 @@
         "type": "object",
         "required": ["id", "name", "role"],
         "title": "TaskExpert"
+      },
+      "TaskMovedTo": {
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "title": "Task Id",
+            "description": "The new task."
+          },
+          "session_id": {
+            "type": "string",
+            "title": "Session Id",
+            "description": "The chat it runs in now."
+          },
+          "expert_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Expert Id",
+            "description": "Who has it now; null is Otto."
+          },
+          "expert_name": {
+            "type": "string",
+            "title": "Expert Name",
+            "description": "Their name; empty when it did not load."
+          }
+        },
+        "type": "object",
+        "required": ["task_id", "session_id", "expert_id", "expert_name"],
+        "title": "TaskMovedTo",
+        "description": "Where a task given to someone else went."
       },
       "TaskView": {
         "properties": {
@@ -40778,6 +40829,29 @@
             ],
             "title": "Next Run At",
             "description": "A scheduled task's next run, when known."
+          },
+          "cancel_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["untracked", "reassigned", "expert_reset", "archived"]
+              },
+              { "type": "null" }
+            ],
+            "title": "Cancel Reason",
+            "description": "Why a cancelled task closed: tracking stopped, given to someone else, its Expert reset, or its chat archived; null otherwise, or when its log does not say."
+          },
+          "moved_to": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskMovedTo" },
+              { "type": "null" }
+            ],
+            "description": "Where a task given to someone else went."
+          },
+          "start_text": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Start Text",
+            "description": "The message the task started from, shortened, for its quote; null when it did not start from one."
           },
           "created_at": {
             "type": "string",

@@ -1,5 +1,6 @@
 """Bulk reads behind the tasks API and Home: the links of many tasks, the chats
-they live in, and the finished list. One query each, whatever the number of
+they live in, why closed ones closed, the messages they started from, and the
+finished list. One query each, whatever the number of
 tasks, and only ever the named user's rows. The REST server reads these
 directly; nothing in the executor needs them."""
 
@@ -13,7 +14,13 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field, ValidationError
 
 from backend.copilot.model import PendingQuestion
-from backend.data.expert_task_models import ExpertTask, ExpertTaskLink
+from backend.data.expert_task_models import (
+    ExpertTask,
+    ExpertTaskEvent,
+    ExpertTaskLink,
+)
+
+CLOSE_EVENT_KINDS = ("cancelled", "reassigned")
 
 
 class TaskChat(BaseModel):
@@ -60,6 +67,43 @@ async def get_task_chats(
         where={"id": {"in": list(set(session_ids))}, "userId": user_id}
     )
     return {row.id: _task_chat(row) for row in rows}
+
+
+async def list_close_events(
+    user_id: str, task_ids: Sequence[str]
+) -> dict[str, list[ExpertTaskEvent]]:
+    """Why each task closed: its ``cancelled`` and ``reassigned`` events,
+    oldest first, keyed by task id. Tasks that are not the user's, or have
+    none, are absent."""
+    if not task_ids:
+        return {}
+    rows = await prisma.models.ExpertTaskEvent.prisma().find_many(
+        where={
+            "taskId": {"in": list(set(task_ids))},
+            "userId": user_id,
+            "kind": {"in": list(CLOSE_EVENT_KINDS)},
+        },
+        order={"seq": "asc"},
+    )
+    events: defaultdict[str, list[ExpertTaskEvent]] = defaultdict(list)
+    for row in rows:
+        events[row.taskId].append(ExpertTaskEvent.from_db(row))
+    return dict(events)
+
+
+async def get_start_texts(user_id: str, message_ids: Sequence[str]) -> dict[str, str]:
+    """The saved text of the messages tasks started from, keyed by message id,
+    as stored (server context included). Messages in chats that are not the
+    user's are absent."""
+    if not message_ids:
+        return {}
+    rows = await prisma.models.ChatMessage.prisma().find_many(
+        where={
+            "id": {"in": list(set(message_ids))},
+            "Session": {"is": {"userId": user_id}},
+        }
+    )
+    return {row.id: row.content or "" for row in rows}
 
 
 async def list_waiting_tasks(user_id: str, *, limit: int = 500) -> list[ExpertTask]:

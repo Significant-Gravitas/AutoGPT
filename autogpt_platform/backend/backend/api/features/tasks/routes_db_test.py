@@ -7,13 +7,18 @@ from datetime import UTC, datetime
 import pytest
 from fastapi.routing import APIRoute
 from prisma.enums import ExpertTaskStatus
-from prisma.models import ChatSession, ExpertTask, PendingHumanReview
+from prisma.models import ChatMessage, ChatSession, ExpertTask, PendingHumanReview
 
 from backend.api.features.home.models import HomeDashboardResponse
 from backend.api.features.home.routes import get_home_dashboard
 from backend.api.rest_api import app
 from backend.data import expert_task_reads, expert_tasks
-from backend.data.expert_task_fixtures import new_chat, new_expert, task_draft
+from backend.data.expert_task_fixtures import (
+    new_chat,
+    new_expert,
+    new_task,
+    task_draft,
+)
 from backend.data.expert_task_models import ExpertTaskLinkDraft
 from backend.util.json import SafeJson
 
@@ -320,3 +325,50 @@ async def test_tracking_from_a_chat_that_is_not_theirs_or_itself_is_refused(
     assert itself.status_code == 422
     assert theirs.status_code == 404 and gone.status_code == 404
     assert await expert_tasks.list_chat_tasks(chat, user_id) == []
+
+
+async def test_a_chats_closed_tasks_say_why_in_one_read_each(
+    user_id, client_for, tasks_on, mocker
+):
+    chat = await new_chat(user_id)
+    asks = [
+        await ChatMessage.prisma().create(
+            data={
+                "sessionId": chat,
+                "role": "user",
+                "content": f"<user_context>\nplan: pro\n</user_context>\n\n{text}",
+                "sequence": n,
+            }
+        )
+        for n, text in enumerate(("Follow up on the quotes", "Book the venue"))
+    ]
+    ids = [
+        await new_task(
+            task_draft(
+                user_id,
+                chat,
+                origin_ref=f"call-{n}",
+                start_message_id=ask.id,
+                start_sequence=n,
+            )
+        )
+        for n, ask in enumerate(asks)
+    ]
+    spies = [
+        mocker.spy(expert_task_reads, name)
+        for name in ("list_close_events", "get_start_texts")
+    ]
+    async with client_for(user_id) as client:
+        for task_id in ids:
+            await client.post(f"/api/tasks/{task_id}/stop-tracking")
+        spies[0].reset_mock()
+        spies[1].reset_mock()
+        tasks = (await client.get(f"/api/tasks/chat/{chat}")).json()["tasks"]
+
+    assert [view["cancel_reason"] for view in tasks] == ["untracked", "untracked"]
+    assert [view["moved_to"] for view in tasks] == [None, None]
+    assert [view["start_text"] for view in tasks] == [
+        "Follow up on the quotes",
+        "Book the venue",
+    ]
+    assert [spy.call_count for spy in spies] == [1, 1]

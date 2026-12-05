@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
+from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession, ExpertTask
 
 from backend.copilot import db as chat_db
@@ -17,7 +18,11 @@ from backend.data.expert_task_fixtures import (
     task_draft,
     task_user,
 )
-from backend.data.expert_task_models import ExpertTaskLinkDraft
+from backend.data.expert_task_models import (
+    ExpertTaskChanges,
+    ExpertTaskEventDraft,
+    ExpertTaskLinkDraft,
+)
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -150,3 +155,56 @@ async def test_finished_tasks_newest_first_and_counted_since(user_id, other_user
         )
         == 0
     )
+
+
+async def test_why_many_tasks_closed_comes_back_by_task(user_id, other_user_id):
+    chat = await new_chat(user_id)
+    stopped, moved, untouched = [
+        await expert_tasks.create_expert_task(
+            task_draft(user_id, chat, origin_ref=f"call-{n}")
+        )
+        for n in range(3)
+    ]
+    for task, events in (
+        (stopped, [ExpertTaskEventDraft(kind="cancelled", data={"reason": "x"})]),
+        (
+            moved,
+            [
+                ExpertTaskEventDraft(kind="reassigned", data={"to_task_id": "t2"}),
+                ExpertTaskEventDraft(kind="cancelled", data={"reason": "y"}),
+            ],
+        ),
+    ):
+        written = await expert_tasks.update_expert_task(
+            task.id,
+            user_id,
+            expected_version=task.version,
+            changes=ExpertTaskChanges(status=ExpertTaskStatus.CANCELLED),
+            events=events,
+        )
+        assert written is not None
+    ids = [stopped.id, moved.id, untouched.id]
+
+    events = await expert_task_reads.list_close_events(user_id, ids)
+
+    assert [event.kind for event in events[stopped.id]] == ["cancelled"]
+    assert [event.kind for event in events[moved.id]] == ["reassigned", "cancelled"]
+    assert untouched.id not in events
+    assert await expert_task_reads.list_close_events(other_user_id, ids) == {}
+    assert await expert_task_reads.list_close_events(user_id, []) == {}
+
+
+async def test_start_messages_of_many_tasks_come_back_by_id(user_id, other_user_id):
+    mine = await new_chat(user_id)
+    theirs = await new_chat(other_user_id)
+    rows = [
+        await PrismaChatMessage.prisma().create(
+            data={"sessionId": chat, "role": "user", "content": text, "sequence": 0}
+        )
+        for chat, text in ((mine, "Find 20 agencies"), (theirs, "Not yours"))
+    ]
+
+    texts = await expert_task_reads.get_start_texts(user_id, [row.id for row in rows])
+
+    assert texts == {rows[0].id: "Find 20 agencies"}
+    assert await expert_task_reads.get_start_texts(user_id, []) == {}

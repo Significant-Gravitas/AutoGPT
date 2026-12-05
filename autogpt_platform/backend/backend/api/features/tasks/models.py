@@ -19,6 +19,7 @@ HomeCardKind = Literal["approvals", "question", "stuck", "result", "setup"]
 TeamMemberStateName = Literal[
     "needs_you", "working", "new_result", "scheduled", "ready"
 ]
+TaskCancelReason = Literal["untracked", "reassigned", "expert_reset", "archived"]
 
 
 class TaskExpert(BaseModel):
@@ -40,6 +41,15 @@ class ApprovalLinkView(BaseModel):
         description='"waiting", "approved", "rejected", "expired", "closed", "unknown" or "failed".',
     )
     waiting: bool = Field(description="Its card still waits for an answer now.")
+
+
+class TaskMovedTo(BaseModel):
+    """Where a task given to someone else went."""
+
+    task_id: str = Field(description="The new task.")
+    session_id: str = Field(description="The chat it runs in now.")
+    expert_id: str | None = Field(description="Who has it now; null is Otto.")
+    expert_name: str = Field(description="Their name; empty when it did not load.")
 
 
 class TaskView(BaseModel):
@@ -67,6 +77,20 @@ class TaskView(BaseModel):
     seen: bool = False
     next_run_at: datetime | None = Field(
         default=None, description="A scheduled task's next run, when known."
+    )
+    cancel_reason: TaskCancelReason | None = Field(
+        default=None,
+        description="Why a cancelled task closed: tracking stopped, given to "
+        "someone else, its Expert reset, or its chat archived; null otherwise, "
+        "or when its log does not say.",
+    )
+    moved_to: TaskMovedTo | None = Field(
+        default=None, description="Where a task given to someone else went."
+    )
+    start_text: str | None = Field(
+        default=None,
+        description="The message the task started from, shortened, for its "
+        "quote; null when it did not start from one.",
     )
     created_at: datetime
     updated_at: datetime
