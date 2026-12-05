@@ -14,6 +14,7 @@ from backend.data.expert_task_models import (
     ExpertTaskStep,
 )
 from backend.util import posthog_client, task_analytics, task_email_analytics
+from backend.util.task_analytics import TaskAnswerSurface
 
 START = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 ARM = "$feature/expert-tasks-test"
@@ -130,8 +131,11 @@ def test_waiting_started(capture: Mock) -> None:
     assert properties["$insert_id"] == "task-1:3:needs_you"
 
 
-def test_a_question_answered(capture: Mock) -> None:
-    task_analytics.track_expert_task_question_answered(task=_task(), group="flag")
+@pytest.mark.parametrize("surface", ["chat", "home"])
+def test_a_question_answered(capture: Mock, surface: TaskAnswerSurface) -> None:
+    task_analytics.track_expert_task_question_answered(
+        task=_task(), group="flag", surface=surface
+    )
 
     event, properties, _ = _sent(capture)
     assert event == "expert_task_answered"
@@ -139,7 +143,7 @@ def test_a_question_answered(capture: Mock) -> None:
         properties,
         {
             "answer_kind": "question",
-            "surface": "chat",
+            "surface": surface,
             "decision": "replied",
             "seconds_from_start": 300,
         },

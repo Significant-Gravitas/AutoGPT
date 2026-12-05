@@ -1,7 +1,10 @@
 """The ``answered`` entries level 1 logs for a run (pure): one for each
 approval answer that reached the chat, naming its outcome and tool, and one
 (kind "question") when the customer wrote back to the question the task
-waited on, whether or not the Expert asks another."""
+waited on, whether or not the Expert asks another. That one says
+``surface: "home"`` when the answer was picked on Home (the first row the
+customer sent since carries the route's mark), and names no surface for an
+answer in the chat; it never holds what was answered."""
 
 from collections.abc import Sequence
 
@@ -26,11 +29,10 @@ def answered_events(
         for answer in held
     ]
     if question_answered(facts):
-        events.append(
-            ExpertTaskEventDraft(
-                kind="answered", turn_id=turn_id, data={"kind": QUESTION_ASK}
-            )
-        )
+        data = {"kind": QUESTION_ASK}
+        if facts.rows.answered_on_home:
+            data["surface"] = "home"
+        events.append(ExpertTaskEventDraft(kind="answered", turn_id=turn_id, data=data))
     return events
 
 

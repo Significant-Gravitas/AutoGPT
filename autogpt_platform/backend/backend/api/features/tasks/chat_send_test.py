@@ -52,9 +52,14 @@ def chat(mocker):
     return session
 
 
-async def _send(message: str = "Go on") -> None:
+async def _send(message: str = "Go on", metadata: dict | None = None) -> None:
     await chat_send.send_to_chat(
-        user_id="u1", session_id="s1", message=message, message_id="m1", ctx=CTX
+        user_id="u1",
+        session_id="s1",
+        message=message,
+        message_id="m1",
+        ctx=CTX,
+        metadata=metadata,
     )
 
 
@@ -162,3 +167,31 @@ async def test_a_saved_step_waits_while_another_turn_holds_the_chat(chat, mocker
     with pytest.raises(HTTPException) as caught:
         await _send()
     assert caught.value.status_code == 409
+
+
+async def test_what_the_sender_marks_the_message_with_is_saved_with_it(chat, mocker):
+    """A free chat, a busy one and the turn queue each save it on the row."""
+    mark = {"home_answer": True}
+    queued = QueuePendingMessageResponse(
+        buffer_length=1, max_buffer_length=10, turn_in_flight=True
+    )
+    schedule = mocker.patch.object(
+        chat_send, "schedule_chat_turn", new=AsyncMock(return_value="turn-1")
+    )
+    queue = mocker.patch.object(
+        chat_send, "queue_user_message", new=AsyncMock(return_value=queued)
+    )
+    enqueue = mocker.patch.object(
+        chat_send.turn_queue, "try_enqueue_turn", new=AsyncMock()
+    )
+
+    await _send(metadata=mark)
+    schedule.return_value = None
+    await _send(metadata=mark)
+    schedule.side_effect = ConcurrentTurnLimitError(cap=5, used=5)
+    await _send(metadata=mark)
+
+    started = schedule.await_args_list[0].kwargs["message_metadata"]
+    assert started == mark
+    assert queue.await_args.kwargs["metadata"] == mark
+    assert enqueue.await_args.kwargs["message_metadata"] == mark

@@ -134,15 +134,17 @@ def track_expert_task_waiting_started(
     )
 
 
-def track_expert_task_question_answered(*, task: ExpertTask, group: TasksGroup) -> None:
-    """The customer wrote back to the question the task waited on, in its chat."""
+def track_expert_task_question_answered(
+    *, task: ExpertTask, group: TasksGroup, surface: TaskAnswerSurface
+) -> None:
+    """The customer answered the question the task waited on, in its chat or on Home."""
     _send(
         task,
         group,
         PostHogEvent.EXPERT_TASK_ANSWERED,
         {
             "answer_kind": "question",
-            "surface": "chat",
+            "surface": surface,
             "decision": "replied",
             "seconds_from_start": _seconds(task.created_at, task.updated_at),
         },

@@ -58,6 +58,10 @@ _PROGRESS: dict[ExpertTaskStepState, int] = {
 # User rows the platform writes (gate/held.py ``is_answer_row``): an answered
 # approval's wake and its results, and a background task's follow-up.
 _ANSWER_KEYS = ("held_calls_answered", "held_call")
+# The user-row metadata key of an answer picked on Home
+# (``api/features/tasks/answer.py``): the person's own answer, sent for them
+# to the chat, so the keeper counts where it was given.
+HOME_ANSWER_KEY = "home_answer"
 # A delegation whose work goes on after this turn; one that came back done,
 # failed or cancelled in the same turn handed nothing over.
 _DELEGATION_CONTINUES = frozenset({"running", "queued", "unconfirmed"})

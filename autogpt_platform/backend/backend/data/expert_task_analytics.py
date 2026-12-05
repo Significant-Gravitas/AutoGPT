@@ -10,8 +10,8 @@ sends nothing. Each sent kind appears at most once in a write, so
 
 Mapped: ``created``, ``needs_you`` (waiting started: entering NEEDS_YOU, or
 a new ask while it waits, which level 1 marks ``new_ask``), ``answered`` for a
-question (an approval answer is sent by the review service, which knows
-where it was given), ``finished``, ``stuck``, ``cancelled``,
+question (in the chat, or on Home as level 1 marks it; an approval answer is
+sent by the review service, which knows where it was given), ``finished``, ``stuck``, ``cancelled``,
 ``next_step_offered`` and ``next_step_accepted``. The rest are not sent:
 ``skipped`` is the browser's ``home_task_card_skipped``, and ``email_sent``
 is sent when the email really goes.
@@ -86,9 +86,14 @@ def _waiting(
 
 
 def _answered(
-    task: ExpertTask, group: TasksGroup, _: ExpertTaskEventDraft, __: Written
+    task: ExpertTask, group: TasksGroup, event: ExpertTaskEventDraft, __: Written
 ) -> None:
-    events.track_expert_task_question_answered(task=task, group=group)
+    # Level 1 names the surface of an answer picked on Home; none is the chat.
+    events.track_expert_task_question_answered(
+        task=task,
+        group=group,
+        surface=events.one_of(event.data.get("surface", "chat"), events.SURFACES),
+    )
 
 
 def _finished(

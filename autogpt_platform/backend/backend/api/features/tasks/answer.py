@@ -8,7 +8,9 @@ question with choices, one pick, can be answered here, and only when its
 card shows all the Expert wrote when it asked; anything else is answered in
 the chat. A question the chat answered or asked again since the
 card was read takes no answer from Home: it was answered elsewhere. A
-question answered from Home is closed once the answer is sent.
+question answered from Home is closed once the answer is sent. Its row is
+marked (``signals.HOME_ANSWER_KEY``), so the keeper counts the answer as
+given on Home, once, and not as one written in the chat.
 """
 
 import uuid
@@ -18,6 +20,7 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 
 from backend.copilot import db as chat_db
+from backend.copilot.tasks.signals import HOME_ANSWER_KEY
 from backend.data import expert_task_reads
 from backend.data.expert_task_models import ExpertTask
 
@@ -73,6 +76,7 @@ async def answer_question(
             )
         ),
         ctx=ctx,
+        metadata={HOME_ANSWER_KEY: True},
     )
     # The answer may wait a while for its turn (the turn queue, or a turn
     # running in the chat), and only the turn clears the question: closed

@@ -639,10 +639,12 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   the pick to the chat as the person's message, in the words the chat's own
   question card sends (`**Here are my answers:**` and the question quoted),
   through the same admission as the chat API (`chat_send.send_to_chat`),
-  once per question and pick. A question answered or asked again since the
-  card was read is refused as "already answered" (Home then says "Answered
-  elsewhere"); several questions, several picks or no choices are answered
-  in the chat. Times are compared to the millisecond, as a browser holds
+  once per question and pick. Its message carries the mark `home_answer`,
+  which the chat ignores and the keeper reads, so the answer counts as
+  given on Home (see "Measuring it"). A question answered or asked again
+  since the card was read is refused as "already answered" (Home then says
+  "Answered elsewhere"); several questions, several picks or no choices are
+  answered in the chat. Times are compared to the millisecond, as a browser holds
   them. Once the pick is sent, the question is closed (only if it is still
   the one answered): the answer can wait a while for its turn, and until
   then Home would offer the same question again and take a second pick. An
@@ -1013,9 +1015,13 @@ the Tasks section of `docs/engineering/tracking-plan.md`; names are in
   retry, two answers at once) was counted there, so the event never counts
   it twice or credits it to the wrong place
   (`process_all_reviews_for_execution` reports those cards in
-  `answered_elsewhere`). A question counts as
-  answered when the person writes back in its chat (level 1 logs it). A
-  next step taken up says where too.
+  `answered_elsewhere`). A question counts as answered when the person
+  writes back in its chat, or picks a choice on Home (level 1 logs either,
+  once). A pick on Home reaches the chat as the person's message, marked as
+  given on Home (`backend/copilot/tasks/signals.py::HOME_ANSWER_KEY`, set by
+  `POST /api/tasks/{id}/answer`), so level 1 logs it with `surface: home`
+  and does not count it again as written in the chat. A next step taken up
+  says where too.
 - **The email.** `expert_task_email_sent` once the email has really gone,
   one per task it told, keyed by the email's id and dated when it was
   queued, so a redelivery is the same event even after midnight. The email's
