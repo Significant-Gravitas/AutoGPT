@@ -63,6 +63,7 @@ from backend.api.features.oauth_client_metadata import (
 from backend.api.features.oauth_client_policy import redirect_host_blocked
 from backend.api.features.oauth_metadata import oauth_issuer
 from backend.api.features.oauth_registration import router as registration_router
+from backend.api.middleware.body_limit import request_body_limit
 from backend.api.utils.validation_errors import bounded_validation_errors
 from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.tools.local_pc_shim import get_shim_manager
@@ -640,12 +641,17 @@ _TOKEN_REQUEST_BODY_SCHEMA = {
 }
 
 
+# A token request is a handful of short fields.
+TOKEN_REQUEST_BODY_LIMIT = 64 * 1024
+
+
 @router.post(
     "/token",
     response_model=TokenResponse,
     openapi_extra={"requestBody": _TOKEN_REQUEST_BODY_SCHEMA},
     responses={422: {"description": "The token request is malformed"}},
 )
+@request_body_limit(TOKEN_REQUEST_BODY_LIMIT)
 async def token(
     http_request: Request,
 ) -> TokenResponse | JSONResponse:
