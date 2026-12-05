@@ -40,9 +40,12 @@ export function getReceiptTitle(receipt: HomeTrialReceiptView) {
     : "Your trial with the team";
 }
 
-/** "Trial ends tomorrow at 9:00 AM. Pro at $19 a month starts then". */
+/** "Trial ends tomorrow. Pro at $19 a month starts then"; a trial that
+ *  ends later today says when. */
 export function getEndsLine(receipt: HomeTrialReceiptView) {
-  return `Trial ends ${receipt.endsDay} at ${receipt.endsTime}. ${receipt.plan} starts then`;
+  const when =
+    receipt.endsDay === "today" ? `today at ${receipt.endsTime}` : "tomorrow";
+  return `Trial ends ${when}. ${receipt.plan} starts then`;
 }
 
 /** Only what the task records count truthfully: what finished, what

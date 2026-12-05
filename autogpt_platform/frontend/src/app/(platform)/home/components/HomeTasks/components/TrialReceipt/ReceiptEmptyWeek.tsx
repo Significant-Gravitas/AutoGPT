@@ -4,7 +4,6 @@ import { Text } from "@/components/atoms/Text/Text";
 import type { HomeTaskStarterView, HomeTrialReceiptView } from "../../types";
 import { CardShell } from "../CardShell/CardShell";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
-import { PaneTitle } from "../PreviewPane/PreviewPaper";
 import { SheetRow } from "../SheetParts/SheetRow";
 import { WhyNowPill } from "../WhyNowPill/WhyNowPill";
 import { EMPTY_WEEK_LINE, getEndsLine, getReceiptTitle } from "./helpers";
@@ -103,7 +102,9 @@ export function ReceiptEmptyWeek({
       work={
         starter ? (
           <div className="flex flex-col gap-1">
-            <PaneTitle>An idea from what you told me</PaneTitle>
+            <Text as="h3" variant="body-sm" weight="medium" tone="secondary">
+              An idea from what you told me
+            </Text>
             <StarterRow starter={starter} />
           </div>
         ) : null
@@ -118,6 +119,7 @@ function StarterRow({ starter }: { starter: HomeTaskStarterView }) {
       expert={starter.expert}
       title={starter.title}
       line={starter.why || starter.ask}
+      dense
     />
   );
 }

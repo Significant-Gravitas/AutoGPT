@@ -17,6 +17,11 @@ import {
   lotsWaitingFeed,
   quietDayFeed,
 } from "./__fixtures__/feedMoments";
+import {
+  asIfNow,
+  trialEmptyWeekFeed,
+  trialWeekFeed,
+} from "./__fixtures__/feedReceipt";
 import { homeFeed } from "./__fixtures__/feeds";
 import { HomeTasksFeed } from "./HomeTasksFeed";
 
@@ -129,6 +134,18 @@ export const QuietDay: Story = {
 
 export const FirstVisit: Story = {
   parameters: { msw: { handlers: serve(firstVisitFeed) } },
+};
+
+/** The trial ends tomorrow: the week as a receipt before the card is
+ *  charged, "Keep my team", and "Change plan or cancel" in plain sight. */
+export const TrialEnds: Story = {
+  parameters: { msw: { handlers: serve(asIfNow(trialWeekFeed)) } },
+};
+
+/** The trial ends tomorrow and nothing was done: one task to start now,
+ *  and the way to cancel. */
+export const TrialEndsEmptyWeek: Story = {
+  parameters: { msw: { handlers: serve(asIfNow(trialEmptyWeekFeed)) } },
 };
 
 export const Clear: Story = {

@@ -1,8 +1,11 @@
+import { differenceInCalendarDays } from "date-fns";
+import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
 import type { TaskExpert } from "@/app/api/__generated__/models/taskExpert";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { TrialReceipt } from "@/app/api/__generated__/models/trialReceipt";
 import { face } from "./feedMoments";
 import {
+  NOW,
   approvalsCard,
   emailPart,
   homeFeed,
@@ -178,3 +181,22 @@ export const trialEmptyWeekFeed = homeFeed({
     starter: studiosIdea,
   }),
 });
+
+/** The feed moved by whole days so `NOW`'s day is today: a story shows the
+ *  trial ending tomorrow on whatever day it is opened. */
+export function asIfNow(feed: HomeFeed, now = new Date()): HomeFeed {
+  return shiftDates(feed, differenceInCalendarDays(now, NOW) * DAY_MS);
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function shiftDates<T>(value: T, by: number): T {
+  if (value instanceof Date) return new Date(value.getTime() + by) as T;
+  if (Array.isArray(value))
+    return value.map((item) => shiftDates(item, by)) as T;
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, shiftDates(item, by)]),
+    ) as T;
+  return value;
+}

@@ -69,7 +69,7 @@ describe("the trial-end receipt, a week with work", () => {
     expect(within(card).getByText("Otto")).toBeDefined();
     expect(
       within(card).getByText(
-        "Trial ends tomorrow at 9:00 AM. Pro at $19 a month starts then",
+        "Trial ends tomorrow. Pro at $19 a month starts then",
       ),
     ).toBeDefined();
     expect(facts(card)).toEqual([

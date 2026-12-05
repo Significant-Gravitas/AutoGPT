@@ -511,8 +511,54 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   message; at the running cap it waits in the turn queue) and a new STARTER
   task records it. The answer is claimed once on the task, so a double click
   starts one thing; when starting it fails the step is offered again.
-- **Not yet.** `receipt` stays null until the trial receipt lands. Approval
-  cards that belong to no task are not on the tasks feed.
+- **Not yet.** Approval cards that belong to no task are not on the tasks
+  feed.
+
+## The trial-end receipt
+
+In the last day of a trial, Home leads with a receipt from Otto: what the
+trial added up to, before the card is charged. With tasks off, or on any
+other day, Home is as it always is.
+
+- **When it shows.** The feed's `receipt` is set only while the trial runs
+  with a card on file, will charge it when it ends (not cancelled, not paid
+  already) and ends within 24 hours. The trial, its end and the plan that
+  starts then come from the same billing record the billing page reads
+  (`get_subscription_trial`); the price is the trial's accepted offer, never
+  a number in the code. A cancelled trial gets no receipt: the card will not
+  be charged, and the billing page already says when access ends. A failed
+  billing read costs the receipt, never the feed.
+- **What it counts.** On the server, from the task records over the trial:
+  tasks finished since the trial started, tasks that run on a schedule now
+  (a task in an archived chat runs no more, so it does not count), and tasks
+  started. The lists hold the newest eight of each, the finished ones in the
+  order they finished; the counts go past them. Code:
+  `backend/api/features/tasks/receipt.py`, reads in
+  `backend/data/expert_task_reads.py`.
+- **Left out on purpose.** "Decisions you made": a question answered in the
+  chat leaves no task record, so a count from approvals alone would be short.
+  "Apps connected": a saved connection carries no time it was made, so none
+  can be counted for the trial. Both come back when the records can count
+  them truthfully.
+- **A week with work.** "Your first week with the team" (or "Your trial with
+  the team" for a trial that is not a week), the end and the plan from
+  billing, the two counts, "Keep my team", and "Change plan or cancel", which
+  goes to the billing page where the plan and the existing cancel flow live.
+  Beside it, "What the team finished" with each task's day and "Runs on its
+  own from now on" with each next run; each row opens the task's card in its
+  chat. Below 580 px the lists are behind the links under the team row.
+- **A week with nothing done.** Nothing finished and nothing repeats: "The
+  team hasn't had a real task yet" ("hasn't finished a task yet" when a task
+  started but never finished), one line, one starter task (the first open
+  suggested task, started the way Home starts any idea), and the same way to
+  cancel. With no suggestion left, the button addresses the message box to
+  Otto.
+- **Keeping the team.** "Keep my team" says "Nothing else to do. Your plan
+  starts tomorrow." and Home carries on as usual. The answer is kept for that
+  trial in the browser (`home.trialReceipt.kept`), so the receipt does not
+  come back on the next visit. While the receipt leads, the cards behind it
+  wait and none is marked seen; in the week with nothing done, "Show what
+  needs you" lets them through.
 
 ## Otto's email
 

@@ -35,7 +35,7 @@ export function ReceiptSection<T extends Row>({
         as="h3"
         variant="body-sm"
         weight="medium"
-        tone="muted"
+        tone="secondary"
         className="mb-1"
       >
         {title}
@@ -49,6 +49,7 @@ export function ReceiptSection<T extends Row>({
             line={row.line}
             end={row.when}
             onOpen={() => onOpen(row)}
+            dense
           />
         ))}
       </div>

@@ -10,23 +10,24 @@ interface Props {
   line: string;
   end?: string;
   onOpen?: () => void;
+  /** A smaller face and a title that wraps: a list inside a card's pane. */
+  dense?: boolean;
 }
 
-const ROW_CLASS =
-  "flex w-full min-w-0 items-center gap-3 rounded-xl px-1 py-2.5 text-left";
+const ROW_CLASS = "flex w-full min-w-0 items-center gap-3 rounded-xl text-left";
 
 /** A one-line task in a sheet: face, title, its line and when. */
-export function SheetRow({ expert, title, line, end, onOpen }: Props) {
+export function SheetRow({ expert, title, line, end, onOpen, dense }: Props) {
   const content = (
     <>
-      <ExpertFace expert={expert} size={32} />
+      <ExpertFace expert={expert} size={dense ? 24 : 32} />
       <span className="flex min-w-0 flex-1 flex-col">
         <Text
           as="span"
           variant="body-md"
           weight="medium"
           tone="primary"
-          className="truncate"
+          className={dense ? "line-clamp-2 break-words" : "truncate"}
         >
           {title}
         </Text>
@@ -40,20 +41,28 @@ export function SheetRow({ expert, title, line, end, onOpen }: Props) {
         </Text>
       </span>
       {end ? (
-        <Text as="span" variant="body-sm" tone="muted" className="shrink-0">
+        <Text
+          as="span"
+          variant="body-sm"
+          tone={dense ? "secondary" : "muted"}
+          className="shrink-0"
+        >
           {end}
         </Text>
       ) : null}
     </>
   );
-  if (!onOpen) return <div className={ROW_CLASS}>{content}</div>;
+  const rowClass = cn(ROW_CLASS, dense ? "px-1 py-2" : "px-1 py-2.5");
+  if (!onOpen) return <div className={rowClass}>{content}</div>;
   return (
     <button
       type="button"
       onClick={onOpen}
       className={cn(
-        ROW_CLASS,
-        "transition-colors duration-fast hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none motion-reduce:transition-none",
+        rowClass,
+        // A dense row sits on a muted pane, so its hover is a step darker.
+        dense ? "hover:bg-surface-hover" : "hover:bg-surface-muted",
+        "transition-colors duration-fast focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none motion-reduce:transition-none",
       )}
     >
       {content}
