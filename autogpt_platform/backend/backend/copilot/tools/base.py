@@ -540,6 +540,10 @@ class BaseTool:
             },
         )
 
+    def for_turn(self, hidden: frozenset[str]) -> "BaseTool":
+        """This tool as a turn that hides *hidden* declares it."""
+        return self
+
     async def execute(
         self,
         user_id: str | None,

@@ -178,6 +178,7 @@ from backend.copilot.tools.e2b_sandbox import (
     get_or_create_sandbox,
     pause_sandbox_direct,
 )
+from backend.copilot.tools.helpers import hidden_build_tools
 from backend.copilot.tools.render_ui import (
     RENDER_UI_TOOL,
     render_ui_disabled_tools,
@@ -2771,14 +2772,20 @@ async def stream_chat_completion_baseline(
     # A hire's kickoff turn is a server-sent control message, so nothing on
     # it was asked for: narrow it to the onboarding card and nothing else.
     # Otherwise hide what the origin gate would refuse anyway.
+    # ``workflow.start_building`` loads the same guide, as on the SDK engine.
     disabled_tools = (
         kickoff_turn_disabled_tools()
         if is_expert_kickoff_turn(session)
         else origin_disabled_tools(session.metadata.origin)
         | await render_ui_disabled_tools(session)
-    )
+    ) | {"get_agent_building_guide"}
+    # A group offers only the actions this turn can run. The build tools are
+    # hidden from the offer only: reached another way, their gate answers.
     tools = get_available_tools(
-        disabled_groups=disabled_tool_groups, disabled_tools=disabled_tools
+        disabled_groups=disabled_tool_groups,
+        disabled_tools=disabled_tools
+        | hidden_build_tools(session)
+        | denied_tool_names(permissions),
     )
 
     # --- Permission filtering ---

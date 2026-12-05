@@ -57,6 +57,7 @@ from backend.copilot.tools import (
     TOOL_REGISTRY,
     ToolGroup,
     tool_names_in_groups,
+    with_hidden_sets,
 )
 from backend.copilot.tools.base import BaseTool
 from backend.util.truncate import truncate
@@ -1033,7 +1034,7 @@ def _normalize_hidden_tool_names(
         for alias, mapped in zip(aliases, mapped_names, strict=True)
         if alias in hidden
     )
-    return frozenset(hidden)
+    return with_hidden_sets(hidden)
 
 
 def create_copilot_mcp_server(
@@ -1100,6 +1101,7 @@ def create_copilot_mcp_server(
             or not base_tool.is_available
         ):
             continue
+        base_tool = base_tool.for_turn(hidden)
         handler = create_tool_handler(base_tool)
         schema = _build_input_schema(base_tool)
         required = list(base_tool.parameters.get("required", []))

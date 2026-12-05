@@ -20,6 +20,7 @@ from backend.copilot.builder_context import (
     build_builder_context_turn_prefix,
     build_builder_system_prompt_suffix,
 )
+from backend.copilot.capabilities.sources import group_call
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.session_permissions import BUILDER_BLOCKED_TOOLS
 
@@ -109,11 +110,11 @@ async def test_system_prompt_suffix_steers_to_edit_agent():
         suffix = await build_builder_system_prompt_suffix(session)
 
     assert "<tool_usage>" in suffix
-    assert "edit_agent" in suffix
-    # Every blocked tool must be named in the prose (drift guard: if
-    # BUILDER_BLOCKED_TOOLS grows, the prose must grow with it).
+    assert "`workflow.edit`" in suffix
+    # Every blocked tool must be named in the prose as Otto calls it (drift
+    # guard: if BUILDER_BLOCKED_TOOLS grows, the prose must grow with it).
     for blocked in BUILDER_BLOCKED_TOOLS:
-        assert blocked in suffix
+        assert f"`{group_call(blocked)}`" in suffix
     # "intentionally unavailable" is the prohibitive framing — a bare
     # "create_agent in suffix" check would pass even if the prose said
     # "create_agent is available". This anchors the assertion to the
@@ -383,7 +384,7 @@ async def test_system_prompt_suffix_for_building_session():
     assert "<building_guide>" in result
     assert "# Guide body" in result
     assert "<builder_session>" not in result
-    assert "do not call" in result.lower()
+    assert "do not read" in result.lower()
 
 
 @pytest.mark.asyncio

@@ -41,8 +41,8 @@ def test_no_messages_gate_fires():
     session = _session_with_messages([])
     result = require_guide_read(session, "create_agent")
     assert isinstance(result, ErrorResponse)
-    assert "get_agent_building_guide" in result.message
-    assert "create_agent" in result.message
+    assert 'workflow(action="start_building")' in result.message
+    assert "workflow.create" in result.message
 
 
 def test_user_message_only_gate_fires():
@@ -121,14 +121,19 @@ def test_guide_earlier_in_history_still_passes():
 
 
 @pytest.mark.parametrize(
-    "tool_name",
-    ["create_agent", "edit_agent", "validate_agent_graph", "fix_agent_graph"],
+    "tool_name, call",
+    [
+        ("create_agent", "workflow.create"),
+        ("edit_agent", "workflow.edit"),
+        ("validate_agent_graph", "workflow.validate"),
+        ("fix_agent_graph", "workflow.fix"),
+    ],
 )
-def test_tool_name_surfaced_in_error(tool_name: str):
+def test_the_refusal_names_the_call_to_retry(tool_name: str, call: str):
     session = _session_with_messages([])
     result = require_guide_read(session, tool_name)
     assert isinstance(result, ErrorResponse)
-    assert tool_name in result.message
+    assert call in result.message
 
 
 def test_inflight_announcement_lets_gate_pass_within_same_turn():

@@ -181,7 +181,7 @@ def _validate_user_isolation(
 # Tools whose display name (block, agent, MCP tool) streams to the UI before
 # the call finishes; the bridge tags their input with a call token.
 _DISPLAY_BRIDGED_TOOLS: frozenset[str] = frozenset(
-    {"run_agent", "run_capability", "resume_capability"}
+    {"run_agent", "run_capability", "resume_capability", "workflow"}
 )
 
 

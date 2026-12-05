@@ -28,12 +28,12 @@ changed, validation or a run failed, or the design turns out not to fulfill
 the user's goal. Design questions that depend on data shape are answered by
 sampling (step 2), not by deliberation.
 
-1. **Library check (REQUIRED before `create_agent`)**: Call
-   `find_library_agent(for_creation=true, goal_summary="<one-sentence summary>")`
+1. **Library check (REQUIRED before `tool:create_agent`)**: Call
+   `tool:find_library_agent(for_creation=true, goal_summary="<one-sentence summary>")`
    to look for a functionally similar agent the user already owns. If
    matches are returned, surface them to the user with the `[N% match]`
    prefix preserved and ask before building new; if they pick one, run
-   it with `run_agent`. If the user has seen matches and explicitly
+   it with `tool:run_agent`. If the user has seen matches and explicitly
    tells you to build anyway, retry `tool:create_agent` with
    `library_check_ack=true` — **never set this proactively**. Builder-
    bound sessions bypass this gate automatically.
@@ -57,7 +57,7 @@ sampling (step 2), not by deliberation.
    English; put block class names and wiring verbs in the separate
    `block_name` and `action` fields.
 4. **If editing**: First narrow to the specific agent by UUID, then fetch its
-   graph: `find_library_agent(agent_id="<agent_id>",
+   graph: `tool:find_library_agent(agent_id="<agent_id>",
    write_graph_to="agent.json")`. This writes the full graph (nodes + links)
    to a workspace file and returns an `@@agptfile` ref — inspect and edit the
    file with your file tools instead of pulling the whole graph through
@@ -74,7 +74,7 @@ sampling (step 2), not by deliberation.
    AgentDropdownInputBlock, AgentOutputBlock, OrchestratorBlock,
    and WebhookBlock and MCPToolBlock. (When running MCP tools interactively
    in CoPilot outside agent generation, use `run_capability` on the MCP server entry instead.)
-6. **Find library agents for sub-agent composition**: Call `find_library_agent`
+6. **Find library agents for sub-agent composition**: Call `tool:find_library_agent`
    (default mode, no `for_creation` flag) to discover reusable agents that
    can be composed as sub-agents via `AgentExecutorBlock`. This is distinct
    from the create-time similarity check in step 1 — here you're looking
@@ -108,16 +108,16 @@ sampling (step 2), not by deliberation.
 11. **Save**: Call `tool:create_agent` (new) or `tool:edit_agent` (existing) with
     the final `agent_json` — again by file reference when it lives in a
     file: `agent_json="@@agptfile:workspace:///agent.json"`.
-12. **Dry-run**: ALWAYS call `run_agent` with `dry_run=True` and
+12. **Dry-run**: ALWAYS call `tool:run_agent` with `dry_run=True` and
     `wait_for_result=120` to verify the agent works end-to-end.
 13. **Inspect & fix**: Check the dry-run output for errors. If issues are
     found, call `tool:edit_agent` to fix and dry-run again. Repeat until the
     simulation passes or the problems are clearly unfixable.
     See "REQUIRED: Dry-Run Verification Loop" section below for details.
 
-**After every `edit_agent` on an agent that is scheduled or referenced by
+**After every `tool:edit_agent` on an agent that is scheduled or referenced by
 other agents**: (1) `tool:list_schedules` (unfiltered) and recreate any schedule
-pinned to an older version (delete + `run_agent` with cron); (2) if other
+pinned to an older version (delete + `tool:run_agent` with cron); (2) if other
 agents call this one via `AgentExecutorBlock`, update their pinned
 `graph_version` too. Editing without this leaves the old version running.
 
@@ -226,9 +226,9 @@ descriptions; read and follow those when `find_capability` surfaces a match.
   output to the consuming block's input.
 - **Credentials**: Do NOT require credentials upfront. Users configure
   credentials later in the platform UI after the agent is saved.
-  Do NOT call `create_agent` / `edit_agent` to handle credentials, and
+  Do NOT call `tool:create_agent` / `tool:edit_agent` to handle credentials, and
   do NOT redirect to the Builder. Credentials are set up inline as part
-  of the run flow: `run_agent` surfaces the setup card automatically
+  of the run flow: `tool:run_agent` surfaces the setup card automatically
   when credentials are missing or invalid, then proceeds to execute once
   connected. Use `run_capability(id="tool:connect_integration", ...)` only for a standalone provider
   setup not tied to a specific run.
@@ -247,7 +247,7 @@ descriptions; read and follow those when `find_capability` surfaces a match.
   design-time constant (matches a field in inputSchema with a default).
 - **ConditionBlock**: Needs a `StoreValueBlock` wired to its `value2` input.
 - **Datetimes & schedules**: always pass an explicit `timezone` when
-  scheduling (`run_agent` cron) and confirm the user's timezone for any
+  scheduling (`tool:run_agent` cron) and confirm the user's timezone for any
   block that creates calendar events or timestamps; check the block schema
   for how it expects timezone info rather than assuming ISO offsets are
   honored.
@@ -270,7 +270,7 @@ descriptions; read and follow those when `find_capability` surfaces a match.
 ### Using Sub-Agents (AgentExecutorBlock)
 
 To compose agents using other agents as sub-agents:
-1. Call `find_library_agent` to find the sub-agent — the response includes
+1. Call `tool:find_library_agent` to find the sub-agent — the response includes
    `graph_id`, `graph_version`, `input_schema`, and `output_schema`
 2. Create an `AgentExecutorBlock` node (ID: `e189baac-8c20-45a1-94a7-55177ea42565`)
 3. Set `input_default`:
@@ -386,15 +386,15 @@ not re-verified is not a fix. NEVER skip this step.
 #### Step-by-step workflow
 
 1. **Create/Edit**: Call `tool:create_agent` or `tool:edit_agent` to save the agent.
-2. **Dry-run**: Call `run_agent` with `dry_run=True`, `wait_for_result=120`,
+2. **Dry-run**: Call `tool:run_agent` with `dry_run=True`, `wait_for_result=120`,
    and realistic sample inputs that exercise every path in the agent. This
    simulates execution using an LLM for each block — no real API calls,
    credentials, or credits are consumed.
 3. **Inspect output**: Examine the dry-run result for problems.
-   `run_agent(dry_run=True, wait_for_result=...)` now returns the
+   `tool:run_agent(dry_run=True, wait_for_result=...)` now returns the
    per-node trace directly in `execution.node_executions` on completion,
    so read it from the result and do NOT make a follow-up
-   `view_agent_output` call. (Only run `tool:view_agent_output` with
+   `tool:view_agent_output` call. (Only run `tool:view_agent_output` with
    `show_execution_details=true` if you need the trace for a real,
    non-dry-run execution or for an execution started in a prior turn.)
    Look for:
@@ -473,7 +473,7 @@ triggered, not run manually.
 **To set up a webhook trigger:** call `tool:setup_agent_webhook_trigger` with the
 agent's `library_agent_id` and the trigger block's `trigger_config` (the trigger
 block's configuration inputs). Read those fields from the agent's
-`trigger_info.config_schema`, which `find_library_agent` returns for any
+`trigger_info.config_schema`, which `tool:find_library_agent` returns for any
 webhook-trigger agent — you do **not** need to fetch or parse the full graph
 (`include_graph`) for this. Config is usually empty for a generic webhook. The
 call creates a triggered preset.
@@ -485,8 +485,8 @@ a required one is absent — ask the user for it, never guess.
 
 **Configure the trigger through the tool, NOT by editing the graph.** The trigger
 block's config (e.g. GitHub `repo` and `events`) is *not* set on the trigger node
-via `create_agent`/`edit_agent` — leave those inputs unset in the graph.
-`edit_agent` will reject any change to a trigger node's config fields and point
+via `tool:create_agent`/`tool:edit_agent` — leave those inputs unset in the graph.
+`tool:edit_agent` will reject any change to a trigger node's config fields and point
 you back here. The config is stored per-trigger on the **preset** and applied to
 the trigger node each time the webhook fires, so one agent can have several
 triggers (e.g. different repos) each configured independently. Always supply
@@ -529,7 +529,7 @@ copy the webhook URL. The URL is **not** shown in the Builder.
 `tool:list_presets` to find it, then `tool:update_preset` (rename / pause-resume via
 `is_active` / reconfigure) or `tool:delete_preset`. Webhook triggers fire
 automatically on their event and **can't** be run on demand;
-`run_agent(preset_id=…)` runs only **non-webhook** presets (and `save_as_preset`
+`tool:run_agent(preset_id=…)` runs only **non-webhook** presets (and `save_as_preset`
 saves a run as one). See each tool's description for arguments.
 
 ### Building Trigger Agents
@@ -577,11 +577,11 @@ scheduled agent**. Only split when some runs would otherwise do nothing.
 1. Build and save the **action agent** first, visibly (`tool:create_agent`); it
    takes a single event as input. Reuse an existing agent if one fits.
 2. Read its `graph_id`, `graph_version`, `input_schema`, and `output_schema`
-   via `find_library_agent` to wire the `AgentExecutorBlock`.
+   via `tool:find_library_agent` to wire the `AgentExecutorBlock`.
 3. Build the **trigger agent** with the pattern above; set its
    `AgentExecutorBlock` `graph_id` (in `input_default`) to the action agent's
    `graph_id`, and save with `is_hidden=true`.
-4. Schedule it on a cron interval (e.g. `*/15 * * * *`) via `run_agent` with
+4. Schedule it on a cron interval (e.g. `*/15 * * * *`) via `tool:run_agent` with
    `schedule_name` and `cron`.
 
 The parent → trigger link is **derived from graph contents**: any hidden
@@ -595,6 +595,6 @@ check it before adding or deleting one. For `kind="webhook"` triggers it also
 returns the `webhook_url` — give that to the user verbatim if they need to
 (re)configure their external service. `tool:list_schedules` (optionally filtered by
 `graph_id`) and `tool:delete_schedule` manage schedules — change a cron by deleting
-and re-creating via `run_agent`. **Note**: editing a trigger agent makes a new
+and re-creating via `tool:run_agent`. **Note**: editing a trigger agent makes a new
 version, but the old schedule keeps running the old one — delete and re-create
 the schedule after editing.
