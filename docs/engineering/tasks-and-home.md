@@ -681,7 +681,12 @@ the Tasks section of `docs/engineering/tracking-plan.md`; names are in
   given: Home sends `surface: home`; the chat sends `chat`, or `email` when
   that chat was opened from the task email in the same tab (the page keeps
   this in session storage); the API and chat bots read `other`. One event
-  per task per request, keyed by its cards and answers. A question counts as
+  per task per request, counting only the cards that request answered: a
+  card another surface had already answered the same way (a stale tab, a
+  retry, two answers at once) was counted there, so the event never counts
+  it twice or credits it to the wrong place
+  (`process_all_reviews_for_execution` reports those cards in
+  `answered_elsewhere`). A question counts as
   answered when the person writes back in its chat (level 1 logs it). A
   next step taken up says where too.
 - **The email.** `expert_task_email_sent` once the email has really gone,

@@ -5,11 +5,13 @@ bot).
 
 One event per task per request: the cards of one task answered together are
 one answer (``decision`` approved, declined or mixed, with the counts). The
-same request again (a retry) has the same cards and decisions, so the same
-dedup key. An answer that lost to another surface raises before this runs,
-and a card no task holds sends nothing. Nothing is read with no PostHog key,
-and no task is read for an account in no tasks group. Never raises; cut off
-after a second.
+review service passes only the cards the request itself answered: a card
+another surface had already answered the same way (a stale tab, a retry of a
+stored answer, two answers racing) was counted where it was answered, and an
+answer that disagrees with a stored one raises before this runs. So a plain
+retry of an answer already stored sends nothing, and a card no task holds
+sends nothing. Nothing is read with no PostHog key, and no task is read for
+an account in no tasks group. Never raises; cut off after a second.
 """
 
 import asyncio

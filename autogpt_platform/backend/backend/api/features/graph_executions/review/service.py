@@ -126,6 +126,7 @@ async def process_reviews(
 
     # An auto-approved review takes the original data: approving future runs of
     # a block is not the place to also edit this one's payload.
+    answered_elsewhere: set[str] = set()
     updated_reviews = await process_all_reviews_for_execution(
         user_id=user_id,
         review_decisions={
@@ -136,12 +137,20 @@ async def process_reviews(
             )
             for review in reviews
         },
+        answered_elsewhere=answered_elsewhere,
     )
+    # Only the cards this request answered: one another surface answered
+    # first (a stale tab, a retry, a race) was counted where it was answered.
     await track_review_answers(
         user_id,
         surface=surface,
         payloads={key: review.payload for key, review in reviews_map.items()},
-        approved={review.node_exec_id: review.approved for review in reviews},
+        approved={
+            review.node_exec_id: review.approved
+            for review in reviews
+            if reviews_map[review.node_exec_id].status == ReviewStatus.WAITING
+            and review.node_exec_id not in answered_elsewhere
+        },
     )
 
     failed = await _record_auto_approvals(
