@@ -173,14 +173,20 @@ async def test_a_recovery_run_is_still_the_blocks_turn():
         patch("backend.copilot.executor.utils.schedule_turn", enqueue),
     ):
         await _enqueue_for_recovery(
-            "sess-1", "user-1", "do the thing", dry_run=False, permissions=None
+            "sess-1",
+            "user-1",
+            "do the thing",
+            dry_run=False,
+            permissions=None,
+            organization_id="run-org",
+            team_id="run-team",
         )
 
     enqueue.assert_awaited_once()
     assert enqueue.await_args.kwargs["tool_name"] == "autopilot_block"
-    # Billed to the same wallet: the organization's in an organization's run.
+    # Charged where the run is, not where the chat's row says.
     kwargs = enqueue.await_args.kwargs
-    assert (kwargs["organization_id"], kwargs["team_id"]) == ("org-1", "team-1")
+    assert (kwargs["organization_id"], kwargs["team_id"]) == ("run-org", "run-team")
 
 
 @pytest.mark.asyncio

@@ -1356,7 +1356,71 @@ async def test_expert_turn_waits_for_hire_setup(
 
 @pytest.mark.asyncio
 async def test_autopilot_session_skips_expert_tenancy_normalization() -> None:
-    published = _TrackedStream(events=[])
+    session = _autopilot_session()
+    expert_store = MagicMock()
+    expert_store.check_private_expert = AsyncMock()
+    expert_store.expert_setup_status = AsyncMock()
+    upsert = AsyncMock()
+    orgs_store = _orgs_reads(member=True)
+
+    driver_kwargs = await _driver_kwargs_for_turn(
+        session,
+        expert_store=expert_store,
+        upsert=upsert,
+        orgs_store=orgs_store,
+    )
+
+    assert (session.organization_id, session.team_id) == (
+        "session-org",
+        "session-team",
+    )
+    assert session.credentials == {"github": {"id": "autopilot-credential"}}
+    expert_store.check_private_expert.assert_not_awaited()
+    expert_store.expert_setup_status.assert_not_awaited()
+    upsert.assert_not_awaited()
+    assert driver_kwargs["session"] is session
+    assert driver_kwargs["organization_id"] == "entry-org"
+    assert driver_kwargs["team_id"] == "entry-team"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_acts_in_the_default_org_once_its_owner_leaves_the_chats() -> None:
+    """A chat keeps its organization, and a turn in it follows the owner's
+    current membership: the row is the anchor only while they still belong."""
+    session = _autopilot_session()
+    expert_store = MagicMock()
+    expert_store.check_private_expert = AsyncMock()
+    upsert = AsyncMock()
+    orgs_store = _orgs_reads(member=False)
+
+    driver_kwargs = await _driver_kwargs_for_turn(
+        session,
+        expert_store=expert_store,
+        upsert=upsert,
+        orgs_store=orgs_store,
+    )
+
+    turn_session = driver_kwargs["session"]
+    assert (turn_session.organization_id, turn_session.team_id) == (
+        "personal-org",
+        None,
+    )
+    # The two channels are deliberately separate: the row moves, the entry
+    # keeps the pair it was queued with, which is what the charge reads.
+    assert driver_kwargs["organization_id"] == "entry-org"
+    orgs_store.is_active_member.assert_awaited_once_with(
+        "user-1", "session-org", "session-team"
+    )
+    # The stored row is left where it is: moving the chat out of the
+    # organization's own listings is not this check's to decide.
+    assert (session.organization_id, session.team_id) == (
+        "session-org",
+        "session-team",
+    )
+    upsert.assert_not_awaited()
+
+
+def _autopilot_session() -> ChatSession:
     session = ChatSession.new(
         "user-1",
         dry_run=False,
@@ -1365,15 +1429,29 @@ async def test_autopilot_session_skips_expert_tenancy_normalization() -> None:
     )
     session.session_id = "sess-1"
     session.credentials = {"github": {"id": "autopilot-credential"}}
-    expert_store = MagicMock()
-    expert_store.check_private_expert = AsyncMock()
-    expert_store.expert_setup_status = AsyncMock()
-    upsert = AsyncMock()
+    return session
+
+
+def _orgs_reads(*, member: bool) -> MagicMock:
+    store = MagicMock()
+    store.is_active_member = AsyncMock(return_value=member)
+    store.resolve_default_tenancy = AsyncMock(return_value=("personal-org", None))
+    return store
+
+
+async def _driver_kwargs_for_turn(
+    session: ChatSession,
+    *,
+    expert_store: MagicMock,
+    upsert: AsyncMock,
+    orgs_store: MagicMock,
+) -> dict:
+    """Run one turn through ``_execute_async`` and return the kwargs the engine
+    driver was handed, so a test reads what the turn actually ran under."""
     stream_fn = MagicMock(return_value=MagicMock())
     entry = _make_entry().model_copy(
         update={"organization_id": "entry-org", "team_id": "entry-team"}
     )
-
     with (
         patch(
             "backend.copilot.executor.processor.ChatConfig",
@@ -1385,7 +1463,7 @@ async def test_autopilot_session_skips_expert_tenancy_normalization() -> None:
         ),
         patch(
             "backend.copilot.executor.processor.stream_registry.stream_and_publish",
-            return_value=published,
+            return_value=_TrackedStream(events=[]),
         ),
         patch(
             "backend.copilot.executor.processor.stream_registry.publish_chunk",
@@ -1403,6 +1481,7 @@ async def test_autopilot_session_skips_expert_tenancy_normalization() -> None:
             "backend.copilot.model.get_chat_session",
             new=AsyncMock(return_value=session),
         ),
+        patch("backend.copilot.model.orgs_db", return_value=orgs_store),
         _expert_reads(expert_store),
         patch("backend.copilot.model.upsert_chat_session", new=upsert),
     ):
@@ -1412,18 +1491,7 @@ async def test_autopilot_session_skips_expert_tenancy_normalization() -> None:
             MagicMock(),
             _make_log(),
         )
-
-    assert (session.organization_id, session.team_id) == (
-        "session-org",
-        "session-team",
-    )
-    assert session.credentials == {"github": {"id": "autopilot-credential"}}
-    expert_store.check_private_expert.assert_not_awaited()
-    expert_store.expert_setup_status.assert_not_awaited()
-    upsert.assert_not_awaited()
-    assert stream_fn.call_args.kwargs["session"] is session
-    assert stream_fn.call_args.kwargs["organization_id"] == "entry-org"
-    assert stream_fn.call_args.kwargs["team_id"] == "entry-team"
+    return stream_fn.call_args.kwargs
 
 
 @pytest.mark.asyncio
