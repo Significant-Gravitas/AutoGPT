@@ -14,9 +14,9 @@ export function WindowsApp({ deployment, download }: Props) {
   if (!download) {
     return (
       <Text variant="body-sm" tone="body">
-        The newest AutoGPT release has no Windows app to download yet. A
-        release&apos;s downloads arrive a few minutes after it is published, and
-        this card looks again by itself.
+        The newest AutoGPT release has no Windows app to download yet. This card
+        looks again by itself and shows the download when a release has it.
+        Until then, see <ControlName>Other ways to install</ControlName> below.
       </Text>
     );
   }

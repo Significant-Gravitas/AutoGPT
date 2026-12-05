@@ -1,6 +1,7 @@
 import { Text } from "@/components/atoms/Text/Text";
 import type { ComputerSystem, LocalExecutorDeployment } from "../../helpers";
 import { InstallCommand } from "../InstallCommand/InstallCommand";
+import { MacSetup } from "../MacSetup/MacSetup";
 import { WindowsApp } from "../WindowsApp/WindowsApp";
 
 interface Props {
@@ -35,7 +36,17 @@ export function ComputerSetup({
   }
 
   if (system === "windows") {
-    return <WindowsApp deployment={deployment} download={windowsAppDownload} />;
+    // The look a minute later puts the download where the sentence was, with
+    // no click: a screen reader is told.
+    return (
+      <div aria-live="polite">
+        <WindowsApp deployment={deployment} download={windowsAppDownload} />
+      </div>
+    );
+  }
+
+  if (system === "macos") {
+    return <MacSetup command={deployment.installCommands.unix} />;
   }
 
   return <InstallCommand command={deployment.installCommands.unix} />;
