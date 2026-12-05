@@ -5,17 +5,23 @@ setup_test_user, and setup_admin_user are defined in the parent conftest.py
 (backend/conftest.py) and are available here automatically.
 """
 
-from types import SimpleNamespace
+import asyncio
+import pickle
+import uuid
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from prisma.enums import SubscriptionTier
 from pytest_snapshot.plugin import Snapshot
 
+from backend.api.features import oauth_client_metadata, oauth_registration
+from backend.api.utils.rate_limit import RateLimiter
 from backend.copilot.rate_limit import is_user_paywalled as _REAL_IS_USER_PAYWALLED
 from backend.data.pro_activation import UsageActivationState
 from backend.data.user import is_user_account_closed as _REAL_IS_USER_ACCOUNT_CLOSED
 from backend.data.user import is_user_banned as _REAL_IS_USER_BANNED
 from backend.data.user import is_user_refused as _REAL_IS_USER_REFUSED
+from backend.executor import direct_block_execution, direct_block_run_parent
 
 # Every module that imports the check by name.
 _PAYWALL_CHECK_SITES = (
@@ -40,6 +46,57 @@ _REFUSAL_CHECK_SITES = (
 )
 # A WebSocket's per-message check reads the ban, then the closure.
 _CLOSURE_CHECK_SITES = ("backend.api.ws_api.is_user_account_closed",)
+
+
+@pytest.fixture
+def blocks_run_in_process(monkeypatch):
+    """Direct block runs run on the test's own loop, so a route test can see what
+    its stub block was called with; what they are given and return still crosses
+    the boundary a run's process does. Runs in their own process are tested in
+    ``executor/direct_block_execution_test.py``."""
+    monkeypatch.setattr(direct_block_execution, "_run_parent", _RunsInProcess())
+
+
+class _RunsInProcess:
+    def running(self) -> bool:
+        return True
+
+    async def run(self, block, input_data, execute_kwargs, timeout):
+        input_data, execute_kwargs = pickle.loads(
+            pickle.dumps((input_data, execute_kwargs))
+        )
+        async with asyncio.timeout(timeout):
+            outputs = await direct_block_run_parent._collect(
+                block.execute(input_data, **execute_kwargs)
+            )
+        return direct_block_run_parent.encode_outputs(outputs)
+
+
+@pytest.fixture
+def fresh_registration_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OAuth client registrations count per address for an hour; limits of the
+    test's own keep reruns from reaching the cap."""
+    _fresh_limiters(monkeypatch, oauth_registration, "_per_ip_limiter")
+
+
+@pytest.fixture
+def fresh_metadata_document_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """New metadata-document clients count per user for an hour, likewise."""
+    _fresh_limiters(monkeypatch, oauth_client_metadata, "_per_user_limiter")
+
+
+def _fresh_limiters(
+    monkeypatch: pytest.MonkeyPatch, module: ModuleType, per_caller: str
+) -> None:
+    run = uuid.uuid4().hex
+    for name in (per_caller, "_overall_limiter"):
+        limiter: RateLimiter = getattr(module, name)
+        fresh = RateLimiter(
+            f"{limiter.name}:test:{run}",
+            max_requests=limiter.max_requests,
+            window_seconds=limiter.window_seconds,
+        )
+        monkeypatch.setattr(module, name, fresh)
 
 
 @pytest.fixture

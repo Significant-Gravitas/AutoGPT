@@ -1,6 +1,13 @@
+import random
+import unicodedata
+
 import pytest
 
-from backend.util.filename import MAX_FILENAME_BYTES, sanitize_filename
+from backend.util.filename import (
+    MAX_FILENAME_BYTES,
+    MAX_FILENAME_LENGTH,
+    sanitize_filename,
+)
 
 
 class TestSanitizeFilenameByteLimit:
@@ -66,3 +73,39 @@ class TestSanitizeFilenameByteLimit:
     )
     def test_short_names_are_unchanged(self, filename: str):
         assert sanitize_filename(filename) == filename
+
+
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("a\x00b.txt", "a_b.txt"),
+        ("a\x0fb\x7f.txt", "a_b_.txt"),
+        ("\udc80.txt", "_.txt"),
+        ("ok\ud800name.md", "ok_name.md"),
+        ("a\x80b\x9f.txt", "a_b_.txt"),
+    ],
+)
+def test_unsafe_code_points_are_replaced(filename: str, expected: str):
+    assert sanitize_filename(filename) == expected
+
+
+def test_generated_filenames_are_safe():
+    rng = random.Random(42)
+    ranges = [
+        (0, 31),
+        (0x7F, 0x9F),
+        (0xD800, 0xDFFF),
+        (0, 0x10FFFF),
+    ]
+    for _ in range(300):
+        alphabet = list("a./\\夜🌙") + [chr(rng.randint(lo, hi)) for lo, hi in ranges]
+        filename = "".join(
+            rng.choices(alphabet, k=rng.randint(0, 2 * MAX_FILENAME_LENGTH))
+        )
+        result = sanitize_filename(filename)
+
+        assert result not in {"", ".", ".."}
+        assert "/" not in result and "\\" not in result
+        assert all(unicodedata.category(char) != "Cc" for char in result)
+        assert len(result) <= MAX_FILENAME_LENGTH
+        assert len(result.encode("utf-8")) <= MAX_FILENAME_BYTES

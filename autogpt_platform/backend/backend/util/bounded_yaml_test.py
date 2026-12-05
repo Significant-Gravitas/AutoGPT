@@ -154,3 +154,9 @@ def test_a_document_within_the_node_budget_parses(allow_anchors: bool) -> None:
 def test_invalid_yaml_raises_a_yaml_error() -> None:
     with pytest.raises(yaml.YAMLError):
         _load("key: [unclosed")
+
+
+def test_malformed_yaml_scalar_raises_yaml_error(malformed_yaml_scalar: str) -> None:
+    with pytest.raises(yaml.YAMLError, match="Test YAML") as exc:
+        _load(malformed_yaml_scalar)
+    assert exc.value.__cause__ is not None

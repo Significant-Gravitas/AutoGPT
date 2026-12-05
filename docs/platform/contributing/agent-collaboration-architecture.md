@@ -1,3 +1,10 @@
+---
+description: Agents that AutoPilot spawns never get more tools than their parent, and each request is capped at 3 hops deep, 8 agents and one shared spend ceiling.
+layout:
+  description:
+    visible: false
+---
+
 # Agent collaboration architecture
 
 When AutoPilot works on a request, it can hand part of the job to another
