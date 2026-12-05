@@ -25,6 +25,18 @@ from .scripts import (
 # costs when no script names it.
 SIDE_CALL_USAGE = Usage(input_tokens=200, output_tokens=10)
 
+# The Claude Agent SDK's command-line agent appends this to the last user
+# message when it compacts the conversation. Its request offers the turn's
+# tools, so without a look at it the request would be planned as a turn.
+COMPACTION_INSTRUCTION = (
+    "Your task is to create a detailed summary of the conversation so far"
+)
+DEFAULT_COMPACTION_SUMMARY = (
+    "The user asked for the work in this chat; it carries on from the step in "
+    "progress."
+)
+COMPACTION_USAGE = Usage(input_tokens=3000, output_tokens=80)
+
 
 @dataclass(frozen=True)
 class ToolResult:
@@ -111,7 +123,7 @@ class Reply:
 
 @dataclass(frozen=True)
 class Plan:
-    kind: str  # "turn" or "side_call"
+    kind: str  # "turn", "side_call" or "compaction"
     reply: Reply
     marker: Marker | None = None
     turn_index: int | None = None
@@ -135,13 +147,15 @@ def plan(conversation: Conversation, scripts_dir: Path) -> Plan:
 def _plan(conversation: Conversation, scripts_dir: Path) -> Plan:
     """The reply for this request, or ScriptError when the script can't give one.
 
-    A request offering no tools is a side call the platform makes around a
-    turn (a session title, say): it gets the script's title, or a fixed
-    answer. A request offering tools is a model turn and must belong to a
-    script.
+    The agent's request to compact the conversation gets a summary. A request
+    offering no tools is a side call the platform makes around a turn (a
+    session title, say): it gets the script's title, or a fixed answer. A
+    request offering tools is a model turn and must belong to a script.
     """
     marker = conversation.marker()
     script = load_script(scripts_dir, marker.script) if marker else None
+    if COMPACTION_INSTRUCTION in conversation.latest_user_text:
+        return _compaction(script, marker)
     if not conversation.offered_tools:
         title = script.title if script else "Scripted reply"
         return Plan(
@@ -177,6 +191,32 @@ def _plan(conversation: Conversation, scripts_dir: Path) -> Plan:
         turn_count=len(script.turns),
         reply=_reply(script, index, turn, conversation),
         checks=_checks(turn, conversation),
+    )
+
+
+def _compaction(script: Script | None, marker: Marker | None) -> Plan:
+    """The summary the agent keeps in place of the conversation. It ends with
+    the run's marker, so the request after it finds the script and counts the
+    script's turns from the summary, where the run left off."""
+    if script is None or marker is None:
+        raise ScriptError(
+            "the platform asked to compact a conversation with no "
+            "[[script:<name>]] marker, so the summary could carry none and the "
+            "next request would have no script. Put the marker in the first message."
+        )
+    summary = script.compaction_summary or DEFAULT_COMPACTION_SUMMARY
+    return Plan(
+        kind="compaction",
+        marker=marker,
+        reply=Reply(
+            text=(
+                "<analysis>Compacted for the journey.</analysis>\n"
+                f"<summary>{summary}\n{marker.text()}</summary>"
+            ),
+            tool_calls=(),
+            usage=COMPACTION_USAGE,
+            delay_ms=0,
+        ),
     )
 
 
@@ -276,8 +316,8 @@ def _offered_name(
 
 def _checks(turn: Turn, conversation: Conversation) -> tuple[Check, ...]:
     checks = [_check(e, conversation.tool_results) for e in turn.expect_tool_results]
+    said = conversation.latest_user_text
     if turn.expect_user_text is not None:
-        said = conversation.latest_user_text
         checks.append(
             Check(
                 "user message",
@@ -289,7 +329,67 @@ def _checks(turn: Turn, conversation: Conversation) -> tuple[Check, ...]:
                 ),
             )
         )
+    offered = conversation.offered_tools
+    if turn.expect_tools_offered:
+        missing = [n for n in turn.expect_tools_offered if not _is_offered(n, offered)]
+        checks.append(
+            Check(
+                "tools offered",
+                not missing,
+                (
+                    "all offered"
+                    if not missing
+                    else f"not offered: {missing}; offered: "
+                    f"{sorted(bare_name(t) for t in offered)}"
+                ),
+            )
+        )
+    if turn.expect_tools_not_offered:
+        present = [n for n in turn.expect_tools_not_offered if _is_offered(n, offered)]
+        checks.append(
+            Check(
+                "tools not offered",
+                not present,
+                "none offered" if not present else f"offered: {present}",
+            )
+        )
+    system = conversation.system_text
+    if turn.expect_system_text is not None:
+        found = turn.expect_system_text in system
+        checks.append(
+            Check(
+                "system prompt",
+                found,
+                (
+                    "matched"
+                    if found
+                    else f"no {turn.expect_system_text!r} in the system prompt"
+                ),
+            )
+        )
+    if turn.expect_system_text_absent is not None:
+        checks.append(
+            _absent("system prompt without", turn.expect_system_text_absent, system)
+        )
+    if turn.expect_user_text_absent is not None:
+        checks.append(
+            _absent("user message without", turn.expect_user_text_absent, said)
+        )
     return tuple(checks)
+
+
+def _absent(what: str, text: str, where: str) -> Check:
+    """A check that *text* is not in *where*, quoting it where it is."""
+    at = where.find(text)
+    if at < 0:
+        return Check(what, True, "absent")
+    quoted = where[max(0, at - 100) : at + len(text) + 100]
+    return Check(what, False, f"found {text!r} in: {quoted!r}")
+
+
+def _is_offered(name: str, offered: tuple[str, ...]) -> bool:
+    """Whether the request offers *name*, as ``_offered_name`` finds it."""
+    return any(t == name or t.endswith(f"__{name}") for t in offered)
 
 
 def _check(expectation: Expectation, results: tuple[ToolResult, ...]) -> Check:
