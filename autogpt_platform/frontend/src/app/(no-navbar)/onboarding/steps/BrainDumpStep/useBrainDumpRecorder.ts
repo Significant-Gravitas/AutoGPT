@@ -92,7 +92,7 @@ export function useBrainDumpRecorder({ promptSet }: Args = {}) {
   // the queue was empty.
   const pendingWritesRef = useRef<Promise<void>[]>([]);
 
-  const queue = useUploadQueue();
+  const queue = useUploadQueue(userID);
 
   const unmountedRef = useRef(false);
   useEffect(() => {
