@@ -22,6 +22,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+from pydantic import ValidationError
 
 from backend.api.features.experts.models import ExpertRoutine
 from backend.api.features.onboarding_dump.storage import RECORDING_PURGE_INTERVAL
@@ -3748,3 +3749,14 @@ def test_ottos_task_email_pass_runs_on_its_configured_interval(monkeypatch):
         call.kwargs["jobstore"]
         == scheduler_module.Jobstores.BATCHED_NOTIFICATIONS.value
     )
+
+
+@pytest.mark.parametrize("seconds, allowed", [(5, True), (4, False)])
+def test_a_test_stack_may_look_for_task_email_every_five_seconds(seconds, allowed):
+    """The journeys stack looks every 5 s, so a journey waits seconds for its
+    email rather than the five minutes production waits."""
+    if allowed:
+        assert Config(task_email_check_interval_secs=seconds)
+    else:
+        with pytest.raises(ValidationError):
+            Config(task_email_check_interval_secs=seconds)

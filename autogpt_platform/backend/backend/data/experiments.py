@@ -94,6 +94,18 @@ async def get_experiment_assignment(
     return None if stored is None else ExperimentAssignment.from_db(stored)
 
 
+async def get_stored_arm(user_id: str, experiment_key: str) -> str | None:
+    """The user's stored arm of any experiment key, or None. Never enrols them.
+    Reads arms that belong to no ``Experiment``, such as the arm a test account
+    turns a flag on with (``util/feature_flag/account_arms.py``)."""
+    stored = await prisma.models.ExperimentAssignment.prisma().find_unique(
+        where={
+            "userId_experimentKey": {"userId": user_id, "experimentKey": experiment_key}
+        }
+    )
+    return None if stored is None else stored.variant
+
+
 async def record_assignment(
     user_id: str,
     experiment_key: str,

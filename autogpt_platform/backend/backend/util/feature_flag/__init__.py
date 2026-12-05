@@ -15,7 +15,7 @@ from typing_extensions import ParamSpec
 from backend.util.cache import cached
 from backend.util.settings import AppEnvironment, Settings
 
-from . import posthog
+from . import account_arms, posthog
 
 logger = logging.getLogger(__name__)
 
@@ -384,7 +384,8 @@ def evaluate_flags_in_memory(flag_keys: list[str], key: str) -> dict[str, Any]:
 def flags_configured() -> bool:
     """Whether PostHog has the key a flag read needs. Without it no flag is
     on for anyone and nobody is in a test group; only an environment
-    override turns a flag on."""
+    override turns a flag on, or a test account's own arm for a flag the
+    stack lists in ``TEST_ACCOUNT_FLAGS`` (``account_arms``)."""
     return posthog.is_configured()
 
 
@@ -688,6 +689,10 @@ async def _evaluate_boolean_flag(
     if override is not None:
         logger.debug(f"Feature flag {flag_key} overridden by env: {override}")
         return override, True
+
+    # A test stack with no PostHog: this account turned the flag on for itself.
+    if await account_arms.turned_on_by_arm(flag_key, user_id):
+        return True, True
 
     result, evaluated = await _evaluate_flag_value(flag_key, user_id, default)
 

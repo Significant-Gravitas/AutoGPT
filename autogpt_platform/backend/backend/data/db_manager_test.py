@@ -117,6 +117,9 @@ def test_experiment_assignment_read_is_registered() -> None:
     assert hasattr(DatabaseManagerAsyncClient, "get_experiment_assignment")
     assert hasattr(DatabaseManager, "assign")
     assert hasattr(DatabaseManagerAsyncClient, "assign")
+    # A test account's arm for a flag (``util/feature_flag/account_arms.py``).
+    assert hasattr(DatabaseManager, "get_stored_arm")
+    assert hasattr(DatabaseManagerAsyncClient, "get_stored_arm")
 
 
 _EXPERT_TASK_METHODS = (
