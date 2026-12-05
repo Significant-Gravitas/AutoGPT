@@ -17,37 +17,6 @@ poetry run autogpt run --debug     # on Linux / macOS
 docker compose run --rm auto-gpt run --debug    # in Docker
 ```
 
-## Inspect and share logs
+## Share your logs
 
-You can inspect and share logs via [e2b](https://e2b.dev).
-![E2b logs dashboard](../.gitbook/assets/e2b-dashboard.png)
-
-1. Go to autogpt.e2b.dev and sign in.
-2. You'll see logs from other members of the AutoGPT team that you can inspect.
-3. Or you upload your own logs. Click on the "Upload log folder" button and select the debug logs dir that you generated. Wait a 1-2 seconds and the page reloads.
-4. You can share logs via sharing the URL in your browser.
-![E2b log URL](../.gitbook/assets/e2b-log-url.png)
-
-### Add tags to logs
-
-You can add custom tags to logs for other members of your team. This is useful if you want to indicate that the agent is for example having issues with challenges.
-
-E2b offers 3 types of severity:
-
-- Success
-- Warning
-- Error
-
-You can name your tag any way you want.
-
-#### How to add a tag
-
-1. Click on the "plus" button on the left from the logs folder name.
-
-    ![E2b tag button](../.gitbook/assets/e2b-tag-button.png)
-
-1. Type the name of a new tag.
-
-1. Select the severity.
-
-    ![E2b new tag](../.gitbook/assets/e2b-new-tag.png)
+Attach the log files from `classic/forge/logs` to your [GitHub issue](https://github.com/Significant-Gravitas/AutoGPT/issues), or share them when you ask for help in the [Discord](https://discord.com/invite/autogpt). Check them for API keys and personal data first.
