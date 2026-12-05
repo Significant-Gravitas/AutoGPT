@@ -29,10 +29,11 @@ from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.settings import Settings
 
+from .cadences import job_cadence, routine_cadences
 from .feed import compose_home_feed, to_ideas
 from .models import HomeFeed, HomeIdea, TaskDetail, TaskExpert, TaskView
 from .receipt import ReceiptReads, compose_receipt, read_receipt
-from .views import TaskCadence, ViewInputs, task_detail, task_view
+from .views import ViewInputs, task_detail, task_view
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -166,6 +167,17 @@ async def load_inputs(
     reviews, jobs = await asyncio.gather(
         _waiting_reviews(user_id, review_ids), _turn_jobs(user_id, scheduled, links)
     )
+    # With the scheduler unread, a routine's own row still says how often it
+    # runs; its next run is the scheduler's alone.
+    cadences = (
+        await routine_cadences(user_id, scheduled, links)
+        if jobs is None
+        else {
+            task_id: cadence
+            for task_id, task_jobs in jobs.items()
+            if (cadence := job_cadence(task_jobs)) is not None
+        }
+    )
     return ViewInputs(
         links=links,
         chats=chats,
@@ -173,14 +185,10 @@ async def load_inputs(
         experts=experts,
         next_runs={
             task_id: run
-            for task_id, task_jobs in jobs.items()
+            for task_id, task_jobs in (jobs or {}).items()
             if (run := _next_run(task_jobs)) is not None
         },
-        cadences={
-            task_id: cadence
-            for task_id, task_jobs in jobs.items()
-            if (cadence := _cadence(task_jobs)) is not None
-        },
+        cadences=cadences,
     )
 
 
@@ -229,9 +237,10 @@ async def _turn_jobs(
     user_id: str,
     scheduled: Sequence[ExpertTask],
     links: dict[str, list[ExpertTaskLink]],
-) -> dict[str, list[CopilotTurnJobInfo]]:
+) -> dict[str, list[CopilotTurnJobInfo]] | None:
     """Each scheduled task's jobs: those of its routine or follow-up. Asks
-    the scheduler only when a task is scheduled."""
+    the scheduler only when a task is scheduled; None when it cannot be
+    read."""
     if not scheduled:
         return {}
     try:
@@ -241,7 +250,7 @@ async def _turn_jobs(
         )
     except Exception:
         logger.warning(f"Tasks could not load schedules for {user_id[:_LOG_ID_CHARS]}")
-        return {}
+        return None
     return {task.id: _jobs_of(links.get(task.id, []), jobs) for task in scheduled}
 
 
@@ -263,17 +272,6 @@ def _next_run(jobs: Sequence[CopilotTurnJobInfo]) -> datetime | None:
         run for job in jobs if (run := parse_datetime(job.next_run_time)) is not None
     ]
     return min(runs, default=None)
-
-
-def _cadence(jobs: Sequence[CopilotTurnJobInfo]) -> TaskCadence | None:
-    """The crons a task runs on, in the zone of its jobs. A one-off has none."""
-    repeating = [job for job in jobs if job.cron]
-    if not repeating:
-        return None
-    return TaskCadence(
-        crons=sorted({job.cron for job in repeating if job.cron}),
-        timezone=repeating[0].timezone,
-    )
 
 
 async def _ideas(user_id: str, experts: dict[str, TaskExpert]) -> list[HomeIdea]:

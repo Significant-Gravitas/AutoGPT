@@ -535,9 +535,13 @@ other day, Home is as it always is.
   The rows come with the counts, up to 50 of each: the newest finished
   first, and the scheduled ones in the order they were set up. Each
   scheduled row carries its crons and their time zone, read from the same
-  scheduler read that gives its next run. The counts go past the rows. Code:
-  `backend/api/features/tasks/receipt.py`, reads in
-  `backend/data/expert_task_reads.py`.
+  scheduler read that gives its next run. When the scheduler cannot be
+  read, a task set up as a routine takes its crons from the routine's own
+  row (switched on, read through its owner) in the person's time zone, the
+  one its jobs were made in; it then has no next run, and a follow-up,
+  which has no row of its own, has no cadence either. The counts go past
+  the rows. Code: `backend/api/features/tasks/receipt.py` and
+  `cadences.py`, reads in `backend/data/expert_task_reads.py`.
 - **Left out on purpose.** "Decisions you made": a question answered in the
   chat leaves no task record, so a count from approvals alone would be short.
   "Apps connected": a saved connection carries no time it was made, so none
@@ -552,7 +556,8 @@ other day, Home is as it always is.
   cancel flow live. Beside it, "What the team finished" (the newest eight,
   in the order they finished, each with its day) and "Runs on its own from
   now on" (the first eight, each with how often it runs, such as "Every
-  weekday at 9:00 AM"; its next run when the scheduler could not be read);
+  weekday at 9:00 AM"; with no cadence to read, its next run, else "Runs on
+  its own");
   each row opens the task's card in its chat. When there are more, "See all
   25 finished tasks" and "See all 12 always-on tasks" open the receipt's own
   lists ("Finished during your trial", "Always on"); past the 50 sent they

@@ -1,15 +1,25 @@
-"""Trials for the receipt's tests: one in memory, or one saved for a user.
+"""For the receipt's tests: trials (one in memory, or one saved for a user),
+tasks saved in a status, and the Home feed read as a user.
 
 The price is a made-up test price, read back from the offer like any other."""
 
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
-from prisma.models import SubscriptionTrial
+import httpx
+from prisma.enums import ExpertTaskStatus
+from prisma.models import ExpertTask, SubscriptionTrial
 from prisma.types import SubscriptionTrialCreateInput
 
+from backend.data import expert_tasks
+from backend.data.expert_task_fixtures import new_chat, task_draft
 from backend.data.subscription_trial import TrialState
 from backend.data.subscription_trial_config import AcceptedTrialOffer
 from backend.util.json import SafeJson
+
+ClientFor = Callable[[str], AbstractAsyncContextManager[httpx.AsyncClient]]
 
 TRIAL_DAYS = 7
 
@@ -79,3 +89,30 @@ async def save_trial(
         "cancelAtPeriodEnd": cancel_at_period_end,
     }
     return TrialState.from_db(await SubscriptionTrial.prisma().create(data=data))
+
+
+async def save_task(
+    user_id: str,
+    status: ExpertTaskStatus,
+    *,
+    expert_id: str | None = None,
+    title: str = "Plan the trip",
+    **fields: Any,
+) -> str:
+    """A task of *user_id*'s in *status*, in a chat of its own."""
+    chat = await new_chat(user_id, expert_id)
+    task = await expert_tasks.create_expert_task(
+        task_draft(user_id, chat, title=title, expert_id=expert_id)
+    )
+    await ExpertTask.prisma().update(
+        where={"id": task.id}, data={"status": status, **fields}
+    )
+    return task.id
+
+
+async def home_feed(client_for: ClientFor, user_id: str) -> dict:
+    """The Home feed as *user_id* reads it."""
+    async with client_for(user_id) as client:
+        response = await client.get("/api/tasks/home")
+    assert response.status_code == 200
+    return response.json()
