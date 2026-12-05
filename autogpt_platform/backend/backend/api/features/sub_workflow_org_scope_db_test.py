@@ -1,5 +1,5 @@
 """A sub-workflow runs only if it belongs to its parent run's organization, or is
-a marketplace workflow: end to end, a parent run started through the real route
+published in the marketplace: end to end, a parent run started through the real route
 in the user's work organization, then its sub-workflow node run by the real
 block with the context the executor hands it. Only the executor's queue and the
 wait on the sub-run's events are stubbed.
@@ -82,8 +82,21 @@ async def world() -> AsyncIterator[World]:
             # From before org tagging, or a web-app copy, which isn't tagged.
             "untagged workflow": await _workflow(user, None),
             "marketplace workflow": await _workflow(creator, orgs[1]),
+            "published personal workflow": await _workflow(user, personal),
+            "submitted personal workflow": await _workflow(user, personal),
         }
         await _publish(creator, subs["marketplace workflow"])
+        await _publish(user, subs["published personal workflow"])
+        # Readable from the library without being published: the grant counts a
+        # rejected submission, so this isolates it from the marketplace one.
+        await library_db.create_library_agent(
+            subs["submitted personal workflow"], user, organization_id=personal
+        )
+        await _publish(
+            user,
+            subs["submitted personal workflow"],
+            status=SubmissionStatus.REJECTED,
+        )
         parents = {}
         for kind, sub in subs.items():
             parent, _ = await library_db.create_graph_in_library(
@@ -158,6 +171,8 @@ def queue(mocker) -> AsyncMock:
         ("personal workflow", False),
         ("untagged workflow", True),
         ("marketplace workflow", True),
+        ("published personal workflow", True),
+        ("submitted personal workflow", False),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
@@ -240,16 +255,21 @@ def _sub_workflow_node(sub: graph_db.GraphModel) -> graph_db.Node:
     )
 
 
-async def _publish(user_id: str, graph: graph_db.GraphModel) -> None:
-    await prisma.profile.create(
-        data={
-            "userId": user_id,
-            "name": "Creator",
-            "username": f"creator-{uuid.uuid4().hex[:8]}",
-            "description": "",
-            "links": [],
-        }
-    )
+async def _publish(
+    user_id: str,
+    graph: graph_db.GraphModel,
+    status: SubmissionStatus = SubmissionStatus.APPROVED,
+) -> None:
+    if await prisma.profile.find_first(where={"userId": user_id}) is None:
+        await prisma.profile.create(
+            data={
+                "userId": user_id,
+                "name": "Creator",
+                "username": f"creator-{uuid.uuid4().hex[:8]}",
+                "description": "",
+                "links": [],
+            }
+        )
     listing = await prisma.storelisting.create(
         data={
             "slug": f"briefing-{uuid.uuid4().hex[:8]}",
@@ -268,6 +288,6 @@ async def _publish(user_id: str, graph: graph_db.GraphModel) -> None:
             "description": "",
             "imageUrls": [],
             "categories": [],
-            "submissionStatus": SubmissionStatus.APPROVED,
+            "submissionStatus": status,
         }
     )

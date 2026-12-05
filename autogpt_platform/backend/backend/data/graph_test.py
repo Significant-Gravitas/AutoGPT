@@ -2472,6 +2472,8 @@ async def test_admin_can_access_pending_v2_via_get_graph_as_admin() -> None:
 # | regular  | no    | yes         | none present                 | true         | ALLOW    | test_validate_graph_execution_permissions_marketplace_sub_graph_without_library_allowed
 # | regular  | no    | no          | none present                 | true         | DENY acc | test_validate_graph_execution_permissions_unpublished_sub_graph_without_library_denied
 # | regular  | no    | no          | wrong version only           | false        | DENY acc | test_validate_graph_execution_permissions_library_wrong_version_denied
+# An own sub-graph is also scoped to its parent run's organization: ownership and
+# the owner's own library entry grant only there, a marketplace listing regardless.
 
 
 @pytest.mark.asyncio
@@ -3007,6 +3009,44 @@ async def test_sub_graph_named_by_another_users_graph(
                 await _validate_sub_graph_run(user_id="runner")
 
 
+@pytest.mark.parametrize(
+    "published, in_library, refusal",
+    [
+        (True, False, None),
+        (False, True, "another of your organizations"),
+        (False, False, "another of your organizations"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_own_sub_graph_from_another_organization(
+    published: bool, in_library: bool, refusal: str | None
+) -> None:
+    """A marketplace listing runs the user's own out-of-org workflow; their own
+    library entry does not, because the read path scopes it to the org too."""
+    with (
+        patch("backend.data.graph.AgentGraph.prisma") as mock_ag_prisma,
+        patch("backend.data.graph.LibraryAgent.prisma") as mock_lib_prisma,
+        _parent_run_of_graph_owned_by("runner", org_id="run-org"),
+        patch(
+            "backend.data.graph.is_graph_published_in_marketplace",
+            new_callable=AsyncMock,
+            return_value=published,
+        ),
+    ):
+        mock_ag_prisma.return_value.find_unique = AsyncMock(
+            return_value=MagicMock(userId="runner", organizationId="other-org")
+        )
+        mock_lib_prisma.return_value.find_first = AsyncMock(
+            side_effect=[MagicMock() if in_library else None, MagicMock()]
+        )
+
+        if refusal is None:
+            await _validate_sub_graph_run(user_id="runner")
+        else:
+            with pytest.raises(GraphNotAccessibleError, match=refusal):
+                await _validate_sub_graph_run(user_id="runner")
+
+
 @pytest.mark.asyncio
 async def test_sub_graph_needs_a_parent_run_of_the_users_own() -> None:
     with (
@@ -3073,11 +3113,12 @@ async def _validate_sub_graph_run(user_id: str) -> None:
     )
 
 
-def _parent_run_of_graph_owned_by(owner_id: str | None):
-    """Patch the parent-run lookup to find a run of a graph *owner_id* owns, from
-    before organizations, or, with None, no run of the user's."""
+def _parent_run_of_graph_owned_by(owner_id: str | None, org_id: str | None = None):
+    """Patch the parent-run lookup to find a run of a graph *owner_id* owns, in
+    *org_id* or, by default, from before organizations; with None, no run of the
+    user's."""
     parent_run = (
-        MagicMock(AgentGraph=MagicMock(userId=owner_id), organizationId=None)
+        MagicMock(AgentGraph=MagicMock(userId=owner_id), organizationId=org_id)
         if owner_id
         else None
     )

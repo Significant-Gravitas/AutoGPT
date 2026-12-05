@@ -2560,7 +2560,8 @@ async def validate_graph_execution_permissions(
 
     A sub-agent named by a graph someone else owns must also be one that
     owner could use: see `_validate_sub_graph_of_other_owner()`. A sub-agent of
-    the user's own must be in the organization its parent run belongs to.
+    the user's own must be in the organization its parent run belongs to, unless
+    it is published in the marketplace, which no organization scopes.
 
     Args:
         graph_id: The ID of the graph to check
@@ -2606,14 +2607,21 @@ async def validate_graph_execution_permissions(
     parent_graph_owner_id, parent_run_org_id = parent_run_scope
 
     # Step 1: Check if user owns this graph
-    user_owns_graph = graph and graph.userId == user_id
+    owned_graph = graph if graph is not None and graph.userId == user_id else None
+    user_owns_graph = owned_graph is not None
+    # A sub-graph runs and bills in its parent run's organization, so ownership
+    # grants access only there.
+    owner_grants_access = owned_graph is not None and (
+        parent_run_org_id is None
+        or owned_graph.organizationId in (parent_run_org_id, None)
+    )
 
     # Step 2: Check if the exact graph version is readable from the library.
     version_readable_from_library = library_agent is not None
     # Owners may execute a new version while some live entry for the graph
     # remains; non-owners stay version-specific.
     owner_has_live_library_entry = version_readable_from_library or (
-        bool(user_owns_graph) and any_live_library_entry is not None
+        user_owns_graph and any_live_library_entry is not None
     )
 
     # Step 3: Apply permission logic
@@ -2623,10 +2631,17 @@ async def validate_graph_execution_permissions(
     # graph they are denied read of, because the graph -- and its run's
     # intermediate outputs -- would let them reconstruct a non-public graph.
     if not (
-        user_owns_graph
-        or version_readable_from_library
+        owner_grants_access
+        # The owner's own library entry is scoped the same way, because the read
+        # path scopes it too (`get_graph()`); a non-owner's stands on its own.
+        or (version_readable_from_library and not user_owns_graph)
         or await is_graph_published_in_marketplace(graph_id, graph_version)
     ):
+        if user_owns_graph:
+            raise GraphNotAccessibleError(
+                f"Workflow #{graph_id} is in another of your organizations, so a "
+                "workflow running in this one can't run it"
+            )
         raise GraphNotAccessibleError(
             f"You do not have access to workflow #{graph_id} v{graph_version}: "
             "it is not owned by you, not in your library as a submitted "
@@ -2640,18 +2655,6 @@ async def validate_graph_execution_permissions(
     if parent_graph_owner_id is not None and parent_graph_owner_id != user_id:
         await _validate_sub_graph_of_other_owner(
             user_id, parent_graph_owner_id, graph, graph_id, graph_version
-        )
-
-    # The sub-graph runs and bills in its parent run's org: `get_graph()`'s rule.
-    if (
-        graph is not None
-        and graph.userId == user_id
-        and parent_run_org_id is not None
-        and graph.organizationId not in (parent_run_org_id, None)
-    ):
-        raise GraphNotAccessibleError(
-            f"Workflow #{graph_id} is in another of your organizations, so a "
-            "workflow running in this one can't run it"
         )
 
     # Step 4: Check execution-specific permissions (raises generic NotAuthorizedError)
