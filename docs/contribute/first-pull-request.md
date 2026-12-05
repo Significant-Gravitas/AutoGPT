@@ -32,7 +32,15 @@ layout:
 
 ## Set up AutoGPT locally
 
-Follow [Manual Setup](https://agpt.co/docs/platform/self-hosting/getting-started#manual-setup) to build and run the platform from your clone, skipping its clone step. Then follow [Development](https://agpt.co/docs/platform/self-hosting/getting-started#development) to run the backend or frontend outside Docker while you work on it.
+1. Follow [Manual Setup](https://agpt.co/docs/platform/self-hosting/getting-started#manual-setup) to build and run the platform from your clone. Skip its clone step: you're already in `AutoGPT`, so run `cd autogpt_platform` where it says `cd AutoGPT/autogpt_platform`.
+2. Before you run the backend or frontend outside Docker, stop the containers Manual Setup started, from `autogpt_platform`. They hold the ports the local processes need.
+
+    ```shell
+    docker compose stop -t 60
+    ```
+
+    Use `stop`, not `down`: `down` deletes the containers, and with them RabbitMQ's queues and Redis's data.
+3. Follow [Development](https://agpt.co/docs/platform/self-hosting/getting-started#development) to run the backend or frontend outside Docker while you work on it. It starts the database and queues you still need.
 
 ## Make your change
 
