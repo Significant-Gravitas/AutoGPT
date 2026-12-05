@@ -1,14 +1,18 @@
 import sys
 from bisect import bisect_right
-from collections.abc import Callable
-from itertools import accumulate
+from collections.abc import Callable, Iterator
+from itertools import accumulate, chain
 from typing import Any
 
 LIST_MAX = 2**12
+# MAX_STORED_JSON_DEPTH in backend/executor/input_depth.py, which a test checks;
+# importing it here would pull the executor's database models into util.
+_MAX_DEPTH = 127
 # A list's "… (omitted N items)…" item: 19 characters plus N's digits, quotes and ", ".
 _LIST_MARKER_COST = 23
 
 DICT_OMISSION_MARKER = "… (omitted {count} keys)"
+DEPTH_MARKER = "… (nested too deeply)…"
 
 # ---------------------------------------------------------------------------
 #  String helpers
@@ -177,6 +181,7 @@ def truncate(value: Any, size_limit: int) -> Any:
     entries. If the remaining structure and omission markers still exceed
     the budget, return that minimum representation (keeping a dict intact
     when its marker would be at least as large).
+    Replace lists and dicts beyond 127 levels with a marker before size truncation.
     """
 
     if size_limit < 0:
@@ -185,6 +190,9 @@ def truncate(value: Any, size_limit: int) -> Any:
     # Fast path: plain strings don't need the limits search.
     if isinstance(value, str):
         return _truncate_string_middle(value, size_limit)
+
+    if _exceeds_depth_limit(value):
+        value = _cut_depth(value, _MAX_DEPTH)
 
     def measure(val):
         try:
@@ -202,6 +210,41 @@ def truncate(value: Any, size_limit: int) -> Any:
         return value
 
     return _truncate_to_fit(value, size_limit, measure)
+
+
+def _exceeds_depth_limit(value: Any) -> bool:
+    pending: list[Iterator[Any]] = [iter((value,))]
+    while pending:
+        for node in pending[-1]:
+            if isinstance(node, (list, dict)):
+                if len(pending) > _MAX_DEPTH:
+                    return True
+                if isinstance(node, dict):
+                    pending.append(iter(node.values()))
+                else:
+                    head, tail = _kept_bounds(len(node))
+                    pending.append(chain(node[:head], node[tail:]))
+                break
+        else:
+            pending.pop()
+    return False
+
+
+def _cut_depth(value: Any, remaining: int) -> Any:
+    if isinstance(value, (list, dict)) and remaining == 0:
+        return DEPTH_MARKER
+    if isinstance(value, list):
+        # Truncation keeps no item between head and tail, so those stay as they
+        # are, still counted by the omission marker.
+        head, tail = _kept_bounds(len(value))
+        return (
+            [_cut_depth(child, remaining - 1) for child in value[:head]]
+            + value[head:tail]
+            + [_cut_depth(child, remaining - 1) for child in value[tail:]]
+        )
+    if isinstance(value, dict):
+        return {key: _cut_depth(child, remaining - 1) for key, child in value.items()}
+    return value
 
 
 def _truncate_to_fit(
@@ -326,10 +369,20 @@ def _price(
 
 
 def _indices_ever_kept(n: int) -> range | list[int]:
-    if n <= LIST_MAX:
+    head, tail = _kept_bounds(n)
+    if head == tail:
         return range(n)
+    return [*range(head), *range(tail, n)]
+
+
+def _kept_bounds(n: int) -> tuple[int, int]:
+    """Where the items a list of *n* never keeps start and end: at any list
+    limit, truncation keeps items only from before the first and from the
+    second on."""
+    if n <= LIST_MAX:
+        return n, n
     half = LIST_MAX // 2
-    return [*range(half), *range(n - (LIST_MAX - half), n)]
+    return half, n - (LIST_MAX - half)
 
 
 def _repr_len(value: Any) -> int:
