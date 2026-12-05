@@ -29,7 +29,12 @@ from backend.data.credit import UserCredit
 from backend.data.onboarding import complete_onboarding_step, get_user_onboarding
 from backend.data.onboarding_steps import OnboardingStep
 from backend.data.subscription_checkout import SubscriptionCheckoutUnavailable
-from backend.data.user import forget_user_email_verification
+from backend.data.user import (
+    EMAIL_NOT_VERIFIED_DETAIL,
+    forget_user_email_verification,
+    get_user_email_verification,
+    require_verified_email,
+)
 from backend.util.exceptions import EmailNotVerifiedError, NotFoundError
 from backend.util.test import SpinTestServer
 
@@ -203,3 +208,128 @@ async def test_a_held_reward_arrives_when_the_address_is_proven(
     finally:
         app.dependency_overrides.clear()
         await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_address_we_may_not_mail_still_passes_the_money_gate(
+    server: SpinTestServer,
+):
+    """The gate asks ownership, not deliverability.
+
+    `User.emailVerified` is the mail flag: a hard bounce, a spam complaint and
+    an unsubscribe each clear it, nothing in the product sets it back, and the
+    verification link writes the auth identity instead. Reading it here would
+    refuse a refund of someone's own money for good.
+    """
+    user_id = await _account(identity_verified=True)
+    try:
+        await User.prisma().update(where={"id": user_id}, data={"emailVerified": False})
+        # The mail question says no, as it should: we stop mailing a bounced
+        # address. The money gate is a different question and says yes.
+        assert (await get_user_email_verification(user_id)) is False
+        await require_verified_email(user_id)
+        # And through a real gate: NotFoundError is the lookup past it.
+        with pytest.raises(NotFoundError):
+            await UserCredit().top_up_refund(user_id, "pi_absent", {})
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_sweep_pays_only_what_this_gate_held(server: SpinTestServer):
+    """A step completed before it carried a reward is not a held grant.
+
+    Such a row has the step in `completedSteps` and not in `rewardedFor`, the
+    same shape a hold leaves, so a sweep that compares those two lists pays
+    credit nobody earned under this rule to every account that signs in.
+    """
+    user_id = await _account(identity_verified=True)
+    credit_model, no_notifications = _granting_credit_model()
+    try:
+        await UserOnboarding.prisma().create(
+            data={
+                "userId": user_id,
+                "completedSteps": [str(REWARDED_STEP)],
+                "rewardedFor": [],
+                "heldRewards": [],
+            }
+        )
+        with credit_model, no_notifications:
+            await onboarding_module.grant_held_onboarding_rewards(user_id)
+
+        assert (await CreditTransaction.prisma().count(where={"userId": user_id})) == 0
+        onboarding = await get_user_onboarding(user_id)
+        assert onboarding.rewardedFor == []
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_held_reward_is_recorded_then_paid_once_and_cleared(
+    server: SpinTestServer,
+):
+    user_id = await _account(identity_verified=False)
+    credit_model, no_notifications = _granting_credit_model()
+    try:
+        # Mail refused throughout, since that is the state the gate's own
+        # question created: nothing in the pay path may consult it.
+        await User.prisma().update(where={"id": user_id}, data={"emailVerified": False})
+        with credit_model, no_notifications:
+            await complete_onboarding_step(user_id, REWARDED_STEP)
+            held = await get_user_onboarding(user_id)
+            assert held.heldRewards == [str(REWARDED_STEP)]
+            assert held.rewardedFor == []
+
+            await AuthUser.prisma().update(
+                where={"id": user_id}, data={"emailVerified": True}
+            )
+            forget_user_email_verification(user_id)
+            await onboarding_module.grant_held_onboarding_rewards(user_id)
+            # Cleared by the paying write, so a second sweep finds nothing.
+            await onboarding_module.grant_held_onboarding_rewards(user_id)
+
+        granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
+        assert [t.amount for t in granted] == [REWARD_AMOUNT]
+        paid = await get_user_onboarding(user_id)
+        assert paid.rewardedFor == [str(REWARDED_STEP)]
+        assert paid.heldRewards == []
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_payout_that_fails_stays_held(server: SpinTestServer):
+    """The hold is cleared by the write that pays, so a failed payout is owed
+    still and the next sign-in tries again."""
+    user_id = await _account(identity_verified=False)
+    credit_model, no_notifications = _granting_credit_model()
+    try:
+        with credit_model, no_notifications:
+            await complete_onboarding_step(user_id, REWARDED_STEP)
+            await AuthUser.prisma().update(
+                where={"id": user_id}, data={"emailVerified": True}
+            )
+            forget_user_email_verification(user_id)
+
+            refusing = AsyncMock(side_effect=RuntimeError("credit service down"))
+            with patch.object(UserCredit, "onboarding_reward", refusing):
+                with pytest.raises(RuntimeError):
+                    await onboarding_module.grant_held_onboarding_rewards(user_id)
+
+            still_owed = await get_user_onboarding(user_id)
+            assert still_owed.heldRewards == [str(REWARDED_STEP)]
+            assert still_owed.rewardedFor == []
+
+            await onboarding_module.grant_held_onboarding_rewards(user_id)
+
+        granted = await CreditTransaction.prisma().find_many(where={"userId": user_id})
+        assert [t.amount for t in granted] == [REWARD_AMOUNT]
+        assert (await get_user_onboarding(user_id)).heldRewards == []
+    finally:
+        await _cleanup(user_id)
+
+
+def test_the_refusal_sentence_is_the_one_the_frontend_matches():
+    """`frontend/src/lib/auth/verified-email.ts` recognises the 428 by this
+    exact sentence and offers a fresh link. Reword both or neither."""
+    assert EMAIL_NOT_VERIFIED_DETAIL == "Verify your email address to continue."

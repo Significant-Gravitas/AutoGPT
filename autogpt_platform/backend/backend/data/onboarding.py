@@ -30,7 +30,7 @@ from backend.data.onboarding_wizard import (
     OnboardingWizardProgress,
 )
 from backend.data.subscription_trial import get_subscription_trial
-from backend.data.user import get_user_by_id, get_user_email_verification
+from backend.data.user import get_user_by_id, user_proved_email
 from backend.util.json import SafeJson
 from backend.util.product_analytics import track_onboarding_completed
 from backend.util.timezone_utils import get_user_timezone_or_utc
@@ -132,6 +132,7 @@ def _default_user_onboarding(user_id: str) -> UserOnboarding:
         walletShown=False,
         notified=[],
         rewardedFor=[],
+        heldRewards=[],
         integrations=[],
         agentRuns=0,
         consecutiveRunDays=0,
@@ -279,23 +280,22 @@ _STEP_REWARDS: dict[OnboardingStep, int] = {
 
 
 async def grant_held_onboarding_rewards(user_id: str) -> None:
-    """Grant the rewards of steps completed before the address was verified.
+    """Grant the rewards this gate held while the address was unproven.
 
-    A held grant leaves `rewardedFor` alone, so what `completedSteps` has and
-    `rewardedFor` lacks is what is owed. Called where an account is set up,
-    which every sign-in and the verification link's own return go through.
+    Pays `heldRewards` and nothing else. A step missing from `rewardedFor` is
+    NOT evidence of a hold: a step completed before it carried a reward is in
+    that state too, and paying those would hand out credit nobody earned under
+    this rule. Called where an account is set up, which every sign-in and the
+    verification link's own return go through.
     """
     onboarding = await UserOnboarding.prisma().find_unique(where={"userId": user_id})
     if onboarding is None:
         return
-    held = [
-        step
-        for step in onboarding.completedSteps
-        if step in _STEP_REWARDS and step not in onboarding.rewardedFor
-    ]
-    for step in held:
-        # Re-read per step: `_reward_user` writes `rewardedFor` from the row it
-        # is given, so a second grant off the first row would drop the first.
+    for step in list(onboarding.heldRewards):
+        if step not in _STEP_REWARDS:
+            continue
+        # Re-read per step: `_reward_user` writes both lists from the row it is
+        # given, so a second grant off the first row would drop the first.
         current = await UserOnboarding.prisma().find_unique_or_raise(
             where={"userId": user_id}
         )
@@ -318,9 +318,8 @@ async def _reward_user(user_id: str, onboarding: UserOnboarding, step: Onboardin
     if step in onboarding.rewardedFor:
         return
 
-    # Held, not dropped: leaving `rewardedFor` alone is what lets
-    # `grant_held_onboarding_rewards` pay it once the address is verified.
-    if not await get_user_email_verification(user_id):
+    if not await user_proved_email(user_id):
+        await _hold_reward(user_id, onboarding, step)
         return
 
     user_credit_model = await get_user_credit_model(user_id)
@@ -331,7 +330,22 @@ async def _reward_user(user_id: str, onboarding: UserOnboarding, step: Onboardin
             # str(step): persist a plain str (consistent with
             # update_user_onboarding); robust whether step is a StrEnum or a str.
             "rewardedFor": list(set(onboarding.rewardedFor + [str(step)])),
+            # Cleared in the same write that pays it: a payout that lands and
+            # then fails to record would otherwise be paid again by the sweep.
+            "heldRewards": [s for s in onboarding.heldRewards if s != str(step)],
         },
+    )
+
+
+async def _hold_reward(
+    user_id: str, onboarding: UserOnboarding, step: OnboardingStep
+) -> None:
+    """Record that this step's reward is owed, for the sweep above to pay."""
+    if str(step) in onboarding.heldRewards:
+        return
+    await UserOnboarding.prisma().update(
+        where={"userId": user_id},
+        data={"heldRewards": list(set(onboarding.heldRewards + [str(step)]))},
     )
 
 

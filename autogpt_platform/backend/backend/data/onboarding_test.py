@@ -30,7 +30,7 @@ def verified_email(mocker: pytest_mock.MockFixture):
     database in ``verified_email_money_gate_test.py``.
     """
     mocker.patch(
-        "backend.data.onboarding.get_user_email_verification",
+        "backend.data.onboarding.user_proved_email",
         AsyncMock(return_value=True),
     )
 
@@ -83,6 +83,7 @@ async def test_reward_user_grants_expected_amount(
 ):
     onboarding = Mock()
     onboarding.rewardedFor = []
+    onboarding.heldRewards = []
 
     credit_model = Mock()
     credit_model.onboarding_reward = AsyncMock()
@@ -106,6 +107,7 @@ async def test_reward_user_skips_if_already_rewarded(
 ):
     onboarding = Mock()
     onboarding.rewardedFor = [OnboardingStep.RUN_14_DAYS]
+    onboarding.heldRewards = []
 
     credit_model = Mock()
     credit_model.onboarding_reward = AsyncMock()
@@ -127,6 +129,7 @@ async def test_reward_user_noop_for_zero_reward_step(
     # credit model — they are pure progress markers.
     onboarding = Mock()
     onboarding.rewardedFor = []
+    onboarding.heldRewards = []
 
     credit_model = Mock()
     credit_model.onboarding_reward = AsyncMock()
@@ -150,6 +153,7 @@ async def test_reward_user_accepts_plain_string_step(
     # with ``str()``, not ``.value`` (which would AttributeError on a str).
     onboarding = Mock()
     onboarding.rewardedFor = []
+    onboarding.heldRewards = []
 
     credit_model = Mock()
     credit_model.onboarding_reward = AsyncMock()

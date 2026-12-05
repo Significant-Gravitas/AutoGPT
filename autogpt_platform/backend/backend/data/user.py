@@ -889,10 +889,15 @@ EMAIL_NOT_VERIFIED_DETAIL = "Verify your email address to continue."
 async def require_verified_email(user_id: str) -> None:
     """Refuse this action unless the address is proven to be the account's own.
 
+    Ownership only, never ``get_user_email_verification``: that one also asks
+    whether we may MAIL the address, and `User.emailVerified` is cleared for
+    good by a bounce, a spam complaint or an unsubscribe, so borrowing it would
+    withhold a refund from someone who marked one of our emails as spam.
+
     ``EmailNotVerifiedError`` is a ``PreconditionFailed``, so the app's own
     handler answers 428 with the sentence above as its detail.
     """
-    if await get_user_email_verification(user_id):
+    if await user_proved_email(user_id):
         return
     raise EmailNotVerifiedError(EMAIL_NOT_VERIFIED_DETAIL)
 
@@ -922,17 +927,22 @@ async def get_user_email_verification(user_id: str) -> bool:
     # bounce lands would otherwise cache the old answer past the bounce.
     if not user.emailVerified:
         return False
-    return await _user_proved_email(user_id)
+    return await user_proved_email(user_id)
 
 
 def forget_user_email_verification(user_id: str) -> None:
-    """Drop the cached proof behind ``get_user_email_verification``."""
-    _user_proved_email.cache_delete(user_id)
+    """Drop the cached proof both questions above read."""
+    user_proved_email.cache_delete(user_id)
 
 
 @cache_user_lookup
-async def _user_proved_email(user_id: str) -> bool:
-    """A verified auth identity, or a Google sign-in."""
+async def user_proved_email(user_id: str) -> bool:
+    """Whether the account has proved the address is its own.
+
+    A verified auth identity, or a Google sign-in. This is the question the
+    money gates ask; whether we may mail the address is a different one, and
+    `get_user_email_verification` above is the one that asks both.
+    """
     try:
         identity = await AuthUser.prisma().find_unique(where={"id": user_id})
         if identity is None:

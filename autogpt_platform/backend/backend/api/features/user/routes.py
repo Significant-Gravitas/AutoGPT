@@ -80,7 +80,9 @@ async def get_or_create_user_route(
     try:
         await grant_held_onboarding_rewards(user.id)
     except Exception:
-        logger.warning("Failed to grant %s's held rewards", user.id, exc_info=True)
+        # exception, not warning: Sentry's logging integration raises an event
+        # at ERROR and above, and a grant that never arrives has no other alarm.
+        logger.exception(f"Failed to grant {user.id}'s held rewards")
     if not result.was_created:
         # A new account was just sent its properties, `is_internal` and the
         # tier included.
