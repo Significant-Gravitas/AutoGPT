@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.blocks._base import BlockCostType
 from backend.blocks.llm import (
     LEGACY_MODEL_MAPPINGS,
     MODEL_METADATA,
@@ -1378,3 +1379,51 @@ def test_mistral_large_4_bills_at_authored_rates():
     )
     assert large_entry.price_tier == 2
     assert large_entry.context_window == 524288
+
+
+# ---- files sent with a prompt (OPEN-2502) ---------------------------------
+
+# The providers ``backend.util.llm.attachments.user_message`` shapes file
+# parts for, and has been tested against.
+_FILE_INPUT_PROVIDERS = {"anthropic", "openai", "open_router"}
+
+
+def test_models_that_read_files_are_billed_for_them():
+    """Image and PDF tokens are billed through the usage the provider reports:
+    token rates for Anthropic and OpenAI, OpenRouter's own cost for its
+    models. A model billed a flat price per run would carry the files free."""
+    for model in CATALOG.models:
+        if not (model.supports_image_input or model.supports_pdf_input):
+            continue
+        assert model.provider in _FILE_INPUT_PROVIDERS, model.slug
+        if model.provider == "open_router":
+            member = LLMModel(model.slug)
+            rules = [
+                cost
+                for cost in BLOCK_COSTS[AITextGeneratorBlock]
+                if cost.cost_filter.get("model") == member
+            ]
+            assert rules, model.slug
+            assert all(r.cost_type == BlockCostType.COST_USD for r in rules), model.slug
+        else:
+            assert model.cost is not None, model.slug
+            assert model.cost.input_credits_per_1m is not None, model.slug
+            member = LLMModel(model.slug)
+            assert member in TOKEN_COST, model.slug
+
+
+def test_file_input_capabilities_reach_the_block_models():
+    assert LLMModel.CLAUDE_4_6_SONNET.supports_image_input
+    assert LLMModel.CLAUDE_4_6_SONNET.supports_pdf_input
+    assert LLMModel.GPT5_4.supports_image_input
+    assert LLMModel.GPT5_4.supports_pdf_input
+    assert LLMModel.GEMINI_3_5_FLASH.supports_pdf_input
+    assert LLMModel.META_LLAMA_4_SCOUT.supports_image_input
+    assert not LLMModel.META_LLAMA_4_SCOUT.supports_pdf_input
+    for text_only in (
+        LLMModel.OPENAI_GPT_OSS_120B,
+        LLMModel.DEEPSEEK_CHAT,
+        LLMModel.OLLAMA_LLAMA3_2,
+    ):
+        assert not text_only.supports_image_input, text_only
+        assert not text_only.supports_pdf_input, text_only
