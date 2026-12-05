@@ -363,6 +363,7 @@ async def test_get_favorite_library_agents_success(
         search_term=None,
         page=1,
         page_size=15,
+        organization_id="test-org",
     )
 
 
@@ -390,6 +391,75 @@ def test_get_favorite_library_agents_passes_search_term(
         search_term="foo",
         page=2,
         page_size=10,
+        organization_id="test-org",
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_library_agents_batch_passes_organization_id(
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+) -> None:
+    mock_db_call = mocker.patch(
+        "backend.api.features.library._get_many.get_library_agents_by_ids",
+        new_callable=AsyncMock,
+        return_value=[],
+    )
+
+    response = client.get("/agents/batch", params=[("ids", "test-agent-1")])
+    assert response.status_code == 200
+    assert response.json() == []
+
+    mock_db_call.assert_awaited_once_with(
+        ids=["test-agent-1"],
+        user_id=test_user_id,
+        organization_id="test-org",
+    )
+
+
+@pytest.mark.asyncio
+async def test_get_library_agent_passes_organization_id(
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+) -> None:
+    mock_agent = library_model.LibraryAgent(
+        id="test-agent-1",
+        graph_id="test-graph-1",
+        graph_version=1,
+        name="Test Agent 1",
+        description="Test Description 1",
+        image_url=None,
+        creator_name="Test Creator",
+        creator_image_url="",
+        input_schema={"type": "object", "properties": {}},
+        output_schema={"type": "object", "properties": {}},
+        credentials_input_schema={"type": "object", "properties": {}},
+        has_external_trigger=False,
+        has_human_in_the_loop=False,
+        has_sensitive_action=False,
+        status=library_model.LibraryAgentStatus.COMPLETED,
+        recommended_schedule_cron=None,
+        new_output=False,
+        can_access_graph=True,
+        is_latest_version=True,
+        is_favorite=False,
+        created_at=FIXED_NOW,
+        updated_at=FIXED_NOW,
+    )
+    mock_db_call = mocker.patch(
+        "backend.api.features.library.db.get_library_agent",
+        new_callable=AsyncMock,
+        return_value=mock_agent,
+    )
+
+    response = client.get("/agents/test-agent-1")
+    assert response.status_code == 200
+    assert response.json()["id"] == "test-agent-1"
+
+    mock_db_call.assert_awaited_once_with(
+        id="test-agent-1",
+        user_id=test_user_id,
+        organization_id="test-org",
     )
 
 
@@ -613,7 +683,13 @@ def test_executing_an_untagged_preset_checks_the_role_the_request_names(
 
 @pytest.mark.parametrize(
     "method,path",
-    [("get", "/agents"), ("post", "/presets/p-1/execute")],
+    [
+        ("get", "/agents"),
+        ("get", "/agents/favorites"),
+        ("get", "/agents/batch?ids=test-agent-1"),
+        ("get", "/agents/test-agent-1"),
+        ("post", "/presets/p-1/execute"),
+    ],
 )
 def test_a_billing_manager_role_is_refused_listing_and_running_from_the_library(
     mocker: pytest_mock.MockFixture, method: str, path: str
@@ -634,6 +710,18 @@ def test_a_billing_manager_role_is_refused_listing_and_running_from_the_library(
         "backend.api.features.library.routes.agents.library_db.list_library_agents",
         new_callable=AsyncMock,
     )
+    favorites = mocker.patch(
+        "backend.api.features.library.routes.agents.library_db.list_favorite_library_agents",
+        new_callable=AsyncMock,
+    )
+    batch = mocker.patch(
+        "backend.api.features.library.routes.agents.get_many.get_library_agents_by_ids",
+        new_callable=AsyncMock,
+    )
+    single = mocker.patch(
+        "backend.api.features.library.routes.agents.library_db.get_library_agent",
+        new_callable=AsyncMock,
+    )
     preset = mocker.patch(
         "backend.api.features.library.routes.presets.db.get_preset",
         new_callable=AsyncMock,
@@ -643,6 +731,9 @@ def test_a_billing_manager_role_is_refused_listing_and_running_from_the_library(
 
     assert response.status_code == 403
     listing.assert_not_awaited()
+    favorites.assert_not_awaited()
+    batch.assert_not_awaited()
+    single.assert_not_awaited()
     preset.assert_not_awaited()
 
 

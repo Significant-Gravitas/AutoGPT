@@ -174,15 +174,7 @@ async def list_library_agents(
     # so org context scopes rather than shares: the caller's own rows in
     # the active org, plus untagged pre-backfill rows. Nested in AND so it
     # can't collide with the search OR-clause below.
-    if organization_id is not None:
-        where_clause["AND"] = [
-            {
-                "OR": [
-                    {"organizationId": organization_id},
-                    {"organizationId": None},
-                ]
-            }
-        ]
+    apply_library_organization_scope(where_clause, organization_id)
 
     # Apply folder filter (skip when searching — search spans all folders)
     if folder_id is not None and not search_term:
@@ -309,6 +301,23 @@ async def list_library_agents(
     )
 
 
+def apply_library_organization_scope(
+    where_clause: prisma.types.LibraryAgentWhereInput,
+    organization_id: Optional[str],
+) -> None:
+    """Restrict a LibraryAgent query to *organization_id* plus untagged rows."""
+    if organization_id is None:
+        return
+    where_clause["AND"] = [
+        {
+            "OR": [
+                {"organizationId": organization_id},
+                {"organizationId": None},
+            ]
+        }
+    ]
+
+
 async def _listed_graph_ids(where: prisma.types.LibraryAgentWhereInput) -> list[str]:
     """The graphs among these library entries with a live, approved listing."""
     entries = await prisma.models.LibraryAgent.prisma().find_many(
@@ -329,6 +338,7 @@ async def list_favorite_library_agents(
     search_term: Optional[str] = None,
     page: int = 1,
     page_size: int = 50,
+    organization_id: Optional[str] = None,
 ) -> library_model.LibraryAgentResponse:
     """
     Retrieves a paginated list of favorite LibraryAgent records for a given user.
@@ -341,6 +351,7 @@ async def list_favorite_library_agents(
         search_term: Optional string to filter favorites by name/description.
         page: Current page (1-indexed).
         page_size: Number of items per page.
+        organization_id: Optional active organization ID to scope results to.
 
     Returns:
         A LibraryAgentResponse containing the list of favorite agents and pagination details.
@@ -355,16 +366,22 @@ async def list_favorite_library_agents(
         sort_by=library_model.LibraryAgentSort.UPDATED_AT,
         page=page,
         page_size=page_size,
+        organization_id=organization_id,
     )
 
 
-async def get_library_agent(id: str, user_id: str) -> library_model.LibraryAgent:
+async def get_library_agent(
+    id: str,
+    user_id: str,
+    organization_id: Optional[str] = None,
+) -> library_model.LibraryAgent:
     """
     Get a specific agent from the user's library.
 
     Args:
         id: ID of the library agent to retrieve.
         user_id: ID of the authenticated user.
+        organization_id: Optional active organization ID to scope the lookup to.
 
     Returns:
         The requested LibraryAgent.
@@ -373,12 +390,14 @@ async def get_library_agent(id: str, user_id: str) -> library_model.LibraryAgent
         NotFoundError: If the specified agent or its graph relation does not exist.
         DatabaseError: If there's an error during retrieval.
     """
+    where: prisma.types.LibraryAgentWhereInput = {
+        "id": id,
+        "userId": user_id,
+        "isDeleted": False,
+    }
+    apply_library_organization_scope(where, organization_id)
     library_agent = await prisma.models.LibraryAgent.prisma().find_first(
-        where={
-            "id": id,
-            "userId": user_id,
-            "isDeleted": False,
-        },
+        where=where,
         include=library_agent_include(user_id),
     )
 

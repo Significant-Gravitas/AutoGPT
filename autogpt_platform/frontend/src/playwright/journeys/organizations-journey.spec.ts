@@ -56,10 +56,6 @@ const SWITCH_CHANGES_NOTHING = {
   issue: "https://github.com/Significant-Gravitas/AutoGPT/issues/17533",
   bug: "#17533: switching organization changes nothing the app shows",
 };
-const ENTRY_IGNORES_ORG = {
-  issue: "https://github.com/Significant-Gravitas/AutoGPT/issues/17534",
-  bug: "#17534: a workflow's Library page opens from another organization",
-};
 const CREATE_ORG_DOES_NOTHING = {
   issue: "https://github.com/Significant-Gravitas/AutoGPT/issues/17535",
   bug: "#17535: Create organization does nothing",
@@ -372,7 +368,6 @@ test.describe("organizations journey: links", () => {
 
   test(
     "with the personal organization active, links to the team organization's workflow are refused cleanly, in the builder and on its Library page",
-    { annotation: { type: "issue", description: ENTRY_IGNORES_ORG.issue } },
     async ({ page, journeyUser: _user, teamOrgs }) => {
       const stamp = uniqueStamp();
       const team = await teamOrgs.create(stamp);
@@ -396,11 +391,10 @@ test.describe("organizations journey: links", () => {
       const shown = page.getByText(teams.name, { exact: true });
       const refused = page.locator('[data-slot="error-card"]');
       await expect(shown.or(refused).first()).toBeVisible();
-      const pinned = pinKnownFailure(
-        ENTRY_IGNORES_ORG.bug,
+      await expect(
+        shown,
         "the team organization's workflow page should be refused while the personal one is active",
-      );
-      await expect(shown, pinned).toHaveCount(0, { timeout: 5_000 });
+      ).toHaveCount(0, { timeout: 5_000 });
       await expect(refused).toBeVisible();
     },
   );
