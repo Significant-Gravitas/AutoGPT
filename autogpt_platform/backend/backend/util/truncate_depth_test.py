@@ -1,8 +1,9 @@
+import re
 from typing import Any
 
 import pytest
 
-from backend.util.truncate import truncate
+from backend.util.truncate import LIST_MAX, truncate
 
 
 def _nested(shape: str, depth: int, leaf: Any) -> Any:
@@ -35,3 +36,27 @@ def test_truncate_deep_containers(shape: str, depth: int):
             assert isinstance(node, dict) and node.keys() == {"key"}
             node = node["key"]
     assert node == 1
+
+
+class _Unvisited(list):
+    """A list that fails the test when anything iterates over it."""
+
+    def __iter__(self):
+        raise AssertionError("truncate walked an item it always omits")
+
+
+@pytest.mark.parametrize("deep", [False, True])
+def test_truncate_skips_the_middle_of_a_long_list(deep: bool):
+    # Truncation keeps at most the first and last LIST_MAX // 2 items of a list,
+    # so the depth check and the cut copy leave the rest alone.
+    head = LIST_MAX // 2
+    first = _nested("list", 500, 1) if deep else 1
+    value = [first, *[1] * (head - 1), _Unvisited([1]), *[1] * (LIST_MAX - head)]
+
+    result = truncate(value, 1_000)
+
+    markers = [item for item in result if isinstance(item, str)]
+    assert len(markers) == 1
+    omitted = re.fullmatch(r"… \(omitted (\d+) items\)…", markers[0])
+    assert omitted
+    assert len(result) - 1 + int(omitted.group(1)) == len(value)

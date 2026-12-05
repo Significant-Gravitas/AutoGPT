@@ -1,7 +1,7 @@
 import sys
 from bisect import bisect_right
 from collections.abc import Callable, Iterator
-from itertools import accumulate
+from itertools import accumulate, chain
 from typing import Any
 
 LIST_MAX = 2**12
@@ -217,8 +217,11 @@ def _exceeds_depth_limit(value: Any) -> bool:
             if isinstance(node, (list, dict)):
                 if len(pending) > _MAX_DEPTH:
                     return True
-                children = node.values() if isinstance(node, dict) else node
-                pending.append(iter(children))
+                if isinstance(node, dict):
+                    pending.append(iter(node.values()))
+                else:
+                    head, tail = _kept_bounds(len(node))
+                    pending.append(chain(node[:head], node[tail:]))
                 break
         else:
             pending.pop()
@@ -229,7 +232,14 @@ def _cut_depth(value: Any, remaining: int) -> Any:
     if isinstance(value, (list, dict)) and remaining == 0:
         return "… (nested too deeply)…"
     if isinstance(value, list):
-        return [_cut_depth(child, remaining - 1) for child in value]
+        # Truncation keeps no item between head and tail, so those stay as they
+        # are, still counted by the omission marker.
+        head, tail = _kept_bounds(len(value))
+        return (
+            [_cut_depth(child, remaining - 1) for child in value[:head]]
+            + value[head:tail]
+            + [_cut_depth(child, remaining - 1) for child in value[tail:]]
+        )
     if isinstance(value, dict):
         return {key: _cut_depth(child, remaining - 1) for key, child in value.items()}
     return value
@@ -357,10 +367,20 @@ def _price(
 
 
 def _indices_ever_kept(n: int) -> range | list[int]:
-    if n <= LIST_MAX:
+    head, tail = _kept_bounds(n)
+    if head == tail:
         return range(n)
+    return [*range(head), *range(tail, n)]
+
+
+def _kept_bounds(n: int) -> tuple[int, int]:
+    """Where the items a list of *n* never keeps start and end: at any list
+    limit, truncation keeps items only from before the first and from the
+    second on."""
+    if n <= LIST_MAX:
+        return n, n
     half = LIST_MAX // 2
-    return [*range(half), *range(n - (LIST_MAX - half), n)]
+    return half, n - (LIST_MAX - half)
 
 
 def _repr_len(value: Any) -> int:
