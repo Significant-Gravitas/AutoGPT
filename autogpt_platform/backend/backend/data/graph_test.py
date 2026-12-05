@@ -4787,6 +4787,33 @@ async def test_create_graph_charges_list_padding_only_for_input_pins(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("second_pin", ["default", "link"])
+async def test_create_graph_charges_list_padding_across_a_nodes_pins(
+    server: SpinTestServer, second_pin: str
+):
+    block_id = StoreValueBlock().id
+    source, sink = Node(block_id=block_id), Node(block_id=block_id)
+    sink.input_default["input_$_0_$_6000"] = None
+    links = []
+    if second_pin == "default":
+        sink.input_default["input_$_1_$_6000"] = None
+    else:
+        links.append(
+            Link(
+                source_id=source.id,
+                source_name="output",
+                sink_id=sink.id,
+                sink_name="input_$_1_$_6000",
+            )
+        )
+    graph = Graph(
+        name="node-wide padding", description="", nodes=[source, sink], links=links
+    )
+    with pytest.raises(ValueError, match="padding exceeds"):
+        await db_create_graph(graph, DEFAULT_USER_ID)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_create_graph_checks_pin_names_and_the_owner_before_any_write(
     server: SpinTestServer,
 ):

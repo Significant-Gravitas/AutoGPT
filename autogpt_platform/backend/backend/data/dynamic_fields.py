@@ -276,36 +276,15 @@ def assert_safe_node_input_pins(pin_names: Iterable[str]) -> None:
     Validate all input pin names belonging to a single node under one shared
     list-padding budget, matching `merge_execution_input` at execution time.
 
-    Distinct lists on the same node share `MAX_DYNAMIC_LIST_PADDING`, while
-    multiple pins targeting the same list container only pay for that list's
-    maximum required length.
+    Each pin is checked with `assert_safe_pin_name` first so single-pin errors
+    keep naming the offending pin, then `merge_execution_input` is dry-run over
+    the node's full pin set so save-time and runtime padding budgets agree by
+    construction.
     """
-    padding = _PaddingBudget()
-    list_lengths: dict[tuple[Any, ...], int] = {}
-
-    for name in pin_names:
+    names = list(pin_names)
+    for name in names:
         assert_safe_pin_name(name)
-        delim, pos = _next_delim(name)
-        if delim is None:
-            continue
-        tokens = _tokenise_bounded(name[pos:])
-        if tokens is None:
-            continue
-        base = name[:pos]
-        path_prefix: list[Any] = [base]
-        for d, ident in tokens:
-            if d == LIST_SPLIT:
-                index = _parse_list_index(ident)
-                list_key = tuple(path_prefix)
-                prev_len = list_lengths.get(list_key, 0)
-                needed = index + 1
-                if needed > prev_len:
-                    try:
-                        padding.spend(needed - prev_len)
-                    except ValueError as exc:
-                        raise ValueError(f"{exc} in pin name {name!r}") from exc
-                    list_lengths[list_key] = needed
-            path_prefix.append((d, ident))
+    merge_execution_input(dict.fromkeys(names))
 
 
 def _next_delim(s: str) -> tuple[str | None, int]:

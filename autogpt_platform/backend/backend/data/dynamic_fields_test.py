@@ -9,6 +9,7 @@ from backend.data.dynamic_fields import (
     MAX_DYNAMIC_LIST_INDEX,
     MAX_DYNAMIC_PATH_LENGTH,
     MAX_DYNAMIC_PATH_TOKENS,
+    assert_safe_node_input_pins,
     assert_safe_pin_name,
     get_dynamic_field_description,
     get_dynamic_field_schema,
@@ -218,17 +219,21 @@ def test_save_and_merge_agree_on_nested_list_padding(over_budget: str):
 
 
 def test_save_and_merge_agree_on_node_wide_list_padding():
-    from backend.data.dynamic_fields import assert_safe_node_input_pins
+    # Two pins into the same list (including leading-zero index aliases) only pay
+    # for the max length of that list.
+    for within_budget_pins in (
+        ["v_$_6000", "v_$_6001"],
+        ["v_$_0_#_items_$_6000", "v_$_00_#_items_$_6000"],
+    ):
+        assert_safe_node_input_pins(within_budget_pins)
+        merge_execution_input({pin: 1 for pin in within_budget_pins})
 
-    # Two pins into the same list only pay for the max length of that list.
-    same_list = ["v_$_6000", "v_$_6001"]
-    assert_safe_node_input_pins(same_list)
-    assert len(merge_execution_input({pin: 1 for pin in same_list})["v"]) == 6002
-
-    # Separate lists on the same node share one padding budget across the node.
+    # Separate lists (or a list reset by an intervening dict pin) share one
+    # padding budget across the node.
     for over_budget_pins in (
         ["v_$_6000", "w_$_6000"],
         ["v_$_0_#_items_$_6000", "v_$_1_#_items_$_6000"],
+        ["v_$_6000", "v_#_x", "v_$_6001"],
     ):
         for pin in over_budget_pins:
             assert_safe_pin_name(pin)
