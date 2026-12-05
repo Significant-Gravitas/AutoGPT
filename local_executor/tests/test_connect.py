@@ -1414,8 +1414,10 @@ def test_the_command_connects_the_computer_for_the_addresses_it_is_given(
         f"systemctl --user enable --now {UNIT}",
     ]
     said = capsys.readouterr().out
-    # After the program's own warning, which every command prints.
-    lines = said.split("Read docs/SECURITY.md before continuing.\n\n", 1)[1].splitlines()
+    # After the program's own warning, which every command prints, and
+    # which ends with an empty line whatever it says.
+    assert said.startswith("WARNING: ")
+    lines = said.split("\n\n", 1)[1].splitlines()
     assert lines == [
         connect.SAYS_WAITING_TO_CONNECT,
         connect.SAYS_CONNECTED,
