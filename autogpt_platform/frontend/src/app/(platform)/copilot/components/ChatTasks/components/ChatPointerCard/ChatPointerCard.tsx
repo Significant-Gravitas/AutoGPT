@@ -12,7 +12,7 @@ import {
   taskChatHref,
   teammatesFor,
 } from "../../helpers";
-import { useCancelInfo } from "../../useCancelInfo";
+import { cancelInfo } from "../../cancelInfo";
 import { useTaskActions } from "../../useTaskActions";
 
 interface Props {
@@ -28,8 +28,7 @@ export function ChatPointerCard({ view }: Props) {
   const roster = tasks?.roster ?? new Map();
   // The other chat's turns are not streamed here: the server's word stands.
   const status = cardStatus(view, false);
-  const enabled = status === "cancelled";
-  const cancel = useCancelInfo({ view, enabled, roster, stoppedHere });
+  const cancel = cancelInfo(view, roster, stoppedHere);
 
   function handleReassign(expertId: string) {
     const name = tasks?.team.find((member) => member.id === expertId)?.name;

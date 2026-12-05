@@ -17,7 +17,8 @@ export interface TaskQuoteInfo {
   task: TaskView;
   /** The row the task started from, when it is loaded. */
   startRowId: string | null;
-  /** What the person wrote there; null quotes the task's title. */
+  /** What the person wrote there, from the row when it is loaded, else
+   *  from the task list; null quotes the task's title. */
   startText: string | null;
 }
 
@@ -65,10 +66,13 @@ export function quoteUpdates({
     if (!isUpdate(rows, index)) return;
     const found = pickTask(located, rows, index, answered, turnStats);
     if (!found || !hasMovedOn(found, rows, index, turnStats)) return;
+    const loaded = found.index >= 0 ? rows[found.index] : null;
     quotes.set(row.id, {
       task: found.task,
-      startRowId: found.index >= 0 ? rows[found.index].id : null,
-      startText: found.index >= 0 ? rowText(rows[found.index]) || null : null,
+      startRowId: loaded?.id ?? null,
+      // Not paged in yet: the words the task list keeps of its start.
+      startText:
+        (loaded ? rowText(loaded) : "") || found.task.start_text || null,
     });
   });
   return quotes;

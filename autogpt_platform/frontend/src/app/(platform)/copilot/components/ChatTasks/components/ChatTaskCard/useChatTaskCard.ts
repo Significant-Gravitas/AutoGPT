@@ -5,7 +5,7 @@ import { defaultWorkspaceFileUrl } from "../../../ChatMessagesContainer/helpers"
 import { useChatTasks } from "../../ChatTasksContext";
 import { canTrackAgain, cardFacts } from "../../cardFacts";
 import { cardStatus, personOf, teammatesFor } from "../../helpers";
-import { useCancelInfo } from "../../useCancelInfo";
+import { cancelInfo } from "../../cancelInfo";
 import { useTaskActions } from "../../useTaskActions";
 import { useTaskResultActions } from "../../useTaskResultActions";
 
@@ -16,14 +16,13 @@ export function useChatTaskCard(view: TaskView) {
   const actions = useTaskActions();
   const results = useTaskResultActions();
   const openArtifact = useCopilotUIStore((state) => state.openArtifact);
-  // Said until the log is read; the log has the last word.
+  // Said until the list is read again; the list has the last word.
   const [stoppedHere, setStoppedHere] = useState(false);
   const chatRunning = tasks?.chatRunning ?? false;
   const roster = tasks?.roster ?? new Map();
   const status = cardStatus(view, chatRunning);
   const live = tasks?.live?.taskId === view.id ? tasks.live.todos : null;
-  const enabled = status === "cancelled";
-  const cancel = useCancelInfo({ view, enabled, roster, stoppedHere });
+  const cancel = cancelInfo(view, roster, stoppedHere);
 
   async function handleStopTracking() {
     if (await actions.stopTracking(view)) setStoppedHere(true);
@@ -45,7 +44,7 @@ export function useChatTaskCard(view: TaskView) {
     });
   }
 
-  const untracked = cancel.known && cancel.reason === "untracked";
+  const untracked = view.cancel_reason === "untracked";
   return {
     ...cardFacts(view, status, live),
     person: personOf(view.expert, roster),

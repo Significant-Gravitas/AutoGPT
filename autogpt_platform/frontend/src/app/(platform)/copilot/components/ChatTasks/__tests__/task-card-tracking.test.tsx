@@ -1,5 +1,4 @@
 import {
-  getGetTaskMockHandler,
   getStopTrackingTaskMockHandler,
   getTrackChatMockHandler,
 } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
@@ -55,10 +54,12 @@ const ROWS = [
 ];
 const CANCELLED = { status: "CANCELLED", live_status: "CANCELLED" } as const;
 const TO_SAM = {
-  to_task_id: "task-sam",
-  to_session_id: "chat-sam",
-  to_expert_id: "expert-sam",
+  task_id: "task-sam",
+  session_id: "chat-sam",
+  expert_id: "expert-sam",
+  expert_name: "Sam",
 };
+const UNTRACKED = { ...CANCELLED, cancel_reason: "untracked" } as const;
 
 beforeEach(() => {
   flags.tasks = true;
@@ -81,20 +82,6 @@ function serveLive(initial: TaskView[]) {
   return state;
 }
 
-/** The closed task's log: why it closed, and where it went if it moved. */
-function cancelLog(reason: string, moved?: Record<string, unknown>) {
-  const at = new Date();
-  return getGetTaskMockHandler({
-    ...taskView(CANCELLED),
-    events: [
-      ...(moved
-        ? [{ id: "e1", kind: "reassigned", data: moved, created_at: at }]
-        : []),
-      { id: "e2", kind: "cancelled", data: { reason }, created_at: at },
-    ],
-  });
-}
-
 /** Picks "Stop tracking" from the card's menu by keyboard. */
 async function stopFromMenu(card: HTMLElement) {
   within(card).getByRole("button", { name: "More for this task" }).focus();
@@ -111,10 +98,9 @@ describe("stop tracking and track again", () => {
     server.use(
       getStopTrackingTaskMockHandler(({ params }) => {
         stopped.push(String(params.taskId));
-        state.tasks = [taskView(CANCELLED)];
+        state.tasks = [taskView(UNTRACKED)];
         return state.tasks[0];
       }),
-      cancelLog("untracked"),
       getTrackChatMockHandler(async ({ request }) => {
         tracked.push(await request.json());
         const next = taskView({ id: "task-2", origin: "TRACKED" });
@@ -153,10 +139,16 @@ describe("stop tracking and track again", () => {
     server.use(
       // Already closed: the server answers with the task as it is.
       getStopTrackingTaskMockHandler(() => {
-        state.tasks = [taskView({ ...CANCELLED, ...handed })];
+        state.tasks = [
+          taskView({
+            ...CANCELLED,
+            ...handed,
+            cancel_reason: "reassigned",
+            moved_to: TO_SAM,
+          }),
+        ];
         return state.tasks[0];
       }),
-      cancelLog("reassigned", TO_SAM),
     );
     renderChat(ROWS);
     const card = await findCard();

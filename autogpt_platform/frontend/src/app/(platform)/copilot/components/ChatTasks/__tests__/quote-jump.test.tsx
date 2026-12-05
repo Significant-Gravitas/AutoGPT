@@ -121,14 +121,14 @@ describe("picking the quote above an update", () => {
     expect(startBubble()?.classList.contains("transition-shadow")).toBe(false);
   });
 
-  test("when the start is not loaded yet, the jump pages older messages in", async () => {
-    serveChat({ tasks: chatTasks([TASK]) });
+  test("when the start is not loaded yet, it is quoted from the list and the jump pages older messages in", async () => {
+    serveChat({ tasks: chatTasks([{ ...TASK, start_text: ASK }]) });
     const onLoadMore = vi.fn();
     const view = renderChat(NEWER, { hasMoreMessages: true, onLoadMore });
     const quote = await screen.findByRole("button", {
-      name: "Jump to the task: Follow up on 10 open quotes",
+      name: `Jump to where this task started: ${ASK}`,
     });
-    expect(within(quote).getByText("Task")).toBeDefined();
+    expect(within(quote).getByText("You")).toBeDefined();
     await userEvent.click(quote);
     await waitFor(() => expect(onLoadMore).toHaveBeenCalledTimes(1));
     view.rerenderChat([...OLDER, ...NEWER], {

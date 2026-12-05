@@ -86,14 +86,28 @@ describe("quoteUpdates", () => {
     expect(quotes.get(`${SESSION}-seq-6`)?.startRowId).toBe(`${SESSION}-seq-2`);
   });
 
-  test("a start that is not loaded quotes the title and still jumps by sequence", () => {
+  test("a start that is not loaded quotes the words the list keeps and still jumps by sequence", () => {
     const rows = [
       userRow(40, "Unrelated question."),
       assistantRow(41, "Answer."),
       wakeRow(42),
       assistantRow(43, "All 10 are sent."),
     ];
-    const task = taskView({ start_sequence: 2 });
+    const task = taskView({ start_sequence: 2, start_text: ASK });
+    const quote = quoteUpdates({ rows, sessionId: SESSION, tasks: [task] }).get(
+      `${SESSION}-seq-43`,
+    );
+    expect(quote).toEqual({ task, startRowId: null, startText: ASK });
+  });
+
+  test("a start that is not loaded and kept no words quotes the title", () => {
+    const rows = [
+      userRow(40, "Unrelated question."),
+      assistantRow(41, "Answer."),
+      wakeRow(42),
+      assistantRow(43, "All 10 are sent."),
+    ];
+    const task = taskView({ start_sequence: 2, start_text: null });
     const quote = quoteUpdates({ rows, sessionId: SESSION, tasks: [task] }).get(
       `${SESSION}-seq-43`,
     );
