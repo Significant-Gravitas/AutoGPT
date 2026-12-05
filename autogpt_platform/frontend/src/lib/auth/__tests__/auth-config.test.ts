@@ -427,6 +427,7 @@ describe("change email", () => {
     // the approval mail quietly fell through to the default handler and went to
     // the NEW address instead of the current one — losing the anti-takeover
     // protection. Assert the supported names, and that the dead one is gone.
+    vi.stubEnv("AUTH_REQUIRE_EMAIL_VERIFICATION", "false");
     const options = await loadAuthOptions();
     const changeEmail = options.user.changeEmail as unknown as Record<
       string,
