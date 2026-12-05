@@ -601,9 +601,92 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   chat, as when someone answers "yes" to an offer in text. The answer is
   claimed once on the task, so a double click starts one thing; when
   starting it fails the step is offered again.
-- **Not yet.** `receipt` stays null until the trial receipt lands. The card
-  for a next step shows its ask and button; the prompt behind a repeat
+- **Not yet.** The card for a next step shows its ask and button; the prompt behind a repeat
   (`next_step.prompt`, which the task view carries) is not shown yet.
+
+## The trial-end receipt
+
+In the last day of a trial, Home leads with a receipt from Otto: what the
+trial added up to, before the card is charged. With tasks off, or on any
+other day, Home is as it always is.
+
+- **When it shows.** The feed's `receipt` is set only while the trial runs
+  with a card on file, will charge it when it ends (not cancelled, not paid
+  already) and ends within 24 hours. The trial, its end and the plan that
+  starts then come from the same billing record the billing page reads
+  (`get_subscription_trial`); the price is the trial's accepted offer, never
+  a number in the code. A cancelled trial gets no receipt: the card will not
+  be charged, and the billing page already says when access ends. A failed
+  billing read costs the receipt, never the feed.
+- **What it counts.** On the server, from the task records over the trial:
+  tasks finished since the trial started, tasks that run on a schedule now
+  (a task in an archived chat runs no more, so it does not count), tasks
+  started, and whether the team has ever had a task (before the trial too).
+  The rows come with the counts, up to 50 of each: the newest finished
+  first, and the scheduled ones in the order they were set up. Each
+  scheduled row carries its crons and their time zone, read from the same
+  scheduler read that gives its next run. When the scheduler cannot be
+  read, a task set up as a routine takes its crons from the routine's own
+  row (switched on, read through its owner) in the person's time zone, the
+  one its jobs were made in; it then has no next run, and a follow-up,
+  which has no row of its own, has no cadence either. The counts go past
+  the rows. Code: `backend/api/features/tasks/receipt.py` and
+  `cadences.py`, reads in `backend/data/expert_task_reads.py`.
+- **Left out on purpose.** "Decisions you made": a question answered in the
+  chat leaves no task record, so a count from approvals alone would be short.
+  "Apps connected": a saved connection carries no time it was made, so none
+  can be counted for the trial. Both come back when the records can count
+  them truthfully.
+- **A week with work.** Anything finished, or anything on a schedule: a
+  trial whose only work is a daily digest did run, so it gets the receipt
+  with "Tasks finished 0", not a starter. "Your first week with the team" (or
+  "Your trial with the team" for a trial that is not a week), the end and
+  the plan from billing, the two counts, "Keep my team", and "Change plan or
+  cancel", which goes to the billing page where the plan and the existing
+  cancel flow live. Beside it, "What the team finished" (the newest eight,
+  in the order they finished, each with its day) and "Runs on its own from
+  now on" (the first eight, each with how often it runs, such as "Every
+  weekday at 9:00 AM"; with no cadence to read, its next run, else "Runs on
+  its own");
+  each row opens the task's card in its chat. When there are more, "See all
+  25 finished tasks" and "See all 12 always-on tasks" open the receipt's own
+  lists ("Finished during your trial", "Always on"); past the 50 sent they
+  say "See the newest 50" and the sheet says "The newest 50 of 60."
+- **Below 580 px** the work pane is hidden. The links under the team row
+  count what the receipt counts ("9 tasks finished during your trial", "2
+  always-on tasks") and open the same receipt lists, so the card and the
+  links never disagree. Once the receipt is set aside they go back to the
+  feed's week and its always-on list. They use the body grey, not the
+  quieter one, which reads under 4.5:1 at their size.
+- **A week with nothing done.** Nothing finished and nothing repeats: "The
+  team hasn't had a real task yet" for a team that never had one, "The team
+  hasn't finished a task during your trial" for one that had (before the
+  trial, or started during it). One line, one starter task (the first open
+  suggested task, started the way Home starts any idea), and the same way to
+  cancel. With no suggestion left, the button addresses the message box to
+  Otto. While a task is being worked on, the card says so ("Max is on a task
+  now. You'll see it here when it's done."), offers no second task, and
+  offers "Keep my team" instead. The same goes for a task that waits on the
+  person (an approval, a question, a sign-in or a stuck step), which is
+  common for a first task: the heading names who waits ("Max needs you
+  before a task can finish.", or "Max and Remy need you on 2 things before
+  the work can finish."), no second task is offered, and "Show what needs
+  you" sits under the buttons.
+- **When the trial ends.** "Tomorrow", "today at 9:30 PM", or, on the night
+  the clocks change, the date ("Mon, Mar 9 at 12:10 AM"), read on the
+  person's own calendar as the trial card reads it.
+- **Keeping the team.** "Keep my team" says "Nothing else to do. Your plan
+  starts tomorrow." (or today), or only "Your plan starts tomorrow." when a
+  card waits behind the receipt, and Home carries on as usual. The answer is
+  kept for that trial in the browser (`home.trialReceipt.kept`), so the
+  receipt does not come back on the next visit.
+- **What waits behind it.** While the receipt leads, the cards behind it
+  wait, none is marked seen, and the rows under it read "Needs you" (no card
+  above asks anything). In a week with work the heading says how many wait
+  ("1 thing needs you after this."); in a week with nothing finished it
+  names who they wait on (above). "Show what needs you" lets them through
+  for this visit only: nothing was decided about the plan, so nothing is
+  kept and the receipt leads again next time.
 
 ## Otto's email
 

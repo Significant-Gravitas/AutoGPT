@@ -185,6 +185,42 @@ export interface HomeTaskStarters {
   starters: HomeTaskStarterView[];
 }
 
+/** The trial-end receipt, in a trial's last day: what the trial added up
+ *  to, counted by the server, and the plan that starts when it ends. */
+export interface HomeTrialReceiptView {
+  /** Names this trial, so "Keep my team" is remembered for it. */
+  key: string;
+  /** Who speaks on the card: Otto. */
+  from: HomeTaskExpertView;
+  /** On the person's own calendar; null when a clock change puts the end
+   *  further out than tomorrow, and `endsDate` says when. */
+  endsDay: "today" | "tomorrow" | null;
+  /** "9:00 AM". */
+  endsTime: string;
+  /** "Mon, Mar 9". */
+  endsDate: string;
+  /** What the trial is called in a sentence: "week" for a 7-day trial. */
+  period: "week" | "trial";
+  /** "Pro at $19 a month", from billing. */
+  plan: string;
+  finished: number;
+  scheduled: number;
+  /** Tasks started over the trial, finished or not. */
+  started: number;
+  /** The team has had a task at some time, before the trial too. */
+  hasHadTask: boolean;
+  /** Finished over the trial as the server sent them, newest first; "Mon"
+   *  as `when`. The card shows the newest few, "See all" every one. */
+  finishedTasks: HomeFinishedTaskView[];
+  /** On a schedule now, the first set up first; how often each runs as
+   *  its line, its next run as `when`. */
+  scheduledTasks: HomeScheduledTaskView[];
+  /** One task to start, when nothing finished and nothing repeats. */
+  starter: HomeTaskStarterView | null;
+  /** Where the plan is changed and the trial cancelled. */
+  billingHref: string;
+}
+
 export interface HomeTasksView {
   cards: HomeTaskCardView[];
   team: HomeTeamMemberView[];
@@ -202,6 +238,8 @@ export interface HomeTasksView {
   canStart?: boolean;
   /** Another idea is one click away. */
   hasAnotherIdea?: boolean;
+  /** In a trial's last day, Home leads with it. */
+  receipt?: HomeTrialReceiptView | null;
 }
 
 export interface HomeTasksCallbacks {

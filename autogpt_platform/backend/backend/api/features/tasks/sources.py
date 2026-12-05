@@ -29,8 +29,10 @@ from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
 from backend.util.clients import get_scheduler_client
 from backend.util.settings import Settings
 
+from .cadences import job_cadence, routine_cadences
 from .feed import compose_home_feed, to_ideas
 from .models import HomeFeed, HomeIdea, TaskDetail, TaskExpert, TaskView
+from .receipt import ReceiptReads, compose_receipt, read_receipt
 from .views import ViewInputs, task_detail, task_view
 
 logger = logging.getLogger(__name__)
@@ -58,15 +60,18 @@ class _FeedReads(BaseModel):
     finished_this_week: int
     people: _People
     attention: list[HomeAttentionItem]
+    receipt: ReceiptReads | None = None
 
 
 async def load_home_feed(
     user_id: str, now: datetime, ctx: RequestContext | None = None
 ) -> HomeFeed:
     """The Home feed: open tasks, the newest finished, who is on the team and
-    what else needs the customer. Ideas are read only on a quiet day."""
+    what else needs the customer, and in a trial's last day its receipt.
+    Ideas are read only on a quiet day, or for a receipt with nothing done."""
     reads = await _read_feed(user_id, now, ctx)
-    tasks = [*reads.open_tasks, *reads.finished]
+    receipt = reads.receipt
+    tasks = [*reads.open_tasks, *reads.finished, *(receipt.tasks if receipt else [])]
     inputs = await load_inputs(user_id, tasks, reads.people.experts)
 
     def compose(ideas: list[HomeIdea]) -> HomeFeed:
@@ -81,12 +86,29 @@ async def load_home_feed(
         )
 
     feed = compose([])
-    if feed.cards or feed.attention:
-        return feed
-    return compose(await _ideas(user_id, reads.people.experts))
+    quiet = not feed.cards and not feed.attention
+    ideas = (
+        await _ideas(user_id, reads.people.experts)
+        if quiet or (receipt is not None and receipt.is_empty)
+        else []
+    )
+    if quiet:
+        feed = compose(ideas)
+    if receipt is not None:
+        feed.receipt = compose_receipt(receipt, inputs, next(iter(ideas), None))
+    return feed
 
 
 async def _read_feed(
+    user_id: str, now: datetime, ctx: RequestContext | None
+) -> _FeedReads:
+    reads, receipt = await asyncio.gather(
+        _read_tasks(user_id, now, ctx), read_receipt(user_id, now)
+    )
+    return reads.model_copy(update={"receipt": receipt})
+
+
+async def _read_tasks(
     user_id: str, now: datetime, ctx: RequestContext | None
 ) -> _FeedReads:
     """Asks are read apart from working and scheduled tasks, so however many
@@ -142,15 +164,31 @@ async def load_inputs(
         }
     )
     scheduled = [task for task in tasks if task.status == ExpertTaskStatus.SCHEDULED]
-    reviews, next_runs = await asyncio.gather(
-        _waiting_reviews(user_id, review_ids), _next_runs(user_id, scheduled, links)
+    reviews, jobs = await asyncio.gather(
+        _waiting_reviews(user_id, review_ids), _turn_jobs(user_id, scheduled, links)
+    )
+    # With the scheduler unread, a routine's own row still says how often it
+    # runs; its next run is the scheduler's alone.
+    cadences = (
+        await routine_cadences(user_id, scheduled, links)
+        if jobs is None
+        else {
+            task_id: cadence
+            for task_id, task_jobs in jobs.items()
+            if (cadence := job_cadence(task_jobs)) is not None
+        }
     )
     return ViewInputs(
         links=links,
         chats=chats,
         reviews=reviews,
         experts=experts,
-        next_runs=next_runs,
+        next_runs={
+            task_id: run
+            for task_id, task_jobs in (jobs or {}).items()
+            if (run := _next_run(task_jobs)) is not None
+        },
+        cadences=cadences,
     )
 
 
@@ -195,13 +233,14 @@ async def _waiting_reviews(
     }
 
 
-async def _next_runs(
+async def _turn_jobs(
     user_id: str,
     scheduled: Sequence[ExpertTask],
     links: dict[str, list[ExpertTaskLink]],
-) -> dict[str, datetime]:
-    """Each scheduled task's next run, from the jobs of its routine or
-    follow-up. Asks the scheduler only when a task is scheduled."""
+) -> dict[str, list[CopilotTurnJobInfo]] | None:
+    """Each scheduled task's jobs: those of its routine or follow-up. Asks
+    the scheduler only when a task is scheduled; None when it cannot be
+    read."""
     if not scheduled:
         return {}
     try:
@@ -211,22 +250,26 @@ async def _next_runs(
         )
     except Exception:
         logger.warning(f"Tasks could not load schedules for {user_id[:_LOG_ID_CHARS]}")
-        return {}
-    runs = {task.id: _next_run(links.get(task.id, []), jobs) for task in scheduled}
-    return {task_id: run for task_id, run in runs.items() if run is not None}
+        return None
+    return {task.id: _jobs_of(links.get(task.id, []), jobs) for task in scheduled}
 
 
-def _next_run(
+def _jobs_of(
     links: Sequence[ExpertTaskLink],
     jobs: Sequence[GraphExecutionJobInfo | CopilotTurnJobInfo],
-) -> datetime | None:
+) -> list[CopilotTurnJobInfo]:
     refs = {link.ref_id for link in links if link.kind in ("routine", "followup")}
-    runs = [
-        run
+    return [
+        job
         for job in jobs
-        if job.kind == "copilot_turn"
+        if isinstance(job, CopilotTurnJobInfo)
         and refs & {job.id, job.schedule_id, job.routine_id}
-        and (run := parse_datetime(job.next_run_time)) is not None
+    ]
+
+
+def _next_run(jobs: Sequence[CopilotTurnJobInfo]) -> datetime | None:
+    runs = [
+        run for job in jobs if (run := parse_datetime(job.next_run_time)) is not None
     ]
     return min(runs, default=None)
 

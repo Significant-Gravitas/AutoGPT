@@ -47,9 +47,13 @@ export function useFeedCallbacks({
   // Starts a suggested task the way the suggestions list does: to its
   // owner, marked sent with the chat it started.
   function startIdea(id: string) {
-    const idea = feed
-      ? feedIdeas(feed).find((i) => i.suggested_task_id === id)
-      : null;
+    const offered = feed
+      ? [
+          ...feedIdeas(feed),
+          ...(feed.receipt?.starter ? [feed.receipt.starter] : []),
+        ]
+      : [];
+    const idea = offered.find((i) => i.suggested_task_id === id);
     const task =
       suggestions.allTasks.find((item) => item.id === id) ??
       (idea ? ideaAsTask(idea) : null);
@@ -99,11 +103,17 @@ export function useFeedCallbacks({
     onAnotherIdea,
     onMessageExpert,
     onOpenFinishedTask(task) {
-      const done = feed?.finished?.find((item) => item.id === task.id);
+      const done = [
+        ...(feed?.finished ?? []),
+        ...(feed?.receipt?.finished_tasks ?? []),
+      ].find((item) => item.id === task.id);
       if (done) openChat(done);
     },
     onOpenScheduledTask(task) {
-      const repeat = feed?.scheduled?.find((item) => item.id === task.id);
+      const repeat = [
+        ...(feed?.scheduled ?? []),
+        ...(feed?.receipt?.scheduled_tasks ?? []),
+      ].find((item) => item.id === task.id);
       if (repeat) openChat(repeat);
     },
   } satisfies HomeTasksCallbacks;

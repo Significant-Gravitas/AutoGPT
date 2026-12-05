@@ -36649,6 +36649,135 @@
         "title": "RebuildResult",
         "description": "Typed envelope around ``rebuild_communities_for_user``'s return dict.\n\nLives here (admin routes) rather than in ``copilot/graphiti/communities.py``\nbecause the dict-returning rebuild function predates the admin-API\ntyping pass. Hoisting it to ``communities.py`` (and changing the\nfunction signature) is a follow-up cleanup."
       },
+      "ReceiptScheduledTask": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "title": { "type": "string", "title": "Title" },
+          "status": { "$ref": "#/components/schemas/ExpertTaskStatus" },
+          "live_status": {
+            "$ref": "#/components/schemas/ExpertTaskStatus",
+            "description": "The status with WORKING shown while the task's chat runs a turn."
+          },
+          "origin": { "$ref": "#/components/schemas/ExpertTaskOrigin" },
+          "expert": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/TaskExpert" },
+              { "type": "null" }
+            ],
+            "description": "Who does it; null is Otto."
+          },
+          "session_id": { "type": "string", "title": "Session Id" },
+          "from_session_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "From Session Id"
+          },
+          "start_message_id": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Start Message Id"
+          },
+          "start_sequence": {
+            "anyOf": [{ "type": "integer" }, { "type": "null" }],
+            "title": "Start Sequence"
+          },
+          "steps": {
+            "items": { "$ref": "#/components/schemas/ExpertTaskStep" },
+            "type": "array",
+            "title": "Steps"
+          },
+          "steps_done": {
+            "type": "integer",
+            "title": "Steps Done",
+            "default": 0
+          },
+          "steps_total": {
+            "type": "integer",
+            "title": "Steps Total",
+            "default": 0
+          },
+          "standing": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Standing"
+          },
+          "waiting_on": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Waiting On"
+          },
+          "result": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ExpertTaskResult" },
+              { "type": "null" }
+            ]
+          },
+          "next_step": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/ExpertTaskNextStep" },
+              { "type": "null" }
+            ]
+          },
+          "approvals": {
+            "items": { "$ref": "#/components/schemas/ApprovalLinkView" },
+            "type": "array",
+            "title": "Approvals"
+          },
+          "skipped": {
+            "type": "boolean",
+            "title": "Skipped",
+            "description": "Skipped on Home, still waiting.",
+            "default": false
+          },
+          "seen": { "type": "boolean", "title": "Seen", "default": false },
+          "next_run_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Next Run At",
+            "description": "A scheduled task's next run, when known."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "finished_at": {
+            "anyOf": [
+              { "type": "string", "format": "date-time" },
+              { "type": "null" }
+            ],
+            "title": "Finished At"
+          },
+          "crons": {
+            "items": { "type": "string" },
+            "type": "array",
+            "title": "Crons",
+            "description": "Unix cron, read in `timezone`. Empty when the scheduler has no job for it or could not be read."
+          },
+          "timezone": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Timezone",
+            "description": "The IANA zone the crons run in."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "status",
+          "live_status",
+          "origin",
+          "expert",
+          "session_id",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ReceiptScheduledTask",
+        "description": "A task on a schedule, with how often it runs as the scheduler has it."
+      },
       "RecentExecution": {
         "properties": {
           "status": { "type": "string", "title": "Status" },
@@ -41914,18 +42043,95 @@
       },
       "TrialReceipt": {
         "properties": {
+          "started_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Started At"
+          },
           "ends_at": {
             "type": "string",
             "format": "date-time",
             "title": "Ends At"
           },
-          "finished": { "type": "integer", "title": "Finished", "default": 0 },
-          "scheduled": { "type": "integer", "title": "Scheduled", "default": 0 }
+          "duration_days": { "type": "integer", "title": "Duration Days" },
+          "plan": { "$ref": "#/components/schemas/TrialReceiptPlan" },
+          "finished": {
+            "type": "integer",
+            "title": "Finished",
+            "description": "Tasks finished during the trial."
+          },
+          "scheduled": {
+            "type": "integer",
+            "title": "Scheduled",
+            "description": "Tasks that run on a schedule now."
+          },
+          "started": {
+            "type": "integer",
+            "title": "Started",
+            "description": "Tasks started during the trial."
+          },
+          "has_had_task": {
+            "type": "boolean",
+            "title": "Has Had Task",
+            "description": "The team has had a task at some time, before the trial too.",
+            "default": false
+          },
+          "finished_tasks": {
+            "items": { "$ref": "#/components/schemas/TaskView" },
+            "type": "array",
+            "title": "Finished Tasks",
+            "description": "Finished during the trial, newest first."
+          },
+          "scheduled_tasks": {
+            "items": { "$ref": "#/components/schemas/ReceiptScheduledTask" },
+            "type": "array",
+            "title": "Scheduled Tasks",
+            "description": "On a schedule now, the first set up first."
+          },
+          "starter": {
+            "anyOf": [
+              { "$ref": "#/components/schemas/HomeIdea" },
+              { "type": "null" }
+            ],
+            "description": "One task to start, when nothing finished and nothing repeats."
+          }
         },
         "type": "object",
-        "required": ["ends_at"],
+        "required": [
+          "started_at",
+          "ends_at",
+          "duration_days",
+          "plan",
+          "finished",
+          "scheduled",
+          "started"
+        ],
         "title": "TrialReceipt",
-        "description": "The trial-end receipt; stays null until SECRT-3923."
+        "description": "What the trial added up to, shown on Home in its last day only, while\nit is set to turn into a paid plan. Counted from the task records over\nthe trial. The lists hold up to 50 of each: the newest finished, and the\nscheduled ones set up first."
+      },
+      "TrialReceiptPlan": {
+        "properties": {
+          "tier": {
+            "type": "string",
+            "enum": ["BASIC", "PRO", "MAX", "BUSINESS"],
+            "title": "Tier"
+          },
+          "billing_cycle": {
+            "type": "string",
+            "enum": ["monthly", "yearly"],
+            "title": "Billing Cycle"
+          },
+          "unit_amount": {
+            "type": "integer",
+            "title": "Unit Amount",
+            "description": "In the currency's minor unit."
+          },
+          "currency": { "type": "string", "title": "Currency" }
+        },
+        "type": "object",
+        "required": ["tier", "billing_cycle", "unit_amount", "currency"],
+        "title": "TrialReceiptPlan",
+        "description": "The plan that starts when the trial ends, as the trial's accepted offer\nhas it: what billing will charge, never a price written here."
       },
       "TrialRejectionReason": {
         "type": "string",

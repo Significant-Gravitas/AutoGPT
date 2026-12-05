@@ -28,6 +28,13 @@ from .models import ApprovalLinkView, TaskDetail, TaskEventView, TaskExpert, Tas
 _BUSY = frozenset({"running", "queued"})
 
 
+class TaskCadence(BaseModel):
+    """How often a scheduled task runs: its jobs' crons, in their zone."""
+
+    crons: list[str]
+    timezone: str
+
+
 class ViewInputs(BaseModel):
     """Everything views need besides the tasks, read in bulk beforehand."""
 
@@ -41,6 +48,8 @@ class ViewInputs(BaseModel):
     """Every Expert the user has had, by id."""
     next_runs: dict[str, datetime] = Field(default_factory=dict)
     """A scheduled task's next run, by task id."""
+    cadences: dict[str, TaskCadence] = Field(default_factory=dict)
+    """How often a scheduled task runs, by task id."""
 
 
 def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:

@@ -10,6 +10,7 @@ from typing import Any
 
 import prisma.models
 from prisma.enums import ExpertTaskStatus
+from prisma.types import ExpertTaskWhereInput
 from pydantic import BaseModel, ValidationError
 
 from backend.data.expert_task_models import ExpertTask, ExpertTaskLink
@@ -91,6 +92,61 @@ async def count_finished_tasks(user_id: str, since: datetime) -> int:
             "finishedAt": {"gte": since},
         }
     )
+
+
+async def count_tasks_started(user_id: str, since: datetime) -> int:
+    """How many tasks the user's team started since *since*, in any status."""
+    return await prisma.models.ExpertTask.prisma().count(
+        where={"userId": user_id, "createdAt": {"gte": since}}
+    )
+
+
+async def has_tasks(user_id: str) -> bool:
+    """Whether the user's team has ever had a task, of any age or status."""
+    row = await prisma.models.ExpertTask.prisma().find_first(where={"userId": user_id})
+    return row is not None
+
+
+async def count_scheduled_tasks(user_id: str) -> int:
+    """How many of the user's tasks run on a schedule now. A task in an
+    archived chat runs no more, whatever its row still says."""
+    return await prisma.models.ExpertTask.prisma().count(
+        where=_scheduled_where(user_id)
+    )
+
+
+async def list_finished_since(
+    user_id: str, since: datetime, *, limit: int
+) -> list[ExpertTask]:
+    """The user's tasks that finished done since *since*, newest first."""
+    rows = await prisma.models.ExpertTask.prisma().find_many(
+        where={
+            "userId": user_id,
+            "status": ExpertTaskStatus.DONE,
+            "finishedAt": {"gte": since},
+        },
+        order=[{"finishedAt": "desc"}, {"id": "asc"}],
+        take=limit,
+    )
+    return [ExpertTask.from_db(row) for row in rows]
+
+
+async def list_scheduled_tasks(user_id: str, *, limit: int) -> list[ExpertTask]:
+    """The user's tasks that run on a schedule now, the first set up first."""
+    rows = await prisma.models.ExpertTask.prisma().find_many(
+        where=_scheduled_where(user_id),
+        order=[{"createdAt": "asc"}, {"id": "asc"}],
+        take=limit,
+    )
+    return [ExpertTask.from_db(row) for row in rows]
+
+
+def _scheduled_where(user_id: str) -> ExpertTaskWhereInput:
+    return {
+        "userId": user_id,
+        "status": ExpertTaskStatus.SCHEDULED,
+        "Session": {"is": {"archivedAt": None}},
+    }
 
 
 def _task_chat(row: prisma.models.ChatSession) -> TaskChat:
