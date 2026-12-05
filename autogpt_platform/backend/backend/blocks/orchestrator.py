@@ -14,6 +14,8 @@ from enum import Enum
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+import anthropic
+import openai
 from pydantic import BaseModel
 
 import backend.blocks.llm as llm
@@ -27,6 +29,7 @@ from backend.blocks._base import (
     BlockType,
 )
 from backend.blocks.agent import AgentExecutorBlock
+from backend.blocks.llm_errors import is_invalid_model_error
 from backend.copilot.sdk.anthropic_key_relay import ANTHROPIC_API_URL, AnthropicKeyRelay
 from backend.copilot.sdk.cli_io import send_user_text
 from backend.copilot.sdk.cli_version import require_verbatim_prompts_cli
@@ -43,6 +46,7 @@ from backend.data.dynamic_fields import (
     is_tool_pin,
 )
 from backend.data.execution import ExecutionContext
+from backend.data.llm_registry.llm_models import retired_model_fallback
 from backend.data.model import NodeExecutionStats, SchemaField
 from backend.util import json
 from backend.util.clients import get_database_manager_async_client
@@ -1386,9 +1390,21 @@ class OrchestratorBlock(Block):
         input_data: "OrchestratorBlock.Input",
     ) -> LLMLoopResponse:
         """LLM caller callback for agent mode: wraps _attempt_llm_call_with_validation."""
-        resp = await self._attempt_llm_call_with_validation(
-            credentials, input_data, messages, list(tools)
-        )
+        try:
+            resp = await self._attempt_llm_call_with_validation(
+                credentials, input_data, messages, list(tools)
+            )
+        except (openai.APIStatusError, anthropic.APIStatusError) as error:
+            # The node resolved its model at startup. Check what a new run
+            # would use only after the provider has rejected the pinned model.
+            fallback = retired_model_fallback(input_data.model)
+            if fallback is None or not is_invalid_model_error(error):
+                raise
+            raise RuntimeError(
+                f"The model {input_data.model.value} was retired during this run. "
+                f"A new run will use {fallback.value}. "
+                "Review completed tool calls before running the workflow again."
+            ) from error
         tool_calls = [
             LLMToolCall(
                 id=tc.id,
