@@ -539,7 +539,20 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   card was read is refused as "already answered" (Home then says "Answered
   elsewhere"); several questions, several picks or no choices are answered
   in the chat. Times are compared to the millisecond, as a browser holds
-  them.
+  them. Once the pick is sent, the question is closed (only if it is still
+  the one answered): the answer can wait a while for its turn, and until
+  then Home would offer the same question again and take a second pick. An
+  Expert that asks again before the person answers has the new question
+  parked without choices, since the chat's card answers both together. The chat session response still sends the question as text and
+  time only; the choices stay with the tasks API.
+- **What a pick decides on.** A question card with choices carries
+  `context`: what the Expert wrote since the person last wrote in the chat
+  (the turn that asked), read for Home in one query for the chats asking
+  such a question. A pick should never be made blind: an Expert asking
+  "OK to send this?" shows the draft first, so Home shows it too. When that
+  text is longer than the card shows (2,000 characters), or could not be
+  read, the card offers no choices and the answer route refuses a pick;
+  the chat answers it.
 - **Why a task closed and how it started.** Every `TaskView` has
   `cancel_reason` ("untracked", "reassigned", "expert_reset" or "archived";
   null for one that did not close that way or whose log does not say),
@@ -548,9 +561,21 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   server's context, on one line and at most 200 characters). Each list
   reads them in bulk: one read of the cancelled tasks' close events, one of
   the start messages, whatever the number of tasks; a failure of either
-  costs only those fields.
-- **The team row's line.** A working member's `line` is the standing line
-  of their most recently updated working task ("Found 9 of 15").
+  costs only those fields. Home reads no start messages (only the chat
+  quotes them), so its `start_text` is null. A stopped task whose chat was
+  archived since says "archived": tracking it again needs the chat.
+- **Tracking again.** A chat tracked again in its own chat after tracking
+  was stopped keeps the chat it was handed out from, while that chat is
+  still the person's and open, so the pointer comes back there. "Track it"
+  from the handing chat on a chat that already has an open task of its own
+  (tracked there, or a new to-do list) records the handing chat on that
+  task, and its pointer takes the stopped one's place.
+- **The team row's line.** A working member's `line` says what their most
+  recently updated working task is doing: its standing line ("Found 9 of
+  15") when the task is stored as working. A task waiting on the person, or
+  stuck, also reads as working while its chat runs (right after an answer),
+  but its standing line still says what it waited on, so the step in
+  progress stands in for it.
 - **Not yet.** `receipt` stays null until the trial receipt lands. Approval
   cards that belong to no task are not on the tasks feed.
 
@@ -566,11 +591,23 @@ and asks for no tasks.
   card does; picking one sends it (above), then the card says "Remy has your
   answer: “…”.", focus moves to the next card (or the heading) and the feed
   is read again soon. A question with several picks or none keeps "Answer
-  in the chat".
+  in the chat". What the Expert wrote when it asked shows as "What Remy
+  wrote" (markdown, as in the chat): in the right pane, and above the
+  choices on a narrow Home and in the Expert's sheet, where there is no
+  right pane. The pressed choice shows it is sending; when the pick does
+  not land, focus goes back to it. Long choices wrap inside their buttons.
 - **Try that step again** on a stuck card uses the same continue helper as
-  the chat's card.
+  the chat's card, and one reading of the continue route's errors
+  (`copilot/continueFailure.ts`, shared with the paused card's Keep going):
+  too many chats running says so in the server's words, not as a usage
+  limit. In the chat it runs on the composer's model, is busy while it
+  asks (a second press asks nothing), and is offered only where the chat
+  can follow the turn it starts (not in the side panels: the team page's
+  drawer, the builder's and memory's chats).
 - **The team row** shows a working teammate's `line` in place of "Working",
-  on one line; without one it says how many tasks they work on.
+  on one line; without one it says "Working", or how many tasks when there
+  are several. Their sheet shows the same under "Working now" and never
+  says they are free while they work.
 - **The first visit's starter** shows "What Max will do" only when the
   starter has steps. Suggested tasks (`onboarding_dump/suggested_tasks.py`)
   carry a title, a prompt, why and an owner, but no plan, so today the pane
