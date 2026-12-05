@@ -289,6 +289,14 @@ async def test_start_prints_it_and_nothing_that_calls_them_off_by_default(
         async def run(self) -> None:
             return None
 
+        # What `start` asks of the real one when it is stopped: said to be
+        # ending as the service manager's signal comes, and then stopped.
+        def ending(self) -> None:
+            return None
+
+        async def stop(self) -> None:
+            return None
+
     monkeypatch.setattr(daemon_module, "ShimDaemon", Ran)
     monkeypatch.setattr(cli, "_configure_logging", lambda _level: None)
     config = _config(tmp_path, session_id=None)

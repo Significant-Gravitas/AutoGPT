@@ -1317,6 +1317,9 @@ async def test_sigterm_stops_the_daemon_as_ctrl_c_does(
 
     running = asyncio.Event()
     stopped: list[bool] = []
+    # Whether the daemon was told its run is ending before the task was
+    # cancelled: the cancel is only seen once the session has closed.
+    told_before_the_cancel: list[bool] = []
 
     class FakeDaemon:
         def __init__(self, **_kwargs: object) -> None:
@@ -1325,6 +1328,9 @@ async def test_sigterm_stops_the_daemon_as_ctrl_c_does(
         async def run(self) -> None:
             running.set()
             await asyncio.Event().wait()
+
+        def ending(self) -> None:
+            told_before_the_cancel.append(start.cancelling() == 0)
 
         async def stop(self) -> None:
             stopped.append(True)
@@ -1348,6 +1354,7 @@ async def test_sigterm_stops_the_daemon_as_ctrl_c_does(
     callback(*args)
 
     assert await start == 0
+    assert told_before_the_cancel == [True]
     assert stopped == [True]
     assert signal.SIGTERM not in handlers
     assert "Shim stopped." in capsys.readouterr().out

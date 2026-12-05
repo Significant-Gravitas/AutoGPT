@@ -200,6 +200,12 @@ class SignInBusyError(RuntimeError):
     one could wait. Its text is safe to show."""
 
 
+class RefreshNotSentError(RuntimeError):
+    """A refresh's caller said, at the last step before the request, that
+    nothing is to be sent (OAuthFlow's `may_send`, refresh_token). Nothing
+    was: the stored sign-in is as it was."""
+
+
 class ExchangeTimeoutError(TimeoutError):
     """A token exchange, or a sign-out's revocations, took longer than
     EXCHANGE_SECONDS in all."""
@@ -890,9 +896,18 @@ class OAuthFlow:
     # and fetch through the External API.
     SCOPES = ["CONNECT_LOCAL_EXECUTOR"]
 
-    def __init__(self, config: ShimConfig, token_store: KeychainTokenStore) -> None:
+    def __init__(
+        self,
+        config: ShimConfig,
+        token_store: KeychainTokenStore,
+        *,
+        may_send: Callable[[], bool] | None = None,
+    ) -> None:
         self.config = config
         self.token_store = token_store
+        # Whether a refresh may still send its request, asked at the last
+        # step before it does (refresh_token). None: it always may.
+        self._may_send = may_send
         self._scope = CredentialScope.from_config(config)
         self._ensure_scope()
 
@@ -933,6 +948,14 @@ class OAuthFlow:
     async def refresh_token(self) -> None:
         """Use the stored refresh token to obtain a new access token.
 
+        The flow's `may_send`, where it was given one, is asked immediately
+        before the exchange, with the record's turn held and the stored
+        token read: the last point at which nothing has been sent, however
+        long the waits before it took. Where it says no,
+        RefreshNotSentError is raised and nothing is exchanged. A pair that
+        an earlier exchange brought and that waits to be stored is stored
+        whatever it says: nothing is sent for it.
+
         The platform rotates the refresh token on every exchange, so once one
         goes through the token the keychain holds is used up, and sending it
         again ends the sign-in. So the whole refresh, from reading the
@@ -960,6 +983,8 @@ class OAuthFlow:
             if tokens is None:
                 if not refresh:
                     raise ValueError("No refresh token stored. Run `autogpt-shim auth` first.")
+                if self._may_send is not None and not self._may_send():
+                    raise RefreshNotSentError
                 tokens = await self._exchange_refresh_token(refresh)
                 self.token_store.unsaved_refresh = tokens
             self._ensure_scope()

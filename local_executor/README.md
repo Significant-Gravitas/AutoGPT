@@ -478,6 +478,9 @@ autogpt-shim auth
 
 # Keep the paired machine online. This opens an outbound control connection;
 # the platform's new-chat flow lets you browse and select a folder per chat.
+# Ctrl+C stops it. If this computer's sign-in is being refreshed just then,
+# it waits for AutoGPT's answer first, for 30 seconds at most, so that you
+# are not asked to sign in again.
 autogpt-shim start
 
 # Whether this computer is connected right now, and if not, why.
@@ -579,8 +582,11 @@ The menu has **Sign in** or **Sign out** (the browser opens, as for
 **Commands**, **Open logs**, **Start at login** and **Quit**. Quit stops
 the connection the tray program started, too, and whatever a chat still
 had running. An app that was opened on this computer for you stays open.
-Where Setup installed the program, the menu also has **An update is
-ready: install now** while a newer version waits to be put in place.
+If this computer's sign-in is being refreshed at that moment, Quit waits
+for AutoGPT's answer first, for five seconds at most, so that you are not
+asked to sign in again. Where Setup installed the program, the menu also
+has **An update is ready: install now** while a newer version waits to be
+put in place.
 
 **Computer use** and **Commands** are ticked from the start: a connected
 computer lets a chat see the screen and control the mouse and keyboard,

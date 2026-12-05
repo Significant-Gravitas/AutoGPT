@@ -395,8 +395,8 @@ from the address the daemon connects to, so each deployment has its own.
 |---|---|
 | `status.json` | Signed in or not; `starting`, `connecting`, `connected` (and since when), `paused` or `stopped`; why it isn't connected; whether computer use and commands are on, and why computer use is not working where it is on and can't (`computer_use_problem`); whether a chat's request is being handled, and when the last one ended; the daemon's process and a name it made up for this run of itself (`run`). Replaced in one step when any of that changes, and every 3 s besides. A last word whose reason is `idle` also names the ask the daemon stopped for (`answered`). |
 | `paused` | There while the daemon is paused (`autogpt-shim pause`, `resume`). |
-| `stop` | The process a stop is asked of. The daemon it names ends as it does for SIGTERM, which Windows doesn't have. |
-| `stop-if-idle` | The daemon a stop is asked of only if nothing is using this computer, by its process and the name of its run (a later process can have the same number, and never the same name); how long it must have been left alone (seconds); until when the asker waits (10 s); and a name for the ask itself. The daemon it names decides, from what it knows that moment: no request under way, the machine's own or a chat's, and none that ended within that time. A request counts until it has ended, also one that the connection it came on let go of when it closed (a file on a network folder that has stopped answering, say). And it says no while the sign-in is being refreshed, a chat's connection asking for it or the computer's own, and while a sign-in that was refreshed could not be stored yet: the new sign-in is on its way to the daemon, or in the daemon alone, and a daemon that stopped then would have to be signed in again. It stops as for `stop`, from that same step refuses requests, and says so twice: `start` ends with 79, a code of its own for this, and its last word says that it stopped for this ask (`idle`, `answered`). The code is what makes it a yes, since the last word may not get written (a home folder that stalls, a full disk); the word, where it is there, says which ask. Or it goes on, and says so in `not-idle`. With nobody waiting for the answer, a daemon that ended with 79 is started again. The asker takes the file away when it stops waiting, whatever it was told, and a daemon that starts takes away any it finds: none can be for it. |
+| `stop` | The process a stop is asked of. The daemon it names ends as it does for SIGTERM, which Windows doesn't have: see [What a stop waits for](#what-a-stop-waits-for). |
+| `stop-if-idle` | The daemon a stop is asked of only if nothing is using this computer, by its process and the name of its run (a later process can have the same number, and never the same name); how long it must have been left alone (seconds); until when the asker waits (10 s); and a name for the ask itself. The daemon it names decides, from what it knows that moment: no request under way, the machine's own or a chat's, and none that ended within that time. A request counts until it has ended, also one that the connection it came on let go of when it closed (a file on a network folder that has stopped answering, say). And it says no while the sign-in is being refreshed, a chat's connection asking for it or the computer's own, and while a sign-in that was refreshed could not be stored yet: the new sign-in is on its way to the daemon, or in the daemon alone, and a daemon that stopped then would have to be signed in again. It stops as for `stop`, from that same step refuses requests and sends no refresh of the sign-in (one a connection asks for in that step, or before the stop has reached it, sends nothing and is left to the next start: the daemon's yes was given with none under way, and the stop would cut it off with its request sent), and says so twice: `start` ends with 79, a code of its own for this, and its last word says that it stopped for this ask (`idle`, `answered`). The code is what makes it a yes, since the last word may not get written (a home folder that stalls, a full disk); the word, where it is there, says which ask. Or it goes on, and says so in `not-idle`. With nobody waiting for the answer, a daemon that ended with 79 is started again. The asker takes the file away when it stops waiting, whatever it was told, and a daemon that starts takes away any it finds: none can be for it. |
 | `not-idle` | The daemon's no to a `stop-if-idle`, by that ask's name. |
 | `lock` | Held by the daemon for as long as it runs. |
 
@@ -410,6 +410,45 @@ waits up to two seconds for a write that is under way, and up to two more
 for the last word's own. A last word that takes longer can still land
 before the process ends. Where it never does, the file keeps the phase
 before it, and goes stale as a daemon's that died.
+
+#### What a stop waits for
+
+A daemon that is stopped, by Ctrl+C, by its service manager's SIGTERM or
+by a `stop` in its state folder (how the tray program stops it), cancels
+the requests under way, stops its chats and writes its last record to the
+audit log. Then, before it says `stopped`, it waits for a refresh of the
+sign-in whose request is on its way, the computer's own or a chat's. The
+platform replaces the refresh token as it answers a refresh, and only that
+answer holds the new sign-in: lost with the process, it leaves the keychain
+a refresh token that is used up, and the next start has to be signed in
+again (`autogpt-shim auth`). The state's heartbeat goes on meanwhile, so
+a daemon that waits is not taken for one that died.
+
+A refresh that has sent nothing when the stop is taken sends nothing, and
+is left to the next start: the wait is for an answer alone. That is looked
+at twice: when the refresh's turn comes, and again at the last step before
+its request, once it has had the stored sign-in's turn (which another
+process may hold) and read the keychain. A stop decided during either wait
+finds the request unsent.
+
+The wait has a limit, by what is stopping the daemon. Where something ends
+the process after a set time, that time runs from the stop, so what the
+stop has taken by then (requests cancelled, chats stopped) comes off the
+wait, down to none. For a service manager's signal the stop is counted,
+and refreshes stop being sent, from the signal itself: `start` says the
+run is ending as it comes, before the cancel has closed the session.
+
+| Stopped by | The answer is waited for | Why |
+|---|---|---|
+| Ctrl+C in a terminal; systemd | 30 s, the time an exchange has in all | Nothing ends the process sooner. systemd kills a unit 90 s after its SIGTERM (its default: the unit sets no `TimeoutStopSec`). |
+| launchd | Up to 10 s from the stop | launchd kills a service 20 s after its SIGTERM (its default: the LaunchAgent sets no `ExitTimeOut`). |
+| `stop` in the state folder: the tray program, for Quit, Sign out, a change of Computer use or Commands, and an update chosen in the menu | Up to 5 s from the stop | The tray program ends the process 10 s after it first asked, and the daemon may take a second to see the ask. |
+| Task Scheduler (`schtasks /End`, and `autogpt-shim uninstall` on Windows), and anything else that ends the process at once | Not at all | Windows has no signal for the daemon to handle. Nothing of its stop runs: no last audit record, no last word, and no wait. |
+
+Past the limit the daemon stops, and its log says that the refresh was
+not answered and what that can cost. The service managers' times are not
+made longer for this: a platform that takes a request and goes quiet must
+not keep a computer's connection from stopping.
 
 Paused, the daemon closes its connection and its chats' and makes no
 connection, and it keeps running. From the moment the pause is on, no chat
