@@ -374,9 +374,11 @@ An off can still be lost in these ways, which this version does not close:
 - `autogpt-shim install` is run again without the option. It writes the
   service's command from what it is given this time, and does not read
   what the service had: set up with `--disable-shell` and set up again
-  without it, the service runs commands. An off that every start should
-  keep belongs in the config file (`enable_shell = false`), which every
-  start reads.
+  without it, the service runs commands. It does not read the tray
+  program's `tray.json` either, so going back from the app to the service
+  with a plain `install` leaves behind what was turned off in the menu.
+  An off that every start should keep belongs in the config file
+  (`enable_shell = false`), which every start reads.
 - A program that runs as the same account writes `tray.json` or the config
   file, as above.
 - An install from before 2026-12 had both off unless asked for, and

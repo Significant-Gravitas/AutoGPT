@@ -503,6 +503,9 @@ STABLE_SESSION_SECONDS = 60.0
 # How often a session whose HELLO went without the desktop's display looks
 # for it (SessionDisplay reads the systemd manager at most this often too).
 DISPLAY_WATCH_SECONDS = 10.0
+# How often a session that waits to say HELLO again, with the driver
+# started since its HELLO, looks whether anything is still under way on it.
+HELLO_AGAIN_SECONDS = 1.0
 
 # When the shim received the request this task serves (loop time), set by
 # _dispatch: a computer-use call's deadline counts from it.
@@ -693,7 +696,15 @@ class ShimDaemon:
         # Whether the last HELLO left computer use out only for want of the
         # desktop's display, and the task that says HELLO again once it's up.
         self._hello_waits_for_display = False
+        # Whether the last HELLO left computer use out only because the
+        # driver had not started, or (macOS) had not answered for its
+        # grants, by the time HELLO had to go: the same task then says HELLO
+        # again once it has (_hello_again_once_the_driver_is_ready).
+        self._hello_waits_for_driver = False
         self._display_watch_task: asyncio.Task[None] | None = None
+        # The machine's own check of the macOS grants, which its start
+        # waits for only so long (_preflight_computer_use).
+        self._grants_check: asyncio.Future[None] | None = None
         # Why computer use, which is turned on, is not working here, as last
         # said (_computer_use_works): a word of local_state.NO_COMPUTER_USE.
         self._computer_use_problem: str | None = None
@@ -1179,6 +1190,7 @@ class ShimDaemon:
         except BaseException:
             # On macOS the preflight starts cua-driver to check its grants,
             # and the finally below, which stops it, isn't reached from here.
+            self._end_the_grants_check()
             await self._computer_handler.close()
             raise
         self._running = True
@@ -1284,6 +1296,7 @@ class ShimDaemon:
             if self._control_mode:
                 await self._shutdown_children()
             await self._command_handler.close()
+            self._end_the_grants_check()
             await self._computer_handler.close()
             if self._manage_audit_lifecycle:
                 await self._audit_shim_stop("graceful")
@@ -1465,6 +1478,10 @@ class ShimDaemon:
             if self._hello_waits_for_display:
                 self._display_watch_task = asyncio.create_task(
                     self._hello_again_once_a_display_is_up(ws)
+                )
+            elif self._hello_waits_for_driver:
+                self._display_watch_task = asyncio.create_task(
+                    self._hello_again_once_the_driver_is_ready(ws)
                 )
             try:
                 async for raw in ws:
@@ -1958,11 +1975,17 @@ class ShimDaemon:
         # for in a thread of HELLO's own, waited for to the end, kept a
         # stalled mount on PATH from letting HELLO out at all.
         driver_found = None
+        # What HELLO asks of the driver, its look and its start, ends by
+        # this (handlers.HELLO_DRIVER_SECONDS): the platform closes a
+        # connection whose HELLO hasn't come in ten seconds, and with it
+        # the computer's files and commands.
+        hello_by = self._computer_handler.hello_deadline()
+        self._hello_waits_for_driver = False
         # Why this HELLO leaves computer use out, where it is turned on, and
         # what the log says of it (_computer_use_works).
         problem: tuple[str, str] | None = None
         if cfg.enable_computer_use:
-            driver_found = await self._computer_handler.driver_found_for_hello()
+            driver_found = await self._computer_handler.driver_found_for_hello(by=hello_by)
             if not driver_found and self._computer_handler.driver_look_stalled:
                 problem = (
                     "not_starting",
@@ -1980,6 +2003,12 @@ class ShimDaemon:
                 and not self._computer_handler.driver.permissions_granted
             ):
                 driver_found = False
+                # The machine's own check is still under way (its start
+                # didn't wait for it any longer): HELLO is said again
+                # once it has passed.
+                self._hello_waits_for_driver = (
+                    self._grants_check is not None and not self._grants_check.done()
+                )
                 # What the last check found, where it said (a grant by
                 # name): as the machine's state has it, which every
                 # session's check tells, and so the newest. This session's
@@ -2023,15 +2052,42 @@ class ShimDaemon:
         if "computer_use" in caps:
             # Advertised only once cua-driver has started and listed its tools.
             try:
-                snapshot = await self._computer_handler.hello_snapshot()
+                snapshot = await self._computer_handler.hello_snapshot(by=hello_by)
                 computer_use_driver = snapshot.info
                 computer_use_tools = sorted(tool["name"] for tool in snapshot.tools)
             except DriverUnavailable as exc:
                 caps = [cap for cap in caps if cap != "computer_use"]
                 self._computer_use_works("not_starting", exc.message)
+                # Still starting when HELLO had to go, on the connection
+                # that owns the driver: the start goes on, and HELLO is
+                # said again once it is done. (A chat's session is stopped
+                # and started by the machine's next connection.)
+                self._hello_waits_for_driver = (
+                    self._computer_handler.driver.starting
+                    and not self._computer_handler.shares_a_driver
+                )
             else:
                 screen = await self._computer_handler.screen_size()
-                self._computer_use_works()
+                if (
+                    platform_info.detect_platform() == "darwin"
+                    and not self._computer_handler.driver.permissions_granted
+                ):
+                    # The grants were there when this HELLO began, and a
+                    # check that came in while it waited for the driver (a
+                    # chat's session, starting) found one gone. Looked at
+                    # once, before the waits, HELLO offered computer use
+                    # all the same and said that it works.
+                    caps = [cap for cap in caps if cap != "computer_use"]
+                    computer_use_driver, computer_use_tools, screen = None, [], None
+                    told = self._told_of_computer_use
+                    said = told.computer_use_problem if told is not None else None
+                    self._computer_use_works(
+                        "not_starting" if said in (None, "missing", "no_desktop") else said,
+                        "a check of the macOS permissions found one missing while HELLO "
+                        "was made. Run `autogpt-shim doctor`.",
+                    )
+                else:
+                    self._computer_use_works()
         elif cfg.enable_computer_use:
             if problem is None or platform_info.detect_platform() == "wsl2":
                 # With the driver there, and on macOS its grants, what is
@@ -2419,15 +2475,53 @@ class ShimDaemon:
                 continue
             if self._ws is not ws or not self._quiet_enough_for_a_new_hello():
                 continue
-            # Decided, with nothing awaited since the check: this session and
-            # its chats' refuse requests from now on, so none starts only for
-            # the next connection to stop it with them.
-            self._reconnecting = True
-            for active in self._child_sessions.values():
-                active.daemon._machine_reconnecting = True
-            logger.info("The desktop's display is up; reconnecting so HELLO offers computer use")
-            await ws.close(code=1000, reason="Computer use is available now")
+            await self._say_hello_again(ws, "The desktop's display is up")
             return
+
+    async def _say_hello_again(self, ws: Any, why: str) -> None:
+        """Close the connection so that the reconnect's HELLO offers
+        computer use. Called with nothing awaited since the caller found
+        the session quiet: this session and its chats' refuse requests from
+        here on, so none starts only for the next connection to stop it
+        with them."""
+        self._reconnecting = True
+        for active in self._child_sessions.values():
+            active.daemon._machine_reconnecting = True
+        logger.info("%s; reconnecting so HELLO offers computer use", why)
+        await ws.close(code=1000, reason="Computer use is available now")
+
+    async def _hello_again_once_the_driver_is_ready(self, ws: Any) -> None:
+        """Close this connection, to say HELLO again, once the driver that
+        its HELLO went without has started (and on macOS the machine's
+        check of the grants has passed) and nothing is under way.
+
+        HELLO has HELLO_DRIVER_SECONDS for the driver, and the machine's
+        start a like time for the macOS check: the platform closes a
+        connection whose HELLO takes ten seconds, and a computer's files
+        and commands are not kept waiting for its screen. The start, and
+        the check, go on by themselves meanwhile, and are waited for here
+        for as long as they take. A start that fails, or grants that are
+        missing, were said as that by whoever found it, and nothing more
+        is done: the next connection's HELLO looks again."""
+        driver = self._computer_handler.driver
+        check = self._grants_check
+        if check is not None and not check.done():
+            await asyncio.wait({check})
+        await driver.start_under_way()
+        if driver.last_snapshot is None:
+            logger.warning(
+                "cua-driver did not start; computer use stays off until the next "
+                "connection tries again: %s",
+                driver.last_failure or "it gave no reason",
+            )
+            return
+        if platform_info.detect_platform() == "darwin" and not driver.permissions_granted:
+            return
+        while self._running and self._ws is ws:
+            if self._quiet_enough_for_a_new_hello():
+                await self._say_hello_again(ws, "cua-driver has started")
+                return
+            await asyncio.sleep(HELLO_AGAIN_SECONDS)
 
     def _quiet_enough_for_a_new_hello(self) -> bool:
         now = now_ts()
@@ -3480,6 +3574,44 @@ class ShimDaemon:
             return
         if not on_macos:
             return
+        if child:
+            await self._check_the_macos_grants()
+            return
+        # The machine's own check is made in full, and waited for only so
+        # long here: this comes before the machine connects, and its files
+        # and commands with it. A driver that is slow to start, or to
+        # answer, held the start for as long as it took (a minute and a
+        # half, for one that hangs), on every Mac now that computer use is
+        # on unless turned off. Past the wait the machine connects without
+        # computer use; the check goes on, and HELLO is said again once it
+        # has passed (_hello_again_once_the_driver_is_ready).
+        check = self._grants_check
+        if check is None or check.done():
+            check = self._grants_check = asyncio.ensure_future(self._check_the_macos_grants())
+            check.add_done_callback(lambda done: done.cancelled() or done.exception())
+        try:
+            await asyncio.wait({check}, timeout=DRIVER_PREFLIGHT_SECONDS)
+        except asyncio.CancelledError:
+            check.cancel()
+            raise
+        if not check.done():
+            self._computer_use_works(
+                "not_starting",
+                "cua-driver has not started, or has not answered for the macOS permissions, "
+                f"within {DRIVER_PREFLIGHT_SECONDS:g} s. It is still waited for, and HELLO "
+                "is said again once the check has passed.",
+            )
+        elif not check.cancelled():
+            # What the check raised, if it raised: as when it was awaited.
+            check.result()
+
+    async def _check_the_macos_grants(self) -> None:
+        """Start the driver, if it isn't running, and ask it for the
+        Accessibility and Screen Recording grants (_preflight_computer_use).
+        What it finds is said (_computer_use_works) and kept on the driver
+        (permissions_granted), which HELLO goes by."""
+        driver = self._computer_handler.driver
+        child = self._computer_handler.shares_a_driver
         try:
             if child:
                 # Another chat's call can hold the shared driver far longer
@@ -3563,6 +3695,13 @@ class ShimDaemon:
             "ask for it, grant it in System Settings, under Privacy & Security, then start "
             "the shim again.",
         )
+
+    def _end_the_grants_check(self) -> None:
+        """Cancel the machine's check of the macOS grants, if it is still
+        under way: the driver it asks is about to be stopped."""
+        check, self._grants_check = self._grants_check, None
+        if check is not None and not check.done():
+            check.cancel()
 
     def _computer_use_works(self, problem: str | None = None, detail: str = "") -> None:
         """Say whether computer use, which is turned on, works on this

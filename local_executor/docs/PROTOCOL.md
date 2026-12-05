@@ -1639,7 +1639,10 @@ overloaded, say, or cleanly) counts as a failed connect and the backoff keeps gr
 The shim also closes a connection itself (1000) to send a new `HELLO`
 when one it sent left `computer_use` out only for want of the desktop's
 display (a Linux systemd service started at login, before the desktop
-exported it) and the display is up now. It waits until nothing is under
+exported it) and the display is up now, or only because cua-driver had not
+started (on macOS, had not answered for the grants) by the time `HELLO`
+had to go, and has now: `HELLO` waits five seconds for the driver, well
+inside the ten the platform gives it. It waits until nothing is under
 way on that connection, and on the machine connection, whose next session
 stops every chat's, until no chat's work is either. From the moment it
 decides, that session, and on the machine connection every chat's, refuses

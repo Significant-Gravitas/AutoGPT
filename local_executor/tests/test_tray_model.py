@@ -615,6 +615,30 @@ def test_a_fixed_switch_shows_what_the_daemon_that_runs_has(
         assert (stopped.checked, stopped.enabled) == (fixed_to, False)
 
 
+def test_commands_show_as_on_for_a_connection_whose_state_doesnt_say() -> None:
+    """A connection that an earlier version's program started, at a
+    terminal say: its state has nothing of commands, which it may run.
+    The entry is greyed, as for any connection the app didn't start, and
+    ticked."""
+    fields = {
+        "phase": CONNECTED,
+        "since": NOW - 600,
+        "why": None,
+        "signed_in": True,
+        "computer_use": False,
+        "busy": False,
+        "last_work_at": None,
+        "pid": 1,
+        "written_at": NOW,
+        "live": True,
+    }
+    earlier = State(**fields)
+
+    entry = _entry(_facts(earlier, keeping=False, commands=False), Action.COMMANDS)
+
+    assert (entry.checked, entry.enabled) == (True, False)
+
+
 def test_one_switch_says_nothing_of_the_other() -> None:
     """Each goes by its own setting: computer use turned off leaves
     commands ticked and to be chosen, and the other way about."""

@@ -1016,6 +1016,37 @@ def test_a_service_that_stays_holds_its_switch_off_and_the_menu_says_so(
         desk.tray.end()
 
 
+def test_a_service_that_cant_be_asked_about_at_a_later_try_still_holds_its_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The service could not be removed, and holds Commands off, greyed.
+    At a later try (Start at login, in the menu) Task Scheduler can't be
+    asked what the task is. What the service held was let go of before it
+    was asked, so the entry could be chosen with the task still there:
+    "can't be read" is not "gone"."""
+    arguments = [*ARGUMENTS, "--config", _settings(tmp_path), "start", "--disable-shell"]
+    desk = _a_desk_for(tmp_path, monkeypatch, arguments)
+    desk.service_stays = True
+    try:
+        desk.begin()
+        assert _switch(desk.view(), Action.COMMANDS) == (False, False)
+
+        desk.service_starts_with = ValueError("Task Scheduler could not be asked")
+        desk.shell.at_login = False
+        desk.choose(Action.START_AT_LOGIN)
+
+        assert _switch(desk.view(), Action.COMMANDS) == (False, False)
+
+        # Asked again and gone: the switch is the menu's.
+        desk.service_starts_with, desk.service_stays, desk.service_found = None, False, False
+        desk.shell.at_login = False
+        desk.choose(Action.START_AT_LOGIN)
+
+        assert _switch(desk.view(), Action.COMMANDS) == (False, True)
+    finally:
+        desk.tray.end()
+
+
 def test_a_service_is_not_removed_until_what_it_ran_without_is_written_down(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

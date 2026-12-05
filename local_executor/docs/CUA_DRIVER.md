@@ -601,6 +601,20 @@ call starts another driver until the old one is gone),
 and as briefly for a driver that is starting again (after another chat's
 call overran, say), and then lists the tools the driver offered when it
 last ran, which its next start offers again.
+
+The connection never waits long for the driver. The platform closes a
+connection whose HELLO hasn't come in ten seconds, and a computer's files
+and commands wait for that connection, so HELLO has five seconds in all
+for the driver, its look and its start together. A driver that has never
+started and isn't up by then (its first start, on a slow disk or behind a
+virus scan) is left out of that HELLO, which goes with files and commands.
+The start goes on by itself; once it is done and nothing is under way, the
+shim closes the connection to say HELLO again, and that HELLO offers
+computer use. A start that fails brings no new HELLO: the log says what
+the driver said, and the next connection tries again. The machine's start
+on macOS waits five seconds, likewise, for the driver to start and answer
+for the grants before it connects; past that it connects without computer
+use, the check goes on, and HELLO is said again once it has passed.
 `autogpt-shim doctor` runs cua-driver's own
 `doctor` (on Windows and Linux; on macOS it asks the driver its version
 instead, see "A cua-driver the person installed themselves"), starts the

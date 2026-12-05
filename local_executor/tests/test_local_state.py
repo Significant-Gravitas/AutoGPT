@@ -3727,18 +3727,45 @@ def test_what_a_daemon_says_of_the_two_is_read_back(tmp_path: Path) -> None:
     assert state._changed is True
 
 
-def test_a_state_from_before_commands_were_said_reads_as_off(tmp_path: Path) -> None:
-    """A daemon of an earlier version ran commands only where it was asked
-    to, and said nothing of them: its state is not taken to say they are
-    on."""
-    state = DaemonState(tmp_path)
+def test_a_state_from_before_commands_were_said_is_not_read_as_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A daemon of an earlier version said nothing of commands, and ran
+    them where it was started with them (`--enable-shell`). Its state was
+    read as "commands off": `status`, and the tray's menu for a connection
+    something else started, said off of commands that ran. What isn't
+    said is shown as on: what may run is never shown as off.
+
+    Nothing is made of the reason computer use is not working, which such
+    a state doesn't have either: none said is none."""
+    config = _config(tmp_path)
+    state = DaemonState.open(config)
+    try:
+        state.set(CONNECTED, signed_in=True)
+        held = json.loads(state._payload())
+        del held["commands"], held["computer_use_problem"]
+        (state.where / "status.json").write_bytes(json.dumps(held).encode("utf-8"))
+
+        read = local_state.read(state.where)
+        assert read is not None and read.commands is True and read.computer_use_problem is None
+        said = _run(monkeypatch, capsys, config, "status")
+        assert "  Commands: on\n" in said and "  Computer use: on\n" in said
+    finally:
+        state.close("stopped")
+
+
+@pytest.mark.parametrize(("written", "reads_as"), [(True, True), (False, False), (None, True)])
+def test_commands_read_as_off_only_where_the_state_says_so(
+    tmp_path: Path, written: bool | None, reads_as: bool
+) -> None:
+    state = DaemonState(tmp_path, commands=bool(written))
     state.set(CONNECTED, signed_in=True)
     held = json.loads(state._payload())
-    del held["commands"], held["computer_use_problem"]
+    held["commands"] = written
     (tmp_path / "status.json").write_bytes(json.dumps(held).encode("utf-8"))
 
     read = local_state.read(tmp_path)
-    assert read is not None and read.commands is False and read.computer_use_problem is None
+    assert read is not None and read.commands is reads_as
 
 
 def test_no_reason_computer_use_is_not_working_names_a_part_of_the_program() -> None:

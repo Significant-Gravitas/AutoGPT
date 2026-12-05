@@ -530,6 +530,10 @@ class Tray:
         # program's address runs without, as its command was last read
         # (_the_service_is_for_this_address): None with no such service.
         self._service_runs_without: frozenset[str] | None = None
+        # Whether that last reading could tell: that there is no service,
+        # or what its command comes to. Not where the service manager could
+        # not be asked, or the command could not be read.
+        self._service_was_read = False
         # The switches such a service holds off for as long as it is there:
         # the menu greys them, as it does what the computer's settings turn
         # off, since the service says it again at every start.
@@ -717,7 +721,13 @@ class Tray:
         is taken away: a service that is there stays what starts the
         connection at login, and this program shows its daemon."""
         ours = self._the_service_is_for_this_address()
-        self._held_by_service = set()
+        if self._service_was_read:
+            # What this reading finds takes the place of what an earlier
+            # one found. Where the service's command could not be read
+            # this time (Task Scheduler couldn't be asked, say), what it
+            # held stays held: "can't be read" is not "gone", and a switch
+            # that a service still holds off was the menu's to turn on.
+            self._held_by_service = set()
         kept = True
         if ours and self._service_runs_without is not None:
             # Before anything else, and whatever comes of taking its
@@ -769,14 +779,17 @@ class Tray:
         whose address was known and whose settings were not would have
         been taken for one that turns nothing off."""
         self._service_runs_without = None
+        self._service_was_read = False
         try:
             arguments = self._service_arguments()
         except (OSError, ValueError) as exc:
             logger.warning("The autostart service's command could not be read: %s", exc)
             return False
         if arguments is None:
+            self._service_was_read = True
             return True
         read = read_command(arguments)
+        self._service_was_read = read is not None
         if read is None or read[0] != self.where:
             logger.info(
                 "The autostart service is for another AutoGPT address, and is left in place"

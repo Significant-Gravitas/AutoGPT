@@ -520,6 +520,27 @@ class CuaDriverBridge:
         while it restarts, since a start lists the same tools."""
         return self._snapshot
 
+    @property
+    def last_failure(self) -> str | None:
+        """What the driver last said of a start or a call that failed, if
+        it said anything."""
+        return self._last_failure
+
+    @property
+    def starting(self) -> bool:
+        """Whether a start is under way that a caller stopped waiting for
+        (_client_by): it goes on without them."""
+        return self._start is not None and not self._start.done()
+
+    async def start_under_way(self) -> None:
+        """Wait for the start that is under way, if one is, for as long as
+        it takes, and whatever it comes to: `last_snapshot` says whether
+        the driver has started. Starts nothing itself, so a start that
+        failed is not tried again by whoever only waited for it."""
+        start = self._start
+        if start is not None and not start.done():
+            await asyncio.wait({start})
+
     async def find_binary(self, *, to_start: bool = False) -> Path | None:
         """The driver this bridge runs, made executable, or None when it
         isn't installed: find_driver_binary and ensure_executable, in a

@@ -642,7 +642,10 @@ program or the autostart service, never both:
   account. `autogpt-tray.exe --quit` asks the one that runs to quit.
 
 To go back to the service, turn Start at login off in the menu, quit, and
-run `autogpt-shim install`. Before [updating](#updating) an install the
+run `autogpt-shim install`. The service does not read what you turned off
+in the menu: for each of Computer use and Commands that is off there, give
+`install` its option (`--disable-computer-use`, `--disable-shell`) or put
+it in the config file, or the service runs with it on. Before [updating](#updating) an install the
 command made, quit the tray program: Windows won't replace a folder a
 program runs from. [Removing it](#removing-it) says what to do first.
 

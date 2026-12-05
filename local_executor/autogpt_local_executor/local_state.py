@@ -212,9 +212,12 @@ class State:
     # In a last word whose reason is IDLE: the ask the daemon stopped for
     # (IdleStop.id).
     answered: str | None = None
-    # Whether commands are turned on for this run of the daemon. False in
-    # a state from before it was said.
-    commands: bool = False
+    # Whether commands are turned on for this run of the daemon. On in a
+    # state that doesn't say: a daemon of an earlier version said nothing
+    # of commands, and ran them where it was started with them. Taken for
+    # off, the menu showed Commands unticked for a connection that ran
+    # them. What may run is never shown as off.
+    commands: bool = True
     # Why computer use, which is turned on, is not working (a word of
     # NO_COMPUTER_USE), or None.
     computer_use_problem: str | None = None
@@ -298,7 +301,7 @@ def read(
             live=held["phase"] != STOPPED and fresh and (runs or process_runs)(pid),
             run=_a_name(held.get("run")),
             answered=_a_name(held.get("answered")),
-            commands=held.get("commands") is True,
+            commands=held.get("commands") is not False,
             computer_use_problem=_a_name(held.get("computer_use_problem")),
         )
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
