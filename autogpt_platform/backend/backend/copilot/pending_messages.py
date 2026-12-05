@@ -129,7 +129,8 @@ class PendingMessage(BaseModel):
     # Persisted onto the user row this message becomes (e.g. the
     # ``from_session_id`` / ``from_expert_id`` provenance of a message another
     # session sent).  Set only by internal callers; the HTTP pending route
-    # never forwards it, so a human message stays metadata-free.
+    # never forwards it, so a message typed in the chat stays metadata-free.
+    # A pick made on Home is the person's too, marked ``home_answer``.
     metadata: dict[str, Any] | None = None
     model_image: ToolImage | None = None
 

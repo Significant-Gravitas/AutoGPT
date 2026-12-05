@@ -640,12 +640,17 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   question card sends (`**Here are my answers:**` and the question quoted),
   through the same admission as the chat API (`chat_send.send_to_chat`),
   once per question and pick. Its message carries the mark `home_answer`,
-  which the chat ignores and the keeper reads, so the answer counts as
-  given on Home (see "Measuring it"). A question answered or asked again
-  since the card was read is refused as "already answered" (Home then says
-  "Answered elsewhere"); several questions, several picks or no choices are
-  answered in the chat. Times are compared to the millisecond, as a browser holds
-  them. Once the pick is sent, the question is closed (only if it is still
+  which the keeper reads, so the answer counts as given on Home (see
+  "Measuring it"). The chat treats it as the person's own message: when it
+  waits behind a running turn and the person presses Stop, the chat gives
+  it back with what they typed (the cancel route's `discarded_messages`,
+  put back in the composer), since Home has already closed the question.
+  What other chats send carries metadata too and is not given back. A
+  question answered or asked again since the card was read is refused as
+  "already answered" (Home then says "Answered elsewhere"); several
+  questions, several picks or no choices are answered in the chat. Times
+  are compared to the millisecond, as a browser holds them. Once the pick
+  is sent, the question is closed (only if it is still
   the one answered): the answer can wait a while for its turn, and until
   then Home would offer the same question again and take a second pick. An
   Expert that asks again before the person answers has the new question
