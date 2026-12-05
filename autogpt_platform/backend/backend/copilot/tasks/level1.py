@@ -25,15 +25,13 @@ task's standing line is always the plain one for its record as decided
 a line from before a change; a closed task has none. Entering a status logs
 ``status_changed``; the customer writing back to the question a task waited
 on logs ``answered`` (kind "question"); a task that needs the person logs
-``needs_you`` when it
-starts to, when its words change, and when a question or an ask in words is
-a new item in the same words (``expert_task_asks``), naming the kind of ask
-and the item, which Otto's task email tells once. An entry made while the
-task already waited says whether it asks something new (``new_ask``): one of
-two cards answered changes the words but asks nothing, so no wait starts.
+``needs_you`` when it starts to, when its words change, and when a question
+or an ask in words is a new item in the same words, naming the kind of ask,
+the item and, while it already waited, whether it asks something new
+(``level1_asks``).
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -41,6 +39,7 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.copilot.tasks.facts import HeldAnswer, TaskFacts
+from backend.copilot.tasks.level1_asks import UNCONFIRMED_ASK, asked_item, new_ask
 from backend.copilot.tasks.outcomes import link_state, result_after
 from backend.copilot.tasks.signals import merge_steps
 from backend.copilot.tasks.words import (
@@ -48,16 +47,13 @@ from backend.copilot.tasks.words import (
     QUESTION,
     SIGN_IN,
     approvals_line,
-    count_in,
     fallback_standing,
     unconfirmed_line,
 )
-from backend.data.expert_task_asks import wait_item
 from backend.data.expert_task_models import (
     APPROVAL_ASK,
     OPEN_STATUSES,
     QUESTION_ASK,
-    WORDS_ASKS,
     ExpertTaskChanges,
     ExpertTaskEventDraft,
     ExpertTaskEventKind,
@@ -74,11 +70,6 @@ _ENTERED: dict[ExpertTaskStatus, ExpertTaskEventKind] = {
     S.CANCELLED: "cancelled",
 }
 _CLOSED = frozenset({S.DONE, S.CANCELLED})
-# The asks whose words count what waits, so fewer of them is no new ask.
-_COUNTED: dict[str, Callable[[int], str]] = {
-    APPROVAL_ASK: approvals_line,
-    "unconfirmed": unconfirmed_line,
-}
 
 
 class Level1Decision(BaseModel):
@@ -202,7 +193,7 @@ def _status(
     if facts.rows.sign_in_needed:
         return S.NEEDS_YOU, "sign_in", SIGN_IN
     if to_check:
-        return S.NEEDS_YOU, "unconfirmed", unconfirmed_line(to_check)
+        return S.NEEDS_YOU, UNCONFIRMED_ASK, unconfirmed_line(to_check)
     if facts.outcome == "failed":
         return S.STUCK, "failed", None
     if failed:
@@ -258,15 +249,17 @@ def _status_events(
     turn_id: str | None,
     now: datetime,
 ) -> list[ExpertTaskEventDraft]:
-    item = _item(facts, decision)
+    item = None
+    if decision.status == S.NEEDS_YOU:
+        item = asked_item(facts, decision.reason, decision.waiting_on)
     if decision.status == facts.status:
         if decision.status != S.NEEDS_YOU:
             return []
         logged = facts.asks.logged if facts.asks else None
         if decision.waiting_on == facts.waiting_on and item in (None, logged):
             return []
-        new_ask = _new_ask(facts, decision)
-        return [_asked_event("needs_you", decision, turn_id, item, new_ask=new_ask)]
+        asks_new = new_ask(facts, decision.reason, decision.waiting_on)
+        return [_asked_event("needs_you", decision, turn_id, item, new_ask=asks_new)]
     fields["status"] = decision.status
     if decision.status in _CLOSED:
         fields["finished_at"] = now
@@ -285,41 +278,6 @@ def _status_events(
     if entered is not None:
         events.append(_asked_event(entered, decision, turn_id, item))
     return events
-
-
-def _new_ask(facts: TaskFacts, decision: Level1Decision) -> bool:
-    """Whether the task, already waiting, asks something new: another kind
-    of ask, a new item, or more cards or results to check. Fewer of the
-    same is an answer, not an ask, unless the person wrote since it was
-    asked: what waits then was asked again, however many."""
-    write = _COUNTED.get(decision.reason)
-    if write is None or _wrote_since_logged(facts, decision):
-        return True
-    before = count_in(facts.waiting_on, write)
-    now = count_in(decision.waiting_on, write)
-    return before is None or now is None or now > before
-
-
-def _wrote_since_logged(facts: TaskFacts, decision: Level1Decision) -> bool:
-    """Whether an ask in words waits on a new item because the person wrote
-    since the latest entry named one: that item was the words before with
-    an earlier message. New words alone make a new item but ask nothing."""
-    asks = facts.asks
-    if asks is None or asks.logged is None or decision.reason not in WORDS_ASKS:
-        return False
-    return asks.logged != wait_item(facts.waiting_on, asks.wrote_at)
-
-
-def _item(facts: TaskFacts, decision: Level1Decision) -> str | None:
-    """The item a question or an ask in words is; None for any other ask,
-    or when what the chat asks could not be read."""
-    if facts.asks is None or decision.status != S.NEEDS_YOU:
-        return None
-    if decision.reason == QUESTION_ASK:
-        return facts.asks.question
-    if decision.reason in WORDS_ASKS:
-        return wait_item(decision.waiting_on, facts.asks.wrote_at)
-    return None
 
 
 def _asked_event(

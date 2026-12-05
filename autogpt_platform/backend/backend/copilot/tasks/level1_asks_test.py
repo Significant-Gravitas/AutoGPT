@@ -111,12 +111,37 @@ def test_entering_needs_you_logs_the_item_it_waits_on(facts, item):
             },
             wait_item(ONE_UNCONFIRMED, WROTE_AGAIN),
         ),
+        (
+            ONE_UNCONFIRMED,
+            CHECK_AFTER_WRITING | {"asks": TaskAsks(wrote_at=WROTE_AGAIN, logged=None)},
+            wait_item(ONE_UNCONFIRMED, WROTE_AGAIN),
+        ),
+        (
+            ONE_UNCONFIRMED,
+            {
+                "result": ExpertTaskResult(unconfirmed=1, to_check=1),
+                "asks": TaskAsks(
+                    wrote_at=WROTE_AGAIN, logged=wait_item(ONE_UNCONFIRMED, WROTE)
+                ),
+            },
+            wait_item(ONE_UNCONFIRMED, WROTE_AGAIN),
+        ),
+    ],
+    ids=[
+        "question",
+        "sign-in",
+        "result to check",
+        "result to check, the entry before named no item",
+        "result to check, the run the person wrote in read no item",
     ],
 )
 def test_a_new_item_in_the_same_words_is_logged(before, facts, item):
     """A new question, a sign-in asked again after the person wrote, or a
     result to check that came back after they wrote: as many as before, but
-    each of them new, so the wait starts again."""
+    each of them new, so the wait starts again. That holds when the entry
+    before named no item (its run could not read what the chat asks), and
+    when the run the person wrote in could not read it, so the entry comes
+    a run later."""
     _, events = _events(status=S.NEEDS_YOU, waiting_on=before, **facts)
 
     [asked] = [e for e in events if e.kind == "needs_you"]
@@ -149,6 +174,23 @@ def test_the_same_item_in_the_same_words_is_not_logged_again(before, facts):
     _, events = _events(status=S.NEEDS_YOU, waiting_on=before, **facts)
 
     assert "needs_you" not in [e.kind for e in events]
+
+
+def test_a_result_to_check_named_late_is_no_new_ask():
+    """The entry before named no item, because its run could not read what
+    the chat asks, and the person has not written since: the entry naming
+    the item now tells the email what it waits on, but nothing was asked
+    again."""
+    _, events = _events(
+        status=S.NEEDS_YOU,
+        waiting_on=ONE_UNCONFIRMED,
+        result=ExpertTaskResult(unconfirmed=1, to_check=1),
+        asks=TaskAsks(wrote_at=WROTE, logged=None),
+    )
+
+    [asked] = [e for e in events if e.kind == "needs_you"]
+    assert asked.data["item"] == wait_item(ONE_UNCONFIRMED, WROTE)
+    assert asked.data["new_ask"] is False
 
 
 def test_an_approval_entry_names_no_item():
