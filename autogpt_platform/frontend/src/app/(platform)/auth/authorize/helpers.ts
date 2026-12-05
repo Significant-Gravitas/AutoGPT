@@ -19,6 +19,25 @@ export function destinationOf(redirectURI: string) {
   }
 }
 
+const CONNECT_A_COMPUTER = "CONNECT_LOCAL_EXECUTOR";
+
+// The page that asks about "this computer" is true only of the instance's
+// own app for it, asking for that connection and nothing else, with the
+// browser sent back to the computer it is on. The backend says which app
+// that is; its name is whatever it was registered with.
+export function connectsThisComputer(
+  app: { local_pc?: boolean },
+  requestedScopes: string[],
+  redirectURI: string,
+) {
+  return (
+    app.local_pc === true &&
+    requestedScopes.length === 1 &&
+    requestedScopes[0] === CONNECT_A_COMPUTER &&
+    destinationOf(redirectURI).kind === "computer"
+  );
+}
+
 // A limit, or a service that's down, is a moment's wait, not a missing app.
 export function appInfoErrorTitle(status: number | undefined) {
   if (status === 400) return "Invalid Request";

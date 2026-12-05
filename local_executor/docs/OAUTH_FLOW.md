@@ -103,10 +103,10 @@ container prints SQL for the same row:
 
 ```bash
 poetry run oauth-tool generate-app \
-    --name "AutoGPT Local Executor" \
+    --name "AutoGPT Local PC Connection" \
     --client-id "autogpt-local-executor" \
     --public \
-    --description "Local PC shim for the AutoGPT hosted platform" \
+    --description "AutoGPT on a computer you connect, so Otto can work in the folders you choose there." \
     --redirect-uris \
       "http://localhost:41899/callback,http://localhost:41900/callback,\
 http://localhost:41901/callback,http://localhost:41902/callback,\

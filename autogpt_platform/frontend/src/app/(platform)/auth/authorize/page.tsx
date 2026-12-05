@@ -17,10 +17,16 @@ import { SCOPE_DESCRIPTIONS } from "@/lib/api-key-scopes";
 import { CheckmarkBadge01Icon, Image01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { ClientIdentity } from "./components/ClientIdentity";
+import { ConnectThisComputer } from "./components/ConnectThisComputer";
 import { LocalAppNotice } from "./components/LocalAppNotice";
 import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
-import { appInfoErrorTitle, staysOnThisDevice } from "./helpers";
+import {
+  appInfoErrorTitle,
+  connectsThisComputer,
+  staysOnThisDevice,
+} from "./helpers";
 
 export default function AuthorizePage() {
   const searchParams = useSearchParams();
@@ -71,6 +77,7 @@ export default function AuthorizePage() {
   if (!state) missingParams.push("state");
   if (!codeChallenge) missingParams.push("code_challenge");
 
+  const account = useAuthStore((state) => state.user?.email ?? null);
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [authorizeError, setAuthorizeError] = useState<string | null>(null);
 
@@ -223,6 +230,20 @@ export default function AuthorizePage() {
             Return to Application
           </Button>
         </AuthCard>
+      </div>
+    );
+  }
+
+  if (connectsThisComputer(appInfo, requestedScopes, redirectURI!)) {
+    return (
+      <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
+        <ConnectThisComputer
+          account={account}
+          isWorking={isAuthorizing}
+          error={authorizeError}
+          onConnect={handleApprove}
+          onCancel={handleDeny}
+        />
       </div>
     );
   }

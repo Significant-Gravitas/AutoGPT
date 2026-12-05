@@ -52,6 +52,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
 from backend.api.features.local_executor.gating import is_local_executor_enabled
+from backend.api.features.local_executor.oauth_app import is_local_pc_app
 from backend.api.features.oauth_client_metadata import (
     ClientMetadataError,
     client_host,
@@ -183,6 +184,11 @@ class OAuthApplicationPublicInfo(BaseModel):
         default=False,
         description="client_host is one the instance lists as verified",
     )
+    local_pc: bool = Field(
+        default=False,
+        description="The application is this instance's own app for connecting "
+        "a computer as a Local PC, which signs in from that computer",
+    )
 
 
 # ============================================================================
@@ -252,6 +258,7 @@ async def get_oauth_app_info(
         self_registered=app.owner_id is None,
         client_host=(host := client_host(app)),
         verified=bool(host and is_verified_client_host(host)),
+        local_pc=is_local_pc_app(app.client_id),
     )
 
 
