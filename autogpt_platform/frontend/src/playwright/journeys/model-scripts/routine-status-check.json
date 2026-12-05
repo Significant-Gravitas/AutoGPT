@@ -1,0 +1,39 @@
+{
+  "description": "One run of a routine that checks a status page: it fetches the address its instructions name, then reports. An address the platform won't fetch fails the run's only step; the journal's check on the fetch says which runs worked. routines-journey.spec.ts follows it.",
+  "title": "Status check",
+  "turns": [
+    {
+      "text": "Checking the status page.",
+      "tool_calls": [
+        {
+          "name": "web_fetch",
+          "input": {
+            "url": {
+              "$from_user_text": {
+                "pattern": "Fetch (https?://[^\\s<>]+) "
+              }
+            }
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 2800,
+        "output_tokens": 30,
+        "cache_read_input_tokens": 20000
+      }
+    },
+    {
+      "expect_tool_results": [
+        {
+          "tool": "web_fetch",
+          "contains": "Fetched"
+        }
+      ],
+      "text": "That's today's status check.",
+      "usage": {
+        "input_tokens": 3100,
+        "output_tokens": 8
+      }
+    }
+  ]
+}
