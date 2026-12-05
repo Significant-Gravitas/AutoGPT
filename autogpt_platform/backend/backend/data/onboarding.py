@@ -340,12 +340,19 @@ async def _reward_user(user_id: str, onboarding: UserOnboarding, step: Onboardin
 async def _hold_reward(
     user_id: str, onboarding: UserOnboarding, step: OnboardingStep
 ) -> None:
-    """Record that this step's reward is owed, for the sweep above to pay."""
+    """Record that this step's reward is owed, for the sweep above to pay.
+
+    Pushes rather than writing a list built from `onboarding`: two requests
+    holding different steps each read a row without the other's, and a list
+    write would drop one for good, since the sweep pays only what is recorded.
+    The membership check above is a fast path, so overlap can leave a duplicate;
+    the paying write filters every copy and `rewardedFor` guards a second sweep.
+    """
     if str(step) in onboarding.heldRewards:
         return
     await UserOnboarding.prisma().update(
         where={"userId": user_id},
-        data={"heldRewards": list(set(onboarding.heldRewards + [str(step)]))},
+        data={"heldRewards": {"push": str(step)}},
     )
 
 

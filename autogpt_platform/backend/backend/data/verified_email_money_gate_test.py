@@ -236,6 +236,39 @@ async def test_an_address_we_may_not_mail_still_passes_the_money_gate(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_two_overlapping_holds_both_survive(server: SpinTestServer):
+    """Each request reads the row before the other has written to it.
+
+    Writing a list built from that row drops whichever hold landed first, and
+    the sweep pays only what is recorded, so that reward can never arrive. Two
+    calls from one row object are what the interleaving produces, with no
+    barrier needed. Membership, not an exact list: the fast-path check above
+    the write can let a duplicate through under overlap, which is harmless.
+    """
+    user_id = await _account(identity_verified=False)
+    try:
+        await UserOnboarding.prisma().create(
+            data={"userId": user_id, "completedSteps": [], "rewardedFor": []}
+        )
+        stale = await UserOnboarding.prisma().find_unique_or_raise(
+            where={"userId": user_id}
+        )
+
+        await onboarding_module._hold_reward(
+            user_id, stale, OnboardingStep.MARKETPLACE_ADD_AGENT
+        )
+        await onboarding_module._hold_reward(
+            user_id, stale, OnboardingStep.LIBRARY_RUN_AGENT
+        )
+
+        held = set((await get_user_onboarding(user_id)).heldRewards)
+        assert OnboardingStep.MARKETPLACE_ADD_AGENT in held
+        assert OnboardingStep.LIBRARY_RUN_AGENT in held
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_the_sweep_pays_only_what_this_gate_held(server: SpinTestServer):
     """A step completed before it carried a reward is not a held grant.
 

@@ -354,7 +354,9 @@ export function TaskGroups({ groups }: Props) {
                     <div
                       className={cn(
                         "mt-0 overflow-hidden pt-0 pl-6 text-caption font-normal text-foreground-tertiary transition-all duration-300 ease-in-out",
-                        isTaskCompleted(task) && "line-through",
+                        isTaskCompleted(task) &&
+                          !isTaskHeld(task) &&
+                          "line-through",
                         openGroups[group.name]
                           ? "max-h-[100px] opacity-100"
                           : "max-h-0 opacity-0",
