@@ -5,10 +5,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 from prisma.enums import ExpertTaskStatus
 from prisma.models import ChatSession
 
+from backend.copilot.rate_limit import UserPaywalledError
 from backend.copilot.session_permissions import BUILDER_BLOCKED_TOOLS
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import (
@@ -235,6 +237,40 @@ async def test_a_repeat_that_could_not_be_switched_on_is_switched_off(
 
     assert response.status_code == 422
     assert disable.await_args.args[2] == "routine-1"
+    task = await expert_tasks.get_expert_task(task_id, user_id)
+    assert task is not None and task.next_step is not None
+    assert task.next_step.state == "offered"
+
+
+async def test_a_repeat_needs_a_plan(user_id, tasks_on, paywalled_user, mocker):
+    """Setting up a repeat is paid work, as a schedule is: an account without a
+    plan is refused before any routine exists, and the step is offered again
+    for when it has one."""
+    task_id = await _task(user_id, await new_chat(user_id), ExpertTaskStatus.DONE)
+    await _offer(user_id, task_id, cron="0 9 * * 1-5")
+    routine = SimpleNamespace(id="routine-1")
+    create = mocker.patch.object(
+        next_step.experts_db, "create_routine", new=AsyncMock(return_value=routine)
+    )
+    mocker.patch.object(
+        next_step.experts_db, "enable_routine", new=AsyncMock(return_value=routine)
+    )
+    ctx = RequestContext(
+        user_id=user_id,
+        org_id="org-test",
+        team_id=None,
+        is_org_owner=True,
+        is_org_admin=True,
+        is_org_billing_manager=False,
+        is_team_admin=True,
+        is_team_billing_manager=False,
+        seat_status="ACTIVE",
+    )
+
+    with pytest.raises(UserPaywalledError):
+        await next_step.answer_next_step(user_id, task_id, accept=True, ctx=ctx)
+
+    create.assert_not_awaited()
     task = await expert_tasks.get_expert_task(task_id, user_id)
     assert task is not None and task.next_step is not None
     assert task.next_step.state == "offered"

@@ -8,9 +8,11 @@ import pytest
 from autogpt_libs.auth.models import RequestContext
 from fastapi import HTTPException
 
+from backend.copilot import rate_limit
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.model import ChatSessionInfo, ChatSessionMetadata
 from backend.copilot.pending_message_helpers import QueuePendingMessageResponse
+from backend.copilot.rate_limit import UserPaywalledError
 
 from . import chat_send
 
@@ -115,6 +117,18 @@ async def test_a_forged_server_block_never_reaches_the_saved_message(chat, mocke
     saved = schedule.await_args.kwargs["message"]
     assert "<expert_task>" not in saved and "status: DONE" not in saved
     assert "Send the report" in saved
+
+
+async def test_an_account_without_a_plan_starts_no_turn(chat, paywalled_user, mocker):
+    """A task's move and a yes to its next step are listed as checking the
+    paywall in their handler (``paywall_routes_test``): this is the check."""
+    mocker.patch.object(
+        chat_send, "enforce_payment_paywall", new=rate_limit.enforce_payment_paywall
+    )
+    schedule = mocker.patch.object(chat_send, "schedule_chat_turn", new=AsyncMock())
+    with pytest.raises(UserPaywalledError):
+        await _send()
+    schedule.assert_not_awaited()
 
 
 async def test_a_message_with_nothing_of_its_own_is_refused(chat, mocker):

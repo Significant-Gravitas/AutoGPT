@@ -28,6 +28,7 @@ from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
 from backend.copilot import db as chat_db
+from backend.copilot.rate_limit import enforce_payment_paywall
 from backend.copilot.session_permissions import resolve_session_permissions
 from backend.data import expert_tasks
 from backend.data.expert_task_models import (
@@ -146,7 +147,9 @@ async def _switched_on_routine(
     The model worded the step, not the owner, so the routine reaches none of
     their connected accounts until they grant it that (the routine's own
     setting), and its turns run under the chat's own filter, as a routine the
-    chat's ``schedule_routine`` sets up runs under its turn's."""
+    chat's ``schedule_routine`` sets up runs under its turn's. Setting it up
+    needs a plan, as a schedule does: 402 without one."""
+    await enforce_payment_paywall(user_id)
     chat = await chat_db.get_chat_session_metadata(task.session_id)
     try:
         routine = await experts_db.create_routine(

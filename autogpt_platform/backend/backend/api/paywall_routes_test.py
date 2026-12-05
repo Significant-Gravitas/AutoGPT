@@ -20,7 +20,9 @@ from backend.copilot.rate_limit import enforce_payment_paywall
 # These check in the handler, because whether the request does paid work
 # depends on its input: a chat's model route (the platform needs a plan, a
 # ChatGPT connection needs Max via enforce_codex_access_http), or a search
-# with a query to embed.
+# with a query to embed. A task's move to another Expert and a yes to its next
+# step start their turn the way a chat's message does (chat_send.send_to_chat);
+# a yes on a cadence sets up a routine, which needs a plan; a no runs nothing.
 CHECKED_IN_HANDLER = {
     "POST /api/chat/sessions",
     "POST /api/chat/sessions/{session_id}/continue",
@@ -30,6 +32,8 @@ CHECKED_IN_HANDLER = {
     "GET /api/integrations/codex/credentials/{credential_id}/account",
     "GET /api/integrations/codex/credentials/{credential_id}/rate-limits",
     "GET /api/search/global",
+    "POST /api/tasks/{task_id}/next-step",
+    "POST /api/tasks/{task_id}/reassign",
 }
 
 OPEN_WHILE_PAYWALLED = {
@@ -257,6 +261,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/store/submissions",
     "GET /api/store/submissions/live/{graph_id}",
     "GET /api/store/submissions/media/{owner_user_id}/{media_type}/{filename}",
+    "GET /api/tasks/chat/{session_id}",
+    "GET /api/tasks/home",
+    "GET /api/tasks/{task_id}",
     "GET /api/workspace/files",
     "GET /api/workspace/files/{file_id}/download",
     "GET /api/workspace/folders",
@@ -286,6 +293,7 @@ OPEN_WHILE_PAYWALLED = {
     "DELETE /api/schedules/{schedule_id}",
     "POST /api/skill-learning/sources/{source_kind}/{source_ref}/exclude",
     "DELETE /api/skills/{name}",
+    "POST /api/tasks/{task_id}/stop-tracking",
     "DELETE /api/store/submissions/{submission_id}",
     "DELETE /api/workspace/files/{file_id}",
     "DELETE /api/workspace/folders/{folder_id}",
@@ -314,6 +322,11 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/skill-learning/experts/{expert_id}/policy",
     "POST /api/skill-learning/skills/{name}/outcome",
     "POST /api/skill-learning/skills/{name}/policy",
+    # Tracking makes a chat the account has a task and runs nothing; the
+    # chat's turns check the paywall. Skip and seen only mark the task.
+    "POST /api/tasks/track",
+    "POST /api/tasks/{task_id}/seen",
+    "POST /api/tasks/{task_id}/skip",
     "PATCH /api/workspace/files/{file_id}",
     "POST /api/workspace/folders",
     "POST /api/workspace/folders/files/bulk-move",
