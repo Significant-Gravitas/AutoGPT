@@ -114,7 +114,7 @@ config = ChatConfig()
 
 # The graph the gate resolved for this call, so ``_execute`` fetches it only once.
 _GATE_RESOLVED: ContextVar[
-    tuple[tuple[str, str, str], str, GraphModel | None, LibraryAgent | None] | None
+    tuple[tuple[str, str, str, str], str, GraphModel | None, LibraryAgent | None] | None
 ] = ContextVar("run_agent_gate_resolved", default=None)
 
 
@@ -230,7 +230,7 @@ class RunAgentTool(BaseTool):
                 if preset is None:
                     return NO_OP
             else:
-                key = _call_key(user_id, params)
+                key = _call_key(user_id, params, session)
                 await _bind_builder_graph(user_id, session, params)
                 if not _names_an_agent(params):
                     return NO_OP
@@ -397,7 +397,7 @@ class RunAgentTool(BaseTool):
 
         resolved = _GATE_RESOLVED.get()
         _GATE_RESOLVED.set(None)
-        if resolved is None or resolved[0] != _call_key(user_id or "", params):
+        if resolved is None or resolved[0] != _call_key(user_id or "", params, session):
             resolved = None
             if user_id:
                 await _bind_builder_graph(user_id, session, params)
@@ -1688,8 +1688,17 @@ async def _bind_builder_graph(
         params.library_agent_id = library_agent.id
 
 
-def _call_key(user_id: str, params: RunAgentInput) -> tuple[str, str, str]:
-    return (user_id, params.library_agent_id or "", params.username_agent_slug)
+def _call_key(
+    user_id: str, params: RunAgentInput, session: ChatSession
+) -> tuple[str, str, str, str]:
+    # The chat's org belongs in the key: a resolution one chat leaves behind
+    # must not answer a call from another, which skips _agent_graph's check.
+    return (
+        user_id,
+        params.library_agent_id or "",
+        params.username_agent_slug,
+        session.organization_id or "",
+    )
 
 
 def _names_an_agent(params: RunAgentInput) -> bool:

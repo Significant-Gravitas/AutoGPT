@@ -248,6 +248,34 @@ async def test_the_gate_asks_nothing_for_a_workflow_the_run_refuses(
     assert subject is NO_OP
 
 
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_gates_resolution_is_not_reused_from_another_organization(
+    world: World, queue: AsyncMock
+):
+    """A resolution the gate leaves behind belongs to the chat it ran for, so a
+    call from another organization's chat looks the workflow up again."""
+    personal = make_session(user_id=world.user)
+    personal.organization_id, personal.team_id = world.orgs["personal"]
+    await RunAgentTool().gate_subject(
+        world.user, personal, dict(world.calls["library agent"])
+    )
+
+    work = make_session(user_id=world.user)
+    work.organization_id, work.team_id = world.orgs["work"]
+    response = await RunAgentTool().execute(
+        user_id=world.user,
+        session_id=work.session_id,
+        tool_call_id=str(uuid.uuid4()),
+        session=work,
+        **world.calls["library agent"],
+    )
+
+    assert isinstance(response.output, str)
+    result = orjson.loads(response.output)
+    assert result.get("error") == "workflow_in_another_organization", result
+    queue.assert_not_awaited()
+
+
 @pytest.mark.parametrize("call", ["library agent", "graph id"])
 @pytest.mark.parametrize(
     "chat_org, error",
