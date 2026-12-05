@@ -439,17 +439,30 @@ chat never shows tasks.
   The task is the one whose approval was answered, else the newest one
   started before the update and not finished before it. Picking the quote pages older messages in,
   scrolls to the start and marks it and the card for a moment, and moves
-  focus to the card.
+  focus to the card. A start not paged in yet is quoted from the task
+  list's `start_text`; a task that did not start from a message quotes its
+  title.
 - **Moving a task.** A task given to someone else is cancelled and its new
   task begins the moment it closed, so the new owner's pointer takes the old
-  card's place. A closed card reads the task's log to say why it closed
-  (stopped, given to whom, or cancelled), so a card stale in another tab
-  says what really happened. A task that repeats on a schedule is not
+  card's place. A closed card says why it closed (stopped, given to whom,
+  or cancelled) from the task list's `cancel_reason` and `moved_to`, so a
+  card stale in another tab says what really happened once the list is
+  read again, and no card reads its task's log. A task that repeats on a schedule is not
   offered to anyone else, as the server refuses that move. After any action
   every task list is read again (both chats' and Home's), and focus goes to
   the card that shows the outcome when the control that had it is gone.
 - **Tracking.** A plain chat offers no way to track it, as in the
-  prototype; a stopped card offers "Track this chat" again.
+  prototype; a stopped card offers "Track this chat" again. In the chat
+  that handed the work out (Otto's), a stopped pointer offers "Track it":
+  it tracks the Expert's chat again from there (`from_session_id`), and
+  the new task's pointer takes the stopped card's place. When that chat
+  has an open task of its own already, a message says so and nothing
+  changes here.
+- **Trying a stuck step again.** "Ask Max to try again" picks the task back
+  up through the chat's continue route (`ChatTasks/continueTask.ts`, which
+  Home's "Try that step again" shares), never as a message from the
+  person: a chat already working counts as on its way, and a usage limit
+  or a connection that can't pick up says so and starts nothing.
 - **Links.** `/copilot?sessionId=<chat>#task-<id>` (Otto's email, Home)
   scrolls to that card once the chat's tasks are in and the chat has
   settled, showing the card's loading shape until then. A jump first lets
@@ -498,7 +511,10 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   suggested task, asked in the expert's voice) and up to three more behind
   "Another idea".
 - **Acts.** `skip`, `seen`, `stop-tracking` (cancelled, reason "untracked"),
-  `track` (a chat becomes a TRACKED task), `reassign` (a new chat for the
+  `track` (a chat becomes a TRACKED task; with `from_session_id`, another of
+  the person's chats that is not archived and not the chat itself, the task
+  shows there as a pointer; tracking again after a stop starts a new task),
+  `answer` (below), `reassign` (a new chat for the
   other expert, handed over from the task's chat or from the chat that handed
   it out, so that chat's pointer follows the work; a message saying where the
   task stands is sent there as the person's; done steps carry over; the old
@@ -511,8 +527,55 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   message; at the running cap it waits in the turn queue) and a new STARTER
   task records it. The answer is claimed once on the task, so a double click
   starts one thing; when starting it fails the step is offered again.
+- **Answering a question on Home.** A question the chat asked as one
+  question with choices keeps them on the chat's stored question
+  (`PendingQuestion.options`, `allow_multiple`; a question stored before
+  they existed reads with none), and its Home card carries them.
+  `POST /{task_id}/answer` with the pick and the card's `created_at` sends
+  the pick to the chat as the person's message, in the words the chat's own
+  question card sends (`**Here are my answers:**` and the question quoted),
+  through the same admission as the chat API (`chat_send.send_to_chat`),
+  once per question and pick. A question answered or asked again since the
+  card was read is refused as "already answered" (Home then says "Answered
+  elsewhere"); several questions, several picks or no choices are answered
+  in the chat. Times are compared to the millisecond, as a browser holds
+  them.
+- **Why a task closed and how it started.** Every `TaskView` has
+  `cancel_reason` ("untracked", "reassigned", "expert_reset" or "archived";
+  null for one that did not close that way or whose log does not say),
+  `moved_to` for a task given to someone else (the new task, its chat and
+  its Expert) and `start_text` (the message it started from, without the
+  server's context, on one line and at most 200 characters). Each list
+  reads them in bulk: one read of the cancelled tasks' close events, one of
+  the start messages, whatever the number of tasks; a failure of either
+  costs only those fields.
+- **The team row's line.** A working member's `line` is the standing line
+  of their most recently updated working task ("Found 9 of 15").
 - **Not yet.** `receipt` stays null until the trial receipt lands. Approval
   cards that belong to no task are not on the tasks feed.
+
+## Home
+
+Code: `home/components/HomeTasks/` draws the cards from a plain view model;
+`home/components/HomeTasksFeed/` reads `GET /api/tasks/home`, maps it onto
+that model and answers through the API. With tasks off Home is today's Home
+and asks for no tasks.
+
+- **A question with choices.** A question card whose chat asked one
+  question with choices shows them as buttons, as the prototype's headline
+  card does; picking one sends it (above), then the card says "Remy has your
+  answer: “…”.", focus moves to the next card (or the heading) and the feed
+  is read again soon. A question with several picks or none keeps "Answer
+  in the chat".
+- **Try that step again** on a stuck card uses the same continue helper as
+  the chat's card.
+- **The team row** shows a working teammate's `line` in place of "Working",
+  on one line; without one it says how many tasks they work on.
+- **The first visit's starter** shows "What Max will do" only when the
+  starter has steps. Suggested tasks (`onboarding_dump/suggested_tasks.py`)
+  carry a title, a prompt, why and an owner, but no plan, so today the pane
+  is not shown rather than made up. It needs suggested tasks to carry their
+  steps first.
 
 ## Otto's email
 
