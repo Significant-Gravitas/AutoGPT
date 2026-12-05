@@ -160,6 +160,11 @@ class TeamMemberState(BaseModel):
     working: int = 0
     scheduled: int = 0
     next_run_at: datetime | None = None
+    line: str | None = Field(
+        default=None,
+        description="What a working member is doing: the standing line of "
+        "their most recently updated working task; null when none.",
+    )
 
 
 class HomeFeedSummary(BaseModel):

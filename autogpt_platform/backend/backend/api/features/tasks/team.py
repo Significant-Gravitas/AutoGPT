@@ -36,6 +36,9 @@ class _Counts(BaseModel):
     working: int = 0
     scheduled: int = 0
     next_run_at: datetime | None = None
+    line: str | None = None
+    """The standing line of the most recently updated working task."""
+    line_at: datetime | None = None
 
 
 def compose_team(
@@ -83,6 +86,8 @@ def _count_view(
     member = counts[key]
     if view.live_status == S.WORKING:
         member.working += 1
+        if member.line_at is None or view.updated_at > member.line_at:
+            member.line, member.line_at = view.standing, view.updated_at
         return
     member.scheduled += 1
     if view.next_run_at is not None and (
@@ -100,6 +105,7 @@ def _row(expert: TaskExpert | None, counts: _Counts) -> TeamMemberState:
         working=counts.working,
         scheduled=counts.scheduled,
         next_run_at=counts.next_run_at,
+        line=counts.line,
     )
 
 
