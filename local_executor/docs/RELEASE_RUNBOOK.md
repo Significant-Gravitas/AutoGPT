@@ -170,10 +170,12 @@ or handed to a browser. A fork that makes its own releases changes one
 line (`LOCAL_PC_RELEASES` in
 `autogpt_platform/frontend/src/app/api/local-pc/windows-app/helpers.ts`).
 
-Its macOS and Linux tabs give one command, which runs `install.sh` from
-`autogpt_platform/frontend/public/local-pc/`. `install.ps1` beside it does
-the same for PowerShell: the card does not show it, and the
-[README](../README.md#install-alpha) does. Each script:
+Its Linux tab gives one command, which runs `install.sh` from
+`autogpt_platform/frontend/public/local-pc/`. Its macOS tab says the Mac
+app is coming and gives the same command behind "Install from a terminal".
+`install.ps1` beside the script does the same for PowerShell: the card
+does not show it, and the [README](../README.md#install-alpha) does. Each
+script:
 
 1. downloads `autogpt-shim-SHA256SUMS` from the newest release
    (`releases/latest/download/`), or from the release
