@@ -1,6 +1,14 @@
 """Unit tests for A1 notation helpers that do not require Google credentials."""
 
-from backend.blocks.google.sheets import format_sheet_name, parse_a1_notation
+from unittest.mock import MagicMock
+
+import pytest
+
+from backend.blocks.google.sheets import (
+    GoogleSheetsFormatBlock,
+    format_sheet_name,
+    parse_a1_notation,
+)
 
 
 def test_format_sheet_name_plain():
@@ -36,3 +44,37 @@ def test_parse_a1_notation_quoted_with_apostrophe():
 def test_parse_a1_notation_unquoted_apostrophe():
     assert parse_a1_notation("Bob's Sheet!A1") == ("Bob's Sheet", "A1")
     assert parse_a1_notation("Bob's Sheet!A1:B2") == ("Bob's Sheet", "A1:B2")
+
+
+@pytest.mark.parametrize(
+    ("a1_range", "sheet_name"),
+    [
+        ("'Bob''s Sheet'!A1:B2", "Bob's Sheet"),
+        ("'Q1!Plan'!A1:B2", "Q1!Plan"),
+        ("'Sheet 1'!A1:B2", "Sheet 1"),
+        ("Sheet1!A1:B2", "Sheet1"),
+        ("A1:B2", "Sheet1"),
+    ],
+)
+def test_format_cells_resolves_sheet_title(a1_range: str, sheet_name: str) -> None:
+    service = MagicMock()
+    spreadsheets = service.spreadsheets.return_value
+    spreadsheets.get.return_value.execute.return_value = {
+        "sheets": [{"properties": {"sheetId": 7, "title": sheet_name}}]
+    }
+
+    result = GoogleSheetsFormatBlock()._format_cells(
+        service, "spreadsheet-id", a1_range, {}, {}, False, False, 10
+    )
+
+    assert result == {"success": True}
+    spreadsheets.batchUpdate.assert_called_once()
+    assert spreadsheets.batchUpdate.call_args.kwargs["body"]["requests"][0][
+        "repeatCell"
+    ]["range"] == {
+        "sheetId": 7,
+        "startRowIndex": 0,
+        "endRowIndex": 2,
+        "startColumnIndex": 0,
+        "endColumnIndex": 2,
+    }
