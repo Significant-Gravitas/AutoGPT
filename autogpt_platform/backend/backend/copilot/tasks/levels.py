@@ -39,8 +39,8 @@ from backend.copilot.tasks.packet import (
     TaskPacket,
     build_packet,
     build_turn,
-    clean_text,
 )
+from backend.copilot.tasks.packet_text import clean_text
 from backend.copilot.tasks.start import ChatRead
 from backend.data.expert_task_models import (
     OPEN_STATUSES,

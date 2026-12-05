@@ -9,7 +9,7 @@ from collections.abc import Callable
 
 import pytest
 
-from backend.copilot.tasks.packet import clean_text
+from backend.copilot.tasks.packet_text import clean_text
 
 SAMPLES = 300
 MAX_CHARS = 600
@@ -94,7 +94,6 @@ def test_a_list_of_numbers_goes_in_whole(shape):
         "Prices: 12.50 13.75 9.99 20.00 14.25 7.10",
         "Invoice 2026-12-04 for order 1234 5678",
         "Order 4242 4242 4242 4241 shipped",
-        "Lines 1000 4242 4242 4242 4242 are free",
     ],
 )
 def test_numbers_that_are_no_card_go_in_whole(said):
@@ -135,6 +134,9 @@ SEPARATORS = {
     "a slash": "/",
     "an underscore": "_",
     "a comma": ",",
+    "a fullwidth hyphen": "\uff0d",
+    "a middle dot": "\u00b7",
+    "a comma and a space": ", ",
 }
 
 
@@ -167,6 +169,29 @@ def test_a_card_split_by_any_one_separator_is_withheld(split_by):
         ("password is: Tr0ub4dor&3", "Tr0ub4dor"),
         ("my PIN number\n1234", "1234"),
         ("Password:\n- Tr0ub4dor&3", "Tr0ub4dor"),
+        # Fullwidth colons, as CJK input methods type them.
+        ("PIN\uff1a1234", "1234"),
+        ("CVV\uff1a123", "123"),
+        ("password\uff1a4EBtDyQXk", "4EBtDyQXk"),
+        ("PIN-1234", "1234"),
+        ("PIN\u201326244", "26244"),
+        ("PIN: '1234'", "1234"),
+        ("CVV (706)", "706"),
+        ("PIN was 17223", "17223"),
+        ("password was 4EBtDyQXk", "4EBtDyQXk"),
+        ("password's 4EBtDyQXk", "4EBtDyQXk"),
+        ("password -> 4EBtDyQXk", "4EBtDyQXk"),
+        ("CSC 132", "132"),
+        ("sec code 197", "197"),
+        ("OTP: 650627", "650627"),
+        ("one-time code 178122", "178122"),
+        ("2FA code 126400", "126400"),
+        ("access code 697076", "697076"),
+        ("door code 353261", "353261"),
+        ("login code 33909", "33909"),
+        ("PIN: 7 9 2 2", "7 9 2 2"),
+        ("the password for the wifi is 4EBtDyQXk", "4EBtDyQXk"),
+        ("creds: jo:4EBtDyQXk", "4EBtDyQXk"),
     ],
 )
 def test_a_value_given_for_a_secret_s_name_is_withheld_however_phrased(said, value):
@@ -187,6 +212,18 @@ def test_a_value_given_for_a_secret_s_name_is_withheld_however_phrased(said, val
         "the pin is in the drawer",
         "Things to change:\n- password\n- username",
         "Reset the password\n- open the settings first",
+        # Notes and agendas about a secret, not the secret.
+        "API key - rotate it monthly",
+        "Fields: username - required, password - required",
+        "token - refresh flow is broken",
+        "access token - expires hourly",
+        "Remind me: password - change it on Monday",
+        "Secret - Garden party on Friday",
+        "Your PIN code is required at checkout",
+        "the PIN number is printed on the letter",
+        "pin code 90210 area",
+        "pin number 12345 on the board",
+        "the password for the account is required",
     ],
 )
 def test_ordinary_prose_goes_in_whole(said):

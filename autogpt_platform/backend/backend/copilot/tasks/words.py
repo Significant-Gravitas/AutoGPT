@@ -58,6 +58,8 @@ _STOP_SCRIPTS = frozenset({"CJK", "HIRAGANA", "KATAKANA", "BOPOMOFO", "IDEOGRAPH
 # right-to-left override) and halves of a broken pair, which a text column
 # refuses.
 _UNSHOWN = frozenset({"Cc", "Cf", "Cs"})
+# Marks drawn on the character before them (an accent, a keycap's frame).
+_COMBINING = frozenset({"Mn", "Me"})
 
 
 def approvals_line(count: int, *, new: bool = False) -> str:
@@ -109,6 +111,22 @@ def card_line(text: str, max_chars: int) -> str | None:
     if any(unicodedata.category(char) in _UNSHOWN for char in line):
         return None
     return None if _off_rules(line) else line
+
+
+def visible_text(text: str) -> str:
+    """*text* without what a reader does not see: controls other than
+    whitespace, invisible format marks (a zero-width space, a soft hyphen),
+    halves of a broken pair, and marks drawn on a digit. Hidden between the
+    groups of a number, these would keep it from reading as one."""
+    kept: list[str] = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category in _UNSHOWN and not char.isspace():
+            continue
+        if category in _COMBINING and kept and kept[-1].isdigit():
+            continue
+        kept.append(char)
+    return "".join(kept)
 
 
 def trim_words(text: str, limit: int) -> str:

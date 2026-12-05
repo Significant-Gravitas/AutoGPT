@@ -17,7 +17,6 @@ contents and anything shaped like a secret never go in. Jev (level 2) and the
 small model (level 3) read the same packet, so both judge the same facts.
 """
 
-import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -25,7 +24,6 @@ from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage
-from backend.copilot.tasks.card_number import withhold_card_numbers
 from backend.copilot.tasks.packet_fit import (
     PacketMessage,
     PacketRecord,
@@ -36,12 +34,7 @@ from backend.copilot.tasks.packet_fit import (
     render_record,
     render_turn,
 )
-from backend.copilot.tasks.secret_shape import (
-    holds_private_key,
-    looks_secret,
-    looks_secret_across,
-    splits_a_named_value,
-)
+from backend.copilot.tasks.packet_text import clean_text
 from backend.copilot.tasks.signals import (
     APPROVAL_TYPE,
     FILE_WRITTEN_TYPE,
@@ -56,15 +49,12 @@ from backend.copilot.tasks.signals import (
 )
 from backend.copilot.tasks.words import trim_words
 from backend.data.expert_task_models import ExpertTask
-from backend.util.url_redaction import redact_urls_in_text
 
 # The newest rows of a read the packet looks at; a keeper read is at most 300.
 SCAN_ROWS = 300
 FIELD_CHARS = 200
 _NAME_CHARS = 60
 _DETAIL_CHARS = 100
-WITHHELD = "[withheld]"
-_CODE_BLOCK = re.compile(r"```.*?(?:```|$)", re.DOTALL)
 # Result keys that carry what a tool read or fetched: never read for a detail.
 _CONTENT_KEYS = frozenset(
     {"content", "content_base64", "preview", "data", "text", "body", "output"}
@@ -131,50 +121,6 @@ def build_turn(
     new = [row for row in tail if (row.sequence or 0) > after_sequence]
     turn = TurnPart(ask=ask, messages=messages, actions=_actions(new, limits))
     return fit_turn(turn, limits.max_bytes)
-
-
-def clean_text(text: str, max_chars: int) -> str:
-    """*text* made safe (``_safe_text``) and trimmed to *max_chars*, as every
-    text the keeper sends out is. Only a bounded head of it is read; the word
-    the bound cuts through is dropped, so no part of a secret is kept unread.
-    Control characters and halves of a broken pair are dropped too
-    (``trim_words``), so the packet always encodes."""
-    bound = max_chars * 4
-    if len(text) > bound:
-        head = text[:bound].rsplit(None, 1)
-        text = head[0] if len(head) > 1 else WITHHELD
-    return trim_words(_safe_text(text), max_chars)
-
-
-def _safe_text(text: str) -> str:
-    """*text* on one line, without code blocks, URL credentials, any line
-    shaped like a secret (``secret_shape.py``) or card number, which is
-    withheld where it stands (``card_number.py``); all of it withheld when it
-    holds a private key, or a secret split across its lines. Each line is
-    read with its whitespace collapsed, as it is sent out."""
-    if holds_private_key(text):
-        return WITHHELD
-    text = _CODE_BLOCK.sub("[code]", text)
-    lines = [" ".join(redact_urls_in_text(line).split()) for line in text.splitlines()]
-    kept = _kept_lines([line for line in lines if line])
-    if looks_secret_across(kept):
-        return WITHHELD
-    return withhold_card_numbers(" ".join(kept), WITHHELD)
-
-
-def _kept_lines(lines: list[str]) -> list[str]:
-    """Each line with its card numbers withheld, or WITHHELD for one shaped
-    like a secret or one that gives the value for a secret's name the line
-    before ends with."""
-    return [
-        (
-            WITHHELD
-            if looks_secret(line)
-            or (place > 0 and splits_a_named_value(lines[place - 1], line))
-            else withhold_card_numbers(line, WITHHELD)
-        )
-        for place, line in enumerate(lines)
-    ]
 
 
 def _record(task: ExpertTask, limits: PacketLimits) -> PacketRecord:

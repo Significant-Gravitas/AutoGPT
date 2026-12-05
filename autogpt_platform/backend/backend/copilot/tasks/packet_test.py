@@ -19,8 +19,9 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     user_row,
 )
 from backend.copilot.tasks.keeper_fixtures import LIMITS, make_task, many_steps, steps
-from backend.copilot.tasks.packet import SCAN_ROWS, build_packet, clean_text
+from backend.copilot.tasks.packet import SCAN_ROWS, build_packet
 from backend.copilot.tasks.packet_fit import render_record
+from backend.copilot.tasks.packet_text import clean_text
 
 SMALL_TASK_PACKET = """\
 Task: Email the venues
