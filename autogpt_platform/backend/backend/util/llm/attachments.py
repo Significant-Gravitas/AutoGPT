@@ -338,20 +338,28 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
             mime_type = _IMAGE_FORMATS.get(image.format or "")
             if mime_type is None:
                 raise FileRejected(UNSUPPORTED_FILE_MESSAGE.format(name=name))
+            size, mode = image.size, image.mode
+            # A JPEG decodes straight at a fraction of its size (1/2 to 1/8),
+            # so a large photo never needs its full pixels in memory.
+            scale = min(MAX_IMAGE_SIDE / max(size), 1)
+            image.draft(
+                "RGB",
+                (math.ceil(image.width * scale), math.ceil(image.height * scale)),
+            )
+            # Checked before anything decodes pixels: reading a PNG's EXIF
+            # tag decodes the whole image.
+            if image.width * image.height > MAX_DECODE_PIXELS:
+                raise FileRejected(_too_many_pixels(name))
             animated = bool(getattr(image, "is_animated", False))
             # A photo turned by its EXIF tag is turned in its pixels instead:
-            # not every provider reads the tag. Only a JPEG's tag is read
-            # here: reading a PNG's decodes all its pixels first.
-            turned = (
-                image.format in ("JPEG", "MPO")
-                and image.getexif().get(_EXIF_ORIENTATION, 1) != 1
-            )
+            # not every provider reads the tag.
+            turned = image.getexif().get(_EXIF_ORIENTATION, 1) != 1
             if (
                 not animated
                 and not turned
                 and image.format != "MPO"
-                and image.mode in _PASS_THROUGH_MODES
-                and max(image.size) <= MAX_IMAGE_SIDE
+                and mode in _PASS_THROUGH_MODES
+                and max(size) <= MAX_IMAGE_SIDE
                 and len(raw) <= MAX_IMAGE_BYTES
             ):
                 # Reading the EXIF tag has read on, and verify() must start
@@ -359,15 +367,6 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
                 with Image.open(io.BytesIO(raw), formats=_PIL_FORMATS) as fresh:
                     fresh.verify()
                 return raw, mime_type
-            # A JPEG decodes straight at a fraction of its size (1/2 to 1/8),
-            # so a large photo never needs its full pixels in memory.
-            scale = min(MAX_IMAGE_SIDE / max(image.size), 1)
-            image.draft(
-                "RGB",
-                (math.ceil(image.width * scale), math.ceil(image.height * scale)),
-            )
-            if image.width * image.height > MAX_DECODE_PIXELS:
-                raise FileRejected(_too_many_pixels(name))
             image.seek(0)
             image.load()
             return _shrink(image, name)

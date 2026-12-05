@@ -530,3 +530,13 @@ def test_a_png_over_the_pixel_budget_is_refused_before_decoding(
 
     with pytest.raises(ValueError, match="scale it down"):
         to_attachment(raw, "huge.png")
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "WEBP"])
+def test_a_png_or_webp_turned_by_exif_is_turned_too(fmt: str):
+    exif = Image.Exif()
+    exif[0x0112] = 6
+
+    attachment = to_attachment(image_bytes((400, 300), fmt, exif=exif.tobytes()), "x")
+
+    assert decoded(attachment).size == (300, 400)
