@@ -131,6 +131,7 @@ export function updateOnboardingState(
     walletShown: newState.walletShown ?? prevState?.walletShown ?? false,
     notified: newState.notified ?? prevState?.notified ?? [],
     rewardedFor: prevState?.rewardedFor ?? [],
+    heldRewards: prevState?.heldRewards ?? [],
     usageReason: newState.usageReason ?? prevState?.usageReason ?? null,
     integrations: newState.integrations ?? prevState?.integrations ?? [],
     otherIntegrations:

@@ -2,6 +2,7 @@ import { cn } from "@/lib/utils";
 import { useOnboarding } from "@/providers/onboarding/onboarding-provider";
 import {
   ArrowDown01Icon,
+  Clock01Icon,
   HelpCircleIcon,
   Tick02Icon,
 } from "@hugeicons/core-free-icons";
@@ -15,6 +16,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { VerifyEmailNotice } from "@/components/auth/VerifyEmailNotice/VerifyEmailNotice";
 import { Task, TaskGroup } from "../helpers";
 
 interface Props {
@@ -51,6 +53,17 @@ export function TaskGroups({ groups }: Props) {
     [state?.completedSteps],
   );
 
+  // Completed, but the credit is owed. Not celebrated and not marked notified,
+  // so the confetti fires on the sign-in that pays it.
+  const isTaskHeld = useCallback(
+    (task: Task) => {
+      return state?.heldRewards?.includes(task.id) || false;
+    },
+    [state?.heldRewards],
+  );
+
+  const anyTaskHeld = groups.some((group) => group.tasks.some(isTaskHeld));
+
   const getCompletedCount = useCallback(
     (tasks: Task[]) => {
       return tasks.filter((task) => isTaskCompleted(task)).length;
@@ -60,9 +73,12 @@ export function TaskGroups({ groups }: Props) {
 
   const isGroupCompleted = useCallback(
     (group: TaskGroup) => {
-      return group.tasks.every((task) => isTaskCompleted(task));
+      return (
+        group.tasks.every((task) => isTaskCompleted(task)) &&
+        !group.tasks.some((task) => isTaskHeld(task))
+      );
     },
-    [isTaskCompleted],
+    [isTaskCompleted, isTaskHeld],
   );
 
   useEffect(() => {
@@ -156,6 +172,7 @@ export function TaskGroups({ groups }: Props) {
         if (
           el &&
           isTaskCompleted(task) &&
+          !isTaskHeld(task) &&
           !(state?.notified ?? []).includes(task.id)
         ) {
           scrollIntoViewCentered(el);
@@ -173,11 +190,17 @@ export function TaskGroups({ groups }: Props) {
     state?.notified,
     isGroupCompleted,
     isTaskCompleted,
+    isTaskHeld,
     scrollIntoViewCentered,
   ]);
 
   return (
     <div className="space-y-2">
+      {anyTaskHeld && (
+        <div className="px-1">
+          <VerifyEmailNotice />
+        </div>
+      )}
       {groups.map((group) => (
         <div
           key={group.name}
@@ -244,25 +267,37 @@ export function TaskGroups({ groups }: Props) {
                     <div
                       className={cn(
                         "flex h-4 w-4 items-center justify-center rounded-full border",
-                        isTaskCompleted(task)
-                          ? "border-success"
-                          : "border-foreground-secondary",
+                        isTaskHeld(task)
+                          ? "border-warning"
+                          : isTaskCompleted(task)
+                            ? "border-success"
+                            : "border-foreground-secondary",
                       )}
                     >
-                      {isTaskCompleted(task) && (
-                        <span className="flex text-success">
+                      {isTaskHeld(task) ? (
+                        <span className="flex text-warning">
                           <Icon
-                            aria-hidden
-                            icon={Tick02Icon}
+                            aria-label="on hold"
+                            icon={Clock01Icon}
                             className="h-3 w-3"
                           />
                         </span>
+                      ) : (
+                        isTaskCompleted(task) && (
+                          <span className="flex text-success">
+                            <Icon
+                              aria-hidden
+                              icon={Tick02Icon}
+                              className="h-3 w-3"
+                            />
+                          </span>
+                        )
                       )}
                     </div>
                     <span
                       className={cn(
                         "text-body font-normal",
-                        isTaskCompleted(task)
+                        isTaskCompleted(task) && !isTaskHeld(task)
                           ? "text-foreground-tertiary line-through"
                           : "text-foreground-emphasis",
                       )}
@@ -271,16 +306,21 @@ export function TaskGroups({ groups }: Props) {
                     </span>
                   </div>
                   {/* Reward */}
-                  {task.amount > 0 && (
-                    <span
-                      className={cn(
-                        "text-caption font-normal text-foreground-tertiary",
-                        isTaskCompleted(task) ? "line-through" : "",
-                      )}
-                    >
-                      ${task.amount.toFixed(2)}
-                    </span>
-                  )}
+                  {task.amount > 0 &&
+                    (isTaskHeld(task) ? (
+                      <span className="text-caption font-normal text-warning-foreground">
+                        ${task.amount.toFixed(2)} on hold
+                      </span>
+                    ) : (
+                      <span
+                        className={cn(
+                          "text-caption font-normal text-foreground-tertiary",
+                          isTaskCompleted(task) ? "line-through" : "",
+                        )}
+                      >
+                        ${task.amount.toFixed(2)}
+                      </span>
+                    ))}
                 </div>
                 {/* Progress bar and counter text */}
                 {task.progress && !isTaskCompleted(task) && (

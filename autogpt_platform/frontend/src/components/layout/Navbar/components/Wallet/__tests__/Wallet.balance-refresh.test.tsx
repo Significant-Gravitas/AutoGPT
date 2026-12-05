@@ -45,6 +45,7 @@ vi.mock("@/providers/onboarding/onboarding-provider", () => ({
       walletShown: true,
       notified: [],
       rewardedFor: [],
+      heldRewards: [],
       usageReason: null,
       integrations: [],
       otherIntegrations: null,
