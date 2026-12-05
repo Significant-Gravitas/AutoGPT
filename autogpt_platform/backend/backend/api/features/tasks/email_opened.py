@@ -4,12 +4,15 @@ The email's links carry ``from=task_email``, the email's id, which link it
 was and the task (``card_link``); the app posts them here once and drops
 them. This sends ``expert_task_email_opened``: with the task's properties for
 a task's link, or ``opened: "home"`` for the button to Home. The same email
-and task again is the same event (dedup key), so opening a link twice counts
-once.
+and task again is the same event (dedup key), so opening a link twice on the
+same day counts once; PostHog keeps an open on a later day as a new one.
 
-Nothing is read with no PostHog key, and no task is read for an account in
-no tasks group. A task that is not the caller's sends nothing. Never raises
-and never fails the request: the route answers 204 whatever happens here.
+Only an email that really went to the caller counts: its id must be on one
+of their ``email_sent`` records, and on the named task's when a task is
+named, so a forwarded email or a made-up id sends nothing. Nothing is read
+with no PostHog key, and nothing is read for an account in no tasks group.
+Never raises and never fails the request: the route answers 204 whatever
+happens here.
 """
 
 import asyncio
@@ -43,6 +46,9 @@ async def _send(user_id: str, opened: TaskEmailOpened) -> None:
     group = await tasks_group(user_id)
     if group is None:
         return
+    email_id = str(opened.email_id)
+    if not await expert_tasks.task_email_was_sent(user_id, email_id, opened.task_id):
+        return
     task: ExpertTask | None = None
     if opened.task_id:
         task = await expert_tasks.get_expert_task(opened.task_id, user_id)
@@ -52,6 +58,6 @@ async def _send(user_id: str, opened: TaskEmailOpened) -> None:
         user_id=user_id,
         group=group,
         task=task,
-        email_id=str(opened.email_id),
+        email_id=email_id,
         link=opened.link,
     )

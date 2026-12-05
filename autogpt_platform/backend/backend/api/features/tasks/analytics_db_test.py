@@ -8,6 +8,7 @@ import pytest
 from prisma.enums import ExpertTaskStatus
 
 from backend.data import expert_tasks
+from backend.data.expert_task_email_fixtures import record_sent
 from backend.data.expert_task_fixtures import new_chat, new_task, task_draft
 from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskNextStep
 from backend.util.task_analytics_fixtures import (
@@ -107,11 +108,18 @@ async def _opened(client, **body) -> int:
     return answer.status_code
 
 
+async def _emailed_task(user_id: str, status: ExpertTaskStatus) -> tuple[str, str]:
+    """A task the task email ``_EMAIL_ID`` told the user about."""
+    chat = await new_chat(user_id)
+    task_id = await new_task(task_draft(user_id, chat), status)
+    await record_sent(user_id, task_id, _EMAIL_ID, status)
+    return chat, task_id
+
+
 async def test_the_app_opened_from_a_task_emails_link_is_sent_once(
     user_id, client_for, capture
 ):
-    chat = await new_chat(user_id)
-    task_id = await new_task(task_draft(user_id, chat), ExpertTaskStatus.NEEDS_YOU)
+    chat, task_id = await _emailed_task(user_id, ExpertTaskStatus.NEEDS_YOU)
     capture.reset_mock()
 
     async with client_for(user_id) as client:
@@ -138,6 +146,9 @@ async def test_the_app_opened_from_a_task_emails_link_is_sent_once(
 async def test_the_home_button_of_a_task_email_is_sent_with_no_task(
     user_id, client_for, capture
 ):
+    await _emailed_task(user_id, ExpertTaskStatus.DONE)
+    capture.reset_mock()
+
     async with client_for(user_id) as client:
         assert await _opened(client, email_id=_EMAIL_ID, link="button") == 204
 
@@ -150,12 +161,45 @@ async def test_the_home_button_of_a_task_email_is_sent_with_no_task(
 async def test_another_users_task_from_an_email_sends_nothing(
     user_id, other_user_id, client_for, capture
 ):
-    chat = await new_chat(other_user_id)
-    theirs = await new_task(task_draft(other_user_id, chat), ExpertTaskStatus.DONE)
+    _, theirs = await _emailed_task(other_user_id, ExpertTaskStatus.DONE)
     capture.reset_mock()
 
     async with client_for(user_id) as client:
         status = await _opened(client, email_id=_EMAIL_ID, task_id=theirs, link="task")
+
+    assert status == 204
+    assert task_events(capture) == []
+
+
+async def test_an_email_the_person_was_never_sent_sends_nothing(
+    user_id, other_user_id, client_for, capture
+):
+    """A forwarded email's Home button, or a made-up id: no task email with
+    that id told this person about anything."""
+    await _emailed_task(other_user_id, ExpertTaskStatus.DONE)
+    _, mine = await _emailed_task(user_id, ExpertTaskStatus.DONE)
+    capture.reset_mock()
+    never_sent = "0b7d3c2a-1e4f-4a5b-8c6d-7e8f9a0b1c2d"
+
+    async with client_for(user_id) as client:
+        assert await _opened(client, email_id=never_sent, link="button") == 204
+        assert (
+            await _opened(client, email_id=never_sent, task_id=mine, link="task") == 204
+        )
+
+    assert task_events(capture) == []
+
+
+async def test_a_task_the_email_did_not_tell_about_sends_nothing(
+    user_id, client_for, capture
+):
+    await _emailed_task(user_id, ExpertTaskStatus.DONE)
+    chat = await new_chat(user_id)
+    untold = await new_task(task_draft(user_id, chat), ExpertTaskStatus.DONE)
+    capture.reset_mock()
+
+    async with client_for(user_id) as client:
+        status = await _opened(client, email_id=_EMAIL_ID, task_id=untold, link="task")
 
     assert status == 204
     assert task_events(capture) == []

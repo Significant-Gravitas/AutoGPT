@@ -460,13 +460,19 @@ what anyone wrote: only ids, fixed words, counts, seconds and booleans (no
 titles, asks, steps, results, file names, prompts, Expert names or email
 addresses).
 
-Every `expert_task_*` event carries `task_id`, `expert_id` (null is Otto),
-`owner` (`expert`, `otto`), `origin` (how the task started: `todo_list`,
-`schedule`, `waiting`, `handoff`, `starter`, `tracked`) and `tasks_group`
-(`on`: the test arm; `flag`: the `expert-tasks` flag). The `on` arm adds
-`$feature/expert-tasks-test: on`. Events about one task also carry `status`
-(the task's status after the change: `working`, `needs_you`, `scheduled`,
-`done`, `stuck`, `cancelled`) and `chat_session_id`.
+Every `expert_task_*` event carries `tasks_group` (`on`: the test arm;
+`flag`: the `expert-tasks` flag); the `on` arm adds
+`$feature/expert-tasks-test: on`. Every event about one task also carries
+`task_id`, `expert_id` (null is Otto), `owner` (`expert`, `otto`) and
+`origin` (how the task started: `todo_list`, `schedule`, `waiting`,
+`handoff`, `starter`, `tracked`), and all but `expert_task_email_sent` add
+`status` (the task's status after the change: `working`, `needs_you`,
+`scheduled`, `done`, `stuck`, `cancelled`) and `chat_session_id`. Two
+exceptions: `expert_task_email_sent` carries no `status` or
+`chat_session_id` (it is sent from the email's own record, not the task),
+and `expert_task_email_opened` with `opened: home` (the email's button to
+Home) is about no one task, so it carries only `tasks_group` (and the test
+arm property), `email_id`, `link` and `opened`.
 
 The task events from the task's own log are sent after the write that logged
 them commits, keyed `<task_id>:<version>:<kind>`: a write that lost the
@@ -483,8 +489,8 @@ and sends nothing, and a retry of the same write is the same event.
 | `expert_task_cancelled` | backend | live | `reason` (`archived`, `untracked`, `reassigned`, `expert_reset`; `other`), `from_status`, `seconds_from_start` | The task ends without finishing: its chat archived, tracking stopped, handed to another Expert, or the Expert reset. |
 | `expert_task_next_step_offered` | backend | live | `is_recurring` | The finished task offers its one next step (`offer_next_step`). |
 | `expert_task_next_step_accepted` | backend | live | `is_recurring`, `surface` (`home`, `chat`, `email`; `other`) | The person takes up the next step. If starting it fails, the step is offered again with no event, and a second yes sends a second event. |
-| `expert_task_email_sent` | backend | live | `kind` (`needs_you`, `ready`), `email_id`, `tasks_in_email`, `position` (0-based, most urgent first), `listed` (false: only counted in the email) | The task email has really been sent (`notifications/task_update_runner.py::on_task_email_sent`), one event per task it told the person about, keyed `<email_id>:<task_id>`, so a redelivery of the same email is the same event. |
-| `expert_task_email_opened` | backend | live | `email_id`, `link` (`button`, `task`), `opened` (`task`, `home`); the task's properties when a task's link | The app is opened from a link in the task email (`POST /api/tasks/email-opened`, called once by the page, which then drops the link's marks). Keyed `<email_id>:<task_id or home>`: the same link opened again counts once. A task that is not the person's sends nothing. |
+| `expert_task_email_sent` | backend | live | `kind` (`needs_you`, `ready`), `email_id`, `tasks_in_email`, `position` (0-based, most urgent first), `listed` (false: only counted in the email) | The task email has really been sent (`notifications/task_update_runner.py::on_task_email_sent`), one event per task it told the person about. `task_id`, `expert_id`, `owner`, `origin` and `tasks_group`, but no `status` or `chat_session_id`. Keyed `<email_id>:<task_id>` and dated when the email was queued, so a redelivery of the same email is the same event, even after midnight. |
+| `expert_task_email_opened` | backend | live | `email_id`, `link` (`button`, `task`), `opened` (`task`, `home`); the task's properties when a task's link | The app is opened from a link in the task email (`POST /api/tasks/email-opened`, called once by the page, which then drops the link's marks). Only an email that went to the person counts: its id must be on one of their sent records, and on the named task's for a task's link, so a forwarded email or a made-up id sends nothing. Keyed `<email_id>:<task_id or home>` at the open's own time: the same link opened again the same day counts once, and an open on a later day is a new event (count distinct `email_id` for emails opened). |
 | `home_task_card_shown` | browser | live | `task_id`, `card_kind` (`approvals`, `question`, `stuck`, `result`, `setup`), `position` (0-based among the open cards), `cards_total`, `holds`, `skipped`, `expert_id`, `owner`, `tasks_group`; `$feature/expert-tasks-test: on` for the test arm | A task's card comes to the front on Home, once per card a visit (coming back to it sends nothing). |
 | `home_task_card_skipped` | browser | live | `task_id`, `card_kind`, `position`, `cards_total`, `holds`, `expert_id`, `owner`, `tasks_group`; `$feature/expert-tasks-test: on` for the test arm | Skip for now on a Home card. The server's own skip is not sent. |
 

@@ -161,3 +161,12 @@ ORDER BY untold_at, task_id"""
 LOCK = """SELECT id FROM {schema_prefix}"ExpertTask"
 WHERE id IN (SELECT jsonb_array_elements_text($1::jsonb)) AND "userId" = $2
 ORDER BY id FOR UPDATE"""
+
+# $1 user, $2 the email's own id, $3 a task it told about (null: any task).
+# Through the user's tasks, then each task's events by its index.
+SENT = f"""SELECT EXISTS (
+  SELECT 1 FROM {_S}"ExpertTask" t
+  JOIN {_S}"ExpertTaskEvent" e ON e."taskId" = t.id
+  WHERE t."userId" = $1 AND ($3::text IS NULL OR t.id = $3)
+    AND e.kind = '{EMAIL_SENT}' AND e.data->>'email_id' = $2
+) AS sent"""

@@ -602,7 +602,9 @@ email the limit drops is not sent later, and its tasks stay on Home.
 - **The link.** `/copilot?sessionId=<chat>&task=<task id>&from=task_email&email=<email id>&link=<button or task>#task-<task id>`
   (`backend/copilot/tasks/card_link.py`). The chat's task card uses
   `task-<task id>` as its element id. Each email has its own id
-  (`TaskUpdateData.email_id`); the button of an email about several tasks
+  (`TaskUpdateData.email_id`), made by `send_task_update` before the email
+  is recorded and kept on each task's `email_sent` record, so an open can be
+  checked against the person the email went to; the button of an email about several tasks
   opens Home with the same marks and no task (`home_url`). The task id is in
   the query as well as the hash because signing in loses the hash: the page
   puts the hash back, records the open (see Measuring it) and drops the
@@ -690,11 +692,21 @@ the Tasks section of `docs/engineering/tracking-plan.md`; names are in
   answered when the person writes back in its chat (level 1 logs it). A
   next step taken up says where too.
 - **The email.** `expert_task_email_sent` once the email has really gone,
-  one per task it told, keyed by the email's id. `expert_task_email_opened`
-  when the app is opened from one of its links: the page posts
-  `POST /api/tasks/email-opened` once (404 while tasks are off; 204 always
-  otherwise, since it is only analytics), keyed by email and task, so opening
-  the same link again counts once.
+  one per task it told, keyed by the email's id and dated when it was
+  queued, so a redelivery is the same event even after midnight. The email's
+  id is made before it is recorded, kept on each task's `email_sent` record
+  and carried by its links. `expert_task_email_opened` when the app is
+  opened from one of its links: the page posts `POST /api/tasks/email-opened`
+  once (404 while tasks are off; 204 always otherwise, since it is only
+  analytics). It counts only when the email id is on one of the person's
+  `email_sent` records (and the named task's), so a forwarded email or a
+  made-up id sends nothing. Keyed by email and task at the open's own time:
+  the same link opened again the same day counts once, and a later day's
+  open is a new one.
+- **Properties.** Every event names the group. Events about one task carry
+  its id, owner, origin, status and chat; `expert_task_email_sent` has no
+  status or chat, and the email's Home button open (`opened: home`) carries
+  only the group, `email_id`, `link` and `opened`.
 - **Home.** `home_task_card_shown` (once per card a visit) and
   `home_task_card_skipped`, from the browser. Home only renders with tasks
   on. Answering a card is the server's `expert_task_answered` with

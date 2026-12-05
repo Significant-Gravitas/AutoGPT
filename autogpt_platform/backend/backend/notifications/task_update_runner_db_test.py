@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskStatus, NotificationType
-from prisma.models import ChatMessage
+from prisma.models import ChatMessage, ExpertTaskEvent
 
 from backend.copilot.tasks.facts import RowFacts, TaskFacts
 from backend.copilot.tasks.level1 import derive, task_changes
@@ -85,6 +85,25 @@ async def test_a_task_that_needs_you_is_emailed_once(user_id, queued):
     )
     assert task.url.endswith(f"#task-{task_id}")
     assert email.data.task_ids == [task_id]
+
+
+async def test_the_emails_id_is_kept_with_what_it_told_and_carried_by_its_links(
+    user_id, queued
+):
+    """The id the email's links carry is the one its sent records hold, so
+    an open from it can be checked against the person it went to."""
+    task_id = await _task(user_id, S.NEEDS_YOU, waiting_on="Your answer")
+
+    assert await _send(user_id) is True
+
+    [email] = _emails(queued)
+    email_id = email.data.email_id
+    assert email_id and f"email={email_id}" in email.data.tasks[0].url
+    assert email.data.queued_at == _NOW
+    [record] = await ExpertTaskEvent.prisma().find_many(
+        where={"taskId": task_id, "kind": "email_sent"}
+    )
+    assert record.data["email_id"] == email_id
 
 
 async def test_a_finished_task_with_a_result_is_emailed_once(user_id, queued):

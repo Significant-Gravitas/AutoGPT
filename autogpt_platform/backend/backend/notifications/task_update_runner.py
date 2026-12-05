@@ -17,6 +17,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 from backend.copilot.tasks.gating import tasks_enabled, tasks_group, tasks_may_be_on
 from backend.data.db_accessors import expert_tasks_db
@@ -78,11 +79,20 @@ async def send_task_update(user_id: str, now: datetime) -> bool:
     due = await db.list_due_task_emails(user_id, window)
     if not due:
         return False
-    told = await db.record_task_emails_sent(user_id, [t.sent() for t in due], window)
+    # One id for the email's sent records and its links, so an open from it
+    # is checked against the person it went to (``email_opened``).
+    email_id = str(uuid4())
+    told = await db.record_task_emails_sent(
+        user_id, [t.sent() for t in due], window, email_id=email_id
+    )
     if not told:
         return False
     data = build_task_update(
-        told, base_url=_base_url(), max_tasks=config.task_email_max_tasks
+        told,
+        base_url=_base_url(),
+        max_tasks=config.task_email_max_tasks,
+        email_id=email_id,
+        queued_at=now,
     )
     result = await queue_notification_async(task_update_event(user_id, data))
     if not result.success:
@@ -97,7 +107,8 @@ async def on_task_email_sent(user_id: str, data: BaseNotificationData) -> None:
     """Runs once the email sender has really sent a task email, with its
     payload: ``task_ids`` names every task it told the person about, ``told``
     the same tasks for analytics. Sends ``expert_task_email_sent`` once per
-    task, keyed by the email's own id, so a redelivery is the same event.
+    task, keyed by the email's own id and dated when it was queued, so a
+    redelivery, even on a later day, is the same event.
     Never raises: the email is out, and a failure here must not make the
     consumer send it again."""
     try:
@@ -133,6 +144,7 @@ async def _send_sent_events(user_id: str, email: TaskUpdateData) -> None:
             tasks_in_email=len(email.told),
             position=position,
             listed=position < len(email.tasks),
+            sent_at=email.queued_at,
         )
 
 

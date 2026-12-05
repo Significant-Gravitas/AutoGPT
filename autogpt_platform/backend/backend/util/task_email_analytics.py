@@ -3,6 +3,7 @@ it told, and the app opened from one of its links. The same rules as
 ``task_analytics``: sent only for an account in a tasks group, and never
 customer content."""
 
+from datetime import datetime
 from typing import Literal
 
 from backend.copilot.tasks.gating import TasksGroup
@@ -31,10 +32,12 @@ def track_expert_task_email_sent(
     tasks_in_email: int,
     position: int,
     listed: bool,
+    sent_at: datetime | None = None,
 ) -> None:
     """One task an email that was really sent told the person about.
     *position* is its 0-based place in the email, most urgent first; a task
-    past the listed few is only counted, not *listed*."""
+    past the listed few is only counted, not *listed*. *sent_at* is the
+    email's own time, so a redelivery on a later day is the same event."""
     track(
         user_id,
         PostHogEvent.EXPERT_TASK_EMAIL_SENT,
@@ -50,6 +53,7 @@ def track_expert_task_email_sent(
             **group_properties(group),
         },
         dedup_key=f"{email_id}:{task_id}",
+        timestamp=sent_at,
     )
 
 

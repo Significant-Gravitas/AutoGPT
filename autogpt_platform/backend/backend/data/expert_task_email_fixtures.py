@@ -14,6 +14,7 @@ from prisma.models import (
 )
 
 from backend.data import expert_tasks
+from backend.data.expert_task_email_sql import EMAIL_SENT
 from backend.data.expert_task_emails import TaskEmailWindow
 from backend.data.expert_task_fixtures import new_chat, task_draft
 from backend.data.expert_task_models import (
@@ -158,4 +159,21 @@ def asked(
     data = {"waiting_on": waiting_on, "ask": ask, "item": item}
     return ExpertTaskEventDraft(
         kind="needs_you", data={key: value for key, value in data.items() if value}
+    )
+
+
+async def record_sent(
+    user_id: str, task_id: str, email_id: str, status: ExpertTaskStatus
+) -> None:
+    """The record a task email with id *email_id* leaves on a task it told
+    about, as ``record_task_emails_sent`` writes it."""
+    await ExpertTaskEvent.prisma().create(
+        data={
+            "taskId": task_id,
+            "userId": user_id,
+            "kind": EMAIL_SENT,
+            "data": SafeJson(
+                {"items": [], "status": status.value, "email_id": email_id}
+            ),
+        }
     )

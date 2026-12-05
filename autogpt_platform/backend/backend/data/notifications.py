@@ -312,6 +312,11 @@ class TaskUpdateData(BaseNotificationData):
         default=None,
         description="Home, from the button of an email about several tasks.",
     )
+    queued_at: datetime | None = Field(
+        default=None,
+        description="When the email was queued: its sent events' time, so a "
+        "redelivery the next day is still the same event.",
+    )
 
 
 NotificationData = Union[

@@ -12,7 +12,7 @@ records, and never repeats an earlier one word for word when something is
 new.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import uuid4
 
@@ -45,10 +45,11 @@ def build_task_update(
     base_url: str,
     max_tasks: int,
     email_id: str | None = None,
+    queued_at: datetime | None = None,
 ) -> TaskUpdateData:
     """One email for every task in *due*, most urgent first. Its links carry
     the email's id (*email_id*, else a new one), so opening the app from it
-    is known (``card_link``)."""
+    is known (``card_link``); *queued_at* (else now) dates its sent events."""
     email_id = email_id or str(uuid4())
     ordered = sorted(due, key=_urgency)
     listed, rest = ordered[:max_tasks], ordered[max_tasks:]
@@ -66,6 +67,7 @@ def build_task_update(
         email_id=email_id,
         told=[_told(task) for task in ordered],
         home_url=None if single else f"{base}{task_email_home_path(email_id)}",
+        queued_at=queued_at or datetime.now(UTC),
     )
 
 

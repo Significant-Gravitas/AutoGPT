@@ -25,6 +25,7 @@ from backend.copilot.gate.headline import Headline
 from backend.copilot.gate.review import GateReviewPayload, Subject
 from backend.copilot.tasks.answer_analytics import track_review_answers
 from backend.data import expert_tasks
+from backend.data.expert_task_email_fixtures import record_sent
 from backend.data.expert_task_emails import TaskEmailDue
 from backend.data.expert_task_fixtures import (
     new_chat,
@@ -225,6 +226,7 @@ async def _send_the_email(user_id: str, task: ExpertTask) -> str:
         state_key=f"done:{task.version}",
     )
     email = build_task_update([due], base_url="https://example.invalid", max_tasks=5)
+    await record_sent(user_id, task.id, email.email_id, ExpertTaskStatus.DONE)
     await task_update_runner.on_task_email_sent(user_id, email)
     return email.email_id
 

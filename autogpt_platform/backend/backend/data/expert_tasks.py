@@ -29,6 +29,7 @@ from backend.data.expert_task_emails import (
     list_task_email_users,
     record_task_emails_sent,
     sent_chat_message_since,
+    task_email_was_sent,
 )
 from backend.data.expert_task_links import (
     find_task_by_link,
@@ -66,6 +67,7 @@ __all__ = [
     "read_task_asks",
     "record_task_emails_sent",
     "sent_chat_message_since",
+    "task_email_was_sent",
     "update_expert_task",
     "update_task_link_state",
 ]

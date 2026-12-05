@@ -3,6 +3,7 @@
 email's own id so a redelivery is the same event."""
 
 import asyncio
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -30,6 +31,7 @@ _EMAIL = TaskUpdateData(
     more_ready=1,
     task_ids=["t1", "t2"],
     email_id="email-1",
+    queued_at=datetime(2026, 12, 4, 23, 59, tzinfo=UTC),
     told=[
         TaskEmailTold(
             task_id="t1", expert_id="expert-1", origin="SCHEDULE", kind="needs_you"
@@ -98,6 +100,17 @@ async def test_a_redelivered_email_sends_the_same_events_again(capture):
 
     assert [call.kwargs["uuid"] for call in capture.call_args_list] == first
     assert all(first) and len(set(first)) == 2
+
+
+async def test_each_event_is_dated_when_the_email_was_queued(capture):
+    """A redelivery after midnight still merges with the first send: PostHog
+    merges a dedup key only within one day, so the time is the email's own."""
+    await task_update_runner.on_task_email_sent("user-1", _EMAIL)
+
+    assert [call.kwargs["timestamp"] for call in capture.call_args_list] == [
+        _EMAIL.queued_at,
+        _EMAIL.queued_at,
+    ]
 
 
 async def test_the_test_arm_is_named_on_each_event(
