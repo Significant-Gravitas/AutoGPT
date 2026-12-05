@@ -1,5 +1,5 @@
-"""A tool that is off on the chat's computer answers with why it is off and
-how the user turns it on, every way the call can arrive (SECRT-3953).
+"""A tool of the chat's computer that is off or not there answers with why,
+and how the user turns it on, every way the call can arrive (SECRT-3953).
 
 Otto called ``start_desktop`` and ``bash_exec`` in a Local PC chat whose
 computer had screen control and commands off. Both answered "not available
@@ -9,6 +9,7 @@ is enabled".
 
 import json
 from collections.abc import Iterator
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -21,25 +22,30 @@ from backend.copilot.sdk.tool_adapter import MCP_TOOL_PREFIX
 from . import execute_tool
 from ._test_data import make_session
 from .capability_gates import (
+    gate_denied,
     gate_denied_error,
     local_pc_answer,
+    off_on_the_computer,
     tool_refused_message,
 )
 from .describe_capability import DescribeCapabilityTool
+from .local_pc_shim import LocalPCShim
 from .models import ErrorResponse
 from .run_capability import RunCapabilityTool
 from .start_desktop import StartDesktopTool
 
 USER = "user-local-pc"
-BOTH_OFF = LocalPCAccess(
-    name="OFFICE-PC",
-    platform="windows",
-    folder=r"C:\Users\ada\AutoGPT",
-    commands_off="not_offered",
-    screen_off="not_offered",
-)
-SCREEN_ON = LocalPCAccess(name="OFFICE-PC", platform="windows", folder="C:\\work")
 OLD_ANSWER = "not available in this session"
+
+
+def _computer(*, commands: bool, platform: str = "windows") -> LocalPCShim:
+    shim = LocalPCShim.__new__(LocalPCShim)
+    shim.display_name = "OFFICE-PC"
+    shim.platform = platform
+    shim.allowed_root = "C:\\work"
+    capabilities = {"files", "shell"} if commands else {"files"}
+    shim.capability_set = frozenset(capabilities)
+    return shim
 
 
 @pytest.fixture
@@ -53,149 +59,206 @@ def _clear_the_turn() -> Iterator[None]:
     set_execution_context(None, None)
 
 
-def _in_a_local_pc_turn(session, access: LocalPCAccess) -> None:
-    set_execution_context(
-        USER, session, hidden_tools=access.hidden_tools(), local_pc_access=access
+def _in_a_local_pc_turn(
+    session,
+    *,
+    commands: bool = False,
+    platform: str = "windows",
+    screen_off: str | None = "not_offered",
+    also_hidden: frozenset[str] = frozenset(),
+) -> LocalPCAccess:
+    """The turn as the engine sets it up for a chat on a connected computer."""
+    computer = _computer(commands=commands, platform=platform)
+    access = LocalPCAccess(
+        name=computer.display_name,
+        platform=platform,
+        commands=commands,
+        screen_off=screen_off,
     )
-
-
-def test_outside_a_local_pc_chat_the_answer_is_as_it_was(session):
-    set_execution_context(USER, session, hidden_tools=frozenset({"bash_exec"}))
-    assert OLD_ANSWER in tool_refused_message("bash_exec")
-
-
-def test_a_tool_hidden_for_another_reason_keeps_the_general_answer(session):
-    """Commands are on here; the turn's permissions took ``bash_exec`` away."""
     set_execution_context(
         USER,
         session,
-        hidden_tools=frozenset({"bash_exec"}),
-        local_pc_access=SCREEN_ON,
+        sandbox=computer,
+        hidden_tools=access.hidden_tools() | also_hidden,
+        local_pc_access=access,
     )
-    assert OLD_ANSWER in tool_refused_message("bash_exec")
+    return access
 
 
-@pytest.mark.parametrize(
-    ("name", "capability"),
-    [
-        ("bash_exec", "commands"),
-        ("grep", "commands"),
-        ("local_pc_computer", "screen"),
-        ("local_pc_computer_tools", "screen"),
-        ("start_desktop", "screen"),
-        ("desktop_browser", "screen"),
-    ],
-)
-def test_the_refusal_is_the_reason_and_the_switch(session, name, capability):
-    _in_a_local_pc_turn(session, BOTH_OFF)
-    message = tool_refused_message(name)
-    assert OLD_ANSWER not in message
-    assert message.startswith(f"`{name}` did not run. ")
-    assert off_sentence(capability, BOTH_OFF) in message
-    assert "AutoGPT's icon by the clock" in message
-
-
-async def test_a_direct_call_is_refused_with_the_reason(session):
-    """``BaseTool.execute`` is where a hidden tool's call lands, named
-    directly or resolved out of ``run_capability``."""
-    _in_a_local_pc_turn(session, BOTH_OFF)
+async def _call(session, name: str, args: dict) -> dict:
     result = await execute_tool(
-        "bash_exec",
-        {"command": "dir"},
-        USER,
-        session,
-        "call-1",
-        disabled_groups=[],
-        disabled_tools=[],
+        name, args, USER, session, "call-1", disabled_groups=[], disabled_tools=[]
     )
-    body = json.loads(result.output)
     assert result.success is False
-    assert body["error"] == "tool_disabled"
-    assert OLD_ANSWER not in body["message"]
-    assert 'Commands are off on "OFFICE-PC"' in body["message"]
-    assert 'then "Commands"' in body["message"]
+    return json.loads(result.output)
 
 
-async def test_a_call_the_engine_already_denied_is_refused_with_the_reason(session):
-    _in_a_local_pc_turn(session, BOTH_OFF)
-    result = await execute_tool(
-        "start_desktop",
-        {},
-        USER,
-        session,
-        "call-1",
-        disabled_groups=[],
-        disabled_tools=["start_desktop"],
+class TestCommandsOff:
+    """``bash_exec`` is in the turn's tool list whether or not the computer
+    offers commands; a call is where the model learns they are off."""
+
+    def test_the_turn_still_has_the_tool(self, session):
+        _in_a_local_pc_turn(session, commands=False)
+        assert not gate_denied("bash_exec")
+
+    async def test_a_call_says_why_and_where_the_switch_is(self, session):
+        access = _in_a_local_pc_turn(session, commands=False)
+        body = await _call(session, "bash_exec", {"command": "dir"})
+        assert body["error"] == "tool_disabled"
+        assert body["message"] == (
+            "`bash_exec` did not run. "
+            f"{off_sentence('commands', 'not_offered', access)} Tell the user "
+            "what is off and how it is turned on, as said here, and offer no "
+            "other way around it."
+        )
+        assert 'then "Commands"' in body["message"]
+        assert OLD_ANSWER not in body["message"]
+
+    async def test_it_is_refused_before_the_user_is_asked_to_approve_it(self, session):
+        """In Ask First the call would otherwise raise an approval card for a
+        command that cannot run."""
+        _in_a_local_pc_turn(session, commands=False)
+        with patch(
+            "backend.copilot.gate.check_action",
+            AsyncMock(side_effect=AssertionError("the approval gate was asked")),
+        ):
+            body = await _call(session, "bash_exec", {"command": "dir"})
+        assert 'Commands are off on "OFFICE-PC"' in body["message"]
+
+    def test_it_is_read_from_the_computer_when_the_call_is_made(self, session):
+        """Not from what the turn saw when it began: the user may have turned
+        commands on, or off, since."""
+        _in_a_local_pc_turn(session, commands=False)
+        assert off_on_the_computer("bash_exec") is not None
+        set_execution_context(
+            USER, session, sandbox=_computer(commands=True), hidden_tools=frozenset()
+        )
+        assert off_on_the_computer("bash_exec") is None
+
+    def test_nothing_else_is_off_on_the_computer_this_way(self, session):
+        _in_a_local_pc_turn(session, commands=False)
+        assert off_on_the_computer("web_search") is None
+        assert off_on_the_computer("read_workspace_file") is None
+
+    def test_a_cloud_chat_has_no_computer_to_be_off(self, session):
+        set_execution_context(USER, session)
+        assert off_on_the_computer("bash_exec") is None
+
+    def test_grep_stays_hidden_and_says_what_works_meanwhile(self, session):
+        access = _in_a_local_pc_turn(session, commands=False, platform="darwin")
+        assert tool_refused_message("grep") == (
+            "`grep` did not run. "
+            f"{off_sentence('commands', 'not_offered', access)} Until then, "
+            "find files with `glob` and read one with `read_file`."
+        )
+
+
+class TestHiddenTools:
+    def test_outside_a_local_pc_chat_the_answer_is_as_it_was(self, session):
+        set_execution_context(USER, session, hidden_tools=frozenset({"bash_exec"}))
+        assert OLD_ANSWER in tool_refused_message("bash_exec")
+
+    def test_a_tool_hidden_for_another_reason_keeps_the_general_answer(self, session):
+        """Commands are on here; the turn's permissions took ``bash_exec``."""
+        _in_a_local_pc_turn(
+            session, commands=True, also_hidden=frozenset({"bash_exec"})
+        )
+        assert OLD_ANSWER in tool_refused_message("bash_exec")
+
+    @pytest.mark.parametrize("name", ["start_desktop", "desktop_browser"])
+    def test_a_cloud_desktop_tool_points_at_the_users_own_screen(self, session, name):
+        _in_a_local_pc_turn(session)
+        message = tool_refused_message(name)
+        assert message.startswith(
+            f'`{name}` did not run. This chat works on the user\'s own computer, '
+            '"OFFICE-PC", so it has no cloud desktop.'
+        )
+        assert "Call `local_pc_computer_tools` first" in message
+        assert OLD_ANSWER not in message
+
+    def test_grep_on_windows_says_what_to_use_instead(self, session):
+        _in_a_local_pc_turn(session, commands=True)
+        assert tool_refused_message("grep") == (
+            "`grep` did not run. A Windows computer has no grep. Find files "
+            "with `glob`, read one with `read_file`, or run `findstr` with "
+            "`bash_exec`."
+        )
+
+    async def test_a_call_the_engine_already_denied_gets_the_reason(self, session):
+        _in_a_local_pc_turn(session)
+        result = await execute_tool(
+            "start_desktop",
+            {},
+            USER,
+            session,
+            "call-1",
+            disabled_groups=[],
+            disabled_tools=["start_desktop"],
+        )
+        message = json.loads(result.output)["message"]
+        assert OLD_ANSWER not in message
+        assert "so it has no cloud desktop" in message
+
+    @pytest.mark.parametrize("name", ["start_desktop", "grep"])
+    async def test_the_cli_hook_refuses_with_the_reason_and_no_security_banner(
+        self, session, name
+    ):
+        """"Enforced by the platform and cannot be bypassed" reads as nothing
+        the user can do."""
+        _in_a_local_pc_turn(session)
+        pre = create_security_hooks(USER, allowed_tools=set())["PreToolUse"][0].hooks[0]
+        result = await pre(
+            {"tool_name": f"{MCP_TOOL_PREFIX}{name}", "tool_input": {}},
+            tool_use_id=None,
+            context={},
+        )
+        output = result["hookSpecificOutput"]
+        reason = output["permissionDecisionReason"]
+        assert output["permissionDecision"] == "deny"
+        assert reason == tool_refused_message(name)
+        assert "[SECURITY]" not in reason
+        assert "cannot be bypassed" not in reason
+
+    async def test_the_cli_hook_keeps_its_banner_for_any_other_tool(self, session):
+        _in_a_local_pc_turn(session)
+        pre = create_security_hooks(USER, allowed_tools=set())["PreToolUse"][0].hooks[0]
+        result = await pre(
+            {"tool_name": f"{MCP_TOOL_PREFIX}web_search", "tool_input": {}},
+            tool_use_id=None,
+            context={},
+        )
+        reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+        assert reason.startswith("[SECURITY]")
+        assert OLD_ANSWER in reason
+
+    def test_describing_says_why_without_saying_something_did_not_run(self, session):
+        _in_a_local_pc_turn(session)
+        error = gate_denied_error("start_desktop", session.session_id, describing=True)
+        assert error.message.startswith(
+            "`start_desktop` is not part of this chat. This chat works on the "
+            "user's own computer"
+        )
+        assert "did not run" not in error.message
+        assert "permissions" not in error.message
+
+    @pytest.mark.parametrize(
+        ("tool", "lead"),
+        [
+            (DescribeCapabilityTool, "is not part of this chat"),
+            (RunCapabilityTool, "did not run"),
+        ],
     )
-    message = json.loads(result.output)["message"]
-    assert OLD_ANSWER not in message
-    assert "so it has no cloud desktop" in message
-    assert 'Screen control is off on "OFFICE-PC"' in message
-    assert 'then "Computer use"' in message
-
-
-@pytest.mark.parametrize("name", ["bash_exec", "start_desktop", "local_pc_computer"])
-async def test_the_cli_hook_refuses_with_the_reason_and_no_security_banner(
-    session, name
-):
-    """ "Enforced by the platform and cannot be bypassed" reads as nothing the
-    user can do, and here there is a switch."""
-    _in_a_local_pc_turn(session, BOTH_OFF)
-    pre = create_security_hooks(USER, allowed_tools=set())["PreToolUse"][0].hooks[0]
-    result = await pre(
-        {"tool_name": f"{MCP_TOOL_PREFIX}{name}", "tool_input": {}},
-        tool_use_id=None,
-        context={},
-    )
-    output = result["hookSpecificOutput"]
-    reason = output["permissionDecisionReason"]
-    assert output["permissionDecision"] == "deny"
-    assert reason == tool_refused_message(name)
-    assert "[SECURITY]" not in reason
-    assert "cannot be bypassed" not in reason
-
-
-async def test_the_cli_hook_keeps_its_banner_for_any_other_tool(session):
-    _in_a_local_pc_turn(session, BOTH_OFF)
-    pre = create_security_hooks(USER, allowed_tools=set())["PreToolUse"][0].hooks[0]
-    result = await pre(
-        {"tool_name": f"{MCP_TOOL_PREFIX}web_search", "tool_input": {}},
-        tool_use_id=None,
-        context={},
-    )
-    reason = result["hookSpecificOutput"]["permissionDecisionReason"]
-    assert reason.startswith("[SECURITY]")
-    assert OLD_ANSWER in reason
-
-
-def test_describing_says_why_without_saying_something_did_not_run(session):
-    _in_a_local_pc_turn(session, BOTH_OFF)
-    error = gate_denied_error("bash_exec", session.session_id, describing=True)
-    assert error.message.startswith("`bash_exec` is not part of this chat. ")
-    assert off_sentence("commands", BOTH_OFF) in error.message
-    assert "did not run" not in error.message
-    assert "permissions" not in error.message
-
-
-@pytest.mark.parametrize(
-    ("tool", "lead"),
-    [
-        (DescribeCapabilityTool, "is not part of this chat"),
-        (RunCapabilityTool, "did not run"),
-    ],
-)
-@pytest.mark.parametrize("name", ["bash_exec", "grep", "start_desktop"])
-async def test_reaching_a_hidden_tool_by_id_gets_the_reason(session, tool, lead, name):
-    """Whether or not the deployment has the tool: without E2B the cloud
-    desktop tools are in no registry, and "unknown capability id" would say
-    nothing about the user's own screen."""
-    _in_a_local_pc_turn(session, BOTH_OFF)
-    result = await tool()._execute(USER, session, id=f"tool:{name}", input={})
-    assert isinstance(result, ErrorResponse)
-    assert result.error == "tool_disabled"
-    assert result.message.startswith(f"`{name}` {lead}. ")
-    assert OLD_ANSWER not in result.message
-    assert 'off on "OFFICE-PC"' in result.message
+    @pytest.mark.parametrize("name", ["grep", "start_desktop", "desktop_browser"])
+    async def test_reaching_one_by_id_gets_the_reason(self, session, tool, lead, name):
+        """Whether or not the deployment has the tool: without E2B the cloud
+        desktop tools are in no registry, and "unknown capability id" would
+        say nothing about the user's own screen."""
+        _in_a_local_pc_turn(session)
+        result = await tool()._execute(USER, session, id=f"tool:{name}", input={})
+        assert isinstance(result, ErrorResponse)
+        assert result.error == "tool_disabled"
+        assert result.message.startswith(f"`{name}` {lead}. ")
+        assert OLD_ANSWER not in result.message
 
 
 @pytest.mark.parametrize("tool", [DescribeCapabilityTool, RunCapabilityTool])
@@ -206,23 +269,25 @@ class TestScreenControlById:
     """A search lists screen control, whose two tools are in the model's own
     list and outside the registry these tools reach."""
 
-    async def test_off_it_answers_with_the_reason(self, session, tool, capability_id):
-        _in_a_local_pc_turn(session, BOTH_OFF)
-        result = await tool()._execute(USER, session, id=capability_id, input={})
-        assert isinstance(result, ErrorResponse)
-        assert result.error == "tool_disabled"
-        assert off_sentence("screen", BOTH_OFF) in result.message
-        assert "Unknown capability id" not in result.message
-
-    async def test_on_it_says_to_call_the_tool_by_name(
-        self, session, tool, capability_id
+    @pytest.mark.parametrize("screen_off", [None, "not_offered", "not_approved"])
+    async def test_it_says_to_call_the_tool_by_name(
+        self, session, tool, capability_id, screen_off
     ):
-        _in_a_local_pc_turn(session, SCREEN_ON)
+        """On or off: the call says which."""
+        _in_a_local_pc_turn(session, screen_off=screen_off)
         result = await tool()._execute(USER, session, id=capability_id, input={})
         assert isinstance(result, ErrorResponse)
         assert result.error == "call_by_name"
         assert "is in your tool list: call it by name" in result.message
         assert "Call `local_pc_computer_tools` first" in result.message
+
+    async def test_outside_the_rollout_there_is_no_such_thing(
+        self, session, tool, capability_id
+    ):
+        _in_a_local_pc_turn(session, screen_off="not_rolled_out")
+        result = await tool()._execute(USER, session, id=capability_id, input={})
+        assert isinstance(result, ErrorResponse)
+        assert result.message.startswith("Unknown capability id.")
 
 
 def test_a_screen_control_id_means_nothing_outside_a_local_pc_chat(session):
@@ -231,10 +296,9 @@ def test_a_screen_control_id_means_nothing_outside_a_local_pc_chat(session):
 
 
 def test_any_other_id_is_left_to_the_registry(session):
-    _in_a_local_pc_turn(session, BOTH_OFF)
+    _in_a_local_pc_turn(session, commands=False)
     assert local_pc_answer("tool:web_search", session.session_id) is None
-    # Commands are on here, so ``bash_exec`` is the registry's to answer for.
-    _in_a_local_pc_turn(session, SCREEN_ON)
+    # In the tool list on or off, so the registry describes it as it is.
     assert local_pc_answer("tool:bash_exec", session.session_id) is None
 
 
@@ -248,7 +312,7 @@ async def test_the_cloud_desktop_tools_own_guard_gives_the_same_answer(session):
         root_fingerprint="0" * 64,
         root_grant="grant",
     )
-    _in_a_local_pc_turn(session, BOTH_OFF)
+    _in_a_local_pc_turn(session)
     result = await StartDesktopTool()._execute(USER, session)
     assert isinstance(result, ErrorResponse)
     assert result.error == "local_pc_session"

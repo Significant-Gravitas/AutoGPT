@@ -33,7 +33,7 @@ from backend.copilot.gate.mcp_seam import CallRefused, approved_for
 from backend.copilot.gate.policy import Effect
 from backend.copilot.gate.review import CARD_ARGUMENT_CHARS, card_shows_whole
 from backend.copilot.gate.subject import Subject
-from backend.copilot.local_pc_access import LocalPCAccess, OffReason, why_unavailable
+from backend.copilot.local_pc_access import LocalPCAccess, OffReason, off_refusal
 from backend.copilot.sdk.computer_use_approval import (
     UNREADABLE,
     computer_subject,
@@ -169,9 +169,10 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
 async def _require_computer_use() -> Gate | dict[str, Any]:
     """The shim and its connection guard, or the MCP error to return.
 
-    Each refusal is the sentence the turn's ``<connected_computer>`` block
-    gives for that reason (``local_pc_access.off_sentence``), so a call that
-    is refused says why screen control is off and how the user turns it on.
+    The two tools are registered wherever the feature is rolled out to the
+    account, so this check, run on every call, is all that lets one through:
+    registering them grants nothing. A call it refuses says why screen
+    control is off and what the user does (``local_pc_access.off_sentence``).
     """
     flag_user, _ = get_execution_context()
     sandbox = get_current_sandbox()
@@ -229,15 +230,12 @@ def _off(
     details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The error for a call refused because screen control is off."""
-    access = LocalPCAccess(
+    computer = LocalPCAccess(
         name=shim.display_name if shim is not None else "",
         platform=shim.platform if shim is not None else "",
-        screen_off=reason,
     )
     return err(
-        code,
-        f"Nothing ran. {why_unavailable(LOCAL_PC_COMPUTER_TOOL, access)}",
-        details,
+        code, off_refusal(LOCAL_PC_COMPUTER_TOOL, "screen", reason, computer), details
     )
 
 
@@ -249,7 +247,9 @@ LOCAL_PC_COMPUTER_TOOLS: list[
         "Computer use on the user's Local PC, through cua-driver. Returns the "
         "driver's operating guidance (read it before acting: it works window by "
         "window, in the background, by accessibility element), the tools this "
-        "computer offers, and the input schemas of the tools you name in `tools`.",
+        "computer offers, and the input schemas of the tools you name in `tools`. "
+        "Screen control can be off on that computer or not yet allowed for this "
+        "chat: a call then says which, and what the user does.",
         {
             "type": "object",
             "properties": {
@@ -269,7 +269,8 @@ LOCAL_PC_COMPUTER_TOOLS: list[
         f"schema from `{LOCAL_PC_COMPUTER_TOOLS_TOOL}` describes. Returns what the "
         "driver said, screenshots included. An error result is the driver's own "
         "verdict: read it and adjust. Never repeat an action that may have "
-        "happened without reading the window's state first.",
+        "happened without reading the window's state first. If screen control "
+        "is off, the call says why and what the user does.",
         {
             "type": "object",
             "properties": {

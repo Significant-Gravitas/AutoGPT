@@ -634,11 +634,11 @@ class TestExecutorSetup:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("capabilities", "commands_off"),
-        [(("files", "shell"), None), (("files",), "not_offered")],
+        ("capabilities", "commands"),
+        [(("files", "shell"), True), (("files",), False)],
     )
     async def test_the_turns_view_of_the_computer_comes_from_its_hello(
-        self, capabilities, commands_off
+        self, capabilities, commands
     ):
         with patch(
             "backend.copilot.sdk.service.is_computer_use_enabled",
@@ -651,9 +651,43 @@ class TestExecutorSetup:
 
         assert access.name == "OFFICE-PC"
         assert access.platform == "windows"
-        assert access.folder == "C:\\work"
-        assert access.commands_off == commands_off
+        assert access.commands is commands
         assert access.screen_off == "not_rolled_out"
+        assert access.screen_tools is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("capabilities", "consent"),
+        [
+            (("files",), "pending"),
+            (("computer_use",), "pending"),
+            (("computer_use",), "denied"),
+            (("computer_use",), "approved"),
+        ],
+    )
+    async def test_the_turn_has_the_screen_tools_wherever_the_feature_is_rolled_out(
+        self, capabilities, consent
+    ):
+        """Whatever the computer offers and whether or not the chat was
+        approved: the tools are how the model knows the computer can do it,
+        and a call says what is off. Registering them grants nothing."""
+        with (
+            patch(
+                "backend.copilot.sdk.service.is_computer_use_enabled",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "backend.copilot.sdk.service.get_computer_use_consent",
+                new_callable=AsyncMock,
+                return_value=consent,
+            ),
+        ):
+            access = await _local_pc_access(
+                self._computer(*capabilities), "session-1", "user-1"
+            )
+
+        assert access.screen_tools is True
 
     def test_a_hello_gives_the_computer_its_name(self):
         """Otto was given no name to call the computer by."""
@@ -669,19 +703,6 @@ class TestExecutorSetup:
             )
         )
         assert shim.display_name == "OFFICE-PC"
-
-    def test_local_pc_env_context_holds_only_what_stays_true_for_the_chat(self):
-        """The first message keeps this block, and it used to say the shell
-        reaches the whole machine, also where commands were off."""
-        context = build_local_pc_env_context(
-            platform="windows", arch="x86_64", allowed_root="C:\\work"
-        )
-        assert context.splitlines() == [
-            "execution_environment: local_pc",
-            "platform: windows",
-            "architecture: x86_64",
-            "working_dir: C:\\work",
-        ]
 
     def test_local_pc_env_context_escapes_untrusted_hello_metadata(self):
         context = build_local_pc_env_context(
@@ -3224,7 +3245,7 @@ class TestHiddenShortNamesForPermissions:
 @pytest.mark.parametrize(
     ("platform", "capabilities", "expected"),
     [
-        ("linux", ["files"], {"bash_exec", "grep", "start_desktop", "desktop_browser"}),
+        ("linux", ["files"], {"grep", "start_desktop", "desktop_browser"}),
         ("windows", ["files", "shell"], {"grep", "start_desktop", "desktop_browser"}),
         ("darwin", ["files", "shell"], {"start_desktop", "desktop_browser"}),
     ],
@@ -3232,9 +3253,10 @@ class TestHiddenShortNamesForPermissions:
 async def test_local_pc_shell_tools_follow_hello_capabilities(
     platform: str, capabilities: list[str], expected: set[str]
 ) -> None:
+    """``bash_exec`` is never among them: it stays in the tool list where the
+    computer offers no commands, and a call says so (SECRT-3953)."""
     shim = LocalPCShim.__new__(LocalPCShim)
     shim.platform = platform
-    shim.allowed_root = "/work"
     shim.capability_set = frozenset(capabilities)
     with patch(
         "backend.copilot.sdk.service.is_computer_use_enabled",
@@ -3242,11 +3264,7 @@ async def test_local_pc_shell_tools_follow_hello_capabilities(
         return_value=False,
     ):
         access = await _local_pc_access(shim, "session-1", "user-1")
-    # Screen control is off here too, so its two tools are hidden with them.
-    assert access.hidden_tools() == expected | {
-        "local_pc_computer",
-        "local_pc_computer_tools",
-    }
+    assert access.hidden_tools() == expected
 
 
 # SECRT-2378: warm context must not accumulate in the CLI --resume transcript.

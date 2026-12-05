@@ -1,10 +1,12 @@
-"""Nothing the model is given about a connected computer names this code's
-parts (SECRT-3953).
+"""Nothing a tool of a connected computer says names this code's parts
+(SECRT-3953).
 
 "The shim", "the daemon" and "the Local PC executor" are what the backend
 calls the AutoGPT app running on a user's computer. Otto repeats what it
-reads, so a user was told to restart a daemon they had never heard of. The
-text says "AutoGPT on that computer" or "the computer" instead.
+reads, so a user was told to restart a daemon they had never heard of. A
+tool's description, result and error say "AutoGPT on that computer" or "the
+computer" instead. The chat's instructions are not in scope here: they are
+what ``dev`` has.
 
 Two checks, because each misses what the other finds: every string constant
 in the modules that word this text, and the text those modules produce.
@@ -14,19 +16,24 @@ import ast
 import itertools
 import re
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 import backend.copilot as copilot
+from backend.copilot.capabilities.index import CapabilityIndex
+from backend.copilot.capabilities.sources.local_pc import local_pc_entries
 from backend.copilot.local_pc_access import (
-    LOCAL_PC_GATED_TOOLS,
+    CLOUD_DESKTOP_TOOLS,
+    SCREEN_TOOLS,
     LocalPCAccess,
-    connected_computer_block,
+    called_by_name,
+    off_refusal,
     search_note,
     tool_refusal,
 )
-from backend.copilot.prompting import get_local_pc_sdk_supplement
 from backend.copilot.sdk.computer_use_tools import LOCAL_PC_COMPUTER_TOOLS
+from backend.copilot.tools.bash_exec import BashExecTool
 from backend.copilot.tools.local_pc_errors import _TRANSLATIONS, translate_shim_error
 from backend.copilot.tools.local_pc_shim import LocalPCShim
 
@@ -39,7 +46,6 @@ _COPILOT = Path(copilot.__file__).parent
 # The modules whose strings the model reads in a Local PC chat.
 _MODULES = (
     "local_pc_access.py",
-    "local_executor.py",
     "capabilities/sources/local_pc.py",
     "sdk/computer_use_tools.py",
     "sdk/computer_use_results.py",
@@ -162,24 +168,26 @@ _DETAILS: tuple[dict, ...] = (
 def _produced_texts() -> list[str]:
     states = [
         LocalPCAccess(
-            name=name,
-            platform=platform,
-            folder="/work",
-            commands_off=commands_off,
-            screen_off=screen_off,
+            name=name, platform=platform, commands=commands, screen_off=screen_off
         )
-        for name, platform, commands_off, screen_off in itertools.product(
+        for name, platform, commands, screen_off in itertools.product(
             ("OFFICE-PC", ""),
             ("windows", "darwin", "linux", "wsl2"),
-            (None, "not_offered"),
+            (True, False),
             (None, "not_rolled_out", "not_offered", "not_approved", "declined"),
         )
     ]
-    texts = [get_local_pc_sdk_supplement()]
+    texts: list[str] = []
     for access in states:
-        texts.append(connected_computer_block(access))
-        texts.append(search_note(LOCAL_PC_GATED_TOOLS, access))
-        texts += [tool_refusal(name, access) or "" for name in LOCAL_PC_GATED_TOOLS]
+        texts.append(off_refusal("bash_exec", "commands", "not_offered", access))
+        texts += [
+            off_refusal(name, "screen", reason, access)
+            for name in SCREEN_TOOLS
+            for reason in ("not_rolled_out", "not_offered", "not_approved", "declined")
+        ]
+        texts += [tool_refusal(name, access) or "" for name in access.hidden_tools()]
+        texts.append(search_note(CLOUD_DESKTOP_TOOLS, True, access))
+    texts += [called_by_name(name) for name in SCREEN_TOOLS]
     for platform in ("windows", "linux"):
         shim = _shim(platform)
         texts += [
@@ -187,13 +195,21 @@ def _produced_texts() -> list[str]:
             for code in [*_TRANSLATIONS, "A_CODE_NOBODY_KNOWS"]
             for details in _DETAILS
         ]
+        # A tool's description is part of what the model is given.
+        with patch(
+            "backend.copilot.tools.bash_exec.get_current_sandbox", return_value=shim
+        ):
+            texts.append(BashExecTool().description)
     texts += [description for _, description, _, _ in LOCAL_PC_COMPUTER_TOOLS]
+    for entry in local_pc_entries(CapabilityIndex([]), None, screen_tools=True):
+        texts += [entry.purpose, entry.description]
     return texts
 
 
 def test_no_text_the_model_is_given_names_this_codes_parts():
     texts = _produced_texts()
     assert len(texts) > 500
+    assert any("on the user's Local PC" in text for text in texts)
     offenders = [text for text in texts if _internal_words(text)]
     assert not offenders, "\n\n".join(offenders[:5])
 

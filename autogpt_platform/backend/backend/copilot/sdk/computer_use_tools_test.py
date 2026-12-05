@@ -180,14 +180,17 @@ class TestGating:
                 'Screen control is off on "OFFICE-PC": AutoGPT on that computer is '
                 "not offering it, which means it was turned off there or could "
                 "not start. To turn it on, the user starts AutoGPT on that "
-                "computer again without `--disable-computer-use`.",
+                "computer again without `--disable-computer-use`. This chat then "
+                "asks the user to allow it, and once the user has, it works.",
             ),
             (
                 True,
                 ("computer_use",),
                 "pending",
                 "COMPUTER_USE_CONSENT_REQUIRED",
-                "Screen control is off until the user allows it for this chat",
+                "Screen control is off until the user allows it for this chat: the "
+                "computer offers it, and this chat asks the user, with the request "
+                "showing in the chat itself. Once the user has allowed it, it works.",
             ),
             (
                 True,
@@ -207,10 +210,11 @@ class TestGating:
         code: str,
         says: str,
     ):
-        """A call held for approval replays here on a later turn, after any of
-        these may have changed. It said "Skip computer use" or "ask the user
-        to approve Local PC computer use in the AutoGPT UI", which told the
-        user nothing they could do (SECRT-3953)."""
+        """The two tools are in the tool list wherever the feature is rolled
+        out, so this is where the model learns screen control is off. It said
+        "Skip computer use" or "ask the user to approve Local PC computer use
+        in the AutoGPT UI", which told the user nothing they could do
+        (SECRT-3953)."""
         shim = _shim(capabilities=capabilities)
         shim.display_name = "OFFICE-PC"
         _install(monkeypatch, shim)
@@ -225,8 +229,9 @@ class TestGating:
 
         payload = _payload(result)
         assert payload["code"] == code
-        assert payload["error"].startswith("Nothing ran. ")
+        assert payload["error"].startswith("`local_pc_computer` did not run. ")
         assert says in payload["error"]
+        assert payload["error"].endswith("offer no other way around it.")
         shim.computer.call.assert_not_awaited()
 
     @pytest.mark.asyncio

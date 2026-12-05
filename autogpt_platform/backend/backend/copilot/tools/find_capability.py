@@ -25,7 +25,8 @@ from backend.copilot.context import (
     get_current_permissions,
 )
 from backend.copilot.local_pc_access import (
-    LOCAL_PC_GATED_TOOLS,
+    CLOUD_DESKTOP_TOOLS,
+    LOCAL_PC_COMPUTER_TOOL,
     LocalPCAccess,
     search_note,
 )
@@ -164,11 +165,12 @@ class FindCapabilityTool(BaseTool):
             )
 
         result = search(hidden)
-        # What the user's computer would have answered this query with, were
-        # it on: the reason it is off and the way to turn it on.
-        off_here = (
+        # A query about the user's screen or a desktop: which is theirs.
+        on_the_computer = (
             search_note(
-                _withheld(search(hidden - LOCAL_PC_GATED_TOOLS), hidden), computer
+                _tools(search(hidden - CLOUD_DESKTOP_TOOLS)) & CLOUD_DESKTOP_TOOLS,
+                LOCAL_PC_COMPUTER_TOOL in _tools(result),
+                computer,
             )
             if computer is not None
             else ""
@@ -176,9 +178,9 @@ class FindCapabilityTool(BaseTool):
         if not result.hits and not result.fallback and not result.other_kinds:
             nothing = f"No capability found for '{query}'"
             return NoResultsResponse(
-                message=f"{nothing}. {off_here}" if off_here else nothing,
+                message=f"{nothing}. {on_the_computer}" if on_the_computer else nothing,
                 # "Look for an MCP server" is no answer to a switch that is off.
-                suggestions=[] if off_here else _no_result_suggestions(kind),
+                suggestions=[] if on_the_computer else _no_result_suggestions(kind),
                 session_id=session_id,
             )
         linked = (
@@ -210,8 +212,8 @@ class FindCapabilityTool(BaseTool):
                 "other_kinds; search again without kind before concluding "
                 "nothing covers this."
             )
-        if off_here:
-            message = f"{off_here} {message}"
+        if on_the_computer:
+            message = f"{on_the_computer} {message}"
         return CapabilityListResponse(
             message=message,
             query=query,
@@ -233,20 +235,17 @@ def _computer_entries(
     bash_exec = configured_tool("bash_exec")
     return local_pc_entries(
         index,
-        (
-            bash_exec.description
-            if bash_exec is not None and computer.commands_off is None
-            else None
-        ),
+        bash_exec.description if bash_exec is not None else None,
+        screen_tools=computer.screen_tools,
     )
 
 
-def _withheld(shown: SearchResult, hidden: frozenset[str]) -> frozenset[str]:
-    """The tools *shown* lists that the turn does not have."""
+def _tools(found: SearchResult) -> frozenset[str]:
+    """The platform tools *found* lists."""
     return frozenset(
         hit.entry.name
-        for hit in shown.hits + shown.other_kinds
-        if hit.entry.kind == "tool" and hit.entry.name in hidden
+        for hit in found.hits + found.other_kinds
+        if hit.entry.kind == "tool"
     )
 
 

@@ -6,10 +6,6 @@ import pytest
 
 from backend.blocks.desktop._api import DISPLAY
 from backend.copilot import prompting
-from backend.copilot.local_pc_access import (
-    CONNECTED_COMPUTER_TAG,
-    LOCAL_PC_GATED_TOOLS,
-)
 from backend.copilot.service import CACHEABLE_SYSTEM_PROMPT
 from backend.copilot.tools.e2b_sandbox import SandboxOwner
 
@@ -42,10 +38,9 @@ class TestGetSdkSupplementStaticPlaceholder:
 
     def test_local_pc_mode_describes_the_real_machine_boundary(self):
         result = prompting.get_local_pc_sdk_supplement()
-        assert "on the user's own computer" in result
-        assert "not in a cloud sandbox" in result
-        assert "**not held to that folder**" in result
-        assert "on their real computer" in result
+        assert "real local machine" in result
+        assert "not in a cloud or" in result
+        assert "shell is\n  not limited by that file jail" in result
         assert "<local-pc-allowed-root>" in result
         assert "Full Linux environment" not in result
         assert "pre-authenticated" not in result
@@ -66,70 +61,6 @@ class TestGetSdkSupplementStaticPlaceholder:
         for guidance in sections:
             assert "`read_tool_result`" in guidance
             assert "`Read`" not in guidance
-
-
-class TestLocalPCSupplement:
-    """The instructions of a chat that works on the user's own computer are
-    one text for every such chat, so they can name no tool a chat may lack:
-    commands and screen control can each be off there (SECRT-3953). Which are
-    on is told per turn, in ``<connected_computer>``."""
-
-    def test_is_the_same_text_for_every_computer(self):
-        first = prompting.get_local_pc_sdk_supplement()
-        assert first == prompting.get_local_pc_sdk_supplement()
-
-    def test_names_no_tool_a_computer_may_not_give(self):
-        result = prompting.get_local_pc_sdk_supplement()
-        for name in sorted(LOCAL_PC_GATED_TOOLS):
-            assert name not in result, name
-
-    def test_names_the_file_tools_every_such_chat_has(self):
-        result = prompting.get_local_pc_sdk_supplement()
-        for name in ("read_file", "write_file", "edit_file", "glob"):
-            assert f"`{name}`" in result
-
-    def test_says_where_the_turn_learns_what_is_on(self):
-        result = prompting.get_local_pc_sdk_supplement()
-        assert f"`<{CONNECTED_COMPUTER_TAG}>` block near the start of each message" in (
-            result
-        )
-        assert "Go by the block on the newest message" in result
-
-    def test_says_what_to_tell_the_user_about_something_that_is_off(self):
-        """Otto said "I'm not connected to your desktop in this chat" and
-        "open a chat where desktop access is enabled"."""
-        result = prompting.get_local_pc_sdk_supplement()
-        assert (
-            "say what is off, on which computer, and how it is turned on, as "
-            "the block says it" in result
-        )
-        assert "Offer no other way around it" in result
-        assert "Never say you are not connected to their computer: you are." in result
-
-    def test_every_shared_note_that_runs_a_command_has_a_wording_without_one(self):
-        """A shared note that names ``bash_exec`` is reworded for a computer
-        whose commands may be off. A new one that is not listed fails here,
-        and so does a listed one whose text changed, which would otherwise
-        stop being replaced without a sound."""
-        for shell_note in prompting._SHELL_NOTES_ON_A_COMPUTER:
-            assert prompting.SHARED_TOOL_NOTES.count(shell_note) == 1
-        remaining = prompting.SHARED_TOOL_NOTES
-        for shell_note in prompting._SHELL_NOTES_ON_A_COMPUTER:
-            remaining = remaining.replace(shell_note, "")
-        assert "bash_exec" not in remaining
-
-    def test_the_rest_of_the_shared_notes_is_kept(self):
-        result = prompting.get_local_pc_sdk_supplement()
-        assert "### Finding capabilities" in result
-        assert "Use `save_to_path` to copy the whole file into the working folder." in (
-            result
-        )
-        assert "`write_file` for the first, then `edit_file` to add each next one" in (
-            result
-        )
-
-    def test_a_cloud_chat_keeps_the_shared_notes_as_they_are(self):
-        assert prompting.SHARED_TOOL_NOTES in prompting.get_sdk_supplement(use_e2b=True)
 
 
 class TestComputerNote:

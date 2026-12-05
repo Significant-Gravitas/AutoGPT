@@ -1,12 +1,11 @@
 """What a chat's connected computer adds to a capability search.
 
-Screen control is two MCP tools outside ``TOOL_REGISTRY``, registered only on
-a turn that has it, so the platform index holds no entry for it: a search for
-"screenshot" in a Local PC chat found the cloud browser's screenshot and
-nothing about the user's own screen. This source gives it an entry, layered
-on per search by ``find_capability``. The entry is there whether screen
-control is on or off: off, the search hides it like any tool the turn does
-not have, and so learns that the query was about the user's screen.
+Screen control is two MCP tools outside ``TOOL_REGISTRY``, so the platform
+index holds no entry for it: a search for "screenshot" in a Local PC chat
+found the cloud browser's screenshot and nothing about the user's own screen.
+This source gives it an entry, layered on per search by ``find_capability``
+on a turn that has the tools. The entry says nothing of whether screen
+control is on: a call does.
 
 ``bash_exec`` is listed in this chat's words too: the platform index
 describes the cloud sandbox, and here it runs on the user's own computer.
@@ -18,7 +17,7 @@ from backend.copilot.capabilities.models import (
     Implementation,
     clip_purpose,
 )
-from backend.copilot.local_executor import (
+from backend.copilot.local_pc_access import (
     LOCAL_PC_COMPUTER_TOOL,
     LOCAL_PC_COMPUTER_TOOLS_TOOL,
 )
@@ -27,8 +26,8 @@ SCREEN_CONTROL_ID = f"tool:{LOCAL_PC_COMPUTER_TOOL}"
 _BASH_EXEC_ID = "tool:bash_exec"
 
 _SCREEN_PURPOSE = (
-    "See and use the user's own screen: screenshot a window, click, type, "
-    f"work its apps. In your tool list: call `{LOCAL_PC_COMPUTER_TOOLS_TOOL}` "
+    "See and use the user's own screen: screenshot a window, click, type. May "
+    f"be off: a call says why. In your tool list; `{LOCAL_PC_COMPUTER_TOOLS_TOOL}` "
     "first."
 )
 # Index only: the words a search for the user's screen is made of.
@@ -60,14 +59,14 @@ _SCREEN_TAGS = [
 
 
 def local_pc_entries(
-    base: CapabilityIndex, bash_exec_description: str | None
+    base: CapabilityIndex, bash_exec_description: str | None, *, screen_tools: bool
 ) -> list[CapabilityEntry]:
     """The entries a Local PC chat layers over *base*.
 
     *bash_exec_description* is the tool's own description on this turn's
-    computer, or None when the turn has no commands.
+    computer. *screen_tools* says the turn has the screen control tools.
     """
-    entries = [_screen_control_entry()]
+    entries = [_screen_control_entry()] if screen_tools else []
     bash_exec = base.get(_BASH_EXEC_ID)
     if bash_exec is not None and bash_exec_description:
         # Only what a listing shows: the indexed text also covers the block

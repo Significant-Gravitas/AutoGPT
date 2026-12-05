@@ -47,12 +47,8 @@ from pydantic import BaseModel
 from backend.api.features.local_executor.consent import get_computer_use_consent
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.local_executor import build_local_pc_env_context
-from backend.copilot.local_pc_access import (
-    LocalPCAccess,
-    OffReason,
-    connected_computer_block,
-)
-from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
+from backend.copilot.local_pc_access import LocalPCAccess, OffReason
+from backend.copilot.sdk.computer_use_policy import guard_scope
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot.graphiti import context_refresh
 from backend.copilot.model_router import (
@@ -5072,15 +5068,14 @@ async def _detach_turn_local_executor_unshielded(
 async def _local_pc_access(
     shim: LocalPCShim, session_id: str, user_id: str | None
 ) -> LocalPCAccess:
-    """What this turn's connected computer allows. Read once, at the start of
-    a turn: it decides the tools the turn has (``LocalPCAccess.hidden_tools``)
-    and is what the model is told (``connected_computer_block``), so the two
-    cannot disagree."""
+    """The turn's view of its connected computer, read once when the turn
+    begins: it decides the tools the turn has (``LocalPCAccess.hidden_tools``
+    and ``screen_tools``). Whether a call then runs is checked when the call
+    is made, by the tool."""
     return LocalPCAccess(
         name=shim.display_name,
         platform=shim.platform,
-        folder=shim.allowed_root,
-        commands_off=None if "shell" in shim.capability_set else "not_offered",
+        commands="shell" in shim.capability_set,
         screen_off=await _local_pc_screen_off(shim, session_id, user_id),
     )
 
@@ -5088,12 +5083,12 @@ async def _local_pc_access(
 async def _local_pc_screen_off(
     shim: LocalPCShim, session_id: str, user_id: str | None
 ) -> OffReason | None:
-    """Why this turn has no screen control, or None when it has.
+    """Why this turn begins without screen control, or None when it has it.
 
-    The rollout flag comes first: while it is off for the account, nothing
-    the user switches on at the computer would help, so that is what they are
-    told. Then what the computer offers, then this chat's own approval, which
-    covers the machine, its driver release and the tools it listed.
+    The rollout flag comes first: while it is off the feature does not exist
+    for the account, whatever the computer offers. Then what the computer
+    offers, then this chat's own approval, which covers the machine, its
+    driver release and the tools it listed.
     """
     if not user_id or not await is_computer_use_enabled(user_id):
         return "not_rolled_out"
@@ -5872,29 +5867,29 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 "Claude Code CLI subscription (requires `claude login`)."
             )
 
-        # What the chat's computer allows, read once: it decides the tools
-        # this turn registers and the CLI beta env var (further down), and is
-        # what the model is told in ``<connected_computer>``. Screen control
-        # needs the rollout flag, a computer that offers it and this chat's
-        # approval; with any missing, no local_pc_* tool is registered and the
-        # CLI subprocess gets the OpenRouter-safe default env
-        # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
+        # The turn's view of its computer, read once. The screen control
+        # tools are registered wherever the feature is rolled out to the
+        # account, whether or not the computer offers it or this chat was
+        # approved: the model finds what a connected computer can do in its
+        # tool list, and a call to one that is off says why and what the user
+        # does (``computer_use_tools._require_computer_use``, which checks
+        # every call as strictly as before). Registering grants nothing.
         local_pc_access = (
             await _local_pc_access(e2b_sandbox, session_id, user_id)
             if isinstance(e2b_sandbox, LocalPCShim)
             else None
         )
         use_local_pc_computer = (
+            local_pc_access is not None and local_pc_access.screen_tools
+        )
+        # The CLI subprocess's beta header still follows the whole gate, as it
+        # did: the flag, a computer that offers screen control and this chat's
+        # approval, all at the start of the turn. A turn that begins without
+        # one of them gets the OpenRouter-safe default env
+        # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1), exactly as before.
+        computer_use_beta = (
             local_pc_access is not None and local_pc_access.screen_off is None
         )
-        local_pc_computer_tool_names: frozenset[str] | None = None
-        if use_local_pc_computer and isinstance(e2b_sandbox, LocalPCShim):
-            local_pc_computer_tool_names = local_pc_tool_names(
-                guard_scope(
-                    e2b_sandbox.capture_connection_guard(),
-                    e2b_sandbox.capability_set,
-                )
-            )
 
         # Workflow-recording gate — same shape as the computer-use gate, but
         # behind the WORKFLOW_RECORDING flag (default off, per-user rollout).
@@ -5975,7 +5970,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             use_e2b=use_e2b,
             hidden_tool_names=hidden_tools,
             use_local_pc_computer=use_local_pc_computer,
-            local_pc_computer_tool_names=local_pc_computer_tool_names,
             use_recording=use_recording,
             tool_display_bridge=tool_display_bridge,
         )
@@ -6010,7 +6004,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # OpenRouter-compatibility guard internally — OpenRouter rejects
         # Anthropic beta headers, so OpenRouter mode keeps the strip flag
         # regardless of what we pass here.
-        if use_local_pc_computer:
+        if computer_use_beta:
             logger.info(
                 "[LocalPC] [%s] computer-use beta enabled for CLI subprocess",
                 session_id[:12],
@@ -6022,7 +6016,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             sdk_cwd=sdk_cwd,
             model=_resolve_env_model(sdk_model, fallback_model),
-            enable_computer_use_beta=use_local_pc_computer,
+            enable_computer_use_beta=computer_use_beta,
             codex_gateway_url=(codex_gateway.base_url if codex_gateway else None),
             codex_gateway_token=(codex_gateway.auth_token if codex_gateway else None),
             stand_in_model_url=stand_in_model_url,
@@ -6060,7 +6054,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 disabled_groups=disabled_tool_groups,
                 hidden_tool_names=hidden_tools,
                 use_local_pc_computer=use_local_pc_computer,
-                local_pc_computer_tool_names=local_pc_computer_tool_names,
                 use_recording=use_recording,
             )
         else:
@@ -6069,7 +6062,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 disabled_groups=disabled_tool_groups,
                 hidden_tool_names=hidden_tools,
                 use_local_pc_computer=use_local_pc_computer,
-                local_pc_computer_tool_names=local_pc_computer_tool_names,
                 use_recording=use_recording,
             )
             disallowed = get_sdk_disallowed_tools()
@@ -6272,7 +6264,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             mcp_handlers=held_call_handlers(
                 use_local_pc_computer=use_local_pc_computer,
                 use_recording=use_recording,
-                local_pc_computer_tool_names=local_pc_computer_tool_names,
                 hidden_tool_names=hidden_tools,
             ),
         ):
@@ -6495,10 +6486,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # Same rule: true of this turn only, so never in ``current_message``.
         if use_e2b and not is_local_pc:
             budget_status += await build_sandbox_replaced_notice(session_id)
-        # And the same again: what the user's computer allows can change
-        # between two messages, so every turn is told afresh.
-        if local_pc_access is not None:
-            budget_status += connected_computer_block(local_pc_access)
 
         matched_skills_notice = (
             await build_matched_skills_notice(

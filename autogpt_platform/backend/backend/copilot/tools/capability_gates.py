@@ -10,11 +10,15 @@ from backend.copilot.context import (
     get_current_hidden_tools,
     get_current_local_pc_access,
     get_current_permissions,
+    get_current_sandbox,
+    is_local_pc_executor,
     is_unattended_turn,
 )
 from backend.copilot.local_pc_access import (
     SCREEN_TOOLS,
+    LocalPCAccess,
     called_by_name,
+    off_refusal,
     tool_refusal,
     why_unavailable,
 )
@@ -69,10 +73,10 @@ def tool_refused_message(name: str) -> str:
     it is also told where that work can still be set up: in a chat with the
     user, where the same tool is available.
 
-    A tool the chat's connected computer does not give is answered with why it
-    is off there and how the user turns it on (``local_pc_refusal``): "not
-    available in this session" sent Otto telling a user to open a chat where
-    desktop access is enabled, which is no such thing (SECRT-3953).
+    A tool the chat's connected computer does not give, or has off, is
+    answered with why and how the user turns it on (``local_pc_refusal``):
+    "not available in this session" sent Otto telling a user to open a chat
+    where desktop access is enabled, which is no such thing (SECRT-3953).
     """
     off_here = local_pc_refusal(name)
     if off_here is not None:
@@ -92,12 +96,33 @@ def tool_refused_message(name: str) -> str:
     return message
 
 
+def off_on_the_computer(name: str) -> str | None:
+    """What a call to *name* is answered with when the turn has the tool and
+    the chat's computer does not offer what it needs right now, or None.
+
+    ``bash_exec`` stays in a Local PC chat's tool list whether or not the
+    computer offers commands, so the model knows a connected computer can run
+    them; this is where a call learns they are off. Read from the connection
+    when the call is made, so a switch the user has flipped since counts.
+    """
+    sandbox = get_current_sandbox()
+    if (
+        name != "bash_exec"
+        or not is_local_pc_executor(sandbox)
+        or "shell" in sandbox.capability_set
+    ):
+        return None
+    computer = LocalPCAccess(name=sandbox.display_name, platform=sandbox.platform)
+    return off_refusal(name, "commands", "not_offered", computer)
+
+
 def local_pc_refusal(name: str) -> str | None:
-    """The answer to a call of *name* when this turn's connected computer does
-    not give it, or None: outside a Local PC chat, for a tool that is not one
-    of that computer's, and for one the turn has."""
+    """The answer to a call of *name* that this turn's connected computer
+    does not give or has off, or None: outside a Local PC chat, and for any
+    tool that is neither."""
     access = get_current_local_pc_access()
-    return None if access is None else tool_refusal(name, access)
+    hidden = None if access is None else tool_refusal(name, access)
+    return hidden or off_on_the_computer(name)
 
 
 def local_pc_answer(
@@ -107,26 +132,25 @@ def local_pc_answer(
     computer that the registry cannot answer for. None for any other id, and
     outside a Local PC chat.
 
-    One that is off on the computer gets why, and how the user turns it on,
-    whether or not this deployment has the tool at all (a cloud desktop tool
-    without E2B is in no registry). Screen control is two tools registered
-    with the model directly, outside the registry, and a search lists it
-    (``capabilities/sources/local_pc``): on, an id naming one is told to call
-    it by name.
+    One the computer hides gets why, whether or not this deployment has the
+    tool at all (a cloud desktop tool without E2B is in no registry). Screen
+    control is two tools registered with the model directly, outside the
+    registry, and a search lists it (``capabilities/sources/local_pc``): an
+    id naming one is told to call it by name.
     """
     access = get_current_local_pc_access()
     if access is None:
         return None
     name = capability_id.strip().removeprefix("tool:")
-    off_here = why_unavailable(name, access)
-    if off_here is not None:
+    hidden = why_unavailable(name, access)
+    if hidden is not None:
         lead = "is not part of this chat" if describing else "did not run"
         return ErrorResponse(
-            message=f"`{name}` {lead}. {off_here}",
+            message=f"`{name}` {lead}. {hidden}",
             error="tool_disabled",
             session_id=session_id,
         ).from_outside()
-    if name not in SCREEN_TOOLS:
+    if name not in SCREEN_TOOLS or not access.screen_tools:
         return None
     return ErrorResponse(
         message=called_by_name(name), error="call_by_name", session_id=session_id

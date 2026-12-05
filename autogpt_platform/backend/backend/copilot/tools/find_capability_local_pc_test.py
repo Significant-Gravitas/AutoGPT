@@ -2,11 +2,10 @@
 (SECRT-3953).
 
 Asked "whats on my screen", Otto searched "screenshot screen capture", got
-cloud tools, and said it could not see the screen. Pressed, it found
-"Bash Exec ... on the user's Local PC" by search, in a chat where commands
-were off, and was refused. A search now offers nothing the turn would
-refuse, finds screen control when it is on, and when it is off says why and
-where the switch is.
+cloud tools, and said it could not see the screen. Pressed, it found the
+cloud desktop by search and was refused. A search now offers nothing the turn
+would refuse and leads to the user's own screen, whose tool says, when
+called, whether screen control is on.
 """
 
 from collections.abc import Iterator
@@ -20,9 +19,10 @@ from backend.copilot.capabilities.ranking import ConnectionState
 from backend.copilot.capabilities.registry import get_registry, reset_registry
 from backend.copilot.context import set_execution_context
 from backend.copilot.local_pc_access import (
-    LOCAL_PC_GATED_TOOLS,
+    CLOUD_DESKTOP_TOOLS,
+    SCREEN_TOOLS,
+    STAND_IN,
     LocalPCAccess,
-    off_sentence,
 )
 from backend.copilot.tools.local_pc_shim import LocalPCShim
 
@@ -33,33 +33,10 @@ from .models import CapabilityListResponse, NoResultsResponse
 USER = "user-find-local-pc"
 SCREEN_QUERY = "screenshot screen capture"
 SCREEN_ID = "tool:local_pc_computer"
-ON = LocalPCAccess(name="OFFICE-PC", platform="windows", folder="C:\\work")
+ON = LocalPCAccess(name="OFFICE-PC", platform="windows")
 SCREEN_OFF = ON.model_copy(update={"screen_off": "not_offered"})
-COMMANDS_OFF = ON.model_copy(update={"commands_off": "not_offered"})
-
-
-@pytest.fixture(autouse=True)
-def _quiet_session_sources() -> Iterator[None]:
-    """Skills, experts and credentials are read from stores a unit test has
-    not got; none of them is what these tests are about."""
-    with (
-        patch(
-            "backend.copilot.tools.session_registry.is_skills_feature_enabled",
-            AsyncMock(return_value=False),
-        ),
-        patch(
-            "backend.copilot.tools.session_registry.session_expert_entries",
-            AsyncMock(return_value=[]),
-        ),
-        patch(
-            "backend.copilot.tools.find_capability.load_connection_state",
-            AsyncMock(return_value=ConnectionState()),
-        ),
-    ):
-        yield
-    set_execution_context(None, None)
-
-
+NOT_ROLLED_OUT = ON.model_copy(update={"screen_off": "not_rolled_out"})
+COMMANDS_OFF = ON.model_copy(update={"commands": False})
 # An index in which nothing answers a question about the screen.
 _UNRELATED = CapabilityIndex(
     [
@@ -74,9 +51,37 @@ _UNRELATED = CapabilityIndex(
 )
 
 
-def _shim(platform: str = "windows") -> LocalPCShim:
+@pytest.fixture(autouse=True)
+def _quiet_session_sources() -> Iterator[None]:
+    """Skills, experts and credentials are read from stores a unit test has
+    not got; none of them is what these tests are about. ``bash_exec`` is
+    offered wherever this server can run a command, which is not a fact
+    about the machine the tests run on."""
+    with (
+        patch(
+            "backend.copilot.tools.session_registry.is_skills_feature_enabled",
+            AsyncMock(return_value=False),
+        ),
+        patch(
+            "backend.copilot.tools.session_registry.session_expert_entries",
+            AsyncMock(return_value=[]),
+        ),
+        patch(
+            "backend.copilot.tools.find_capability.load_connection_state",
+            AsyncMock(return_value=ConnectionState()),
+        ),
+        patch("backend.copilot.tools.bash_exec.has_full_sandbox", return_value=True),
+    ):
+        reset_registry()
+        yield
+        reset_registry()
+    set_execution_context(None, None)
+
+
+def _shim(access: LocalPCAccess) -> LocalPCShim:
     shim = LocalPCShim.__new__(LocalPCShim)
-    shim.platform = platform
+    shim.platform = access.platform
+    shim.capability_set = frozenset({"files", "shell"} if access.commands else {"files"})
     return shim
 
 
@@ -85,7 +90,7 @@ async def _find(access: LocalPCAccess | None, query: str, **kwargs):
     set_execution_context(
         USER,
         session,
-        sandbox=_shim(access.platform) if access is not None else None,
+        sandbox=_shim(access) if access is not None else None,
         hidden_tools=access.hidden_tools() if access is not None else frozenset(),
         local_pc_access=access,
     )
@@ -99,20 +104,29 @@ def _names(result: CapabilityListResponse) -> list[str]:
     ]
 
 
-class TestScreenControlOn:
+@pytest.mark.parametrize("access", [ON, SCREEN_OFF], ids=["on", "off"])
+class TestTheUsersOwnScreen:
+    """Found wherever the turn has the tools, on or off: a call says which."""
+
     @pytest.mark.parametrize(
         "query", [SCREEN_QUERY, "screenshot", "what is on my screen", "click a button"]
     )
-    async def test_a_search_for_the_screen_leads_to_the_users_own(self, query: str):
-        result = await _find(ON, query)
+    async def test_a_search_for_the_screen_leads_to_it(self, access, query: str):
+        result = await _find(access, query)
         assert isinstance(result, CapabilityListResponse)
         first = result.capabilities[0]
         assert first["id"] == SCREEN_ID
         assert first["name"] == "local_pc_computer"
         assert first["eager"] is True
-        assert "`local_pc_computer_tools` first" in first["purpose"]
+        assert first["purpose"] == (
+            "See and use the user's own screen: screenshot a window, click, "
+            "type. May be off: a call says why. In your tool list; "
+            "`local_pc_computer_tools` first."
+        )
 
-    async def test_it_leads_a_cloud_screenshot_service_the_user_has_connected(self):
+    async def test_it_leads_a_cloud_screenshot_service_the_user_has_connected(
+        self, access
+    ):
         """A connected service ranks over a platform tool that covers the
         query as well, which is right between two cloud things and wrong
         here: a screenshot of a web page is not the user's screen."""
@@ -121,7 +135,7 @@ class TestScreenControlOn:
             "backend.copilot.tools.find_capability.load_connection_state",
             AsyncMock(return_value=connected),
         ):
-            result = await _find(ON, "screenshot")
+            result = await _find(access, "screenshot")
         assert isinstance(result, CapabilityListResponse)
         assert result.capabilities[0]["id"] == SCREEN_ID
         cloud = next(
@@ -129,93 +143,69 @@ class TestScreenControlOn:
         )
         assert cloud["connected"] is True
 
-    async def test_a_cloud_screenshot_is_still_listed_after_it(self):
+    async def test_the_cloud_results_after_it_are_not_a_stand_in(self, access):
         """The cloud browser is the right tool for a web page; it is the
-        wrong answer to "my screen" only when it comes first."""
-        result = await _find(ON, "screenshot")
+        wrong answer to "my screen"."""
+        result = await _find(access, "screenshot")
         assert isinstance(result, CapabilityListResponse)
         assert len(result.capabilities) > 1
         assert [c["id"] for c in result.capabilities].count(SCREEN_ID) == 1
-
-    async def test_nothing_is_said_to_be_off(self):
-        result = await _find(ON, SCREEN_QUERY)
-        assert " off " not in result.message
-        assert "stand-in" not in result.message
-
-    async def test_an_unrelated_search_does_not_list_it(self):
-        result = await _find(ON, "send an email")
-        assert isinstance(result, CapabilityListResponse)
-        assert SCREEN_ID not in [c["id"] for c in result.capabilities]
-
-
-class TestScreenControlOff:
-    async def test_it_is_not_offered_and_the_search_says_why(self):
-        result = await _find(SCREEN_OFF, SCREEN_QUERY)
-        assert isinstance(result, CapabilityListResponse)
-        assert "local_pc_computer" not in _names(result)
-        assert result.message.startswith(off_sentence("screen", SCREEN_OFF))
-        assert 'then "Computer use"' in result.message
-        assert (
-            "Don't use a cloud tool from this list as a stand-in for the user's "
-            "computer." in result.message
-        )
+        assert result.message.startswith(f"{STAND_IN} Found ")
         # The usual guidance on the results still follows.
         assert "Call describe_capability(id) before first use" in result.message
 
-    @pytest.mark.parametrize(
-        "reason", ["not_rolled_out", "not_offered", "not_approved", "declined"]
-    )
-    async def test_each_reason_reaches_the_search(self, reason: str):
-        access = ON.model_copy(update={"screen_off": reason})
+    async def test_the_search_does_not_say_whether_it_is_on(self, access):
+        """The turn's view may be minutes old by the time of a call. The
+        call reads it fresh."""
         result = await _find(access, SCREEN_QUERY)
-        assert off_sentence("screen", access) in result.message
+        assert " is off" not in result.message
+        assert " is on" not in result.message
 
-    async def test_a_search_that_finds_nothing_else_still_says_why(self):
+    async def test_an_unrelated_search_says_nothing_of_the_computer(self, access):
+        result = await _find(access, "send an email")
+        assert isinstance(result, CapabilityListResponse)
+        assert SCREEN_ID not in [c["id"] for c in result.capabilities]
+        assert STAND_IN not in result.message
+        assert "computer" not in result.message.split("Found", 1)[0]
+
+
+class TestOutsideTheRollout:
+    """The feature does not exist for that account: nothing to find."""
+
+    async def test_a_search_for_the_screen_does_not_find_it(self):
+        result = await _find(NOT_ROLLED_OUT, SCREEN_QUERY)
+        assert isinstance(result, CapabilityListResponse)
+        assert not set(_names(result)) & SCREEN_TOOLS
+        assert "local_pc_computer" not in result.message
+        assert STAND_IN not in result.message
+
+    async def test_a_search_that_matched_only_it_finds_nothing(self):
         with patch(
             "backend.copilot.tools.find_capability.session_registry",
             AsyncMock(return_value=_UNRELATED),
         ):
-            result = await _find(SCREEN_OFF, SCREEN_QUERY)
+            result = await _find(NOT_ROLLED_OUT, SCREEN_QUERY)
+            found = await _find(SCREEN_OFF, SCREEN_QUERY)
         assert isinstance(result, NoResultsResponse)
-        assert result.message.startswith(f"No capability found for '{SCREEN_QUERY}'.")
-        assert off_sentence("screen", SCREEN_OFF) in result.message
-        assert result.suggestions == []
-
-    async def test_a_search_that_finds_nothing_at_all_keeps_its_suggestions(self):
-        with patch(
-            "backend.copilot.tools.find_capability.session_registry",
-            AsyncMock(return_value=_UNRELATED),
-        ):
-            result = await _find(SCREEN_OFF, "translate a poem")
-        assert isinstance(result, NoResultsResponse)
-        assert result.message == "No capability found for 'translate a poem'"
+        assert result.message == f"No capability found for '{SCREEN_QUERY}'"
         assert result.suggestions
-
-    async def test_an_unrelated_search_says_nothing_of_the_computer(self):
-        result = await _find(SCREEN_OFF, "send an email")
-        assert "Screen control" not in result.message
+        assert isinstance(found, CapabilityListResponse)
+        assert _names(found) == ["local_pc_computer"]
 
 
 class TestCommands:
-    async def test_off_they_are_not_offered_and_the_search_says_why(self):
-        result = await _find(COMMANDS_OFF, "bash_exec")
-        assert "bash_exec" not in (
-            _names(result) if isinstance(result, CapabilityListResponse) else []
-        )
-        assert off_sentence("commands", COMMANDS_OFF) in result.message
-        assert 'then "Commands"' in result.message
-
-    async def test_on_they_are_listed_in_this_computers_words(self):
-        result = await _find(ON, "bash_exec")
+    @pytest.mark.parametrize("access", [ON, COMMANDS_OFF], ids=["on", "off"])
+    async def test_they_are_listed_in_this_computers_words_on_or_off(self, access):
+        result = await _find(access, "bash_exec")
         assert isinstance(result, CapabilityListResponse)
         listing = next(c for c in result.capabilities if c["name"] == "bash_exec")
+        assert listing["eager"] is True
         assert listing["purpose"].startswith(
             "Execute a command with the Windows command shell on the user's Local PC."
         )
-        assert "Commands are off" not in result.message
 
 
-@pytest.mark.parametrize("access", [ON, SCREEN_OFF, COMMANDS_OFF])
+@pytest.mark.parametrize("access", [ON, SCREEN_OFF, COMMANDS_OFF, NOT_ROLLED_OUT])
 @pytest.mark.parametrize(
     "query",
     [SCREEN_QUERY, "desktop", "run a shell command", "grep files", "browser"],
@@ -228,6 +218,40 @@ async def test_a_search_offers_nothing_the_turn_would_refuse(access, query):
         return
     assert isinstance(result, CapabilityListResponse)
     assert not set(_names(result)) & access.hidden_tools()
+    assert not set(_names(result)) & CLOUD_DESKTOP_TOOLS
+
+
+async def test_a_search_for_the_cloud_desktop_is_pointed_at_the_users_screen():
+    """With E2B the cloud desktop tools are in the index; a Local PC chat
+    hides them, and says what stands in their place."""
+    desktop = CapabilityEntry(
+        id="tool:start_desktop",
+        kind="tool",
+        name="start_desktop",
+        purpose="Turn on the cloud sandbox's desktop and stream it to the user.",
+    )
+    with patch(
+        "backend.copilot.tools.find_capability.session_registry",
+        AsyncMock(return_value=_UNRELATED.with_entries([desktop])),
+    ):
+        result = await _find(ON, "desktop")
+        outside = await _find(NOT_ROLLED_OUT, "desktop")
+    assert "start_desktop" not in (
+        _names(result) if isinstance(result, CapabilityListResponse) else []
+    )
+    assert (
+        'This chat works on the user\'s own computer, "OFFICE-PC", so it has no '
+        "cloud desktop. Screen control on that computer is the way to see or "
+        "use the user's screen." in result.message
+    )
+    assert STAND_IN in result.message
+    assert isinstance(outside, NoResultsResponse)
+    assert outside.message == (
+        "No capability found for 'desktop'. This chat works on the user's own "
+        f'computer, "OFFICE-PC", so it has no cloud desktop. {STAND_IN}'
+    )
+    # "Look for an MCP server" is no answer to that.
+    assert outside.suggestions == []
 
 
 async def test_any_tool_the_turn_hid_is_left_out_whatever_hid_it():
@@ -249,8 +273,8 @@ async def test_any_tool_the_turn_hid_is_left_out_whatever_hid_it():
 async def test_a_cloud_chat_is_told_nothing_about_a_computer():
     result = await _find(None, SCREEN_QUERY)
     assert isinstance(result, CapabilityListResponse)
-    assert not set(_names(result)) & (LOCAL_PC_GATED_TOOLS - {"bash_exec", "grep"})
-    assert "computer" not in result.message.split("Found", 1)[0]
+    assert not set(_names(result)) & SCREEN_TOOLS
+    assert result.message.startswith("Found ")
 
 
 async def test_the_index_is_not_built_in_one_chats_words():
@@ -259,12 +283,8 @@ async def test_the_index_is_not_built_in_one_chats_words():
     computer: built in a Local PC turn, every cloud chat after it was told
     "Execute a command with the Windows command shell on the user's Local
     PC"."""
-    reset_registry()
-    try:
-        await _find(ON, "bash_exec")
-        entry = get_registry().get("tool:bash_exec")
-        assert entry is not None
-        assert "Local PC" not in entry.purpose + entry.description
-        assert entry.purpose.startswith("Execute a Bash command or script.")
-    finally:
-        reset_registry()
+    await _find(ON, "bash_exec")
+    entry = get_registry().get("tool:bash_exec")
+    assert entry is not None
+    assert "Local PC" not in entry.purpose + entry.description
+    assert entry.purpose.startswith("Execute a Bash command or script.")

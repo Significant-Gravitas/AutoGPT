@@ -247,15 +247,13 @@ def _capability_not_granted(
     required = details.get("required_capability") or details.get("capability")
     switched = _SWITCHED_CAPABILITIES.get(str(required))
     if switched is not None:
-        access = LocalPCAccess(
+        computer = LocalPCAccess(
             name=shim.display_name if shim is not None else "",
             platform=shim.platform if shim is not None else "",
-            commands_off="not_offered",
-            screen_off="not_offered",
         )
         return (
-            f"Nothing ran. {off_sentence(switched, access)} Tell the user what "
-            "is off and how it is turned on, as said here."
+            f"Nothing ran. {off_sentence(switched, 'not_offered', computer)} "
+            "Tell the user what is off and how it is turned on, as said here."
         )
     what = _OTHER_CAPABILITIES.get(str(required), "what this call needs")
     return (

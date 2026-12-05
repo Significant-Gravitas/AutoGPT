@@ -1,15 +1,12 @@
-"""What a chat's connected computer allows, and how Otto is told.
+"""What a chat's connected computer gives a turn, and what its tools answer
+when the answer is "not now".
 
 A Local PC chat works on the user's own computer through the AutoGPT app
-running there. Three things can be done on it: files, commands, and screen
-control (seeing the screen and working its apps). Files are always offered;
-the other two can be off, each for its own reason.
-
-Every sentence the model reads about one that is off comes from
-:func:`off_sentence`: the per-turn ``<connected_computer>`` block, the answer
-to a call of a tool the turn does not have, and the note a capability search
-adds. So the reason and the way to turn it on are worded once, and a refusal
-never says less than the status did.
+running there. Commands and screen control can each be off on it. The model
+is not told so in its instructions: the tools are in its list either way, and
+a call to one that is off comes back with why it is off and how the user
+turns it on. Every such sentence is worded here, so the tool gate, the CLI
+hook, a capability search and the computer's own refusals say the same thing.
 
 The platform cannot tell "switched off on that computer" from "could not
 start there": the app's hello lists what it offers and nothing about what it
@@ -20,111 +17,86 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from backend.copilot.local_executor import (
-    LOCAL_PC_COMPUTER_TOOL,
-    LOCAL_PC_COMPUTER_TOOLS_TOOL,
-)
-
-CONNECTED_COMPUTER_TAG = "connected_computer"
+# The two MCP tools that are screen control on a connected computer
+# (``sdk/computer_use_tools.py``). Named here so the text about them needs
+# nothing from the modules that run them.
+LOCAL_PC_COMPUTER_TOOLS_TOOL = "local_pc_computer_tools"
+LOCAL_PC_COMPUTER_TOOL = "local_pc_computer"
 
 Capability = Literal["commands", "screen"]
-# Why a capability is off, in the order a turn checks them:
+# Why a capability is off, in the order a call checks them:
 # ``not_rolled_out``  the platform's rollout flag is off for the account;
 # ``not_offered``     the computer's hello does not offer it;
 # ``not_approved``    this chat has asked the user and has no answer yet;
 # ``declined``        the user answered no in this chat.
 OffReason = Literal["not_rolled_out", "not_offered", "not_approved", "declined"]
 
-# The tools that reach each capability of the chat's own computer, and the
-# cloud desktop tools a Local PC chat never has.
-COMMAND_TOOLS = frozenset({"bash_exec", "grep"})
 SCREEN_TOOLS = frozenset({LOCAL_PC_COMPUTER_TOOLS_TOOL, LOCAL_PC_COMPUTER_TOOL})
+# A Local PC chat never has these: they start and drive a cloud box, which is
+# not the computer every other tool in the chat works on.
 CLOUD_DESKTOP_TOOLS = frozenset({"start_desktop", "desktop_browser"})
-LOCAL_PC_GATED_TOOLS = COMMAND_TOOLS | SCREEN_TOOLS | CLOUD_DESKTOP_TOOLS
 
-_OS_NAMES = {
-    "windows": "Windows",
-    "darwin": "macOS",
-    "linux": "Linux",
-    "wsl2": "Linux (WSL2 on Windows)",
-}
 _NAME_MAX_CHARS = 64
-_FOLDER_MAX_CHARS = 1024
 # The entry in the Windows app's menu, and the flag that turns each off for a
 # computer started from a command line.
 _SWITCH: dict[Capability, tuple[str, str]] = {
     "commands": ("Commands", "--disable-shell"),
     "screen": ("Computer use", "--disable-computer-use"),
 }
+# What the model does with a capability that is off.
+_TELL = (
+    "Tell the user what is off and how it is turned on, as said here, and "
+    "offer no other way around it."
+)
+STAND_IN = (
+    "Don't use a cloud tool from this list as a stand-in for the user's computer."
+)
 
 
 class LocalPCAccess(BaseModel):
-    """One turn's view of the chat's computer. ``None`` for a capability
-    means it is on."""
+    """A turn's view of the chat's computer, read once when the turn begins:
+    it decides which tools the turn has. Whether a call then runs is checked
+    when the call is made."""
 
     model_config = ConfigDict(frozen=True)
 
     name: str = ""
     platform: str = ""
-    folder: str = ""
-    commands_off: OffReason | None = None
+    commands: bool = True
+    # Why the turn began without screen control; None when it began with it.
     screen_off: OffReason | None = None
 
     @property
     def computer(self) -> str:
         """How the computer is named in a sentence."""
-        name = _one_line(self.name, _NAME_MAX_CHARS)
+        name = _one_line(self.name)
         return f'"{name}"' if name else "the user's computer"
 
     @property
     def is_windows(self) -> bool:
         return self.platform.lower() == "windows"
 
-    def off_reason(self, capability: Capability) -> OffReason | None:
-        return self.commands_off if capability == "commands" else self.screen_off
+    @property
+    def screen_tools(self) -> bool:
+        """Whether the turn has the screen control tools: wherever the
+        feature is rolled out to the account, whatever the computer offers
+        and whether or not this chat was approved. A call says which."""
+        return self.screen_off != "not_rolled_out"
 
     def hidden_tools(self) -> frozenset[str]:
         """The tools a turn on this computer does not have."""
         hidden = set(CLOUD_DESKTOP_TOOLS)
-        if self.commands_off is not None:
-            hidden |= COMMAND_TOOLS
-        elif self.is_windows:
-            # ``grep`` runs the computer's own grep, and Windows has none.
+        if not self.commands or self.is_windows:
+            # ``grep`` runs the computer's own grep: it needs commands, and
+            # Windows has no grep.
             hidden.add("grep")
-        if self.screen_off is not None:
-            hidden |= SCREEN_TOOLS
         return frozenset(hidden)
 
 
-def connected_computer_block(access: LocalPCAccess) -> str:
-    """The ``<connected_computer>`` block a Local PC turn's message opens with.
-
-    Sent with every turn and stored with none: what is on can change between
-    two messages (the user flips a switch on the computer, or answers this
-    chat's request), and a stored copy would go on saying what was true then.
-    """
-    name = _one_line(access.name, _NAME_MAX_CHARS)
-    os_name = _OS_NAMES.get(access.platform.lower(), "")
-    folder = _one_line(access.folder, _FOLDER_MAX_CHARS)
-    lines = [
-        "This chat works on the user's own computer"
-        + (f', "{name}"' if name else "")
-        + (f" ({os_name})" if os_name else "")
-        + (f", in the folder `{folder}`." if folder else "."),
-        "- Files are on, inside that folder.",
-        f"- {_commands_state(access)}",
-        f"- {_screen_state(access)}",
-    ]
-    body = "\n".join(lines)
-    return f"<{CONNECTED_COMPUTER_TAG}>\n{body}\n</{CONNECTED_COMPUTER_TAG}>\n\n"
-
-
-def off_sentence(capability: Capability, access: LocalPCAccess) -> str:
-    """Why *capability* is off on this turn's computer and how the user turns
-    it on. Empty when it is on."""
-    reason = access.off_reason(capability)
-    if reason is None:
-        return ""
+def off_sentence(
+    capability: Capability, reason: OffReason, access: LocalPCAccess
+) -> str:
+    """Why *capability* is off on this computer and how the user turns it on."""
     if reason == "not_offered":
         return _not_offered(capability, access)
     if reason == "not_rolled_out":
@@ -141,35 +113,41 @@ def off_sentence(capability: Capability, access: LocalPCAccess) -> str:
     return (
         "Screen control is off until the user allows it for this chat: the "
         "computer offers it, and this chat asks the user, with the request "
-        "showing in the chat itself. Once the user allows it, it works from "
-        "the user's next message."
+        "showing in the chat itself. Once the user has allowed it, it works."
     )
+
+
+def off_refusal(
+    name: str, capability: Capability, reason: OffReason, access: LocalPCAccess
+) -> str:
+    """What a call to *name*, a tool the turn has, is answered with while
+    *capability* is off."""
+    return f"`{name}` did not run. {off_sentence(capability, reason, access)} {_TELL}"
 
 
 def tool_refusal(name: str, access: LocalPCAccess) -> str | None:
     """What a call to *name* is answered with when this turn's computer does
-    not give it. None when *name* is not one of this computer's tools, or the
-    turn has it."""
+    not give it. None when *name* is not hidden by the computer."""
     why = why_unavailable(name, access)
     return None if why is None else f"`{name}` did not run. {why}"
 
 
 def why_unavailable(name: str, access: LocalPCAccess) -> str | None:
-    """Why this turn's computer does not give *name* and what turns it on,
-    or None as :func:`tool_refusal` returns it."""
+    """Why this turn's computer does not give *name*, or None as
+    :func:`tool_refusal` returns it."""
     if name not in access.hidden_tools():
         return None
     if name in CLOUD_DESKTOP_TOOLS:
-        tell = "" if access.screen_off is None else f" {_TELL}"
-        return f"{_no_cloud_desktop(access)} {_screen_state(access)}{tell}"
-    if name in SCREEN_TOOLS:
-        return f"{off_sentence('screen', access)} {_TELL}"
-    if access.commands_off is None:
+        return _no_cloud_desktop(access)
+    if access.is_windows:
         return (
             "A Windows computer has no grep. Find files with `glob`, read one "
             "with `read_file`, or run `findstr` with `bash_exec`."
         )
-    return f"{off_sentence('commands', access)} {_TELL}"
+    return (
+        f"{off_sentence('commands', 'not_offered', access)} Until then, find "
+        "files with `glob` and read one with `read_file`."
+    )
 
 
 def called_by_name(name: str) -> str:
@@ -182,66 +160,41 @@ def called_by_name(name: str) -> str:
     )
 
 
-def search_note(names: frozenset[str], access: LocalPCAccess) -> str:
-    """What a capability search adds when the query matched tools this turn's
-    computer does not give (*names*). Empty when it has nothing to add."""
+def search_note(
+    withheld: frozenset[str], listed_screen: bool, access: LocalPCAccess
+) -> str:
+    """What a capability search adds in a Local PC chat: *withheld* are the
+    tools the query matched that the computer hides, and *listed_screen*
+    says the results hold the user's own screen. Empty when the query was
+    about neither."""
     parts: list[str] = []
-    if names & CLOUD_DESKTOP_TOOLS:
+    if withheld & CLOUD_DESKTOP_TOOLS:
         parts.append(_no_cloud_desktop(access))
-    if names & (SCREEN_TOOLS | CLOUD_DESKTOP_TOOLS):
-        parts.append(_screen_state(access))
-    if names & COMMAND_TOOLS and access.commands_off is not None:
-        parts.append(off_sentence("commands", access))
-    if not parts:
-        return ""
-    off = (names & COMMAND_TOOLS and access.commands_off is not None) or (
-        names & (SCREEN_TOOLS | CLOUD_DESKTOP_TOOLS) and access.screen_off is not None
-    )
-    if off:
-        parts.append(
-            "Don't use a cloud tool from this list as a stand-in for the "
-            f"user's computer. {_TELL}"
-        )
+    if parts or listed_screen:
+        parts.append(STAND_IN)
     return " ".join(parts)
 
 
-# What the model does with a capability that is off.
-_TELL = (
-    "Tell the user what is off and how it is turned on, as said here, and "
-    "offer no other way around it."
-)
-
-
-def _commands_state(access: LocalPCAccess) -> str:
-    if access.commands_off is not None:
-        return off_sentence("commands", access)
-    shell = "the Windows command shell" if access.is_windows else "its POSIX shell"
-    return (
-        f"Commands are on: `bash_exec` runs them with {shell}, as the user's "
-        "account, and they are not held to that folder."
+def _no_cloud_desktop(access: LocalPCAccess) -> str:
+    name = _one_line(access.name)
+    here = (
+        "This chat works on the user's own computer"
+        + (f', "{name}",' if name else ",")
+        + " so it has no cloud desktop."
     )
-
-
-def _screen_state(access: LocalPCAccess) -> str:
-    if access.screen_off is not None:
-        return off_sentence("screen", access)
-    return f"Screen control is on. {_screen_how()}"
+    if not access.screen_tools:
+        return here
+    return (
+        f"{here} Screen control on that computer is the way to see or use the "
+        f"user's screen. {_screen_how()} If screen control is off, the call "
+        "says why."
+    )
 
 
 def _screen_how() -> str:
     return (
         f"Call `{LOCAL_PC_COMPUTER_TOOLS_TOOL}` first, then "
         f"`{LOCAL_PC_COMPUTER_TOOL}` to see a window or act in it."
-    )
-
-
-def _no_cloud_desktop(access: LocalPCAccess) -> str:
-    name = _one_line(access.name, _NAME_MAX_CHARS)
-    return (
-        "This chat works on the user's own computer"
-        + (f', "{name}",' if name else ",")
-        + " so it has no cloud desktop: screen control on that computer is "
-        "the way to see or use the user's screen."
     )
 
 
@@ -261,10 +214,9 @@ def _not_offered(capability: Capability, access: LocalPCAccess) -> str:
             "Screen control is",
             "it was",
             "it",
-            "This chat then asks the user to allow it, and it works from the "
-            "message after the user does. If that is already done and screen "
-            "control is still off here, it could not start, and nothing here "
-            "says why.",
+            "This chat then asks the user to allow it, and once the user has, "
+            "it works. If that is already done and screen control is still "
+            "off here, it could not start, and nothing here says why.",
         )
     if access.is_windows:
         switch = (
@@ -284,9 +236,9 @@ def _not_offered(capability: Capability, access: LocalPCAccess) -> str:
     )
 
 
-def _one_line(value: str, limit: int) -> str:
+def _one_line(value: str) -> str:
     """*value* as one line that cannot close a quote, a code span or a tag."""
     cleaned = "".join(
         " " if not ch.isprintable() or ch in '"`<>' else ch for ch in value
     )
-    return " ".join(cleaned.split())[:limit]
+    return " ".join(cleaned.split())[:_NAME_MAX_CHARS]

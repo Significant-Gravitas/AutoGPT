@@ -115,8 +115,10 @@ class BashExecTool(BaseTool):
             )
             return (
                 f"Execute a command with {shell} on the user's Local PC. "
-                "This is explicitly enabled, full user-level command execution; "
+                "This is full user-level command execution; "
                 "the file API workspace jail does not confine shell commands. "
+                "The user can turn commands off on that computer: a call then "
+                "says so, and how they are turned on. "
                 f"Killed after `timeout` seconds, at most {COMMAND_TIMEOUT_SECONDS}."
             )
         return (
