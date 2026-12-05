@@ -1,7 +1,8 @@
 """Bulk reads behind the tasks API and Home: the links of many tasks, the chats
-they live in, and the finished list. One query each, whatever the number of
-tasks, and only ever the named user's rows. The REST server reads these
-directly; nothing in the executor needs them."""
+they live in, why closed ones closed, the messages they started from, the
+finished and scheduled lists and the receipt's counts. One query each,
+whatever the number of tasks, and only ever the named user's rows. The REST
+server reads these directly; nothing in the executor needs them."""
 
 from collections import defaultdict
 from collections.abc import Sequence
@@ -11,9 +12,53 @@ from typing import Any
 import prisma.models
 from prisma.enums import ExpertTaskStatus
 from prisma.types import ExpertTaskWhereInput
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
-from backend.data.expert_task_models import ExpertTask, ExpertTaskLink
+from backend.copilot.model import PendingQuestion
+from backend.data.db import query_raw_with_schema
+from backend.data.expert_task_email_sql import PERSON_WROTE
+from backend.data.expert_task_models import (
+    ExpertTask,
+    ExpertTaskEvent,
+    ExpertTaskLink,
+)
+
+CLOSE_EVENT_KINDS = ("cancelled", "reassigned")
+ASKING_TEXT_ROWS = 12
+"""The Expert's newest rows read for what a question is about. One more is
+read to tell whether it wrote more than that."""
+ASKING_TEXT_ROW_CHARS = 4_000
+"""Each row read up to this many characters: past it, a card that shows it
+cannot show all of it anyway. One more is read to tell whether it was cut."""
+# The text the Expert wrote since the person last wrote in each chat: the
+# turn that asked the chat's question (a question stays open until the
+# person writes). $1 chats, $2 user, $3 characters per row, $4 rows.
+_ASKING_TEXTS = f"""
+SELECT s.id AS session_id, a.content
+FROM {{schema_prefix}}"ChatSession" s
+CROSS JOIN LATERAL (
+  SELECT left(r.content, $3::int) AS content, r.sequence
+  FROM {{schema_prefix}}"ChatMessage" r
+  WHERE r."sessionId" = s.id AND r.role = 'assistant'
+    AND coalesce(r.content, '') ~ '[^[:space:]]'
+    AND r.sequence > coalesce((
+      SELECT max(m.sequence) FROM {{schema_prefix}}"ChatMessage" m
+      WHERE m."sessionId" = s.id AND {PERSON_WROTE}), -1)
+  ORDER BY r.sequence DESC
+  LIMIT $4::int
+) a
+WHERE s.id = ANY($1::text[]) AND s."userId" = $2
+ORDER BY s.id, a.sequence"""
+
+
+class AskingText(BaseModel):
+    """What the Expert wrote in a chat since the person last wrote there."""
+
+    text: str
+    whole: bool = True
+    """False when it wrote more than was read: rows older than the newest
+    ``ASKING_TEXT_ROWS``, or the end of a row past ``ASKING_TEXT_ROW_CHARS``,
+    are missing from ``text``."""
 
 
 class TaskChat(BaseModel):
@@ -28,6 +73,9 @@ class TaskChat(BaseModel):
     question: str | None = None
     """The question the chat asked and still waits on, if any."""
     question_asked_at: datetime | None = None
+    question_options: list[str] = Field(default_factory=list)
+    """The choices that question offered; empty when it offered none."""
+    question_allow_multiple: bool = False
 
 
 async def list_links_for_tasks(
@@ -57,6 +105,67 @@ async def get_task_chats(
         where={"id": {"in": list(set(session_ids))}, "userId": user_id}
     )
     return {row.id: _task_chat(row) for row in rows}
+
+
+async def list_close_events(
+    user_id: str, task_ids: Sequence[str]
+) -> dict[str, list[ExpertTaskEvent]]:
+    """Why each task closed: its ``cancelled`` and ``reassigned`` events,
+    oldest first, keyed by task id. Tasks that are not the user's, or have
+    none, are absent."""
+    if not task_ids:
+        return {}
+    rows = await prisma.models.ExpertTaskEvent.prisma().find_many(
+        where={
+            "taskId": {"in": list(set(task_ids))},
+            "userId": user_id,
+            "kind": {"in": list(CLOSE_EVENT_KINDS)},
+        },
+        order={"seq": "asc"},
+    )
+    events: defaultdict[str, list[ExpertTaskEvent]] = defaultdict(list)
+    for row in rows:
+        events[row.taskId].append(ExpertTaskEvent.from_db(row))
+    return dict(events)
+
+
+async def get_start_texts(user_id: str, message_ids: Sequence[str]) -> dict[str, str]:
+    """The saved text of the messages tasks started from, keyed by message id,
+    as stored (server context included). Messages in chats that are not the
+    user's are absent."""
+    if not message_ids:
+        return {}
+    rows = await prisma.models.ChatMessage.prisma().find_many(
+        where={
+            "id": {"in": list(set(message_ids))},
+            "Session": {"is": {"userId": user_id}},
+        }
+    )
+    return {row.id: row.content or "" for row in rows}
+
+
+async def get_asking_texts(
+    user_id: str, session_ids: Sequence[str]
+) -> dict[str, AskingText]:
+    """What the Expert wrote in each of the user's chats among *session_ids*
+    since the person last wrote there, oldest first, blank-line separated,
+    keyed by session id; chats where it wrote nothing are absent. Each row
+    is cut past ``ASKING_TEXT_ROW_CHARS``, and only the newest
+    ``ASKING_TEXT_ROWS`` are read; a text missing some of what was written
+    is not ``whole``."""
+    if not session_ids:
+        return {}
+    rows = await query_raw_with_schema(
+        _ASKING_TEXTS,
+        sorted(set(session_ids)),
+        user_id,
+        ASKING_TEXT_ROW_CHARS + 1,
+        ASKING_TEXT_ROWS + 1,
+    )
+    contents: defaultdict[str, list[str]] = defaultdict(list)
+    for row in rows:
+        contents[row["session_id"]].append(str(row["content"]))
+    return {session_id: _asking_text(parts) for session_id, parts in contents.items()}
 
 
 async def list_waiting_tasks(user_id: str, *, limit: int = 500) -> list[ExpertTask]:
@@ -149,6 +258,18 @@ def _scheduled_where(user_id: str) -> ExpertTaskWhereInput:
     }
 
 
+def _asking_text(contents: list[str]) -> AskingText:
+    """The rows read, oldest first, as one text: the oldest dropped when one
+    more than ``ASKING_TEXT_ROWS`` was read, each cut to
+    ``ASKING_TEXT_ROW_CHARS``."""
+    kept = contents[-ASKING_TEXT_ROWS:]
+    whole = len(kept) == len(contents) and all(
+        len(content) <= ASKING_TEXT_ROW_CHARS for content in kept
+    )
+    text = "\n\n".join(content[:ASKING_TEXT_ROW_CHARS].strip() for content in kept)
+    return AskingText(text=text, whole=whole)
+
+
 def _task_chat(row: prisma.models.ChatSession) -> TaskChat:
     question = _pending_question(row.metadata)
     return TaskChat(
@@ -159,21 +280,18 @@ def _task_chat(row: prisma.models.ChatSession) -> TaskChat:
         archived=row.archivedAt is not None,
         question=question.text if question else None,
         question_asked_at=question.asked_at if question else None,
+        question_options=question.options if question else [],
+        question_allow_multiple=question.allow_multiple if question else False,
     )
 
 
-class _PendingQuestion(BaseModel):
-    text: str
-    asked_at: datetime
-
-
-def _pending_question(metadata: Any) -> _PendingQuestion | None:
+def _pending_question(metadata: Any) -> PendingQuestion | None:
     """The chat's open question, read off its metadata; None when there is
     none or it does not parse."""
     raw = metadata.get("pending_question") if isinstance(metadata, dict) else None
     if not isinstance(raw, dict):
         return None
     try:
-        return _PendingQuestion.model_validate(raw)
+        return PendingQuestion.model_validate(raw)
     except ValidationError:
         return None

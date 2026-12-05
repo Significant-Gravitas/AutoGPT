@@ -1,7 +1,7 @@
 """Reads behind the tasks API, in bulk: a fixed number of queries whatever the
-number of tasks. The task reads themselves must succeed; the rest (approval
-cards, schedules, ideas, names, the old Home's rows) cost their part of the
-page when they fail, never the page."""
+number of tasks. The task reads themselves must succeed; the rest (what the
+views need besides the tasks, read by ``view_reads``, ideas, names, the old
+Home's rows) cost their part of the page when they fail, never the page."""
 
 import asyncio
 import logging
@@ -13,30 +13,19 @@ from prisma.enums import ExpertTaskStatus
 from pydantic import BaseModel
 
 from backend.api.features.experts import experts_db
-from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
-from backend.api.features.home.helpers import parse_datetime
 from backend.api.features.home.models import HomeAttentionItem
 from backend.api.features.home.service import build_attention_items
 from backend.api.features.onboarding_dump import suggested_tasks
 from backend.data import expert_task_reads, expert_tasks
-from backend.data import human_review as review_db
-from backend.data.expert_task_models import (
-    ExpertTask,
-    ExpertTaskEvent,
-    ExpertTaskLink,
-)
-from backend.executor.scheduler import CopilotTurnJobInfo, GraphExecutionJobInfo
-from backend.util.clients import get_scheduler_client
-from backend.util.settings import Settings
+from backend.data.expert_task_models import ExpertTask, ExpertTaskEvent
 
-from .cadences import job_cadence, routine_cadences
 from .feed import compose_home_feed, to_ideas
 from .models import HomeFeed, HomeIdea, TaskDetail, TaskExpert, TaskView
 from .receipt import ReceiptReads, compose_receipt, read_receipt
-from .views import ViewInputs, task_detail, task_view
+from .view_reads import load_inputs
+from .views import task_detail, task_view
 
 logger = logging.getLogger(__name__)
-settings = Settings()
 
 OPEN_LIMIT = 100
 """Working and scheduled tasks, newest first; asks are read apart."""
@@ -72,7 +61,7 @@ async def load_home_feed(
     reads = await _read_feed(user_id, now, ctx)
     receipt = reads.receipt
     tasks = [*reads.open_tasks, *reads.finished, *(receipt.tasks if receipt else [])]
-    inputs = await load_inputs(user_id, tasks, reads.people.experts)
+    inputs = await load_inputs(user_id, tasks, reads.people.experts, home=True)
 
     def compose(ideas: list[HomeIdea]) -> HomeFeed:
         return compose_home_feed(
@@ -145,53 +134,6 @@ async def load_detail(
     return task_detail(task, inputs, list(events))
 
 
-async def load_inputs(
-    user_id: str, tasks: Sequence[ExpertTask], experts: dict[str, TaskExpert]
-) -> ViewInputs:
-    """Links, chats, waiting approval cards and next runs for *tasks*."""
-    links, chats = await asyncio.gather(
-        expert_task_reads.list_links_for_tasks([task.id for task in tasks], user_id),
-        expert_task_reads.get_task_chats(user_id, [task.session_id for task in tasks]),
-    )
-    open_ids = {task.id for task in tasks if task.is_open}
-    review_ids = sorted(
-        {
-            link.ref_id
-            for task_id, task_links in links.items()
-            if task_id in open_ids
-            for link in task_links
-            if link.kind == "approval" and link.state in (None, "waiting")
-        }
-    )
-    scheduled = [task for task in tasks if task.status == ExpertTaskStatus.SCHEDULED]
-    reviews, jobs = await asyncio.gather(
-        _waiting_reviews(user_id, review_ids), _turn_jobs(user_id, scheduled, links)
-    )
-    # With the scheduler unread, a routine's own row still says how often it
-    # runs; its next run is the scheduler's alone.
-    cadences = (
-        await routine_cadences(user_id, scheduled, links)
-        if jobs is None
-        else {
-            task_id: cadence
-            for task_id, task_jobs in jobs.items()
-            if (cadence := job_cadence(task_jobs)) is not None
-        }
-    )
-    return ViewInputs(
-        links=links,
-        chats=chats,
-        reviews=reviews,
-        experts=experts,
-        next_runs={
-            task_id: run
-            for task_id, task_jobs in (jobs or {}).items()
-            if (run := _next_run(task_jobs)) is not None
-        },
-        cadences=cadences,
-    )
-
-
 async def _people(user_id: str) -> _People:
     try:
         identities = await experts_db.list_expert_identities(user_id)
@@ -212,66 +154,6 @@ async def _people(user_id: str) -> _People:
         key=lambda identity: (identity.created_at is None, identity.created_at),
     )
     return _People(experts=experts, roster=[experts[i.id] for i in joined])
-
-
-async def _waiting_reviews(
-    user_id: str, review_ids: list[str]
-) -> dict[str, PendingHumanReviewModel]:
-    if not review_ids:
-        return {}
-    try:
-        reviews = await review_db.get_reviews_by_node_exec_ids(review_ids, user_id)
-    except Exception:
-        logger.warning(
-            f"Tasks could not load approval cards for {user_id[:_LOG_ID_CHARS]}"
-        )
-        return {}
-    return {
-        review_id: review
-        for review_id, review in reviews.items()
-        if str(review.status) == "WAITING"
-    }
-
-
-async def _turn_jobs(
-    user_id: str,
-    scheduled: Sequence[ExpertTask],
-    links: dict[str, list[ExpertTaskLink]],
-) -> dict[str, list[CopilotTurnJobInfo]] | None:
-    """Each scheduled task's jobs: those of its routine or follow-up. Asks
-    the scheduler only when a task is scheduled; None when it cannot be
-    read."""
-    if not scheduled:
-        return {}
-    try:
-        jobs = await asyncio.wait_for(
-            get_scheduler_client().get_execution_schedules(user_id=user_id),
-            timeout=settings.config.schedule_read_timeout_seconds,
-        )
-    except Exception:
-        logger.warning(f"Tasks could not load schedules for {user_id[:_LOG_ID_CHARS]}")
-        return None
-    return {task.id: _jobs_of(links.get(task.id, []), jobs) for task in scheduled}
-
-
-def _jobs_of(
-    links: Sequence[ExpertTaskLink],
-    jobs: Sequence[GraphExecutionJobInfo | CopilotTurnJobInfo],
-) -> list[CopilotTurnJobInfo]:
-    refs = {link.ref_id for link in links if link.kind in ("routine", "followup")}
-    return [
-        job
-        for job in jobs
-        if isinstance(job, CopilotTurnJobInfo)
-        and refs & {job.id, job.schedule_id, job.routine_id}
-    ]
-
-
-def _next_run(jobs: Sequence[CopilotTurnJobInfo]) -> datetime | None:
-    runs = [
-        run for job in jobs if (run := parse_datetime(job.next_run_time)) is not None
-    ]
-    return min(runs, default=None)
 
 
 async def _ideas(user_id: str, experts: dict[str, TaskExpert]) -> list[HomeIdea]:

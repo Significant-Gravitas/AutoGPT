@@ -29,6 +29,9 @@ export interface TaskPointerCardProps {
   teammates?: ExpertTaskPerson[];
   onReassign?: (expertId: string) => void;
   onStopTracking?: () => void;
+  /** Track the task's chat again, from here; offered once tracking stopped. */
+  onTrack?: () => void;
+  isTracking?: boolean;
   id?: string;
   className?: string;
 }
@@ -46,6 +49,8 @@ export function TaskPointerCard({
   teammates = [],
   onReassign,
   onStopTracking,
+  onTrack,
+  isTracking,
   id,
   className,
 }: TaskPointerCardProps) {
@@ -78,6 +83,8 @@ export function TaskPointerCard({
         cancelReason={cancelReason}
         stuckReason={stuckReason}
         elsewhere
+        onTrack={onTrack}
+        isTracking={isTracking}
       />
       <div className="flex flex-col gap-1.5 border-t border-separator pt-2.5">
         <Text variant="body" tone="muted">

@@ -42,7 +42,9 @@ export function ExpertSheet({
   const expert = member?.expert;
   const asks = cards.filter((card) => card.kind !== "result");
   const results = cards.filter((card) => card.kind === "result");
-  const isFree = !asks.length && !results.length && !scheduled.length;
+  const working = workingLine(member);
+  const isFree =
+    !asks.length && !results.length && !scheduled.length && !working;
   const sheet = useSheetSide();
 
   return (
@@ -87,13 +89,9 @@ export function ExpertSheet({
                   ))}
                 </SheetSection>
               ) : null}
-              {member?.state === "working" && member.line ? (
+              {working ? (
                 <SheetSection title="Working now">
-                  <SheetRow
-                    expert={expert}
-                    title={member.line}
-                    line="Working on it now"
-                  />
+                  <SheetRow expert={expert} title={working} line={WORKING} />
                 </SheetSection>
               ) : null}
               {scheduled.length ? (
@@ -129,4 +127,14 @@ export function ExpertSheet({
       </SheetContent>
     </Sheet>
   );
+}
+
+const WORKING = "Working on it now";
+
+/** What a working teammate is doing: their line, else how much they have. */
+function workingLine(member: HomeTeamMemberView | null) {
+  const count = member?.counts?.working ?? 0;
+  if (member?.state !== "working" && count === 0) return null;
+  if (member?.line) return member.line;
+  return count > 1 ? `Working on ${count} tasks` : "Working on a task";
 }

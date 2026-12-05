@@ -7,8 +7,10 @@ import {
   attentionOnlyFeed,
   attentionUnderCardFeed,
   emailsAnsweredElsewhereFeed,
+  longChoicesFeed,
   nextStepFeed,
   oneEmailAnsweredElsewhereFeed,
+  questionWithChoicesFeed,
   stuckPartWayFeed,
 } from "./__fixtures__/feedEdges";
 import {
@@ -132,6 +134,20 @@ export const LotsWaiting: Story = {
 
 export const BusyDay: Story = {
   parameters: { msw: { handlers: serve(busyDayFeed) } },
+};
+
+/** The prototype's question with choices: what the pick decides on sits
+ *  beside them (above them on a phone). */
+export const QuestionWithChoices: Story = {
+  parameters: { msw: { handlers: serve(questionWithChoicesFeed) } },
+};
+
+/** Long, unbroken choices wrap inside their buttons at 360 px. */
+export const QuestionWithLongChoices: Story = {
+  parameters: {
+    msw: { handlers: serve(longChoicesFeed) },
+    viewport: { defaultViewport: "mobile1" },
+  },
 };
 
 export const QuietDay: Story = {

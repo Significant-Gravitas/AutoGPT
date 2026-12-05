@@ -1,7 +1,12 @@
 """The "Your team" row: one state per member, counted from the same cards
 Home shows. Pure: no database, no clock."""
 
-from .feed_fixtures import NOW, S, compose, task_row
+import pytest
+
+from backend.copilot.tasks.words import QUESTION, approvals_line, fallback_standing
+from backend.data.expert_task_models import ExpertTaskStep
+
+from .feed_fixtures import NOW, S, chat_row, compose, task_row
 
 
 def test_team_row_counts_match_the_cards():
@@ -31,3 +36,56 @@ def test_a_quiet_day_has_the_whole_team_ready():
     assert feed.cards == []
     assert [row.state for row in feed.team] == ["ready", "ready", "ready"]
     assert feed.team[0].expert is None
+
+
+def test_a_working_member_says_what_their_newest_working_task_is_doing():
+    feed = compose(
+        [
+            task_row("old", S.WORKING, standing="Reading 8 requests", age_hours=5),
+            task_row("new", S.WORKING, standing="Found 9 of 15", age_hours=1),
+            task_row("plan", S.SCHEDULED, expert_id="remy", standing="Every Monday"),
+        ]
+    )
+    rows = {row.expert.id if row.expert else "otto": row for row in feed.team}
+
+    assert rows["max"].state == "working" and rows["max"].line == "Found 9 of 15"
+    assert rows["remy"].line is None and rows["otto"].line is None
+
+
+def test_a_working_task_with_no_words_gives_its_member_no_line():
+    feed = compose([task_row("w", S.WORKING)])
+    [max_row] = [row for row in feed.team if row.expert and row.expert.id == "max"]
+
+    assert max_row.state == "working" and max_row.line is None
+
+
+@pytest.mark.parametrize(
+    "status, waiting_on",
+    [(S.NEEDS_YOU, QUESTION), (S.NEEDS_YOU, approvals_line(10)), (S.STUCK, None)],
+    ids=["question", "approvals", "stuck"],
+)
+def test_a_task_working_only_because_its_chat_runs_says_its_step(status, waiting_on):
+    """Right after the person answers, the task's chat runs while its record
+    still waits on them: the row says the step in progress, never the
+    keeper's "Waiting on you" line, which no card is behind any more."""
+    steps = [
+        ExpertTaskStep(name="Wrote the draft", state="done"),
+        ExpertTaskStep(name="Schedule it for Thursday", state="todo"),
+    ]
+    standing = fallback_standing(steps, status, waiting_on)
+    task = task_row("q", status, steps=steps, standing=standing, waiting_on=waiting_on)
+    feed = compose([task], chats={"chat-q": chat_row("chat-q", "running")})
+    [max_row] = [row for row in feed.team if row.expert and row.expert.id == "max"]
+
+    assert feed.cards == []
+    assert max_row.state == "working"
+    assert max_row.line == "Schedule it for Thursday"
+
+
+def test_a_task_working_only_because_its_chat_runs_with_no_steps_has_no_line():
+    standing = fallback_standing([], S.NEEDS_YOU, QUESTION)
+    task = task_row("q", S.NEEDS_YOU, standing=standing, waiting_on=QUESTION)
+    feed = compose([task], chats={"chat-q": chat_row("chat-q", "running")})
+    [max_row] = [row for row in feed.team if row.expert and row.expert.id == "max"]
+
+    assert max_row.state == "working" and max_row.line is None

@@ -15,19 +15,24 @@ from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_models import ExpertTask
 
 from . import actions
+from .answer import answer_question
 from .models import (
     ChatTasksResponse,
     HomeFeed,
-    NextStepAnswer,
     NextStepAnswerResponse,
-    ReassignTaskRequest,
     TaskDetail,
     TaskView,
-    TrackChatRequest,
 )
 from .next_step import answer_next_step
 from .reassign import reassign_task
+from .request_models import (
+    NextStepAnswer,
+    ReassignTaskRequest,
+    TaskAnswerRequest,
+    TrackChatRequest,
+)
 from .sources import load_detail, load_home_feed, load_views
+from .tracking import tracking_source
 
 router = APIRouter(
     prefix="/tasks",
@@ -69,11 +74,10 @@ async def list_chat_tasks(
 async def track_chat(
     request: TrackChatRequest, user_id: str = Security(tasks_user)
 ) -> TaskView:
-    chats = await expert_task_reads.get_task_chats(user_id, [request.session_id])
-    chat = chats.get(request.session_id)
-    if chat is None or chat.archived:
-        raise HTTPException(status_code=404, detail="Chat not found")
-    task = await starter.track_chat(user_id=user_id, session_id=request.session_id)
+    source = await tracking_source(user_id, request.session_id, request.from_session_id)
+    task = await starter.track_chat(
+        user_id=user_id, session_id=request.session_id, from_session_id=source
+    )
     if task is None:
         raise HTTPException(status_code=404, detail="Chat not found")
     return await _view(user_id, task)
@@ -112,6 +116,21 @@ async def reassign(
 ) -> TaskView:
     moved = await reassign_task(user_id, task_id, request.expert_id, ctx)
     return await _view(user_id, moved)
+
+
+@router.post("/{task_id}/answer", operation_id="answer_task_question")
+async def answer_task_question(
+    task_id: str,
+    request: TaskAnswerRequest,
+    user_id: str = Security(tasks_user),
+    ctx: RequestContext = Security(get_request_context),
+) -> TaskView:
+    """Answer the task's question with one of the choices it offered: the
+    pick goes to the chat as the person's answer."""
+    task = await answer_question(
+        user_id, task_id, option=request.option, asked_at=request.asked_at, ctx=ctx
+    )
+    return await _view(user_id, task)
 
 
 @router.post("/{task_id}/next-step", operation_id="answer_next_step")

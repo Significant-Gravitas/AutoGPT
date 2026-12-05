@@ -9,6 +9,7 @@ from backend.copilot.tasks.level1 import PAUSED, QUESTION
 from backend.copilot.tasks.words import fallback_result
 from backend.copilot.turn_pause import PauseReason, TurnPause
 from backend.data.expert_task_models import ExpertTask
+from backend.data.expert_task_reads import AskingText
 
 from .models import ApprovalPart, HomeCardKind, TaskView
 
@@ -20,6 +21,10 @@ WHY_NOW: dict[HomeCardKind, str] = {
     "stuck": "Nothing more runs until it's sorted.",
 }
 PAUSE_WHY = "Nothing more runs until you pick it up."
+ASKING_TEXT_MAX_CHARS = 2_000
+"""The most of what the Expert wrote when it asked that a question card
+shows. Past it, the card could not show all a pick decides on, so the
+question is answered in the chat."""
 _PAUSED_FOR: dict[PauseReason, str] = {
     "daily": "I paused to stay within today's budget.",
     "weekly": "I paused to stay within this week's budget.",
@@ -144,3 +149,12 @@ def without_held_bytes(review: PendingHumanReviewModel) -> PendingHumanReviewMod
         return review
     payload = {k: v for k, v in review.payload.items() if k != "content"}
     return review.model_copy(update={"payload": payload})
+
+
+def picks_on_home(written: AskingText | None) -> bool:
+    """Whether a pick on Home may answer a question whose asking turn wrote
+    *written* (None: nothing): the card shows all of it, so all of it was
+    read and it is short enough to show."""
+    if written is None:
+        return True
+    return written.whole and len(written.text) <= ASKING_TEXT_MAX_CHARS

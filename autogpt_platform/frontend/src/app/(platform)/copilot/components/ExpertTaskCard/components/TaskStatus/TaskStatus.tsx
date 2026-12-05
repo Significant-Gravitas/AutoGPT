@@ -16,6 +16,7 @@ interface Props {
   cancelReason?: ExpertTaskCancelReason;
   stuckReason?: string | null;
   onRetry?: () => void;
+  isRetrying?: boolean;
   /** Inside another chat's pointer card: no "answers here" note. */
   elsewhere?: boolean;
   /** When a scheduled task runs next. */
@@ -34,6 +35,7 @@ export function TaskStatus({
   cancelReason = "cancelled",
   stuckReason,
   onRetry,
+  isRetrying,
   elsewhere = false,
   nextRun,
   movedTo,
@@ -52,6 +54,7 @@ export function TaskStatus({
           reason={stuckReason}
           expertName={expertName}
           onRetry={onRetry}
+          isRetrying={isRetrying}
         />
       ) : null}
       {status === "cancelled" ? (

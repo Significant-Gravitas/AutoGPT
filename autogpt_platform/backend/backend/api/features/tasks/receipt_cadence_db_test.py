@@ -16,7 +16,7 @@ from backend.data.user import update_user_timezone
 from backend.executor.scheduler import CopilotTurnJobInfo
 from backend.util.json import SafeJson
 
-from . import sources
+from . import view_reads
 from .receipt_fixtures import home_feed, save_task, save_trial
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -178,10 +178,10 @@ def _turn_job(user_id: str, job_id: str, **fields) -> CopilotTurnJobInfo:
 def _serve_jobs(mocker, *jobs: CopilotTurnJobInfo) -> None:
     client = MagicMock()
     client.get_execution_schedules = AsyncMock(return_value=list(jobs))
-    mocker.patch.object(sources, "get_scheduler_client", return_value=client)
+    mocker.patch.object(view_reads, "get_scheduler_client", return_value=client)
 
 
 def _scheduler_down(mocker) -> None:
     client = MagicMock()
     client.get_execution_schedules = AsyncMock(side_effect=RuntimeError("down"))
-    mocker.patch.object(sources, "get_scheduler_client", return_value=client)
+    mocker.patch.object(view_reads, "get_scheduler_client", return_value=client)

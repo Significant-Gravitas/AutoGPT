@@ -111,11 +111,9 @@ export function useCardQueue(
         void answers.run(card.id, `choice-${choice.id}`, () =>
           settle(
             card,
-            `Answered: ${choice.label}`,
+            `${card.expert.name} has your answer: “${choice.label}”.`,
             answer(card.id, choice.id),
-            {
-              fromSheet,
-            },
+            { fromSheet },
           ),
         );
       },

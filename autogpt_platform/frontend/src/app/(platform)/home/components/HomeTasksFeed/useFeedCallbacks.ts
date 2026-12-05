@@ -65,6 +65,12 @@ export function useFeedCallbacks({
       const card = cards.get(id);
       if (card) return answers.answerApprovals(card, approvedIds, declinedIds);
     },
+    onAnswerQuestion(id, choiceId) {
+      const card = cards.get(id);
+      const option = card?.options?.[Number(choiceId)];
+      if (card && option !== undefined)
+        return answers.answerQuestion(card, option);
+    },
     onCardAction(id, actionId) {
       const card = cards.get(id);
       if (card && actionId === RETRY_ACTION) return answers.retry(card);

@@ -36,6 +36,7 @@ export function ChatTaskCard({ view }: Props) {
         teammates={card.teammates}
         isAnsweringNextStep={card.isAnsweringNextStep}
         isTracking={card.isTracking}
+        isRetrying={card.isRetrying}
         onRetry={card.onRetry}
         onAcceptNextStep={card.onAcceptNextStep}
         onDeclineNextStep={card.onDeclineNextStep}

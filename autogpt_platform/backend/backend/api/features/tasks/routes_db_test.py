@@ -2,21 +2,27 @@
 reaches, skip, the empty feed and a busy one."""
 
 import time
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.routing import APIRoute
 from prisma.enums import ExpertTaskStatus
-from prisma.models import ChatSession, ExpertTask, PendingHumanReview
+from prisma.models import ChatMessage, ChatSession, ExpertTask, PendingHumanReview
 
 from backend.api.features.home.models import HomeDashboardResponse
 from backend.api.features.home.routes import get_home_dashboard
 from backend.api.rest_api import app
 from backend.data import expert_task_reads, expert_tasks
-from backend.data.expert_task_fixtures import new_chat, new_expert, task_draft
+from backend.data.expert_task_fixtures import (
+    new_chat,
+    new_expert,
+    new_task,
+    task_draft,
+)
 from backend.data.expert_task_models import ExpertTaskLinkDraft
 from backend.util.json import SafeJson
 
-from . import sources
+from . import sources, view_reads
 from .models import HomeFeed
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -28,6 +34,11 @@ _TASK_ROUTES = (
     ("post", "/api/tasks/{id}/stop-tracking", None),
     ("post", "/api/tasks/{id}/reassign", {"expert_id": "someone"}),
     ("post", "/api/tasks/{id}/next-step", {"accept": True}),
+    (
+        "post",
+        "/api/tasks/{id}/answer",
+        {"option": "Yes", "asked_at": "2026-12-03T09:30:00+00:00"},
+    ),
 )
 
 
@@ -170,7 +181,7 @@ async def test_fifty_open_items_come_back_with_a_fixed_number_of_reads(
     spies = [
         mocker.spy(expert_task_reads, name)
         for name in ("list_links_for_tasks", "get_task_chats")
-    ] + [mocker.spy(sources.review_db, "get_reviews_by_node_exec_ids")]
+    ] + [mocker.spy(view_reads.review_db, "get_reviews_by_node_exec_ids")]
     per_task = [
         mocker.spy(expert_tasks, name)
         for name in ("get_expert_task", "list_task_links")
@@ -192,6 +203,29 @@ async def test_fifty_open_items_come_back_with_a_fixed_number_of_reads(
     assert not any(spy.called for spy in per_task)
     max_row = next(row for row in feed["team"] if row["expert"])
     assert max_row["needs_you"] == 50 == feed["summary"]["needs_you"]
+
+
+async def test_home_reads_no_start_messages(user_id, client_for, tasks_on, mocker):
+    """Only the chat quotes the message a task started from; Home, read every
+    minute, never reads those messages."""
+    chat = await new_chat(user_id)
+    ask = await ChatMessage.prisma().create(
+        data={"sessionId": chat, "role": "user", "content": "Book it", "sequence": 0}
+    )
+    task_id = await new_task(
+        task_draft(user_id, chat, start_message_id=ask.id, start_sequence=0),
+        ExpertTaskStatus.STUCK,
+    )
+    starts = mocker.spy(expert_task_reads, "get_start_texts")
+
+    async with client_for(user_id) as client:
+        feed = (await client.get("/api/tasks/home")).json()
+        chat_tasks = (await client.get(f"/api/tasks/chat/{chat}")).json()
+
+    assert [card["task"]["id"] for card in feed["cards"]] == [task_id]
+    assert feed["cards"][0]["task"]["start_text"] is None
+    assert chat_tasks["tasks"][0]["start_text"] == "Book it"
+    assert starts.call_count == 1
 
 
 async def test_the_oldest_asks_stay_on_home_however_many_tasks_repeat(
@@ -274,3 +308,173 @@ async def test_an_old_task_row_with_no_words_reads_with_the_plain_ones(
     for task_id in (working, done):
         row = await expert_tasks.get_expert_task(task_id, user_id)
         assert row is not None and row.standing is None and row.result is None
+
+
+async def test_tracking_from_the_chat_that_handed_it_out_shows_its_pointer(
+    user_id, client_for, tasks_on
+):
+    otto_chat = await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    async with client_for(user_id) as client:
+        tracked = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": otto_chat},
+        )
+        pointers = (await client.get(f"/api/tasks/chat/{otto_chat}")).json()
+
+    assert tracked.status_code == 200
+    assert tracked.json()["from_session_id"] == otto_chat
+    assert [view["id"] for view in pointers["pointers"]] == [tracked.json()["id"]]
+
+
+async def test_tracking_again_in_the_chat_keeps_the_chat_it_was_handed_out_from(
+    user_id, client_for, tasks_on
+):
+    """Stopped from the pointer, then tracked again from the Expert's own
+    chat: the pointer comes back in the chat that handed the work out."""
+    otto_chat = await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    async with client_for(user_id) as client:
+        first = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": otto_chat},
+        )
+        await client.post(f"/api/tasks/{first.json()['id']}/stop-tracking")
+        again = await client.post("/api/tasks/track", json={"session_id": expert_chat})
+        pointers = (await client.get(f"/api/tasks/chat/{otto_chat}")).json()
+
+    assert again.status_code == 200
+    assert again.json()["id"] != first.json()["id"]
+    assert again.json()["from_session_id"] == otto_chat
+    assert again.json()["id"] in [view["id"] for view in pointers["pointers"]]
+
+
+async def test_tracking_again_keeps_no_handing_chat_that_is_gone(
+    user_id, client_for, tasks_on
+):
+    otto_chat = await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    async with client_for(user_id) as client:
+        first = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": otto_chat},
+        )
+        await client.post(f"/api/tasks/{first.json()['id']}/stop-tracking")
+        await ChatSession.prisma().update(
+            where={"id": otto_chat}, data={"archivedAt": datetime.now(UTC)}
+        )
+        again = await client.post("/api/tasks/track", json={"session_id": expert_chat})
+
+    assert again.status_code == 200
+    assert again.json()["from_session_id"] is None
+
+
+async def test_tracking_a_chat_tracked_another_way_shows_its_pointer_here(
+    user_id, client_for, tasks_on
+):
+    """The Expert's chat has an open task of its own (tracked there, or a new
+    to-do list): "Track it" in the chat that handed it out points to that
+    task, so the stopped pointer there gives way to it."""
+    otto_chat = await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    async with client_for(user_id) as client:
+        own = await client.post("/api/tasks/track", json={"session_id": expert_chat})
+        tracked = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": otto_chat},
+        )
+        pointers = (await client.get(f"/api/tasks/chat/{otto_chat}")).json()
+
+    assert tracked.status_code == 200
+    assert tracked.json()["id"] == own.json()["id"]
+    assert tracked.json()["from_session_id"] == otto_chat
+    assert [view["id"] for view in pointers["pointers"]] == [own.json()["id"]]
+
+
+async def test_a_chat_handed_out_elsewhere_keeps_its_own_handing_chat(
+    user_id, client_for, tasks_on
+):
+    first_otto, second_otto = await new_chat(user_id), await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    async with client_for(user_id) as client:
+        own = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": first_otto},
+        )
+        other = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": second_otto},
+        )
+
+    assert other.json()["id"] == own.json()["id"]
+    assert other.json()["from_session_id"] == first_otto
+
+
+async def test_tracking_from_a_chat_that_is_not_theirs_or_itself_is_refused(
+    user_id, other_user_id, client_for, tasks_on
+):
+    chat = await new_chat(user_id)
+    their_chat = await new_chat(other_user_id)
+    archived = await new_chat(user_id)
+    await ChatSession.prisma().update(
+        where={"id": archived}, data={"archivedAt": datetime.now(UTC)}
+    )
+    async with client_for(user_id) as client:
+        itself, theirs, gone = [
+            await client.post(
+                "/api/tasks/track",
+                json={"session_id": chat, "from_session_id": source},
+            )
+            for source in (chat, their_chat, archived)
+        ]
+
+    assert itself.status_code == 422
+    assert theirs.status_code == 404 and gone.status_code == 404
+    assert await expert_tasks.list_chat_tasks(chat, user_id) == []
+
+
+async def test_a_chats_closed_tasks_say_why_in_one_read_each(
+    user_id, client_for, tasks_on, mocker
+):
+    chat = await new_chat(user_id)
+    asks = [
+        await ChatMessage.prisma().create(
+            data={
+                "sessionId": chat,
+                "role": "user",
+                "content": f"<user_context>\nplan: pro\n</user_context>\n\n{text}",
+                "sequence": n,
+            }
+        )
+        for n, text in enumerate(("Follow up on the quotes", "Book the venue"))
+    ]
+    ids = [
+        await new_task(
+            task_draft(
+                user_id,
+                chat,
+                origin_ref=f"call-{n}",
+                start_message_id=ask.id,
+                start_sequence=n,
+            )
+        )
+        for n, ask in enumerate(asks)
+    ]
+    spies = [
+        mocker.spy(expert_task_reads, name)
+        for name in ("list_close_events", "get_start_texts")
+    ]
+    async with client_for(user_id) as client:
+        for task_id in ids:
+            await client.post(f"/api/tasks/{task_id}/stop-tracking")
+        spies[0].reset_mock()
+        spies[1].reset_mock()
+        tasks = (await client.get(f"/api/tasks/chat/{chat}")).json()["tasks"]
+
+    assert [view["cancel_reason"] for view in tasks] == ["untracked", "untracked"]
+    assert [view["moved_to"] for view in tasks] == [None, None]
+    assert [view["start_text"] for view in tasks] == [
+        "Follow up on the quotes",
+        "Book the venue",
+    ]
+    assert [spy.call_count for spy in spies] == [1, 1]

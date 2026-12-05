@@ -36,6 +36,9 @@ export interface HomeTaskPreviewSection {
   /** Small line inside the paper: "Subject: …", "To Priya Nair, …". */
   meta?: string;
   paragraphs: string[];
+  /** The piece as the Expert wrote it, in markdown, shown in place of
+   *  `paragraphs`. */
+  markdown?: string;
 }
 
 /** One saved approval inside a grouped card. */
@@ -105,6 +108,9 @@ export interface HomeTaskCardView {
   actions?: HomeTaskAction[];
   approvals?: HomeTaskApprovalGroup | null;
   choices?: HomeTaskChoice[];
+  /** The right pane. A question with choices shows here what a pick decides
+   *  on (what the Expert wrote when it asked), and beside the choices where
+   *  there is no right pane, so no pick is made blind. */
   work?: HomeTaskWork | null;
   result?: HomeTaskResult | null;
   skipped?: boolean;

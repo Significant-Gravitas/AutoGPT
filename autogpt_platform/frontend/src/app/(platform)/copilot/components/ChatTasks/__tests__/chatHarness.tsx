@@ -87,15 +87,23 @@ export function chatProps(
   };
 }
 
+interface RenderOptions {
+  queryClient?: QueryClient;
+  /** A side panel (the team page's drawer, the builder's and memory's
+   *  chats) sends messages but cannot follow a turn the server starts. */
+  sidePanel?: boolean;
+}
+
 export function renderChat(
   messages: ChatRow[],
   overrides: Partial<ContainerProps> = {},
-  { queryClient }: { queryClient?: QueryClient } = {},
+  { queryClient, sidePanel = false }: RenderOptions = {},
 ) {
+  const onBackendTurn = sidePanel ? undefined : chatActions.onBackendTurn;
   const view = render(
     <CopilotChatActionsProvider
       onSend={chatActions.onSend}
-      onBackendTurn={chatActions.onBackendTurn}
+      onBackendTurn={onBackendTurn}
     >
       <ChatMessagesContainer {...chatProps(messages, overrides)} />
     </CopilotChatActionsProvider>,
@@ -108,7 +116,7 @@ export function renderChat(
     view.rerender(
       <CopilotChatActionsProvider
         onSend={chatActions.onSend}
-        onBackendTurn={chatActions.onBackendTurn}
+        onBackendTurn={onBackendTurn}
       >
         <ChatMessagesContainer
           {...chatProps(nextMessages, { ...overrides, ...nextOverrides })}

@@ -202,6 +202,9 @@ class ExpertTaskChanges(BaseModel):
     start_message_id: str | None = None
     """For a task recorded before the message that started it was saved."""
     start_sequence: int | None = None
+    from_session_id: str | None = None
+    """For a task tracked from the chat that handed its work out after it
+    started on its own."""
     clear: frozenset[ExpertTaskClearable] = frozenset()
 
     @model_validator(mode="after")

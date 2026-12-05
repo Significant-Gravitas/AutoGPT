@@ -1,4 +1,3 @@
-import { getGetTaskMockHandler } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
 import { getListChatTasksQueryKey } from "@/app/api/__generated__/endpoints/tasks/tasks";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { server } from "@/mocks/mock-server";
@@ -54,9 +53,10 @@ const ROWS = [
 ];
 const CANCELLED = { status: "CANCELLED", live_status: "CANCELLED" } as const;
 const TO_SAM = {
-  to_task_id: "task-sam",
-  to_session_id: "chat-sam",
-  to_expert_id: "expert-sam",
+  task_id: "task-sam",
+  session_id: "chat-sam",
+  expert_id: "expert-sam",
+  expert_name: "Sam",
 };
 
 beforeEach(() => {
@@ -71,20 +71,6 @@ afterEach(() => {
 
 async function findCard() {
   return screen.findByRole("article", { name: "Follow up on 10 open quotes" });
-}
-
-/** The closed task's log: why it closed, and where it went if it moved. */
-function cancelLog(reason: string, moved?: Record<string, unknown>) {
-  const at = new Date();
-  return getGetTaskMockHandler({
-    ...taskView(CANCELLED),
-    events: [
-      ...(moved
-        ? [{ id: "e1", kind: "reassigned", data: moved, created_at: at }]
-        : []),
-      { id: "e2", kind: "cancelled", data: { reason }, created_at: at },
-    ],
-  });
 }
 
 describe("giving the task to someone else from its own chat", () => {
@@ -158,11 +144,22 @@ describe("giving the task to someone else from its own chat", () => {
   });
 
   test("a task handed out from another chat says who has it now", async () => {
-    const closed = { ...CANCELLED, finished_at: moved };
+    const closed = {
+      ...CANCELLED,
+      finished_at: moved,
+      cancel_reason: "reassigned",
+      moved_to: TO_SAM,
+    } as const;
     serveChat({
       tasks: chatTasks([taskView({ ...closed, from_session_id: "chat-otto" })]),
     });
-    server.use(cancelLog("reassigned", TO_SAM));
+    const taskReads: string[] = [];
+    server.use(
+      http.get("/api/proxy/api/tasks/:taskId", ({ params }) => {
+        taskReads.push(String(params.taskId));
+        return HttpResponse.json({});
+      }),
+    );
     renderChat(ROWS);
     const card = await findCard();
     expect(await within(card).findByText("Given to Sam")).toBeDefined();
@@ -172,5 +169,7 @@ describe("giving the task to someone else from its own chat", () => {
         .getAttribute("href"),
     ).toBe("/copilot?sessionId=chat-sam#task-task-sam");
     expect(within(card).getByText("Status: Given to Sam")).toBeDefined();
+    // The list says where it went: no card reads its task again.
+    expect(taskReads.filter((id) => id !== "home")).toEqual([]);
   });
 });

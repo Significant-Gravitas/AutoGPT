@@ -3,6 +3,7 @@ import type {
   HomeTaskAction,
   HomeTaskCardHandlers,
   HomeTaskCardView,
+  HomeTaskChoice,
 } from "../../types";
 import { noneTickedReason } from "../GroupedApprovals/helpers";
 import { useApprovalTicks } from "../GroupedApprovals/useApprovalTicks";
@@ -11,6 +12,13 @@ import {
   getActionLabel,
   getCardActions,
 } from "./helpers";
+
+// A pick's busy key, as the card queue sets it.
+const CHOICE = "choice-";
+
+function choiceKey(choice: HomeTaskChoice) {
+  return `${CHOICE}${choice.id}`;
+}
 
 export function useAskCard(
   card: HomeTaskCardView,
@@ -31,7 +39,8 @@ export function useAskCard(
   const buttonId = (key: string) => `${headingId}-${key}`;
 
   // A busy button can't hold focus, so a browser drops it to the page.
-  // When the answer did not land, the button pressed takes it back.
+  // When the answer did not land, the button or choice pressed takes it
+  // back.
   useEffect(() => {
     const key = pressed.current;
     if (!error || busyKey || !key) return;
@@ -59,6 +68,11 @@ export function useAskCard(
     return handlers.runAction(card, key, action.id, confirmation);
   }
 
+  function choose(choice: HomeTaskChoice) {
+    pressed.current = choiceKey(choice);
+    handlers.answerQuestion(card, choice);
+  }
+
   const buttons = getCardActions(card).map((action, index) => {
     const key = `${action.kind}-${index}`;
     return {
@@ -80,6 +94,11 @@ export function useAskCard(
     reasonId,
     ticks,
     buttons,
+    choose,
+    choiceIdOf: (choice: HomeTaskChoice) => buttonId(choiceKey(choice)),
+    busyChoiceId: busyKey?.startsWith(CHOICE)
+      ? busyKey.slice(CHOICE.length)
+      : null,
     isBusy,
     error,
     reason:

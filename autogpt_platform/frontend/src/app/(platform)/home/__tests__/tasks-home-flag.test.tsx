@@ -192,6 +192,9 @@ describe("Home with tasks on", () => {
         name: "Want me to find 20 design agencies in Berlin?",
       }),
     ).toBeDefined();
+    // Suggested tasks carry no plan, so the starter shows none it would
+    // have to make up.
+    expect(screen.queryByText(/^What .* will do$/)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() =>
       expect(onStartTask).toHaveBeenCalledWith(berlin.prompt),

@@ -8,12 +8,20 @@ import {
 
 interface Props {
   reason?: string | null;
-  /** Who is asked to try again: the button sends them a message. */
+  /** Who is asked to try again: the button has them pick the task back up. */
   expertName: string;
   onRetry?: () => void;
+  /** The ask to try again is on its way: the button waits, and a second
+   *  press asks nothing. */
+  isRetrying?: boolean;
 }
 
-export function StuckNotice({ reason, expertName, onRetry }: Props) {
+export function StuckNotice({
+  reason,
+  expertName,
+  onRetry,
+  isRetrying = false,
+}: Props) {
   return (
     <div
       data-testid="expert-task-stuck"
@@ -36,6 +44,8 @@ export function StuckNotice({ reason, expertName, onRetry }: Props) {
             variant="secondary"
             size="small"
             leadingIcon={ArrowReloadHorizontalIcon}
+            loading={isRetrying}
+            aria-busy={isRetrying || undefined}
             onClick={onRetry}
           >
             Ask {expertName} to try again
