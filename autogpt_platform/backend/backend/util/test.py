@@ -8,6 +8,7 @@ from typing import Sequence, cast
 from unittest.mock import patch
 
 from autogpt_libs.auth import get_user_id
+from prisma.models import AuthUser
 
 from backend.api.rest_api import AgentServer
 from backend.blocks._base import Block, BlockSchema
@@ -21,7 +22,7 @@ from backend.data.execution import (
     get_graph_execution,
 )
 from backend.data.model import _BaseCredentials
-from backend.data.user import create_default_user
+from backend.data.user import create_default_user, forget_user_email_verification
 from backend.executor import ExecutionManager, Scheduler
 from backend.notifications.notifications import NotificationManager
 from backend.util.process import AppProcess
@@ -143,6 +144,32 @@ class SpinTestServer:
         self.agent_server.set_test_dependency_overrides(
             {get_user_id: self.test_get_user_id}
         )
+
+
+async def seed_verified_identity(user_id: str, email: str | None = None) -> None:
+    """Give a test account the proven address every real account has.
+
+    ``get_user_email_verification`` reads the Better Auth identity, and a
+    fixture that creates a ``User`` row alone has none, so the paths that
+    require a verified address refuse it.
+    """
+    identity = {
+        "id": user_id,
+        "name": "Test identity",
+        "email": email or f"{user_id}@example.com",
+        "emailVerified": True,
+    }
+    await AuthUser.prisma().upsert(
+        where={"id": user_id},
+        data={"create": identity, "update": {"emailVerified": True}},
+    )
+    forget_user_email_verification(user_id)
+
+
+async def drop_verified_identity(user_id: str) -> None:
+    """Undo ``seed_verified_identity``."""
+    await AuthUser.prisma().delete_many(where={"id": user_id})
+    forget_user_email_verification(user_id)
 
 
 def _services_died(died: list[str]) -> RuntimeError:

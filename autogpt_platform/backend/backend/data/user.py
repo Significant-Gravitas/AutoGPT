@@ -48,7 +48,11 @@ from backend.notifications.queue import queue_audience_change
 from backend.notifications.subscriber_fields import audience_event
 from backend.util.cache import cached
 from backend.util.encryption import JSONCryptor
-from backend.util.exceptions import DatabaseError, NotFoundError
+from backend.util.exceptions import (
+    DatabaseError,
+    EmailNotVerifiedError,
+    NotFoundError,
+)
 from backend.util.json import SafeJson
 from backend.util.product_analytics import track_signup_completed
 from backend.util.settings import Settings
@@ -156,7 +160,8 @@ async def _get_or_create_user(user_data: dict) -> UserCreationResult:
         try:
             forget_user_email_verification(user.id)
         except Exception:
-            # Mail eligibility only, and the entry expires on its own.
+            # The entry expires on its own, so a held grant arrives at the
+            # next sign-in after that rather than at this one.
             logger.warning(
                 "Failed to drop the cached email verification of %s",
                 user.id,
@@ -876,6 +881,27 @@ async def disable_all_user_notifications(
         ) from e
 
 
+# One sentence for every refusal, so the frontend can recognise it and offer
+# a fresh link (frontend/src/lib/auth/verified-email.ts).
+EMAIL_NOT_VERIFIED_DETAIL = "Verify your email address to continue."
+
+
+async def require_verified_email(user_id: str) -> None:
+    """Refuse this action unless the address is proven to be the account's own.
+
+    Ownership only, never ``get_user_email_verification``: that one also asks
+    whether we may MAIL the address, and `User.emailVerified` is cleared for
+    good by a bounce, a spam complaint or an unsubscribe, so borrowing it would
+    withhold a refund from someone who marked one of our emails as spam.
+
+    ``EmailNotVerifiedError`` is a ``PreconditionFailed``, so the app's own
+    handler answers 428 with the sentence above as its detail.
+    """
+    if await user_proved_email(user_id):
+        return
+    raise EmailNotVerifiedError(EMAIL_NOT_VERIFIED_DETAIL)
+
+
 # Better Auth's providerId for a Google sign-in.
 _GOOGLE_PROVIDER = "google"
 
@@ -901,17 +927,22 @@ async def get_user_email_verification(user_id: str) -> bool:
     # bounce lands would otherwise cache the old answer past the bounce.
     if not user.emailVerified:
         return False
-    return await _user_proved_email(user_id)
+    return await user_proved_email(user_id)
 
 
 def forget_user_email_verification(user_id: str) -> None:
-    """Drop the cached proof behind ``get_user_email_verification``."""
-    _user_proved_email.cache_delete(user_id)
+    """Drop the cached proof both questions above read."""
+    user_proved_email.cache_delete(user_id)
 
 
 @cache_user_lookup
-async def _user_proved_email(user_id: str) -> bool:
-    """A verified auth identity, or a Google sign-in."""
+async def user_proved_email(user_id: str) -> bool:
+    """Whether the account has proved the address is its own.
+
+    A verified auth identity, or a Google sign-in. This is the question the
+    money gates ask; whether we may mail the address is a different one, and
+    `get_user_email_verification` above is the one that asks both.
+    """
     try:
         identity = await AuthUser.prisma().find_unique(where={"id": user_id})
         if identity is None:

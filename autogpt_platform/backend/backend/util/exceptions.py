@@ -184,6 +184,10 @@ class PreconditionFailed(Exception):
     """The user must do something else first before trying the current operation"""
 
 
+class EmailNotVerifiedError(PreconditionFailed):
+    """The account's email address has not been proven to be its own."""
+
+
 class InsufficientBalanceError(ValueError):
     user_id: str
     message: str

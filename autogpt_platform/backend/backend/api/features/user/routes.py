@@ -18,6 +18,7 @@ from backend.api.model import (
     UserConsentResponse,
 )
 from backend.data.notifications import NotificationPreference, NotificationPreferenceDTO
+from backend.data.onboarding import grant_held_onboarding_rewards
 from backend.data.posthog_lifecycle_sync import set_tier_on_sign_in
 from backend.data.user import (
     get_or_create_user,
@@ -72,6 +73,16 @@ async def get_or_create_user_route(
     # A sign-up's Google or Microsoft connection waits for the account this
     # request sets up (integrations/sign_in_connection.py).
     await keep_held_sign_in_connection(user.id)
+    # Where a held onboarding grant arrives: Better Auth marks the address
+    # verified in the frontend, and both the verification link's own return
+    # and every later sign-in come through this route. Best-effort, because a
+    # grant that cannot be made must not fail the sign-in.
+    try:
+        await grant_held_onboarding_rewards(user.id)
+    except Exception:
+        # exception, not warning: Sentry's logging integration raises an event
+        # at ERROR and above, and a grant that never arrives has no other alarm.
+        logger.exception(f"Failed to grant {user.id}'s held rewards")
     if not result.was_created:
         # A new account was just sent its properties, `is_internal` and the
         # tier included.

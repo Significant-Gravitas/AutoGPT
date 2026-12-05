@@ -109,6 +109,7 @@ function buildOnboarding(
     walletShown: false,
     notified: [],
     rewardedFor: [],
+    heldRewards: [],
     usageReason: null,
     integrations: [],
     otherIntegrations: null,

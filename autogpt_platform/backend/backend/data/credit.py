@@ -69,7 +69,11 @@ from backend.data.subscription_upgrade_models import (
     StoredUpgradePreview,
     UpgradePreviewUnavailable,
 )
-from backend.data.user import get_user_by_id, get_user_email_by_id
+from backend.data.user import (
+    get_user_by_id,
+    get_user_email_by_id,
+    require_verified_email,
+)
 from backend.data.wallet_payment_state import invoice_paid_from_wallet
 from backend.notifications.queue import queue_notification_async
 from backend.util import posthog_client
@@ -950,6 +954,8 @@ class UserCredit(UserCreditBase):
     async def top_up_refund(
         self, user_id: str, transaction_key: str, metadata: dict[str, str]
     ) -> int:
+        # Before the request row exists, so a refusal leaves nothing behind.
+        await require_verified_email(user_id)
         transaction = await CreditTransaction.prisma().find_first(
             where={
                 "transactionKey": transaction_key,

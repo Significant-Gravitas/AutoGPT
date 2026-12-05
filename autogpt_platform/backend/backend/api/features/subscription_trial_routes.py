@@ -124,6 +124,7 @@ async def get_trial_status(
 @router.post(
     "",
     responses={
+        428: {"description": "Email address not verified"},
         409: {"description": "Trial offer unavailable"},
         502: {"description": "Stripe checkout unavailable"},
         503: {"description": "Billing return URL not configured"},
