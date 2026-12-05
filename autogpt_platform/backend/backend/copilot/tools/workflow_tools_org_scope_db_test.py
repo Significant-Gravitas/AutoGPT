@@ -52,6 +52,8 @@ async def world(mocker) -> AsyncIterator[World]:
     creator = await _create_user_with_profile("Org scope creator")
     users = {"in": [user.id, creator.id]}
     personal = await get_user_default_team(user.id)
+    # Bootstrapped by the lookup, and nothing else deletes them.
+    creator_personal = await get_user_default_team(creator.id)
     work = await prisma.organization.create(
         data={"name": "Work", "slug": f"work-{uuid.uuid4().hex[:8]}"}
     )
@@ -65,9 +67,7 @@ async def world(mocker) -> AsyncIterator[World]:
         graph, library_agent = await _workflow(user.id, *personal)
         preset = await _preset(user.id, graph)
         listed, _ = await _workflow(user.id, *personal)
-        others, _ = await _workflow(
-            creator.id, *await get_user_default_team(creator.id)
-        )
+        others, _ = await _workflow(creator.id, *creator_personal)
         others_slug = await _slug(creator, others)
         await library_db.create_library_agent(
             others,
@@ -161,7 +161,8 @@ async def world(mocker) -> AsyncIterator[World]:
         await prisma.agentpreset.delete_many(where={"userId": users})
         await prisma.libraryagent.delete_many(where={"userId": users})
         await prisma.user.delete_many(where={"id": users})
-        await prisma.organization.delete_many(where={"id": work.id})
+        orgs = [o for o in (work.id, personal[0], creator_personal[0]) if o]
+        await prisma.organization.delete_many(where={"id": {"in": orgs}})
 
 
 @pytest.fixture
