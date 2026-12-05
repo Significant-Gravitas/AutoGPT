@@ -38,7 +38,7 @@ export function ExpertByline({ expert, size = 44, end }: Props) {
         >
           {expert.name}
         </Text>
-        <Text variant="body-sm" tone="muted" className="truncate">
+        <Text variant="body-sm" tone="secondary" className="truncate">
           {expert.role}
         </Text>
       </div>

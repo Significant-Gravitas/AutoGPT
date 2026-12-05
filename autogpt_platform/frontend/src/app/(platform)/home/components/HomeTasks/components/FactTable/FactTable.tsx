@@ -16,7 +16,7 @@ export function FactTable({ facts }: Props) {
           className="flex items-baseline justify-between gap-3 py-2.5"
         >
           <dt className="shrink-0">
-            <Text as="span" variant="body-md" tone="muted">
+            <Text as="span" variant="body-md" tone="secondary">
               {fact.label}
             </Text>
           </dt>
