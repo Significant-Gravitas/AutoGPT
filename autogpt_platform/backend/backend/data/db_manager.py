@@ -150,6 +150,7 @@ from backend.data.execution import (
     get_node_execution,
     get_node_executions,
     get_schedules_run_since,
+    get_unfinished_child_graph_execution_ids,
     mark_node_executions_moderated,
     set_execution_kv_data,
     update_graph_execution_start_time,
@@ -415,6 +416,9 @@ class DatabaseManager(AppService):
 
     # ============ Graph Executions ============ #
     get_child_graph_executions = _(get_child_graph_executions)
+    get_unfinished_child_graph_execution_ids = _(
+        get_unfinished_child_graph_execution_ids
+    )
     get_graph_executions = _(get_graph_executions)
     get_graph_executions_count = _(get_graph_executions_count)
     get_schedules_run_since = _(get_schedules_run_since)
@@ -1053,6 +1057,9 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     # ============ Graph Executions ============ #
     create_graph_execution = d.create_graph_execution
     get_child_graph_executions = d.get_child_graph_executions
+    get_unfinished_child_graph_execution_ids = (
+        d.get_unfinished_child_graph_execution_ids
+    )
     get_connected_output_nodes = d.get_connected_output_nodes
     get_latest_node_execution = d.get_latest_node_execution
     get_graph_execution = d.get_graph_execution
