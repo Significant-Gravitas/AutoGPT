@@ -1,10 +1,12 @@
 import sys
 from bisect import bisect_right
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from itertools import accumulate
 from typing import Any
 
 LIST_MAX = 2**12
+# Match MAX_STORED_JSON_DEPTH in backend/executor/input_depth.py.
+_MAX_DEPTH = 127
 # A list's "… (omitted N items)…" item: 19 characters plus N's digits, quotes and ", ".
 _LIST_MARKER_COST = 23
 
@@ -177,6 +179,7 @@ def truncate(value: Any, size_limit: int) -> Any:
     entries. If the remaining structure and omission markers still exceed
     the budget, return that minimum representation (keeping a dict intact
     when its marker would be at least as large).
+    Replace lists and dicts beyond 127 levels with a marker before size truncation.
     """
 
     if size_limit < 0:
@@ -185,6 +188,9 @@ def truncate(value: Any, size_limit: int) -> Any:
     # Fast path: plain strings don't need the limits search.
     if isinstance(value, str):
         return _truncate_string_middle(value, size_limit)
+
+    if _exceeds_depth_limit(value):
+        value = _cut_depth(value, _MAX_DEPTH)
 
     def measure(val):
         try:
@@ -202,6 +208,31 @@ def truncate(value: Any, size_limit: int) -> Any:
         return value
 
     return _truncate_to_fit(value, size_limit, measure)
+
+
+def _exceeds_depth_limit(value: Any) -> bool:
+    pending: list[Iterator[Any]] = [iter((value,))]
+    while pending:
+        for node in pending[-1]:
+            if isinstance(node, (list, dict)):
+                if len(pending) > _MAX_DEPTH:
+                    return True
+                children = node.values() if isinstance(node, dict) else node
+                pending.append(iter(children))
+                break
+        else:
+            pending.pop()
+    return False
+
+
+def _cut_depth(value: Any, remaining: int) -> Any:
+    if isinstance(value, (list, dict)) and remaining == 0:
+        return "… (nested too deeply)…"
+    if isinstance(value, list):
+        return [_cut_depth(child, remaining - 1) for child in value]
+    if isinstance(value, dict):
+        return {key: _cut_depth(child, remaining - 1) for key, child in value.items()}
+    return value
 
 
 def _truncate_to_fit(
