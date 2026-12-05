@@ -51,7 +51,9 @@ def waiting_cards(mocker):
     cards: list[str] = []
     reviews = MagicMock()
     reviews.get_pending_reviews_for_chat_session = AsyncMock(
-        side_effect=lambda *_: [MagicMock(node_exec_id=card) for card in cards]
+        side_effect=lambda *_: [
+            MagicMock(node_exec_id=card, payload={}, created_at=None) for card in cards
+        ]
     )
     mocker.patch.object(keeper, "review_db", return_value=reviews)
     return cards

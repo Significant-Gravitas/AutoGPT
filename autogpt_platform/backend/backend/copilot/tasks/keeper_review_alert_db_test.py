@@ -24,6 +24,7 @@ from backend.data import expert_tasks
 from backend.data.expert_task_email_fixtures import LOOKBACK, QUIET
 from backend.data.expert_task_fixtures import new_chat, new_task, task_draft, task_user
 from backend.notifications import review_alerts
+from backend.notifications.review_alert_hold import KEEPER_LINK_HOLD
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -145,7 +146,7 @@ async def test_a_card_whose_task_never_asked_for_it_is_left_to_the_alert(
 
     await PendingHumanReview.prisma().update_many(
         where={"chatSessionId": chat_id},
-        data={"createdAt": datetime.now(UTC) - 2 * review_alerts.KEEPER_LINK_HOLD},
+        data={"createdAt": datetime.now(UTC) - 2 * KEEPER_LINK_HOLD},
     )
     assert await review_alerts.sync_chat_review_alert(user_id, chat_id) is False
     assert await _alert_status(user_id, chat_id) == AlertConditionStatus.PENDING

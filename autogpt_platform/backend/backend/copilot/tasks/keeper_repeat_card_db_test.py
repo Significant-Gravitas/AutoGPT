@@ -12,30 +12,17 @@ from datetime import UTC, datetime
 
 import pytest
 import pytest_asyncio
-from prisma.models import PendingHumanReview
 
 from backend.api.features.tasks.sources import load_home_feed
-from backend.copilot.gate.headline import Headline
-from backend.copilot.gate.review import GateReviewPayload, Subject, review_id_for
-from backend.copilot.model import ChatMessage
 from backend.copilot.tasks import keeper
-from backend.copilot.tasks.chat_rows_fixtures import (
-    assistant_row,
-    call_row,
-    held_result,
-    tool_row,
-    user_row,
-)
+from backend.copilot.tasks.chat_rows_fixtures import assistant_row, user_row
 from backend.copilot.tasks.keeper_asks_fixtures import emailed, skip, turn_ends
-from backend.copilot.tasks.signals import APPROVAL_TYPE
+from backend.copilot.tasks.mcp_card_fixtures import approve_and_run, propose
 from backend.data import expert_tasks
 from backend.data.expert_task_fixtures import new_chat, task_user
-from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-TOOL = "post_update"
-ARGS = {"text": "We launch on Monday"}
 ONE = "Your OK on 1 action"
 ONE_NEW = "Your OK on 1 new action"
 
@@ -51,48 +38,6 @@ def tasks_on(mocker):
     mocker.patch.object(keeper, "tasks_enabled", return_value=True)
 
 
-async def propose(
-    user_id: str, chat_id: str, sequence: int, call_id: str
-) -> list[ChatMessage]:
-    """The Expert proposes the MCP call: the gate parks a card naming no call
-    the first time, and returns the same waiting card while it waits."""
-    review_id = review_id_for(chat_id, user_id, TOOL, ARGS)
-    if await PendingHumanReview.prisma().find_unique(where={"nodeExecId": review_id}):
-        return _rows(chat_id, review_id, sequence, call_id)
-    payload = GateReviewPayload(
-        tool=TOOL,
-        arguments=ARGS,
-        tool_call_id="",
-        subject=Subject(
-            key=f"mcp:example.invalid/mcp::{TOOL}", name=TOOL, effect="send"
-        ),
-        headline=Headline(ask="Post an update", object="Launch"),
-    )
-    await PendingHumanReview.prisma().create(
-        data={
-            "nodeExecId": review_id,
-            "userId": user_id,
-            "chatSessionId": chat_id,
-            "payload": SafeJson(payload.model_dump()),
-        }
-    )
-    return _rows(chat_id, review_id, sequence, call_id)
-
-
-async def approve_and_run(user_id: str, chat_id: str, sequence: int) -> ChatMessage:
-    """The person approves the card; the call runs and spends it."""
-    review_id = review_id_for(chat_id, user_id, TOOL, ARGS)
-    await PendingHumanReview.prisma().delete(where={"nodeExecId": review_id})
-    return held_result(
-        sequence,
-        review_id=review_id,
-        tool_call_id="",
-        outcome="approved",
-        succeeded=True,
-        tool_name=TOOL,
-    )
-
-
 async def asked_once(user_id: str, chat_id: str) -> None:
     """The task waits on one action, and Home shows one card of one part."""
     [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
@@ -101,7 +46,7 @@ async def asked_once(user_id: str, chat_id: str) -> None:
     assert [(card.kind, len(card.approvals)) for card in feed.cards] == [
         ("approvals", 1)
     ]
-    assert feed.cards[0].ask == "OK to post an update “Launch”?"
+    assert feed.cards[0].ask == "OK to post an update “We launch on Monday”?"
     assert feed.summary.needs_you == 1
 
 
@@ -150,23 +95,3 @@ async def test_parked_again_after_its_answer_the_card_is_told_again(user_id):
 
     assert await emailed(user_id) == [ONE_NEW]
     await asked_once(user_id, chat_id)
-
-
-def _rows(
-    chat_id: str, review_id: str, sequence: int, call_id: str
-) -> list[ChatMessage]:
-    return [
-        call_row(sequence, call_id, TOOL, ARGS),
-        tool_row(
-            sequence + 1,
-            call_id,
-            {
-                "type": APPROVAL_TYPE,
-                "tool_name": TOOL,
-                "reason": "This posts in your name.",
-                "message": "Waiting for your approval.",
-                "session_id": chat_id,
-                "review_id": review_id,
-            },
-        ),
-    ]

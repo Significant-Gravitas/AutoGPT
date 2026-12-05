@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.tasks.words import fallback_result, fallback_standing
-from backend.data.expert_task_links import card_links
+from backend.data.expert_task_links import WaitingCard, card_links
 from backend.data.expert_task_models import (
     OPEN_STATUSES,
     ExpertTask,
@@ -151,7 +151,11 @@ def waiting_links(
     (``card_links``): review ids repeat across parks, so a card parked by
     another call is not a link's, and a card that names no call is held by
     each identical proposal's link but shows once."""
-    return card_links(links, {ref: review.payload for ref, review in reviews.items()})
+    cards = {
+        ref: WaitingCard(payload=review.payload, parked_at=review.created_at)
+        for ref, review in reviews.items()
+    }
+    return card_links(links, cards)
 
 
 def link_text(link: ExpertTaskLink, key: str) -> str:

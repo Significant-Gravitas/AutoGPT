@@ -37,7 +37,7 @@ from backend.copilot.tasks.start import ChatRead
 from backend.copilot.turn_pause import pause_of
 from backend.data.db_accessors import expert_tasks_db, experts_db
 from backend.data.expert_task_asks import TaskAsks
-from backend.data.expert_task_links import card_links, holds_call
+from backend.data.expert_task_links import WaitingCard, card_links, holds_call
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskFile,
@@ -114,12 +114,12 @@ async def gather_facts(
     *,
     outcome: TurnOutcome,
     paused: bool,
-    waiting_cards: Mapping[str, Any],
+    waiting_cards: Mapping[str, WaitingCard],
     holds_chat_facts: bool,
 ) -> TaskFacts:
     """The facts for *task*, from *read* and what is stored now.
-    *waiting_cards* are the chat's approval cards still waiting, each review
-    id with its payload. *holds_chat_facts* says *task* is the one this run's
+    *waiting_cards* are the chat's approval cards still waiting, by review
+    id. *holds_chat_facts* says *task* is the one this run's
     signals tie to, which takes the chat's facts no link ties to a task."""
     links = await expert_tasks_db().list_task_links(task.id, task.user_id)
     rows = row_facts(read.rows, after_sequence=task.last_sequence)

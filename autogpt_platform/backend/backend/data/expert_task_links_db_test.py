@@ -154,7 +154,26 @@ async def test_a_task_is_found_by_its_link(user_id, other_user_id, chat_id):
         is None
     )
     assert (
-        await expert_task_links.find_task_by_link(user_id, "approval", "review-1")
+        await expert_task_links.find_task_by_link(
+            user_id, "approval", "review-1", "call-8"
+        )
+        is None
+    )
+
+
+async def test_an_approval_naming_no_call_is_found_by_any_link_of_its_review(
+    user_id, chat_id
+):
+    """An MCP tool's card names no call, and each proposal of it while it
+    waits is linked on its own: any of those links ties it to its task."""
+    task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
+    await expert_task_links.link_task(task.id, user_id, REVIEW)
+
+    found = await expert_task_links.find_task_by_link(user_id, "approval", "review-1")
+
+    assert found is not None and found.id == task.id
+    assert (
+        await expert_task_links.find_task_by_link(user_id, "approval", "review-2")
         is None
     )
 

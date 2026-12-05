@@ -608,8 +608,14 @@ email the limit drops is not sent later, and its tasks stay on Home.
     for the same call. A card that names no call (an MCP tool's) is
     returned again while it waits each time the same call is proposed, and
     each proposal is linked on its own: it is still one item, one action
-    for level 1 and one part of one card on Home
-    (`expert_task_links.card_links`);
+    for level 1 and one part of one card on Home, held by its first link
+    made since it was parked (`expert_task_links.card_links`), the rule the
+    email dates it by. Its answer names no call either, so it closes each
+    of the task's links of that review made before the review was parked
+    again; a link made since holds the new card. While it waits it stays
+    with the task that linked it first: the same call proposed again once
+    a newer task is open in the chat is not linked to that one too
+    (`link_task`);
   - the chat's open question, whether or not a card comes before it in the
     waiting line, known by its words (case and spacing aside) and the time
     of the person's last own message in the chat before it was asked. A
@@ -677,7 +683,9 @@ email the limit drops is not sent later, and its tasks stay on Home.
   `task-<task id>` as its element id.
 - **Chat approvals.** With tasks on, the chat's awaiting-review alert leaves
   out the approvals of a task that needs the person (`find_task_by_link`,
-  status NEEDS_YOU), since this email tells those and only those. Linking
+  status NEEDS_YOU), since this email tells those and only those. A card
+  that names no call is found through any of its links, the one Home and
+  the email take. Linking
   a card marks its task changed (`link_task` moves `updatedAt`), so the
   email reads a new card of a task that has needed the person for longer
   than its lookback, even when the keeper's write after the link is lost. A
@@ -692,7 +700,10 @@ email the limit drops is not sent later, and its tasks stay on Home.
   approvals is a card parked within `KEEPER_LINK_HOLD` (an hour) that no task
   has yet, its alert is held back, neither told nor resolved, because the
   keeper gives the card to a task when the turn that parked it ends; a card no
-  task takes within the hour is told by the alert. No hold where the keeper
+  task takes within the hour is told by the alert. A card the gate parked
+  naming no call is held the same way, its row found by its review id
+  (`review_alert_hold.py`); an approval the gate did not park is told after
+  the usual debounce. No hold where the keeper
   gives the card to no task: in an archived chat, in a thread that works for
   another chat and has no task of its own (the chat that asked keeps the
   task), or in a row the keeper has already read past

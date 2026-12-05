@@ -16,38 +16,28 @@ was raised, and writes the task's status after that, so
 raising it anew, and says to hold it back while the keeper may still get to
 one of its approvals: a card parked lately, in a row the keeper has not read
 yet, that no task has (in a chat whose keeper gives cards to tasks) or that a
-task holds without asking for it yet. A card whose task's write was lost is
-told by the alert once that hold is over.
+task holds without asking for it yet (``review_alert_hold.py``). A card
+whose task's write was lost is told by the alert once that hold is over.
 """
 
 import logging
-from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
 from prisma.enums import AlertCause, ExpertTaskStatus, ReviewStatus
-from prisma.models import ChatMessage, PendingHumanReview
+from prisma.models import PendingHumanReview
 from prisma.types import PendingHumanReviewWhereInput
-from pydantic import BaseModel, ValidationError
 
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
-from backend.copilot.tasks.delegation import works_for_another_chat
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.data import alerts as alerts_db
-from backend.data.db_accessors import chat_db, expert_tasks_db
+from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import ExpertTask
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
+from backend.notifications.review_alert_hold import keeper_may_link, tool_call_id
 from backend.util.logging import TruncatedLogger
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[ReviewAlerts]")
-
-# With tasks on, a card the gate parked is the keeper's to give to a task at
-# the end of the turn that parked it, which can run on well past the alert's
-# debounce. Until a task has it, or for this long after it parked, the chat's
-# alert is held back rather than told; one no task takes by then is told, and
-# so is one in a chat whose keeper gives cards to no task, or one in a row the
-# keeper has already read past.
-KEEPER_LINK_HOLD = timedelta(hours=1)
 
 
 async def sync_awaiting_review(
@@ -127,8 +117,10 @@ async def sync_chat_review_alert(user_id: str, session_id: str) -> bool:
         await alerts_db.refresh_alert_condition_data(
             user_id, cause_key, _chat_cause(session_id, waiting).model_dump(mode="json")
         )
-        return linked is not None and await _keeper_may_link(
-            user_id, session_id, linked
+        return linked is not None and await keeper_may_link(
+            user_id,
+            session_id,
+            [(review, task) for review, task in linked if _untold(task)],
         )
     except Exception:
         logger.warning(
@@ -204,7 +196,11 @@ async def _task_of_each(
         (
             review,
             await db.find_task_by_link(
-                user_id, "approval", review.nodeExecId, _tool_call_id(review)
+                user_id,
+                "approval",
+                review.nodeExecId,
+                tool_call_id(review),
+                parked_at=review.createdAt,
             ),
         )
         for review in waiting
@@ -218,76 +214,3 @@ def _untold(task: ExpertTask | None) -> bool:
     card marks the task changed). A task that holds a card it does not ask
     for (its keeper's write was lost) leaves the card to the alert."""
     return task is None or task.status != ExpertTaskStatus.NEEDS_YOU
-
-
-async def _keeper_may_link(
-    user_id: str,
-    session_id: str,
-    linked: list[tuple[PendingHumanReview, ExpertTask | None]],
-) -> bool:
-    """Whether the keeper may still hand one of the chat's untold approvals to
-    the task email: a card the gate parked for a call within
-    ``KEEPER_LINK_HOLD``, in a row the keeper has not read yet, that an open
-    task holds but does not ask for yet, or that no task has yet in a chat
-    whose keeper gives cards to tasks."""
-    parked_since = datetime.now(UTC) - KEEPER_LINK_HOLD
-    recent = [
-        (task, call_id)
-        for review, task in linked
-        if review.createdAt > parked_since
-        and _untold(task)
-        and (call_id := _tool_call_id(review))
-    ]
-    for task, call_id in recent:
-        if task is not None and task.is_open:
-            if not await _read_past(session_id, call_id, task.last_sequence):
-                return True
-    calls = [call_id for task, call_id in recent if task is None]
-    if not calls or not await _keeper_gives_cards_to_tasks(user_id, session_id):
-        return False
-    read_up_to = await expert_tasks_db().chat_task_watermark(session_id, user_id)
-    for call_id in calls:
-        if not await _read_past(session_id, call_id, read_up_to):
-            return True
-    return False
-
-
-async def _keeper_gives_cards_to_tasks(user_id: str, session_id: str) -> bool:
-    """Whether the chat's keeper gives a new card to a task: the chat is the
-    user's and not archived, and it starts its own tasks or already has an
-    open one. A thread that works for another chat starts none: that chat
-    keeps the task."""
-    session = await chat_db().get_chat_session_metadata(session_id)
-    if session is None or session.user_id != user_id:
-        return False
-    if session.archived_at is not None:
-        return False
-    if not works_for_another_chat(session):
-        return True
-    open_tasks = await expert_tasks_db().list_chat_tasks(
-        session_id, user_id, open_only=True
-    )
-    return bool(open_tasks)
-
-
-async def _read_past(session_id: str, call_id: str, read_up_to: int) -> bool:
-    """Whether the keeper has read the chat past the card's row: no later
-    run reads that row again."""
-    if read_up_to <= 0:
-        return False
-    row = await ChatMessage.prisma().find_first(
-        where={"sessionId": session_id, "toolCallId": call_id, "role": "tool"}
-    )
-    return row is not None and row.sequence <= read_up_to
-
-
-class _ReviewCall(BaseModel):
-    tool_call_id: str = ""
-
-
-def _tool_call_id(review: PendingHumanReview) -> str:
-    """The parked call a chat approval holds; "" when the card names none."""
-    try:
-        return _ReviewCall.model_validate(review.payload).tool_call_id
-    except ValidationError:
-        return ""

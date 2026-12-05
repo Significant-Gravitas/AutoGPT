@@ -21,6 +21,7 @@ from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskLinkDra
 from backend.notifications import alerts, review_alerts, task_review_alerts
 from backend.notifications.alert_causes import AuthExpiredCause
 from backend.notifications.alerts import BuiltAlert
+from backend.notifications.review_alert_hold import KEEPER_LINK_HOLD
 from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -305,7 +306,7 @@ async def test_a_card_no_task_takes_within_the_hold_is_told_by_the_alert(user_id
     review = await _waiting_review(user_id, chat, "call-1")
     with _tasks(on=True):
         await review_alerts.sync_awaiting_review(user_id, chat_session_id=chat)
-    minutes = int(review_alerts.KEEPER_LINK_HOLD.total_seconds() // 60) + 1
+    minutes = int(KEEPER_LINK_HOLD.total_seconds() // 60) + 1
     await _raised_minutes_ago(user_id, chat, minutes)
     await _parked_minutes_ago(review, minutes)
 
@@ -315,8 +316,9 @@ async def test_a_card_no_task_takes_within_the_hold_is_told_by_the_alert(user_id
 
 
 async def test_a_card_that_names_no_parked_call_is_not_held(user_id):
-    """Only a card the gate parked for a call can join a task; any other
-    waiting approval is the alert's to tell, after the usual debounce."""
+    """Only a card the gate parked (for a call, or an MCP tool's for none)
+    can join a task; any other waiting approval is the alert's to tell,
+    after the usual debounce."""
     chat = await new_chat(user_id)
     await _waiting_review(user_id, chat, "")
     with _tasks(on=True):

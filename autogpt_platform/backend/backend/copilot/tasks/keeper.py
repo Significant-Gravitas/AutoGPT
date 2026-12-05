@@ -36,7 +36,6 @@ import asyncio
 import logging
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Any
 
 from pydantic import BaseModel
 
@@ -59,6 +58,7 @@ from backend.copilot.tasks.levels import (
 )
 from backend.copilot.tasks.start import ChatRead, open_chat_tasks, signal_task
 from backend.data.db_accessors import chat_db, expert_tasks_db, review_db
+from backend.data.expert_task_links import WaitingCard
 from backend.data.expert_task_models import ExpertTask
 
 logger = logging.getLogger(__name__)
@@ -135,7 +135,7 @@ async def keep_task(
     turn: TurnEnd,
     task: ExpertTask,
     *,
-    waiting_cards: Mapping[str, Any],
+    waiting_cards: Mapping[str, WaitingCard],
     run: LevelsRun,
     holds_chat_facts: bool,
 ) -> None:
@@ -201,7 +201,12 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
     waiting = await review_db().get_pending_reviews_for_chat_session(
         turn.session_id, turn.user_id
     )
-    cards = {review.node_exec_id: review.payload for review in waiting}
+    cards = {
+        review.node_exec_id: WaitingCard(
+            payload=review.payload, parked_at=review.created_at
+        )
+        for review in waiting
+    }
     tied = signal_task(open_tasks)
     run = LevelsRun(turn_id=turn.turn_id, read=read, deadline=levels_deadline)
     run = await focus_task(run, open_tasks)
