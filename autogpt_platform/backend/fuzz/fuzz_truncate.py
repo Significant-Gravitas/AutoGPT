@@ -24,6 +24,8 @@ from fuzz.harness import fuzz, target_imports, text
 with target_imports(__name__, "backend.util.truncate"):
     from backend.util.truncate import truncate
 
+# The largest limit an input picks.
+MAX_LIMIT = 4095
 # truncate cuts strings to no fewer than 8 characters, so from this limit up
 # its smallest form of a value stays the same.
 SMALLEST_LIMIT = 8
@@ -37,7 +39,7 @@ MAX_STORED_JSON_DEPTH = 127
 def test_one_input(data: bytes) -> None:
     if len(data) < 2:
         return
-    limit = int.from_bytes(data[:2], "big") % 4096
+    limit = int.from_bytes(data[:2], "big") % (MAX_LIMIT + 1)
     value: object = text(data[2:])
     try:
         value = json.loads(value)
