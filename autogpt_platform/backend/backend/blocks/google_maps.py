@@ -1,4 +1,5 @@
 import logging
+import math
 from typing import Any, Literal
 
 import aiohttp
@@ -179,21 +180,28 @@ class GoogleMapsSearchBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
-        places, requests = await self.search_places(
-            credentials.api_key,
-            input_data.query,
-            input_data.radius,
-            input_data.max_results,
-        )
+        try:
+            places, request_count = await self.search_places(
+                credentials.api_key,
+                input_data.query,
+                input_data.radius,
+                input_data.max_results,
+            )
+        except UnreadableSearchPage as error:
+            self._charge_requests(error.request_count)
+            raise
+        self._charge_requests(request_count)
+        for place in places:
+            yield "place", place
+
+    def _charge_requests(self, request_count: int) -> None:
         # Google bills each Text Search request that succeeds, even one that
         # finds no places, so the run is charged per request.
         self.merge_stats(
             NodeExecutionStats(
-                provider_cost=float(requests), provider_cost_type="items"
+                provider_cost=float(request_count), provider_cost_type="items"
             )
         )
-        for place in places:
-            yield "place", place
 
     async def search_places(
         self, api_key: SecretStr, query: str, radius: int, max_results: int
@@ -207,10 +215,11 @@ class GoogleMapsSearchBlock(Block):
         point, which the block doesn't have, so it isn't sent.
         """
         places: list[Place] = []
-        requests = 0
+        request_count = 0
         page_token = ""
-        max_requests = -(-max_results // PAGE_SIZE)
-        while len(places) < max_results and requests < max_requests:
+        max_requests = math.ceil(max_results / PAGE_SIZE)
+        while len(places) < max_results and request_count < max_requests:
+            first_page = request_count == 0
             try:
                 response = await self._search_page(
                     api_key,
@@ -219,21 +228,24 @@ class GoogleMapsSearchBlock(Block):
                     page_token,
                 )
             except ValueError as error:
-                if not requests:
+                if isinstance(error, UnreadableSearchPage):
+                    # Google answered, and billed, the request.
+                    request_count += 1
+                    error.request_count = request_count
+                if first_page:
                     raise
                 logger.warning(
-                    "Google Maps Search kept %d places after page %d failed: %s",
+                    "Google Maps Search kept %d places after a page failed: %s",
                     len(places),
-                    requests + 1,
                     error,
                 )
                 break
-            requests += 1
+            request_count += 1
             places.extend(to_place(place) for place in response.get("places") or [])
             page_token = response.get("nextPageToken", "")
             if not page_token:
                 break
-        return places[:max_results], requests
+        return places[:max_results], request_count
 
     @staticmethod
     async def _search_page(
@@ -262,7 +274,19 @@ class GoogleMapsSearchBlock(Block):
             ) from error
         if not response.ok:
             raise ValueError(search_error(response))
-        return response.json()
+        page = response.json(fallback=None)
+        if not isinstance(page, dict):
+            raise UnreadableSearchPage(
+                "Places API (New) sent a search result the block couldn't read. "
+                "Try again."
+            )
+        return page
+
+
+class UnreadableSearchPage(ValueError):
+    """Google answered a search page, and billed it, with a body we can't read."""
+
+    request_count: int = 0
 
 
 def to_place(place: dict[str, Any]) -> Place:
@@ -276,8 +300,8 @@ def to_place(place: dict[str, Any]) -> Place:
         reviews=place.get("userRatingCount", 0),
         website=place.get("websiteUri", ""),
         place_id=place.get("id", ""),
-        latitude=location.get("latitude", 0.0) if location else None,
-        longitude=location.get("longitude", 0.0) if location else None,
+        latitude=location.get("latitude"),
+        longitude=location.get("longitude"),
         google_maps_url=place.get("googleMapsUri", ""),
     )
 
@@ -287,6 +311,8 @@ def search_error(response: Response) -> str:
     body = response.json(fallback={}) if response.content else {}
     error = (body.get("error") if isinstance(body, dict) else None) or {}
     for detail in error.get("details") or []:
+        if not isinstance(detail, dict):
+            continue
         if hint := _ERROR_HINTS.get(detail.get("reason", "")):
             return hint
     if response.status == 429:

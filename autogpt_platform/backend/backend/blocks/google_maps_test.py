@@ -8,6 +8,7 @@ import json
 from typing import Any
 from unittest.mock import MagicMock
 
+import aiohttp
 import pytest
 from pydantic import SecretStr
 
@@ -41,8 +42,10 @@ class _FakeRequests:
     def __init__(self, *responses: Response | BaseException):
         self.responses = list(responses)
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.client_kwargs: list[dict[str, Any]] = []
 
     def __call__(self, **kwargs: Any) -> "_FakeRequests":
+        self.client_kwargs.append(kwargs)
         return self
 
     async def post(self, url: str, **kwargs: Any) -> Response:
@@ -70,6 +73,9 @@ async def test_search_request(monkeypatch):
     )
     assert [place.place_id for place in places] == ["place-0", "place-1", "place-2"]
     assert requests == 1
+    # Errors come back as responses, so search_error and the kept-pages path
+    # see them, and 408, 429 and 5xx (DEADLINE_EXCEEDED is 504) are retried.
+    assert fake.client_kwargs == [{"raise_for_status": False, "retry_max_attempts": 3}]
     url, kwargs = fake.calls[0]
     assert url == SEARCH_URL
     assert kwargs["json"] == {"textQuery": "pizza in Rome", "pageSize": 5}
@@ -196,8 +202,11 @@ async def test_search_stops_after_the_pages_max_results_needs(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_timeout_is_a_handled_error(monkeypatch):
-    fake = _FakeRequests(TimeoutError())
+@pytest.mark.parametrize(
+    "error", [TimeoutError(), aiohttp.ClientConnectionError("connection reset")]
+)
+async def test_a_timeout_or_connection_error_is_a_handled_error(monkeypatch, error):
+    fake = _FakeRequests(error)
     monkeypatch.setattr(google_maps, "Requests", fake)
     with pytest.raises(ValueError, match="didn't answer the search in time"):
         await GoogleMapsSearchBlock().search_places(KEY, "pizza", 0, 5)
@@ -251,3 +260,62 @@ def test_platform_key_pricing_is_per_request(requests: int, credits: int):
     assert block_usage_cost(block, platform, stats=stats)[0] == credits
     user_key = {"credentials": google_maps.TEST_CREDENTIALS_INPUT}
     assert block_usage_cost(block, user_key, stats=stats)[0] == 0
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_later_page_is_counted_and_keeps_earlier_places(
+    monkeypatch,
+):
+    fake = _FakeRequests(_page(20, "page-2"), _response(200, b"<html>oops</html>"))
+    monkeypatch.setattr(google_maps, "Requests", fake)
+    places, requests = await GoogleMapsSearchBlock().search_places(
+        KEY, "cafes in Paris", 0, 45
+    )
+    assert len(places) == 20
+    assert requests == 2
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_first_page_fails_the_run_and_is_billed(monkeypatch):
+    fake = _FakeRequests(_response(200, b"not json"))
+    monkeypatch.setattr(google_maps, "Requests", fake)
+    block = GoogleMapsSearchBlock()
+    input_data = GoogleMapsSearchBlock.Input(
+        credentials=google_maps.TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
+        query="pizza",
+    )
+    with pytest.raises(ValueError, match="couldn't read"):
+        async for _ in block.run(input_data, credentials=google_maps.TEST_CREDENTIALS):
+            pass
+    assert block.execution_stats.provider_cost == 1
+
+
+@pytest.mark.asyncio
+async def test_a_later_page_failing_after_an_empty_page_keeps_the_count(monkeypatch):
+    fake = _FakeRequests(
+        _page(0, "page-2"),
+        _response(504, {"error": {"status": "DEADLINE_EXCEEDED"}}),
+    )
+    monkeypatch.setattr(google_maps, "Requests", fake)
+    places, requests = await GoogleMapsSearchBlock().search_places(
+        KEY, "cafes in Paris", 0, 45
+    )
+    assert (places, requests) == ([], 1)
+
+
+def test_error_details_that_arent_objects_are_skipped():
+    response = _response(
+        403,
+        {
+            "error": {
+                "message": "x",
+                "details": ["text", {"reason": "SERVICE_DISABLED"}],
+            }
+        },
+    )
+    assert "isn't enabled" in search_error(response)
+
+
+def test_a_location_without_coordinates_has_none():
+    place = to_place({"id": "ChIJ123", "location": {"latitude": 40.1}})
+    assert (place.latitude, place.longitude) == (40.1, None)
