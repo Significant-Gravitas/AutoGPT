@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+from operator import attrgetter
 from typing import Literal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -93,15 +94,50 @@ def alerts(mocker):
 
 
 def _seed_waiting(mocker, count: int, *, first: int = 0) -> None:
-    rows = [
-        MagicMock(nodeExecId=f"review-{i}", createdAt=NOW)
-        for i in range(first, first + count)
-    ]
+    _seed_reviews(mocker, list(range(first, first + count)))
+
+
+def _seed_reviews(mocker, numbers: list[int], *, arriving: int | None = None) -> None:
+    """The queue as the sync may read it: a count and either end, never whole
+    rows. `arriving` joins the queue right after the sync's first read."""
+    rows = [_review(i) for i in numbers]
+
+    def read(answer):
+        nonlocal arriving
+        result = answer()
+        if arriving is not None:
+            rows.append(_review(arriving))
+            arriving = None
+        return result
+
+    async def count(*, where):
+        return read(lambda: len(rows))
+
+    async def find_first(*, where, order):
+        return read(lambda: _first_by(rows, order))
+
     mocker.patch.object(
         review_alerts.PendingHumanReview,
         "prisma",
-        return_value=MagicMock(find_many=AsyncMock(return_value=rows)),
+        return_value=MagicMock(spec_set=["count"], count=count),
     )
+    mocker.patch.object(
+        review_alerts._QueueEnd,
+        "prisma",
+        return_value=MagicMock(spec_set=["find_first"], find_first=find_first),
+    )
+
+
+def _review(number: int):
+    return review_alerts._QueueEnd(nodeExecId=f"review-{number}", createdAt=NOW)
+
+
+def _first_by(rows: list, order):
+    """The row Postgres returns first for a Prisma `order`."""
+    for key in reversed(order if isinstance(order, list) else [order]):
+        ((field, direction),) = key.items()
+        rows = sorted(rows, key=attrgetter(field), reverse=direction == "desc")
+    return rows[0] if rows else None
 
 
 @pytest.mark.asyncio
@@ -165,18 +201,34 @@ async def test_two_syncs_that_read_the_same_old_count_send_once(mocker, alerts, 
 
 
 @pytest.mark.asyncio
-async def test_a_new_review_after_an_approval_rings_again(mocker, alerts, sent):
+@pytest.mark.parametrize("after", [[1, 2, 3], [0, 2, 3]], ids=["oldest", "middle"])
+async def test_a_new_review_after_an_approval_rings_again(
+    mocker, alerts, sent, after: list[int]
+):
     alerts.get_alert_condition.return_value = _condition(2, AlertConditionStatus.SENT)
     _seed_waiting(mocker, 3)
     await sync_awaiting_review(USER, chat_session_id=SESSION)
     await _settle()
 
-    # The newest is approved, then another arrives: back to three.
-    _seed_waiting(mocker, 3, first=1)
+    # One is approved, then another arrives: back to three.
+    _seed_reviews(mocker, after)
     await sync_awaiting_review(USER, chat_session_id=SESSION)
     await _settle()
 
     assert [message.badge for _, message in sent] == [3, 3]
+
+
+@pytest.mark.asyncio
+async def test_a_review_arriving_mid_sync_is_in_the_badge_it_rings_with(
+    mocker, alerts, sent
+):
+    _seed_reviews(mocker, [0, 1], arriving=2)
+
+    await sync_awaiting_review(USER, chat_session_id=SESSION)
+    await _settle()
+
+    ((_, message),) = sent
+    assert message.badge == 3
 
 
 @pytest.mark.asyncio
