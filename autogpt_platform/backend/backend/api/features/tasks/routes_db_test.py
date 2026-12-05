@@ -82,6 +82,30 @@ async def test_with_tasks_off_every_route_is_missing_and_reads_no_task(
             assert response.status_code == 404, path
     assert tasks_off.await_count == len(calls)
     assert not any(mock.called for mock in touched)
+    assert _tasks_routes() == {_route_of(method, path) for method, path, _ in calls}
+
+
+def _tasks_routes() -> set[str]:
+    """Every route the app serves under /api/tasks, so a new one joins the
+    flag-off check above or fails it."""
+    return {
+        f"{method} {route.path}"
+        for route in app.routes
+        if isinstance(route, APIRoute) and route.path.startswith("/api/tasks/")
+        for method in route.methods
+    }
+
+
+def _route_of(method: str, path: str) -> str:
+    """The route a request reaches: the first that matches, as the app picks."""
+    route = next(
+        route
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        and method.upper() in route.methods
+        and route.path_regex.match(path)
+    )
+    return f"{method.upper()} {route.path}"
 
 
 async def test_home_keeps_its_own_route_and_shape():
