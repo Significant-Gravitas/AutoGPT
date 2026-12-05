@@ -227,7 +227,7 @@ describe("MCP sign-in card", () => {
   test("shows a skeleton while checking and an error card when the check fails", async () => {
     serve();
     server.use(
-      http.get("/api/proxy/api/oauth/admin/mcp", () =>
+      http.get("/api/proxy/api/internal/oauth/admin/mcp", () =>
         HttpResponse.json({ detail: "Database unavailable" }, { status: 500 }),
       ),
     );

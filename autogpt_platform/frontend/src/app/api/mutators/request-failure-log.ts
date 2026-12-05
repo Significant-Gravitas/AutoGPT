@@ -140,7 +140,7 @@ const EXPECTED_ANSWERS: ExpectedAnswer[] = [
   // recorded refused this way is reported by the upload queue itself.
   {
     method: "POST",
-    route: "/api/onboarding/brain-dump/parts",
+    route: "/api/internal/onboarding/brain-dump/parts",
     status: 409,
     detail: DISCARDED_RECORDING_DETAIL,
   },

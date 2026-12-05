@@ -60,7 +60,7 @@ const NOT_PRODUCTION: Deployment[] = [
 const PATHS = [
   "/",
   "/marketplace/agent/exaai/news-aummarizer-with-exa-ai",
-  "/api/proxy/api/store/agents",
+  "/api/proxy/api/internal/store/agents",
 ];
 
 // next.config.mjs reads Vercel's own variables at build time; the app reads

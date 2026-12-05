@@ -218,7 +218,7 @@ export async function revokeKeyInSettings(page: Page, key: APIKey) {
       (candidate) =>
         candidate.request().method() === "DELETE" &&
         new URL(candidate.url()).pathname ===
-          `/api/proxy/api/api-keys/${key.id}`,
+          `/api/proxy/api/internal/api-keys/${key.id}`,
     ),
     confirm.getByRole("button", { name: "Revoke key", exact: true }).click(),
   ]);
@@ -231,7 +231,7 @@ export async function revokeKeys(page: Page, keys: MadeKey[]) {
   const failures: string[] = [];
   for (const key of keys) {
     await attempt(failures, `revoking ${key.name}`, () =>
-      page.request.delete(`/api/proxy/api/api-keys/${key.id}`),
+      page.request.delete(`/api/proxy/api/internal/api-keys/${key.id}`),
     );
   }
   return failures;
@@ -251,7 +251,7 @@ export async function revokeLeftoverKeys(page: Page) {
   if (!reusesJourneyAccount()) return [];
   const failures: string[] = [];
   const listed = await attempt(failures, "listing API keys", () =>
-    page.request.get("/api/proxy/api/api-keys"),
+    page.request.get("/api/proxy/api/internal/api-keys"),
   );
   if (!listed) return failures;
   let keys: ListedKey[];
@@ -520,7 +520,7 @@ export async function createReportWorkflow(
   prefix: string,
 ): Promise<Workflow> {
   const name = createUniqueAgentName(prefix);
-  const saved = await page.request.post("/api/proxy/api/graphs", {
+  const saved = await page.request.post("/api/proxy/api/internal/graphs", {
     data: {
       source: "builder",
       graph: {
@@ -550,7 +550,7 @@ export async function createReportWorkflow(
   ).toBe(true);
   const graph = (await saved.json()) as { id: string; version: number };
   const entry = await page.request.get(
-    `/api/proxy/api/library/agents/by-graph/${graph.id}`,
+    `/api/proxy/api/internal/library/agents/by-graph/${graph.id}`,
   );
   expect(entry.ok(), `reading ${name}'s Library entry: ${entry.status()}`).toBe(
     true,
@@ -573,7 +573,7 @@ export async function deleteSchedulesOf(page: Page, workflows: Workflow[]) {
   if (graphIDs.size === 0) return [];
   const failures: string[] = [];
   const listed = await attempt(failures, "listing schedules", () =>
-    page.request.get("/api/proxy/api/schedules"),
+    page.request.get("/api/proxy/api/internal/schedules"),
   );
   if (!listed) return failures;
   let schedules: { id: string; graph_id: string }[];
@@ -586,7 +586,7 @@ export async function deleteSchedulesOf(page: Page, workflows: Workflow[]) {
   for (const schedule of schedules) {
     if (!graphIDs.has(schedule.graph_id)) continue;
     await attempt(failures, `deleting schedule ${schedule.id}`, () =>
-      page.request.delete(`/api/proxy/api/schedules/${schedule.id}`),
+      page.request.delete(`/api/proxy/api/internal/schedules/${schedule.id}`),
     );
   }
   return failures;
@@ -595,7 +595,7 @@ export async function deleteSchedulesOf(page: Page, workflows: Workflow[]) {
 /** The workflow's schedules, as the app itself reads them. */
 export async function schedulesInApp(page: Page, workflow: Workflow) {
   const response = await page.request.get(
-    `/api/proxy/api/graphs/${workflow.graphID}/schedules`,
+    `/api/proxy/api/internal/graphs/${workflow.graphID}/schedules`,
   );
   expect(response.ok(), `listing schedules: ${response.status()}`).toBe(true);
   return (await response.json()) as { id: string; name: string }[];
@@ -628,7 +628,7 @@ const NO_ANSWER = /^Home (couldn't|answered|failed)/;
  */
 export async function comingUpOnHome(page: Page, schedule: MadeSchedule) {
   try {
-    const response = await page.request.get("/api/proxy/api/home", {
+    const response = await page.request.get("/api/proxy/api/internal/home", {
       timeout: 15_000,
     });
     if (!response.ok()) return `Home answered ${response.status()}`;
@@ -768,20 +768,20 @@ export function parseJSON(text: string): unknown {
 function isKeyCreate(response: Response) {
   return (
     response.request().method() === "POST" &&
-    new URL(response.url()).pathname === "/api/proxy/api/api-keys"
+    new URL(response.url()).pathname === "/api/proxy/api/internal/api-keys"
   );
 }
 
 function isKeyList(response: Response) {
   return (
     response.request().method() === "GET" &&
-    new URL(response.url()).pathname === "/api/proxy/api/api-keys"
+    new URL(response.url()).pathname === "/api/proxy/api/internal/api-keys"
   );
 }
 
 function isHomeRead(response: Response) {
   return (
     response.request().method() === "GET" &&
-    new URL(response.url()).pathname.endsWith("/api/home")
+    new URL(response.url()).pathname.endsWith("/api/internal/home")
   );
 }

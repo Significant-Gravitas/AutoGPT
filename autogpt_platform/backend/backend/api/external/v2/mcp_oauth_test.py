@@ -245,7 +245,7 @@ class _ConsentPage:
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             response = await client.post(
-                "/api/oauth/authorize",
+                "/api/internal/oauth/authorize",
                 json={
                     "client_id": query["client_id"],
                     "redirect_uri": query["redirect_uri"],

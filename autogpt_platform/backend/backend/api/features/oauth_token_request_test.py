@@ -67,7 +67,7 @@ async def test_malformed_basic_client_credentials_get_a_401(authorization: bytes
 
 
 def test_the_published_token_request_lets_http_basic_carry_the_client_id():
-    operation = app.openapi()["paths"]["/api/oauth/token"]["post"]
+    operation = app.openapi()["paths"]["/api/internal/oauth/token"]["post"]
     schemas = [
         grant
         for content in operation["requestBody"]["content"].values()

@@ -25,7 +25,7 @@ const RESET_MARKER = "marker-r-4f1c";
 const LINK_MARKER = "marker-l-9a2e";
 const RESET_PAGE = `/reset-password?token=${RESET_MARKER}`;
 const LINK_PAGE = `/link/${LINK_MARKER}?platform=discord`;
-const LINK_INFO_CALL = `/api/proxy/api/platform-linking/tokens/${LINK_MARKER}/info`;
+const LINK_INFO_CALL = `/api/proxy/api/internal/platform-linking/tokens/${LINK_MARKER}/info`;
 const SHARE_MARKER = "5a7e0c1d-9b2f-4e8a-a6d3-0f1e2d3c4b5a";
 
 const sent: Sentry.Event[] = [];
@@ -105,7 +105,7 @@ describe("a browser error report", () => {
     });
     expect(crumbs).toContainEqual({
       method: "GET",
-      url: `/api/proxy/api/platform-linking/tokens/${R}/info`,
+      url: `/api/proxy/api/internal/platform-linking/tokens/${R}/info`,
       status_code: 200,
     });
     expect(JSON.stringify(event)).not.toContain(RESET_MARKER);
@@ -135,7 +135,7 @@ describe("a failed request the request logger reports", () => {
   it("sends no share token from a shared chat's failed read", async () => {
     history.replaceState({}, "", `/share/chat/${SHARE_MARKER}`);
     server.use(
-      http.get("*/api/proxy/api/public/shared/chats/:token", () =>
+      http.get("*/api/proxy/api/internal/public/shared/chats/:token", () =>
         HttpResponse.json({ detail: "Bad gateway" }, { status: 502 }),
       ),
     );
@@ -146,7 +146,7 @@ describe("a failed request the request logger reports", () => {
     const failure = sent.find((event) => event.contexts?.request_failure);
     expect(failure?.contexts?.request_failure).toMatchObject({
       method: "GET",
-      path: `/api/public/shared/chats/${R}`,
+      path: `/api/internal/public/shared/chats/${R}`,
       status: 502,
     });
     expect(JSON.stringify(sent)).not.toContain(SHARE_MARKER);
@@ -157,7 +157,9 @@ describe("a failed request the request logger reports", () => {
       contexts: {
         custom: {
           page: `${location.origin}/share/${SHARE_MARKER}`,
-          nested: { call: `/api/proxy/api/public/shared/${SHARE_MARKER}` },
+          nested: {
+            call: `/api/proxy/api/internal/public/shared/${SHARE_MARKER}`,
+          },
           note: `opened /link/${LINK_MARKER}?platform=discord`,
           link: `opened '/link/${LINK_MARKER}'`,
           json: JSON.stringify({
@@ -171,7 +173,7 @@ describe("a failed request the request logger reports", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].contexts?.custom).toEqual({
       page: `${location.origin}/share/${R}`,
-      nested: { call: `/api/proxy/api/public/shared/${R}` },
+      nested: { call: `/api/proxy/api/internal/public/shared/${R}` },
       note: `opened /link/${R}?platform=${R}`,
       link: `opened '/link/${R}'`,
       json: JSON.stringify({
@@ -216,10 +218,10 @@ describe("a browser transaction", () => {
     );
     const [span] = transaction.spans ?? [];
     expect(span.description).toBe(
-      `GET /api/proxy/api/platform-linking/tokens/${R}/info`,
+      `GET /api/proxy/api/internal/platform-linking/tokens/${R}/info`,
     );
     expect(span.data).toMatchObject({
-      url: `/api/proxy/api/platform-linking/tokens/${R}/info`,
+      url: `/api/proxy/api/internal/platform-linking/tokens/${R}/info`,
       "http.query": `?token=${R}`,
       "http.method": "GET",
     });

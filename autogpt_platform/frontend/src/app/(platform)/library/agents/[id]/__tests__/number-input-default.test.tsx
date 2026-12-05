@@ -142,7 +142,7 @@ function mockLibrary({
   });
   server.use(
     http.get(
-      "/api/proxy/api/library/agents/:libraryAgentId",
+      "/api/proxy/api/internal/library/agents/:libraryAgentId",
       () =>
         new HttpResponse(
           JSON.stringify(agent).replace(

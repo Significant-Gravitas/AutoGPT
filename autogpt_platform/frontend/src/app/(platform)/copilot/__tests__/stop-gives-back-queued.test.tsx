@@ -73,9 +73,9 @@ const FIRST = "Plan my week";
 const QUEUED = "Also check Friday";
 const SECOND_QUEUED = "And Saturday";
 const LIVE_PARTIAL = "Looking at your calendar";
-const SESSION_URL = `${TEST_BACKEND_BASE_URL}/api/chat/sessions/${TEST_SESSION_ID}`;
+const SESSION_URL = `${TEST_BACKEND_BASE_URL}/api/internal/chat/sessions/${TEST_SESSION_ID}`;
 // The generated client reaches these through the app's proxy.
-const PROXIED_SESSION_URL = `*/api/chat/sessions/${TEST_SESSION_ID}`;
+const PROXIED_SESSION_URL = `*/api/internal/chat/sessions/${TEST_SESSION_ID}`;
 
 beforeEach(() => {
   resetChatRuntimes();

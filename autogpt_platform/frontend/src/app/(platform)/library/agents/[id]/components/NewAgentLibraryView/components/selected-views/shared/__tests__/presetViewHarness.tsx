@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { useSelectedTemplateView } from "../../SelectedTemplateView/useSelectedTemplateView";
 import { useSelectedTriggerView } from "../../SelectedTriggerView/useSelectedTriggerView";
 
-export const PRESET_PATH = "/api/proxy/api/library/presets/:presetId";
+export const PRESET_PATH = "/api/proxy/api/internal/library/presets/:presetId";
 
 const STORED_INPUTS = {
   topic: "weather",

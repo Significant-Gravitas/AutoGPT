@@ -25,7 +25,7 @@ function request(
   overrides: Partial<CapturedNetworkRequest>,
 ): CapturedNetworkRequest {
   return {
-    name: "https://platform.agpt.co/api/proxy/api/library/agents",
+    name: "https://platform.agpt.co/api/proxy/api/internal/library/agents",
     entryType: "resource",
     initiatorType: "fetch",
     method: "GET",

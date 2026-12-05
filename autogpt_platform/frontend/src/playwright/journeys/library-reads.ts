@@ -13,7 +13,7 @@ import type { Workflow } from "./library-organization";
 export function isLibraryListRead(request: Request) {
   return (
     request.method() === "GET" &&
-    new URL(request.url()).pathname === "/api/proxy/api/library/agents"
+    new URL(request.url()).pathname === "/api/proxy/api/internal/library/agents"
   );
 }
 
@@ -22,7 +22,7 @@ export function isWorkflowRead(workflow: Workflow) {
   return (response: Response) =>
     response.request().method() === "GET" &&
     new URL(response.url()).pathname ===
-      `/api/proxy/api/graphs/${workflow.graphID}`;
+      `/api/proxy/api/internal/graphs/${workflow.graphID}`;
 }
 
 /** The workflow page's read of its Library entry. */
@@ -30,7 +30,7 @@ export function isLibraryEntryRead(workflow: Workflow) {
   return (response: Response) =>
     response.request().method() === "GET" &&
     new URL(response.url()).pathname ===
-      `/api/proxy/api/library/agents/${workflow.libraryAgentID}`;
+      `/api/proxy/api/internal/library/agents/${workflow.libraryAgentID}`;
 }
 
 /** Waits for the Library to show its list: a workflow's card, or the empty

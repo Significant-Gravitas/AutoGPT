@@ -7,7 +7,7 @@ export const REDACTED = "[REDACTED]";
 // Also Better Auth's reset link, /api/auth/reset-password/<token>, which only
 // this server answers.
 const API_CREDENTIAL_SEGMENT =
-  /(?=(\/api\/(?:integrations\/(?:[^/?\s]+\/)?webhooks|platform-linking\/(?:user-)?tokens|public\/shared(?:\/chats)?|invitations(?!\/pending(?:[/?\s"']|$))|auth\/reset-password)\/)([^/?\s]+))/gi;
+  /(?=(\/api\/(?:(?:internal\/)?(?:integrations\/(?:[^/?\s]+\/)?webhooks|platform-linking\/(?:user-)?tokens|public\/shared(?:\/chats)?|invitations(?!\/pending(?:[/?\s"']|$)))|auth\/reset-password)\/)([^/?\s]+))/gi;
 // The pages whose own path is the token: a setup link, /link/<token> (not
 // /link/slack, which is static), and a share, /share/<token> or
 // /share/chat/<token>. A route name like /link/[token] holds no token.

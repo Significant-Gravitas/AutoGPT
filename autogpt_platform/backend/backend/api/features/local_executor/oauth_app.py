@@ -3,10 +3,10 @@
 
 The executor is the public OAuth client named by
 ``ChatConfig.local_pc_executor_oauth_client_id``. Each deployment registers
-it in its own database: an admin through ``POST /api/oauth/admin/local-executor``
+it in its own database: an admin through ``POST /api/internal/oauth/admin/local-executor``
 on a real deployment, and the preview seed (``seed-preview-marketplace``) on a
 preview. Both write the row defined here, and
-``GET /api/oauth/admin/local-executor`` holds a deployment's row to it.
+``GET /api/internal/oauth/admin/local-executor`` holds a deployment's row to it.
 """
 
 import asyncio

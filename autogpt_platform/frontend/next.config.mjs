@@ -56,11 +56,11 @@ const nextConfig = {
     return [
       {
         source: "/api/store/submissions/media/:path*",
-        destination: "/api/proxy/api/store/submissions/media/:path*",
+        destination: "/api/proxy/api/internal/store/submissions/media/:path*",
       },
       {
         source: "/api/store/media/:path*",
-        destination: "/api/proxy/api/store/media/:path*",
+        destination: "/api/proxy/api/internal/store/media/:path*",
       },
     ];
   },

@@ -1,5 +1,5 @@
 """Whether an MCP client can sign in to this deployment's MCP server with
-OAuth, as ``GET /api/oauth/admin/mcp`` reports it.
+OAuth, as ``GET /api/internal/oauth/admin/mcp`` reports it.
 
 A client reads where to sign in from the deployment itself and asks for every
 permission the server's tools can need. It signs in through a registered app

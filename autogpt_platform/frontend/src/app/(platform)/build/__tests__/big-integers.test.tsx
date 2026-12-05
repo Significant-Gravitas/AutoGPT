@@ -193,14 +193,14 @@ afterEach(() => {
 function mockBackend(storedValue: string) {
   server.use(
     http.get(
-      "/api/proxy/api/graphs/:graphId",
+      "/api/proxy/api/internal/graphs/:graphId",
       () =>
         new HttpResponse(savedGraphText(1, "Order lookup", storedValue), {
           headers: { "Content-Type": "application/json" },
         }),
     ),
     http.get(
-      "/api/proxy/api/graphs/:graphId/executions/:graphExecId",
+      "/api/proxy/api/internal/graphs/:graphId/executions/:graphExecId",
       () =>
         new HttpResponse(runText(storedValue), {
           headers: { "Content-Type": "application/json" },
@@ -208,7 +208,7 @@ function mockBackend(storedValue: string) {
     ),
     // Answers a save with the workflow as version 2, keeping the request's
     // text as it arrived, every digit of it.
-    http.put("/api/proxy/api/graphs/:graphId", async ({ request }) => {
+    http.put("/api/proxy/api/internal/graphs/:graphId", async ({ request }) => {
       const body = await request.text();
       saves.push(body);
       const { name } = JSON.parse(body) as { name: string };
