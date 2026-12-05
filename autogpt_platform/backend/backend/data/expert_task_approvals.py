@@ -4,33 +4,47 @@ Served from ``expert_tasks`` with the other task functions."""
 
 import prisma.models
 
-from backend.data.expert_task_models import ExpertTask, ExpertTaskApproval
+from backend.data.expert_task_links import approval_where, card_holder
+from backend.data.expert_task_models import (
+    AnsweredCard,
+    ExpertTask,
+    ExpertTaskApproval,
+)
 
 
 async def find_tasks_by_approvals(
-    user_id: str, cards: list[tuple[str, str]]
+    user_id: str, cards: list[AnsweredCard]
 ) -> list[ExpertTaskApproval]:
-    """The user's tasks these approval cards, each a ``(review id, tool call
-    id)``, are tied to, in one read. A card no task holds is left out."""
+    """The user's tasks these answered approval cards are tied to, in one
+    read, each card's as ``find_task_by_link`` finds it: a card that names a
+    call by that call's link; one that names none (an MCP tool's, linked
+    under the chat's call id) by the link Home and the email show it on, the
+    first still waiting made since it was parked, so a task that held an
+    earlier park of its review id is not counted. A card no task holds is
+    left out."""
     if not cards:
         return []
-    links = await prisma.models.ExpertTaskLink.prisma().find_many(
+    rows = await prisma.models.ExpertTaskLink.prisma().find_many(
         where={
-            "kind": "approval",
             "OR": [
-                {"refId": review_id, "toolCallId": call_id}
-                for review_id, call_id in cards
+                approval_where(card.review_id, card.tool_call_id, card.parked_at)
+                for card in cards
             ],
             "Task": {"is": {"userId": user_id}},
         },
         include={"Task": True},
+        order={"createdAt": "asc"},
     )
-    return [
-        ExpertTaskApproval(
-            review_id=link.refId,
-            tool_call_id=link.toolCallId,
-            task=ExpertTask.from_db(link.Task),
-        )
-        for link in links
-        if link.Task is not None
-    ]
+    found: list[ExpertTaskApproval] = []
+    for card in cards:
+        held = [row for row in rows if row.refId == card.review_id]
+        task = card_holder(held, card.parked_at).Task if held else None
+        if task is not None:
+            found.append(
+                ExpertTaskApproval(
+                    review_id=card.review_id,
+                    tool_call_id=card.tool_call_id,
+                    task=ExpertTask.from_db(task),
+                )
+            )
+    return found

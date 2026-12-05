@@ -213,23 +213,47 @@ async def find_task_by_link(
     still waiting, parked then, and its task is the one ``card_links`` gives
     it: the first link still waiting made since it was parked, else the
     first still waiting."""
-    where: prisma.types.ExpertTaskLinkWhereInput = {
-        "kind": kind,
-        "refId": ref_id,
-        "Task": {"is": {"userId": user_id}},
-    }
-    if kind != "approval" or tool_call_id:
-        where["toolCallId"] = tool_call_id
-    elif parked_at is not None:
-        where["OR"] = _WAITING
+    where: prisma.types.ExpertTaskLinkWhereInput = (
+        approval_where(ref_id, tool_call_id, parked_at)
+        if kind == "approval"
+        else {"kind": kind, "refId": ref_id, "toolCallId": tool_call_id}
+    )
+    where["Task"] = {"is": {"userId": user_id}}
     rows = await prisma.models.ExpertTaskLink.prisma().find_many(
         where=where, include={"Task": True}, order={"createdAt": "asc"}
     )
     if not rows:
         return None
-    since = [row for row in rows if parked_at is None or row.createdAt >= parked_at]
-    task = (since or rows)[0].Task
+    task = card_holder(rows, parked_at).Task
     return ExpertTask.from_db(task) if task is not None else None
+
+
+def approval_where(
+    review_id: str, tool_call_id: str, parked_at: datetime | None
+) -> prisma.types.ExpertTaskLinkWhereInput:
+    """The approval links that may hold the card of *review_id* naming
+    *tool_call_id*: that call's link. A card that names none (an MCP tool's)
+    may be held by any link of its review id, as ``holds_call`` reads it;
+    given when it was parked (*parked_at*), by one still waiting."""
+    where: prisma.types.ExpertTaskLinkWhereInput = {
+        "kind": "approval",
+        "refId": review_id,
+    }
+    if tool_call_id:
+        where["toolCallId"] = tool_call_id
+    elif parked_at is not None:
+        where["OR"] = _WAITING
+    return where
+
+
+def card_holder(
+    rows: list[prisma.models.ExpertTaskLink], parked_at: datetime | None
+) -> prisma.models.ExpertTaskLink:
+    """Of *rows*, oldest first, the links ``approval_where`` gives for one
+    card, the one that holds it: the first made since the card was parked,
+    else the first, as ``card_links`` counts it."""
+    since = [row for row in rows if parked_at is None or row.createdAt >= parked_at]
+    return (since or rows)[0]
 
 
 async def _answered(

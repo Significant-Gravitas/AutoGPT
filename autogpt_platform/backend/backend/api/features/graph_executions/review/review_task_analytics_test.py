@@ -36,6 +36,9 @@ async def client(server, mock_jwt_user) -> AsyncGenerator[httpx.AsyncClient, Non
     app.dependency_overrides.pop(get_jwt_payload, None)
 
 
+_PARKED_AT = datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc)
+
+
 def _review(user_id: str, status: ReviewStatus) -> PendingHumanReviewModel:
     return PendingHumanReviewModel(
         node_exec_id=_REVIEW,
@@ -45,7 +48,7 @@ def _review(user_id: str, status: ReviewStatus) -> PendingHumanReviewModel:
         payload=_PAYLOAD,
         editable=True,
         status=status,
-        created_at=datetime.datetime(2026, 12, 1, tzinfo=datetime.timezone.utc),
+        created_at=_PARKED_AT,
     )
 
 
@@ -82,6 +85,7 @@ async def test_stored_answers_reach_the_task_events_with_their_surface(
         surface="home",
         payloads={_REVIEW: _PAYLOAD},
         approved={_REVIEW: False},
+        parked_at={_REVIEW: _PARKED_AT},
     )
 
 

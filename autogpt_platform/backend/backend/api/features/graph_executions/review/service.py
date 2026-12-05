@@ -152,6 +152,7 @@ async def process_reviews(
             if reviews_map[review.node_exec_id].status == ReviewStatus.WAITING
             and review.node_exec_id not in answered_elsewhere
         },
+        parked_at={key: review.created_at for key, review in reviews_map.items()},
     )
 
     failed = await _record_auto_approvals(

@@ -3,6 +3,7 @@ real Postgres: one per task per request, the same key on a retry, nothing for
 a card no task holds, and nothing read with tasks off."""
 
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
@@ -67,6 +68,67 @@ async def _task_holding(user_id: str, *names: str) -> ExpertTask:
 
 def _cards(*names: str) -> dict[str, Any]:
     return {f"review-{name}": _payload(f"call-{name}") for name in names}
+
+
+async def _link_mcp_card(
+    user_id: str, review_id: str, chat_call: str, state: str = "waiting"
+) -> ExpertTask:
+    """A task holding an MCP tool's card: the card names no call, and the
+    keeper links it under the chat's call id."""
+    chat = await new_chat(user_id)
+    task = await expert_tasks.create_expert_task(
+        task_draft(user_id, chat, origin_ref=chat_call)
+    )
+    await expert_tasks.link_task(
+        task.id,
+        user_id,
+        ExpertTaskLinkDraft(
+            kind="approval", ref_id=review_id, tool_call_id=chat_call, state=state
+        ),
+    )
+    return task
+
+
+async def test_an_mcp_cards_answer_counts_for_the_task_holding_it(user_id, capture):
+    parked_at = datetime.now(UTC)
+    task = await _link_mcp_card(user_id, "review-mcp", "toolu_chat_1")
+    capture.reset_mock()
+
+    await track_review_answers(
+        user_id,
+        surface="home",
+        payloads={"review-mcp": _payload("")},
+        approved={"review-mcp": True},
+        parked_at={"review-mcp": parked_at},
+    )
+
+    [answered] = sent(capture, "expert_task_answered")
+    assert (answered["task_id"], answered["surface"]) == (task.id, "home")
+
+
+async def test_an_mcp_card_parked_again_counts_only_the_task_holding_it_now(
+    user_id, capture
+):
+    """Its review id was parked before: one task answered that park, and
+    another's link, still waiting, was made before this park (the keeper's
+    write was lost). The card is the one Home shows, on the task that linked
+    it since it was parked."""
+    await _link_mcp_card(user_id, "review-again", "toolu_old_1", state="approved")
+    await _link_mcp_card(user_id, "review-again", "toolu_old_2")
+    parked_at = datetime.now(UTC)
+    holder = await _link_mcp_card(user_id, "review-again", "toolu_new")
+    capture.reset_mock()
+
+    await track_review_answers(
+        user_id,
+        surface="chat",
+        payloads={"review-again": _payload("")},
+        approved={"review-again": False},
+        parked_at={"review-again": parked_at},
+    )
+
+    [answered] = sent(capture, "expert_task_answered")
+    assert (answered["task_id"], answered["decision"]) == (holder.id, "declined")
 
 
 async def test_a_grouped_answer_from_home_is_one_answer(user_id, capture):

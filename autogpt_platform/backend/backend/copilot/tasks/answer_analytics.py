@@ -10,10 +10,13 @@ another surface had already answered the same way (a stale tab, a retry of a
 stored answer, two answers racing) was counted where it was answered, and an
 answer that disagrees with a stored one raises before this runs. So a plain
 retry of an answer already stored sends nothing, and a card no task holds
-sends nothing. A request with no gate card (a graph's own review) reads
-nothing at all; nothing is read with no PostHog key, and no
-task is read for an account in no tasks group (``analytics_group``). Never
-raises; the tasks read is cut off after a second.
+sends nothing. A card that names no call (an MCP tool's) counts for the task
+Home and the email show it on, the one that linked it since it was parked
+(``expert_task_approvals.find_tasks_by_approvals``). A request with no gate
+card (a graph's own review) reads nothing at all; nothing is read with no
+PostHog key, and no task is read for an account in no tasks group
+(``analytics_group``). Never raises; the tasks read is cut off after a
+second.
 """
 
 import asyncio
@@ -26,7 +29,7 @@ from typing import Any
 from backend.copilot.tasks.approvals import card_of
 from backend.copilot.tasks.gating import TasksGroup
 from backend.data.db_accessors import expert_tasks_db
-from backend.data.expert_task_models import AnswerSurface, ExpertTask
+from backend.data.expert_task_models import AnsweredCard, AnswerSurface, ExpertTask
 from backend.util.task_analytics import (
     SURFACES,
     TaskAnswerSurface,
@@ -46,9 +49,11 @@ async def track_review_answers(
     surface: AnswerSurface | None,
     payloads: Mapping[str, Any],
     approved: Mapping[str, bool],
+    parked_at: Mapping[str, datetime] | None = None,
 ) -> None:
     """*payloads* are the answered cards' payloads by review id, *approved*
-    each card's answer."""
+    each card's answer, *parked_at* when each was parked, which tells a card
+    that names no call from an earlier park of its review id."""
     try:
         calls = {
             review_id: card.tool_call_id
@@ -60,10 +65,13 @@ async def track_review_answers(
         group = await analytics_group(user_id)
         if group is None:
             return
+        parked = parked_at or {}
+        cards = [
+            AnsweredCard(review_id=r, tool_call_id=c, parked_at=parked.get(r))
+            for r, c in calls.items()
+        ]
         async with asyncio.timeout(_TASKS_READ_TIMEOUT_S):
-            held = await expert_tasks_db().find_tasks_by_approvals(
-                user_id, list(calls.items())
-            )
+            held = await expert_tasks_db().find_tasks_by_approvals(user_id, cards)
         by_task: dict[str, tuple[ExpertTask, list[str]]] = {}
         for card in held:
             by_task.setdefault(card.task.id, (card.task, []))[1].append(card.review_id)

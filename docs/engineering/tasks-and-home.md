@@ -1020,10 +1020,16 @@ the Tasks section of `docs/engineering/tracking-plan.md`; names are in
   retry, two answers at once) was counted there, so the event never counts
   it twice or credits it to the wrong place
   (`process_all_reviews_for_execution` reports those cards in
-  `answered_elsewhere`). A question counts as answered when the person
-  writes back in its chat, or picks a choice on Home (level 1 logs either,
-  once). A pick on Home reaches the chat as the person's message, marked as
-  given on Home (`backend/copilot/tasks/signals.py::HOME_ANSWER_KEY`, set by
+  `answered_elsewhere`). A card that names no call (an MCP tool's, linked
+  under the chat's call id) counts for the task Home and the email show it
+  on: the one whose link, still waiting, was made first since the card was
+  parked (the review service passes when each card was parked;
+  `expert_task_links.approval_where` and `card_holder`), so a task that held
+  an earlier park of the same review id is not counted too. A question
+  counts as answered when the person writes back in its chat, or picks a
+  choice on Home (level 1 logs either, once). A pick on Home reaches the
+  chat as the person's message, marked as given on Home
+  (`backend/copilot/tasks/signals.py::HOME_ANSWER_KEY`, set by
   `POST /api/tasks/{id}/answer`), so level 1 logs it with `surface: home`
   and does not count it again as written in the chat. A next step taken up
   says where too.
