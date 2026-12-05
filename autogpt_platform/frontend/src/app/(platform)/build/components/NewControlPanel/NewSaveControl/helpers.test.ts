@@ -52,3 +52,71 @@ describe("graphsEquivalent", () => {
     ).toBe(true);
   });
 });
+
+describe("graphsEquivalent when node IDs are fresh", () => {
+  const placed = (id: string, x: number, input_default = {}) => ({
+    id,
+    block_id: "block",
+    input_default,
+    metadata: { position: { x, y: 0 } },
+  });
+  const wire = (source_id: string, sink_id: string) => ({
+    source_id,
+    source_name: "output",
+    sink_id,
+    sink_name: "input",
+  });
+  const stored = (nodes: ReturnType<typeof placed>[]): GraphModel => ({
+    ...saved,
+    nodes: nodes.map((node) => ({
+      ...node,
+      graph_id: "graph",
+      graph_version: 1,
+    })),
+    links: [wire("s1", "s2")],
+  });
+
+  it.each([
+    ["sort like the saved ones", "c1", "c2"],
+    ["sort the other way", "c2", "c1"],
+  ])(
+    "treats an unchanged graph as equivalent when its new IDs %s",
+    (_, a, b) => {
+      const canvas = {
+        ...current,
+        nodes: [placed(a, 0), placed(b, 100)],
+        links: [wire(a, b)],
+      };
+      expect(
+        graphsEquivalent(stored([placed("s1", 0), placed("s2", 100)]), canvas),
+      ).toBe(true);
+    },
+  );
+
+  it("matches nodes whose stored inputs come back with their keys reordered", () => {
+    const canvas = {
+      ...current,
+      nodes: [
+        placed("c1", 0, { b: "1", a: "2" }),
+        placed("c2", 100, { b: "2", a: "1" }),
+      ],
+      links: [wire("c1", "c2")],
+    };
+    const graph = stored([
+      placed("s1", 0, { a: "2", b: "1" }),
+      placed("s2", 100, { a: "1", b: "2" }),
+    ]);
+    expect(graphsEquivalent(graph, canvas)).toBe(true);
+  });
+
+  it("detects a reversed wire between nodes with fresh IDs", () => {
+    const canvas = {
+      ...current,
+      nodes: [placed("c1", 0), placed("c2", 100)],
+      links: [wire("c2", "c1")],
+    };
+    expect(
+      graphsEquivalent(stored([placed("s1", 0), placed("s2", 100)]), canvas),
+    ).toBe(false);
+  });
+});
