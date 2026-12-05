@@ -1198,10 +1198,11 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
     )
 
     expert_avatar_model: str = Field(
-        default="gpt-image-2-2026-04-21",
+        default="gpt-image-2.6-flare",
         description=(
             "OpenAI image-edit model for brand-constrained Expert avatar candidates; "
-            "the design system pins this dated snapshot"
+            "it must support image edits with several reference images and "
+            "opaque PNG output"
         ),
     )
 
