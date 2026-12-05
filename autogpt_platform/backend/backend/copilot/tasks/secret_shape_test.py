@@ -208,6 +208,15 @@ def test_a_card_split_by_any_one_separator_is_withheld(split_by):
         ("passcode for the alarm: 4821", "4821"),
         ("the pass code for the gate is 4821", "4821"),
         ("the OTP for the bank is 4821", "4821"),
+        # A plain word given for a password; a key in the forms it is sent.
+        ("the password is sunshine", "sunshine"),
+        ("Password: sunshine", "sunshine"),
+        ("pass: Tr0ub4dor&3", "Tr0ub4dor"),
+        ("Authorization: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
+        ("Bearer abc123def456ghi789", "abc123def456ghi789"),
+        ("api key: 9f8e7d6c5b4a3f2e", "9f8e7d6c5b4a3f2e"),
+        ("hook https://hooks.example.com/T0A1B2/Zx9Yw8Vu7Ts6Rq5Po4Nm3", "Zx9Yw8Vu"),
+        ("PIN: 123456789", "123456789"),
     ],
 )
 def test_a_value_given_for_a_secret_s_name_is_withheld_however_phrased(said, value):
@@ -253,6 +262,24 @@ def test_a_value_given_for_a_secret_s_name_is_withheld_however_phrased(said, val
         "update password 2026-12-08 deploy",
         "Your boarding pass ABC12345 is attached",
         "pass 2026-12-08 to finance",
+        # Prose a review of the docs found withheld: a word after "basic" or
+        # "bearer", a link or a file name, a plain word after a key's name or
+        # "pass", a PIN or a CVC said to be something, a password's state.
+        "## Basic Structure",
+        "Use the basic features first",
+        "All routes require bearer authentication",
+        "See https://github.com/Significant-Gravitas/AutoGPT/pull/13359 for it",
+        "Join https://discord.com/channels/1092243196446249134/1095817829405704305",
+        "It writes 2010_nobel_prize_winners.txt",
+        "Read block-integrations/dataforb2b/enrich.md first",
+        "* [Improved credential matching](https://example.com/pull/11908) so",
+        "Search sits behind the Firecrawl API key: people and company search",
+        "Token: rotated weekly by the platform team",
+        "Lint excluding the type pass: passed",
+        "Keep the card number and CVC is acceptable here",
+        "Error output pin is already defined on the block",
+        "The password is already set in the vault",
+        "The password is updated in the vault",
     ],
 )
 def test_ordinary_prose_goes_in_whole(said):

@@ -7,20 +7,25 @@ a short code given for a card's or a lock's name (a CVC, a PIN, a security
 code), a private key, and any long run of letters and digits that reads as
 random. A name may be followed by a word for what the value is ("number",
 "code", "no.", "#") and by what it is for ("for the wifi", "on the back").
-":" or "=" gives any value; "is" gives a plain word only for a password, a
-PIN or a card's code, and never one that says how it is ("the password is
-incorrect"); a word, an arrow or a dash ("is", "was", "'s", "->", " - ")
-otherwise gives one only when it is no plain word, since a note says these
-of a secret too ("API key - rotate it monthly", "the credential is
-invalid"). "pass" alone is a boarding pass or a pass to someone as often as
-a password, so a value right after it, with nothing giving it, is none. A
+
+Ordinary text goes in whole, so a value is only what a note never says of
+a secret. Only a password may be a plain word: ":" or "=" gives any value
+for it, and "is" one that says no state of it ("the password is
+incorrect", "is already set"). A key, a token, a credential, a PIN or a
+card's code is never a plain word, nor is a value right after "pass" alone
+(a boarding pass, a pass to someone, "type pass: passed"), so for these a
+word, a mark, an arrow or a dash gives only a value with a digit, a symbol
+or a capital inside ("API key - rotate it monthly", "the credential is
+invalid", "the output pin is already defined" go in). "basic" or "bearer"
+before a plain word is prose ("basic features"), and a run of letters and
+digits reads as random only when a long piece of it, between underscores
+or a link's slashes, holds both (a file name or a link's path is words). A
 short code may be spaced out, quoted or in brackets; a code whose name
 names other numbers too (an OTP, an auth, door or access code) is four to
 eight digits that are no year right after its name, or any after "is" or
 ":", never on the next line. The packet also checks its lines joined, for
 a secret split across them; a line that starts with a bullet starts a new
 item, and is a value only after a line that ends giving one ("Password:").
-Missing a secret costs more than withholding a line, so the test errs wide.
 A payment card number is not a line's secret here: ``card_number.py``
 withholds the number itself, where it stands.
 """
@@ -42,11 +47,14 @@ _KNOWN_KEY = re.compile(
     r"|\bSG\.[\w-]{16,}\.[\w-]{16,}"
 )
 # A value given for a secret's name, by the rules below, or right after the
-# name when it holds a digit. "pass" alone is a boarding pass or a pass to
-# someone as often as a password, so only ":", "=" or a value that is no
-# plain word gives one for it. A key, a token or a credential is never a
-# plain word, so "is" gives one for it only when it looks like one ("the
-# credential is invalid" is a note).
+# name when it holds a digit. Only a password may be a plain word: ":" or
+# "=" gives any value for it, and "is" one that says no state of it ("the
+# password is sunshine", not "the password is already set"). A key, a
+# token, a credential, a PIN or a card's code is never a plain word, and
+# "pass" alone is a boarding pass or a pass to someone as often as a
+# password, so for these only a value that is no plain word is given ("the
+# credential is invalid", "API key: people and company search", "type pass:
+# passed" and "the output pin is already defined" are prose).
 _PASSWORD = r"pass[\s_-]?(?:word|code|phrase)|passwd|pwd|pw"
 _KEY = (
     r"api[\s_-]?key|(?:auth|access|refresh|bearer)?[\s_-]?token|secret|"
@@ -74,32 +82,57 @@ _SOFTLY = (
 )
 _QUOTE = "[\"'\u2018\u201c]?"
 _VALUE = rf"\s*{_QUOTE}[^\s\"'\u2019\u201d]{{6,}}"
-# What a password is said to be in a note, never what it is.
+# What a password is said to be in a note, never what it is: a state, a word
+# that ends as an adverb or a participle does ("usually", "updated",
+# "expiring"), or a word prose puts there ("already set").
 _STATE = (
-    r"\s+(?:not|(?:in)?valid|(?:in)?correct|wrong|missing|expired|required|"
-    r"needed|optional|changed|reset|saved|stored|hidden|encrypted|protected|"
-    r"blank|empty|weak|strong|printed|attached|below|above|included)\b"
+    r"\s+(?:not|(?:in)?valid|(?:in)?correct|wrong|missing|required|needed|"
+    r"optional|reset|hidden|blank|empty|weak|strong|attached|below|above|"
+    r"unknown|(?:in)?secure|already|always|another|something|somewhere|"
+    r"available|between|(?:long|short|strong|weak)er|visible|written|broken|"
+    r"chosen|given|taken|stolen|shown|forgotten|temporary|different|"
+    r"[a-z]+(?:ed|ly|ing))\b"
 )
 # A value that is no plain word: a digit, a symbol, or a capital after a small
-# letter.
+# letter; never a link, which the random-run test reads on its own.
 _SECRET_VALUE = (
-    rf"\s*{_QUOTE}(?=[^\s\"']*(?:\d|(?-i:[a-z][A-Z])|[#$%&*+=@^~|\\<>{{}}\[\]_]"
+    rf"\s*{_QUOTE}(?![^\s\"']*://)"
+    rf"(?=[^\s\"']*(?:\d|(?-i:[a-z][A-Z])|[#$%&*+=@^~|\\<>{{}}\[\]_]"
     rf"|[!?](?=[^\s\"'])))[^\s\"'\u2019\u201d]{{6,}}"
 )
 # A date is no password ("update password 2026-12-08").
 _DATE = r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}\b"
 _NAMED_VALUE = re.compile(
-    rf"\b{_NAME}\b{_FILLER}{_FOR}{_FIRMLY}{_VALUE}"
-    rf"|\b(?:{_PASSWORD}|{_CARD_CODE})\s*\bis\b(?!{_STATE}){_VALUE}"
-    rf"|\b{_NAME}\b{_FILLER}{_FOR}{_SOFTLY}{_SECRET_VALUE}"
-    rf"|\b{_NAMED}{_FILLER}\s+(?!{_DATE})(?=[^\s\"']*\d)[^\s\"']{{8,}}",
+    rf"\b(?:{_PASSWORD})\b{_FILLER}{_FOR}{_FIRMLY}{_VALUE}"
+    rf"|\b(?:{_PASSWORD})\s*\bis\b(?!{_STATE}){_VALUE}"
+    rf"|\b{_NAME}\b{_FILLER}{_FOR}(?:{_FIRMLY}|{_SOFTLY}){_SECRET_VALUE}"
+    rf"|\b{_NAMED}{_FILLER}\s+(?!{_DATE}|[^\s\"']*://)(?=[^\s\"']*\d)[^\s\"']{{8,}}",
     re.IGNORECASE,
 )
 # A long run of ASCII letters and digits with no space, both in it, as a key,
 # a token or a hash is written (a UUID's hyphens break it into short runs).
+# A piece of it between underscores, or between slashes in a link or a path
+# with no capitals, must be long and hold both too: a file name
+# ("2010_nobel_prize_winners") or a path ("AutoGPT/pull/13359",
+# "integrations/dataforb2b/enrich") is words. A key's slashes split it only
+# in a link.
 _RANDOM_RUN = re.compile(
     r"(?<![A-Za-z0-9_+/=])(?=[A-Za-z0-9_+/=]*[0-9])(?=[A-Za-z0-9_+/=]*[A-Za-z])"
     r"[A-Za-z0-9_+/=]{24,}"
+)
+_RANDOM_PIECE = re.compile(
+    r"(?<![A-Za-z0-9+/=])(?=[A-Za-z0-9+/=]*[0-9])(?=[A-Za-z0-9+/=]*[A-Za-z])"
+    r"[A-Za-z0-9+/=]{16,}"
+)
+_RANDOM_PIECE_OF_A_PATH = re.compile(
+    r"(?<![A-Za-z0-9+=])(?=[A-Za-z0-9+=]*[0-9])(?=[A-Za-z0-9+=]*[A-Za-z])"
+    r"[A-Za-z0-9+=]{16,}"
+)
+# "basic" or "bearer" before a plain word ("basic features", "bearer
+# authentication"), which the Sentry scrubber's test reads as a credential
+# sent with its scheme.
+_SCHEME_IN_PROSE = re.compile(
+    r"\b(?i:basic|bearer)(?=\s+(?:[A-Z]?[a-z]{1,15}|[A-Z]{1,15})\b(?![-._~+/=\d]))"
 )
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
 # A card's security code, a PIN or a one-time, sign-in or door code, given
@@ -189,12 +222,24 @@ def holds_private_key(text: str) -> bool:
 
 def _holds_secret(text: str, short_code: re.Pattern[str]) -> bool:
     return bool(
-        has_secret_shape(text)
+        has_secret_shape(_SCHEME_IN_PROSE.sub("", text))
         or _KNOWN_KEY.search(text)
         or _NAMED_VALUE.search(text)
-        or _RANDOM_RUN.search(text)
+        or any(_is_random(text, run) for run in _RANDOM_RUN.finditer(text))
         or short_code.search(text)
     )
+
+
+def _is_random(text: str, run: re.Match[str]) -> bool:
+    """Whether *run* reads as random: a long piece of it holds letters and
+    digits both."""
+    start = text.rfind("://", 0, run.start())
+    in_link = start >= 0 and not any(
+        char.isspace() for char in text[start : run.start()]
+    )
+    is_path = in_link or run[0] == run[0].lower()
+    piece = _RANDOM_PIECE_OF_A_PATH if is_path else _RANDOM_PIECE
+    return piece.search(run[0]) is not None
 
 
 def _items(lines: list[str]) -> list[list[str]]:
