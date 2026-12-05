@@ -229,11 +229,18 @@ steps before the one in progress are counted apart ("2 earlier steps not
 done"), never as steps after it. Tool arguments and outputs, file contents
 and code blocks never go in, nor do control characters or halves of a
 broken character pair. A line shaped like a secret is replaced by
-`[withheld]`, and a message holding a private key is withheld whole. The
-test (`secret_shape.py`) is stricter than the Sentry scrubber's, which it
-starts from: known key prefixes, a value given for a secret's name, and any
-long run of letters and digits. Task titles sent to Jev's which-task
-question are cleaned the same way.
+`[withheld]`, and a message holding a private key, or a secret split across
+its lines, is withheld whole. The test (`secret_shape.py`) is stricter than
+the Sentry scrubber's, which it starts from: known key prefixes, a value
+given for a secret's name in any common phrasing ("PIN number: 1234", "CVV
+is: 123", "password - ..."), and any long run of letters and digits. A
+payment card number is replaced by `[withheld]` where it stands and the
+rest of the message goes in (`card_number.py`): a card number is one
+unbroken run of 13 to 19 digits, or groups in a layout card brands print
+(4-4-4-4, 4-4-4-4-3, 4-6-5, 4-6-4 and the like) split all the way through
+by one kind of separator, that passes the Luhn check. Only a whole run is
+tested, so a list of dates, prices, times or phone numbers goes in as it is.
+Task titles sent to Jev's which-task question are cleaned the same way.
 
 Its settings, all in the chat config: `CHAT_TASK_KEEPER_PACKET_MAX_BYTES`
 (default 12,000 bytes, at most 24,000), `CHAT_TASK_KEEPER_STEP_WINDOW` (6
