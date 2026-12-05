@@ -1,8 +1,8 @@
-"""Otto runs a workflow, a preset or a marketplace listing of the user's own, and
-sets up a trigger on a workflow, only from a chat in the organization it belongs
-to, and bills that organization: the real run_agent and trigger tools against
-workflows, library entries and presets in Postgres. Only the executor's queue is
-stubbed."""
+"""Otto runs a workflow or a preset of the user's own, and sets up a trigger on a
+workflow, only from a chat in the organization it belongs to, and bills that
+organization; a marketplace listing runs from any of them, the user's own
+included: the real run_agent and trigger tools against workflows, library entries
+and presets in Postgres. Only the executor's queue is stubbed."""
 
 import uuid
 from collections.abc import AsyncIterator
@@ -186,7 +186,7 @@ def queue(mocker) -> AsyncMock:
         ("preset", "personal", True),
         ("preset", "work", False),
         ("own marketplace listing", "personal", True),
-        ("own marketplace listing", "work", False),
+        ("own marketplace listing", "work", True),
         ("someone else's marketplace listing", "work", True),
         ("preset on a marketplace workflow", "personal", True),
         ("preset on a marketplace workflow", "work", False),
@@ -195,7 +195,7 @@ def queue(mocker) -> AsyncMock:
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
-async def test_otto_runs_a_workflow_only_from_its_organization(
+async def test_otto_runs_a_workflow_only_from_its_organization_or_the_marketplace(
     world: World, queue: AsyncMock, call: str, chat_org: str, runs: bool
 ):
     session = make_session(user_id=world.user)
@@ -225,7 +225,6 @@ async def test_otto_runs_a_workflow_only_from_its_organization(
         "library agent",
         "graph id",
         "preset",
-        "own marketplace listing",
         "preset on a marketplace workflow",
         "untagged preset",
     ],

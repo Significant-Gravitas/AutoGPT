@@ -1642,10 +1642,9 @@ async def _agent_graph(
             raise InAnotherOrganizationError()
         return graph, library_agent
     username, agent_name = params.username_agent_slug.split("/", 1)
+    # Only an approved listing resolves by slug, and a listing is public: the
+    # caller's own workflow runs from here too, whichever org it belongs to.
     graph, _ = await fetch_graph_from_store_slug(username, agent_name)
-    # A listing is public, but the user's own workflow runs only in its org.
-    if own_workflow_outside_tenant(graph, user_id, org_id):
-        raise InAnotherOrganizationError()
     return graph, None
 
 
