@@ -28,7 +28,7 @@ export function RunLessOftenDialog({ scheduleKey, isOpen, setIsOpen }: Props) {
   return (
     <Dialog
       controlled={{ isOpen, set: setIsOpen }}
-      styling={{ maxWidth: "28rem" }}
+      size="sm"
       title={
         dialog.cadence
           ? `Run “${dialog.cadence.title}” less often`

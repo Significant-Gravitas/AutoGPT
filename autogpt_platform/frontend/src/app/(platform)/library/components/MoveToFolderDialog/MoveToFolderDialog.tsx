@@ -86,7 +86,7 @@ export function MoveToFolderDialog({
   return (
     <Dialog
       controlled={{ isOpen, set: setIsOpen }}
-      styling={{ maxWidth: "28rem" }}
+      size="sm"
       title="Move to folder"
       onClose={() => {
         setSearch("");

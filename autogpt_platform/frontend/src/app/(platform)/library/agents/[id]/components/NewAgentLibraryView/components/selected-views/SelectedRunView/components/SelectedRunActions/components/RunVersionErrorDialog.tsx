@@ -30,7 +30,7 @@ export function RunVersionErrorDialog({
     <Dialog
       title={RERUN_FORM_TITLE}
       controlled={{ isOpen: true, set: onOpenChange }}
-      styling={{ maxWidth: "600px" }}
+      size="xl"
     >
       <Dialog.Content>
         <div className="flex flex-col gap-4">

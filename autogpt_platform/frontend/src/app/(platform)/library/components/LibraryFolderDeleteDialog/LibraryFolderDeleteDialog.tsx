@@ -64,7 +64,7 @@ export function LibraryFolderDeleteDialog({
         isOpen,
         set: setIsOpen,
       }}
-      styling={{ maxWidth: "32rem" }}
+      size="lg"
       title="Delete folder"
     >
       <Dialog.Content>

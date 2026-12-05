@@ -86,7 +86,7 @@ export function TriggerActionsDropdown({ agent, trigger, onDeleted }: Props) {
           isOpen: showDeleteDialog,
           set: setShowDeleteDialog,
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete trigger"
       >
         <Dialog.Content>

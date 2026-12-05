@@ -55,7 +55,7 @@ export function TopUpDialog({
           "Add automation credits"
         )
       }
-      styling={{ maxWidth: "28rem" }}
+      size="sm"
       controlled={{ isOpen, set: handleOpenChange }}
     >
       <Dialog.Content>

@@ -32,7 +32,7 @@ export default function LibraryImportDialog({ isOpen, onOpenChange }: Props) {
   return (
     <Dialog
       title="Import"
-      styling={{ maxWidth: "32rem" }}
+      size="lg"
       controlled={{
         isOpen,
         set: onOpenChange,

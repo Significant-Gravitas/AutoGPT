@@ -236,7 +236,8 @@ export function RunAgentModal({
         title={title}
         variant={dialogVariant}
         controlled={{ isOpen, set: handleSetOpen }}
-        styling={{ maxWidth: "600px", maxHeight: "90vh" }}
+        size="xl"
+        styling={{ maxHeight: "90vh" }}
       >
         {triggerSlot ? <Dialog.Trigger>{triggerSlot}</Dialog.Trigger> : null}
         <Dialog.Content>

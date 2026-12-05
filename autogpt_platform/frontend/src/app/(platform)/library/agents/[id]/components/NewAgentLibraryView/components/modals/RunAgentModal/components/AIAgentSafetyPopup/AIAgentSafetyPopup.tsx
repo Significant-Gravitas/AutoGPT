@@ -28,7 +28,7 @@ export function AIAgentSafetyPopup({ agent, onAcknowledge, isOpen }: Props) {
     <Dialog
       title="Safety Checks"
       controlled={{ isOpen, set: () => {} }}
-      styling={{ maxWidth: "480px" }}
+      size="md"
     >
       <Dialog.Content>
         <div className="flex flex-col items-center p-6 text-center">

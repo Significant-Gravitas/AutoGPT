@@ -6,7 +6,12 @@ import { Drawer } from "vaul";
 import { BaseContent } from "./components/BaseContent";
 import { BaseFooter } from "./components/BaseFooter";
 import { BaseTrigger } from "./components/BaseTrigger";
-import { DialogCtx, DialogVariant, useDialogCtx } from "./useDialogCtx";
+import {
+  DialogCtx,
+  DialogSize,
+  DialogVariant,
+  useDialogCtx,
+} from "./useDialogCtx";
 import { useDialogInternal } from "./useDialogInternal";
 
 interface Props extends PropsWithChildren {
@@ -14,6 +19,10 @@ interface Props extends PropsWithChildren {
   /** `compact` is the dense neutral style: smaller radius, tighter padding,
    *  sans title. */
   variant?: DialogVariant;
+  /** The modal's max-width above lg: `sm` 28rem, `md` 30rem, `lg` 32rem,
+   *  `xl` 37.5rem, `2xl` 40rem. Without it, 60vw. Set width with this, never
+   *  `styling` or `className`. */
+  size?: DialogSize;
   styling?: CSSProperties;
   className?: string;
 
@@ -33,6 +42,7 @@ function Dialog({
   children,
   title,
   variant = "default",
+  size,
   styling,
   className,
 
@@ -47,6 +57,7 @@ function Dialog({
       value={{
         title: title || "",
         variant,
+        size,
         styling,
         className,
 

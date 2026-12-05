@@ -32,7 +32,7 @@ export function DeleteAPIKeyDialog({
   return (
     <Dialog
       title={isBatch ? `Revoke ${keyIds.length} API keys?` : "Revoke API key?"}
-      styling={{ maxWidth: "28rem" }}
+      size="sm"
       controlled={{
         isOpen: open,
         set: (next) => {

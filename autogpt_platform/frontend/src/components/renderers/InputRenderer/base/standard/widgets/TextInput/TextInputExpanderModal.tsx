@@ -75,7 +75,8 @@ export const InputExpanderModal: FC<InputExpanderModalProps> = ({
         },
       }}
       onClose={onClose}
-      styling={{ maxWidth: "600px", minWidth: "600px" }}
+      size="xl"
+      styling={{ minWidth: "600px" }}
     >
       <Dialog.Content>
         <div className="flex flex-col gap-4 px-1">

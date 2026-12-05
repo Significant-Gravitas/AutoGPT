@@ -20,7 +20,8 @@ export function DeleteChatDialog({
   return (
     <Dialog
       title="Delete chat"
-      styling={{ maxWidth: "30rem", minWidth: "auto" }}
+      size="md"
+      styling={{ minWidth: "auto" }}
       controlled={{
         isOpen: !!session,
         set: async (open) => {
