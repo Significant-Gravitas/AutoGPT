@@ -513,3 +513,20 @@ def test_a_16_bit_png_keeps_its_contrast():
     dark, light = sent.getpixel((10, 50)), sent.getpixel((90, 50))
     assert isinstance(dark, int) and isinstance(light, int)
     assert dark < 20 and light > 140
+
+
+def test_a_png_over_the_pixel_budget_is_refused_before_decoding(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from PIL import PngImagePlugin
+
+    monkeypatch.setattr(attachments, "MAX_DECODE_PIXELS", 1_000_000)
+    raw = image_bytes((2500, 500))
+
+    def no_decoding(*_: object) -> None:
+        raise AssertionError("decoded the pixels")
+
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "load", no_decoding)
+
+    with pytest.raises(ValueError, match="scale it down"):
+        to_attachment(raw, "huge.png")

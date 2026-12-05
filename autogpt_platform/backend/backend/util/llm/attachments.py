@@ -340,8 +340,12 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
                 raise FileRejected(UNSUPPORTED_FILE_MESSAGE.format(name=name))
             animated = bool(getattr(image, "is_animated", False))
             # A photo turned by its EXIF tag is turned in its pixels instead:
-            # not every provider reads the tag.
-            turned = image.getexif().get(_EXIF_ORIENTATION, 1) != 1
+            # not every provider reads the tag. Only a JPEG's tag is read
+            # here: reading a PNG's decodes all its pixels first.
+            turned = (
+                image.format in ("JPEG", "MPO")
+                and image.getexif().get(_EXIF_ORIENTATION, 1) != 1
+            )
             if (
                 not animated
                 and not turned

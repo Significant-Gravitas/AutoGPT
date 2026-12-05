@@ -377,19 +377,25 @@ def estimate_token_count(
 
 def estimate_file_tokens(messages: list[dict], *, model: str = "gpt-4o") -> int:
     """The part of ``estimate_token_count`` that is images and PDFs, which
-    compaction can't shorten."""
-    raw = sum(
-        (
-            _IMAGE_TOKEN_ESTIMATE
-            if item.get("type") in _IMAGE_PART_TYPES
-            else _pdf_part_tokens(item)
-        )
-        for message in messages
-        if isinstance(message.get("content"), list)
-        for item in message["content"]
-        if isinstance(item, dict) and item.get("type") in _FILE_PART_TYPES
-    )
+    compaction can't shorten, in tool results too."""
+    raw = sum(_file_tokens(message.get("content")) for message in messages)
     return int(raw * _token_estimate_factor(model))
+
+
+def _file_tokens(content: Any) -> int:
+    if not isinstance(content, list):
+        return 0
+    tokens = 0
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") in _IMAGE_PART_TYPES:
+            tokens += _IMAGE_TOKEN_ESTIMATE
+        elif item.get("type") in _PDF_PART_TYPES:
+            tokens += _pdf_part_tokens(item)
+        elif item.get("type") == "tool_result":
+            tokens += _file_tokens(item.get("content"))
+    return tokens
 
 
 def estimate_token_count_str(

@@ -63,7 +63,11 @@ from backend.util.llm.attachments import (
 # dream pass, copilot chat) references one canonical type. Re-export
 # them here so existing ``from backend.blocks.llm import
 # ToolContentBlock`` imports keep working.
-from backend.util.llm.conversions import ToolCall, ToolContentBlock
+from backend.util.llm.conversions import (
+    ToolCall,
+    ToolContentBlock,
+    sanitize_messages_for_utf8,
+)
 from backend.util.llm.http_attempts import HttpAttemptLog, current_http_attempts
 from backend.util.llm.prompt_refusal import PromptRefusedError, is_prompt_refused
 from backend.util.llm.provider_billing import (
@@ -589,16 +593,7 @@ async def _llm_call(
 
     # Sanitize unpaired surrogates in message content to prevent
     # UnicodeEncodeError when httpx encodes the JSON request body.
-    for msg in prompt:
-        content = msg.get("content")
-        if isinstance(content, str):
-            try:
-                content.encode("utf-8")
-            except UnicodeEncodeError:
-                logger.warning("Sanitized unpaired surrogates in LLM prompt content")
-                msg["content"] = content.encode("utf-8", errors="surrogatepass").decode(
-                    "utf-8", errors="replace"
-                )
+    sanitize_messages_for_utf8(prompt)
 
     # Calculate available tokens based on context window and input length
     estimated_input_tokens = (
@@ -863,7 +858,14 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
     ) -> BlockOutput:
         if logger.logger.isEnabledFor(logging.DEBUG):
             # The files' data stays out of the log.
-            shown = input_data.model_copy(update={"files": []})
+            shown = input_data.model_copy(
+                update={
+                    "files": [],
+                    "conversation_history": without_file_data(
+                        [p for p in input_data.conversation_history or [] if p]
+                    ),
+                }
+            )
             logger.debug(f"Calling LLM with input data: {shown}")
         # A page count a history part carries was not counted here: drop it.
         prompt = without_estimate_keys(

@@ -1405,3 +1405,15 @@ class TestFileParts:
 
         assert question not in dropped.messages
         assert question in kept.messages
+
+    def test_files_inside_tool_results_count_as_files(self):
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t", "content": [self.IMAGE]}
+                ],
+            }
+        ]
+
+        assert estimate_file_tokens(messages) == 4096
