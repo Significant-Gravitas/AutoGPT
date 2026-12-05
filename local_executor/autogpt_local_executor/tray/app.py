@@ -526,22 +526,35 @@ class Tray:
         self._popen = popen
         self._remove_service = remove_service
         self._service_arguments = service_arguments
-        # What the autostart service for this program's address starts the
-        # shim with, as last read (_the_service_is_for_this_address).
-        self._service_started_with: list[str] | None = None
+        # Which of commands and computer use the autostart service for this
+        # program's address runs without, as its command was last read
+        # (_the_service_is_for_this_address): None with no such service.
+        self._service_runs_without: frozenset[str] | None = None
+        # The switches such a service holds off for as long as it is there:
+        # the menu greys them, as it does what the computer's settings turn
+        # off, since the service says it again at every start.
+        self._held_by_service: set[Action] = set()
+        # Whether what the switches are was not written down the last time
+        # that was tried (_keep): tried again before a service is removed,
+        # and when the program ends.
+        self._unsaved = False
         self._clock = clock
         # The program's own settings, kept beside the daemon's state:
-        # computer use and commands are on unless a person turned one off
-        # in the menu, and the daemon is started without the ones that are
-        # off (_daemon_command). Settings that are there and can't be read
-        # may hold such a choice: both are off then, and the person is
-        # told (_start).
+        # computer use and commands are on unless one is held off here,
+        # and the daemon is started without the ones that are
+        # (_daemon_command). Held off is what a person turned off in the
+        # menu, what a service this program took the place of ran without,
+        # and both where settings that are there can't be read, since they
+        # may hold such a choice (the person is told: _start). Nothing
+        # turns one of these back on but a person choosing it in the menu.
         saved = _saved(where)
         self._settings_not_read = saved is None
         self._on = {action: _kept_on(saved, name) for action, (name, *_rest) in _SWITCHES.items()}
         # What the settings the daemon reads for itself (a config file, the
-        # environment) say of each, on or off: the menu then can't change
-        # it, and the daemon is left to read them.
+        # environment) say of each, on or off. Off there is off, and the
+        # menu can't change it. On there is what a computer has anyway: it
+        # keeps the menu from turning one off, and takes nothing back that
+        # is held off here.
         self._fixed = {Action.COMPUTER_USE: computer_use_fixed, Action.COMMANDS: commands_fixed}
         # Signed out from the menu: the daemon's last word predates that.
         self._signed_out = False
@@ -558,29 +571,43 @@ class Tray:
         self.keeper = Keeper(self._daemon_command, where, logs, popen=popen, shell=shell)
 
     def _daemon_command(self) -> list[str]:
-        """`start`, without what a person turned off in the menu. Nothing
-        is said of one the computer's own settings fix: the daemon reads
-        those, and an option here would overrule them."""
+        """`start`, without each switch that is held off here, whatever
+        the computer's own settings say of it. The option that turns one
+        off outranks a config file or a variable that turns it on, for the
+        daemon as for any `start`: so what is held off is off. Nothing is
+        said of a switch that is not held off: the daemon reads the
+        settings, which may turn it off themselves."""
         off = [
-            option
-            for action, (_name, option, *_rest) in _SWITCHES.items()
-            if not self._on[action] and self._fixed[action] is None
+            option for action, (_name, option, *_rest) in _SWITCHES.items() if not self._on[action]
         ]
         return supervise.daemon_command([*self._arguments, "start", *off])
+
+    def _fixed_for(self, action: Action) -> bool | None:
+        """What the menu takes as fixed for a switch: off where a service
+        that is still there holds it off, else what the computer's own
+        settings say of it."""
+        return False if action in self._held_by_service else self._fixed[action]
+
+    def _in_the_menu(self, action: Action) -> bool:
+        """Whether choosing the switch's entry changes anything: not where
+        something fixes it off, and not where the computer's settings turn
+        it on and it is on. Where they turn it on and it is held off here,
+        the entry is what turns it on."""
+        fixed = self._fixed_for(action)
+        return fixed is None or (fixed is True and not self._on[action])
 
     def _allowed(self) -> model.Allowed:
         """What the daemon this program starts lets AutoGPT do, for the
         first start's dialog."""
 
         def on(action: Action) -> bool:
-            fixed = self._fixed[action]
-            return self._on[action] if fixed is None else fixed
+            return self._on[action] and self._fixed_for(action) is not False
 
         return model.Allowed(
             computer_use=on(Action.COMPUTER_USE),
             commands=on(Action.COMMANDS),
-            computer_use_in_menu=self._fixed[Action.COMPUTER_USE] is None,
-            commands_in_menu=self._fixed[Action.COMMANDS] is None,
+            computer_use_in_menu=self._in_the_menu(Action.COMPUTER_USE),
+            commands_in_menu=self._in_the_menu(Action.COMMANDS),
         )
 
     def begin(self) -> None:
@@ -690,19 +717,20 @@ class Tray:
         is taken away: a service that is there stays what starts the
         connection at login, and this program shows its daemon."""
         ours = self._the_service_is_for_this_address()
+        self._held_by_service = set()
         kept = True
-        if ours and self._service_started_with is not None:
+        if ours and self._service_runs_without is not None:
             # Before anything else, and whatever comes of taking its
             # place: this program's daemon is for the same connection.
-            kept = self._keep_off_what_the_service_had_off(self._service_started_with)
+            kept = self._keep_off_what_the_service_runs_without(self._service_runs_without)
         cant = self.shell.why_not_at_login()
         if cant is not None:
             logger.warning("Any autostart service is left in place: %s", cant)
             return cant if at_login else None
         if not kept:
-            # What the service ran without is off for this run, and could
-            # not be written down for the next. The service stays, then:
-            # it is found again at the next start, and says it again.
+            # What the service runs without is off for this run, and is
+            # not written down for the next. The service stays, then: it
+            # is found again at the next start, and says it again.
             # Removed, it would have left nothing to say so.
             logger.warning("The autostart service is left in place: its settings were not kept")
             return self._set_start_at_login(True) if at_login else None
@@ -723,6 +751,7 @@ class Tray:
             logger.info("Took the place of the autostart service: %s", done.service.said)
         if done is not None and done.may_still_run:
             logger.warning("The autostart service may still run: %s", done.service.problem)
+        self._let_go_of_what_a_service_that_is_gone_held()
         if at_login or (done is not None and done.service.found):
             return self._set_start_at_login(True)
         return None
@@ -732,8 +761,14 @@ class Tray:
         AutoGPT this program is for. Also true where there is no service:
         nothing of another address is there to leave alone. False where its
         command can't be read, or names an address that can't be worked
-        out: what can't be told to be this program's own stays."""
-        self._service_started_with = None
+        out: what can't be told to be this program's own stays.
+
+        What such a service runs without is read in the same reading of
+        its command, and kept for the caller (_service_runs_without). A
+        second reading could fail where the first did not, and a service
+        whose address was known and whose settings were not would have
+        been taken for one that turns nothing off."""
+        self._service_runs_without = None
         try:
             arguments = self._service_arguments()
         except (OSError, ValueError) as exc:
@@ -741,54 +776,85 @@ class Tray:
             return False
         if arguments is None:
             return True
-        theirs = where_of(arguments)
-        if theirs != self.where:
+        read = read_command(arguments)
+        if read is None or read[0] != self.where:
             logger.info(
                 "The autostart service is for another AutoGPT address, and is left in place"
-                if theirs is not None
+                if read is not None
                 else "The autostart service's address could not be worked out; it is left in place"
             )
             return False
-        self._service_started_with = list(arguments)
+        self._service_runs_without = read[1]
         return True
 
-    def _keep_off_what_the_service_had_off(self, arguments: Sequence[str]) -> bool:
+    def _keep_off_what_the_service_runs_without(self, without: frozenset[str]) -> bool:
         """A service set up for this address without commands or without
         computer use (`install --disable-shell`, or `install` in a shell
-        that turned one off) ran without it. This program's daemon is for
+        that turned one off) runs without it. This program's daemon is for
         the same connection, and takes that service's place: it runs
         without it too, or a person who turned commands off for their
         service would have them back on by starting the app.
 
-        The switch goes off as if it had been chosen in the menu, and is
-        theirs to turn on again there. Whether or not the service could be
-        removed: one that stays is found again at the next start, and has
-        its say again. Not a switch the computer's own settings fix, which
-        the daemon reads for itself whatever this program keeps.
+        Each such switch is held off here from now on, whatever the
+        computer's own settings say of it: the service's option outranked
+        a config file that turns commands on, and so does this program's
+        (_daemon_command). While the service is there the menu greys the
+        switch, since the service says it again at every start. Once it
+        is gone the switch is the person's to turn on in the menu.
 
-        False where a switch went off and could not be written down: it is
-        off for this run alone, and the service is then not removed."""
-        off = started_without(arguments)
-        carried = [
+        Whether all of it is written down, which is what the service may
+        be removed on: read back from the file, and written where the
+        file doesn't say it, so that a write that failed at an earlier
+        try is made again and never taken for done."""
+        held = [
             action
             for action, (_name, _option, _entry, setting) in _SWITCHES.items()
-            if setting in off and self._on[action] and self._fixed[action] is None
+            if setting in without
         ]
-        if not carried:
-            return True
-        for action in carried:
+        newly = [action for action in held if self._on[action]]
+        for action in newly:
             self._on[action] = False
             logger.info(
-                "The autostart service ran without %s, and so does this program",
+                "The autostart service runs without %s, and so does this program",
                 _SWITCHES[action][2].lower(),
             )
-        kept = self._keep() is None
-        if self.keeper.keeping:
+        self._held_by_service = set(held)
+        kept = self._written_down_as_off(held)
+        if newly and self.keeper.keeping:
             # Asked for from the menu (Start at login), with a daemon of
             # this program's own running already: it is started again.
             self.keeper.stop()
             self.keeper.start()
         return kept
+
+    def _written_down_as_off(self, actions: Sequence[Action]) -> bool:
+        """Whether the program's settings file says off for each of
+        `actions`, written now where it didn't."""
+
+        def says_so() -> bool:
+            saved = _saved(self.where)
+            return saved is not None and all(
+                saved.get(_SWITCHES[action][0]) is False for action in actions
+            )
+
+        if not actions or says_so():
+            return True
+        return self._keep() is None and says_so()
+
+    def _let_go_of_what_a_service_that_is_gone_held(self) -> None:
+        """Once a service's removal was tried: what it held off is this
+        program's own, and the menu's to change, if the service is gone.
+        By asking for its command again, and not by what the removal said
+        of itself: a service that is still there says off at the next
+        start whatever the menu showed meanwhile."""
+        if not self._held_by_service:
+            return
+        try:
+            there = self._service_arguments() is not None
+        except (OSError, ValueError):
+            there = True
+        if not there:
+            self._held_by_service = set()
 
     def _keep(self) -> OSError | None:
         """Write the two switches down, both each time: the file is
@@ -798,7 +864,9 @@ class Tray:
             local_state.write_file(self.where / "tray.json", json.dumps(kept).encode("utf-8"))
         except OSError as exc:
             logger.warning("The switches' settings could not be saved: %s", exc)
+            self._unsaved = True
             return exc
+        self._unsaved = False
         return None
 
     def end(self) -> None:
@@ -811,6 +879,12 @@ class Tray:
         if process is not None and process.poll() is None:
             process.terminate()
         self.keeper.stop(for_good=True)
+        if self._unsaved:
+            # A switch that could not be written down when it was chosen
+            # (the person was told then) is tried once more: what kept the
+            # file from being written may be gone, and a switch that was
+            # turned off would otherwise be on at the next start.
+            self._keep()
         with contextlib.suppress(OSError):
             (self.own / "status.json").unlink(missing_ok=True)
 
@@ -837,9 +911,9 @@ class Tray:
             start_at_login=self.shell.start_at_login(),
             doing=self._doing,
             update=ready.version if updates is not None and (ready := updates.ready) else None,
-            computer_use_fixed=self._fixed[Action.COMPUTER_USE],
+            computer_use_fixed=self._fixed_for(Action.COMPUTER_USE),
             commands=self._on[Action.COMMANDS],
-            commands_fixed=self._fixed[Action.COMMANDS],
+            commands_fixed=self._fixed_for(Action.COMMANDS),
             dialog_up=self._dialogs_up > 0,
         )
 
@@ -1028,9 +1102,9 @@ class Tray:
         """Turn computer use or commands off, or on again. The daemon
         takes the setting when it starts, so it is started again with it.
 
-        Not one the computer's own settings fix: the menu greys it, and a
-        choice that got here all the same changes nothing."""
-        if self._fixed[action] is not None:
+        Not one that something fixes (_in_the_menu): the menu greys it,
+        and a choice that got here all the same changes nothing."""
+        if not self._in_the_menu(action):
             return
         self._on[action] = not self._on[action]
         entry = _SWITCHES[action][2].lower()
@@ -1223,51 +1297,57 @@ class Tray:
             self._tell(self._take_the_services_place(at_login=True))
 
 
-def where_of(arguments: Sequence[str]) -> Path | None:
-    """The state folder of the AutoGPT address that `autogpt-shim` connects
-    to when it is started with `arguments` (its options, then its command):
-    by the command line's own reading of them, so that it is the folder a
-    daemon started so would use. None where they can't be read.
+def read_command(arguments: Sequence[str]) -> tuple[Path, frozenset[str]] | None:
+    """What a start of `autogpt-shim` with `arguments` (its options, then
+    its command) comes to, by the command line's own reading of them: the
+    state folder of the AutoGPT address it connects to, which is the
+    folder a daemon started so would use, and which of commands and
+    computer use it runs without, by the settings' names (what its options
+    turn off, `--disable-shell`, or the config file it names does). None
+    where they can't be read.
 
-    None as well where the answer hangs on this process's environment. A
+    None as well where the address hangs on this process's environment. A
     service is started by the account's login, not from here: a variable
     set only in the shell this program was started from (the address of a
     preview, say) is not in the service's environment, and read with it a
-    service for the hosted platform looked like one for that preview."""
+    service for the hosted platform looked like one for that preview. What
+    it runs without is read without this environment for the same reason.
+
+    Both from one reading. Read apart, the second reading could fail where
+    the first had not, and "can't tell" was then no different from "turns
+    nothing off"."""
     from .. import cli
 
     try:
         options = cli._build_parser().parse_args(arguments)
+        as_started = cli._build_config(options, environment=False)
         where = local_state.folder(cli._build_config(options))
-        if where != local_state.folder(cli._build_config(options, environment=False)):
+        if where != local_state.folder(as_started):
             logger.warning("A command's address hangs on this program's own environment")
             return None
-        return where
     except (SystemExit, Exception) as exc:
         # argparse ends the program for options it can't read.
-        logger.warning("A command's address could not be worked out: %s", type(exc).__name__)
+        logger.warning("A command could not be worked out: %s", type(exc).__name__)
         return None
-
-
-def started_without(arguments: Sequence[str]) -> set[str]:
-    """Which of commands and computer use an `autogpt-shim` started with
-    `arguments` runs without, by the settings' names: what its options
-    turn off (`--disable-shell`), or the config file it names does.
-
-    By the command line's own reading, and without this process's
-    environment, which a service that is started so never sees (where_of).
-    Neither of them where the command can't be read: its address couldn't
-    be told then either, and such a service is nobody's to replace."""
-    from .. import cli
-
-    try:
-        options = cli._build_parser().parse_args(arguments)
-        config = cli._build_config(options, environment=False)
-    except (SystemExit, Exception) as exc:
-        logger.warning("A command's settings could not be worked out: %s", type(exc).__name__)
-        return set()
     settings = (setting for _name, _option, _entry, setting in _SWITCHES.values())
-    return {setting for setting in settings if not getattr(config, setting)}
+    return where, frozenset(setting for setting in settings if not getattr(as_started, setting))
+
+
+def where_of(arguments: Sequence[str]) -> Path | None:
+    """The state folder of the AutoGPT address that `autogpt-shim` connects
+    to when it is started with `arguments`, or None where that can't be
+    told (read_command)."""
+    read = read_command(arguments)
+    return None if read is None else read[0]
+
+
+def started_without(arguments: Sequence[str]) -> frozenset[str] | None:
+    """Which of commands and computer use an `autogpt-shim` started with
+    `arguments` runs without, by the settings' names. None where the
+    command can't be read, which is not the same as none of them: a
+    service that can't be read is nobody's to replace."""
+    read = read_command(arguments)
+    return None if read is None else read[1]
 
 
 def _saved(where: Path) -> dict[str, Any] | None:

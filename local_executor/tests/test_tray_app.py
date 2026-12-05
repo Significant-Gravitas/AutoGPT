@@ -31,6 +31,12 @@ from autogpt_local_executor.tray.model import Action, Asked, Icon, View
 from autogpt_local_executor.tray.updates import Fetched, Updates
 
 ARGUMENTS = ["--platform-url", "https://autogpt.example.test"]
+# The menu's two switches: the option the daemon is started with when one
+# is off, its name in the program's own settings file, and in a sentence.
+SWITCHES = [
+    (Action.COMPUTER_USE, "--disable-computer-use", "computer_use", "computer use"),
+    (Action.COMMANDS, "--disable-shell", "commands", "commands"),
+]
 # Before tests/conftest.py puts a stand-in in its place for every test.
 _real_run_command = install.run_command
 _pids = itertools.count(40_000)
@@ -292,6 +298,8 @@ class _Desk:
         self.shell = _Shell()
         self.programs = _Programs(self.where)
         self.service_found = service_found
+        # Whether a service that is there can't be taken away.
+        self.service_stays = False
         self.services_removed = 0
         # What the installed service starts the shim with: None for no
         # entry, or what reading it raises.
@@ -314,6 +322,15 @@ class _Desk:
 
     def _remove_service(self) -> install.Uninstalled:
         self.services_removed += 1
+        if self.service_stays:
+            return install.Uninstalled(
+                status=install.status_for("linux", Path("home")),
+                entry_installed=True,
+                service=install.ServiceStop(found=True, problem="it would not stop"),
+            )
+        if self.service_found and not isinstance(self.service_starts_with, Exception):
+            # Gone, and its command with it.
+            self.service_starts_with = None
         return _no_service(self.service_found)
 
     def _service_arguments(self) -> list[str] | None:
@@ -848,8 +865,61 @@ def test_a_service_is_read_without_this_programs_environment(
 
     monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_SHELL", "false")
     assert app.started_without([*without[:-1]]) == set()
-    # And a command nobody can read turns nothing off: its service stays.
-    assert app.started_without(["--no-such-option", "start"]) == set()
+
+
+def test_a_command_that_cant_be_read_is_not_one_that_turns_nothing_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ "Can't tell" is its own answer. Taken for "turns nothing off", a
+    service whose settings could not be read was removed, and replaced by
+    a daemon with commands on."""
+    assert app.started_without(["--no-such-option", "start"]) is None
+    assert app.started_without(["--config", str(tmp_path / "gone.toml"), "start"]) is None
+    assert app.read_command(["--no-such-option", "start"]) is None
+
+
+def test_a_services_address_and_what_it_runs_without_come_from_one_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read apart, the settings were read after the address, and a config
+    file that could be read for the one and not, a moment later, for the
+    other gave a service for this address that turns nothing off: removed,
+    and replaced with commands on. With the second reading failing, the
+    service is not this program's to replace at all, and stays."""
+    from autogpt_local_executor import cli
+
+    arguments = [*ARGUMENTS, "--config", _settings(tmp_path), "start", "--disable-shell"]
+    desk = _a_desk_for(tmp_path, monkeypatch, arguments)
+    build, readings = cli._build_config, []
+
+    def counted(options: Any, **how: Any) -> Any:
+        readings.append(how)
+        return build(options, **how)
+
+    monkeypatch.setattr(cli, "_build_config", counted)
+    try:
+        daemon = desk.begin()
+
+        # Once with this program's environment and once without, for the
+        # address; the second of them is what the settings are read from.
+        assert readings == [{"environment": False}, {}]
+        assert "--disable-shell" in daemon.command and desk.services_removed == 1
+    finally:
+        desk.tray.end()
+
+
+def test_a_service_that_cant_be_read_stays_and_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arguments = [*ARGUMENTS, "--config", _settings(tmp_path), "start", "--disable-shell"]
+    desk = _a_desk_for(tmp_path, monkeypatch, arguments)
+    monkeypatch.setattr(app, "read_command", lambda _arguments: None)
+    try:
+        desk.begin()
+
+        assert desk.services_removed == 0
+    finally:
+        desk.tray.end()
 
 
 def test_a_service_for_another_address_turns_nothing_off_here(
@@ -867,23 +937,153 @@ def test_a_service_for_another_address_turns_nothing_off_here(
         desk.tray.end()
 
 
-def test_a_switch_the_computers_settings_fix_is_not_the_services_to_turn_off(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("action", "option", "kept_as", "_named"), SWITCHES)
+def test_what_a_service_ran_without_stays_off_where_the_computers_settings_turn_it_on(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: Action,
+    option: str,
+    kept_as: str,
+    _named: str,
 ) -> None:
-    """The daemon reads the computer's own settings for itself, and the
-    app hands it nothing for a switch they fix: nothing is kept for one
-    either."""
-    arguments = [*ARGUMENTS, "--config", _settings(tmp_path), "start", "--disable-shell"]
+    """`install --disable-shell` over a config file that says
+    `enable_shell = true` set up a service that ran no commands: an option
+    outranks the file. The app that took its place handed its daemon
+    nothing for a switch the settings fix, so the daemon read the file and
+    ran them. What the service ran without is held off here, and handed to
+    the daemon as the same option: off, whatever the file says, until a
+    person chooses the entry."""
+    arguments = [*ARGUMENTS, "--config", _settings(tmp_path), "start", option]
     desk = _a_desk_for(tmp_path, monkeypatch, arguments)
+    _the_stand_ins_run(desk, monkeypatch)
     desk.tray.end()
-    desk.tray = desk.again(commands_fixed=True)
+    fixed = "computer_use_fixed" if action is Action.COMPUTER_USE else "commands_fixed"
+    desk.tray = desk.again(**{fixed: True})
     try:
         daemon = desk.begin()
 
-        assert daemon.command == [*packaged.shim_command(), *ARGUMENTS, "start"]
-        assert not (desk.where / "tray.json").exists()
+        assert desk.services_removed == 1
+        assert daemon.command == [*packaged.shim_command(), *ARGUMENTS, "start", option]
+        assert json.loads((desk.where / "tray.json").read_bytes())[kept_as] is False
+        # The service is gone, and the entry is what turns it on again.
+        assert _switch(desk.view(), action) == (False, True)
+        # At the next start too, with no service left to say so.
+        assert desk.again(**{fixed: True})._daemon_command() == daemon.command
+
+        desk.choose(action)
+
+        assert option not in desk.programs.daemon(2).command
+        assert _switch(desk.view(), action) == (True, False)
     finally:
         desk.tray.end()
+
+
+def test_a_service_that_stays_holds_its_switch_off_and_the_menu_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service that could not be taken away is found again at every
+    start, and says off again. The entry could be chosen meanwhile, and
+    what was chosen was gone at the next start with nothing said. While
+    the service is there the entry is greyed, as for a switch the
+    computer's settings turn off: it is turned on where it was turned
+    off. Written down all the same, for when the service is gone."""
+    arguments = [*ARGUMENTS, "--config", _settings(tmp_path), "start", "--disable-shell"]
+    desk = _a_desk_for(tmp_path, monkeypatch, arguments)
+    desk.service_stays = True
+    try:
+        daemon = desk.begin()
+
+        assert desk.services_removed == 1 and desk.service_starts_with == arguments
+        assert "--disable-shell" in daemon.command
+        assert json.loads((desk.where / "tray.json").read_bytes())["commands"] is False
+        assert _switch(desk.view(), Action.COMMANDS) == (False, False)
+        assert _switch(desk.view(), Action.COMPUTER_USE) == (True, True)
+
+        desk.choose(Action.COMMANDS)
+
+        assert len(desk.programs.daemons) == 1, "a greyed entry changes nothing"
+
+        # The service is taken away some other way (`autogpt-shim
+        # uninstall`). Its off is still held here, and is now the menu's.
+        desk.service_starts_with, desk.service_stays, desk.service_found = None, False, False
+        desk.tray.end()
+        desk.tray = desk.again()
+        desk.tray.begin()
+        desk.settled()
+        assert "--disable-shell" in desk.programs.daemon(2).command
+        assert _switch(desk.view(), Action.COMMANDS) == (False, True)
+    finally:
+        desk.tray.end()
+
+
+def test_a_service_is_not_removed_until_what_it_ran_without_is_written_down(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first try could not write it down, and the service stayed. The
+    switch was off in the program by then, so a second try (Start at
+    login, in the menu) found nothing new to carry over, took that for
+    done, and removed the service: with nothing written, the next start
+    had commands on. Written down is read from the file, and written
+    again where the file doesn't say it."""
+    arguments = [*ARGUMENTS, "--config", _settings(tmp_path), "start", "--disable-shell"]
+    desk = _a_desk_for(tmp_path, monkeypatch, arguments)
+    _the_stand_ins_run(desk, monkeypatch)
+    write, refused = local_state.write_file, [True]
+
+    def the_setting_cant_be_written(path: Path, data: bytes) -> None:
+        if path.name == "tray.json" and refused[0]:
+            raise PermissionError(13, "read-only", str(path))
+        write(path, data)
+
+    monkeypatch.setattr(local_state, "write_file", the_setting_cant_be_written)
+    try:
+        daemon = desk.begin()
+        assert "--disable-shell" in daemon.command and desk.services_removed == 0
+        assert _switch(desk.view(), Action.COMMANDS) == (False, False)
+
+        # Tried again, and still not written: still not removed.
+        desk.shell.at_login = False
+        desk.choose(Action.START_AT_LOGIN)
+        assert desk.services_removed == 0 and not (desk.where / "tray.json").exists()
+
+        # The file can be written now: it is, and only then is the service
+        # removed.
+        refused[0] = False
+        desk.shell.at_login = False
+        desk.choose(Action.START_AT_LOGIN)
+
+        assert json.loads((desk.where / "tray.json").read_bytes())["commands"] is False
+        assert desk.services_removed == 1 and desk.service_starts_with is None
+        assert _switch(desk.view(), Action.COMMANDS) == (False, True)
+        assert "--disable-shell" in desk.again()._daemon_command()
+    finally:
+        desk.tray.end()
+
+
+def test_a_switch_that_could_not_be_written_down_is_written_when_the_program_ends(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Turned off in the menu while the file could not be written: the
+    person is told that it may be back on at the next start. It is tried
+    once more as the program ends, when what kept the file from being
+    written may be gone."""
+    desk.begin()
+    write, refused = local_state.write_file, [True]
+
+    def the_setting_cant_be_written(path: Path, data: bytes) -> None:
+        if path.name == "tray.json" and refused[0]:
+            raise PermissionError(13, "read-only", str(path))
+        write(path, data)
+
+    monkeypatch.setattr(local_state, "write_file", the_setting_cant_be_written)
+    desk.choose(Action.COMMANDS)
+    assert len(desk.shell.told) == 1 and not (desk.where / "tray.json").exists()
+
+    refused[0] = False
+    desk.tray.end()
+
+    assert json.loads((desk.where / "tray.json").read_bytes())["commands"] is False
+    assert "--disable-shell" in desk.again()._daemon_command()
 
 
 def test_a_service_found_from_the_menu_has_the_daemon_started_again_without_it(
@@ -1153,14 +1353,6 @@ def test_connect_starts_the_daemon_that_stopped(desk: _Desk) -> None:
     assert desk.programs.daemon(2).returncode is None
 
 
-# The menu's two switches: the option the daemon is started with when one
-# is off, its name in the program's own settings file, and in a sentence.
-SWITCHES = [
-    (Action.COMPUTER_USE, "--disable-computer-use", "computer_use", "computer use"),
-    (Action.COMMANDS, "--disable-shell", "commands", "commands"),
-]
-
-
 def _switch(view: View, action: Action) -> tuple[bool | None, bool]:
     [entry] = [entry for entry in view.menu if entry.action is action]
     return entry.checked, entry.enabled
@@ -1351,35 +1543,56 @@ def test_a_computer_that_has_kept_nothing_is_told_nothing(desk: _Desk) -> None:
     assert desk.shell.told == []
 
 
+BOTH_ARE_OFF = (
+    "AutoGPT couldn't read its saved settings, so screen control and commands are off. To "
+    "turn screen control or commands on, choose its icon, then Computer use or Commands."
+)
+
+
 @pytest.mark.parametrize(
-    ("fixed", "told"),
+    ("fixed", "off", "told"),
     [
+        # A setting that turns one on takes nothing back that is held off
+        # here, and what can't be read is held off: both are off, and the
+        # menu is where each is turned on.
+        ({"commands_fixed": True}, ["--disable-computer-use", "--disable-shell"], BOTH_ARE_OFF),
         (
-            {"commands_fixed": True},
-            "AutoGPT couldn't read its saved settings, so screen control is off. To turn "
-            "screen control on, choose its icon, then Computer use.",
+            {"computer_use_fixed": True, "commands_fixed": True},
+            ["--disable-computer-use", "--disable-shell"],
+            BOTH_ARE_OFF,
         ),
+        # One that the settings turn off is off by them, and not the
+        # menu's to turn on: the dialog sends nobody to its entry.
         (
             {"computer_use_fixed": False},
+            ["--disable-computer-use", "--disable-shell"],
             "AutoGPT couldn't read its saved settings, so commands are off. To turn commands "
             "on, choose its icon, then Commands.",
         ),
-        ({"computer_use_fixed": True, "commands_fixed": True}, None),
+        (
+            {"computer_use_fixed": False, "commands_fixed": False},
+            ["--disable-computer-use", "--disable-shell"],
+            None,
+        ),
     ],
 )
-def test_settings_that_cant_be_read_say_nothing_of_a_switch_the_computers_settings_fix(
-    desk: _Desk, monkeypatch: pytest.MonkeyPatch, fixed: dict[str, bool], told: str | None
+def test_settings_that_cant_be_read_leave_nothing_on_whatever_the_computers_settings_say(
+    desk: _Desk,
+    monkeypatch: pytest.MonkeyPatch,
+    fixed: dict[str, bool],
+    off: list[str],
+    told: str | None,
 ) -> None:
-    """A fixed switch is as the config file or the environment has it,
-    whatever the program had kept: nothing of it is off for want of what
-    was kept, and nothing is said of it."""
     desk.where.mkdir(parents=True, exist_ok=True)
     (desk.where / "tray.json").write_bytes(b"not what the program wrote")
     desk.tray.end()
     desk.tray = desk.again(**fixed)
-    desk.begin()
+    daemon = desk.begin()
 
+    assert daemon.command == [*packaged.shim_command(), *ARGUMENTS, "start", *off]
     assert [text for _title, text in desk.shell.told] == ([told] if told else [])
+    for action, _option, _kept_as, _named in SWITCHES:
+        assert _switch(desk.view(), action)[0] is False
 
 
 def test_the_first_start_says_what_is_off_in_its_own_dialog_and_in_no_second_one(
@@ -1478,29 +1691,76 @@ def test_a_switch_goes_off_even_when_the_setting_cant_be_saved(
 
 
 @pytest.mark.parametrize(("action", "option", "kept_as", "_named"), SWITCHES)
-@pytest.mark.parametrize("fixed_to", [True, False], ids=["fixed on", "fixed off"])
-def test_a_switch_the_computers_settings_fix_is_left_to_the_daemon(
-    desk: _Desk, action: Action, option: str, kept_as: str, _named: str, fixed_to: bool
+def test_a_switch_the_computers_settings_turn_off_is_left_to_the_daemon(
+    desk: _Desk, action: Action, option: str, kept_as: str, _named: str
 ) -> None:
     """The daemon reads the config file and the environment for itself.
-    The program says nothing of that switch when it starts the daemon,
-    whatever its own setting was: an option would overrule what the
-    settings say. And a choice that reached it all the same changes
-    nothing."""
+    Off there is off, whatever the program had kept: nothing of that
+    switch is handed to the daemon, the entry is greyed, and a choice
+    that reached it all the same changes nothing."""
     desk.where.mkdir(parents=True, exist_ok=True)
-    (desk.where / "tray.json").write_bytes(json.dumps({kept_as: not fixed_to}).encode())
+    (desk.where / "tray.json").write_bytes(json.dumps({kept_as: True}).encode())
     desk.tray.end()
     fixed = "computer_use_fixed" if action is Action.COMPUTER_USE else "commands_fixed"
-    desk.tray = desk.again(**{fixed: fixed_to})
+    desk.tray = desk.again(**{fixed: False})
     daemon = desk.begin()
 
     assert daemon.command == [*packaged.shim_command(), *ARGUMENTS, "start"]
-    assert _switch(desk.view(), action) == (fixed_to, False)
+    assert _switch(desk.view(), action) == (False, False)
 
     desk.choose(action)
 
     assert len(desk.programs.daemons) == 1 and daemon.returncode is None
-    assert json.loads((desk.where / "tray.json").read_bytes()) == {kept_as: not fixed_to}
+    assert json.loads((desk.where / "tray.json").read_bytes()) == {kept_as: True}
+
+
+@pytest.mark.parametrize(("action", "option", "kept_as", "_named"), SWITCHES)
+def test_a_switch_the_computers_settings_turn_on_cant_be_turned_off_in_the_menu(
+    desk: _Desk, action: Action, option: str, kept_as: str, _named: str
+) -> None:
+    """On in the config file or the environment, and on: the entry is
+    ticked and greyed, as it was. It is changed where it was set."""
+    desk.tray.end()
+    fixed = "computer_use_fixed" if action is Action.COMPUTER_USE else "commands_fixed"
+    desk.tray = desk.again(**{fixed: True})
+    daemon = desk.begin()
+
+    assert daemon.command == [*packaged.shim_command(), *ARGUMENTS, "start"]
+    assert _switch(desk.view(), action) == (True, False)
+
+    desk.choose(action)
+
+    assert len(desk.programs.daemons) == 1 and daemon.returncode is None
+    assert not (desk.where / "tray.json").exists()
+
+
+@pytest.mark.parametrize(("action", "option", "kept_as", "_named"), SWITCHES)
+def test_what_is_held_off_here_stays_off_where_the_computers_settings_turn_it_on(
+    desk: _Desk, action: Action, option: str, kept_as: str, _named: str
+) -> None:
+    """A person turned commands off in the menu. A config file or a
+    variable that turns them on, set since, left the daemon started with
+    nothing said of commands, so they ran: the entry showed them ticked
+    and greyed, and the person's off was gone without their choosing.
+
+    Off held here is handed to the daemon whatever the settings say: the
+    option outranks them. The entry is unticked, and is what turns it on:
+    chosen, the switch is on, as the settings have it, and greyed."""
+    desk.where.mkdir(parents=True, exist_ok=True)
+    (desk.where / "tray.json").write_bytes(json.dumps({kept_as: False}).encode())
+    desk.tray.end()
+    fixed = "computer_use_fixed" if action is Action.COMPUTER_USE else "commands_fixed"
+    desk.tray = desk.again(**{fixed: True})
+    first = desk.begin()
+
+    assert first.command == [*packaged.shim_command(), *ARGUMENTS, "start", option]
+    assert _switch(desk.view(), action) == (False, True)
+
+    desk.choose(action)
+
+    assert desk.programs.daemon(2).command == [*packaged.shim_command(), *ARGUMENTS, "start"]
+    assert _switch(desk.view(), action) == (True, False)
+    assert json.loads((desk.where / "tray.json").read_bytes())[kept_as] is True
 
 
 def test_a_choice_made_while_the_question_stood_is_the_one_that_counts(desk: _Desk) -> None:

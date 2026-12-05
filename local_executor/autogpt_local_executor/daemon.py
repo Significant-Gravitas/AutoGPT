@@ -1980,12 +1980,16 @@ class ShimDaemon:
                 and not self._computer_handler.driver.permissions_granted
             ):
                 driver_found = False
-                # What the check found, where it said (a grant by name):
-                # this session's own, else the one a chat's check told the
-                # machine's state of.
-                said = self._computer_use_problem
-                if said is None and self._local_state is not None:
-                    said = self._local_state.computer_use_problem
+                # What the last check found, where it said (a grant by
+                # name): as the machine's state has it, which every
+                # session's check tells, and so the newest. This session's
+                # own word is from its own check, at its start, and may be
+                # of a grant that has been given since while another was
+                # taken away. Its own where there is no such state.
+                told = self._told_of_computer_use
+                said = (told.computer_use_problem if told is not None else None) or (
+                    self._computer_use_problem
+                )
                 problem = (
                     "not_starting" if said in (None, "missing", "no_desktop") else said,
                     "no check of the macOS permissions has passed. Run `autogpt-shim doctor`.",
@@ -3559,11 +3563,6 @@ class ShimDaemon:
             "ask for it, grant it in System Settings, under Privacy & Security, then start "
             "the shim again.",
         )
-        if self._chat_work is not None:
-            # The grants are the app's, not the chat's: what a chat's check
-            # found missing is what this computer's other programs are
-            # told, as what it found granted is (above).
-            self._chat_work.computer_use_works(problem)
 
     def _computer_use_works(self, problem: str | None = None, detail: str = "") -> None:
         """Say whether computer use, which is turned on, works on this
@@ -3574,7 +3573,14 @@ class ShimDaemon:
         `problem` is why it doesn't. The session goes on either way: what
         can't work is left out of HELLO, and files and commands are
         untouched by it. Logged when it changes, and not at each HELLO of
-        a connection that comes and goes."""
+        a connection that comes and goes.
+
+        A chat's session tells the machine's state what it finds, as the
+        machine's own does (_told_of_computer_use): the driver, the
+        desktop and the grants are the computer's, not the chat's. A
+        driver that was removed since the machine started, or a grant
+        that was taken away, is found by the next chat's session and by
+        nothing else until the machine connects again."""
         if problem != self._computer_use_problem:
             was, self._computer_use_problem = self._computer_use_problem, problem
             if problem is not None:
@@ -3588,8 +3594,18 @@ class ShimDaemon:
                 )
             elif was is not None:
                 logger.info("Computer use works on this computer now")
-        if self._local_state is not None:
-            self._local_state.computer_use_works(problem)
+        told = self._told_of_computer_use
+        if told is not None:
+            told.computer_use_works(problem)
+
+    @property
+    def _told_of_computer_use(self) -> DaemonState | None:
+        """The state this computer's other programs read, which is told
+        whether computer use works: the machine's own, and for a chat's
+        session the machine's that started it. None for a daemon that
+        keeps none (a connection for one chat alone, `--session-id`):
+        its log says it."""
+        return self._local_state if self._local_state is not None else self._chat_work
 
     async def _fail_preflight(
         self,

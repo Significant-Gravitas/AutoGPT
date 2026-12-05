@@ -535,25 +535,62 @@ def test_a_switch_shows_what_a_daemon_something_else_started_runs_with(
 
 
 @pytest.mark.parametrize(("action", "own", "fixed"), SWITCHES)
-@pytest.mark.parametrize("fixed_to", [True, False], ids=["fixed on", "fixed off"])
-@pytest.mark.parametrize("setting", [True, False])
+@pytest.mark.parametrize(
+    ("fixed_to", "setting"),
+    [(False, True), (False, False), (True, True)],
+    ids=["fixed off", "fixed off, and held off", "fixed on"],
+)
 @pytest.mark.parametrize(
     "state",
     [None, _state(CONNECTED), _state(STOPPED, why="stopped")],
     ids=["no daemon yet", "connected", "stopped"],
 )
-def test_a_switch_that_the_computers_settings_fix_cant_be_chosen(
+def test_a_switch_that_something_fixes_cant_be_chosen(
     action: Action, own: str, fixed: str, fixed_to: bool, setting: bool, state: State | None
 ) -> None:
-    """Set in the config file or the environment, on or off, it is as they
-    say whatever the program's own setting: the daemon reads them for
-    itself. The entry shows it, ticked or not, and is changed where it was
-    set."""
+    """Off in the config file or the environment (or in a service that is
+    still there) is off, whatever the program's own setting. On there, and
+    on, is what the settings ask for. The entry shows it, ticked or not,
+    and is changed where it was set."""
     if state is not None:
         state = replace(state, **{own: fixed_to})
     entry = _entry(_facts(state, **{own: setting, fixed: fixed_to}), action)
 
     assert (entry.checked, entry.enabled) == (fixed_to, False)
+
+
+@pytest.mark.parametrize(("action", "own", "fixed"), SWITCHES)
+@pytest.mark.parametrize(
+    "state",
+    [None, _state(CONNECTED), _state(STOPPED, why="stopped")],
+    ids=["no daemon yet", "connected", "stopped"],
+)
+def test_a_switch_held_off_can_be_chosen_where_the_settings_turn_it_on(
+    action: Action, own: str, fixed: str, state: State | None
+) -> None:
+    """The settings say on, and the program holds it off: what a person
+    turned off in the menu before the settings said so, or what a service
+    the program took the place of ran without. Off is what the daemon is
+    started with, and the entry is what turns it on. Ticked and greyed, as
+    for any switch the settings turn on, it showed an off that ran as on,
+    or held one that nothing here could undo."""
+    if state is not None:
+        # The daemon was started without it, and says so.
+        state = replace(state, **{own: False})
+    entry = _entry(_facts(state, **{own: False, fixed: True}), action)
+
+    assert (entry.checked, entry.enabled) == (False, True)
+
+
+def test_a_switch_held_off_shows_what_runs_until_the_daemon_is_started_without_it() -> None:
+    """Held off, with a daemon that still runs with it (for the moment it
+    takes to start it again): what runs is what shows, and is not chosen."""
+    for action, own, fixed in SWITCHES:
+        live = _facts(_state(CONNECTED, **{own: True}), **{own: False, fixed: True})
+
+        entry = _entry(live, action)
+
+        assert (entry.checked, entry.enabled) == (True, False)
 
 
 @pytest.mark.parametrize(("action", "own", "fixed"), SWITCHES)

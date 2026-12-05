@@ -131,7 +131,9 @@ files:
   Neither asks anything, and the choice is kept across restarts. The entry
   is greyed where the config file or the environment sets
   `enable_computer_use`, ticked or not as they have it: that is changed
-  where it was set.
+  where it was set. Turned off in the menu, or by a service the app took
+  the place of, it stays off where one of them turns it on: the entry is
+  then unticked and can be chosen, which is what turns it on.
 
 `--enable-computer-use` is still accepted, by `start` and by `install`. It
 asks for what a computer has anyway, so it changes something only over a
@@ -152,7 +154,11 @@ the platform, and says why:
 - In its log: `Going on without computer use, for files and commands: ...`,
   with what to do.
 - In `autogpt-shim status`, and on Windows in the tray program's menu, as
-  a line that starts "Computer use is not working:".
+  a line that starts "Computer use is not working:". Each chat's session
+  says what it finds when it starts, so a driver that was removed, or a
+  permission that was taken away, while the shim runs shows there from
+  the next chat on. A connection made for one chat with `--session-id`
+  keeps nothing for `status` to read: its log has it.
 
 | What is said | What it means, and what to do |
 |---|---|

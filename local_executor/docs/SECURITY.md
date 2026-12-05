@@ -323,16 +323,65 @@ file is: a program that can write it can turn back on, for the tray
 program's next start, what a person turned off in the menu, as it could
 by writing `enable_computer_use` or `enable_shell` into `config.toml`.
 
-Off is not lost by accident. A `tray.json` that is there and can't be
-read, or holds something the tray program didn't write, may hold a choice
-to turn one off: the tray program starts with both off then, and says so,
-and only a computer that has kept nothing starts with both on. A service
-that `autogpt-shim install` set up without one of them
-(`--disable-shell`, `--disable-computer-use`, or a config file it names)
-hands that on to the tray program that takes its place, which keeps it as
-if it had been chosen in the menu. And on macOS a permission check that
-finds Accessibility or Screen Recording gone takes back the yes an
-earlier check gave, so computer use stops being offered.
+### What keeps an off, and where one can still be lost
+
+With both on unless turned off, whatever loses a person's "off" turns it
+back on. The tray program holds a switch off when a person turned it off
+in its menu, when a service it took the place of ran without it, and, for
+both switches, when its `tray.json` is there and can't be read. What it
+holds off it starts the daemon without (`--disable-shell`,
+`--disable-computer-use`), whatever the config file or the environment
+says: the option outranks them, so a setting that turns one on takes
+nothing back. Only choosing the entry in the menu turns it on again.
+
+- **`tray.json`.** A file that can't be opened is tried five times. One
+  that still can't be read, or is not what the tray program writes (not
+  JSON, not an object), may hold a choice to turn one off: both are held
+  off, and the tray program says so. In a file it can read, each switch is
+  read by itself: `true` is on, anything else that is written for it is
+  off, and a switch the file doesn't name is on, which is what a file from
+  before there was a switch for commands looks like. Only a computer that
+  has kept nothing starts with both on.
+- **A service.** One that `autogpt-shim install` set up for the same
+  address without one of them (`--disable-shell`, `--disable-computer-use`,
+  a variable in the shell `install` ran in, or the config file the service
+  names) hands that on to the tray program that takes its place, also
+  where the tray program's own config file turns that switch on. The
+  switch is written to `tray.json` and read back before the service is
+  removed, and the service is not removed until the file says it. While
+  the service is still there (it could not be removed, or the file could
+  not be written) the menu greys the switch, since the service says it
+  again at every start.
+- **macOS.** A permission check that finds Accessibility or Screen
+  Recording gone takes back the yes an earlier check gave, so computer use
+  stops being offered.
+
+An off can still be lost in these ways, which this version does not close:
+
+- `tray.json` is deleted. A file that is gone is a computer that has kept
+  nothing, and starts with both on. Removing the Windows app deletes it, so
+  an app that is installed again starts with both on, and its first window
+  says so.
+- A switch is turned off in the menu while `tray.json` can't be written.
+  It is off for that run, and the tray program says at once that it may be
+  back at the next start. It writes the file once more as it quits; where
+  that fails too, the switch is on at the next start.
+- A service's command can't be read (Task Scheduler can't be asked, or the
+  task is not one `install` wrote). The service is left in place and tells
+  the tray program nothing, so the tray program's own daemon runs with its
+  own settings. Where that daemon, and not the service's, has the
+  connection, what the service was set up without is on.
+- `autogpt-shim install` is run again without the option. It writes the
+  service's command from what it is given this time, and does not read
+  what the service had: set up with `--disable-shell` and set up again
+  without it, the service runs commands. An off that every start should
+  keep belongs in the config file (`enable_shell = false`), which every
+  start reads.
+- A program that runs as the same account writes `tray.json` or the config
+  file, as above.
+- An install from before 2026-12 had both off unless asked for, and
+  nothing written down said so. Updated, it has both on
+  ([What a connected computer allows](#what-a-connected-computer-allows)).
 
 ---
 

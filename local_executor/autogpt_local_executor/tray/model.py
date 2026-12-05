@@ -451,13 +451,21 @@ def _switch(
     """A switch shows what a daemon runs with, and can be chosen only
     where choosing it changes that.
 
-    `setting` is the program's own, which it starts its daemon with.
-    `fixed` is what the computer's own settings said when the program read
-    them, if they said: a daemon reads those for itself, so the entry
-    can't be chosen. `runs_with` is what the daemon that runs says of
+    `setting` is the program's own, which it starts its daemon with: off
+    is held there, and the daemon is started without it whatever else
+    says on. `fixed` is what else says of the switch, if anything does:
+    the computer's own settings as the program read them, or a service
+    that holds it off. `runs_with` is what the daemon that runs says of
     itself, which is what the tick shows while one runs: the settings can
     have changed since the program read them, and a daemon started since
-    runs as they are now. Commands that run must never show as off."""
+    runs as they are now. Commands that run must never show as off.
+
+    Fixed off, the entry can't be chosen: it is turned on where it was
+    turned off. Fixed on, it can't be chosen either while it is on, since
+    on is what the settings ask for. But where the program holds it off
+    and the settings say on, off is what runs, and the entry is what turns
+    it on: greyed there, an off that a person chose, or a service they set
+    up, could not be undone anywhere."""
     state = facts.state
     running = state is not None and state.live
     if running and not facts.keeping:
@@ -465,7 +473,7 @@ def _switch(
         # connection, with the setting it was started with: the program's
         # own setting is for the daemon it starts, and changes nothing here.
         return replace(entry, enabled=False, checked=runs_with)
-    if fixed is not None:
+    if fixed is False or (fixed is True and setting):
         return replace(entry, enabled=False, checked=runs_with if running else fixed)
     if running and runs_with != setting:
         # The program's own daemon runs with the other: as the computer's

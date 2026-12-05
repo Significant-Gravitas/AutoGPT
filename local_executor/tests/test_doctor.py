@@ -1113,6 +1113,123 @@ async def test_the_machines_next_hello_keeps_the_grant_a_chat_found_missing(
     assert said.computer_use_problem == "screen_recording"
 
 
+async def test_the_machines_next_hello_goes_by_the_newest_finding_and_not_its_own_old_one(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """The machine's start found Accessibility missing. It was granted,
+    and Screen Recording taken away: a chat's check told the state so. The
+    machine's next HELLO said its own word from its start again, over the
+    newer one."""
+    from autogpt_local_executor.audit import AuditWriter
+    from autogpt_local_executor.daemon import ShimDaemon
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    config = _with_driver(tmp_path)
+    said = DaemonState(tmp_path / "state")
+    audit = AuditWriter(path=config.audit_log_path, audit_key=b"a" * 32)
+    machine = ShimDaemon(config=config, token_store=MagicMock(), audit=audit, local_state=said)
+    machine._computer_handler._driver = fake_bridge(platform="darwin")
+    machine._computer_use_works("accessibility", "as its own start found it")
+    # A chat's check, since.
+    said.computer_use_works("screen_recording")
+    try:
+        await machine._build_hello()
+    finally:
+        await machine._computer_handler.close()
+
+    assert said.computer_use_problem == "screen_recording"
+    assert machine._computer_use_problem == "screen_recording"
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+async def test_a_chats_session_that_finds_the_driver_gone_tells_the_machines_state(
+    tmp_path, monkeypatch, fake_log, caplog, platform: str
+) -> None:
+    """The driver was there when the machine started, and is removed
+    since. The next chat's session looks for it, finds none, and leaves
+    computer use out of its HELLO. It told only its own log: a chat has no
+    state of its own, so `status` and the tray went on showing computer
+    use as working. What a chat's session finds of the computer is the
+    computer's to say."""
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: platform)
+    monkeypatch.setenv("DISPLAY", ":0")
+    said = DaemonState(tmp_path / "state")
+    gone = str(tmp_path / "removed-since")
+    without = {"enable_computer_use": True, "cua_driver_path": gone}
+    parent = _daemon(_config(tmp_path, **without))
+    child = _daemon(_config(tmp_path, session_id="chat-1", **without))
+    parent._computer_handler.share_with(child._computer_handler)
+    child._chat_work = said
+    try:
+        with caplog.at_level(logging.INFO, logger="autogpt_local_executor.daemon"):
+            await child._preflight_or_raise()
+            hello = await child._build_hello()
+    finally:
+        await parent._computer_handler.close()
+
+    assert "computer_use" not in hello.payload.capabilities
+    assert said.computer_use_problem == "missing"
+    # Said in the log too, and not as a warning for each chat.
+    assert "Going on without computer use" in caplog.text and _warned(caplog) == []
+
+
+async def test_a_chats_session_that_is_offered_computer_use_takes_the_reason_back(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """And the other way: the driver was added since the machine started
+    without it. A chat's HELLO that offers computer use says that it
+    works, to the state every other program reads."""
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    said = DaemonState(tmp_path / "state")
+    said.computer_use_works("missing")
+    parent = _daemon(_with_driver(tmp_path))
+    parent._computer_handler._driver = fake_bridge(platform="linux")
+    child = _daemon(_with_driver(tmp_path, session_id="chat-1"))
+    parent._computer_handler.share_with(child._computer_handler)
+    child._chat_work = said
+    try:
+        await child._preflight_or_raise()
+        hello = await child._build_hello()
+    finally:
+        await parent._computer_handler.close()
+
+    assert "computer_use" in hello.payload.capabilities
+    assert said.computer_use_problem is None
+
+
+async def test_a_chats_hello_says_the_grant_the_state_names(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """A chat's session whose own check could not be made (the driver was
+    busy with another chat's call) has no word of its own for why computer
+    use is left out. It read the machine's state through a name only the
+    machine's daemon has, found nothing, and said a vaguer reason over
+    the grant's name."""
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    said = DaemonState(tmp_path / "state")
+    said.computer_use_works("screen_recording")
+    parent = _daemon(_with_driver(tmp_path))
+    child = _daemon(_with_driver(tmp_path, session_id="chat-1"))
+    parent._computer_handler.share_with(child._computer_handler)
+    child._chat_work = said
+    try:
+        hello = await child._build_hello()
+    finally:
+        await parent._computer_handler.close()
+
+    assert "computer_use" not in hello.payload.capabilities
+    assert said.computer_use_problem == "screen_recording"
+    assert child._computer_use_problem == "screen_recording"
+
+
 async def test_run_stops_the_driver_its_check_started_when_the_start_then_fails(
     tmp_path, monkeypatch, fake_log
 ) -> None:

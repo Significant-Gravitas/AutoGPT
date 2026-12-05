@@ -538,14 +538,18 @@ given for one of them, the one that turns it off wins.
 command. It does the same for `AUTOGPT_SHIM_ENABLE_SHELL` and
 `AUTOGPT_SHIM_ENABLE_COMPUTER_USE` where the shell it runs in sets them,
 since the service never sees that shell's environment: a computer whose
-shell turns commands off does not get a service that runs them.
+shell turns commands off does not get a service that runs them. `install`
+run again writes the command anew from what it is given then, so an off
+that every start should keep belongs in the config file.
 `autogpt-shim status` says which are on.
 
 Screen control needs a desktop, and a driver that every download brings.
 Where it can't work (a server with no desktop, an install without the
 driver, a Mac that has not granted the permissions), the computer connects
 all the same, for files and commands, and `status` says why
-([COMPUTER_USE.md](docs/COMPUTER_USE.md#when-it-cant-work)).
+([COMPUTER_USE.md](docs/COMPUTER_USE.md#when-it-cant-work)). A connection
+made for one chat with `--session-id` keeps nothing for `status` to read:
+its own log says why.
 
 [SECURITY.md](docs/SECURITY.md#what-a-connected-computer-allows) says what
 each of the two lets a chat do.
@@ -595,12 +599,16 @@ again without it; choosing it again turns it back on. Neither asks
 anything, and the choice is kept across restarts and updates. Where the
 config file or the environment sets one (`enable_computer_use`,
 `enable_shell`), its entry shows what they say, ticked or not, and is
-greyed: it is changed where it was set. Where computer use is on and
-can't work on this computer, a line under the menu's first says so, and
-why. If the app can't read what it had kept of the two (its file is
-damaged, say), it starts with both off and says so: a choice of yours may
-be in there, and only a computer that has kept nothing starts with both
-on.
+greyed: it is changed where it was set. One thing outranks a setting that
+turns a switch on: an off the app holds, because you turned it off here
+or because a service the app replaced ran without it. That switch stays
+off, and its entry is unticked and can be chosen, which is what turns it
+on. Where computer use is on and can't work on this computer, a line
+under the menu's first says so, and why. If the app can't read what it
+had kept of the two (its file is damaged, say), it starts with both off
+and says so, whatever the config file or the environment says of them: a
+choice of yours may be in there, and only a computer that has kept
+nothing starts with both on.
 
 The first window the app shows after Setup says the same before anything
 is connected: "While Otto is working for you, AutoGPT can see the screen
@@ -621,7 +629,10 @@ program or the autostart service, never both:
   for a platform of your own) is not this program's to replace, and stays.
   A task that was set up without commands or without computer use
   (`install --disable-shell`, `--disable-computer-use`) hands that on: the
-  menu's switch for it goes off, and stays off until you choose it.
+  menu's switch for it goes off, and stays off until you choose it, also
+  where the config file turns it on. A task that could not be removed
+  still says it at every start, so its switch is greyed while the task is
+  there.
 - While a daemon you started another way has the connection (a terminal's
   `autogpt-shim start`), the tray program starts none: it shows that
   daemon's state, and its Pause works on it. Computer use and Commands
