@@ -48,7 +48,11 @@ from backend.notifications.queue import queue_audience_change
 from backend.notifications.subscriber_fields import audience_event
 from backend.util.cache import cached
 from backend.util.encryption import JSONCryptor
-from backend.util.exceptions import DatabaseError, NotFoundError
+from backend.util.exceptions import (
+    DatabaseError,
+    EmailNotVerifiedError,
+    NotFoundError,
+)
 from backend.util.json import SafeJson
 from backend.util.product_analytics import track_signup_completed
 from backend.util.settings import Settings
@@ -874,6 +878,22 @@ async def disable_all_user_notifications(
         raise DatabaseError(
             f"Failed to disable notifications for user {user_id}: {e}"
         ) from e
+
+
+# One sentence for every refusal, so the frontend can recognise it and offer
+# a fresh link (frontend/src/lib/auth/verified-email.ts).
+EMAIL_NOT_VERIFIED_DETAIL = "Verify your email address to continue."
+
+
+async def require_verified_email(user_id: str) -> None:
+    """Refuse this action unless the address is proven to be the account's own.
+
+    ``EmailNotVerifiedError`` is a ``PreconditionFailed``, so the app's own
+    handler answers 428 with the sentence above as its detail.
+    """
+    if await get_user_email_verification(user_id):
+        return
+    raise EmailNotVerifiedError(EMAIL_NOT_VERIFIED_DETAIL)
 
 
 # Better Auth's providerId for a Google sign-in.

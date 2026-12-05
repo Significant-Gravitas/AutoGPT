@@ -1,8 +1,10 @@
+import { isVerifiedEmailRequiredError } from "@/lib/auth/verified-email";
 import { useState } from "react";
 
 interface Failure {
   userID: string;
   message: string;
+  needsVerifiedEmail: boolean;
 }
 
 interface ReportArgs {
@@ -18,11 +20,15 @@ export function useTrialFailure(userID: string | undefined) {
     setFailure({
       userID,
       message: error instanceof Error ? error.message : fallback,
+      needsVerifiedEmail: isVerifiedEmailRequiredError(error),
     });
   }
 
+  const own = failure && failure.userID === userID ? failure : null;
+
   return {
-    error: failure && failure.userID === userID ? failure.message : null,
+    error: own ? own.message : null,
+    needsVerifiedEmail: Boolean(own?.needsVerifiedEmail),
     clearFailure: () => setFailure(null),
     reportFailure,
   };

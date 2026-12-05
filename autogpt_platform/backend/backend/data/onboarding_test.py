@@ -22,6 +22,19 @@ def no_trial_enrollment(mocker: pytest_mock.MockFixture):
     )
 
 
+@pytest.fixture(autouse=True)
+def verified_email(mocker: pytest_mock.MockFixture):
+    """A reward needs a proven address; these tests are about the amounts.
+
+    The gate itself, and the grant it holds, are driven against the real
+    database in ``verified_email_money_gate_test.py``.
+    """
+    mocker.patch(
+        "backend.data.onboarding.get_user_email_verification",
+        AsyncMock(return_value=True),
+    )
+
+
 def test_format_onboarding_for_extraction_basic():
     result = format_onboarding_for_extraction(
         user_name="John",
