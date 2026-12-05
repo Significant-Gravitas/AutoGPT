@@ -1,4 +1,5 @@
 import { Text } from "@/components/atoms/Text/Text";
+import { MessageResponse } from "@/components/organisms/Message/Message";
 import type { HomeTaskPreviewSection } from "../../types";
 
 interface Props {
@@ -15,6 +16,13 @@ export function PreviewPaper({ section }: Props) {
           <Text variant="small" tone="muted">
             {section.meta}
           </Text>
+        ) : null}
+        {section.markdown ? (
+          // Streamdown's own class merge drops a size beside a colour, so
+          // both sit on a wrapper the text takes them from.
+          <div className="text-body-md break-words text-foreground-body">
+            <MessageResponse>{section.markdown}</MessageResponse>
+          </div>
         ) : null}
         {section.paragraphs.map((paragraph, index) => (
           <Text

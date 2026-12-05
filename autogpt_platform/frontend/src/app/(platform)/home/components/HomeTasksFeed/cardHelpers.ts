@@ -7,6 +7,7 @@ import type {
   HomeTaskChoice,
   HomeTaskExpertView,
   HomeTaskFact,
+  HomeTaskPreviewSection,
   HomeTaskResult,
   HomeTaskWork,
 } from "../HomeTasks/types";
@@ -54,12 +55,15 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
       };
     default: {
       const choices = choicesOf(card);
+      const context = (choices && card.context) || null;
       return {
         ...base,
         // A pick answers it here; the chat stays one quiet link away.
         actions: choices ? [] : askActions(card),
         choices,
-        work: stepsWork(task, stepsTitle(card, expert)),
+        work: context
+          ? contextWork(context, expert)
+          : stepsWork(task, stepsTitle(card, expert)),
       };
     }
   }
@@ -93,6 +97,29 @@ function askActions(card: HomeTaskCard): HomeTaskAction[] {
     return [{ kind: "open_chat", label: "Connect it in the chat" }];
   }
   return [{ kind: "open_chat", label: "Answer in the chat" }];
+}
+
+/** What a pick decides on, as the Expert wrote it: the prototype's draft
+ *  pane beside the choices. */
+export function contextWork(
+  context: string,
+  expert: HomeTaskExpertView,
+): HomeTaskWork {
+  return {
+    kind: "preview",
+    sections: [contextSection(context, expert)],
+  };
+}
+
+export function contextSection(
+  context: string,
+  expert: HomeTaskExpertView,
+): HomeTaskPreviewSection {
+  return {
+    title: `What ${expert.name} wrote`,
+    paragraphs: [],
+    markdown: context,
+  };
 }
 
 function stepsTitle(card: HomeTaskCard, expert: HomeTaskExpertView) {

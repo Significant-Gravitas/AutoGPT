@@ -1,10 +1,12 @@
 import { Text } from "@/components/atoms/Text/Text";
+import { cn } from "@/lib/utils";
 import type { ReactNode } from "react";
 import type { HomeTaskCardHandlers, HomeTaskCardView } from "../../types";
 import { CardShell } from "../CardShell/CardShell";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertByline } from "../ExpertByline/ExpertByline";
 import { FactTable } from "../FactTable/FactTable";
+import { PreviewPane } from "../PreviewPane/PreviewPane";
 import { WhyNowPill } from "../WhyNowPill/WhyNowPill";
 import { AskActions } from "./components/AskActions";
 import { AskWork } from "./components/AskWork";
@@ -36,8 +38,8 @@ export function AskCard({
   variant = "hero",
   autoFocus = null,
 }: Props) {
-  const { headingId, reasonId, ticks, buttons, reason, error, isBusy } =
-    useAskCard(card, handlers);
+  const ask = useAskCard(card, handlers);
+  const { headingId, reasonId, ticks, buttons, reason, error, isBusy } = ask;
   const isHero = variant === "hero";
   useFocusOnMount(headingId, autoFocus);
 
@@ -75,11 +77,20 @@ export function AskCard({
           {card.note}
         </Text>
       ) : null}
+      {card.choices && card.work?.kind === "preview" ? (
+        // What a pick decides on, where the work pane is not: on a narrow
+        // Home and in an Expert's sheet.
+        <div className={cn("mt-3.5", isHero && "@min-[580px]:hidden")}>
+          <PreviewPane sections={card.work.sections} note={card.work.note} />
+        </div>
+      ) : null}
       {card.choices ? (
         <ChoiceList
           choices={card.choices}
           disabled={isBusy}
-          onChoose={(choice) => handlers.answerQuestion(card, choice)}
+          idOf={ask.choiceIdOf}
+          busyId={ask.busyChoiceId}
+          onChoose={ask.choose}
         />
       ) : null}
       <AskActions

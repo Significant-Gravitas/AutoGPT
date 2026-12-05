@@ -11,6 +11,8 @@ import {
   taskView,
 } from "../components/HomeTasksFeed/__fixtures__/feeds";
 import { capturePosts, serveFeeds } from "./taskFeed";
+import { server } from "@/mocks/mock-server";
+import { http, HttpResponse } from "msw";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
@@ -131,5 +133,70 @@ describe("A question with choices on Home", () => {
       ),
     ).toBeDefined();
     expect(await card()).toBeDefined();
+  });
+
+  test("shows what the pick decides on, as the Expert wrote it", async () => {
+    const draft =
+      "Order by **December 16** for delivery before the holidays.\n\nWe are closed December 24 to January 1.";
+    serveFeeds(homeFeed({ cards: [questionCard({ context: draft })] }));
+    renderTasksFeed();
+
+    const shown = await card();
+    expect(
+      within(shown).getAllByRole("heading", { name: "What Remy wrote" }).length,
+    ).toBeGreaterThan(0);
+    // Markdown reads as text, not as marks.
+    expect(within(shown).getAllByText("December 16").length).toBeGreaterThan(0);
+    expect(within(shown).queryByText(/\*\*/)).toBeNull();
+    expect(
+      within(shown).getAllByText("We are closed December 24 to January 1.")
+        .length,
+    ).toBeGreaterThan(0);
+    expect(
+      within(shown).getByRole("button", { name: HEADLINES[0] }),
+    ).toBeDefined();
+  });
+
+  test("a failed pick gives focus back to the choice pressed", async () => {
+    serveFeeds(homeFeed({ cards: [questionCard()] }));
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    server.use(
+      http.post(/\/api\/tasks\/[^/]+\/answer$/, async () => {
+        await held;
+        return HttpResponse.json({ detail: "boom" }, { status: 500 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderTasksFeed();
+
+    const choice = within(await card()).getByRole("button", {
+      name: HEADLINES[0],
+    });
+    choice.focus();
+    await user.keyboard("{Enter}");
+    // The pressed choice is busy, and a busy button can't hold focus: a
+    // browser drops it to the page.
+    await waitFor(() => expect(choice.getAttribute("aria-busy")).toBe("true"));
+    choice.blur();
+    release();
+
+    expect(
+      await screen.findByText("Your answer didn't go through. Try again."),
+    ).toBeDefined();
+    await waitFor(() => expect(document.activeElement).toBe(choice));
+  });
+
+  test("a long choice wraps inside its button", async () => {
+    const link =
+      "https://brightline-studio.example/holiday-sale-2026/order-deadlines";
+    serveFeeds(
+      homeFeed({ cards: [questionCard({ options: [link, HEADLINES[0]] })] }),
+    );
+    renderTasksFeed();
+
+    const label = within(await card()).getByText(link);
+    expect(label.className).toContain("min-w-0");
+    expect(label.className).toContain("break-words");
   });
 });

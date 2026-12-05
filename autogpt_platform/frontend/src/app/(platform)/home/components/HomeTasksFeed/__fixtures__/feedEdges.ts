@@ -117,9 +117,30 @@ export const questionWithChoicesFeed = homeFeed({
           "Three things to do before the holidays",
           "A short thank-you, and what's coming in January",
         ],
+        context: [
+          "Here's the draft:",
+          "Order by **December 16** for delivery before the holidays. Custom frames need until December 9.",
+          "We are closed December 24 to January 1. Orders placed in that week ship from January 2.",
+          "Thank you for a great year. New sizes arrive in January.",
+        ].join("\n\n"),
         created_at: hoursAgo(3),
       },
     ),
+  ],
+  team: [member(remy, "needs_you", { needs_you: 1 }), member(null, "ready")],
+});
+
+/** A question whose choices are long, unbroken links: each wraps inside its
+ *  button, on a phone too. */
+export const longChoicesFeed = homeFeed({
+  cards: [
+    askCard("question", headline, "Which link goes in the footer?", {
+      options: [
+        "https://brightline-studio.example/holiday-sale-2026/order-deadlines",
+        "orders-and-returns-team@brightline-studio.example",
+      ],
+      created_at: hoursAgo(3),
+    }),
   ],
   team: [member(remy, "needs_you", { needs_you: 1 }), member(null, "ready")],
 });
