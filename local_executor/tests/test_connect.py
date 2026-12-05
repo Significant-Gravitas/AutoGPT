@@ -2272,6 +2272,55 @@ def test_on_a_mac_this_versions_entry_is_put_back_where_the_earlier_one_cannot_b
 # ── The third read: the last of the kind ─────────────────────────────────────
 
 
+def test_a_daemon_that_connected_just_after_the_wait_gave_up_is_said_to_be_connected(
+    linux: World,
+) -> None:
+    """The wait ends after a minute with the daemon still on its way, and
+    it connects a moment later, before the look that is made for the last
+    lines. What that look hears of the daemon is what is said, in this
+    direction as in the other: it was said to be not connected, with
+    status 1, of a computer that was."""
+    linux.kept = True
+    linux.daemon.comes_to = [
+        [
+            (0.0, local_state.STARTING, None),
+            (connect.CONNECT_SECONDS + 0.2, local_state.CONNECTED, None),
+        ]
+    ]
+
+    def meanwhile(looks_before: int) -> None:
+        # The run's first look, the one after the keychain, and then the
+        # one for the last lines, a second after the wait gave up.
+        if looks_before == 2:
+            linux.clock.sleep(1)
+
+    linux.systemd.meanwhile = meanwhile
+
+    assert linux.connect() == connect.CONNECTED, linux.said
+
+    assert linux.said == [connect.SAYS_WAITING_TO_CONNECT, connect.SAYS_CONNECTED]
+
+
+def test_what_an_earlier_start_left_is_not_the_last_looks_word_either(linux: World) -> None:
+    """The daemon's file holds the last word of an earlier run (it had no
+    sign-in then), and this start's daemon writes nothing in its minute.
+    The look made for the last lines reads that file again: what it holds
+    is still not this start's, by the test the wait goes by."""
+    linux.kept = True
+    daemon = linux.daemon
+    daemon.before = daemon.state(local_state.STOPPED, "signed_out", at=linux.clock.now - 3600)
+    daemon.comes_to = [[]]
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.sign_in.times == 0
+    assert linux.said == [
+        connect.SAYS_WAITING_TO_CONNECT,
+        f"{connect.SAYS_SET_UP}, but it is not running. Its log says why:",
+        f"  {linux.log}",
+    ]
+
+
 def test_a_stop_written_between_the_look_and_the_wait_is_this_runs_to_hear(linux: World) -> None:
     """The service runs as this run would start it and has not connected
     yet, so nothing is started: it is waited for. AutoGPT refuses its

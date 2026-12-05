@@ -1151,8 +1151,9 @@ class Connect:
             if started is None:
                 return NOT_CONNECTED
             say(SAYS_WAITING_TO_CONNECT)
-            state = self._wait(started)
-        return self._report(state)
+            began = started
+            self._wait(began)
+        return self._report(began)
 
     def _look(self) -> tuple[Service, local_state.State | None]:
         """What the service manager and the daemon say now. What a line
@@ -1575,9 +1576,7 @@ class Connect:
         computer = self.computer
         deadline = computer.monotonic() + CONNECT_SECONDS
         while True:
-            state = self._state()
-            if state is not None and not (state.live or state.written_at >= began):
-                state = None
+            state = self._of_this_start(self._state(), began)
             if state is not None:
                 if state.connected or (state.live and state.phase == local_state.PAUSED):
                     return state
@@ -1587,19 +1586,30 @@ class Connect:
                 return state
             computer.sleep(POLL_SECONDS)
 
-    def _report(self, state: local_state.State | None) -> int:
+    @staticmethod
+    def _of_this_start(state: local_state.State | None, began: float) -> local_state.State | None:
+        """What the daemon says, where that is of the start counted from
+        `began`: its daemon is alive, or it was written since. None for
+        anything else its file holds, which is an earlier run's last word."""
+        if state is not None and not (state.live or state.written_at >= began):
+            return None
+        return state
+
+    def _report(self, began: float) -> int:
         """The last lines. The service manager and the daemon are asked
-        once more, and what is said is what they say now: a daemon that
-        said "connected" to the wait and has ended since is not
-        connected, and "starts each time you log in" is the service
-        manager's word at this look."""
+        once more, and what is said is what they say at this look, in
+        both directions: a daemon that said "connected" to the wait and
+        has ended since is not connected, and one that connected just
+        after the wait gave up is. What the daemon says is this start's
+        by the test the wait goes by (_of_this_start), so that an earlier
+        run's last word is no more this look's than it was the wait's.
+        "Starts each time you log in" is the service manager's word at
+        this look."""
         say = self.computer.say
+        seen, state = self._look()
+        state = self._of_this_start(state, began)
         if state is not None and state.connected:
-            seen, state = self._look()
-            if state is not None and state.connected:
-                return self._report_connected(seen, state)
-        else:
-            self._look()
+            return self._report_connected(seen, state)
         if self._at_login:
             set_up = SAYS_SET_UP
         elif self._at_login is None:
