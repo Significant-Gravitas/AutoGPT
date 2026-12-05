@@ -54,7 +54,11 @@ export function useChatTaskCard(view: TaskView) {
     teammates: teammatesFor(tasks?.team ?? [], view),
     isAnsweringNextStep: results.isAnsweringNextStep,
     isTracking: actions.isTracking,
-    onRetry: chatRunning ? undefined : () => void results.retry(view),
+    isRetrying: results.isRetrying,
+    onRetry:
+      chatRunning || !results.canRetry
+        ? undefined
+        : () => void results.retry(view),
     onAcceptNextStep: () => void results.answerNextStep(view, true),
     onDeclineNextStep: () => void results.answerNextStep(view, false),
     onOpenFile: handleOpenFile,

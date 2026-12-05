@@ -133,11 +133,44 @@ describe("tracking a stopped pointer again from Otto's chat", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
-  test("a chat tracked already by a task of its own says so", async () => {
+  test("a chat with a task of its own shows it here in the stopped one's place", async () => {
+    // Max started a new to-do list after the stop: the server points that
+    // task from here, so the stopped pointer and its "nothing shows on
+    // Home" give way to it.
+    const own = tracked({ id: "task-own", origin: "TODO_LIST" });
+    const state = { pointers: [stopped] };
+    serveChat({ tasks: () => chatTasks([], state.pointers) });
+    server.use(
+      getTrackChatMockHandler(() => {
+        state.pointers = [stopped, own];
+        return own;
+      }),
+    );
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+
+    const card = await screen.findByRole("article", { name: TITLE });
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Track it" }),
+    );
+
+    await waitFor(() =>
+      expect(document.activeElement?.id).toBe("task-task-own"),
+    );
+    const cards = screen.getAllByTestId("task-pointer-card");
+    expect(cards).toHaveLength(1);
+    expect(screen.queryByText("Stopped tracking")).toBeNull();
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  test("a chat handed out from another chat says it is tracked already", async () => {
     serveChat({ tasks: () => chatTasks([], [stopped]) });
     server.use(
       getTrackChatMockHandler(
-        tracked({ id: "task-own", from_session_id: null, origin: "TODO_LIST" }),
+        tracked({
+          id: "task-own",
+          from_session_id: "chat-other",
+          origin: "TODO_LIST",
+        }),
       ),
     );
     renderChat(ROWS, { sessionID: OTTO_SESSION });

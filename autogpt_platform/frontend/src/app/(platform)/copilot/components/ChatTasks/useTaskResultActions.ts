@@ -3,9 +3,10 @@ import {
   useMarkTaskSeen,
 } from "@/app/api/__generated__/endpoints/tasks/tasks";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
-import { useContext } from "react";
+import { useContext, useRef, useState } from "react";
 import { CopilotChatActionsContext } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { toast } from "@/components/molecules/Toast/use-toast";
+import { useCopilotUIStore } from "../../store";
 import { actionErrorText, attempt } from "./actionErrors";
 import { continueTask, continueText } from "./continueTask";
 import { useSettleTasks } from "./useSettleTasks";
@@ -18,6 +19,13 @@ export function useTaskResultActions() {
   const settle = useSettleTasks();
   const nextStep = useAnswerNextStep();
   const seen = useMarkTaskSeen();
+  // The composer's model choice, as a message sent now would carry it.
+  const model = useCopilotUIStore((state) => state.copilotLlmModel);
+  const [isRetrying, setIsRetrying] = useState(false);
+  const retrying = useRef(false);
+  // Trying again starts a turn on the server; only a chat that can follow
+  // it (attach to its stream) offers it. The side panels cannot.
+  const followTurn = chat?.onBackendTurn;
 
   async function answerNextStep(view: TaskView, accept: boolean) {
     const answer = await attempt(
@@ -36,9 +44,14 @@ export function useTaskResultActions() {
   // Picks the stuck task back up, as Home's "Try that step again" does: a
   // chat already working counts as on its way.
   async function retry(view: TaskView) {
+    if (!followTurn || retrying.current) return;
+    retrying.current = true;
+    setIsRetrying(true);
+    const outcome = await continueTask(view.session_id, model);
+    retrying.current = false;
+    setIsRetrying(false);
     const name = view.expert?.name || "Otto";
-    const outcome = await continueTask(view.session_id);
-    if (outcome !== "started" && outcome !== "busy") {
+    if (outcome.kind !== "started" && outcome.kind !== "running") {
       toast({
         title: "Couldn't start again",
         description: continueText(outcome, name, "chat"),
@@ -46,9 +59,9 @@ export function useTaskResultActions() {
       });
       return;
     }
-    if (outcome === "busy")
+    if (outcome.kind === "running")
       toast({ title: continueText(outcome, name, "chat") });
-    chat?.onBackendTurn?.();
+    followTurn();
     settle(view.id);
   }
 
@@ -61,6 +74,8 @@ export function useTaskResultActions() {
     answerNextStep,
     markSeen,
     retry,
+    canRetry: Boolean(followTurn),
+    isRetrying,
     isAnsweringNextStep: nextStep.isPending,
   };
 }

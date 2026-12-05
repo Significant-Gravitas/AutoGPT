@@ -3,6 +3,7 @@ import { cleanup, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { useCopilotUIStore } from "../../../store";
 import { chatActions, flags, renderChat, serveChat } from "./chatHarness";
 import {
   SESSION,
@@ -53,20 +54,33 @@ const STUCK = taskView({
   waiting_on: "9 sent, 1 failed.",
 });
 
-/** Answers the chat's continue route with `status`, recording each ask.
- *  Once asked, the list shows the task working, as the server does while
- *  its chat runs a turn. */
-function serveContinue(status: number, body: object) {
+const continueBodies: unknown[] = [];
+
+/** Answers the chat's continue route with `status`, recording each ask (and
+ *  its body, in `continueBodies`); `hold` keeps the answer back until released. Once asked, the
+ *  list shows the task working, as the server does while its chat runs a
+ *  turn. */
+function serveContinue(
+  status: number,
+  body: object,
+  hold: Promise<void> = Promise.resolve(),
+) {
   const asked: string[] = [];
+  continueBodies.length = 0;
   serveChat({
     tasks: () =>
       chatTasks([asked.length ? { ...STUCK, live_status: "WORKING" } : STUCK]),
   });
   server.use(
-    http.post("/api/proxy/api/chat/sessions/:id/continue", ({ params }) => {
-      asked.push(String(params.id));
-      return HttpResponse.json(body, { status });
-    }),
+    http.post(
+      "/api/proxy/api/chat/sessions/:id/continue",
+      async ({ params, request }) => {
+        asked.push(String(params.id));
+        continueBodies.push(await request.json().catch(() => null));
+        await hold;
+        return HttpResponse.json(body, { status });
+      },
+    ),
   );
   return asked;
 }
@@ -83,6 +97,7 @@ async function tryAgain() {
 }
 
 beforeEach(() => {
+  useCopilotUIStore.setState({ copilotLlmModel: "standard" });
   flags.tasks = true;
   toast.mockReset();
   chatActions.onSend.mockReset();
@@ -124,8 +139,73 @@ describe("trying a stuck step again from the chat", () => {
     await cardTakesFocus();
   });
 
+  test("runs on the model the person picked, as a message sent now would", async () => {
+    useCopilotUIStore.setState({ copilotLlmModel: "advanced" });
+    serveContinue(202, { turn_id: "turn-1" });
+    renderChat(ROWS);
+
+    await tryAgain();
+
+    await waitFor(() =>
+      expect(continueBodies).toEqual([{ model: "advanced" }]),
+    );
+  });
+
+  test("is busy while it asks, and a second press asks nothing", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const asked = serveContinue(202, { turn_id: "turn-1" }, held);
+    renderChat(ROWS);
+
+    await tryAgain();
+    const button = screen.getByRole("button", { name: "Ask Max to try again" });
+    await waitFor(() => expect(button.getAttribute("aria-busy")).toBe("true"));
+    await userEvent.click(button);
+    release();
+
+    await waitFor(() =>
+      expect(chatActions.onBackendTurn).toHaveBeenCalledTimes(1),
+    );
+    expect(asked).toEqual([SESSION]);
+  });
+
+  test("a side panel that can't follow the turn offers no retry", async () => {
+    serveContinue(202, { turn_id: "turn-1" });
+    renderChat(ROWS, {}, { sidePanel: true });
+
+    expect(await screen.findByText("9 sent, 1 failed.")).toBeDefined();
+    expect(
+      screen.queryByRole("button", { name: "Ask Max to try again" }),
+    ).toBeNull();
+  });
+
+  test("too many chats running says so, in the server's words", async () => {
+    const cap =
+      "You have 5 tasks already running. Please wait for one of them to finish before starting a new one.";
+    serveContinue(429, { detail: cap });
+    renderChat(ROWS);
+
+    await tryAgain();
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({
+        title: "Couldn't start again",
+        description: cap,
+        variant: "destructive",
+      }),
+    );
+    expect(chatActions.onBackendTurn).not.toHaveBeenCalled();
+  });
+
   test("a usage limit says so and starts nothing", async () => {
-    serveContinue(429, { detail: "Usage limit reached" });
+    serveContinue(429, {
+      detail: {
+        kind: "usage_limit",
+        message: "Usage limit reached",
+        authProvider: "platform",
+        retryable: false,
+      },
+    });
     renderChat(ROWS);
 
     await tryAgain();

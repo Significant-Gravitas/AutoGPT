@@ -116,11 +116,13 @@ function cardsToPlace(tasks: TaskView[], pointers: TaskView[]): Pending[] {
   return cards;
 }
 
+/** The chat's task shown from here since tracking stopped: tracked again,
+ *  or a task of its own (a new to-do list) that "Track it" pointed here. A
+ *  chat has one open task at a time, so any made after the stop is it. */
 function tracksAgain(stopped: TaskView, pointer: TaskView) {
   return (
     stopped.cancel_reason === "untracked" &&
     Boolean(stopped.from_session_id) &&
-    pointer.origin === "TRACKED" &&
     pointer.session_id === stopped.session_id &&
     pointer.from_session_id === stopped.from_session_id &&
     new Date(pointer.created_at) >= new Date(stopped.finished_at ?? 0)

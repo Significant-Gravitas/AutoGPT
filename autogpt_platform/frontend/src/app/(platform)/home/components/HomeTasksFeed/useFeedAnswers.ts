@@ -140,9 +140,9 @@ export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
     const name = toExpertView(card.expert).name;
     return sending(card, async () => {
       const outcome = await continueTask(card.task.session_id);
-      if (outcome === "started") return landed();
+      if (outcome.kind === "started") return landed();
       const message = continueText(outcome, name, "home");
-      if (outcome === "busy") return landed(message);
+      if (outcome.kind === "running") return landed(message);
       return { kind: "failed", message };
     });
   }

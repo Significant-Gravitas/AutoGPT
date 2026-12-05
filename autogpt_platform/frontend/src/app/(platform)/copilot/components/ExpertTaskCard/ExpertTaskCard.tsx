@@ -49,6 +49,8 @@ export interface ExpertTaskCardProps {
   defaultStepsOpen?: boolean;
   isAnsweringNextStep?: boolean;
   isTracking?: boolean;
+  /** "Try again" is on its way. */
+  isRetrying?: boolean;
   onRetry?: () => void;
   /** Track the chat again, after tracking stopped. */
   onTrack?: () => void;
@@ -82,6 +84,7 @@ export function ExpertTaskCard({
   defaultStepsOpen,
   isAnsweringNextStep,
   isTracking,
+  isRetrying,
   onRetry,
   onTrack,
   onAcceptNextStep,
@@ -136,6 +139,7 @@ export function ExpertTaskCard({
         cancelReason={cancelReason}
         stuckReason={stuckReason}
         onRetry={onRetry}
+        isRetrying={isRetrying}
         nextRun={nextRun}
         movedTo={movedTo}
         onTrack={onTrack}
