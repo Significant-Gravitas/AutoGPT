@@ -153,9 +153,9 @@ def own_folder() -> Path:
 
 
 def name_of_a_start(config: ShimConfig, arguments: Sequence[str]) -> str:
-    """A name for one start of the daemon: the AutoGPT it connects to and
-    signs in at, every setting it was given, the arguments it is started
-    with, and the program's version.
+    """A name for one start of the daemon: every setting it was given
+    (the AutoGPT it connects to and signs in at among them), the arguments
+    it is started with, and the program's version.
 
     The daemon says it of its own start (DaemonState.started_as). `connect`
     makes it for the start it would have the service manager make, and
@@ -172,6 +172,8 @@ def name_of_a_start(config: ShimConfig, arguments: Sequence[str]) -> str:
     folder a start is made in is part of one), and the daemon and
     `connect` are two. For the same reason this is asked before a start
     gives itself a setting (the computer's ID, daemon.resolve_machine_id).
+    What a setting comes to where it is left alone is the version's own,
+    and the version is part of the name.
 
     A name and not the things themselves: the arguments can hold a folder,
     and the state file holds none."""
@@ -179,7 +181,6 @@ def name_of_a_start(config: ShimConfig, arguments: Sequence[str]) -> str:
     from ._version import __version__
 
     start = [
-        asdict(CredentialScope.from_config(config)),
         config.model_dump(mode="json", exclude_unset=True),
         list(arguments),
         packaged.version_line(__version__),

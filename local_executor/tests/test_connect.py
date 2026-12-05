@@ -2144,6 +2144,26 @@ def test_on_a_mac_a_launchd_that_cannot_be_asked_for_the_login_session_has_nothi
 
     assert mac.launchd.did() == []
     assert mac.daemon.runs and mac.daemon.pid == process
+    # Nor is it said that nobody is logged in there, which is not known.
+    assert not any("nobody is logged in" in line.lower() for line in mac.said), mac.said
+    assert (
+        f"launchd could not be asked for the login session (`launchctl print gui/{UID}` did not "
+        "finish within 10 s)."
+    ) in mac.said[0]
+
+
+def test_started_by_hand_is_the_service_managers_word_and_needs_it(linux: World) -> None:
+    """A daemon is connected as a process systemd does not run. Where
+    systemd answered, that is "by hand". Where it could not be asked, it
+    is not: the process it runs is not known to be another."""
+    linux.by_hand()
+    state = linux.daemon.read()
+    assert state is not None and state.connected
+
+    by_hand = connect.Connect._by_hand
+    assert by_hand(connect.Service(reachable=True, at_login=True, loaded=True), state)
+    assert not by_hand(connect.Service(reachable=True, pid=state.pid, loaded=True), state)
+    assert not by_hand(connect.Service(reachable=False, said="no answer"), state)
 
 
 def test_a_daemon_that_ended_before_the_last_line_is_not_said_to_be_connected(
