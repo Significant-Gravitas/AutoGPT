@@ -10,6 +10,7 @@ from typing import Optional
 
 from prisma import Prisma
 from prisma.enums import ReviewStatus
+from prisma.errors import UniqueViolationError
 from prisma.models import (
     AgentGraphExecution,
     AgentNodeExecution,
@@ -18,6 +19,7 @@ from prisma.models import (
     PendingHumanReview,
 )
 from prisma.types import (
+    PendingHumanReviewCreateInput,
     PendingHumanReviewUpdateManyMutationInput,
     PendingHumanReviewWhereInput,
 )
@@ -225,7 +227,8 @@ async def get_or_create_human_review(
     """
     Get existing review or create a new pending review entry.
 
-    Uses upsert with empty update to get existing or create new review in a single operation.
+    An existing review is kept as it is, also when an identical call opens it
+    at the same moment.
 
     Args:
         user_id: ID of the user who owns this review
@@ -246,24 +249,20 @@ async def get_or_create_human_review(
     try:
         logger.debug(f"Getting or creating review for node {node_exec_id}")
 
-        # Upsert - get existing or create new review
-        review = await PendingHumanReview.prisma().upsert(
-            where={"nodeExecId": node_exec_id},
-            data={
-                "create": {
-                    "userId": user_id,
-                    "nodeExecId": node_exec_id,
-                    **_scope_columns(
-                        graph_exec_id, graph_id, graph_version, chat_session_id
-                    ),
-                    "payload": SafeJson(input_data),
-                    "instructions": message,
-                    "editable": editable,
-                    "status": ReviewStatus.WAITING,
-                    **({"organizationId": organization_id} if organization_id else {}),
-                    **({"teamId": team_id} if team_id else {}),
-                },
-                "update": {},  # Do nothing on update - keep existing review as is
+        review = await _get_or_create_review(
+            node_exec_id,
+            {
+                "userId": user_id,
+                "nodeExecId": node_exec_id,
+                **_scope_columns(
+                    graph_exec_id, graph_id, graph_version, chat_session_id
+                ),
+                "payload": SafeJson(input_data),
+                "instructions": message,
+                "editable": editable,
+                "status": ReviewStatus.WAITING,
+                **({"organizationId": organization_id} if organization_id else {}),
+                **({"teamId": team_id} if team_id else {}),
             },
         )
 
@@ -295,6 +294,30 @@ async def get_or_create_human_review(
             processed=review.processed,
             node_exec_id=review.nodeExecId,
         )
+
+
+async def _get_or_create_review(
+    node_exec_id: str, create: PendingHumanReviewCreateInput
+) -> PendingHumanReview:
+    """The review under the id, made from ``create`` when there is none.
+
+    The upsert reads, then creates, so an identical call opening the same
+    review at the same moment (two of one parallel tool batch share a review
+    id) can create it in between. This one's create then fails on the id, and
+    it reads back the row the other made, as the upsert would a moment later.
+    """
+    try:
+        return await PendingHumanReview.prisma().upsert(
+            where={"nodeExecId": node_exec_id},
+            data={"create": create, "update": {}},
+        )
+    except UniqueViolationError:
+        raced = await PendingHumanReview.prisma().find_unique(
+            where={"nodeExecId": node_exec_id}
+        )
+        if raced is None:
+            raise
+        return raced
 
 
 async def record_gate_approval(
