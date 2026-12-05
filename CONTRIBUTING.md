@@ -2,6 +2,8 @@
 Thanks for helping with AutoGPT! This page is the short version: what we ask of every
 pull request, and where the detailed guides are.
 
+New here? Start at [agpt.co/docs/contribute](https://agpt.co/docs/contribute), which gives a first step for each kind of contribution.
+
 [dev channel]: https://discord.com/channels/1092243196446249134/1095817829405704305
 
 ## Contributing to the AutoGPT Platform Folder
