@@ -1,6 +1,6 @@
 # 🧩 Components
 
-Components are the building blocks of [🤖 Agents](./agents.md). They are classes inheriting `AgentComponent` or implementing one or more [⚙️ Protocols](./protocols.md) that give agent additional abilities or processing. 
+Components are the building blocks of [🤖 Agents](agents.md). They are classes inheriting `AgentComponent` or implementing one or more [⚙️ Protocols](protocols.md) that give agent additional abilities or processing. 
 
 Components can be used to implement various functionalities like providing messages to the prompt, executing code, or interacting with external services.
 They can be enabled or disabled, ordered, and can rely on each other.
@@ -9,7 +9,7 @@ Components assigned in the agent's `__init__` via `self` are automatically detec
 For example inside `__init__`: `self.my_component = MyComponent()`.
 You can use any valid Python variable name, what matters for the component to be detected is its type (`AgentComponent` or any protocol inheriting from it).
 
-Visit [Built-in Components](./built-in-components.md) to see what components are available out of the box.
+Visit [Built-in Components](built-in-components.md) to see what components are available out of the box.
 
 ```py
 from forge.agent import BaseAgent
@@ -33,11 +33,11 @@ class MyAgent(BaseAgent):
 ## Component configuration
 
 Each component can have its own configuration defined using a regular pydantic `BaseModel`.
-To ensure the configuration is loaded from the file correctly, the component must inherit from `ConfigurableComponent[BM]` where `BM` is the configuration model it uses.
+To ensure the configuration is loaded from the file correctly, the component must inherit from `ConfigurableComponent[BM]` where `BM` is the configuration model it uses, and set its `config_class` class attribute to that model.
 `ConfigurableComponent` provides a `config` attribute that holds the configuration instance.
 It's possible to either set the `config` attribute directly or pass the configuration instance to the component's constructor.
 Extra configuration (i.e. for components that are not part of the agent) can be passed and will be silently ignored. Extra config won't be applied even if the component is added later.
-To see the configuration of built-in components visit [Built-in Components](./built-in-components.md).
+To see the configuration of built-in components visit [Built-in Components](built-in-components.md).
 
 ```py
 from pydantic import BaseModel
@@ -47,6 +47,8 @@ class MyConfig(BaseModel):
     some_value: str
 
 class MyComponent(AgentComponent, ConfigurableComponent[MyConfig]):
+    config_class = MyConfig
+
     def __init__(self, config: MyConfig):
         super().__init__(config)
         # This has the same effect as above:
@@ -75,28 +77,30 @@ class SensitiveConfig(BaseModel):
 ### Configuration serialization
 
 `BaseAgent` provides two methods:
+
 1. `dump_component_configs`: Serializes all components' configurations as json string.
 1. `load_component_configs`: Deserializes json string to configuration and applies it.
 
 ### JSON configuration
 
 You can specify a JSON file (e.g. `config.json`) to use for the configuration when launching an agent.
-This file contains settings for individual [Components](../components/introduction.md) that AutoGPT uses.
+This file contains settings for individual [Components](README.md) that AutoGPT uses.
 To specify the file use `--component-config-file` CLI option, for example to use `config.json`:
 
 ```shell
-./autogpt.sh run --component-config-file config.json
+poetry run autogpt run --component-config-file config.json
 ```
 
-!!! note
-    If you're using Docker to run AutoGPT, you need to mount or copy the configuration file to the container.
-    See [Docker Guide](../../classic/setup/docker.md) for more information.
+{% hint style="info" %}
+If you're using Docker to run AutoGPT, you need to mount or copy the configuration file to the container.
+See [Docker Guide](../../setup/docker.md) for more information.
+{% endhint %}
 
 ### Example JSON configuration
 
 You can copy configuration you want to change, for example to `classic/original_autogpt/config.json` and modify it to your needs.
 *Most configuration has default values, it's better to set only values you want to modify.*
-You can see the available configuration fields and default values in [Build-in Components](./built-in-components.md).
+You can see the available configuration fields and default values in [Built-in Components](built-in-components.md).
 You can set sensitive variables in the `.json` file as well but it's recommended to use environment variables instead.
 
 ```json
@@ -128,11 +132,11 @@ You can set sensitive variables in the `.json` file as well but it's recommended
     "WebSearchConfiguration": {
         "duckduckgo_max_attempts": 3
     },
-    "WebSeleniumConfiguration": {
+    "WebPlaywrightConfiguration": {
         "llm_name": "gpt-3.5-turbo",
-        "web_browser": "chrome",
+        "browser_type": "chromium",
         "headless": true,
-        "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_4) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/83.0.4103.97 Safari/537.36",
+        "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
         "browse_spacy_language_model": "en_core_web_sm"
     }
 }
@@ -158,16 +162,18 @@ class MyAgent(Agent):
         # self.calculator_component = CalculatorComponent().run_after(HelloComponent)
 ```
 
-!!! warning
-    Be sure not to make circular dependencies when ordering components!
+{% hint style="warning" %}
+Be sure not to make circular dependencies when ordering components!
+{% endhint %}
 
 ### Ordering all components
 
 You can also order all components by setting `self.components` list in the agent's `__init__` method.
 This way ensures that there's no circular dependencies and any `run_after` calls are ignored.
 
-!!! warning
-    Be sure to include all components - by setting `self.components` list, you're overriding the default behavior of discovering components automatically. Since it's usually not intended agent will inform you in the terminal if some components were skipped.
+{% hint style="warning" %}
+Be sure to include all components - by setting `self.components` list, you're overriding the default behavior of discovering components automatically. Since it's usually not intended agent will inform you in the terminal if some components were skipped.
+{% endhint %}
 
 ```py
 class MyAgent(Agent):
@@ -210,8 +216,9 @@ class DisabledComponent(MessageProvider):
 
 If you don't want the component at all, you can just remove it from the agent's `__init__` method. If you want to remove components you inherit from the parent class you can set the relevant attribute to `None`:
 
-!!! Warning
-    Be careful when removing components that are required by other components. This may lead to errors and unexpected behavior.
+{% hint style="warning" %}
+Be careful when removing components that are required by other components. This may lead to errors and unexpected behavior.
+{% endhint %}
 
 ```py
 class MyAgent(Agent):
@@ -226,7 +233,7 @@ class MyAgent(Agent):
 
 Custom errors are provided which can be used to control the execution flow in case something went wrong. All those errors can be raised in protocol methods and will be caught by the agent.  
 By default agent will retry three times and then re-raise an exception if it's still not resolved. All passed arguments are automatically handled and the values are reverted when needed.
-All errors accept an optional `str` message. There are following errors ordered by increasing broadness:
+All errors take a `str` message and the component that raised them. There are following errors ordered by increasing broadness:
 
 1. `ComponentEndpointError`: A single endpoint method failed to execute. Agent will retry the execution of this endpoint on the component.
 2. `EndpointPipelineError`: A pipeline failed to execute. Agent will retry the execution of the endpoint for all components.
@@ -243,5 +250,5 @@ class MyComponent(MessageProvider):
     def get_messages(self) -> Iterator[ChatMessage]:
         # This will cause the component to always fail 
         # and retry 3 times before re-raising the exception
-        raise ComponentEndpointError("Endpoint error!")
+        raise ComponentEndpointError("Endpoint error!", self)
 ```

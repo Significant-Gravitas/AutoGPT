@@ -1,6 +1,6 @@
 # ⚙️ Protocols
 
-Protocols are *interfaces* implemented by [Components](./components.md) used to group related functionality. Each protocol needs to be handled explicitly by the agent at some point of the execution. We provide a comprehensive list of built-in protocols that are already handled in the built-in `Agent`, so when you inherit from the base agent all built-in protocols will work!
+Protocols are *interfaces* implemented by [Components](components.md) used to group related functionality. Each protocol needs to be handled explicitly by the agent at some point of the execution. We provide a comprehensive list of built-in protocols that are already handled in the built-in `Agent`, so when you inherit from the base agent all built-in protocols will work!
 
 **Protocols are listed in the order of the default execution.**
 
@@ -43,18 +43,18 @@ class CommandProvider(AgentComponent):
         ...
 ```
 
-The easiest way to provide a command is to use `command` decorator on a component method and then yield the method. Each command needs a name, description and a parameter schema using `JSONSchema`. By default method name is used as a command name, and first part of docstring for the description (before `Args:` or `Returns:`) and schema can be provided in the decorator.
+The easiest way to provide a command is to use `command` decorator on a component method and then yield the method. Each command needs a name, description and a parameter schema using `JSONSchema`. By default method name is used as a command name, and first part of docstring for the description (before first double newline) and schema can be provided in the decorator.
 
 **Example** Calculator component that can perform multiplication. Agent is able to call this command if it's relevant to a current task and will see the returned result.
 
 ```py
-from forge.agent import CommandProvider, Component
+from forge.agent.protocols import CommandProvider
 from forge.command import command
 from forge.models.json_schema import JSONSchema
 
 
 class CalculatorComponent(CommandProvider):
-    get_commands(self) -> Iterator[Command]:
+    def get_commands(self) -> Iterator[Command]:
         yield self.multiply
 
     @command(parameters={
@@ -71,7 +71,7 @@ class CalculatorComponent(CommandProvider):
     def multiply(self, a: int, b: int) -> str:
         """
         Multiplies two numbers.
-        
+
         Args:
             a: First number
             b: Second number
@@ -84,7 +84,7 @@ class CalculatorComponent(CommandProvider):
 
 The agent will be able to call this command, named `multiply` with two arguments and will receive the result. The command description will be: `Multiplies two numbers.`
 
-To learn more about commands see [🛠️ Commands](./commands.md).
+To learn more about commands see [🛠️ Commands](commands.md).
 
 ## Order-dependent protocols
 
@@ -115,7 +115,7 @@ Protocol called after the response is parsed.
 
 ```py
 class AfterParse(AgentComponent):
-    def after_parse(self, response: ThoughtProcessOutput) -> None:
+    def after_parse(self, response: ActionProposal) -> None:
         ...
 ```
 
@@ -123,7 +123,7 @@ class AfterParse(AgentComponent):
 
 ```py
 class LoggerComponent(AfterParse):
-    def after_parse(self, response: ThoughtProcessOutput) -> None:
+    def after_parse(self, response: ActionProposal) -> None:
         logger.info(f"Response: {response}")
 ```
 

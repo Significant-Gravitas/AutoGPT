@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 DOCS = Path(__file__).resolve().parents[3] / "docs"
-PUBLISHED = ("home", "platform", "integrations")
+PUBLISHED = ("home", "platform", "integrations", "classic")
 # A Markdown link target that is a .md file, written bare or as
 # <a path with spaces>. The target has to end at ".md": "page.md.old" is not one.
 SUMMARY_LINK = re.compile(r"\]\((?:<([^>#]+\.md)(?:#[^>]*)?>|([^)#\s]+\.md)(?=[)#\s]))")

@@ -38,7 +38,7 @@ For example we can pass a config object and then retrieve an API key from it whe
 
 ```py
 class DataComponent(MessageProvider):
-    def __init__(self, config: Config):
+    def __init__(self, config: AppConfig):
         self.config = config
 
     def get_messages(self) -> Iterator[ChatMessage]:
@@ -48,16 +48,13 @@ class DataComponent(MessageProvider):
             yield ChatMessage.system("API key not found!")
 ```
 
-!!! note
-    Component-specific configuration handling isn't implemented yet.
-
 ## Configuring components
 
 Components can be configured using a pydantic model.
-To make component configurable, it must inherit from `ConfigurableComponent[BM]` where `BM` is the configuration class inheriting from pydantic's `BaseModel`.
+To make component configurable, it must inherit from `ConfigurableComponent[BM]` where `BM` is the configuration class inheriting from pydantic's `BaseModel`, and set its `config_class` class attribute to that class.
 You should pass the configuration instance to the `ConfigurableComponent`'s `__init__` or set its `config` property directly.
 Using configuration allows you to load configuration from a file, and also serialize and deserialize it easily for any agent.
-To learn more about configuration, including storing sensitive information and serialization see [Component Configuration](./components.md#component-configuration).
+To learn more about configuration, including storing sensitive information and serialization see [Component Configuration](components.md#component-configuration).
 
 ```py
 # Example component configuration
@@ -65,13 +62,15 @@ class UserGreeterConfiguration(BaseModel):
     user_name: str
 
 class UserGreeterComponent(MessageProvider, ConfigurableComponent[UserGreeterConfiguration]):
+    config_class = UserGreeterConfiguration
+
     def __init__(self):
         # Creating configuration instance
         # You could also pass it to the component constructor
         # e.g. `def __init__(self, config: UserGreeterConfiguration):`
         config = UserGreeterConfiguration(user_name="World")
         # Passing the configuration instance to the parent class
-        UserGreeterComponent.__init__(self, config)
+        ConfigurableComponent.__init__(self, config)
         # This has the same effect as the line above:
         # self.config = UserGreeterConfiguration(user_name="World")
 
@@ -105,7 +104,7 @@ class MultiplicatorComponent(CommandProvider):
     def multiply(self, a: int, b: int) -> str:
         """
         Multiplies two numbers.
-        
+
         Args:
             a: First number
             b: Second number
@@ -116,7 +115,7 @@ class MultiplicatorComponent(CommandProvider):
         return str(a * b)
 ```
 
-To learn more about commands see [🛠️ Commands](./commands.md).
+To learn more about commands see [🛠️ Commands](commands.md).
 
 ## Prompt structure
 
@@ -124,7 +123,7 @@ After components provided all necessary data, the agent needs to build the final
 Currently, `PromptStrategy` (*not* a protocol) is responsible for building the final prompt.
 
 If you want to change the way the prompt is built, you need to create a new `PromptStrategy` class, and then call relevant methods in your agent class.
-You can have a look at the default strategy used by the AutoGPT Agent: [OneShotAgentPromptStrategy](https://github.com/Significant-Gravitas/AutoGPT/tree/master/classic/original_autogpt/agents/prompt_strategies/one_shot.py), and how it's used in the [Agent](https://github.com/Significant-Gravitas/AutoGPT/tree/master/classic/original_autogpt/agents/agent.py) (search for `self.prompt_strategy`).
+You can have a look at the default strategy used by the AutoGPT Agent: [OneShotAgentPromptStrategy](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/autogpt/agents/prompt_strategies/one_shot.py), and how it's used in the [Agent](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/autogpt/agents/agent.py) (search for `self.prompt_strategy`).
 
 ## Example `UserInteractionComponent`
 
@@ -181,7 +180,6 @@ It gives an ability for the agent to ask user for input in the terminal.
 
     ```py
     def __init__(self, interactive_mode: bool):
-        self.config = config
         self._enabled = interactive_mode
     ```
 
@@ -192,9 +190,8 @@ The final component should look like this:
 class MyUserInteractionComponent(CommandProvider):
     """Provides commands to interact with the user."""
 
-    # We pass config to check if we're in noninteractive mode
+    # We pass interactive_mode to check if we're in noninteractive mode
     def __init__(self, interactive_mode: bool):
-        self.config = config
         # 5.
         self._enabled = interactive_mode
 
@@ -234,12 +231,12 @@ class MyAgent(Agent):
         settings: AgentSettings,
         llm_provider: MultiProvider,
         file_storage: FileStorage,
-        app_config: Config,
+        app_config: AppConfig,
     ):
         # Call the parent constructor to bring in the default components
         super().__init__(settings, llm_provider, file_storage, app_config)
         # Disable the default user interaction component by overriding it
-        self.user_interaction = MyUserInteractionComponent()
+        self.user_interaction = MyUserInteractionComponent(not app_config.noninteractive_mode)
 ```
 
 Alternatively we can disable the default component by setting it to `None`:
@@ -251,20 +248,20 @@ class MyAgent(Agent):
         settings: AgentSettings,
         llm_provider: MultiProvider,
         file_storage: FileStorage,
-        app_config: Config,
+        app_config: AppConfig,
     ):
         # Call the parent constructor to bring in the default components
         super().__init__(settings, llm_provider, file_storage, app_config)
         # Disable the default user interaction component
         self.user_interaction = None
         # Add our own component
-        self.my_user_interaction = MyUserInteractionComponent(app_config)
+        self.my_user_interaction = MyUserInteractionComponent(not app_config.noninteractive_mode)
 ```
 
 ## Learn more
 
-The best place to see more examples is to look at the built-in components in the [classic/original_autogpt/components](https://github.com/Significant-Gravitas/AutoGPT/tree/master/classic/original_autogpt/components/) and [classic/original_autogpt/commands](https://github.com/Significant-Gravitas/AutoGPT/tree/master/classic/original_autogpt/commands/) directories.
+The best place to see more examples is to look at the built-in components in the [classic/forge/forge/components](https://github.com/Significant-Gravitas/AutoGPT/tree/master/classic/forge/forge/components) directory.
 
-Guide on how to extend the built-in agent and build your own: [🤖 Agents](./agents.md)  
-Order of some components matters, see [🧩 Components](./components.md) to learn more about components and how they can be customized.  
-To see built-in protocols with accompanying examples visit [⚙️ Protocols](./protocols.md).
+Guide on how to extend the built-in agent and build your own: [🤖 Agents](agents.md)  
+Order of some components matters, see [🧩 Components](components.md) to learn more about components and how they can be customized.  
+To see built-in protocols with accompanying examples visit [⚙️ Protocols](protocols.md).

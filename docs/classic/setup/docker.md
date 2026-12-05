@@ -1,20 +1,17 @@
-# AutoGPT + Docker guide
+# Set up with Docker
 
-!!! important
-    Docker Compose version 1.29.0 or later is required to use version 3.9 of the Compose file format.
-    You can check the version of Docker Compose installed on your system by running the following command:
+{% hint style="warning" %}
+Docker Compose version 1.29.0 or later is required to use version 3.9 of the Compose file format.
+You can check the version of Docker Compose installed on your system by running the following command: `docker compose version`
 
-    ```shell
-    docker compose version
-    ```
+This will display the version of Docker Compose that is currently installed on your system.
 
-    This will display the version of Docker Compose that is currently installed on your system.
-
-    If you need to upgrade Docker Compose to a newer version, you can follow the installation instructions in the Docker documentation: https://docs.docker.com/compose/install/
+If you need to upgrade Docker Compose to a newer version, you can follow the installation instructions in the Docker documentation: https://docs.docker.com/compose/install/
+{% endhint %}
 
 ## Basic Setup
 
-1. Make sure you have Docker installed, see [requirements](./index.md#requirements)
+1. Make sure you have Docker installed, see [requirements](autogpt-classic-agent-setup.md#requirements)
 2. Create a project directory for AutoGPT
 
     ```shell
@@ -24,88 +21,88 @@
 
 3. In the project directory, create a file called `docker-compose.yml`:
 
-    <details>
-    <summary>
-      <code>docker-compose.yml></code> for <= v0.4.7
-    </summary>
+<details>
 
-    ```yaml
-    version: "3.9"
-    services:
-      auto-gpt:
-        image: significantgravitas/auto-gpt
-        env_file:
-          - .env
-        profiles: ["exclude-from-up"]
-        volumes:
-          - ./auto_gpt_workspace:/app/auto_gpt_workspace
-          - ./data:/app/data
-          ## allow auto-gpt to write logs to disk
-          - ./logs:/app/logs
-          ## uncomment following lines if you want to make use of these files
-          ## you must have them existing in the same folder as this docker-compose.yml
-          #- type: bind
-          #  source: ./azure.yaml
-          #  target: /app/azure.yaml
-    ```
-    </details>
+<summary><code>docker-compose.yml</code> for &lt;= v0.4.7</summary>
 
-    <details>
-    <summary>
-      <code>docker-compose.yml></code> for > v0.4.7 (including <code>master</code>)
-    </summary>
+```yaml
+version: "3.9"
+services:
+  auto-gpt:
+    image: significantgravitas/auto-gpt
+    env_file:
+      - .env
+    profiles: ["exclude-from-up"]
+    volumes:
+      - ./auto_gpt_workspace:/app/auto_gpt_workspace
+      - ./data:/app/data
+      ## allow auto-gpt to write logs to disk
+      - ./logs:/app/logs
+      ## uncomment following lines if you want to make use of these files
+      ## you must have them existing in the same folder as this docker-compose.yml
+      #- type: bind
+      #  source: ./azure.yaml
+      #  target: /app/azure.yaml
+```
 
-    ```yaml
-    version: "3.9"
-    services:
-      auto-gpt:
-        image: significantgravitas/auto-gpt
-        env_file:
-          - .env
-        ports:
-          - "8000:8000"  # remove this if you just want to run a single agent in TTY mode
-        profiles: ["exclude-from-up"]
-        volumes:
-          - ./data:/app/data
-          ## allow auto-gpt to write logs to disk
-          - ./logs:/app/logs
-          ## uncomment following lines if you want to make use of these files
-          ## you must have them existing in the same folder as this docker-compose.yml
-          ## component configuration file
-          #- type: bind
-          #  source: ./config.json
-          #  target: /app/config.json
-    ```
-    </details>
+</details>
 
+<details>
 
-1. Download [`.env.template`][.env.template] and save it as `.env` in the AutoGPT folder.
-2. Follow the standard [configuration instructions](./index.md#completing-the-setup),
+<summary><code>docker-compose.yml</code> for &gt; v0.4.7 (including <code>master</code>)</summary>
+
+```yaml
+version: "3.9"
+services:
+  auto-gpt:
+    image: significantgravitas/auto-gpt
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"  # remove this if you just want to run a single agent in TTY mode
+    profiles: ["exclude-from-up"]
+    volumes:
+      - ./data:/app/data
+      ## allow auto-gpt to write logs to disk
+      - ./logs:/app/logs
+      ## uncomment following lines if you want to make use of these files
+      ## you must have them existing in the same folder as this docker-compose.yml
+      ## component configuration file
+      #- type: bind
+      #  source: ./config.json
+      #  target: /app/config.json
+```
+
+</details>
+
+4. Download [`.env.template`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/.env.template) and save it as `.env` in the AutoGPT folder.
+5. Follow the standard [configuration instructions](autogpt-classic-agent-setup.md#completing-the-setup),
    from step 3 onwards and excluding `poetry install` steps.
-3. Pull the latest image from [Docker Hub]
+6. Pull the latest image from [Docker Hub](https://hub.docker.com/r/significantgravitas/auto-gpt)
 
     ```shell
     docker pull significantgravitas/auto-gpt
     ```
-4. _Optional: mount configuration file._
+7. _Optional: mount configuration file._
       If you have component configuration file, for example `config.json`, place it in `classic/original_autogpt/data/` directory. Or place it in `classic/original_autogpt/` and uncomment the line in `docker-compose.yml` that mounts it.
-      To learn more about configuring, see [Component configuration](../../forge/components/components.md#json-configuration)
+      To learn more about configuring, see [Component configuration](../forge/component-agent-introduction/components.md#json-configuration)
 
-!!! note "Docker only supports headless browsing"
-    AutoGPT uses a browser in headless mode by default: `HEADLESS_BROWSER=True`.
-    Please do not change this setting in combination with Docker, or AutoGPT will crash.
+{% hint style="info" %}
+**Docker only supports headless browsing**
 
-[.env.template]: https://github.com/Significant-Gravitas/AutoGPT/tree/master/classic/original_autogpt/.env.template
-[Docker Hub]: https://hub.docker.com/r/significantgravitas/auto-gpt
+AutoGPT uses a browser in headless mode by default: `"headless": true` in the `WebPlaywrightConfiguration` of the [component configuration](../forge/component-agent-introduction/built-in-components.md#webplaywrightcomponent).
+Please do not change this setting in combination with Docker, or AutoGPT will crash.
+{% endhint %}
 
 ## Developer Setup
 
-!!! tip
-    Use this setup if you have cloned the repository and have made (or want to make)
-    changes to the codebase.
+{% hint style="success" %}
+Use this setup if you have cloned the repository and have made (or want to make)
+changes to the codebase.
+{% endhint %}
 
 1. Copy `.env.template` to `.env`.
-2. Follow the standard [configuration instructions](./index.md#completing-the-setup),
+2. Follow the standard [configuration instructions](autogpt-classic-agent-setup.md#completing-the-setup),
    from step 3 onwards and excluding `poetry install` steps.
 
 ## Running AutoGPT with Docker
@@ -120,7 +117,7 @@ This creates and starts an AutoGPT container, and removes it after the applicati
 This does not mean your data will be lost: data generated by the application is stored
 in the `data` folder.
 
-Subcommands and arguments work the same as described in the [user guide]:
+Subcommands and arguments work the same as described in the [user guide](usage.md#command-line-interface):
 
 * Run AutoGPT:
     ```shell
@@ -130,17 +127,11 @@ Subcommands and arguments work the same as described in the [user guide]:
     ```shell
     docker compose run --rm auto-gpt run --continuous
     ```
-* Run AutoGPT in TTY mode and install dependencies for all active plugins:
-    ```shell
-    docker compose run --rm auto-gpt run --install-plugin-deps
-    ```
 
-If you dare, you can also build and run it with "vanilla" docker commands:
+If you dare, you can also build and run it with "vanilla" docker commands, in the `classic` folder:
 
 ```shell
-docker build -t autogpt .
-docker run -it --env-file=.env -v $PWD:/app autogpt
-docker run -it --env-file=.env -v $PWD:/app --rm autogpt --gpt3only --continuous
+docker build -t autogpt -f Dockerfile.autogpt .
+docker run -it --env-file=original_autogpt/.env -v $PWD:/app autogpt
+docker run -it --env-file=original_autogpt/.env -v $PWD:/app --rm autogpt run --continuous
 ```
-
-[user guide]: ../usage.md/#command-line-interface
