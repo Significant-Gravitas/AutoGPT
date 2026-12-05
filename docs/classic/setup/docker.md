@@ -60,6 +60,7 @@ services:
       - .env
     ports:
       ## the API has no authentication, so publish it on localhost only
+      ## (Docker Engine 28.0+; older versions let machines on your local network reach it)
       - "127.0.0.1:8000:8000"  # remove this if you just want to run a single agent in TTY mode
     profiles: ["exclude-from-up"]
     volumes:
@@ -111,7 +112,8 @@ changes to the codebase.
 3. To keep agent state between runs, add `- ./.autogpt:/app/.autogpt` under `volumes`
    in `docker-compose.yml`.
 4. The API has no authentication, so publish it on localhost only: in `docker-compose.yml`,
-   change `"8000:8000"` under `ports` to `"127.0.0.1:8000:8000"`.
+   change `"8000:8000"` under `ports` to `"127.0.0.1:8000:8000"`. This needs Docker Engine 28.0 or
+   later; older versions let machines on your local network reach ports published on localhost.
 
 ## Running AutoGPT with Docker
 
@@ -126,8 +128,9 @@ This does not mean your agents will be lost: their state is stored in `/app/.aut
 `docker-compose.yml` mounts. In `run` mode, the files the agent writes go to `/app`, which
 isn't mounted. To keep them, set a mounted folder as the workspace, e.g. `run --workspace /app/data`
 with the Basic Setup. Agent state is then stored in `/app/data/.autogpt`, so resume each agent
-with the workspace it was saved in. AutoGPT also looks for `azure.yaml` in the workspace: if you
-use Azure, put it in `data` or set `AZURE_CONFIG_FILE` to its absolute path in the container.
+with the workspace it was saved in. AutoGPT also looks for `azure.yaml` in the workspace. If you
+use Azure, put it in `data` and set `AZURE_CONFIG_FILE=/app/data/azure.yaml` in `.env`, which
+works with or without `--workspace`.
 
 Subcommands and arguments work the same as described in the [user guide](usage.md#command-line-interface):
 
