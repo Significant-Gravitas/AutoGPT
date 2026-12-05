@@ -165,7 +165,7 @@ is started or tied twice. Levels 2 and 3 run between level 1 and the write
 In a chat with more than one open task, each counts only what is its own
 (`facts.gather_facts`). A task counts the answers to the cards linked to it,
 and a card waits for it only while the link waits and the card was parked for
-the link's own call (`expert_task_links.waits_on_card`, the rule Home and the
+the link's own call (`expert_task_cards.waits_on_card`, the rule Home and the
 email read too; review ids repeat, so an answered link never counts a new
 card under the same id). What no link ties to a task belongs to the task the
 run's signals tie to, the chat's newest open task (`start.signal_task`): the
@@ -896,7 +896,7 @@ email the limit drops is not sent later, and its tasks stay on Home.
     returned again while it waits each time the same call is proposed, and
     each proposal is linked on its own: it is still one item, one action
     for level 1 and one part of one card on Home, held by its first link
-    made since it was parked (`expert_task_links.card_links`), the rule the
+    made since it was parked (`expert_task_cards.card_links`), the rule the
     email dates it by. Its answer names no call either, so it answers each
     of the task's links of that review still waiting whose call was
     proposed before the answer in the chat (each link records its call's

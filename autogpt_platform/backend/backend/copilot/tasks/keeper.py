@@ -58,7 +58,7 @@ from backend.copilot.tasks.levels import (
 )
 from backend.copilot.tasks.start import ChatRead, open_chat_tasks, signal_task
 from backend.data.db_accessors import chat_db, expert_tasks_db, review_db
-from backend.data.expert_task_links import WaitingCard
+from backend.data.expert_task_cards import WaitingCard
 from backend.data.expert_task_models import ExpertTask
 
 logger = logging.getLogger(__name__)

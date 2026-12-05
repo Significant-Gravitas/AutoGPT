@@ -8,7 +8,7 @@ time it first appeared:
   WAITING for the same call. A card is its review row: review ids repeat
   across parks, a new park writes a new row, and a card that names no call
   (an MCP tool's) is held by a link for each time the same call was
-  proposed while it waited (``expert_task_links.card_links``), so it is one
+  proposed while it waited (``expert_task_cards.card_links``), so it is one
   item however many links hold it. It appeared when it was first linked
   after it was parked.
 - the item its latest ``needs_you`` entry names, when that entry is a

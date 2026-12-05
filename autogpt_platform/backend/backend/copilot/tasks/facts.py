@@ -38,7 +38,8 @@ from backend.copilot.tasks.start import ChatRead
 from backend.copilot.turn_pause import pause_of
 from backend.data.db_accessors import expert_tasks_db, experts_db
 from backend.data.expert_task_asks import TaskAsks
-from backend.data.expert_task_links import WaitingCard, answers_link, card_links
+from backend.data.expert_task_cards import WaitingCard, card_links
+from backend.data.expert_task_links import answers_link
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskFile,

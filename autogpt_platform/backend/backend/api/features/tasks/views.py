@@ -18,7 +18,7 @@ from backend.copilot.tasks.words import (
     fallback_standing,
     trim_words,
 )
-from backend.data.expert_task_links import WaitingCard, card_links
+from backend.data.expert_task_cards import WaitingCard, card_links
 from backend.data.expert_task_models import (
     OPEN_STATUSES,
     ExpertTask,
