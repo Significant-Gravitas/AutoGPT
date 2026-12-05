@@ -1,3 +1,10 @@
+---
+description: Delete an agent from the Monitor tab of the AutoGPT builder with the trash icon and confirm it; the deletion can't be undone.
+layout:
+  description:
+    visible: false
+---
+
 # **How to Delete an Agent in AutoGPT**
 
 ## **Overview**

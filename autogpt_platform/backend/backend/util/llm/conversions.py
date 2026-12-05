@@ -189,10 +189,20 @@ def sanitize_messages_for_utf8(messages: list[dict]) -> None:
     for msg in messages:
         content = msg.get("content")
         if isinstance(content, str):
-            try:
-                content.encode("utf-8")
-            except UnicodeEncodeError:
-                logger.warning("Sanitized unpaired surrogates in LLM prompt content")
-                msg["content"] = content.encode("utf-8", errors="surrogatepass").decode(
-                    "utf-8", errors="replace"
-                )
+            msg["content"] = _without_surrogates(content)
+        elif isinstance(content, list):
+            # Text parts of a message that also carries files.
+            for part in content:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    part["text"] = _without_surrogates(part["text"])
+
+
+def _without_surrogates(text: str) -> str:
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        logger.warning("Sanitized unpaired surrogates in LLM prompt content")
+        return text.encode("utf-8", errors="surrogatepass").decode(
+            "utf-8", errors="replace"
+        )

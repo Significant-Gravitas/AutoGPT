@@ -1,3 +1,10 @@
+---
+description: Every AutoGPT Platform rate limit, from chat allowances to workflow runs, sign-ins and API calls, with when each resets and any self-hosted setting for it.
+layout:
+  description:
+    visible: false
+---
+
 # Rate Limits
 
 ## Overview
@@ -193,6 +200,16 @@ Some integrations connect by showing a code to enter on the provider's site.
 - **Checking for approval:** at most as often as the provider asks, every 5 seconds unless it says otherwise. A sooner check isn't refused: the answer is `slow_down`, as the provider would give.
 
 Neither is configurable.
+
+## Notifications
+
+### Phones that get notifications
+
+Up to 10 phones can be signed up for push notifications on one account. Signing in again on a phone already signed up doesn't count again.
+
+- **Counted per:** account. Signing out of the app on a phone frees its place. A phone whose sign-in has ended, for example a lost phone whose session expired, stops counting the next time any of your phones signs up.
+- **What you see:** a new phone past the limit gets no notifications, and signing it up is refused with `400` and "Device limit of 10 per user reached".
+- Not configurable.
 
 ## Signing in and account emails
 

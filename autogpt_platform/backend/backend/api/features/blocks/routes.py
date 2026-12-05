@@ -2,8 +2,14 @@ import base64
 import time
 from typing import Annotated
 
-from autogpt_libs.auth import get_request_context, get_user_id, requires_user
+from autogpt_libs.auth import (
+    get_request_context,
+    get_user_id,
+    requires_resource_permission,
+    requires_user,
+)
 from autogpt_libs.auth.models import RequestContext
+from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import (
     APIRouter,
     Depends,
@@ -52,6 +58,17 @@ settings = Settings()
 # Tags stay per-route: two are "blocks" and the upload is "files".
 # execute_graph_block keeps its extra Depends(enforce_payment_paywall).
 router = APIRouter(dependencies=[Security(requires_user)])
+
+# Running one block is running something in the request's org and team, so it
+# takes the same role pair as a workflow run (graphs/routes.py GraphRunContext).
+BlockRunContext = Annotated[
+    RequestContext,
+    Security(
+        requires_resource_permission(
+            OrgAction.EXECUTE_RESOURCES, TeamAction.EXECUTE_AGENTS
+        )
+    ),
+]
 
 
 def _compute_blocks_sync() -> str:
@@ -132,7 +149,7 @@ async def execute_graph_block(
     block_id: str,
     data: BlockInput,
     user_id: Annotated[str, Security(get_user_id)],
-    ctx: Annotated[RequestContext, Security(get_request_context)],
+    ctx: BlockRunContext,
     response: Response,
 ) -> Response:
     obj = get_block(block_id)

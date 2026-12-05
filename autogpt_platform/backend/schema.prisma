@@ -51,6 +51,8 @@ model AuthSession {
   userId         String
   user           AuthUser @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  MobilePushDevices MobilePushDevice[]
+
   @@index([userId])
   @@map("UserAuthSession")
 }
@@ -251,6 +253,7 @@ model User {
   NotificationBatches   UserNotificationBatch[]
   AlertConditions       AlertCondition[]
   PushSubscriptions     PushSubscription[]
+  MobilePushDevices     MobilePushDevice[]
   FeedbackPrompts       FeedbackPrompt[]
   PendingHumanReviews   PendingHumanReview[]
   Workspace             UserWorkspace?
@@ -1439,6 +1442,32 @@ model PushSubscription {
   // deploy; it also serves per-user lookups. Safe to drop once no deployed
   // release upserts on it.
   @@unique([userId, endpoint])
+}
+
+model MobilePushDevice {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The auth session that registered this phone. Signing out, a password
+  // reset or closing the account deletes the session, and the row with it.
+  authSessionId String
+  AuthSession   AuthSession @relation(fields: [authSessionId], references: [id], onDelete: Cascade)
+
+  // One phone, one account at a time: registering moves the token.
+  expoPushToken String  @unique
+  platform      String // "ios" | "android"
+  appVersion    String?
+  showPreviews  Boolean @default(true)
+
+  failCount    Int       @default(0)
+  lastFailedAt DateTime?
+
+  @@index([userId])
+  @@index([authSessionId])
 }
 
 // For the library page
