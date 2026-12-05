@@ -720,6 +720,13 @@ def console_windows(user32: Any = None) -> dict[int, str]:
     return found
 
 
+# How often a watch of the desktop looks, in seconds: many times a second,
+# since a window a program shows for a moment is gone again by a look that
+# comes a fifth of a second later. For the watch here and the Setup check's
+# (scripts/check_windows_setup.py, Watch).
+LOOK_EVERY = 0.05
+
+
 class ConsoleWatch:
     """Looks for console windows that were not there `before`, many times
     a second and from a thread of its own, for as long as it is open: one
@@ -731,7 +738,7 @@ class ConsoleWatch:
         before: set[int],
         *,
         look: Callable[[], dict[int, str]] = console_windows,
-        every: float = 0.05,
+        every: float = LOOK_EVERY,
     ) -> None:
         self.appeared: dict[int, str] = {}
         # What kept it from looking, if anything did: it then proves nothing.
@@ -1187,6 +1194,16 @@ def main() -> None:
         )
         empty = [path.name for path in (folder / "licenses").iterdir() if not any(path.iterdir())]
         expect(not empty, f"{NAME}/licenses has a licence for every package (none for {empty})")
+        # PyInstaller's bootloader is the start of each program in the
+        # build, and nothing the shim imports names PyInstaller: its text
+        # is there because the build puts it there.
+        tools = sorted((folder / "licenses").glob("pyinstaller-*/COPYING.txt"))
+        said = tools[0].read_text(encoding="utf-8", errors="replace") if tools else ""
+        expect(
+            len(tools) == 1 and "Bootloader Exception" in said and "Apache License" in said,
+            f"{NAME}/licenses holds the licence of PyInstaller, whose bootloader each program "
+            f"starts with ({[path.parent.name for path in tools]})",
+        )
         longest = max(
             (path.relative_to(scratch / "unpacked").as_posix() for path in folder.rglob("*")),
             key=len,

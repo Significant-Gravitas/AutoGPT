@@ -121,6 +121,45 @@ describe("transcribe route", () => {
     );
   });
 
+  it("asks OpenAI for gpt-transcribe when no model is configured", async () => {
+    process.env.OPENAI_API_KEY = "openai-token";
+    const fetchMock = stubOkFetch();
+
+    await POST(makeAudioRequest());
+
+    const fetchInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect((fetchInit.body as FormData).get("model")).toBe("gpt-transcribe");
+  });
+
+  it.each([
+    ["TRANSCRIPTION_API_BASE_URL", "http://localai.local:8080/v1"],
+    ["OPENAI_API_BASE_URL", "http://localai.local:8080/v1"],
+  ])(
+    "keeps whisper-1 for a custom endpoint set with %s and no model",
+    async (variable, url) => {
+      process.env[variable] = url;
+      const fetchMock = stubOkFetch();
+
+      await POST(makeAudioRequest());
+
+      const fetchInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
+      expect((fetchInit.body as FormData).get("model")).toBe("whisper-1");
+    },
+  );
+
+  it("sends the configured model to OpenAI's own endpoint", async () => {
+    process.env.OPENAI_API_KEY = "openai-token";
+    process.env.TRANSCRIPTION_MODEL = "some-newer-transcribe";
+    const fetchMock = stubOkFetch();
+
+    await POST(makeAudioRequest());
+
+    const fetchInit = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect((fetchInit.body as FormData).get("model")).toBe(
+      "some-newer-transcribe",
+    );
+  });
+
   it("does not send the OpenAI API key to a custom transcription endpoint", async () => {
     process.env.TRANSCRIPTION_API_BASE_URL = "http://funasr.local:8000/v1";
     process.env.OPENAI_API_KEY = "openai-token-for-other-features";
@@ -220,6 +259,26 @@ describe("transcribe route", () => {
     expect(prompt).toHaveLength(800);
     expect(prompt.endsWith("tail")).toBe(true);
   });
+
+  it.each([
+    ["audio/webm;codecs=opus", "recording.webm"],
+    ["audio/mp4", "recording.mp4"],
+    ["audio/wav", "recording.wav"],
+    ["audio/x-wav", "recording.wav"],
+    ["audio/mpeg", "recording.mp3"],
+  ])(
+    "names a %s upload with an extension the model accepts",
+    async (type, name) => {
+      process.env.OPENAI_API_KEY = "openai-token";
+      const fetchMock = stubOkFetch();
+
+      await POST(makeAudioRequest(type));
+
+      const upstreamBody = (fetchMock.mock.calls[0]?.[1] as RequestInit)
+        .body as FormData;
+      expect((upstreamBody.get("file") as File).name).toBe(name);
+    },
+  );
 
   it("keeps requiring an API key for the default OpenAI transcription endpoint", async () => {
     const response = await POST(makeAudioRequest());
