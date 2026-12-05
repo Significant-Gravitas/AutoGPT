@@ -112,6 +112,223 @@ says so and points to [the pipx way](#with-pipx). It also stops, and says
 what to remove, where `~/.local/bin/autogpt-shim` is already there from
 another install, such as one made with pipx.
 
+### One command that also connects the computer
+
+On macOS and Linux the same command, with `connect` after it, goes on from
+the install and connects the computer:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- connect
+```
+
+For an AutoGPT that is not the hosted one, its two addresses follow, the
+same two the setup card's commands give (see [Which platform](#which-platform)).
+The script hands each to the shim as one argument, as it came, and it is
+the shim that says whether it can use it:
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- connect --platform-url '<its backend>' --platform-oauth-url '<your AutoGPT address>/auth'
+```
+
+Once the install is in place the script runs `autogpt-shim connect`, which
+is a command of its own and can be run again by itself. It does three
+things:
+
+1. **It signs the computer in**, if no sign-in is kept for that AutoGPT. It
+   opens your browser on the sign-in page and waits up to five minutes.
+   Where there is no screen to open a browser on (an SSH session, a Linux
+   computer with no display) it prints the address instead. The sign-in
+   ends by sending the browser to `http://localhost:41899` on the computer
+   being connected (or the next free port up to 41910). If the browser is
+   on another computer, run `ssh -N -L 41899:localhost:41899 <this computer>`
+   there first, with the name you reach this computer by over SSH in place
+   of `<this computer>`, and keep it open while you sign in. `connect`
+   prints that command with the port it took.
+2. **It sets AutoGPT to start at login, and starts it.** It writes the
+   autostart entry `autogpt-shim install` writes, with the addresses it was
+   given, and then does what `install` leaves to you, all of it each time.
+   On Linux: `systemctl --user daemon-reload`, then `enable` and `restart`
+   of `autogpt-shim.service`. On macOS: launchd lets go of the job it had
+   loaded (`launchctl bootout`), is told to keep the job on (`launchctl
+   enable`), and loads the LaunchAgent in the login session at the Mac's
+   screen (`launchctl bootstrap gui/<your user ID>`). An AutoGPT the
+   service manager was running is started again by this: as the version
+   that is installed now, for the addresses this run was given.
+3. **It waits until the computer is connected**, for up to a minute: until
+   the daemon the service manager started says so, in the state
+   `autogpt-shim status` reads. Then it says so, in one line:
+
+```text
+This computer is connected to AutoGPT, and connects by itself each time you log in. You can close this terminal.
+```
+
+That line says two things, and each is read from what makes it true.
+"Connected" is the daemon's own word, which it keeps apart for each
+AutoGPT it can connect to. "By itself each time you log in" is the
+service manager's: systemd has the unit turned on and has read it as its
+file is now; launchd was not told to keep the job off, and no entry of an
+earlier version is in place beside it. Both are asked once more just
+before the line is printed, and the line is what they say then. The
+entry's file is taken for neither. It says what a login would start, and
+not that the service manager has read it, nor that what runs was started
+from it.
+
+Where the service manager could not be asked, `connect` does not know
+whether AutoGPT starts at login, nor who started what is connected, and
+says neither. That is so in a shell that is no login of your own (`su`
+from another account, where `systemctl --user` has no session to reach),
+and on a Mac where launchd does not hand over its list of what it keeps
+off. On a computer that is connected it then says:
+
+```text
+This computer is connected to AutoGPT now. Whether it connects by itself each time you log in could not be checked: <why>
+```
+
+and ends with status 1, since 0 is its word that both hold. From a
+terminal of your own login (at the desktop, or over SSH) it can check.
+
+So `connect` changes nothing in one case only: the service manager runs
+AutoGPT as its own process and starts it at login, and that AutoGPT says
+it was started as this run would start it: for the same AutoGPT, with
+the same settings (the config file's and the options', as the service
+loads them), by the same version. It then does not read the keychain
+either, and says:
+
+```text
+This computer is already connected to AutoGPT, and set to connect each time you log in. Nothing was changed.
+```
+
+One more case writes nothing and tells the service manager nothing: the
+service runs just as described and has not connected yet (AutoGPT can't
+be reached right now, say). There is nothing to do over, so `connect`
+only waits, for up to a minute, and then says what the daemon says.
+
+In every other case it does all of step 2 again, whatever was done
+before: after a run that stopped half way, after `autogpt-shim install`
+wrote an entry for another AutoGPT, after the address or any other
+setting in a config file was changed under a service that runs (the name
+this computer has in AutoGPT, say), after a sign-in made in this run, and
+after an update. It looks again after the sign-in, which can take
+minutes, before it acts on what it saw before it.
+
+It asks you for something only where it can't do it itself. It then says
+what it couldn't do and why, what is true of the computer now, and one
+command that goes on from there:
+
+| What it can't do | How the computer is left | The command it gives |
+|---|---|---|
+| Read the keychain: none can be reached from the terminal (a Linux computer with no Secret Service; an SSH login with nobody at the desktop; a `su` shell, which reaches neither the keychain nor systemd), it is locked, or it gives no answer for a minute | Nothing is changed. Whether a sign-in is kept can't be read until the keychain can be, and `connect` says that, not "not signed in". Where AutoGPT is set to start at login already, on Linux, a login at the desktop is all it takes: it then connects by itself | `autogpt-shim connect`, once the keychain is unlocked, where it doesn't connect by itself |
+| Sign in: AutoGPT refused it (its reason is shown), you cancelled on its page, nobody signed in within five minutes, or the keychain would not keep the sign-in | Installed. Not signed in, and nothing else changed | `autogpt-shim connect` |
+| Reach a service manager, signed in or able to sign in: there is no `systemctl`, or no user manager to reach (a container that has a keychain) | Installed and signed in. No autostart entry is written | `autogpt-shim start`, which stays connected for as long as it runs |
+| Start it on a Mac nobody is logged in at (over SSH): launchd has no login session to load it in. That is asked before anything is unloaded | Installed and signed in, and the entry is written. Whether launchd loads it at the next login at the Mac's screen is said only where launchd says it does not keep the job off, which it may not be able to say with nobody logged in. An AutoGPT that runs, loaded over SSH, is left running | `autogpt-shim start`, where none runs, and `autogpt-shim connect` again after that login |
+| Take an earlier version's place on a Mac nobody is logged in at, where that version runs (set up over SSH, before the LaunchAgent was renamed) | Nothing is changed: writing the entry would unload the earlier version, with nothing to load in its place | `autogpt-shim connect`, after a login at the Mac's screen |
+| Take an earlier version's LaunchAgent away: launchd can't be asked about it, or its file can't be removed | Installed and signed in. This version's is not loaded beside it: the two would start for one computer. Where the earlier one's file can't be removed, this version's entry is put back as it was, so that the next login doesn't load both | `autogpt-shim start`, and the `launchctl bootout` it names |
+| Say that it starts at each login, asked just before the last line: the unit is not turned on or not read as its file is now, launchd was told to keep the job off, an earlier version's entry is in place | Connected now. It says so, and that it is not set to connect by itself, with the reason | `autogpt-shim connect` again, once that is cleared |
+| Ask whether it starts at each login: the service manager can't be reached from the terminal (`su`), or launchd doesn't hand over its list | Connected now, and that could not be checked. It says both, and why | `autogpt-shim connect` from a terminal of your own login |
+| Get a connection within a minute, or at all (the daemon stopped for a setting, or AutoGPT didn't accept the sign-in a second time) | Installed, signed in, and set to start at login | `autogpt-shim status`, or the service's log, with what the daemon itself says |
+
+A sign-in the keychain keeps and AutoGPT no longer takes (one you ended
+from AutoGPT, say) is made again in the same run. A computer you paused
+(`autogpt-shim pause`) stays paused, and `connect` gives the `resume`
+command. Over SSH on Linux it adds that the service ends when you log
+out, and the command that keeps it (`loginctl enable-linger`), unless the
+account lingers already. That command keeps AutoGPT running after a
+logout. It does not start it without a login after a restart of the
+computer: the sign-in is in the keychain, and a desktop's own keychain
+stays locked until you log in at the desktop. Until then the service is
+started again every few seconds and ends each time with one line in its
+log; it connects within seconds of that login.
+
+A computer that an `autogpt-shim start` in a terminal already connects is
+set to start at login all the same, and `connect` then says that it is
+connected now "by an AutoGPT that was started by hand". It says that only
+of a process the service manager says is not its own: never of the
+service, and never where the service manager could not be asked. No
+sign-in is asked for where that AutoGPT says it uses the sign-in this run
+would use. Where it uses another (one AutoGPT can be signed in to through
+more than one set of pages) or, being of an earlier version, does not say
+which, the keychain is read, and a sign-in is made if this run's is not
+kept: the entry `connect` writes uses it at the next login. Where a step
+fails, how the computer is left is asked again after it: a computer that
+is still connected is said to be connected, with what could not be done,
+and is not told to start what is running.
+
+AutoGPT started at login gets nothing of the terminal `connect` is run
+in. For each `AUTOGPT_SHIM_*` setting that terminal has, `connect` does
+one thing, before it signs anything in: it writes the two addresses and
+the root into the entry, as options; it ends with status 78 for one that
+would have the service connect or report somewhere this run does not look
+(`AUTOGPT_SHIM_OAUTH_CLIENT_ID` and `AUTOGPT_SHIM_PLATFORM_WS_URL`, which
+name another AutoGPT's sign-in, and `AUTOGPT_SHIM_FALLBACK_DIR`, which
+moves the folder the daemon says "connected" in); and it prints a note
+for any other, with the config file to set it in. Two are not like the
+rest. `AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE` gets the note without a file to
+set it in: no config file holds a passphrase, so don't move it into one.
+`AUTOGPT_SHIM_SUPERVISOR` gets nothing: the entry sets it for the service
+itself. `connect` also loads the settings as the service will (the config
+file and the entry's options, with nothing of the terminal's), and ends
+with status 78 where those alone can't be used, as when a variable in the
+terminal was all that made a setting in the file valid.
+
+It ends with status 0 when the computer is connected and set to start at
+login, 1 when something is left, and 78 for a setting it can't go by: an
+address AutoGPT can't use (it names the option, `--platform-url` or
+`--platform-oauth-url`, and never repeats the address), a `session_id`,
+which is one chat's connection and not the computer's, one of the
+terminal's settings above, or anything
+[`install` refuses](#which-platform). The script ends with the same
+status. On Windows `connect` only says that AutoGPT is an
+[app](#the-windows-app) there, which does all this itself.
+
+**A build from before `connect`.** Your deployment serves the script, and
+the build is the newest release's, so the two are of different ages: a
+deployment can serve this script while the newest release is from before
+`connect` (0.12.2 and earlier). The script asks the build it installed
+whether it has the command (`autogpt-shim connect --help`, which a build
+without it ends with status 2, having done nothing). For such a build
+nothing is signed in or started: the install stands, the script prints
+the commands that build has, with the addresses it was given, and ends
+with status 1. Where the install took another version's place it adds
+that an AutoGPT that is running goes on with the version it had until it
+next starts: a build that has `connect` starts it again itself. It adds
+the same where the build ends with status 78 for a setting it can't go
+by, which it does before it starts anything.
+
+Those commands are printed with the addresses in them, so the script
+takes no address that holds more than where AutoGPT is, and says so
+before it downloads anything: a user name or a password before the name,
+or anything after a `?` or a `#`. The shim refuses each of those as well.
+
+```text
+AutoGPT is installed on this computer, but it is not signed in and not started: the version that was installed (autogpt-shim 0.0.1.dev0 (autogpt-platform-beta-v0.12.2)) is from before this one command could do that. Until a newer version is released, these commands do it.
+Sign this computer in:
+  autogpt-shim auth
+Start AutoGPT, which stays connected for as long as this runs:
+  autogpt-shim start
+Or have it start at each login instead, with this and then the command it prints:
+  autogpt-shim install
+```
+
+**If it doesn't connect.** Three things met on real computers:
+
+- *From `su`, or any shell that is no login of your own.* Such a shell
+  reaches neither your keychain nor your systemd, so `connect` can do
+  nothing there but say so: on a computer that is connected, that it is,
+  and that the start at login could not be checked; on any other, that no
+  keychain can be reached from that terminal. Run it from a terminal at
+  the desktop, or over SSH.
+- *A new account's first-ever desktop session (GNOME Keyring 48).* The
+  keychain that was only just made does not answer: `connect` waits a
+  minute, says that the keychain did not answer, and ends with status 1,
+  and nothing on the screen asks for a password. `secret-tool` hangs the
+  same way then. Log out of the desktop and in again, and run the command
+  again.
+- *After a restart with nobody at the desktop, with lingering on.* The
+  service starts, can't read the locked keychain, and is started again
+  every five seconds until somebody logs in at the desktop, with one line
+  in `shim.err.log` each time (`... (KeyringLocked) ...`). It connects
+  within seconds of that login, and nothing has to be run.
+
 ### The Windows app
 
 On Windows there is a second way, with no command: an app. A platform
@@ -376,7 +593,9 @@ AutoGPT this computer signed in to, with the settings that sign-in was made
 with, which go before the command (`autogpt-shim --platform-url <address>
 revoke`, with the same `--platform-oauth-url` if one was given, or
 `autogpt-shim --config <file> revoke`). Look for `Tokens revoked.` each
-time: where no sign-in is kept for those settings, it says that nothing was
+time (the command it names after that, `connect` with the same settings
+or `auth`, is for signing in again, which you are not doing here): where
+no sign-in is kept for those settings, it says that nothing was
 revoked, and nothing is left to revoke or to delete for them. Go on when
 each has given one of those two answers. A revoke that failed gives
 neither: it keeps its sign-in to be tried again, and the steps after this
@@ -418,7 +637,7 @@ leave the rest of it as it was.
 
 One made with pipx: `pipx uninstall autogpt-local-executor`.
 
-Two things stay after any of these, and a later install uses them again:
+Three things stay after any of these, and a later install uses them again:
 
 - `~/.autogpt-local-executor/` (`%USERPROFILE%\.autogpt-local-executor\` on
   Windows), or the folder `AUTOGPT_SHIM_FALLBACK_DIR` names if you set that,
@@ -428,11 +647,26 @@ Two things stay after any of these, and a later install uses them again:
   profiles of the browsers it opened for an agent, and with them any site
   that was signed in to there
   ([COMPUTER_USE.md](docs/COMPUTER_USE.md#if-you-use-cua-driver-yourself)).
+- The logs, on macOS and Linux: `~/.local/state/autogpt-local-executor/`
+  on Linux (`$XDG_STATE_HOME` stands in for `~/.local/state` where it is
+  set), `~/Library/Logs/autogpt-local-executor/` on macOS. It holds what
+  the service wrote (`shim.out.log`, `shim.err.log`) and the audit log
+  (`audit.log`), the record of what was done on this computer through
+  AutoGPT. Nothing above deletes it, so that removing the shim doesn't
+  take that record with it. (On Windows the logs are inside the folder
+  the PowerShell lines remove, as said there.) If you set `audit_log_path`
+  (in the config file, or as `AUTOGPT_SHIM_AUDIT_LOG_PATH`), the audit log
+  is the file that names, on any OS, and it is in neither of these
+  folders nor removed by anything above.
 - The audit log's key, in your system's keychain under the name
   `autogpt-local-executor`. The sign-in is kept under the same name, and
   `autogpt-shim revoke` is what removes it: without that step it stays too.
 
-To leave nothing behind, delete that folder, and delete what the keychain
+To leave nothing behind, delete those two folders, and an audit log at an
+`audit_log_path` of your own with them. Copy the audit log out first if
+you want to keep the record, and do either before its key goes: without
+the key in the keychain the log can still be read, and no longer be
+checked. Then delete what the keychain
 holds under that name with your system's own tool: Keychain Access on macOS,
 Credential Manager on Windows, and on Linux whichever app shows your keyring
 (Passwords and Keys, KWallet Manager). On Windows there can be several
@@ -459,6 +693,12 @@ was made with before deleting them
 ### Running it
 
 ```bash
+# On macOS and Linux, everything a computer needs in one step: sign in if it
+# isn't, start at login, start now, and wait until it is connected (see "One
+# command that also connects the computer" above). The commands below are
+# its parts.
+autogpt-shim connect
+
 # One-time: sign in. With no --platform-url this is the hosted AutoGPT
 # platform (see "Which platform" below).
 autogpt-shim auth
@@ -586,6 +826,12 @@ For a platform you host yourself, give its backend as `--platform-url` (or
 taken to be at `<platform-url>/auth`; where the frontend is on another host,
 give their base as `--platform-oauth-url` too. The hosted platform's sign-in
 pages are only ever the default for the hosted backend.
+
+`autogpt-shim connect` takes the two options as well, before the command
+or after it (`autogpt-shim connect --platform-url ...`, as the setup card's
+one command has them), and writes them into the autostart entry: with it
+there is no config file to write and no service to enable by hand. It
+refuses what `install` refuses below, before it signs anything in.
 
 For autostart, run `autogpt-shim install`, enable the generated per-user service,
 and omit `session_id` from the TOML configuration. The service maintains the

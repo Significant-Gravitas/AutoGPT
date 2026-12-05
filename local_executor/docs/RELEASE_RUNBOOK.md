@@ -196,6 +196,61 @@ curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.s
 $env:AUTOGPT_SHIM_INSTALL_RELEASE = 'autogpt-platform-beta-v<version>'; irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
 ```
 
+### A script that is newer than the build it installs
+
+A deployment serves `install.sh` from its own code, and the script
+installs the newest release's build. So the two are of different ages: a
+change to the script reaches people with the next deploy, and a change to
+the shim with the next release. Whatever the script asks of a build, it
+must be able to meet a build that doesn't have it.
+
+`connect` is the first such thing. On macOS and Linux the setup card's
+command can end in `connect` (`... | sh -s -- connect`, with
+`--platform-url` and `--platform-oauth-url` for a deployment that is not
+the hosted one), and the script then hands on to `autogpt-shim connect`,
+which signs the computer in, sets it to start at login and starts it. A
+release from before that command (0.12.2 and earlier) has no `connect`.
+
+So the script asks first: `autogpt-shim connect --help`, with nothing
+read and nothing printed. A build that has the command ends 0, having
+done nothing else. One that doesn't ends 2, as the argument parser does
+for any command it doesn't know. For 2 the install stands, nothing is
+signed in or started, and the script prints the commands every build has
+(`auth`, `start`, `install`), with the addresses it was given, and ends
+with status 1:
+
+```text
+AutoGPT is installed on this computer, but it is not signed in and not started: the version that was installed (autogpt-shim 0.0.1.dev0 (autogpt-platform-beta-v0.12.2)) is from before this one command could do that. Until a newer version is released, these commands do it.
+```
+
+Any other status is a build that could not be asked, and is said as that.
+Nothing has to be done at a release for this: the first release cut from
+code that has `connect` carries it, and from then on the card's command
+connects the computer. Until then a card that shows the `connect` command
+gets people the install and those commands.
+
+The addresses come from the command line of a `curl | sh`. The script
+passes each to the build as one argument (`--platform-url=<as given>`)
+and never reads one as shell. Whether an address is one AutoGPT can be
+reached at is the build's to say (`config.py`), which names the option
+and ends 78. The script itself refuses, before it downloads anything,
+only what must not reach a terminal in a command it prints, which for a
+build from before `connect` is each address three times: an empty one,
+one with a space, a control character or a backslash in it, and one that
+holds a user name or a password before the name, or anything after a `?`
+or a `#`. The build refuses every one of those as well, so the script
+turns away nothing the build would take
+(`tests/test_install_script_connect.py` holds the two to each other).
+
+Where the install took another version's place and the build was not
+handed `connect`, the script adds that an AutoGPT that is running goes on
+with the version it had until it next starts. A build that has `connect`
+starts it again itself, as the version that was installed, so with one
+the script says it only where the build ends with status 78: its status
+for a setting it can't go by, which it ends with before it starts
+anything. That is a promise of the build's that the script goes by
+(`tests/test_install_script_connect.py` holds the program to it).
+
 ---
 
 ## When the build for a release fails

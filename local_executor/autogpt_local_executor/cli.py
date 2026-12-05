@@ -3,6 +3,7 @@ CLI entry point — `autogpt-shim <command>`
 
 Commands:
     auth       Run the OAuth flow to authenticate with the AutoGPT platform
+    connect    Sign in if needed, start at login, start now, and wait until connected
     start      Start the shim daemon (foreground)
     status     Show whether this computer is connected, and the configuration
     pause      Close the connection, and make none until `resume`
@@ -25,7 +26,7 @@ import signal
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -54,6 +55,14 @@ def main() -> None:
             sys.exit(exit_code)
         return
 
+    if args.command == "connect":
+        # The one command the setup card gives a Mac or a Linux computer:
+        # it loads the config itself, and says what it can't do in its own
+        # words (connect).
+        from . import connect
+
+        sys.exit(connect.run(args))
+
     if args.command == "start" and args.supervise:
         # The daemon runs in a child process, which loads the config itself
         # and exits by what it finds (supervise).
@@ -78,7 +87,7 @@ def main() -> None:
         if exit_code:
             sys.exit(exit_code)
     elif args.command == "revoke":
-        exit_code = asyncio.run(_cmd_revoke(config))
+        exit_code = asyncio.run(_cmd_revoke(config, args))
         if exit_code:
             sys.exit(exit_code)
     elif args.command == "doctor":
@@ -152,6 +161,18 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("auth", help="Authenticate with the AutoGPT platform (OAuth)")
+    connect_p = sub.add_parser(
+        "connect",
+        help="Connect this computer in one step (macOS and Linux): sign it in if it isn't, "
+        "set AutoGPT to start at login, start it, and wait until it is connected",
+    )
+    for option in ("--platform-url", "--platform-oauth-url"):
+        connect_p.add_argument(
+            option,
+            default=argparse.SUPPRESS,
+            help=f"As {option} before the command, which is where the setup card's one "
+            "command gives it.",
+        )
     start_p = sub.add_parser("start", help="Start the shim daemon")
     start_p.add_argument(
         "--session-id",
@@ -372,6 +393,12 @@ async def _cmd_start(config) -> int:
     )
 
     daemon = None
+    # What this start is, by name, and the sign-in it uses: asked before it
+    # gives itself any setting (local_state.name_of_a_start).
+    named = (
+        local_state.name_of_a_start(config, sys.argv[1:]),
+        local_state.name_of_a_sign_in(config),
+    )
     # What this computer's other programs read of the machine's connection
     # (local_state), and the reason its last word gives for the stop.
     state = None
@@ -409,6 +436,10 @@ async def _cmd_start(config) -> int:
                 state = local_state.DaemonState.open(config)
             except local_state.AlreadyRunning as exc:
                 return _already_running(exc.pid)
+            # Its own word of what it was started as and of the sign-in it
+            # uses, which `connect` holds the service manager's start to
+            # (local_state.name_of_a_start, name_of_a_sign_in).
+            state.started_as(*named)
         # The shim's own ID for this computer, unless the person set one: the
         # first start makes the value it is derived from (machine_identity).
         # Of all the commands, only this one does.
@@ -516,14 +547,21 @@ def _cmd_status(config, args) -> None:
         # that is connected would be wrong.
         print("This computer: a legacy session's connection is not reported here.")
     else:
-        print(f"This computer: {local_state.describe(state)}")
-        others = 0 if state is not None and state.live else _running_for_another_address(where)
+        others = [] if state is not None and state.live else _running_for_other_addresses(where)
+        described = local_state.describe(state)
+        if others and described == local_state.NOT_RUNNING:
+            # Of this address alone, which is said: after `connect` for
+            # another AutoGPT, a plain `status` asks about the hosted one,
+            # and "Not running." read as the computer's.
+            described = f"Not running for {config.platform_url}, the AutoGPT this was asked about."
+        print(f"This computer: {described}")
         if others:
-            # "Not running." is said of this address alone.
+            how = "; ".join(local_state.describe(other) for other in others)
             print(
-                f"  {others} other `autogpt-shim start` {'is' if others == 1 else 'are'} "
-                "running on this computer for another AutoGPT address: `status` with "
-                "the --platform-url or --config it was started with shows it."
+                f"  {len(others)} other `autogpt-shim start` "
+                f"{'is' if len(others) == 1 else 'are'} running on this computer for another "
+                f"AutoGPT address ({how}): `status` with the --platform-url or --config it "
+                "was started with shows it."
             )
         # The persistent daemon's, and said of it alone: a legacy session
         # for the same address reads none of this, and its connection is
@@ -609,18 +647,26 @@ def _running_for_another_address(where: Path) -> int:
     """How many daemons run for another address than `where`'s: each has a
     state folder of its own beside it (local_state.folder), which a pause
     here doesn't reach."""
+    return len(_running_for_other_addresses(where))
+
+
+def _running_for_other_addresses(where: Path) -> list[Any]:
+    """What each daemon says of itself that runs for another address than
+    `where`'s (local_state.State)."""
     from . import local_state
 
     try:
-        beside = [folder for folder in where.parent.iterdir() if folder != where]
+        beside = sorted(folder for folder in where.parent.iterdir() if folder != where)
     except OSError:
-        return 0
-    return sum(
-        1 for folder in beside if (state := local_state.read(folder)) is not None and state.live
-    )
+        return []
+    states = (local_state.read(folder) for folder in beside)
+    return [state for state in states if state is not None and state.live]
 
 
-async def _cmd_revoke(config) -> int:
+async def _cmd_revoke(config, args=None) -> int:
+    """`args` is the parsed command line the settings came from, for the
+    line that says how to sign in again; with none, that line names
+    `auth`."""
     from .auth import CredentialScopeError, KeychainTokenStore, OAuthFlow, SignInBusyError
 
     store = KeychainTokenStore(config)
@@ -648,7 +694,19 @@ async def _cmd_revoke(config) -> int:
             "before `revoke`."
         )
         return 0
-    print("Tokens revoked. Run `autogpt-shim auth` to re-authenticate.")
+    from . import connect
+
+    if args is not None and connect.takes(args):
+        # `connect` signs in and starts it again, in one step. Typed as
+        # `connect` types its own commands, with the options this `revoke`
+        # was given: a bare `connect` is for the hosted AutoGPT, and would
+        # set this computer to start for that one.
+        again = connect.typed_with(args)("connect")
+        print(f"Tokens revoked. Run `{again}` to sign in and connect again.")
+    else:
+        # Where `connect` would only refuse (a session_id, a setting the
+        # service would not get) or does nothing (Windows).
+        print("Tokens revoked. Run `autogpt-shim auth` to re-authenticate.")
     return 0
 
 
@@ -837,11 +895,26 @@ def _print_autostart_status() -> None:
         # The enable command names the entry's file, and the notes describe it.
         print("  set up with: autogpt-shim install")
         return
-    if status.enable_command:
+    # Whether the service manager has it turned on and runs it now. Where
+    # it does, the step that turns it on is done, and is not offered as
+    # one left to do. Where it does not, or could not be asked, the step
+    # is given as before.
+    on = False
+    if plat in ("linux", "wsl2", "darwin"):
+        from . import connect
+
+        on = connect.is_on(plat, run=_install.run_command, uid=getattr(os, "getuid", lambda: 0)())
+    if on:
+        by = "launchd has it loaded" if plat == "darwin" else "systemd has it turned on"
+        print(f"  starts at login: yes ({by}, and runs it now)")
+    elif status.enable_command:
         print(f"  enable: {status.enable_command}")
     if status.disable_command:
         print(f"  disable: {status.disable_command}")
     for note in status.notes:
+        if on and status.enable_command and status.enable_command in note:
+            # A note that gives the same command, for the same step.
+            continue
         print(f"  note: {note}")
 
 
