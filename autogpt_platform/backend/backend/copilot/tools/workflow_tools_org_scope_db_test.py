@@ -192,6 +192,9 @@ def queue(mocker) -> AsyncMock:
         ("preset on a marketplace workflow", "work", False),
         ("untagged preset", "personal", True),
         ("untagged preset", "work", False),
+        # Not the user's own, so the lookup finds no workflow: the entry's own
+        # organization is what tells them where it is.
+        ("a co-member's shared workflow", "personal", False),
     ],
 )
 @pytest.mark.asyncio(loop_scope="session")
