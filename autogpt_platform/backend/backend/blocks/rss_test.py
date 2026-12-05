@@ -1,5 +1,6 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest.mock import AsyncMock, call, patch
 
 import feedparser
@@ -56,7 +57,7 @@ async def test_run_once_does_not_sleep(monkeypatch, has_entries, polling_rate):
     )
     sleep = AsyncMock()
     monkeypatch.setattr(block, "parse_feed", parse_feed)
-    monkeypatch.setattr("backend.blocks.rss.asyncio.sleep", sleep)
+    monkeypatch.setattr("backend.blocks.rss.sleep", sleep)
 
     input_data = ReadRSSFeedBlock.Input(
         rss_url="https://example.com/rss",
@@ -88,11 +89,11 @@ async def test_continuous_mode_sleeps_between_polls(monkeypatch):
     parse_feed = AsyncMock(side_effect=[{"entries": []}, {"entries": []}])
     sleep = AsyncMock(side_effect=[None, asyncio.CancelledError])
     monkeypatch.setattr(block, "parse_feed", parse_feed)
-    monkeypatch.setattr("backend.blocks.rss.asyncio.sleep", sleep)
+    monkeypatch.setattr("backend.blocks.rss.sleep", sleep)
 
     input_data = ReadRSSFeedBlock.Input(
         rss_url="https://example.com/rss",
-        polling_rate=42,
+        polling_rate=420,
         run_continuously=True,
     )
 
@@ -105,7 +106,108 @@ async def test_continuous_mode_sleeps_between_polls(monkeypatch):
 
     assert outputs == [("entries", []), ("entries", [])]
     assert parse_feed.await_args_list == [call(input_data.rss_url)] * 2
-    assert sleep.await_args_list == [call(42)] * 2
+    assert sleep.await_args_list == [call(420)] * 2
+
+
+@pytest.mark.parametrize("polling_rate", [-1, 0, 1, 59])
+async def test_continuous_mode_waits_at_least_the_minimum(monkeypatch, polling_rate):
+    """A polling rate below the minimum waits the minimum between polls."""
+    block = ReadRSSFeedBlock()
+    sleep = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(block, "parse_feed", AsyncMock(return_value={"entries": []}))
+    monkeypatch.setattr("backend.blocks.rss.sleep", sleep)
+
+    input_data = ReadRSSFeedBlock.Input(
+        rss_url="https://example.com/rss",
+        polling_rate=polling_rate,
+        run_continuously=True,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        _ = [output async for output in block.run(input_data)]
+
+    sleep.assert_awaited_once_with(ReadRSSFeedBlock.MIN_POLLING_RATE_SECONDS)
+
+
+@pytest.mark.parametrize(
+    "polls, expected",
+    [
+        ([["old"], ["old"], ["new", "old"]], [["old"], [], ["new"]]),
+        ([["a"], ["b", "a"]], [["a"], ["b"]]),
+        ([["future", "a"], ["future", "a", "later"]], [["future", "a"], ["later"]]),
+    ],
+    ids=["later-entry", "same-timestamp", "future-dated"],
+)
+async def test_continuous_mode_outputs_each_entry_once(monkeypatch, polls, expected):
+    """Every entry is output once, whatever order and dates later polls bring."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    dates = {
+        "old": now,
+        "new": now + timedelta(minutes=1),
+        "a": now,
+        "b": now,
+        "future": now + timedelta(days=365),
+        "later": now + timedelta(hours=1),
+    }
+    block = ReadRSSFeedBlock()
+    parse_feed = AsyncMock(
+        side_effect=[
+            {"entries": [_feed_entry(title, dates[title]) for title in poll]}
+            for poll in polls
+        ]
+    )
+    sleep = AsyncMock(side_effect=[None] * (len(polls) - 1) + [asyncio.CancelledError])
+    monkeypatch.setattr(block, "parse_feed", parse_feed)
+    monkeypatch.setattr("backend.blocks.rss.sleep", sleep)
+
+    input_data = ReadRSSFeedBlock.Input(
+        rss_url="https://example.com/rss",
+        polling_rate=60,
+        run_continuously=True,
+    )
+    polled = []
+    with pytest.raises(asyncio.CancelledError):
+        async for name, value in block.run(input_data):
+            if name == "entries":
+                polled.append([e.title for e in value])
+
+    assert polled == expected
+
+
+async def test_continuous_mode_outputs_each_entry_once_with_missing_fields(
+    monkeypatch,
+):
+    """Undated entries are skipped, and ones with no title or link stay apart."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    undated = {"title": "undated", "link": "https://example.com/undated"}
+    a, b = _feed_entry("a", now), _feed_entry("b", now)
+    future = _feed_entry("future", now + timedelta(days=365))
+    later = _feed_entry("later", now + timedelta(hours=1))
+    one, two = (
+        {"summary": text, "published_parsed": now.timetuple()} for text in ("1", "2")
+    )
+    block = ReadRSSFeedBlock()
+    parse_feed = AsyncMock(
+        side_effect=[
+            {"entries": [undated, a, future, one]},
+            {"entries": [undated, b, a, future, one, two, later]},
+        ]
+    )
+    sleep = AsyncMock(side_effect=[None, asyncio.CancelledError])
+    monkeypatch.setattr(block, "parse_feed", parse_feed)
+    monkeypatch.setattr("backend.blocks.rss.sleep", sleep)
+
+    input_data = ReadRSSFeedBlock.Input(
+        rss_url="https://example.com/rss",
+        polling_rate=60,
+        run_continuously=True,
+    )
+    polled = []
+    with pytest.raises(asyncio.CancelledError):
+        async for name, value in block.run(input_data):
+            if name == "entries":
+                polled.append([e.title or e.description for e in value])
+
+    assert polled == [["a", "future", "1"], ["b", "2", "later"]]
 
 
 async def test_entries_missing_fields_do_not_abort_block():
@@ -185,6 +287,48 @@ async def test_a_failed_feed_read_logs_one_line(monkeypatch, caplog):
     assert "\n" not in record.getMessage()
 
 
+async def test_a_continuous_read_outputs_new_entries_and_skips_a_feed_over_the_limit(
+    monkeypatch,
+):
+    """Three polls of a live feed server: the second answer is over the feed limit
+    and outputs nothing, and the third outputs only the entry the first did not."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    old, new = ("old", now - timedelta(minutes=2)), ("new", now - timedelta(minutes=1))
+    answers = iter(
+        [_rss(old), _rss(old, ("unseen", new[1]), padding=4096), _rss(old, new)]
+    )
+
+    async def answer(_: web.Request) -> web.Response:
+        return web.Response(body=next(answers))
+
+    app = web.Application()
+    app.router.add_get("/feed.xml", answer)
+    runner, base = await serve(app)
+    trust_endpoints(monkeypatch, "127.0.0.1")
+    monkeypatch.setattr("backend.blocks.rss.MAX_FEED_SIZE", 2048)
+    monkeypatch.setattr(
+        "backend.blocks.rss.sleep",
+        AsyncMock(side_effect=[None, None, asyncio.CancelledError]),
+    )
+    input_data = ReadRSSFeedBlock.Input(
+        rss_url=f"{base}/feed.xml",
+        time_period=60,
+        polling_rate=60,
+        run_continuously=True,
+    )
+    polls: list[list[str]] = []
+
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            async for name, value in ReadRSSFeedBlock().run(input_data):
+                if name == "entries":
+                    polls.append([entry.title for entry in value])
+    finally:
+        await runner.cleanup()
+
+    assert polls == [["old"], [], ["new"]]
+
+
 async def serve_feed(status: int, body: bytes) -> tuple[web.AppRunner, str]:
     async def answer(_: web.Request) -> web.Response:
         return web.Response(status=status, body=body)
@@ -192,6 +336,14 @@ async def serve_feed(status: int, body: bytes) -> tuple[web.AppRunner, str]:
     app = web.Application()
     app.router.add_get("/feed.xml", answer)
     return await serve(app)
+
+
+def _feed_entry(title: str, published: datetime) -> dict:
+    return {
+        "title": title,
+        "link": f"https://example.com/{title}",
+        "published_parsed": published.timetuple(),
+    }
 
 
 async def run_block(feed_xml: str) -> dict:
@@ -211,3 +363,15 @@ async def run_block(feed_xml: str) -> dict:
             else:
                 outputs[name] = value
     return outputs
+
+
+def _rss(*items: tuple[str, datetime], padding: int = 0) -> bytes:
+    entries = "".join(
+        f"<item><title>{title}</title><link>https://example.com/{title}</link>"
+        f"<pubDate>{format_datetime(date, usegmt=True)}</pubDate></item>"
+        for title, date in items
+    )
+    return (
+        '<?xml version="1.0"?><rss version="2.0"><channel><title>Feed</title>'
+        f"<description>{'x' * padding}</description>{entries}</channel></rss>"
+    ).encode()

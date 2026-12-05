@@ -210,9 +210,7 @@ _GLOBAL_CLOCK_PATCH_TARGETS = frozenset(
 # Pre-existing offenders: "<path> <target>" -> how many such patches the file
 # makes. Burn this down; do not add to it. A count above it fails the rule, a
 # count below it fails the staleness check, so a fixed site lowers the number.
-_GLOBAL_CLOCK_PATCH_OFFENDERS = {
-    "blocks/rss_test.py asyncio.sleep": 2,
-}
+_GLOBAL_CLOCK_PATCH_OFFENDERS: dict[str, int] = {}
 
 
 def test_no_global_clock_or_sleep_patches():
