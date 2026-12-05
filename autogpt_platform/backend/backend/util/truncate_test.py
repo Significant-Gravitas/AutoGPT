@@ -182,6 +182,33 @@ def test_the_result_keeps_the_most_list_items_that_fit(alphabet: str):
         assert kept_items(result) == kept_items(fitting[-1])
 
 
+@pytest.mark.parametrize(
+    "value, size_limit, expected",
+    [
+        pytest.param(
+            {"k": "a" * 100 + "\n" * 800 + "a" * 100},
+            200,
+            {"k": "a" * 85 + "… (omitted 831 chars)…" + "a" * 84},
+            id="escapes-in-the-middle",
+        ),
+        pytest.param(
+            ["\x01" * 200 + "a" * 5_000 + "\x01" * 200] * 10,
+            3_000,
+            ["\x01" * 34 + "… (omitted 5332 chars)…" + "\x01" * 34] * 10,
+            id="escapes-at-the-ends",
+        ),
+    ],
+)
+def test_strings_keep_the_longest_cut_that_fits(
+    value: object, size_limit: int, expected: object
+):
+    # One more character of each string would not fit.
+    result = truncate(value, size_limit)
+
+    assert result == expected
+    assert measured(result) <= size_limit
+
+
 def kept_items(value: object) -> int:
     """List items kept at every depth, not counting the omission markers."""
     if isinstance(value, dict):

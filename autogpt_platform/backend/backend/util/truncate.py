@@ -242,18 +242,27 @@ def _truncate_to_fit(
         else:
             hi = mid - 1
 
-    # The estimate spreads each string's escapes evenly; correct it by measuring.
-    str_limit = lo
+    # The estimate spreads each string's escapes evenly, so measure: step along the
+    # line through the last two sizes, between the longest fit and the shortest miss.
+    best, fit, miss = None, str_min, lengths[-1] + 1 if lengths else str_min
+    last, last_size, str_limit = str_min, sizes[list_limit], min(lo, miss - 1)
     for _ in range(3):
-        if str_limit <= str_min:
+        if not fit < str_limit < miss:
             break
         result = _truncate_value(value, str_limit, list_limit)
-        over = measure(result) - size_limit
-        if over <= 0:
-            return result
-        cut = max(1, len(kept) - bisect_right(lengths, str_limit))
-        str_limit = max(str_min, str_limit - (over + cut - 1) // cut)
-    return _truncate_value(value, str_min, list_limit)
+        size = measure(result)
+        if size <= size_limit:
+            best, fit = result, str_limit
+        else:
+            miss = str_limit
+        step = str_limit
+        if size != last_size:
+            step += (str_limit - last) * (size_limit - size) // (size - last_size)
+        if size <= size_limit and step <= str_limit:
+            break
+        last, last_size = str_limit, size
+        str_limit = step if fit < step < miss else (fit + miss) // 2
+    return best if best is not None else _truncate_value(value, str_min, list_limit)
 
 
 def _price(
