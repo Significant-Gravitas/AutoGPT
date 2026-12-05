@@ -73,7 +73,7 @@ class AutostartContext:
     # `start` needs as well.
     global_args: tuple[str, ...] = ()
     # Options of `start` itself that `install` hands on: the ones that turn
-    # commands and screen control off, or ask for them (--disable-shell).
+    # commands and computer use off, or ask for them (--disable-shell).
     start_args: tuple[str, ...] = ()
     # The account the Windows task belongs to: its SID, or its name. The
     # LaunchAgent and the systemd unit name none, because launchd and

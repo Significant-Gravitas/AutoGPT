@@ -197,7 +197,7 @@ class State:
     since: float
     why: str | None
     signed_in: bool | None
-    # Whether screen control is turned on for this run of the daemon.
+    # Whether computer use is turned on for this run of the daemon.
     # Turned on is not the same as working: `computer_use_problem` says
     # where it is on and can't work.
     computer_use: bool

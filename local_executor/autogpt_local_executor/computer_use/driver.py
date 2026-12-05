@@ -532,6 +532,21 @@ class CuaDriverBridge:
         (_client_by): it goes on without them."""
         return self._start is not None and not self._start.done()
 
+    def begin_start(self) -> None:
+        """Begin a start that nobody waits for, unless the driver runs or a
+        start is under way already. For a caller whose own time was used
+        up before `_client_by` came to begin one (HELLO, after a slow look
+        for the driver): with no start under way there is nothing for a
+        later HELLO to find ready, and nothing to wait for meanwhile
+        (start_under_way)."""
+        client = self._client
+        if client is not None and client.alive:
+            return
+        start = self._start
+        if start is None or start.done():
+            start = self._start = asyncio.ensure_future(self._ensure_client())
+            start.add_done_callback(_retrieved)
+
     async def start_under_way(self) -> None:
         """Wait for the start that is under way, if one is, for as long as
         it takes, and whatever it comes to: `last_snapshot` says whether

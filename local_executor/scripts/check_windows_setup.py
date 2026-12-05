@@ -1830,14 +1830,16 @@ def check_first_start(app: App, version: str) -> None:
             dialog.get("buttons") == ["Sign in", "Not now"],
             f"with the buttons Sign in and Not now ({dialog.get('buttons')})",
         )
-        # Screen control and commands are on once the computer is
+        # Computer use and commands are on once the computer is
         # connected, with nothing asked: the one window says so, and where
         # each is turned off, and the menu has both ticked.
         expect(
             "AutoGPT can see the screen and control the mouse and keyboard, work with files "
             "in the folders you choose, and run commands on this computer."
             in str(dialog.get("text"))
-            and "then Computer use or Commands." in str(dialog.get("text")),
+            and "To turn computer use or commands off, choose its icon, then Computer use or "
+            "Commands."
+            in str(dialog.get("text")),
             "and what AutoGPT can do on this computer, and where to turn it off",
         )
         switches = {

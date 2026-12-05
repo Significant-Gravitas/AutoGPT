@@ -604,17 +604,27 @@ last ran, which its next start offers again.
 
 The connection never waits long for the driver. The platform closes a
 connection whose HELLO hasn't come in ten seconds, and a computer's files
-and commands wait for that connection, so HELLO has five seconds in all
-for the driver, its look and its start together. A driver that has never
-started and isn't up by then (its first start, on a slow disk or behind a
-virus scan) is left out of that HELLO, which goes with files and commands.
-The start goes on by itself; once it is done and nothing is under way, the
-shim closes the connection to say HELLO again, and that HELLO offers
-computer use. A start that fails brings no new HELLO: the log says what
-the driver said, and the next connection tries again. The machine's start
+and commands wait for that connection, so everything HELLO waits for is
+inside one deadline of seven seconds from when it begins. The first five
+are for the look for the driver, the read of the desktop's display (a
+Linux service that started before the desktop) and the driver's start,
+together; the screen's size, asked of a driver that has started, has what
+is left to seven. Each of these is given what is left, and none a time of
+its own on top. A driver that has never started and isn't up by then (its
+first start, on a slow disk or behind a virus scan) is left out of that
+HELLO, which goes with files and commands. The start goes on by itself;
+once it is done and nothing is under way, the shim closes the connection
+to say HELLO again, and that HELLO offers computer use. The same for a
+look that is still under way when HELLO has to go (a folder on `PATH` on
+a slow mount): once it has found the driver, the driver is started, and
+HELLO is said again. A start that fails, or a look that finds no driver,
+brings no new HELLO: the log and `status` say why, and the next
+connection tries again. The machine's start
 on macOS waits five seconds, likewise, for the driver to start and answer
 for the grants before it connects; past that it connects without computer
-use, the check goes on, and HELLO is said again once it has passed.
+use, the check goes on, and HELLO is said again once it has passed. A
+start that gave up on the look before any check was made has the check
+made once the driver is found.
 `autogpt-shim doctor` runs cua-driver's own
 `doctor` (on Windows and Linux; on macOS it asks the driver its version
 instead, see "A cua-driver the person installed themselves"), starts the

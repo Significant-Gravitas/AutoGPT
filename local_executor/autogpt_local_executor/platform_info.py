@@ -80,19 +80,22 @@ def detect_capabilities(
     enable_recording: bool = False,
     cua_driver_path: str | None = None,
     driver_found: bool | None = None,
+    display_wait: float | None = None,
 ) -> list[str]:
     """Return the list of capabilities to advertise in HELLO.
 
     The caller says which are on: the daemon, from its settings, which
     have the shell and computer use on unless a person turned one off
     (config.ShimConfig). Nothing is advertised that this call wasn't told
-    is on. `driver_found` is can_do_computer_use's.
+    is on. `driver_found` and `display_wait` are can_do_computer_use's.
     """
     caps: list[str] = []
     if enable_shell:
         caps.append("shell")
     caps.append("files")  # always present
-    if enable_computer_use and can_do_computer_use(cua_driver_path, driver_found=driver_found):
+    if enable_computer_use and can_do_computer_use(
+        cua_driver_path, driver_found=driver_found, display_wait=display_wait
+    ):
         caps.append("computer_use")
     # Hardware isn't built: the shim has no HARDWARE_* message and no
     # handler (docs/HARDWARE.md is a spec). `enable_hardware` used to add
@@ -112,14 +115,25 @@ def available_recording_channels() -> list[str]:
 
 
 def can_do_computer_use(
-    cua_driver_path: str | None = None, *, driver_found: bool | None = None
+    cua_driver_path: str | None = None,
+    *,
+    driver_found: bool | None = None,
+    display_wait: float | None = None,
 ) -> bool:
     """Whether computer use can be offered: cua-driver is installed and, on
     Linux, has a display it can drive (linux_display_problem). WSL2 has none
     for Windows apps. The daemon advertises it only once the driver starts.
     `driver_found` says whether the driver is installed, for a caller that
     looked for it itself (HELLO, which bounds the look); otherwise it is
-    looked for here."""
+    looked for here.
+
+    `display_wait` is how long the read of the desktop's display may be
+    waited for (SessionDisplay.follow), MANAGER_WAIT_SECONDS if not given
+    and never more. HELLO gives what is left of its own time: the read
+    was waited for in full whatever HELLO had already spent looking for
+    the driver, three seconds on top of five, of the ten the platform
+    waits for HELLO. A read that isn't in by then goes on by itself, and
+    the answer here is for the display as it is."""
     from .computer_use.driver import find_driver_binary
 
     plat = detect_platform()
@@ -130,7 +144,8 @@ def can_do_computer_use(
     if not driver_found:
         return False
     if plat == "linux":
-        session_display.follow()
+        wait = MANAGER_WAIT_SECONDS if display_wait is None else display_wait
+        session_display.follow(max(min(wait, MANAGER_WAIT_SECONDS), 0.0))
         return linux_display_problem() is None
     return True
 

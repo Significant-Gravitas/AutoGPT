@@ -7,11 +7,11 @@ Use a dedicated workspace and turn off the capabilities you don't need.
 ## What a connected computer allows
 
 **A connected computer lets AutoGPT chats run commands with your own
-permissions, and see and control the screen.** Both are on from the moment
+permissions, and see and control the screen (computer use).** Both are on from the moment
 the computer is connected, on every OS, for the Windows app and for
 `autogpt-shim start` alike. Nothing on the computer asks first: not when it
 is connected, and not when a chat first uses either. (The platform grants
-screen control to a chat by rules of its own and asks for consent in the
+computer use to a chat by rules of its own and asks for consent in the
 chat, and the shim refuses a request for a capability its session was not
 granted. That gate is the platform's, and it is the platform that keeps
 it.)
@@ -21,7 +21,7 @@ it.)
   chat was given: one can read, change or delete any file you can, start
   any program you can, and reach the network. There is no allow list, no
   deny list and no confirmation on this computer.
-- **Screen control (computer use).** A chat can see what is on the screen,
+- **Computer use.** A chat can see what is on the screen,
   windows it didn't open included, and operate any app with the mouse and
   the keyboard, with the access you have in that app: a browser where you
   are signed in, a terminal, a file manager. What it sees goes to the
@@ -42,7 +42,7 @@ one whose contents you could not afford to lose or to have read.
 
 Each of these turns one off without the other:
 
-| | Commands | Screen control |
+| | Commands | Computer use |
 |---|---|---|
 | Config file | `enable_shell = false` | `enable_computer_use = false` |
 | Environment | `AUTOGPT_SHIM_ENABLE_SHELL=false` | `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=false` |
@@ -82,11 +82,11 @@ names a setting still decides it.
 | Prompt injection causing arbitrary command execution | Critical | None by default: commands are on for a connected computer. Turning commands off on the computer (`--disable-shell`, `enable_shell = false`, the Windows app's menu); command audit log |
 | Shim token stolen → attacker controls machine | Critical | OS keychain storage; platform ownership/client checks; OAuth uses the dedicated `CONNECT_LOCAL_EXECUTOR` scope |
 | Path traversal outside allowed_root | High | Shim enforces path jail; platform validates paths before sending |
-| Platform compromise → misuse of paired machines | High | A capability turned off on the computer stays off; commands and screen control are on unless turned off, and no per-operation local confirmation is implemented |
+| Platform compromise → misuse of paired machines | High | A capability turned off on the computer stays off; commands and computer use are on unless turned off, and no per-operation local confirmation is implemented |
 | Man-in-the-middle on WebSocket | High | TLS required except explicit loopback development URLs; certificate verification, no pinning |
 | Runaway agent loops (infinite commands) | Medium | Machine-wide rate and concurrency limits |
 | Accidental file deletion/overwrite | Medium | Selected-root restriction only; no recycle bin, backup, or rollback |
-| Screen capture leaking sensitive info | High | None by default: screen control is on for a connected computer, subject to the platform's grant for the chat. Turning it off on the computer (`--disable-computer-use`, `enable_computer_use = false`, the Windows app's menu); no sensitive-region masking |
+| Screen capture leaking sensitive info | High | None by default: computer use is on for a connected computer, subject to the platform's grant for the chat. Turning it off on the computer (`--disable-computer-use`, `enable_computer_use = false`, the Windows app's menu); no sensitive-region masking |
 
 ### What We Are NOT Protecting Against
 
@@ -96,7 +96,7 @@ names a setting still decides it.
 - Concurrent local processes replacing files or ancestors after path validation.
 - Same-user code accessing the account's credentials or executor configuration.
 - Elevated operations — the shim does not drop privileges. Do not run it as root
-  or an administrator; commands and screen control, which are on unless turned
+  or an administrator; commands and computer use, which are on unless turned
   off, can request elevation.
 
 ---
@@ -377,8 +377,13 @@ An off can still be lost in these ways, which this version does not close:
   without it, the service runs commands. It does not read the tray
   program's `tray.json` either, so going back from the app to the service
   with a plain `install` leaves behind what was turned off in the menu.
-  An off that every start should keep belongs in the config file
-  (`enable_shell = false`), which every start reads.
+  The option, given to `install` each time, always holds: off wins over
+  everything else. The config file (`enable_shell = false`), which every
+  start reads, keeps an off across every `install` only where nothing
+  above it turns the same setting on. The environment outranks the file:
+  with `AUTOGPT_SHIM_ENABLE_SHELL=true` set for the account the service
+  runs in, or in the shell `install` ran in (which it writes into the
+  service's command), the file's off does not hold.
 - A program that runs as the same account writes `tray.json` or the config
   file, as above.
 - An install from before 2026-12 had both off unless asked for, and

@@ -852,7 +852,7 @@ def test_the_service_starts_with_the_options_install_was_given(tmp_path: Path, m
 def test_the_service_starts_without_what_install_was_told_to_turn_off(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Commands and screen control are on unless something turns them off,
+    """Commands and computer use are on unless something turns them off,
     and the options that do are `start`'s own: they go after it, where the
     ones that pick the platform go before."""
     monkeypatch.setattr(install_mod, "resolve_shim_command", lambda: ("/usr/bin/autogpt-shim",))

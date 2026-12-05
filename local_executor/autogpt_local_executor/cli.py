@@ -41,7 +41,7 @@ def main() -> None:
     print("WARNING: This is experimental, untested software.")
     print("   A connected computer lets AutoGPT chats work with files in the folders you choose,")
     print("   run commands with your own permissions, and see and control the screen.")
-    print("   Commands and screen control can each be turned off. Read docs/SECURITY.md first.\n")
+    print("   Commands and computer use can each be turned off. Read docs/SECURITY.md first.\n")
 
     # install / uninstall don't need a full config load — they only need the
     # config path so the rendered autostart file points at the right file.
@@ -248,7 +248,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-# Commands and screen control, which a connected computer has on: the
+# Commands and computer use, which a connected computer has on: the
 # setting each is, the option that turns it off and the one that asks for
 # it, and what the options' help calls it.
 _SWITCHES = (
@@ -290,7 +290,7 @@ def _add_switches(parser: argparse.ArgumentParser) -> None:
 
 
 def _switches_given(args) -> dict[str, bool]:
-    """What the command line says of commands and screen control, by
+    """What the command line says of commands and computer use, by
     setting: nothing for one it doesn't name. Off wins where both options
     are given, in whatever order."""
     given: dict[str, bool] = {}
@@ -530,7 +530,7 @@ async def _cmd_start(config) -> int:
 def _what_is_on(config) -> list[str]:
     """What `start` says a connected computer lets AutoGPT do, as the
     Windows app's first window says it (what_is_on): what is on, that
-    commands and screen control reach past the folders a chat was given,
+    commands and computer use reach past the folders a chat was given,
     and the option that turns each off."""
     from . import what_is_on
 
@@ -549,7 +549,7 @@ def _what_is_on(config) -> list[str]:
         on = [
             (name, option)
             for name, option, is_on in (
-                (what_is_on.SCREEN_CONTROL, "--disable-computer-use", computer_use),
+                (what_is_on.COMPUTER_USE, "--disable-computer-use", computer_use),
                 (what_is_on.COMMANDS, "--disable-shell", commands),
             )
             if is_on
@@ -855,8 +855,8 @@ def _service_global_args(args, environment: dict[str, object]) -> tuple[str, ...
 
 
 def _service_start_args(args, environment: dict[str, object], config) -> tuple[str, ...]:
-    """The options the service's `start` gets for commands and screen
-    control: the ones `install` was given, else the ones this shell's
+    """The options the service's `start` gets for commands and computer
+    use: the ones `install` was given, else the ones this shell's
     environment sets, since the service never sees that environment.
 
     Both are on unless something turns them off. So a computer whose shell

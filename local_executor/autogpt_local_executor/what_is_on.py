@@ -1,6 +1,6 @@
 """What a connected computer lets AutoGPT do, in a person's words.
 
-A connected computer has screen control and commands on unless a person
+A connected computer has computer use and commands on unless a person
 turned one off (config.ShimConfig.enable_computer_use, enable_shell). The
 two places that say so when the program starts say it in the same words:
 the Windows app's first window (tray.model.welcome) and `autogpt-shim
@@ -8,6 +8,13 @@ start` in a terminal (cli). Each adds where its own switches are.
 
 Every word here is read by a person: this computer, AutoGPT, Otto. None
 names a part of the program.
+
+One name: where a sentence names what lets a chat see the screen and work
+the mouse and keyboard, or says that it is on or off, the name is computer
+use, as the menu's entry, `status`, the options and what Otto is told all
+have it. That is the product owner's decision: a second name for it in
+the sentences read as a second thing. A sentence may still say what it
+does (SEES_AND_CONTROLS).
 """
 
 from __future__ import annotations
@@ -15,8 +22,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 # What each of the two is called in a sentence. The Windows app's menu has
-# an entry for each (tray.model.COMPUTER_USE, COMMANDS).
-SCREEN_CONTROL = "screen control"
+# an entry for each, by the same name (tray.model.COMPUTER_USE, COMMANDS).
+COMPUTER_USE = "computer use"
 COMMANDS = "commands"
 
 SEES_AND_CONTROLS = "see the screen and control the mouse and keyboard"
@@ -34,7 +41,7 @@ def can_do(*, computer_use: bool, commands: bool, files: str = WORKS_WITH_FILES)
         does.append(RUNS_COMMANDS)
     said = f"While Otto is working for you, AutoGPT can {_listed(does)} on this computer."
     turned_off = [
-        name for name, on in ((SCREEN_CONTROL, computer_use), (COMMANDS, commands)) if not on
+        name for name, on in ((COMPUTER_USE, computer_use), (COMMANDS, commands)) if not on
     ]
     if turned_off:
         said += f" {_sentence(off(turned_off))}."
@@ -42,7 +49,7 @@ def can_do(*, computer_use: bool, commands: bool, files: str = WORKS_WITH_FILES)
 
 
 def off(names: Sequence[str]) -> str:
-    """That `names` are off, as the words of a sentence: "screen control
+    """That `names` are off, as the words of a sentence: "computer use
     and commands are off"."""
     return f"{' and '.join(names)} {_are(names)} off"
 
@@ -52,7 +59,7 @@ def beyond_the_folders(
 ) -> str | None:
     """What a person should know of the two that files are not: neither is
     kept to the folders a chat was given. None with both off."""
-    on = [name for name, is_on in ((COMMANDS, commands), (SCREEN_CONTROL, computer_use)) if is_on]
+    on = [name for name, is_on in ((COMMANDS, commands), (COMPUTER_USE, computer_use)) if is_on]
     if not on:
         return None
     acts = "it acts" if _are(on) == "is" else "they act"
@@ -64,7 +71,7 @@ def beyond_the_folders(
 
 def to_turn(names: Sequence[str], on: Sequence[bool]) -> str:
     """The start of the sentence that says where a switch is: "To turn
-    screen control or commands off". `on` is whether each is on now, which
+    computer use or commands off". `on` is whether each is on now, which
     decides what there is to turn it."""
     way = "off" if all(on) else "on" if not any(on) else "on or off"
     return f"To turn {' or '.join(names)} {way}"
@@ -80,7 +87,7 @@ def _listed(does: Sequence[str]) -> str:
 
 
 def _are(names: Sequence[str]) -> str:
-    return "is" if list(names) == [SCREEN_CONTROL] else "are"
+    return "is" if list(names) == [COMPUTER_USE] else "are"
 
 
 def _sentence(text: str) -> str:
@@ -89,7 +96,7 @@ def _sentence(text: str) -> str:
 
 __all__ = [
     "COMMANDS",
-    "SCREEN_CONTROL",
+    "COMPUTER_USE",
     "beyond_the_folders",
     "can_do",
     "off",

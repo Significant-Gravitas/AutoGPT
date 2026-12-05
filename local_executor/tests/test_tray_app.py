@@ -1545,8 +1545,8 @@ def test_settings_that_cant_be_read_start_both_off_and_say_so(
     assert desk.shell.told == [
         (
             "AutoGPT",
-            "AutoGPT couldn't read its saved settings, so screen control and commands are off. "
-            "To turn screen control or commands on, choose its icon, then Computer use or "
+            "AutoGPT couldn't read its saved settings, so computer use and commands are off. "
+            "To turn computer use or commands on, choose its icon, then Computer use or "
             "Commands.",
         )
     ]
@@ -1575,8 +1575,8 @@ def test_a_computer_that_has_kept_nothing_is_told_nothing(desk: _Desk) -> None:
 
 
 BOTH_ARE_OFF = (
-    "AutoGPT couldn't read its saved settings, so screen control and commands are off. To "
-    "turn screen control or commands on, choose its icon, then Computer use or Commands."
+    "AutoGPT couldn't read its saved settings, so computer use and commands are off. To "
+    "turn computer use or commands on, choose its icon, then Computer use or Commands."
 )
 
 
@@ -1637,9 +1637,7 @@ def test_the_first_start_says_what_is_off_in_its_own_dialog_and_in_no_second_one
     desk.settled()
 
     [asked] = desk.shell.dialogs
-    assert "Screen control and commands are off. To turn screen control or commands on" in (
-        asked.text
-    )
+    assert "Computer use and commands are off. To turn computer use or commands on" in (asked.text)
     assert desk.shell.told == []
 
 
@@ -2120,7 +2118,7 @@ def test_the_menu_is_there_while_the_dialog_stands(desk: _Desk) -> None:
 
 def test_the_first_starts_dialog_says_what_is_on_for_this_computer(desk: _Desk) -> None:
     """What the dialog says AutoGPT can do is what the daemon this program
-    starts will let it do: not screen control that this computer's settings
+    starts will let it do: not computer use that this computer's settings
     turn off, nor commands a person turned off in the menu before. And it
     names the menu's entry only for the one the menu can change."""
     desk.where.mkdir(parents=True, exist_ok=True)
@@ -2137,8 +2135,8 @@ def test_the_first_starts_dialog_says_what_is_on_for_this_computer(desk: _Desk) 
         allowed=model.Allowed(computer_use=False, commands=False, computer_use_in_menu=False),
     )
     assert (
-        "AutoGPT can work with files in the folders you choose on this computer. Screen "
-        "control and commands are off. To turn commands on, choose its icon, then Commands."
+        "AutoGPT can work with files in the folders you choose on this computer. Computer "
+        "use and commands are off. To turn commands on, choose its icon, then Commands."
     ) in asked.text
 
 

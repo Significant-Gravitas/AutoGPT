@@ -2,9 +2,9 @@
 
 > **DANGER: experimental software that, on instruction from a cloud LLM,
 > reads and writes local files, executes unrestricted user-level shell
-> commands, and sees and controls the screen.** Commands and screen control
+> commands, and sees and controls the screen.** Commands and computer use
 > are on for a connected computer unless you turn them off
-> ([how](#turning-commands-and-screen-control-off)). Do not run on any
+> ([how](#turning-commands-and-computer-use-off)). Do not run on any
 > machine you care about. Do not run as root. `--allowed-root` protects
 > `FILE_*` operations only; it does not sandbox the shell.
 
@@ -24,9 +24,10 @@ Once connected, AutoGPT can:
   bash/zsh/pwsh/cmd), with your own permissions, outside that folder too
 - See the screen and operate apps on this computer through [cua-driver](https://github.com/trycua/cua): read windows, click, type, fill forms, in the background where it can
 
-Commands and screen control are on from the moment a computer is
-connected. Each can be turned off, and neither is needed for the other or
-for files: see [Turning commands and screen control off](#turning-commands-and-screen-control-off).
+Commands and computer use (the screen, the mouse and the keyboard) are on
+from the moment a computer is connected. Each can be turned off, and neither
+is needed for the other or for files: see
+[Turning commands and computer use off](#turning-commands-and-computer-use-off).
 - Hardware access (serial, USB, GPIO) is a design, not a feature yet: see [HARDWARE.md](docs/HARDWARE.md).
 - Local-model routing is disabled scaffolding; it is not a supported chat mode.
 
@@ -491,7 +492,7 @@ autogpt-shim status
 autogpt-shim pause
 autogpt-shim resume
 
-# Commands and screen control are on. To start without one or both:
+# Commands and computer use are on. To start without one or both:
 autogpt-shim start --disable-shell
 autogpt-shim start --disable-computer-use
 
@@ -506,21 +507,21 @@ autogpt-shim \
 # safe to expose end to end.
 ```
 
-### Turning commands and screen control off
+### Turning commands and computer use off
 
 A connected computer runs the commands a chat asks for, with your own
-permissions and not kept to the folders the chat was given, and lets a
-chat see the screen and control the mouse and keyboard. Both are on unless
-you turn them off. `autogpt-shim start` says so when it starts:
+permissions and not kept to the folders the chat was given, and has
+computer use: a chat sees the screen and controls the mouse and keyboard.
+Both are on unless you turn them off. `autogpt-shim start` says so when it starts:
 
 ```text
 While Otto is working for you, AutoGPT can see the screen and control the mouse and keyboard, work with files in the folders you choose, and run commands on this computer.
-Commands and screen control are not kept to those folders: they act with your own permissions. To turn screen control or commands off, start with --disable-computer-use or --disable-shell.
+Commands and computer use are not kept to those folders: they act with your own permissions. To turn computer use or commands off, start with --disable-computer-use or --disable-shell.
 ```
 
 Each of these turns one off and leaves the other, and files, as they are:
 
-| | Commands | Screen control (computer use) |
+| | Commands | Computer use |
 |---|---|---|
 | Config file | `enable_shell = false` | `enable_computer_use = false` |
 | Environment | `AUTOGPT_SHIM_ENABLE_SHELL=false` | `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=false` |
@@ -539,11 +540,18 @@ command. It does the same for `AUTOGPT_SHIM_ENABLE_SHELL` and
 `AUTOGPT_SHIM_ENABLE_COMPUTER_USE` where the shell it runs in sets them,
 since the service never sees that shell's environment: a computer whose
 shell turns commands off does not get a service that runs them. `install`
-run again writes the command anew from what it is given then, so an off
-that every start should keep belongs in the config file.
+run again writes the command anew from what it is given then. So give
+`install` the option each time (`--disable-shell`,
+`--disable-computer-use`): an option that turns one off wins over
+everything else. The config file keeps an off across every `install` too,
+but only where nothing above it turns the same setting on: the environment outranks the file, and that is the environment of the
+account the service runs in as well as the one `install` ran in, which
+it writes into the service's command.
+With `AUTOGPT_SHIM_ENABLE_SHELL=true` set in either, a config file that
+says `enable_shell = false` does not turn commands off.
 `autogpt-shim status` says which are on.
 
-Screen control needs a desktop, and a driver that every download brings.
+Computer use needs a desktop, and a driver that every download brings.
 Where it can't work (a server with no desktop, an install without the
 driver, a Mac that has not granted the permissions), the computer connects
 all the same, for files and commands, and `status` says why
@@ -613,7 +621,7 @@ nothing starts with both on.
 The first window the app shows after Setup says the same before anything
 is connected: "While Otto is working for you, AutoGPT can see the screen
 and control the mouse and keyboard, work with files in the folders you
-choose, and run commands on this computer. To turn screen control or
+choose, and run commands on this computer. To turn computer use or
 commands off, choose its icon, then Computer use or Commands."
 
 The tray program runs `autogpt-shim start` itself, with no window, and
@@ -644,8 +652,10 @@ program or the autostart service, never both:
 To go back to the service, turn Start at login off in the menu, quit, and
 run `autogpt-shim install`. The service does not read what you turned off
 in the menu: for each of Computer use and Commands that is off there, give
-`install` its option (`--disable-computer-use`, `--disable-shell`) or put
-it in the config file, or the service runs with it on. Before [updating](#updating) an install the
+`install` its option (`--disable-computer-use`, `--disable-shell`), or the
+service runs with it on. The option always holds. The config file does
+where the environment doesn't turn the same setting on
+([above](#turning-commands-and-computer-use-off)). Before [updating](#updating) an install the
 command made, quit the tray program: Windows won't replace a folder a
 program runs from. [Removing it](#removing-it) says what to do first.
 

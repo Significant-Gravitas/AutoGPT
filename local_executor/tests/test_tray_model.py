@@ -931,7 +931,7 @@ def test_the_first_starts_dialog_says_where_the_icon_is_and_offers_the_sign_in()
         "of sight: choose the arrow there to see it. In the Start menu it is AutoGPT Local PC.",
         "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
         "keyboard, work with files in the folders you choose, and run commands on this "
-        "computer. To turn screen control or commands off, choose its icon, then Computer use "
+        "computer. To turn computer use or commands off, choose its icon, then Computer use "
         "or Commands.",
         "AutoGPT now starts when you sign in to Windows. To turn that off, choose its icon, "
         "then Start at login.",
@@ -989,26 +989,26 @@ WHAT_IT_CAN_DO = [
         Allowed(),
         "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
         "keyboard, work with files in the folders you choose, and run commands on this "
-        "computer. To turn screen control or commands off, choose its icon, then Computer use "
+        "computer. To turn computer use or commands off, choose its icon, then Computer use "
         "or Commands.",
     ),
     (
         Allowed(commands=False),
         "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
         "keyboard, and work with files in the folders you choose on this computer. Commands "
-        "are off. To turn screen control or commands on or off, choose its icon, then "
+        "are off. To turn computer use or commands on or off, choose its icon, then "
         "Computer use or Commands.",
     ),
     (
         Allowed(computer_use=False),
         "While Otto is working for you, AutoGPT can work with files in the folders you choose "
-        "and run commands on this computer. Screen control is off. To turn screen control or "
+        "and run commands on this computer. Computer use is off. To turn computer use or "
         "commands on or off, choose its icon, then Computer use or Commands.",
     ),
     (
         Allowed(computer_use=False, commands=False),
         "While Otto is working for you, AutoGPT can work with files in the folders you choose "
-        "on this computer. Screen control and commands are off. To turn screen control or "
+        "on this computer. Computer use and commands are off. To turn computer use or "
         "commands on, choose its icon, then Computer use or Commands.",
     ),
     # What the computer's own settings fix is not the menu's to change, and
@@ -1016,20 +1016,20 @@ WHAT_IT_CAN_DO = [
     (
         Allowed(computer_use=False, computer_use_in_menu=False),
         "While Otto is working for you, AutoGPT can work with files in the folders you choose "
-        "and run commands on this computer. Screen control is off. To turn commands off, "
+        "and run commands on this computer. Computer use is off. To turn commands off, "
         "choose its icon, then Commands.",
     ),
     (
         Allowed(commands=False, commands_in_menu=False),
         "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
         "keyboard, and work with files in the folders you choose on this computer. Commands "
-        "are off. To turn screen control off, choose its icon, then Computer use.",
+        "are off. To turn computer use off, choose its icon, then Computer use.",
     ),
     (
         Allowed(commands_in_menu=False),
         "While Otto is working for you, AutoGPT can see the screen and control the mouse and "
         "keyboard, work with files in the folders you choose, and run commands on this "
-        "computer. To turn screen control off, choose its icon, then Computer use.",
+        "computer. To turn computer use off, choose its icon, then Computer use.",
     ),
     (
         Allowed(computer_use_in_menu=False, commands_in_menu=False),
@@ -1044,7 +1044,7 @@ WHAT_IT_CAN_DO = [
 def test_the_dialog_says_what_autogpt_can_do_here_and_where_to_turn_it_off(
     allowed: Allowed, says: str
 ) -> None:
-    """Screen control and commands are on from the start, so a person is
+    """Computer use and commands are on from the start, so a person is
     told at the start, and told where each is turned off."""
     said = welcome(signed_in=False, starts_at_login=False, allowed=allowed)
 
@@ -1056,14 +1056,14 @@ def test_the_dialog_says_what_autogpt_can_do_here_and_where_to_turn_it_off(
     [
         (
             Allowed(computer_use=False, commands=False),
-            "AutoGPT couldn't read its saved settings, so screen control and commands are off. "
-            "To turn screen control or commands on, choose its icon, then Computer use or "
+            "AutoGPT couldn't read its saved settings, so computer use and commands are off. "
+            "To turn computer use or commands on, choose its icon, then Computer use or "
             "Commands.",
         ),
         (
             Allowed(computer_use=False, commands_in_menu=False),
-            "AutoGPT couldn't read its saved settings, so screen control is off. To turn "
-            "screen control on, choose its icon, then Computer use.",
+            "AutoGPT couldn't read its saved settings, so computer use is off. To turn "
+            "computer use on, choose its icon, then Computer use.",
         ),
         (
             Allowed(commands=False, computer_use_in_menu=False),
@@ -1089,5 +1089,7 @@ def test_the_dialog_lists_only_what_is_on() -> None:
         assert ("run commands" in text) is allowed.commands
         assert "work with files in the folders you choose" in text
         # An entry is named only where choosing it changes something.
-        assert ("Computer use" in text) is allowed.computer_use_in_menu
+        # (The sentence that says it is off begins with its name, so the entry
+        # is told by what comes before it.)
+        assert ("then Computer use" in text) is allowed.computer_use_in_menu
         assert ("then Commands" in text or "or Commands" in text) is allowed.commands_in_menu

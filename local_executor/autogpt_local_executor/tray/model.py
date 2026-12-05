@@ -326,14 +326,14 @@ def welcome(
 
 def _what_it_can_do(allowed: Allowed) -> str:
     """What AutoGPT can do on this computer, and the menu's entries that
-    turn screen control and commands off or on."""
+    turn computer use and commands off or on."""
     said = what_is_on.can_do(computer_use=allowed.computer_use, commands=allowed.commands)
-    screen = (what_is_on.SCREEN_CONTROL, COMPUTER_USE, allowed.computer_use)
+    computer_use = (what_is_on.COMPUTER_USE, COMPUTER_USE, allowed.computer_use)
     commands = (what_is_on.COMMANDS, COMMANDS, allowed.commands)
     switches = [
         switch
         for switch, in_menu in (
-            (screen, allowed.computer_use_in_menu),
+            (computer_use, allowed.computer_use_in_menu),
             (commands, allowed.commands_in_menu),
         )
         if in_menu
@@ -356,7 +356,7 @@ def settings_not_read(allowed: Allowed) -> str | None:
     switches = [
         (name, entry)
         for name, entry, in_menu in (
-            (what_is_on.SCREEN_CONTROL, COMPUTER_USE, allowed.computer_use_in_menu),
+            (what_is_on.COMPUTER_USE, COMPUTER_USE, allowed.computer_use_in_menu),
             (what_is_on.COMMANDS, COMMANDS, allowed.commands_in_menu),
         )
         if in_menu
