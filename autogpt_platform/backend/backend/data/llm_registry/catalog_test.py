@@ -195,6 +195,36 @@ def test_models_shut_down_with_their_provider_are_switched_off(slug: str):
     assert retired_model_fallback(slug) is None
 
 
+# Models still served but switched off for their age (Nova V1, released
+# 2024-12-05; MythoMax L2 13B, 2023-07), each with a current OpenRouter model
+# as its fallback. With no shutdown date, a block given one runs the fallback
+# at once, billed at the cost OpenRouter reports.
+SWITCHED_OFF_FOR_AGE: dict[str, str] = {
+    "amazon/nova-micro-v1": "mistralai/ministral-8b-2512",
+    "amazon/nova-lite-v1": "mistralai/ministral-14b-2512",
+    "amazon/nova-pro-v1": "mistralai/mistral-large-2512",
+    "gryphe/mythomax-l2-13b": "mistralai/ministral-8b-2512",
+}
+
+
+@pytest.mark.parametrize("slug", sorted(SWITCHED_OFF_FOR_AGE))
+def test_models_switched_off_for_age_run_their_fallback(slug: str):
+    """Off in the block picker; a block given one runs its fallback from
+    today, on the same OpenRouter credentials. (The copilot's refusal of a
+    switched-off model is tested in its own tests.)"""
+    by_slug = {m.slug: m for m in CATALOG.models}
+    replacement = SWITCHED_OFF_FOR_AGE[slug]
+
+    assert not by_slug[slug].is_enabled
+    assert by_slug[slug].shutdown_at is None
+    assert by_slug[slug].fallback_model_slug == replacement
+    assert by_slug[replacement].is_enabled
+    assert by_slug[replacement].provider == by_slug[slug].provider
+    assert replacement not in SWITCHED_OFF_FOR_AGE
+    assert replacement not in PROVIDER_SHUTDOWNS
+    assert retired_model_fallback(slug) == LLMModel(replacement)
+
+
 def test_only_a_switched_off_model_has_a_shutdown_date():
     """A date on a model the catalog serves would mean nothing: the fallback
     only applies to a switched-off model."""

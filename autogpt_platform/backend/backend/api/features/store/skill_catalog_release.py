@@ -1,6 +1,6 @@
 """Read one commit of the skills catalog into validated packages and experts.
 
-``Significant-Gravitas/skills-catalog`` holds ``catalog.yml`` (each package's
+``autogpt_platform/catalog`` holds ``catalog.yml`` (each package's
 categories and required integrations), ``skills/<slug>/`` (the package),
 ``experts/<key>.yml`` (each roster template) and ``release.json``, which binds
 every file to a SHA-256. :func:`load_release` verifies all of it: every byte
@@ -8,12 +8,14 @@ the manifest names is hashed and compared, every package passes the checks
 an upload gets, every expert file parses. Nothing here touches the database;
 :mod:`backend.api.features.store.skill_catalog` publishes what this returns.
 
-Environment:
+Environment, none of it needed to publish the bundled catalog:
 
 ``SKILLS_CATALOG_PATH``
-    A local checkout to use instead of GitHub.
+    A local checkout to use instead.
 ``SKILLS_CATALOG_REPO`` / ``SKILLS_CATALOG_REF``
-    The repo (``owner/name``) and branch, tag or commit to download.
+    A repo (``owner/name``) to download instead, at a branch, tag or commit
+    (default ``main``). A ref without a repo is refused: another commit of the
+    bundled catalog is published from a checkout of it.
 ``SKILLS_CATALOG_TOKEN``
     A GitHub token, optional for the public catalog; ``GITHUB_TOKEN`` is the
     fallback. Required for a private fork: with one, the download goes
@@ -26,6 +28,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -59,14 +62,20 @@ from .skill_catalog_github import github_get
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_CATALOG_REPO = "Significant-Gravitas/skills-catalog"
 DEFAULT_CATALOG_REF = "main"
+# autogpt_platform/catalog, beside this backend in the repository and its image.
+BUNDLED_CATALOG = Path(__file__).resolve().parents[5] / "catalog"
+# Where that folder sits in a download of this repository or a fork of it.
+CATALOG_SUBPATH = Path("autogpt_platform") / "catalog"
+BUNDLED_REPOSITORY = "Significant-Gravitas/AutoGPT"
 CATALOG_FILE = "catalog.yml"
 RELEASE_FILE = "release.json"
 SKILLS_DIR = "skills"
 RELEASE_SCHEMA_VERSION = 2
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+# A commit as a build names it, in full or abbreviated.
+_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$")
 _HEX256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -414,17 +423,51 @@ def _optional_str(value: object) -> str | None:
 
 
 def resolve_catalog(into: Path) -> CatalogSource:
-    """The checkout to publish: ``SKILLS_CATALOG_PATH`` if set, else the
-    configured repo and ref downloaded under *into*."""
+    """The checkout to publish: ``SKILLS_CATALOG_PATH`` if set; else, when a
+    repo is configured, that download under *into*; else the bundled
+    catalog."""
     local = os.environ.get("SKILLS_CATALOG_PATH")
     if local:
         root = Path(local)
         return CatalogSource(
             repository=f"file:{root}", revision=local_revision(root), root=root
         )
-    repo = os.environ.get("SKILLS_CATALOG_REPO") or DEFAULT_CATALOG_REPO
-    ref = os.environ.get("SKILLS_CATALOG_REF") or DEFAULT_CATALOG_REF
-    return fetch_catalog(into, repo=repo, ref=ref)
+    target = download_target(
+        os.environ.get("SKILLS_CATALOG_REPO"), os.environ.get("SKILLS_CATALOG_REF")
+    )
+    if target is not None:
+        return fetch_catalog(into, repo=target[0], ref=target[1])
+    return bundled_catalog()
+
+
+def download_target(repo: str | None, ref: str | None) -> tuple[str, str] | None:
+    """The repo and ref to download, or ``None`` for no download. A ref
+    without a repo is refused rather than guessed at."""
+    if not repo:
+        if ref:
+            raise CatalogError(
+                f"catalog ref {ref!r} names no repo: set SKILLS_CATALOG_REPO "
+                "(--repo), or publish a checkout of that commit with "
+                "SKILLS_CATALOG_PATH (--path)"
+            )
+        return None
+    return repo, ref or DEFAULT_CATALOG_REF
+
+
+def bundled_catalog() -> CatalogSource:
+    """``autogpt_platform/catalog`` at the commit checked out. An image has
+    no checkout to ask, so it names the commit it was built from
+    (``SENTRY_RELEASE``), or ``bundled`` when its build named none."""
+    return CatalogSource(
+        repository=BUNDLED_REPOSITORY,
+        revision=_git_head(BUNDLED_CATALOG) or _build_commit() or "bundled",
+        root=BUNDLED_CATALOG,
+    )
+
+
+def _build_commit() -> str | None:
+    commit = os.environ.get("SENTRY_RELEASE", "").strip()
+    return commit if _COMMIT_RE.fullmatch(commit) else None
 
 
 def fetch_catalog(into: Path, *, repo: str, ref: str) -> CatalogSource:
@@ -455,7 +498,16 @@ def fetch_catalog(into: Path, *, repo: str, ref: str) -> CatalogSource:
     roots = [p for p in into.iterdir() if p.is_dir()]
     if len(roots) != 1:
         raise CatalogError(f"unexpected tarball layout for {repo}: {roots}")
-    return CatalogSource(repository=repo, revision=revision, root=roots[0])
+    return CatalogSource(
+        repository=repo, revision=revision, root=catalog_root(roots[0])
+    )
+
+
+def catalog_root(tree: Path) -> Path:
+    """Where the catalog sits in a downloaded tree: at the top of a catalog
+    repo, or under ``autogpt_platform/catalog`` in this one and its forks."""
+    nested = tree / CATALOG_SUBPATH
+    return nested if (nested / RELEASE_FILE).is_file() else tree
 
 
 def _archived_commit(archive: tarfile.TarFile, named: str) -> str:
@@ -494,15 +546,24 @@ def resolve_ref(repo: str, ref: str, headers: dict[str, str]) -> str:
 
 
 def local_revision(root: Path) -> str:
-    """The checkout's HEAD when it is a git checkout, else a marker."""
-    head = root / ".git" / "HEAD"
+    """The commit checked out at *root*, a folder anywhere in a git checkout,
+    else a marker."""
+    return _git_head(root) or "local"
+
+
+def _git_head(path: Path) -> str | None:
     try:
-        ref = head.read_text(encoding="utf-8").strip()
-        if ref.startswith("ref: "):
-            return (root / ".git" / ref[5:]).read_text(encoding="utf-8").strip()
-        return ref
-    except OSError:
-        return "local"
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return head if _SHA_RE.fullmatch(head) else None
 
 
 def _extract_catalog_archive(archive: tarfile.TarFile, into: Path) -> None:

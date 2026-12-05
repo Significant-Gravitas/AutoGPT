@@ -129,13 +129,16 @@ class AccountRegistrationTest(unittest.TestCase):
         self.assertTrue(result.stdout.endswith("true\n"))
 
     def test_blank_allowlist_leaves_signup_open(self) -> None:
-        result = self._configure(
-            "https://autogpt.example.com", signup_allowlist=" , "
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("open account registration is enabled", result.stdout)
-        self.assertNotIn("account registration is limited", result.stdout)
-        self.assertTrue(result.stdout.endswith("true\n"))
+        for signup_allowlist in (" , ", "\t,\n,\r\v\f"):
+            with self.subTest(signup_allowlist=signup_allowlist):
+                result = self._configure(
+                    "https://autogpt.example.com",
+                    signup_allowlist=signup_allowlist,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("open account registration is enabled", result.stdout)
+                self.assertNotIn("account registration is limited", result.stdout)
+                self.assertTrue(result.stdout.endswith("true\n"))
 
     def test_unicode_whitespace_allowlist_leaves_signup_open(self) -> None:
         # The frontend trims entries with JavaScript's trim(), which also strips
@@ -144,7 +147,7 @@ class AccountRegistrationTest(unittest.TestCase):
             with self.subTest(locale=locale):
                 result = self._configure(
                     "https://autogpt.example.com",
-                    signup_allowlist="﻿,  ,　",
+                    signup_allowlist="\ufeff,\u00a0 ,\u3000",
                     locale=locale,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -155,11 +158,13 @@ class AccountRegistrationTest(unittest.TestCase):
     def test_padded_allowlist_entry_limits_signup(self) -> None:
         result = self._configure(
             "https://autogpt.example.com",
-            signup_allowlist=" owner@example.com﻿",
+            signup_allowlist="\u00a0owner@example.com\ufeff",
             locale="C.UTF-8",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("account registration is limited", result.stdout)
+        self.assertNotIn("open account registration is enabled", result.stdout)
+        self.assertTrue(result.stdout.endswith("true\n"))
 
     def test_closed_signup_ignores_allowlist(self) -> None:
         result = self._configure(
@@ -419,9 +424,9 @@ class ProxyIsolationTest(unittest.TestCase):
         passes = [line for line in directives if line.startswith("proxy_pass ")]
         forwarded = [line for line in directives if "X-Forwarded-For" in line]
 
-        self.assertEqual(len(passes), 4)
+        self.assertEqual(len(passes), 6)
         self.assertEqual(
-            forwarded, ["proxy_set_header X-Forwarded-For $remote_addr;"] * 4
+            forwarded, ["proxy_set_header X-Forwarded-For $remote_addr;"] * 6
         )
         self.assertIn("include /run/autogpt/nginx/real-ip.conf;", server)
         self.assertIn("export TRUSTED_PROXIES=127.0.0.1,::1\n", entrypoint)

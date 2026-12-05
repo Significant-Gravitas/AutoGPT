@@ -30,6 +30,9 @@ describe("humanizeCronExpression", () => {
 
   it.each([
     ["Mon-Wed,Fri", "Monday, Tuesday, Wednesday, Friday"],
+    ["5-1", "Friday, Saturday, Sunday, Monday"],
+    ["1/2", "Monday, Wednesday, Friday"],
+    ["7/2", "Sunday"],
     ["fri-mon", "Friday, Saturday, Sunday, Monday"],
     ["sun,7", "Sunday"],
   ])("renders weekdays from %s", (field, days) => {
@@ -68,6 +71,55 @@ describe("humanizeCronExpression", () => {
       expect(humanizeCronExpression(cron)).toBe(`Cron Expression: ${cron}`);
     },
   );
+});
+
+describe("humanizeCronExpression with fields out of range", () => {
+  it.each([
+    "0 9 * * 1-999999999",
+    "0 9 1 1-999999999 *",
+    "0 9 1-999999999 * *",
+    "0 9 * * 1-9007199254740993",
+    "0 9 * * 8",
+    "0 9 1 0 *",
+    "0 9 1 13 *",
+    "60 9 * * *",
+    "0 24 * * *",
+    "0 9 32 * *",
+    "*/0 * * * *",
+    "*/99999999 * * * *",
+    "0 */0 * * *",
+    "0 9 */0 * *",
+    "0 9 * * 1/0",
+    "0 9 * * 1--3",
+    "0 9 * * 1/2/3",
+    "0 9 * * -1",
+    "0 9 * * 1.5",
+  ])("returns the raw expression for %s", (cron) => {
+    expect(humanizeCronExpression(cron)).toBe(`Cron Expression: ${cron}`);
+  });
+
+  it("returns the raw expression for a huge range", () => {
+    expect(safeHumanizeCronExpression("0 9 * * 0-999999999")).toBe(
+      "Cron Expression: 0 9 * * 0-999999999",
+    );
+  });
+
+  it("returns the raw expression for a long list of repeated values", () => {
+    const cron = `0 9 * * ${Array(100_000).fill("0-7").join(",")}`;
+    expect(humanizeCronExpression(cron)).toBe(`Cron Expression: ${cron}`);
+  });
+
+  it("names 7 as Sunday, once", () => {
+    expect(humanizeCronExpression("0 9 * * 0,6,7")).toBe(
+      "Every Sunday, Saturday at 09:00",
+    );
+  });
+
+  it("expands stepped and ranged month days", () => {
+    expect(humanizeCronExpression("0 9 1-3,10 * *")).toBe(
+      "On day 1, 2, 3, 10 of every month at 09:00",
+    );
+  });
 });
 
 describe("safeHumanizeCronExpression", () => {

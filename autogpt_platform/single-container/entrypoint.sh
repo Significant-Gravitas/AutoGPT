@@ -225,10 +225,12 @@ configure_backend_cors_origin() {
 
 configure_account_registration() {
   normalize_toggle AUTH_ALLOW_NEW_ACCOUNTS true
-  # The frontend splits the allowlist on commas and drops entries that
-  # JavaScript's trim() empties, so remove commas and every character trim()
-  # strips; anything left is a real entry. Multibyte characters are removed as
-  # their exact UTF-8 bytes, so the result does not depend on the locale.
+  # parseAllowlist (frontend/src/lib/auth/signup-gate.ts) splits the allowlist
+  # on commas and drops entries that JavaScript's trim() empties. Remove commas
+  # and every character trim() strips: ASCII tab, LF, VT, FF, CR and space, and
+  # U+00A0, U+1680, U+2000-U+200A, U+2028, U+2029, U+202F, U+205F, U+3000 and
+  # U+FEFF, matched by their exact UTF-8 bytes so the result does not depend on
+  # the locale. Anything left is a real entry.
   local allowlist_entries="${AUTH_SIGNUP_ALLOWLIST:-}" ascii_whitespace=$' \t\n\v\f\r' unicode_whitespace
   allowlist_entries="${allowlist_entries//[,${ascii_whitespace}]/}"
   for unicode_whitespace in \

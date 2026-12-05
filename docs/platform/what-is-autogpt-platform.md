@@ -1,3 +1,10 @@
+---
+description: The AutoGPT Platform runs continuous AI agents you build from blocks; see its architecture, supported LLM providers, licenses and ways to get started.
+layout:
+  description:
+    visible: false
+---
+
 # What is the AutoGPT Platform?
 
 The AutoGPT Platform is a groundbreaking system that revolutionizes AI utilization for businesses and individuals. It enables the creation, deployment, and management of continuous agents that work tirelessly on your behalf, bringing unprecedented efficiency and innovation to your workflows.
