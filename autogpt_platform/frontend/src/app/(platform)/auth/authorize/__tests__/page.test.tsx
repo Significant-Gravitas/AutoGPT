@@ -14,6 +14,7 @@ import {
 } from "@/lib/impersonation";
 import { server } from "@/mocks/mock-server";
 import {
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -39,6 +40,11 @@ vi.mock("next/navigation", () => ({
 const PAGE = "http://localhost/auth/authorize";
 const REGISTERED = "https://app.example.com/callback";
 const realLocation = Object.getOwnPropertyDescriptor(window, "location")!;
+
+// A test that holds a request open says here how to let it finish, so one
+// that fails early still leaves nothing waiting, and nothing that writes to
+// the address after the real one is back.
+const heldRequests: (() => Promise<void>)[] = [];
 
 function openWith(redirectURI: string, clientID = "client-1") {
   mockUseSearchParams.mockReturnValue(
@@ -70,7 +76,9 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  cleanup();
+  for (const finish of heldRequests.splice(0)) await finish();
   Object.defineProperty(window, "location", realLocation);
 });
 
@@ -204,10 +212,19 @@ describe("AuthorizePage, for AutoGPT's own app on a computer", () => {
     const denialHeld = new Promise<void>((resolve) => {
       letDenialAnswer = resolve;
     });
+    let denialAsked = false;
+    heldRequests.push(async () => {
+      letDenialAnswer();
+      if (!denialAsked) return;
+      await waitFor(() =>
+        expect(window.location.href).toContain("error=access_denied"),
+      );
+    });
     openFromThisComputer();
     serveAutoGPTsOwnApp();
     server.use(
       getPostOauthDenyAuthorizationMockHandler200(async () => {
+        denialAsked = true;
         await denialHeld;
         return { redirect_url: `${THIS_COMPUTER}?error=access_denied` };
       }),
