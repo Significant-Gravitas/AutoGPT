@@ -67,6 +67,9 @@ export interface RouteRule {
    * self-hosted stack it is a 404.
    */
   hostedOnly?: boolean;
+  /** Behind this flag, off by default: only a crawl that turns it on serves
+   *  the page, and elsewhere it is the not-found page. */
+  flag?: string;
   /**
    * A page slow by design gets this long to land, and its visit this long
    * in all, its phone check included, in place of the crawl's defaults (20 s
@@ -261,6 +264,10 @@ export const ROUTE_RULES: Record<string, RouteRule> = {
   "/admin/test-data": {
     reason: "the backend's test-data routes exist only on a local stack",
     localOnly: true,
+  },
+  "/pages": {
+    reason: "Pages, behind the pages flag",
+    flag: "pages",
   },
   "/dev/brain-dump-debug": {
     reason:

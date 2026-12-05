@@ -14,6 +14,7 @@ import { getGetV1ListExecutionSchedulesForAGraphMockHandler } from "@/app/api/__
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
+import type { ResolvedPage } from "@/app/api/__generated__/models/resolvedPage";
 import { server } from "@/mocks/mock-server";
 import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import {
@@ -21,9 +22,9 @@ import {
   QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-import { HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { NuqsTestingAdapter, type UrlUpdateEvent } from "nuqs/adapters/testing";
-import { expect, onTestFinished, test, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import AgentLibraryPage from "../page";
 
 vi.mock("next/navigation", async (importOriginal) => ({
@@ -42,13 +43,19 @@ vi.mock("@/lib/auth/hooks/useAuth", () => ({
   }),
 }));
 
+const flags = vi.hoisted(() => ({ pages: false }));
+
 vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/services/feature-flags/use-get-flag")
   >()),
-  useGetFlag: () => false,
+  useGetFlag: (flag: string) => flags.pages && flag === "pages",
   useFlagStatus: () => ({ enabled: false, ready: true }),
 }));
+
+beforeEach(() => {
+  flags.pages = false;
+});
 
 const GRAPH_ID = "graph-1";
 
@@ -94,12 +101,22 @@ function outputOf(runID: string) {
   return `Output of ${runID}`;
 }
 
+const PINNED_PAGE: ResolvedPage = {
+  id: "page-1",
+  title: "Morning digest",
+  revision: 1,
+  pinned_library_agent_id: "library-agent",
+  chat_session_id: "chat-1",
+  has_previous: false,
+  sections: [{ kind: "text", index: 0, heading: null, body: "Your digest." }],
+};
+
 // Serves a workflow with one schedule, holding the answer of `held` until
 // the test releases it.
 function serveWorkflow(
   runs: GraphExecutionMeta[],
   held?: List,
-  { failTasks = false } = {},
+  { failTasks = false, pinnedPage = false } = {},
 ) {
   let release = () => {};
   const heldAnswer = new Promise<void>((resolve) => {
@@ -164,6 +181,11 @@ function serveWorkflow(
       },
     }),
     getGetV2GetSpecificBlocksMockHandler([]),
+    http.get("/api/proxy/api/pages/pinned/:libraryAgentId", () =>
+      pinnedPage
+        ? HttpResponse.json(PINNED_PAGE)
+        : HttpResponse.json({ detail: "Not found" }, { status: 404 }),
+    ),
   );
 
   return release;
@@ -266,3 +288,21 @@ test("a workflow whose task list fails shows the error and doesn't open its sche
   expect(screen.queryByText("Next run")).toBeNull();
   expect(page.openedInURL().item).not.toBe(schedule.id);
 });
+
+test.each(ORDERS)(
+  "a workflow with a page, a schedule and no tasks stays on its page when %s",
+  async (_, first, held) => {
+    flags.pages = true;
+    const release = serveWorkflow([], held, { pinnedPage: true });
+    const page = renderWorkflowPage();
+
+    await page.waitForAnswer(first);
+    expect(page.openedInURL().item).toBeFalsy();
+    release();
+    await page.waitForAnswer(held);
+
+    expect(await screen.findByTestId("page")).toBeDefined();
+    expect(screen.queryByText("Next run")).toBeNull();
+    expect(page.openedInURL().item).toBeFalsy();
+  },
+);

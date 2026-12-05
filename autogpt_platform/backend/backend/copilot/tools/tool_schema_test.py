@@ -330,14 +330,13 @@ from ._test_data import make_session
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 83,410
 #     + headroom                       +300       83,710
-# Raised for desktop_browser (SECRT-2652): Otto drives the desktop's Chrome
-# through a fixed action set. It must be eager, since the computer note names
-# it next to start_desktop. Measured on this branch, dev 40072102bf plus the tool:
-#     dev 40072102bf                              83,394 (92 tools)
-#     + desktop_browser                +1,653     85,047 (93 tools)
-#     + headroom                         +300     85,347
+# Raised for design_page (SECRT-3755) and desktop_browser (SECRT-2652); the
+# latter must be eager, since the computer note names it next to start_desktop.
+# Measured on SECRT-3755's PR merged with dev 9bc5fb01023 (94 tools):
+#     merged tree                                 86,426
+#     + headroom                       +300       86,726
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 85_347
+_CHAR_BUDGET = 86_726
 
 
 @pytest.fixture(scope="module")
@@ -584,13 +583,13 @@ def test_total_schema_char_budget() -> None:
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 75,382
 #     + headroom                       +300       75,682
-# desktop_browser, the same tool as ``_CHAR_BUDGET`` above, is in the largest
-# session (an Otto chat on E2B). Measured on this branch, dev 40072102bf:
-#     dev 40072102bf                              75,370
-#     + desktop_browser                +1,509     76,879
-#     + headroom                         +300     77,179
+# design_page (SECRT-3755) and desktop_browser (SECRT-2652) both ride the
+# largest session (an Otto chat on E2B). Measured on SECRT-3755's PR merged
+# with dev 9bc5fb01023:
+#     merged tree                                 78,197
+#     + headroom                       +300       78,497
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+_SESSION_WIRE_BUDGET = 78_497
 
 
 def test_largest_declared_session_wire_budget() -> None:

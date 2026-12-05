@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from backend.util.json import SafeJson
 
-ActivityEventCategory = Literal["FILE", "INTEGRATION", "RUN", "SCHEDULE"]
+ActivityEventCategory = Literal["FILE", "INTEGRATION", "READ", "RUN", "SCHEDULE"]
 
 
 class ActivityEventDraft(BaseModel):

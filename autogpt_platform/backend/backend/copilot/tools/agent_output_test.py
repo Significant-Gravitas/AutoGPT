@@ -7,6 +7,7 @@ of reading as success.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from backend.copilot.model import ChatSession
 from backend.data.execution import (
     ExecutionStatus,
     GraphExecution,
@@ -15,6 +16,7 @@ from backend.data.execution import (
 )
 
 from .agent_output import AgentOutputTool
+from .models import AgentOutputResponse, ErrorResponse
 
 _MODULE = "backend.copilot.tools.agent_output"
 
@@ -203,3 +205,25 @@ async def test_resolve_with_no_identifier_asks_for_a_workflow_name():
     agent, error = await _resolve(_library())
     assert agent is None
     assert error == "Please specify a workflow name, library_agent_id, or store_slug"
+
+
+def test_a_workflows_results_read_is_recorded_as_a_read_of_that_library_workflow():
+    session = ChatSession.new(user_id="user-1", dry_run=False)
+    found = AgentOutputResponse(
+        message="Found",
+        agent_name="Invoice intake",
+        agent_id="g-1",
+        library_agent_id="lib-1",
+    )
+
+    draft = AgentOutputTool().activity_event(session, found)
+
+    assert draft is not None
+    assert (draft.category, draft.object_id, draft.data) == (
+        "READ",
+        "lib-1",
+        {"graph_id": "g-1"},
+    )
+    assert (
+        AgentOutputTool().activity_event(session, ErrorResponse(message="No")) is None
+    )
