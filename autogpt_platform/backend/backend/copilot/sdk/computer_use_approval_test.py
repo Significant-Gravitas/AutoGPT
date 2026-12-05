@@ -219,7 +219,9 @@ def computer(monkeypatch: pytest.MonkeyPatch) -> LocalPCShim:
             "content": [{"type": "text", "text": "Copied."}],
         }
     )
-    monkeypatch.setattr(tools, "is_computer_use_approved", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        tools, "get_computer_use_consent", AsyncMock(return_value="approved")
+    )
     monkeypatch.setattr(
         tool_adapter, "release_non_registry_read", AsyncMock(return_value=None)
     )

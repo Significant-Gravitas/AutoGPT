@@ -170,7 +170,7 @@ class TestHiddenTools:
         _in_a_local_pc_turn(session)
         message = tool_refused_message(name)
         assert message.startswith(
-            f'`{name}` did not run. This chat works on the user\'s own computer, '
+            f"`{name}` did not run. This chat works on the user's own computer, "
             '"OFFICE-PC", so it has no cloud desktop.'
         )
         assert "Call `local_pc_computer_tools` first" in message
@@ -203,7 +203,7 @@ class TestHiddenTools:
     async def test_the_cli_hook_refuses_with_the_reason_and_no_security_banner(
         self, session, name
     ):
-        """"Enforced by the platform and cannot be bypassed" reads as nothing
+        """ "Enforced by the platform and cannot be bypassed" reads as nothing
         the user can do."""
         _in_a_local_pc_turn(session)
         pre = create_security_hooks(USER, allowed_tools=set())["PreToolUse"][0].hooks[0]
@@ -265,7 +265,7 @@ class TestHiddenTools:
 @pytest.mark.parametrize(
     "capability_id", ["tool:local_pc_computer", "local_pc_computer_tools"]
 )
-class TestScreenControlById:
+class TestScreenControlByID:
     """A search lists screen control, whose two tools are in the model's own
     list and outside the registry these tools reach."""
 
@@ -288,6 +288,16 @@ class TestScreenControlById:
         result = await tool()._execute(USER, session, id=capability_id, input={})
         assert isinstance(result, ErrorResponse)
         assert result.message.startswith("Unknown capability id.")
+
+
+def test_a_screen_tool_the_turn_took_away_is_not_said_to_be_in_the_tool_list(session):
+    """The turn's permissions can remove the screen tools from a chat whose
+    account has the feature; "call it by name" would then name nothing."""
+    _in_a_local_pc_turn(session, also_hidden=frozenset({"local_pc_computer"}))
+    assert local_pc_answer("tool:local_pc_computer", session.session_id) is None
+    assert (
+        local_pc_answer("tool:local_pc_computer_tools", session.session_id) is not None
+    )
 
 
 def test_a_screen_control_id_means_nothing_outside_a_local_pc_chat(session):

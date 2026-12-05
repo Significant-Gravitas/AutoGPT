@@ -159,7 +159,8 @@ class CapabilityIndex:
         a ``kind`` filter under ``other_kinds``.
 
         *hidden_tools* are the tools the turn does not have: a call to one is
-        refused, so a search never offers it, or what runs through it.
+        refused, so a search for something to run now never offers it, or
+        what runs through it.
         """
         result = self._search(
             query,
@@ -336,7 +337,11 @@ class CapabilityIndex:
                 continue
             if kind is not None and entry.kind != kind:
                 continue
-            if _runs_through(entry) in hidden_tools:
+            # A tool the turn hid is refused when called. In a workflow
+            # search no tool is called: an entry there is the block folded
+            # into it (``registry.MERGED_IMPLEMENTATIONS``), which a workflow
+            # still runs.
+            if context != "graph" and _runs_through(entry) in hidden_tools:
                 continue
             if permissions is not None:
                 if entry.kind == "block" and not permissions.is_block_allowed(

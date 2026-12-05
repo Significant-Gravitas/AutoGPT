@@ -148,10 +148,11 @@ class FindCapabilityTool(BaseTool):
         # A tool the turn does not have is refused when called, so it is not
         # offered here either.
         hidden = get_current_hidden_tools()
-        computer = get_current_local_pc_access()
+        # The chat's own computer, for a search of what to run now. A workflow
+        # runs in the cloud whatever computer the chat is on.
+        computer = get_current_local_pc_access() if context != "graph" else None
         if computer is not None:
             index = layered_index(index, _computer_entries(index, computer))
-            hidden |= computer.hidden_tools()
 
         def search(hidden_tools: frozenset[str]) -> SearchResult:
             return index.search(

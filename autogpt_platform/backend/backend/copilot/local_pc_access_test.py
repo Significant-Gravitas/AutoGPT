@@ -108,7 +108,7 @@ class TestOffSentences:
 
     @pytest.mark.parametrize("reason", SCREEN_REASONS)
     def test_only_a_declined_request_sends_the_user_to_another_chat(self, reason):
-        """"Open a chat where desktop access is enabled" was the wrong answer.
+        """ "Open a chat where desktop access is enabled" was the wrong answer.
         Only a declined request is put right by a new chat."""
         sentence = off_sentence("screen", reason, _access())
         assert ("a new chat" in sentence) == (reason == "declined")
@@ -179,7 +179,7 @@ class TestRefusals:
     @pytest.mark.parametrize("name", sorted(CLOUD_DESKTOP_TOOLS))
     def test_a_cloud_desktop_tool_points_at_the_users_own_screen(self, name):
         assert tool_refusal(name, _access()) == (
-            f'`{name}` did not run. This chat works on the user\'s own computer, '
+            f"`{name}` did not run. This chat works on the user's own computer, "
             '"OFFICE-PC", so it has no cloud desktop. Screen control on that '
             "computer is the way to see or use the user's screen. Call "
             "`local_pc_computer_tools` first, then `local_pc_computer` to see a "
@@ -191,7 +191,7 @@ class TestRefusals:
         """The feature does not exist for that account."""
         refusal = tool_refusal(name, _access(screen_off="not_rolled_out"))
         assert refusal == (
-            f'`{name}` did not run. This chat works on the user\'s own computer, '
+            f"`{name}` did not run. This chat works on the user's own computer, "
             '"OFFICE-PC", so it has no cloud desktop.'
         )
 

@@ -150,7 +150,11 @@ def local_pc_answer(
             error="tool_disabled",
             session_id=session_id,
         ).from_outside()
-    if name not in SCREEN_TOOLS or not access.screen_tools:
+    if (
+        name not in SCREEN_TOOLS
+        or not access.screen_tools
+        or name in get_current_hidden_tools()
+    ):
         return None
     return ErrorResponse(
         message=called_by_name(name), error="call_by_name", session_id=session_id

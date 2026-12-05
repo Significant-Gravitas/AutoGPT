@@ -15,13 +15,15 @@ it is the prompt ``dev`` has.
 
 import contextlib
 import json
+from collections.abc import Iterator
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 
 from backend.copilot.capabilities.ranking import ConnectionState
-from backend.copilot.context import set_execution_context
+from backend.copilot.capabilities.registry import reset_registry
+from backend.copilot.config import ChatConfig
 from backend.copilot.model import LocalExecutionTargetMetadata
 from backend.copilot.prompting import get_local_pc_sdk_supplement
 from backend.copilot.response_model import StreamError
@@ -33,6 +35,7 @@ from backend.copilot.sdk.tool_adapter import (
     MCP_TOOL_PREFIX,
     create_copilot_mcp_server,
     get_copilot_tool_names,
+    set_execution_context,
 )
 from backend.copilot.tools.local_pc_shim import ComputerUseDriver, LocalPCShim
 
@@ -61,7 +64,24 @@ _CATALOG = {
 }
 
 
-def _computer(*, commands: bool, screen: bool, platform: str = "windows") -> LocalPCShim:
+@pytest.fixture(autouse=True, params=[None, "e2b-key"], ids=["no-e2b", "e2b"])
+def _with_and_without_a_cloud_sandbox(request: pytest.FixtureRequest) -> Iterator[None]:
+    """With E2B, as on dev and in production, the cloud desktop tools exist
+    and are in the search index; without it they are in neither."""
+    with patch.object(
+        ChatConfig,
+        "active_e2b_api_key",
+        new_callable=PropertyMock,
+        return_value=request.param,
+    ):
+        reset_registry()
+        yield
+        reset_registry()
+
+
+def _computer(
+    *, commands: bool, screen: bool, platform: str = "windows"
+) -> LocalPCShim:
     """A connected computer, as its hello described it."""
     capabilities = ["files"]
     if commands:
@@ -217,8 +237,13 @@ async def _chat(
             (f"{_SVC}.is_computer_use_enabled", flag),
             (f"{_SVC}.get_computer_use_consent", approval),
             ("backend.copilot.sdk.computer_use_tools.is_computer_use_enabled", flag),
-            ("backend.copilot.sdk.computer_use_tools.get_computer_use_consent", approval),
-            # The harness stubs these four; they are what is under test.
+            (
+                "backend.copilot.sdk.computer_use_tools.get_computer_use_consent",
+                approval,
+            ),
+            # The harness stubs these four; they are what is under test. Each
+            # is the one the service imports: a stand-in for the setter once
+            # hid a keyword the real one refused, on every turn.
             (f"{_SVC}.get_copilot_tool_names", get_copilot_tool_names),
             (f"{_SVC}.create_copilot_mcp_server", create_copilot_mcp_server),
             (f"{_SVC}.create_security_hooks", turn.hooks),
@@ -316,8 +341,9 @@ async def test_with_both_off_every_call_says_what_is_off_and_where_the_switch_is
     assert "Don't use a cloud tool from this list as a stand-in" in search
 
     # Each call comes back with the reason and the switch, and reaches nothing.
-    assert '`local_pc_computer` did not run. Screen control is off on \\"OFFICE-PC\\"' in (
-        screen
+    assert (
+        '`local_pc_computer` did not run. Screen control is off on \\"OFFICE-PC\\"'
+        in (screen)
     )
     assert "AutoGPT's icon by the clock" in screen
     assert 'then \\"Computer use\\"' in screen
@@ -329,8 +355,9 @@ async def test_with_both_off_every_call_says_what_is_off_and_where_the_switch_is
     assert 'then \\"Commands\\"' in command
     computer.commands.run.assert_not_awaited()
 
-    assert "`start_desktop` did not run. This chat works on the user's own computer" in (
-        desktop
+    assert (
+        "`start_desktop` did not run. This chat works on the user's own computer"
+        in (desktop)
     )
     assert "so it has no cloud desktop" in desktop
 
@@ -350,7 +377,10 @@ async def test_with_both_on_the_same_calls_reach_the_computer():
 
     assert "Inbox - Mail" in screen
     computer.computer.call.assert_awaited_once()
-    assert computer.computer.call.await_args.args[:2] == ("get_window_state", {"pid": 1})
+    assert computer.computer.call.await_args.args[:2] == (
+        "get_window_state",
+        {"pid": 1},
+    )
 
     assert "Volume in drive C" in command
     computer.commands.run.assert_awaited_once()
