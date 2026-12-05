@@ -680,30 +680,28 @@ async def test_the_first_hello_does_not_wait_for_a_driver_that_is_slow_to_start(
     by then is left out of this HELLO, which goes with files and commands;
     its start goes on by itself, and the next HELLO offers what it listed
     without waiting."""
+    # Ten times what HELLO gives the start, so that a runner that stalls
+    # for a moment doesn't let the start catch up with it.
     monkeypatch.setenv("FAKE_CUA_START_SECONDS", "3")
     daemon = _a_machine(tmp_path)
-    _the_start_has(0.5, daemon, monkeypatch)
-    loop = asyncio.get_running_loop()
+    _the_start_has(0.3, daemon, monkeypatch)
     try:
         await daemon._preflight_or_raise()
-        began = loop.time()
         hello = await daemon._build_hello()
-        took = loop.time() - began
 
-        # Well inside the three seconds the driver takes.
-        assert took < 2.5, took
+        # No stopwatch: a HELLO that had waited for the start would offer
+        # computer use, and would find no start still under way.
+        assert daemon._computer_handler.driver.starting
         offered = set(hello.payload.capabilities)
         assert {"files", "shell"} <= offered and "computer_use" not in offered
         assert hello.payload.computer_use_driver is None
         assert _waits_for(daemon) is _Until.THE_START
         assert daemon._computer_use_problem == "not_starting"
 
-        await asyncio.wait_for(daemon._computer_handler.driver.start_under_way(), 30)
-        began = loop.time()
+        await asyncio.wait_for(daemon._computer_handler.driver.start_under_way(), 60)
         again = await daemon._build_hello()
 
         assert "computer_use" in again.payload.capabilities
-        assert loop.time() - began < 2.5
         assert daemon._hello_left_out is None and daemon._computer_use_problem is None
     finally:
         await daemon._computer_handler.close()
@@ -717,7 +715,7 @@ async def test_hello_is_said_again_once_the_driver_has_started(
     would go without it for as long as it lasted. Once the driver has
     started and nothing is under way, the session closes its connection,
     and the reconnect's HELLO offers it."""
-    monkeypatch.setenv("FAKE_CUA_START_SECONDS", "1.5")
+    monkeypatch.setenv("FAKE_CUA_START_SECONDS", "3")
     daemon = _a_machine(tmp_path)
     _the_start_has(0.3, daemon, monkeypatch)
     ws = _Socket()
@@ -758,7 +756,7 @@ async def test_a_driver_that_was_slow_and_then_did_not_start_brings_no_new_hello
 ) -> None:
     """Nothing to offer: the connection stays as it is, with files and
     commands, and the log says what the driver said."""
-    monkeypatch.setenv("FAKE_CUA_START_SECONDS", "1")
+    monkeypatch.setenv("FAKE_CUA_START_SECONDS", "3")
     monkeypatch.setenv("FAKE_CUA_VERSION", "0.12.0")
     daemon = _a_machine(tmp_path)
     _the_start_has(0.3, daemon, monkeypatch)
@@ -805,17 +803,19 @@ async def test_a_mac_connects_without_waiting_for_a_slow_check_of_its_grants(
     from autogpt_local_executor import daemon as daemon_module
 
     monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
-    monkeypatch.setenv("FAKE_CUA_PERMISSIONS_SLOW_SECONDS", "3")
+    # The check takes ten times what the start waits for it.
+    monkeypatch.setenv("FAKE_CUA_PERMISSIONS_SLOW_SECONDS", "4")
     monkeypatch.setattr(daemon_module, "DRIVER_PREFLIGHT_SECONDS", 0.4)
     daemon = _a_machine(tmp_path, platform="darwin")
-    loop = asyncio.get_running_loop()
     ws = _Socket()
     daemon._ws = ws
     try:
-        began = loop.time()
         await daemon._preflight_or_raise()
-        # Well inside the three seconds the check takes.
-        assert loop.time() - began < 2.0
+        # No stopwatch: the start came back with its check still under
+        # way, and said so. One that had waited for it would have the
+        # grants by now, and nothing to say.
+        check = daemon._grants_check
+        assert check is not None and not check.done()
         assert daemon._computer_use_problem == "not_starting"
 
         hello = await daemon._build_hello()
@@ -823,7 +823,7 @@ async def test_a_mac_connects_without_waiting_for_a_slow_check_of_its_grants(
         assert {"files", "shell"} <= set(hello.payload.capabilities)
         assert _waits_for(daemon) is _Until.THE_GRANTS
 
-        await asyncio.wait_for(_watch(daemon, ws), 30)
+        await asyncio.wait_for(_watch(daemon, ws), 60)
         assert ws.closed_with == (1000, "Computer use is available now")
         assert daemon._computer_handler.driver.permissions_granted is True
         again = await daemon._build_hello()
@@ -931,12 +931,17 @@ async def test_a_grant_found_missing_while_hello_waits_for_the_driver_is_not_off
 def _a_look_that_takes(
     seconds: float, monkeypatch: pytest.MonkeyPatch, *, and_finds: bool = True
 ) -> None:
-    """The look for the driver, held for `seconds`: a folder on PATH, or one
-    Python imports from, on a mount that is slow to answer."""
+    """The first look for the driver, held for `seconds`: a folder on PATH,
+    or one Python imports from, on a mount that is slow to answer. The
+    looks after it answer at once, so a test is as long as its one slow
+    look, which can then be many times the wait it has to outlast."""
     real = driver_module._runnable_driver
+    held: list[bool] = []
 
     def slow(explicit: Any) -> Path | None:
-        time.sleep(seconds)
+        if not held:
+            held.append(True)
+            time.sleep(seconds)
         return real(explicit) if and_finds else None
 
     monkeypatch.setattr(driver_module, "_runnable_driver", slow)
@@ -954,7 +959,12 @@ async def test_hello_waits_for_the_desktops_display_to_its_own_deadline_and_no_l
 
     It waits on the event loop now, to HELLO's own deadline. A read that
     isn't in by then goes on, HELLO goes without computer use, and what it
-    left out says what to watch for: the display."""
+    left out says what to watch for: the display.
+
+    Held to the deadline the read's wait was given, and to no stopwatch
+    for how long that took: a runner that stalls makes any wait longer."""
+    from autogpt_local_executor import daemon as daemon_module
+
     monkeypatch.setattr(platform_info, "detect_platform", lambda: "linux")
     for name in ("DISPLAY", "WAYLAND_DISPLAY"):
         monkeypatch.delenv(name, raising=False)
@@ -963,7 +973,7 @@ async def test_hello_waits_for_the_desktops_display_to_its_own_deadline_and_no_l
 
     def a_manager_that_does_not_answer() -> None:
         began_to_read.set()
-        answered.wait(30)
+        answered.wait(300)
 
     monkeypatch.setattr(
         platform_info,
@@ -972,22 +982,39 @@ async def test_hello_waits_for_the_desktops_display_to_its_own_deadline_and_no_l
     )
     monkeypatch.setattr(handlers, "HELLO_DRIVER_SECONDS", 0.5)
     daemon = _a_machine(tmp_path)
+    handler = daemon._computer_handler
+    loop = asyncio.get_running_loop()
 
     async def the_driver_is_found_at_once(by: float | None = None) -> bool:
         # The look is another test's: this one's time is the display's.
         return True
 
-    monkeypatch.setattr(
-        daemon._computer_handler, "driver_found_for_hello", the_driver_is_found_at_once
-    )
-    loop = asyncio.get_running_loop()
-    # The loop goes on while HELLO waits: nothing of the read holds it.
-    turns = 0
+    # HELLO's deadline, as it takes it, and the one its wait for the read
+    # is given.
+    deadline, followed = handler.hello_deadline, daemon_module.display_followed
+    taken: list[float] = []
+    waited_until: list[float] = []
+
+    def hello_deadline() -> float:
+        taken.append(deadline())
+        return taken[-1]
+
+    async def display_followed(until: float) -> None:
+        waited_until.append(until)
+        await followed(until)
+
+    monkeypatch.setattr(handler, "driver_found_for_hello", the_driver_is_found_at_once)
+    monkeypatch.setattr(handler, "hello_deadline", hello_deadline)
+    monkeypatch.setattr(daemon_module, "display_followed", display_followed)
+    # The loop goes on while HELLO waits for the read: another task has
+    # its turns after the read has begun and before HELLO is back.
+    turns_meanwhile = 0
 
     async def other_work() -> None:
-        nonlocal turns
+        nonlocal turns_meanwhile
         while True:
-            turns += 1
+            if began_to_read.is_set():
+                turns_meanwhile += 1
             await asyncio.sleep(0.01)
 
     other = asyncio.create_task(other_work())
@@ -998,13 +1025,16 @@ async def test_hello_waits_for_the_desktops_display_to_its_own_deadline_and_no_l
     finally:
         other.cancel()
         answered.set()
-        await daemon._computer_handler.close()
+        await handler.close()
 
-    # The read was made, and waited for: for HELLO's own half second, and
-    # not the three seconds it had of its own.
+    # The read was made, and waited for until HELLO's one deadline: not
+    # skipped, and not for a time of its own.
     assert began_to_read.is_set()
-    assert 0.4 <= took < 2.0, took
-    assert turns > 10
+    assert len(taken) == 1 and waited_until == [taken[0]]
+    # For all of that time (the wait ends at the deadline at the soonest),
+    # with the loop free meanwhile.
+    assert took >= 0.4, took
+    assert turns_meanwhile >= 1
     offered = set(hello.payload.capabilities)
     assert {"files", "shell"} <= offered and "computer_use" not in offered
     assert _waits_for(daemon) is _Until.A_DISPLAY
@@ -1013,20 +1043,28 @@ async def test_hello_waits_for_the_desktops_display_to_its_own_deadline_and_no_l
 async def test_the_screens_size_is_asked_within_what_is_left_of_hellos_time(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path, a_desktop: None
 ) -> None:
-    """The size had two seconds of its own, whatever had gone before: after
-    a look that took the driver's five and a read of the display that took
-    three, ten in all, which is as long as the platform waits. It ends with
-    HELLO's time now, and HELLO goes out without a size that isn't in."""
-    monkeypatch.setenv("FAKE_CUA_SCREEN_SLOW_SECONDS", "3")
-    monkeypatch.setattr(handlers, "HELLO_DRIVER_SECONDS", 1.0)
-    monkeypatch.setattr(handlers, "HELLO_SCREEN_SECONDS", 0.3)
+    """The size had a time of its own, whatever had gone before: after a
+    look that took the driver's five seconds and a read of the display that
+    took three, ten in all, which is as long as the platform waits. It is
+    asked with what is left of HELLO's one deadline, and no more.
+
+    Held to what the driver was asked with (the end HELLO gave the size,
+    and the time the call was given), and to no stopwatch."""
+    # The size's own time, ten seconds here, is more than HELLO has in all
+    # (seven), so a size that kept its own would be asked with more than
+    # HELLO has left.
+    monkeypatch.setattr(handlers, "CHILD_DRIVER_WAIT_SECONDS", 60.0)
+    assert handlers.HELLO_DRIVER_SECONDS + handlers.HELLO_SCREEN_SECONDS < min(
+        handlers.SCREEN_SIZE_SECONDS, handlers.CHILD_DRIVER_WAIT_SECONDS
+    )
     daemon = _a_machine(tmp_path)
     handler = daemon._computer_handler
-    loop = asyncio.get_running_loop()
-    # HELLO's deadline, as it takes it, and the end it gives the size.
-    deadline, size = handler.hello_deadline, handler.screen_size
+    # HELLO's deadline, as it takes it, the end it gives the size, and the
+    # time the driver's call is given.
+    deadline, size, call = handler.hello_deadline, handler.screen_size, handler.call_driver
     taken: list[float] = []
     given: list[float | None] = []
+    asked_with: list[float] = []
 
     def hello_deadline() -> float:
         taken.append(deadline())
@@ -1036,35 +1074,33 @@ async def test_the_screens_size_is_asked_within_what_is_left_of_hellos_time(
         given.append(by)
         return await size(by=by)
 
-    async def a_look_that_takes_nearly_all_of_the_drivers_time(by: float | None = None) -> bool:
-        assert by is not None
-        await asyncio.sleep(max(by - loop.time() - 0.1, 0))
-        return True
+    async def call_driver(tool: str, arguments: dict[str, Any], **how: Any) -> dict[str, Any]:
+        if tool == "get_screen_size":
+            asked_with.append(how["timeout"])
+        return await call(tool, arguments, **how)
 
     monkeypatch.setattr(handler, "hello_deadline", hello_deadline)
     monkeypatch.setattr(handler, "screen_size", screen_size)
-    monkeypatch.setattr(
-        handler, "driver_found_for_hello", a_look_that_takes_nearly_all_of_the_drivers_time
-    )
+    monkeypatch.setattr(handler, "call_driver", call_driver)
     try:
-        # A driver that has started: what is timed is the size alone.
+        # A driver that has started: HELLO goes straight on to the size.
         await handler.driver.snapshot()
-        began = loop.time()
         hello = await daemon._build_hello()
-        took = loop.time() - began
     finally:
         await handler.close()
 
     assert "computer_use" in hello.payload.capabilities
-    # The size was asked of the driver, once, and with the end of HELLO's
-    # one deadline: not skipped, and not given a time of its own.
+    # The size was asked of the driver, once, with the end of HELLO's one
+    # deadline: not skipped, and not given a time of its own.
     assert [call["tool"] for call in records(fake_log, "call")] == ["get_screen_size"]
     assert len(taken) == 1
     assert given == [pytest.approx(taken[0] + handlers.HELLO_SCREEN_SECONDS)]
-    # The driver's second and the size's third of one, and not the size's
-    # own two seconds after the look.
-    assert 1.2 <= took < 2.2, took
-    assert hello.payload.screen_resolution is None
+    # And the driver's call had what was left until then, at the most all
+    # of HELLO's time: less than the size's own.
+    [timeout] = asked_with
+    assert 0 < timeout <= handlers.HELLO_DRIVER_SECONDS + handlers.HELLO_SCREEN_SECONDS
+    # It was waited for: HELLO has it.
+    assert hello.payload.screen_resolution is not None
 
 
 async def test_the_screens_size_is_not_asked_once_hellos_time_is_over(
@@ -1096,7 +1132,7 @@ async def test_a_look_that_outlasts_hello_brings_a_new_hello_once_the_driver_is_
     use on for every computer, one whose look is slow (a folder on PATH on
     a slow mount) had none until something else made it reconnect. Once
     the look has found the driver, it is started, and HELLO is said again."""
-    _a_look_that_takes(1.0, monkeypatch)
+    _a_look_that_takes(2.0, monkeypatch)
     monkeypatch.setattr(handlers, "HELLO_DRIVER_SECONDS", 0.2)
     daemon = _a_machine(tmp_path)
     ws = _Socket()
@@ -1128,7 +1164,7 @@ async def test_a_slow_look_that_finds_no_driver_says_so_and_brings_no_new_hello(
     """Nothing to offer, and what `status` and the menu say is why: the
     driver isn't there, which is not what HELLO could say while the look
     was still under way."""
-    _a_look_that_takes(0.8, monkeypatch, and_finds=False)
+    _a_look_that_takes(2.0, monkeypatch, and_finds=False)
     monkeypatch.setattr(handlers, "HELLO_DRIVER_SECONDS", 0.2)
     daemon = _a_machine(tmp_path)
     ws = _Socket()
@@ -1199,7 +1235,7 @@ async def test_a_mac_whose_start_gave_up_on_the_look_checks_its_grants_once_the_
     from autogpt_local_executor import daemon as daemon_module
 
     monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
-    _a_look_that_takes(0.8, monkeypatch)
+    _a_look_that_takes(2.0, monkeypatch)
     monkeypatch.setattr(daemon_module, "DRIVER_PREFLIGHT_SECONDS", 0.2)
     daemon = _a_machine(tmp_path, platform="darwin")
     ws = _Socket()
@@ -1469,7 +1505,7 @@ async def test_a_look_that_outlasts_hello_with_the_display_still_to_come_keeps_a
     desktop came up. One watch waits for whatever is in the way, one
     thing after another, until nothing is."""
     desktop = _ADesktopToCome(monkeypatch)
-    _a_look_that_takes(0.6, monkeypatch)
+    _a_look_that_takes(2.0, monkeypatch)
     monkeypatch.setattr(handlers, "HELLO_DRIVER_SECONDS", 0.2)
     daemon = _a_machine(tmp_path)
     ws = _Socket()

@@ -880,7 +880,7 @@ async def test_control_reconnect_invalidates_browse_refs(
 
 
 @pytest.mark.asyncio
-async def test_hello_goes_out_while_every_worker_thread_is_held(tmp_path: Path) -> None:
+async def test_hello_hands_nothing_to_the_worker_threads(tmp_path: Path) -> None:
     """HELLO asked the desktop's display of one of the worker threads every
     session's file and audit work shares: off the event loop, where the
     probe had stalled every session the machine connection carries. But a
@@ -889,23 +889,30 @@ async def test_hello_goes_out_while_every_worker_thread_is_held(tmp_path: Path) 
     no limit: the platform closes a connection whose HELLO takes ten
     seconds. Nothing on HELLO's way goes to those threads now. The
     display's read has a thread of its own, and HELLO waits for it on the
-    loop, to its deadline."""
+    loop, to its deadline.
+
+    Held to what HELLO hands to those threads, which is nothing, and to
+    no stopwatch for how long a HELLO behind a held thread would take."""
     import concurrent.futures
-    import threading
 
     daemon = _control_daemon(tmp_path)
-    loop = asyncio.get_running_loop()
-    held = threading.Event()
-    workers = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    loop.set_default_executor(workers)
-    stuck = loop.run_in_executor(None, held.wait, 60)
-    try:
-        hello = await asyncio.wait_for(daemon._build_hello(), timeout=5)
-    finally:
-        held.set()
-        await stuck
+    handed: list[str] = []
+
+    class Workers(concurrent.futures.ThreadPoolExecutor):
+        def submit(self, work: Any, /, *given: Any, **more: Any) -> Any:
+            handed.append(getattr(work, "__qualname__", repr(work)))
+            return super().submit(work, *given, **more)
+
+    workers = Workers(max_workers=1)
+    asyncio.get_running_loop().set_default_executor(workers)
+    # The executor is this test's: what is handed to it is counted.
+    await asyncio.to_thread(lambda: None)
+    assert len(handed) == 1
+
+    hello = await daemon._build_hello()
 
     assert "files" in hello.payload.capabilities
+    assert len(handed) == 1, f"HELLO handed work to the worker threads: {handed[1:]}"
 
 
 # ── A HELLO said before the desktop's display was up ─────────────────────────
@@ -951,7 +958,9 @@ class _ConnectedSocket:
         self._closed.set()
 
     async def wait_closed(self) -> None:
-        await asyncio.wait_for(self._closed.wait(), timeout=10)
+        # Long: before a session closes to say HELLO again, the driver it
+        # will offer is started (a process), and a runner can stall.
+        await asyncio.wait_for(self._closed.wait(), timeout=30)
 
 
 class _Desktop:
@@ -982,7 +991,7 @@ class _Desktop:
 
     async def looked(self, times: int) -> None:
         loop = asyncio.get_running_loop()
-        until, deadline = self.looks + times, loop.time() + 10
+        until, deadline = self.looks + times, loop.time() + 30
         while self.looks < until:
             assert loop.time() < deadline, "the session never looked for the display"
             await asyncio.sleep(0.01)
@@ -1088,7 +1097,7 @@ class _ClosingSocket(_ConnectedSocket):
 
 async def _until(condition: Any) -> None:
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + 10
+    deadline = loop.time() + 30
     while not condition():
         assert loop.time() < deadline, "the condition never came true"
         await asyncio.sleep(0.01)
