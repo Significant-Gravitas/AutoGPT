@@ -75,3 +75,10 @@ def test_a_catalog_server_still_asks_before_an_irreversible_tool():
 def test_a_server_outside_the_catalog_asks_for_anything_that_looks_like_a_write():
     assert needs_review("delete_thing", catalog_server=False)
     assert not needs_review("get_thing", catalog_server=False)
+
+
+def test_a_ramp_tool_the_map_leaves_out_is_judged_by_its_name():
+    ramp = "https://mcp.ramp.com/mcp"
+
+    assert needs_review("ramp_policy", catalog_server=True, server_url=ramp)
+    assert not needs_review("ramp_get", catalog_server=True, server_url=ramp)
