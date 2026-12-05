@@ -15,9 +15,26 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 
 from .. import local_state
-from ..local_state import STOPPED, State
+from ..local_state import CONNECTED, STOPPED, State
 
 NAME = "AutoGPT"
+# What Windows lists the app as, where it stands among other programs and
+# not in a window of its own: in the Start menu, in the list of installed
+# apps and among what starts at login (windows.RUN_NAME, and TITLE in
+# scripts/pack_windows_setup.py, which a test holds to this). Not NAME
+# alone there. AutoGPT's desktop app is another program of this project,
+# installed on some of the same computers, and takes that name for its own
+# shortcut and its own entries: Setup would write over its shortcut, and
+# the list of installed apps would show two things with one name.
+LISTED_AS = "AutoGPT Local PC"
+# How long after the last request this computer still counts as in use, for
+# an update: a chat's work is many requests with the model's thinking
+# between them, and an update that went in between two of them would take
+# the computer away in the middle of that work. The daemon counts it, from
+# the end of the last request, when it is asked to stop if nothing is using
+# the computer (local_state.ask_to_stop_if_idle). What it wrote of a chat's
+# last request is held to the same time here, to tell when to ask (idle).
+HELD_SECONDS = 5 * 60.0
 
 
 class Icon(StrEnum):
@@ -40,6 +57,7 @@ class Action(StrEnum):
     COMPUTER_USE = "computer-use"
     OPEN_LOGS = "open-logs"
     START_AT_LOGIN = "start-at-login"
+    UPDATE = "update"
     QUIT = "quit"
 
 
@@ -50,6 +68,7 @@ class Doing(StrEnum):
     STARTING = "Starting."
     SIGNING_IN = "Finish signing in in your browser."
     SIGNING_OUT = "Signing out."
+    UPDATING = "Installing an update. AutoGPT starts again in a moment."
     WORKING = "One moment."
 
 
@@ -85,6 +104,12 @@ class Facts:
     # Computer use is on in this computer's own settings (a config file,
     # the environment), which a daemon reads whatever it is started with.
     computer_use_required: bool = False
+    # A newer version that is fetched and waits to be put in place, where
+    # the app keeps itself up to date (updates.py): its number.
+    update: str | None = None
+    # A dialog of the program's is up, or the first start's is about to be:
+    # a person is at this computer, reading it or about to.
+    dialog_up: bool = False
 
 
 @dataclass(frozen=True)
@@ -98,9 +123,12 @@ def view(facts: Facts) -> View:
     """What the tray shows for `facts`."""
     icon, said = _headline(facts)
     free = facts.doing is None
+    # Chosen, it is put in place now. Left alone, it goes in by itself once
+    # nothing is using this computer.
+    update = (Entry(UPDATE_READY, Action.UPDATE, enabled=free),) if facts.update else ()
     menu = (
         Entry(said, enabled=False),
-        # Room for "An update is ready", when the program updates itself.
+        *update,
         Entry(),
         _sign_in_or_out(facts, free),
         _pause_or_resume(facts, free),
@@ -116,6 +144,146 @@ def view(facts: Facts) -> View:
         Entry("Quit", Action.QUIT),
     )
     return View(icon, f"{NAME}\n{said}", menu)
+
+
+def other_connection(facts: Facts) -> bool:
+    """Whether a daemon has this computer's connection that the program
+    didn't start: one from a terminal, say."""
+    return facts.state is not None and facts.state.live and not facts.keeping
+
+
+def by_itself(facts: Facts) -> bool:
+    """Whether the app may now try, unasked, to put a version that waits in
+    place.
+
+    Never while a daemon it didn't start has the connection: the updater
+    ends every program that runs from the app's folder, which that daemon
+    may be, and it is not the app's to stop unasked. And only while what
+    the daemon wrote says that nothing is using this computer (idle). That
+    is a moment old, so it only says when to ask: the daemon is then asked
+    to stop if nothing is using the computer, and says for itself whether
+    that is so (app.Tray._update_if_idle).
+
+    Not while the program's own daemon is kept and has no word that
+    stands: one that is still starting, or between two runs, is not there
+    to be asked yet.
+
+    And not while a dialog of the program's is up, whichever it is. A
+    person is at it, and the program would end under their hands, with
+    the dialog: the first start's, with its Sign in, would not come again,
+    since a first start is one only once. With no sign-in yet no daemon
+    runs, so nothing else would hold the version back. (An update a person
+    chooses in the menu is theirs to choose, dialog or not.)"""
+    state = facts.state
+    if facts.dialog_up:
+        return False
+    if facts.keeping and not (state is not None and state.live):
+        return False
+    return not other_connection(facts) and idle(facts)
+
+
+def idle(facts: Facts) -> bool:
+    """Whether nothing is using this computer, as far as the daemon that
+    has the connection has written: no request of a chat is under way, no
+    chat had one within HELD_SECONDS, and nothing a person chose in the
+    menu is still going on. What decides whether a question is asked
+    before an update a person chose, and when the app asks its daemon for
+    one of its own (by_itself).
+
+    It goes by what the daemon that has the connection says, whichever
+    program started it. With none running (signed out, stopped) and with
+    one that isn't connected (paused, still connecting) no chat reaches
+    this computer."""
+    if facts.doing is not None:
+        return False
+    state = facts.state
+    if state is None or not state.live:
+        return True
+    if state.busy:
+        return False
+    if state.phase != CONNECTED or state.last_work_at is None:
+        return True
+    return not 0 <= facts.now - state.last_work_at < HELD_SECONDS
+
+
+@dataclass(frozen=True)
+class Asked:
+    """A question for a small dialog: its title, a heading, the text under
+    it and the buttons, the first of which is the one to press."""
+
+    title: str
+    heading: str
+    text: str
+    buttons: tuple[str, ...]
+
+
+# What the first start after Setup shows. A person has just opened Setup,
+# and nothing else on the screen says that anything happened: Windows keeps
+# a new icon out of sight.
+WELCOME_HEADING = f"{NAME} is on this computer"
+WELCOME_ICON = (
+    "Its icon is in the notification area, by the clock. Windows may keep a new icon out "
+    "of sight: choose the arrow there to see it."
+)
+# Where to find it again once it has been quit: under the name Windows
+# lists it by, which is not the name on this dialog. Said with where the
+# icon is, as one paragraph.
+WELCOME_START_MENU = f"In the Start menu it is {LISTED_AS}."
+WELCOME_AT_LOGIN = (
+    f"{NAME} now starts when you sign in to Windows. To turn that off, choose its icon, "
+    "then Start at login."
+)
+# Where the first start could not turn that on: said in the same place,
+# with where to try again. The menu's entry says why when it is chosen.
+WELCOME_NOT_AT_LOGIN = (
+    f"{NAME} could not be set to start when you sign in to Windows. To try again, choose "
+    "its icon, then Start at login."
+)
+WELCOME_SIGN_IN = f"Sign in to connect this computer to your {NAME} account."
+WELCOME_SIGNED_IN = f"This computer is signed in to {NAME}."
+SIGN_IN_NOW, NOT_NOW, OK = "Sign in", "Not now", "OK"
+
+UPDATE_READY = "An update is ready: install now"
+UPDATE_TITLE = "Install the update now?"
+UPDATE_TEXT = (
+    "A chat is using this computer. Installing the update disconnects the computer for "
+    "a moment, and what the chat is doing may fail.\n\nInstall it now?"
+)
+# Where nothing was using the computer when the update was chosen, by what
+# the connection had last said of itself, and it did not then say so for
+# itself when asked: the app does not know that a chat is using it.
+UPDATE_UNSURE_TEXT = (
+    "A chat may be using this computer. Installing the update disconnects the computer "
+    "for a moment, and what a chat is doing may fail.\n\nInstall it now?"
+)
+# With a connection the program didn't start: said whether or not a chat is
+# using it, since stopping it is not something the menu otherwise does.
+UPDATE_OTHER_TEXT = (
+    "This computer's connection to AutoGPT is running, and was started outside this app. "
+    "Installing the update stops that connection, and what a chat is doing on this "
+    "computer may fail. AutoGPT then starts the connection itself.\n\nInstall it now?"
+)
+
+
+def welcome(*, signed_in: bool, starts_at_login: bool, could_not: bool = False) -> Asked:
+    """The first start's dialog: that the app is here, where its icon is
+    and what it is called in the Start menu, that it now starts at login
+    (when that was turned on) and where to turn it off, and the sign-in,
+    which the first button starts.
+
+    `could_not` where the first start tried to turn start at login on and
+    couldn't: the dialog says so in the same place, and where to try
+    again. Left out, the dialog said nothing of starting at login, and a
+    person took the app for one that does, as an app Setup installed is
+    expected to. In this one dialog, and in no second one."""
+    said = [f"{WELCOME_ICON} {WELCOME_START_MENU}"]
+    if starts_at_login:
+        said.append(WELCOME_AT_LOGIN)
+    elif could_not:
+        said.append(WELCOME_NOT_AT_LOGIN)
+    said.append(WELCOME_SIGNED_IN if signed_in else WELCOME_SIGN_IN)
+    buttons = (OK,) if signed_in else (SIGN_IN_NOW, NOT_NOW)
+    return Asked(NAME, WELCOME_HEADING, "\n\n".join(said), buttons)
 
 
 def _headline(facts: Facts) -> tuple[Icon, str]:
@@ -152,7 +320,10 @@ def _headline(facts: Facts) -> tuple[Icon, str]:
         if state is not None and state.phase == STOPPED:
             return Icon.DISCONNECTED, local_state.describe(state, facts.now)
         return Icon.DISCONNECTED, Doing.STARTING.value
-    if state is not None and state.phase == STOPPED and state.why != "stopped":
+    # Stopped because it was asked to, at once or if nothing was using this
+    # computer, needs no reason given.
+    asked_to = ("stopped", local_state.IDLE)
+    if state is not None and state.phase == STOPPED and state.why not in asked_to:
         return Icon.DISCONNECTED, local_state.describe(state, facts.now)
     return Icon.DISCONNECTED, "Not connected."
 
@@ -200,4 +371,20 @@ def _pause_or_resume(facts: Facts, free: bool) -> Entry:
     return Entry("Pause", Action.PAUSE, enabled=free and bool(facts.signed_in))
 
 
-__all__ = ["NAME", "Action", "Doing", "Entry", "Facts", "Icon", "View", "view"]
+__all__ = [
+    "HELD_SECONDS",
+    "LISTED_AS",
+    "NAME",
+    "Action",
+    "Asked",
+    "Doing",
+    "Entry",
+    "Facts",
+    "Icon",
+    "View",
+    "by_itself",
+    "idle",
+    "other_connection",
+    "view",
+    "welcome",
+]

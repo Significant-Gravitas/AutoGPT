@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from backend.blocks._base import BlockCostType
 from backend.blocks.llm import (
     LEGACY_MODEL_MAPPINGS,
     MODEL_METADATA,
@@ -333,6 +334,8 @@ def test_metadata_matches_pre_catalog_snapshot():
     provider_name "V0" → "v0 by Vercel" and creator_name "V0" →
     "v0 by Vercel" (v0-1.0-md, v0-1.5-md, v0-1.5-lg), plus provider_name
     "AI/ML" → "AI/ML API" (meta-llama/Llama-3.3-70B-Instruct-Turbo).
+    Later deliberate change: qwen/qwen3-coder price_tier 3 → 1
+    (2026-12-02, its $0.30/$1.00 rate sits with the tier-1 models).
     Every other cell is the deleted literal, byte-for-byte.
     """
     snapshot = json.loads(_SNAPSHOT_PATH.read_text())
@@ -395,31 +398,66 @@ def test_deepseek_chat_display_rate_tracks_openrouter():
     sides together when OpenRouter reprices.
 
     OpenRouter moved back to $0.32/$0.89 live; these pins were moved to
-    match on 2026-10-17.
+    match on 2026-10-17. On 2026-12-02 the script's reference became the
+    median provider (DeepSeek no longer serves V3 itself): StreamLake,
+    $0.2574/$1.0287.
     """
     chat = LLMModel("deepseek/deepseek-chat")
     assert TOKEN_COST[chat].model_dump() == {
-        "input": 48.0,  # $0.32/1M x 150 cr/$
-        "output": 133.5,  # $0.89/1M x 150 cr/$
+        "input": 38.61,  # $0.2574/1M x 150 cr/$
+        "output": 154.305,  # $1.0287/1M x 150 cr/$
         "cache_read": 0.0,
         "cache_creation": 0.0,
     }
+
+
+def test_gpt5_6_terra_bills_at_authored_rates():
+    """GPT-5.6 Terra (OpenAI list price $2/$12 per 1M, read 2026-12-02).
+    Direct OpenAI models bill these credits, so they sit at the 1.5x
+    margin; the flat tier matches gpt-6-sol at the same $2 input."""
+    terra = LLMModel("gpt-5.6-terra")
+    assert MODEL_COST[terra] == 4
+    assert TOKEN_COST[terra].model_dump() == {
+        "input": 300.0,
+        "output": 1800.0,
+        "cache_read": 0.0,
+        "cache_creation": 0.0,
+    }
+    entry = next(m for m in CATALOG.models if m.slug == "gpt-5.6-terra")
+    assert entry.price_tier == 2
+
+
+def test_gpt5_6_luna_bills_at_authored_rates():
+    """GPT-5.6 Luna (OpenAI list price $0.20/$1.20 per 1M, read
+    2026-12-02), at the 1.5x margin; the flat tier matches gpt-5.4-nano at
+    the same $0.20 input."""
+    luna = LLMModel("gpt-5.6-luna")
+    assert MODEL_COST[luna] == 1
+    assert TOKEN_COST[luna].model_dump() == {
+        "input": 30.0,
+        "output": 180.0,
+        "cache_read": 0.0,
+        "cache_creation": 0.0,
+    }
+    entry = next(m for m in CATALOG.models if m.slug == "gpt-5.6-luna")
+    assert entry.price_tier == 1
 
 
 @pytest.mark.parametrize(
     "slug, credits, long_context_usd",
     [
         ("gpt-5.6-sol", (750.0, 4500.0), (10.0, 45.0)),
-        ("gpt-5.6-terra", (375.0, 2250.0), (4.0, 18.0)),
+        ("gpt-5.6-terra", (300.0, 1800.0), (4.0, 18.0)),
+        ("gpt-5.6-luna", (30.0, 180.0), (0.4, 1.8)),
     ],
 )
 def test_gpt5_6_prompts_stop_where_their_rate_bills_below_cost(
     slug, credits, long_context_usd
 ):
-    """OpenAI bills a GPT-5.6 Sol or Terra prompt over 272K input tokens at
-    its long-context rate (pricing page, read 2026-12-02), above the
-    catalog's input credits, so the blocks send at most 272K. The window
-    and the credits themselves stay as they are."""
+    """OpenAI bills a GPT-5.6 Sol, Terra or Luna prompt over 272K input
+    tokens at its long-context rate (pricing page, read 2026-12-02), above
+    the catalog's input credits, so the blocks send at most 272K. The
+    window stays at 1.05M."""
     model = LLMModel(slug)
     rate = TOKEN_COST[model]
     assert (rate.input, rate.output) == credits
@@ -466,8 +504,8 @@ _OPENAI_FLAT_PRICED_OVER_272K = {
 }
 # OpenAI prices these above 272K too, but their catalog credits already
 # cover the long-context price, so a longer prompt still bills above cost.
-# gpt-5.6-luna: 150/900 credits per 1M against OpenAI's $0.40/$1.80.
-_OPENAI_LONG_CONTEXT_COVERED = {"gpt-5.6-luna"}
+# None today: at the 1.5x margin no model's credits reach that price.
+_OPENAI_LONG_CONTEXT_COVERED: set[str] = set()
 
 
 def test_openai_prompts_stop_at_the_272k_price_step():
@@ -488,17 +526,16 @@ def test_openai_prompts_stop_at_the_272k_price_step():
 
 
 def test_claude_sonnet_5_bills_at_authored_rates():
-    """Sonnet 5 bills credits set against a $3/$15 sticker (Anthropic's
-    list price stayed $2/$10 when the rise was cancelled; credits are the
-    platform's rate) — flat tier and per-1M projections must match the
-    authored catalog entry."""
+    """Sonnet 5 (Anthropic list price $2/$10 per 1M, cache read $0.20,
+    5m cache write $2.50, read 2026-12-03) at the 1.5x margin — flat tier
+    and per-1M projections must match the authored catalog entry."""
     s5 = LLMModel("claude-sonnet-5")
     assert MODEL_COST[s5] == 9
     assert TOKEN_COST[s5].model_dump() == {
-        "input": 450.0,
-        "output": 2250.0,
-        "cache_read": 45.0,
-        "cache_creation": 563.0,
+        "input": 300.0,
+        "output": 1500.0,
+        "cache_read": 30.0,
+        "cache_creation": 375.0,
     }
     assert MODEL_METADATA[s5].max_output_tokens == 128000
 
@@ -744,21 +781,22 @@ def test_claude_fable_5_2_bills_at_authored_rates():
 
 
 def test_gemini_4_argon_bills_at_authored_rates():
-    """Gemini 4 Argon (OpenRouter, $2/$10 per 1M, $0.10/1M cached read,
-    $0.1875/1M cache write) — flat tier and per-1M projections must match
-    the authored catalog entry."""
+    """Gemini 4 Argon (OpenRouter, Google's own endpoint $4/$20 per 1M,
+    $0.20/1M cached read, $0.375/1M cache write, 2026-12-02; the earlier
+    $2/$10 was the Flex tier) — flat tier and per-1M projections must
+    match the authored catalog entry."""
     argon = LLMModel("google/gemini-4-argon")
     assert argon is LLMModel.GEMINI_4_ARGON
     assert MODEL_COST[argon] == 5
     assert TOKEN_COST[argon].model_dump() == {
-        "input": 300.0,
-        "output": 1500.0,
-        "cache_read": 15.0,
-        "cache_creation": 28.125,
+        "input": 600.0,
+        "output": 3000.0,
+        "cache_read": 30.0,
+        "cache_creation": 56.25,
     }
     assert MODEL_METADATA[argon].max_output_tokens == 65536
     entry = next(m for m in CATALOG.models if m.slug == "google/gemini-4-argon")
-    assert entry.price_tier == 2
+    assert entry.price_tier == 3
     assert entry.context_window == 1048576
     assert entry.supports_tools is True
     assert entry.supports_json_output is True
@@ -787,20 +825,21 @@ def test_gemini_4_hydrogen_bills_at_authored_rates():
 
 
 def test_gemini_4_carbon_bills_at_authored_rates():
-    """Gemini 4 Carbon (OpenRouter, $2/$10 per 1M, $0.10/1M cached read,
-    $0.1875/1M cache write) must match the authored catalog entry."""
+    """Gemini 4 Carbon (OpenRouter, Google's own endpoint $4/$20 per 1M,
+    $0.20/1M cached read, $0.375/1M cache write, 2026-12-02) must match
+    the authored catalog entry."""
     carbon = LLMModel("google/gemini-4-carbon")
     assert carbon is LLMModel.GEMINI_4_CARBON
     assert MODEL_COST[carbon] == 5
     assert TOKEN_COST[carbon].model_dump() == {
-        "input": 300.0,
-        "output": 1500.0,
-        "cache_read": 15.0,
-        "cache_creation": 28.125,
+        "input": 600.0,
+        "output": 3000.0,
+        "cache_read": 30.0,
+        "cache_creation": 56.25,
     }
     assert MODEL_METADATA[carbon].max_output_tokens == 65536
     entry = next(m for m in CATALOG.models if m.slug == "google/gemini-4-carbon")
-    assert entry.price_tier == 2
+    assert entry.price_tier == 3
     assert entry.context_window == 1048576
     assert entry.supports_tools is True
     assert entry.supports_json_output is True
@@ -829,14 +868,15 @@ def test_gemini_4_neon_bills_at_authored_rates():
 
 
 def test_gemini_3_8_flash_bills_at_authored_rates():
-    """Gemini 3.8 Flash (OpenRouter, live rate $0.825/$4.125
-    per 1M as of 2026-10-17) — flat tier and per-1M projections must
-    match the authored catalog entry."""
+    """Gemini 3.8 Flash (OpenRouter, Google's own endpoint $0.75/$3.75
+    per 1M on 2026-12-02; Google lists $1.50/$7.50 from 2027-01-01) —
+    flat tier and per-1M projections must match the authored catalog
+    entry."""
     flash = LLMModel("google/gemini-3.8-flash")
     assert MODEL_COST[flash] == 3
     assert TOKEN_COST[flash].model_dump() == {
-        "input": 123.75,
-        "output": 618.75,
+        "input": 112.5,
+        "output": 562.5,
         "cache_read": 0.0,
         "cache_creation": 0.0,
     }
@@ -1083,16 +1123,16 @@ def test_qwen3_8_flash_bills_at_authored_rates():
 
 
 def test_deepseek_v4_1_flash_bills_at_authored_rates():
-    """DeepSeek V4.1 Flash (OpenRouter live rate $0.0472/$0.12 per 1M,
-    $0.00375/1M cached input as of 2026-10-19 — this route reprices
-    continuously by design) — flat tier and per-1M projections must
-    match the authored catalog entry."""
+    """DeepSeek V4.1 Flash (OpenRouter, median of 29 providers on
+    2026-12-03: $0.2125/$0.75 per 1M, $0.075/1M cached input; DeepSeek
+    does not serve it there itself) — flat tier and per-1M projections
+    must match the authored catalog entry."""
     flash = LLMModel("deepseek/deepseek-v4.1-flash")
     assert MODEL_COST[flash] == 1
     assert TOKEN_COST[flash].model_dump() == {
-        "input": 7.08,
-        "output": 18.0,
-        "cache_read": 0.5625,
+        "input": 31.875,
+        "output": 112.5,
+        "cache_read": 11.25,
         "cache_creation": 0.0,
     }
     assert MODEL_METADATA[flash].max_output_tokens == 384000
@@ -1229,15 +1269,15 @@ def test_ling_3_0_flash_vl_bills_at_authored_rates():
 
 
 def test_gemma_4_31b_it_bills_at_authored_rates():
-    """Google Gemma 4 31B (OpenRouter live rate $0.20/$0.40 per 1M,
-    $0.05/1M cached input as of 2026-10-17) — flat tier and per-1M
-    projections must match the authored catalog entry."""
+    """Google Gemma 4 31B (OpenRouter, median of 12 providers on
+    2026-12-03: $0.125/$0.34 per 1M, $0.075/1M cached input) — flat tier
+    and per-1M projections must match the authored catalog entry."""
     gemma = LLMModel("google/gemma-4-31b-it")
     assert MODEL_COST[gemma] == 1
     assert TOKEN_COST[gemma].model_dump() == {
-        "input": 30.0,
-        "output": 60.0,
-        "cache_read": 7.5,
+        "input": 18.75,
+        "output": 51.0,
+        "cache_read": 11.25,
         "cache_creation": 0.0,
     }
     assert MODEL_METADATA[gemma].max_output_tokens == 16384
@@ -1339,3 +1379,51 @@ def test_mistral_large_4_bills_at_authored_rates():
     )
     assert large_entry.price_tier == 2
     assert large_entry.context_window == 524288
+
+
+# ---- files sent with a prompt (OPEN-2502) ---------------------------------
+
+# The providers ``backend.util.llm.attachments.user_message`` shapes file
+# parts for, and has been tested against.
+_FILE_INPUT_PROVIDERS = {"anthropic", "openai", "open_router"}
+
+
+def test_models_that_read_files_are_billed_for_them():
+    """Image and PDF tokens are billed through the usage the provider reports:
+    token rates for Anthropic and OpenAI, OpenRouter's own cost for its
+    models. A model billed a flat price per run would carry the files free."""
+    for model in CATALOG.models:
+        if not (model.supports_image_input or model.supports_pdf_input):
+            continue
+        assert model.provider in _FILE_INPUT_PROVIDERS, model.slug
+        if model.provider == "open_router":
+            member = LLMModel(model.slug)
+            rules = [
+                cost
+                for cost in BLOCK_COSTS[AITextGeneratorBlock]
+                if cost.cost_filter.get("model") == member
+            ]
+            assert rules, model.slug
+            assert all(r.cost_type == BlockCostType.COST_USD for r in rules), model.slug
+        else:
+            assert model.cost is not None, model.slug
+            assert model.cost.input_credits_per_1m is not None, model.slug
+            member = LLMModel(model.slug)
+            assert member in TOKEN_COST, model.slug
+
+
+def test_file_input_capabilities_reach_the_block_models():
+    assert LLMModel.CLAUDE_4_6_SONNET.supports_image_input
+    assert LLMModel.CLAUDE_4_6_SONNET.supports_pdf_input
+    assert LLMModel.GPT5_4.supports_image_input
+    assert LLMModel.GPT5_4.supports_pdf_input
+    assert LLMModel.GEMINI_3_5_FLASH.supports_pdf_input
+    assert LLMModel.META_LLAMA_4_SCOUT.supports_image_input
+    assert not LLMModel.META_LLAMA_4_SCOUT.supports_pdf_input
+    for text_only in (
+        LLMModel.OPENAI_GPT_OSS_120B,
+        LLMModel.DEEPSEEK_CHAT,
+        LLMModel.OLLAMA_LLAMA3_2,
+    ):
+        assert not text_only.supports_image_input, text_only
+        assert not text_only.supports_pdf_input, text_only

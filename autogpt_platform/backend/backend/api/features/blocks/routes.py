@@ -24,6 +24,7 @@ from starlette.status import (
 )
 
 from backend.api.model import CloudStorageUploadResponse
+from backend.api.utils.json_body import json_body_response
 from backend.blocks import get_block, get_blocks
 from backend.blocks._base import AnyBlockSchema
 from backend.copilot.rate_limit import enforce_payment_paywall
@@ -34,11 +35,10 @@ from backend.executor import utils as execution_utils
 from backend.executor.direct_block_execution import (
     DirectBlockExecutionBusyError,
     DirectBlockExecutionLimitError,
-    DirectBlockExecutionSlot,
     DirectBlockExecutionTimeoutError,
     block_requires_graph_run,
     claim_direct_block_execution_slot,
-    run_block_off_loop,
+    run_block_in_child,
     validate_direct_block_input,
 )
 from backend.monitoring.instrumentation import record_block_execution
@@ -126,6 +126,7 @@ async def get_graph_blocks() -> Response:
     summary="Execute graph block",
     tags=["blocks"],
     dependencies=[Depends(enforce_payment_paywall)],
+    response_model=CompletedBlockOutput,
     responses={
         402: {"description": "Subscription required (NO_TIER user, paywall on)"},
     },
@@ -135,7 +136,8 @@ async def execute_graph_block(
     data: BlockInput,
     user_id: Annotated[str, Security(get_user_id)],
     ctx: Annotated[RequestContext, Security(get_request_context)],
-) -> CompletedBlockOutput:
+    response: Response,
+) -> Response:
     obj = get_block(block_id)
     if not obj:
         raise HTTPException(status_code=404, detail=f"Block #{block_id} not found.")
@@ -163,7 +165,7 @@ async def execute_graph_block(
         ) from e
 
     with slot:
-        return await _run_direct_block(obj, data, user_id, user.timezone, slot)
+        return await _run_direct_block(obj, data, user_id, user.timezone, response)
 
 
 async def _run_direct_block(
@@ -171,8 +173,8 @@ async def _run_direct_block(
     data: BlockInput,
     user_id: str,
     user_timezone: str,
-    slot: DirectBlockExecutionSlot,
-) -> CompletedBlockOutput:
+    response: Response,
+) -> Response:
     try:
         validate_direct_block_input(obj, data)
     except BlockInputError as e:
@@ -195,9 +197,8 @@ async def _run_direct_block(
 
     start_time = time.time()
     try:
-        output = await run_block_off_loop(
-            obj.execute(data, user_id=user_id, execution_context=execution_context),
-            slot,
+        output = await run_block_in_child(
+            obj, data, user_id=user_id, execution_context=execution_context
         )
 
         # Record successful block execution with duration
@@ -207,12 +208,19 @@ async def _run_direct_block(
             block_type=block_type, status="success", duration=duration
         )
 
-        return output
+        return json_body_response(output, response)
     except DirectBlockExecutionTimeoutError as e:
         duration = time.time() - start_time
         block_type = obj.__class__.__name__
         record_block_execution(block_type=block_type, status="error", duration=duration)
         raise HTTPException(status_code=HTTP_504_GATEWAY_TIMEOUT, detail=str(e)) from e
+    except DirectBlockExecutionBusyError as e:
+        duration = time.time() - start_time
+        block_type = obj.__class__.__name__
+        record_block_execution(block_type=block_type, status="error", duration=duration)
+        raise HTTPException(
+            status_code=HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+        ) from e
     except Exception:
         # Record failed block execution
         duration = time.time() - start_time

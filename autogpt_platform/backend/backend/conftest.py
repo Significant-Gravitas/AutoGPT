@@ -525,3 +525,17 @@ async def _delete_test_graphs(
     remaining = await AgentGraph.prisma().find_many(where={"id": {"in": graph_ids}})
     leftover = sorted({graph.id for graph in remaining})
     assert not leftover, f"Test graphs were not deleted: {leftover}"
+
+
+@pytest.fixture(
+    params=[
+        "!!timestamp x",
+        "!!bool maybe",
+        "!!int ''",
+        "!!float ''",
+        "!!int '-'",
+        r'"\UFFFFFFFF"',
+    ]
+)
+def malformed_yaml_scalar(request: pytest.FixtureRequest) -> str:
+    return request.param

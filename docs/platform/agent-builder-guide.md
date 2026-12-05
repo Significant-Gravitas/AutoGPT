@@ -1,3 +1,10 @@
+---
+description: Design agents in the AutoGPT Agent Builder by placing input, action and output blocks on a canvas, connecting their typed pins and handling block errors.
+layout:
+  description:
+    visible: false
+---
+
 # Agent Builder Guide
 
 ## Overview

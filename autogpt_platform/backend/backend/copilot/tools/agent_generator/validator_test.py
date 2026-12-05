@@ -1543,6 +1543,19 @@ class TestListIndexLinks:
         assert error is None
         assert is_valid is True
 
+    def test_only_input_pins_spend_the_list_padding_budget(self):
+        path = "_$_0_#_items_$_10000"
+        blocks = self._blocks()
+        source = self._agent(source_name="list" + path)
+        is_valid, error = AgentValidator().validate(source, blocks)
+        assert is_valid, error
+
+        pin = "values" + path
+        for agent in (self._agent(sink_name=pin), self._agent(list_defaults={pin: 1})):
+            is_valid, error = AgentValidator().validate(agent, blocks)
+            assert not is_valid
+            assert error is not None and "dynamic list padding exceeds" in error
+
     @pytest.mark.parametrize(
         "sink_name, expected",
         [
