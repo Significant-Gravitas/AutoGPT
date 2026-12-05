@@ -545,6 +545,68 @@ trusts its host the way an operator trusts a server on their own network
 error and a server going down mid-run, and asks AutoPilot to run one, which
 waits for the person's approval first. They skip against a deployed app.
 
+### Tasks
+
+Tasks and the new Home are behind the `expert-tasks` flag, which is off for
+every account on the journeys stack: it has no PostHog key. A journey turns
+tasks on for its own account in two places. Every other journey sets neither,
+so it keeps today's product.
+
+- **The backend: a stored arm.** `TEST_ACCOUNT_FLAGS` in
+  `docker-compose.journeys.yml` lists the flags a test account may turn on for
+  itself (`backend/util/feature_flag/account_arms.py`). A listed flag is on
+  for an account whose stored `<flag>-test` arm is `on`:
+  ```sql
+  INSERT INTO platform."ExperimentAssignment"
+    (id, "userId", "experimentKey", variant, source)
+  VALUES (gen_random_uuid()::text, $1, 'expert-tasks-test', 'on', 'backend');
+  ```
+  Write it right after sign-up, before onboarding or any page asks whether
+  tasks are on: each backend process keeps an answer for a minute, a "no"
+  included. The setting is read only while the stack has no PostHog key, so it
+  never acts on a deployed app.
+- **The page: `flagOverrides`.** A Playwright build serves the hosted flag
+  values with the journey's overrides and never what `/api/feature-flags`
+  answers, so the journey also sets
+  `test.use({ flagOverrides: { "expert-tasks": true } })`. Its first step
+  checks the two agree: `GET /api/proxy/api/feature-flags` answers
+  `flags["expert-tasks"] === true` for the account.
+- **Approval cards** park only with `copilot-auto-mode` on, which is off on
+  this stack as in production. The same switch turns it on for one account:
+  store `copilot-auto-mode-test` as `on`, and add
+  `"copilot-auto-mode": true` to `flagOverrides` so the page shows the
+  chat's approval mode too. Create the chat with `autopilot_mode: "ask_first"`
+  (`POST /api/proxy/api/chat/sessions`), where platform tools always ask, so
+  every run parks the same cards.
+- **The keeper runs on saved facts alone.** The stack turns off its Jev checks
+  and its small model (`CHAT_TASK_KEEPER_JEV_ENABLED=false`,
+  `CHAT_TASK_KEEPER_LLM_ENABLED=false`), so a journey proves what the saved
+  facts decide, and the keeper sends the scripted model nothing.
+- **To-do lists:** the platform runs the command-line agent with
+  `CLAUDE_CODE_ENABLE_TASKS=0` (`backend/copilot/sdk/env.py`), so it offers
+  `TodoWrite`. Without it, a script's `TodoWrite` fails with "did not offer".
+- **Otto's task email** goes out within seconds: the stack looks every 5 s
+  (`TASK_EMAIL_CHECK_INTERVAL_SECS`) and waits for no quiet period, no
+  settling and no pause in the person's activity (`TASK_EMAIL_QUIET_SECS`,
+  `TASK_EMAIL_MAX_WAIT_SECS` and `TASK_EMAIL_ACTIVE_SECS` are 0). The account
+  still needs tasks on through its arm, a verified address, a plan and Alerts
+  on (the default). Wait with
+  `waitForEmails(user.email, 1, { matching: (e) => e.tag === "task_update", timeout: QUEUED_EMAIL_TIMEOUT_MS })`,
+  and read `capturedEmails` again once the journey's steps are done: one email
+  for a task's state, never two.
+- **A compaction mid-task:** a turn whose `usage` reports
+  `cache_read_input_tokens` over the stack's trigger (150,000 is enough) makes
+  the command-line agent compact before its next request, once the chat has
+  earlier exchanges (three are enough). The scripted model answers that
+  request with a summary that carries the run's marker (`compaction_summary`,
+  `scripted_model/README.md`), and the request after it gets the script's next
+  turn. The journal has it as `kind: "compaction"`; `expectEachTurnOnce`
+  counts turns only.
+- **Flag off:** a journey with no arm and no override checks the tasks
+  prompt and tools are absent on its first turn, with
+  `expect_system_text_absent`, `expect_user_text_absent` and
+  `expect_tools_not_offered`.
+
 ### Projects: `hosted` and `selfhost`
 
 `selfhost-journey.spec.ts` asserts that nothing hosted-only exists (no
