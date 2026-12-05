@@ -34,6 +34,11 @@ logger = logging.getLogger(__name__)
 SEARCH_TIMEOUT_SECONDS = 5.0
 SEARCH_TIMED_OUT = "Searching the CI logs timed out."
 
+# Every match carries up to five context lines, so both the number of matches
+# and the length of each returned line are capped.
+MAX_MATCHED_LINES = 1000
+MAX_MATCHED_LINE_LENGTH = 1000
+
 # GitHub check-run conclusions that count as a pass. Everything else that is
 # completed (failure, timed_out, action_required, cancelled, stale,
 # startup_failure, or a missing conclusion) counts as a failure.
@@ -125,7 +130,10 @@ class GithubGetCIResultsBlock(Block):
             description="Line matching the search pattern with context",
         )
         matched_lines: list[MatchedLine] = SchemaField(
-            description="All lines matching the search pattern across all checks"
+            description=f"The first {MAX_MATCHED_LINES:,} lines matching the search pattern across all checks, each line and context line cut to {MAX_MATCHED_LINE_LENGTH:,} characters"
+        )
+        truncated: bool = SchemaField(
+            description="Whether a cap cut the search result, or may have: more lines matched than it returns, a returned line or context line was cut short, or the search ran out of time past the match cap before it could tell. A search that runs out of time before the cap fails with an error instead"
         )
         overall_status: str = SchemaField(
             description="Overall CI status (pending, success, failure)"
@@ -147,6 +155,7 @@ class GithubGetCIResultsBlock(Block):
             test_input={
                 "repo": "owner/repo",
                 "target": "abc123def456",
+                "search_pattern": "log",
                 "credentials": TEST_CREDENTIALS_INPUT,
             },
             test_credentials=TEST_CREDENTIALS,
@@ -175,6 +184,18 @@ class GithubGetCIResultsBlock(Block):
                         }
                     ],
                 ),
+                (
+                    "matched_lines",
+                    [
+                        {
+                            "check_name": "build",
+                            "line_number": 1,
+                            "line": "Build log output...",
+                            "context": ["Build log output..."],
+                        }
+                    ],
+                ),
+                ("truncated", False),
             ],
             test_mock={
                 "get_ci_results": lambda *args, **kwargs: {
@@ -246,38 +267,53 @@ class GithubGetCIResultsBlock(Block):
     async def search_in_logs(
         check_runs: list,
         pattern: str,
-    ) -> list[Output.MatchedLine]:
-        """Search for pattern in check run logs."""
+    ) -> tuple[list[Output.MatchedLine], bool]:
+        """Search for pattern in check run logs, and say whether a cap cut the result."""
         if not pattern:
-            return []
+            return [], False
 
         matched_lines = []
+        truncated = False
         compiled = _compile_search_pattern(pattern)
         deadline = monotonic() + SEARCH_TIMEOUT_SECONDS
 
-        for check in check_runs:
-            output_text = check.get("output_text", "") or ""
-            if not output_text:
-                continue
+        try:
+            for check in check_runs:
+                output_text = check.get("output_text", "") or ""
+                if not output_text:
+                    continue
 
-            lines = output_text.split("\n")
-            for i, line in enumerate(lines):
-                if _line_matches(compiled, line, deadline):
+                lines = output_text.split("\n")
+                for i, line in enumerate(lines):
+                    if not _line_matches(compiled, line, deadline):
+                        continue
+                    # Only a match past the cap shows the cap left matches out.
+                    if len(matched_lines) == MAX_MATCHED_LINES:
+                        return matched_lines, True
+
                     # Get context (2 lines before and after)
-                    start = max(0, i - 2)
-                    end = min(len(lines), i + 3)
-                    context = lines[start:end]
-
+                    context = lines[max(0, i - 2) : min(len(lines), i + 3)]
+                    truncated = truncated or any(
+                        len(text) > MAX_MATCHED_LINE_LENGTH for text in context
+                    )
                     matched_lines.append(
                         {
                             "check_name": check["name"],
                             "line_number": i + 1,
-                            "line": line,
-                            "context": context,
+                            "line": line[:MAX_MATCHED_LINE_LENGTH],
+                            "context": [
+                                text[:MAX_MATCHED_LINE_LENGTH] for text in context
+                            ],
                         }
                     )
+        except ValueError:
+            # Out of time looking past the cap: more lines may match, so the capped
+            # result stands, flagged as cut.
+            if len(matched_lines) < MAX_MATCHED_LINES:
+                raise
+            return matched_lines, True
 
-        return matched_lines
+        return matched_lines, truncated
 
     @staticmethod
     async def get_ci_results(
@@ -433,17 +469,18 @@ class GithubGetCIResultsBlock(Block):
 
         # Search for patterns if specified
         if input_data.search_pattern:
-            matched_lines = await self.search_in_logs(
+            matched_lines, truncated = await self.search_in_logs(
                 check_runs, input_data.search_pattern
             )
             if matched_lines:
                 yield "matched_lines", matched_lines
+            yield "truncated", truncated
 
 
 def _compile_search_pattern(pattern: str) -> regex.Pattern[str]:
     try:
         return compile_user_regex(pattern, regex.IGNORECASE | regex.MULTILINE)
-    except regex.error as error:
+    except (regex.error, ValueError) as error:
         raise ValueError(f"Invalid search pattern: {error}") from error
 
 

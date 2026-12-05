@@ -1,10 +1,11 @@
+import asyncio
 import logging
 import os
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime
 from functools import partial
+from time import time
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 from autogpt_libs.utils.synchronize import AsyncRedisKeyedMutex
@@ -49,6 +50,8 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 settings = Settings()
 _REFRESH_LOCK_WAIT_SECONDS = 5.0
+# Locked refreshes one getter runs at once; each reads the whole store twice.
+_GETTER_REFRESH_CONCURRENCY = 4
 
 
 _on_creds_changed: Callable[[str, str], None] | None = None
@@ -256,6 +259,7 @@ class IntegrationCredentialsManager:
         self, user_id: str, allow_sdk_default: bool = False
     ) -> Callable[[str], "Coroutine[Any, Any, Credentials | None]"]:
         snapshot = CredentialsSnapshot(lambda: self.store.get_all_creds(user_id))
+        refreshing = asyncio.Semaphore(_GETTER_REFRESH_CONCURRENCY)
 
         async def get_credentials(creds_id: str) -> "Credentials | None":
             if not allow_sdk_default:
@@ -271,14 +275,22 @@ class IntegrationCredentialsManager:
                 # Credential doesn't expire
                 return credential
 
-            # Credential is OAuth2 credential and has expiration timestamp
-            return await self.refresh_if_needed(user_id, credential)
+            handler = await self._get_oauth_handler(credential)
+            # The locked refresh re-reads the whole store, so only pay for it when due.
+            if not handler.needs_refresh(credential):
+                return credential
+            if marker := reconnect_required(credential):
+                raise CredentialsNeedReconnectError(
+                    credential.provider, credential.id, marker
+                )
+            async with refreshing:
+                return await self.refresh_if_needed(user_id, credential)
 
         return get_credentials
 
     async def refresh_idle_credentials(self) -> None:
         """Maintain unused refresh grants after 14 days of access-token expiry."""
-        refresh_before = int(time.time()) - 14 * 24 * 60 * 60
+        refresh_before = int(time()) - 14 * 24 * 60 * 60
         candidates = await self.store.db_manager.get_near_expiry_oauth_credentials(
             refresh_before
         )

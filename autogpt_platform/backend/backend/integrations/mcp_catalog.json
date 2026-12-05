@@ -655,6 +655,22 @@
     }
   },
   {
+    "name": "mcp_fireflies",
+    "display_name": "Fireflies",
+    "description": "Search and review your Fireflies meeting recordings: find transcripts, summaries and action items across your meetings.",
+    "mcp_server": {
+      "server_url": "https://api.fireflies.ai/mcp",
+      "documentation_url": "https://docs.fireflies.ai/getting-started/mcp-configuration",
+      "setup_instructions": "Sign in with your Fireflies account and approve access, or use your Fireflies API key from the Developer Settings page. The assistant sees the meetings your account can see.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth",
+        "bearer"
+      ],
+      "icon_id": "fireflies"
+    }
+  },
+  {
     "name": "mcp_github",
     "display_name": "GitHub",
     "description": "Search repositories, read code, and work with issues and pull requests through GitHub's MCP tools.",
@@ -731,6 +747,21 @@
         "oauth"
       ],
       "icon_id": "harmonic"
+    }
+  },
+  {
+    "name": "mcp_higgsfield",
+    "display_name": "Higgsfield",
+    "description": "Generate images and videos with Higgsfield's AI models.",
+    "mcp_server": {
+      "server_url": "https://mcp.higgsfield.ai/mcp",
+      "documentation_url": "https://higgsfield.ai/creator-hub/help-center/integrations/what-is-higgsfield-mcp",
+      "setup_instructions": "Sign in with your Higgsfield account. Every generation spends credits from your Higgsfield plan at standard rates, including on Unlimited plans.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "higgsfield"
     }
   },
   {
@@ -1060,6 +1091,21 @@
         "bearer"
       ],
       "icon_id": "posthog"
+    }
+  },
+  {
+    "name": "mcp_ramp",
+    "display_name": "Ramp",
+    "description": "Look up and manage transactions, cards, bills, reimbursements and vendors in your Ramp account, with read-only or full access.",
+    "mcp_server": {
+      "server_url": "https://mcp.ramp.com/mcp",
+      "documentation_url": "https://docs.ramp.com/developer-api/v1/ramp-mcp",
+      "setup_instructions": "Sign in with your Ramp account and choose Read-only or Full access. Otto acts as you, with your Ramp permissions. Connections expire after 30 days, so reconnect to renew.",
+      "connection_mode": "hosted",
+      "auth_methods": [
+        "oauth"
+      ],
+      "icon_id": "ramp"
     }
   },
   {

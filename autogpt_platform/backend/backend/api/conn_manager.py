@@ -167,19 +167,47 @@ class ConnectionManager:
             await self.disconnect_socket(websocket, user_id=user_id)
 
     async def disconnect_socket(self, websocket: WebSocket, *, user_id: str):
+        """Stop the socket's streams and drop everything held for it. A
+        caller cancelled meanwhile (the server shutting down) is still
+        cancelled, once all of that is done."""
         self.active_connections.discard(websocket)
         self._release_user_socket(user_id, websocket)
         # Stop the shard streams before dropping bookkeeping to avoid leaks.
         try:
-            for shard, stream in self._ws_streams.pop(websocket, {}).items():
-                await stream.stop()
-                self._release_stream(user_id, shard)
+            await self._stop_streams(user_id, self._ws_streams.pop(websocket, {}))
         finally:
-            # Even when a stop is cancelled (the server shutting down), so the
-            # socket's backlog stops counting against the process.
+            self._forget_channels(websocket)
+            # Even when a stop is cancelled, so the socket's backlog stops
+            # counting against the process.
             outbox = self._outboxes.pop(websocket, None)
             if outbox is not None:
                 await outbox.stop()
+
+    async def _stop_streams(
+        self, user_id: str, streams: dict[Shard, "_ShardStream"]
+    ) -> None:
+        """Stop each stream and free its slot, past a stop that fails or
+        raises a cancel, then raise the first cancel: a stream left running
+        would read Redis for a socket that is gone, and hold its slot on the
+        shard. A stop cancelled while it closes the connection waits for the
+        close to end first (``ShardedSubscription.aclose``)."""
+        cancelled: asyncio.CancelledError | None = None
+        for shard, stream in streams.items():
+            try:
+                await stream.stop()
+            except asyncio.CancelledError as e:
+                if cancelled is None:
+                    cancelled = e
+            except Exception:
+                logger.exception("Failed to stop a disconnected socket's stream")
+            finally:
+                # Freed even if its close outlasted a cancel's wait: the
+                # stream is out of the bookkeeping, and the close goes on.
+                self._release_stream(user_id, shard)
+        if cancelled is not None:
+            raise cancelled
+
+    def _forget_channels(self, websocket: WebSocket) -> None:
         self._ws_notifications.pop(websocket, None)
         for channel_key in self._ws_subs.pop(websocket, {}):
             subscribers = self.subscriptions.get(channel_key)
@@ -288,6 +316,8 @@ class ConnectionManager:
         try:
             await stream.add(full_channel, handler)
         except BaseException:
+            # Freed even if a cancel left its close running, which goes on in
+            # its own task: kept, the next subscribe here would reuse it.
             if not stream.handlers and streams.pop(shard, None) is not None:
                 self._release_stream(user_id, shard)
             raise
@@ -299,10 +329,17 @@ class ConnectionManager:
         for shard, stream in list(streams.items()):
             if full_channel not in stream.handlers:
                 continue
-            await stream.remove(full_channel)
-            if not stream.handlers:
-                streams.pop(shard, None)
-                self._release_stream(user_id, shard)
+            try:
+                await stream.remove(full_channel)
+            finally:
+                # Also when stopping it raised the caller's cancel, but only
+                # once it is closed: a close still running keeps the stream,
+                # and its slot, for the socket's disconnect to wait out. That
+                # leftover is only for disconnect_socket: only the socket's
+                # teardown cancels an unsubscribe, so no subscribe follows.
+                if not stream.handlers and stream.holds_no_connection:
+                    streams.pop(shard, None)
+                    self._release_stream(user_id, shard)
             return
 
     def _outbox_for(self, user_id: str, websocket: WebSocket) -> WSOutbox:
@@ -340,6 +377,8 @@ class ConnectionManager:
             for stream in list(self._ws_streams.get(websocket, {}).values()):
                 try:
                     await stream.stop()
+                # Not BaseException: only disconnect_socket cancels this, and
+                # it stops the streams a cancel leaves here itself.
                 except Exception:
                     logger.warning(
                         "Failed to stop a slow client's stream", exc_info=True
@@ -618,21 +657,44 @@ class _ShardStream:
             del self._unsubscribing[channel]
 
     async def stop(self) -> None:
+        """End the pump and close the connection. A caller that is being
+        cancelled, as at shutdown, is still cancelled once both are done."""
         self._stopping = True
-        if self._task is not None:
-            self._task.cancel()
-            try:
-                await self._task
-            except (asyncio.CancelledError, Exception):
-                pass
+        try:
+            if self._task is not None:
+                self._task.cancel()
+                try:
+                    await self._task
+                except asyncio.CancelledError:
+                    # The pump ending on the cancel above, unless the caller
+                    # is being cancelled too: that cancel is the caller's.
+                    caller = asyncio.current_task()
+                    if caller is not None and caller.cancelling():
+                        raise
+                except Exception:
+                    pass
+        finally:
             self._task = None
-        # Closing the connection drops every SSUBSCRIBE it carried.
-        await self._close_quietly()
+            # Closing the connection drops every SSUBSCRIBE it carried.
+            await self._close_quietly()
+
+    @property
+    def holds_no_connection(self) -> bool:
+        """None opened, or the last one's close has ended. Unlike
+        ``ShardedSubscription.closed``, also true of a stream never opened."""
+        return self._subscription is None
 
     async def _close_quietly(self) -> None:
-        if self._subscription is not None:
-            await self._subscription.aclose()
-            self._subscription = None
+        subscription = self._subscription
+        if subscription is None:
+            return
+        try:
+            await subscription.aclose()
+        finally:
+            # Kept until the close has ended, which a cancel's wait can stop
+            # short of: a later stop() then waits for the same close.
+            if subscription.closed and self._subscription is subscription:
+                self._subscription = None
 
     async def _pump(self, subscription: ShardedSubscription) -> None:
         try:

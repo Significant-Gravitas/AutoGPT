@@ -756,8 +756,19 @@ async def test_open_dm_channel_uses_the_participant_bot_id(app_id):
 # ── Markup localization ────────────────────────────────────────────
 
 
-def test_headings_become_bold():
-    assert to_teams_markdown("## Results") == "**Results**"
+@pytest.mark.parametrize(
+    "heading", ["## Results", "## Results ##", "##\tResults \t###"]
+)
+def test_headings_become_bold(heading):
+    assert to_teams_markdown(heading) == "**Results**"
+
+
+def test_a_heading_with_a_long_inner_run_of_spaces_converts_cheaply():
+    gap = " " * 45_000
+    started = time.thread_time()
+    converted = to_teams_markdown(f"# a{gap}b")
+    assert time.thread_time() - started < 1.0
+    assert converted == f"**a{gap}b**"
 
 
 def test_tables_are_fenced_to_keep_alignment():

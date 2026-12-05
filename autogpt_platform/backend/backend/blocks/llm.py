@@ -22,6 +22,7 @@ from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticUndefined
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
     BlockEffect,
@@ -48,13 +49,25 @@ from backend.data.model import (
 from backend.integrations.credentials_store import is_system_credential
 from backend.integrations.providers import ProviderName, provider_key
 from backend.util import json
+from backend.util.file import MediaFileType
+from backend.util.llm.attachments import (
+    LLMAttachment,
+    check_model_accepts,
+    load_attachments,
+    user_message,
+    without_file_data,
+)
 
 # ``ToolCall`` and ``ToolContentBlock`` live in the shared
 # ``util.llm.conversions`` module so every LLM caller (block layer,
 # dream pass, copilot chat) references one canonical type. Re-export
 # them here so existing ``from backend.blocks.llm import
 # ToolContentBlock`` imports keep working.
-from backend.util.llm.conversions import ToolCall, ToolContentBlock
+from backend.util.llm.conversions import (
+    ToolCall,
+    ToolContentBlock,
+    sanitize_messages_for_utf8,
+)
 from backend.util.llm.http_attempts import HttpAttemptLog, current_http_attempts
 from backend.util.llm.prompt_refusal import PromptRefusedError, is_prompt_refused
 from backend.util.llm.provider_billing import (
@@ -64,12 +77,20 @@ from backend.util.llm.provider_billing import (
 )
 from backend.util.llm.providers import timeout_error
 from backend.util.llm.request_too_large import (
+    PromptOverWindowError,
     RequestTooLargeError,
+    ToolSchemasOverWindowError,
     is_request_too_large,
 )
 from backend.util.llm.saturation import track_llm_call
 from backend.util.logging import TruncatedLogger
-from backend.util.prompt import compress_context, estimate_token_count
+from backend.util.prompt import (
+    compress_context,
+    estimate_file_tokens,
+    estimate_token_count,
+    estimate_token_count_str,
+    without_estimate_keys,
+)
 from backend.util.settings import Settings
 from backend.util.text import TextFormatter
 
@@ -81,9 +102,6 @@ settings = Settings()
 logger = TruncatedLogger(logging.getLogger(__name__), "[LLM-Block]")
 fmt = TextFormatter(autoescape=False)
 
-# str.strip() keeps U+FEFF, which the builder's JavaScript trim() removes.
-_KEY_PADDING = re.compile(r"^[\s\ufeff]+|[\s\ufeff]+$")
-
 
 def strip_prompt_value_keys(values: dict[str, str]) -> dict[str, str]:
     """Strip whitespace around prompt-value keys so `{{name}}` finds `name `.
@@ -94,10 +112,20 @@ def strip_prompt_value_keys(values: dict[str, str]) -> dict[str, str]:
     """
     stripped: dict[str, str] = {}
     for key, value in values.items():
-        clean = _KEY_PADDING.sub("", key)
+        clean = _strip_key_padding(key)
         if clean and (clean == key or clean not in values):
             stripped.setdefault(clean, value)
     return stripped
+
+
+def _strip_key_padding(key: str) -> str:
+    # str.strip() keeps U+FEFF, which the builder's JavaScript trim() removes.
+    start, end = 0, len(key)
+    while start < end and (key[start].isspace() or key[start] == "\ufeff"):
+        start += 1
+    while end > start and (key[end - 1].isspace() or key[end - 1] == "\ufeff"):
+        end -= 1
+    return key[start:end]
 
 
 # HTTP status codes for user-caused errors that should not be reported to Sentry.
@@ -120,6 +148,16 @@ _SPEND_BURNED_MIN_IN_FLIGHT_SECONDS = 30
 # Capped at half the budget: at the shortest budget the settings allow (30s),
 # a 30s floor would rule out every retry.
 LLM_MIN_ATTEMPT_SECONDS = 30
+
+# A prompt stays this far below a model's max_input_tokens (OpenAI's 272K
+# long-context price step). Our estimate (a stand-in tokenizer, our own
+# message framing, tool schemas as JSON) can fall a few percent short of
+# what the provider counts and bills.
+INPUT_LIMIT_MARGIN = 0.03
+
+# The fewest reply tokens a call is sent with; OpenAI's Responses API
+# refuses a max_output_tokens below 16.
+MIN_OUTPUT_TOKENS = 16
 
 # One clock for the retry deadline and timeout classification; tests patch it.
 _now = time.monotonic
@@ -177,6 +215,20 @@ def AICredentialsField(*, allow_credential_free: bool = True) -> AICredentials:
             if allow_credential_free and model.metadata.provider == ProviderName.OLLAMA
         },
         default=None if allow_credential_free else PydanticUndefined,
+    )
+
+
+def FilesField() -> list[MediaFileType]:
+    """The Files input of the LLM blocks that send files with the prompt."""
+    return SchemaField(
+        title="Files",
+        default_factory=list,
+        description=(
+            "Images (PNG, JPEG, GIF, WebP) or PDF files the model reads "
+            "with the prompt. Only some models can read files, and some "
+            "read images but not PDF files."
+        ),
+        advanced=False,
     )
 
 
@@ -425,7 +477,7 @@ def abandoned_call_stats(estimated_input_tokens: int) -> NodeExecutionStats:
     """The usage of a request that reached the provider and was cancelled
     before its reply: the estimated input tokens, as no reply reports the real
     count, with the output unknown. They are kept apart from the reported
-    usage, since only a run ended by a stop request is billed for them."""
+    usage, since only a run its user ended is billed for them."""
     return NodeExecutionStats(abandoned_input_token_count=estimated_input_tokens)
 
 
@@ -436,6 +488,15 @@ def _is_platform_credential(credentials: APIKeyCredentials | None) -> bool:
     wording is exactly what they need and is left alone.
     """
     return credentials is not None and is_system_credential(credentials.id)
+
+
+def _largest_tool_names(tools: list[dict], model: str, limit: int = 5) -> list[str]:
+    """The names of the tools with the longest schemas, longest first."""
+    sized = sorted(
+        tools, key=lambda t: estimate_token_count_str(t, model=model), reverse=True
+    )
+    names = [(t.get("function") or {}).get("name") or t.get("name") for t in sized]
+    return [str(name) for name in names[:limit] if name]
 
 
 async def _llm_call(
@@ -480,16 +541,48 @@ async def _llm_call(
         )
     api_key = credentials.api_key.get_secret_value() if credentials else ""
 
+    # The largest prompt this call may send: under the model's input price
+    # step, with a margin, and leaving room for a reply in the window.
+    input_limit = context_window - MIN_OUTPUT_TOKENS
+    if llm_model.max_input_tokens is not None:
+        input_limit = min(
+            input_limit, int(llm_model.max_input_tokens * (1 - INPUT_LIMIT_MARGIN))
+        )
+    # Tool schemas are billed as input too.
+    tool_tokens = estimate_token_count_str(tools, model=llm_model.value) if tools else 0
+    if tools and tool_tokens >= input_limit:
+        # Compression can't shorten tool schemas, so no prompt would fit.
+        raise ToolSchemasOverWindowError(
+            llm_model.metadata.display_name,
+            _largest_tool_names(tools, llm_model.value),
+            tool_tokens,
+            input_limit,
+        )
+
     if compress_prompt_to_fit:
+        # Images and PDFs can't be compacted, so the target covers them on
+        # top of the text's share.
+        file_tokens = estimate_file_tokens(prompt, model=llm_model.value)
+        target = max(
+            min(context_window // 2 + file_tokens, input_limit - tool_tokens), 1
+        )
         # Pass the model so compaction measures in the same corrected token
         # space as the max_tokens sizing below — or Claude-5 prompts pass
         # compaction on raw counts and overflow at serve time.
         result = await compress_context(
             messages=prompt,
-            target_tokens=llm_model.context_window // 2,
+            target_tokens=target,
             model=llm_model.value,
             client=None,  # Truncation-only, no LLM summarization
             reserve=0,  # Caller handles response token budget separately
+            # Replayed reasoning items fall outside the target, so the whole
+            # prompt must also come in under the guard below.
+            hard_limit_tokens=input_limit - tool_tokens,
+            # Keep as much of a long prompt as fits: cut messages from the
+            # target down, and the last-resort trim only by what is over.
+            start_cap=target,
+            trim_to_fit=True,
+            keep_file_messages=True,
         )
         if result.error:
             logger.warning(
@@ -500,19 +593,22 @@ async def _llm_call(
 
     # Sanitize unpaired surrogates in message content to prevent
     # UnicodeEncodeError when httpx encodes the JSON request body.
-    for msg in prompt:
-        content = msg.get("content")
-        if isinstance(content, str):
-            try:
-                content.encode("utf-8")
-            except UnicodeEncodeError:
-                logger.warning("Sanitized unpaired surrogates in LLM prompt content")
-                msg["content"] = content.encode("utf-8", errors="surrogatepass").decode(
-                    "utf-8", errors="replace"
-                )
+    sanitize_messages_for_utf8(prompt)
 
     # Calculate available tokens based on context window and input length
-    estimated_input_tokens = estimate_token_count(prompt, model=llm_model.value)
+    estimated_input_tokens = (
+        estimate_token_count(prompt, model=llm_model.value) + tool_tokens
+    )
+    if estimated_input_tokens > input_limit:
+        # Past the price step the provider bills more than the model's
+        # credits, and past the window there is no room for a reply, so the
+        # prompt is never sent.
+        raise PromptOverWindowError(
+            llm_model.metadata.display_name,
+            estimated_input_tokens,
+            input_limit,
+            compressed=compress_prompt_to_fit,
+        )
     model_max_output = llm_model.max_output_tokens or int(2**15)
     user_max = max_tokens or model_max_output
     available_tokens = max(context_window - estimated_input_tokens, 0)
@@ -570,6 +666,9 @@ async def _llm_call(
 
 
 class AIBlockBase(Block, ABC):
+    # Each provider request may take llm_request_timeout_seconds, up to 1500 s.
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.prompt = []
@@ -596,6 +695,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             description="The prompt to send to the language model.",
             placeholder="Enter your prompt here...",
         )
+        files: list[MediaFileType] = FilesField()
         expected_format: dict[str, str] = SchemaField(
             description="Expected format of the response. If provided, the response will be validated against this format. "
             "The keys should be the expected fields in the response, and the values should be the description of the field.",
@@ -722,7 +822,8 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         Test mocks work only on class functions, this wraps the llm_call function
         so that it can be mocked withing the block testing framework.
         """
-        self.prompt = prompt
+        # The prompt output leaves the files' bytes out.
+        self.prompt = without_file_data(prompt)
         return await llm_call(
             credentials=credentials,
             llm_model=llm_model,
@@ -737,6 +838,17 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             timeout_seconds=timeout_seconds,
         )
 
+    async def load_files(
+        self,
+        files: list[MediaFileType],
+        execution_context: "ExecutionContext | None",
+    ) -> list[LLMAttachment]:
+        """Read the files sent with the prompt (a method, so a test mock can
+        stand in for it)."""
+        if execution_context is None:
+            raise ValueError("Files can only be read while the block runs.")
+        return await load_attachments(files, execution_context)
+
     async def run(
         self,
         input_data: Input,
@@ -744,8 +856,21 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         credentials: APIKeyCredentials | None = None,
         **kwargs,
     ) -> BlockOutput:
-        logger.debug(f"Calling LLM with input data: {input_data}")
-        prompt = [json.to_dict(p) for p in input_data.conversation_history or [] if p]
+        if logger.logger.isEnabledFor(logging.DEBUG):
+            # The files' data stays out of the log.
+            shown = input_data.model_copy(
+                update={
+                    "files": [],
+                    "conversation_history": without_file_data(
+                        [p for p in input_data.conversation_history or [] if p]
+                    ),
+                }
+            )
+            logger.debug(f"Calling LLM with input data: {shown}")
+        # A page count a history part carries was not counted here: drop it.
+        prompt = without_estimate_keys(
+            [json.to_dict(p) for p in input_data.conversation_history or [] if p]
+        )
 
         if input_data.prompt_values:
             values = strip_prompt_value_keys(input_data.prompt_values)
@@ -772,19 +897,40 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             )
             prompt.append({"role": "system", "content": sys_prompt})
 
-        if input_data.prompt:
+        # A list input left with an empty entry in the builder sends "".
+        files = [file for file in input_data.files if file]
+        if files:
+            # Before reading the files: a model that reads none fails at once.
+            check_model_accepts(input_data.model)
+            attachments = await self.load_files(files, kwargs.get("execution_context"))
+            check_model_accepts(input_data.model, {a.kind for a in attachments})
+            prompt.append(
+                user_message(
+                    input_data.model.metadata.provider,
+                    input_data.prompt,
+                    attachments,
+                )
+            )
+        elif input_data.prompt:
             prompt.append({"role": "user", "content": input_data.prompt})
 
-        def validate_response(parsed: object) -> str | None:
-            try:
-                if not isinstance(parsed, dict):
-                    return f"Expected a dictionary, but got {type(parsed)}"
-                miss_keys = set(input_data.expected_format.keys()) - set(parsed.keys())
-                if miss_keys:
-                    return f"Missing keys: {miss_keys}"
-                return None
-            except JSONDecodeError as e:
-                return f"JSON decode error: {e}"
+        def validate_response(items: list[Any]) -> str | None:
+            # One line per distinct failure, however many items share it.
+            failures = [
+                f"Expected an object, but got {item_type}"
+                for item_type in dict.fromkeys(
+                    type(item) for item in items if not isinstance(item, dict)
+                )
+            ]
+            missing_keys = {
+                key
+                for item in items
+                if isinstance(item, dict)
+                for key in input_data.expected_format.keys() - item.keys()
+            }
+            if missing_keys:
+                failures.append(f"Missing keys: {missing_keys}")
+            return "\n".join(failures) or None
 
         error_feedback_message = ""
         refusal: PromptRefusedError | RequestTooLargeError | None = None
@@ -808,7 +954,8 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                         f"Last error: {error_feedback_message}"
                     )
                     break
-            logger.debug(f"LLM request: {prompt}")
+            if logger.logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"LLM request: {without_file_data(prompt)}")
             try:
                 llm_response = await self.llm_call(
                     credentials=credentials,
@@ -889,19 +1036,13 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                             )
                             continue
 
-                    validation_errors = "\n".join(
-                        [
-                            validation_error
-                            for response_item in (
-                                response_obj
-                                if isinstance(response_obj, list)
-                                else [response_obj]
-                            )
-                            if (validation_error := validate_response(response_item))
-                        ]
+                    validation_error = validate_response(
+                        response_obj
+                        if isinstance(response_obj, list)
+                        else [response_obj]
                     )
 
-                    if not validation_errors:
+                    if not validation_error:
                         self.merge_stats(
                             NodeExecutionStats(
                                 llm_call_count=retry_count + 1,
@@ -920,7 +1061,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
 
                     prompt.append({"role": "assistant", "content": response_text})
                     error_feedback_message = self.invalid_response_feedback(
-                        validation_errors,
+                        validation_error,
                         was_parseable=True,
                         list_mode=input_data.list_result,
                         pure_json_mode=input_data.force_json_output,
@@ -1252,6 +1393,7 @@ class AITextGeneratorBlock(AIBlockBase):
             description="The language model to use for answering the prompt.",
             advanced=False,
         )
+        files: list[MediaFileType] = FilesField()
         credentials: AICredentials = AICredentialsField()
         sys_prompt: str = SchemaField(
             title="System Prompt",

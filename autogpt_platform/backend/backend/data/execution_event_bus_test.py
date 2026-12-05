@@ -327,3 +327,41 @@ def test_execution_bus_name_matches_settings():
         RedisExecutionEventBus().event_bus_name
         == AsyncRedisExecutionEventBus().event_bus_name
     )
+
+
+@pytest.mark.parametrize("make_event", [_sample_node_event, _sample_graph_event])
+@pytest.mark.parametrize("async_bus", [False, True], ids=["sync", "async"])
+@pytest.mark.asyncio
+async def test_many_output_pins_survive_publish(make_event, async_bus, monkeypatch):
+    from backend.data.execution import config
+
+    limit = 4096
+    monkeypatch.setattr(config, "max_message_size_limit", 2 * limit)
+    event = make_event()
+    pins = {f"pin_{i}": [i] for i in range(400)}
+    if isinstance(event, NodeExecutionEvent):
+        event.output_data = pins
+    else:
+        event.outputs = pins
+
+    if async_bus:
+        bus = AsyncRedisExecutionEventBus()
+        with patch("backend.data.event_bus.redis.get_redis_async") as get_redis:
+            send = get_redis.return_value.execute_command = AsyncMock()
+            await bus.publish(event)
+    else:
+        bus = RedisExecutionEventBus()
+        with patch("backend.data.event_bus.redis.get_redis") as get_redis:
+            send = get_redis.return_value.execute_command
+            bus.publish(event)
+
+    message = send.call_args.args[2]
+    received = bus.Message.model_validate_json(message).payload
+    assert type(received) is type(event)
+    output = (
+        received.output_data
+        if isinstance(received, NodeExecutionEvent)
+        else received.outputs
+    )
+    assert 1 < len(output) < len(pins)
+    assert len(str(output)) <= limit
