@@ -8,19 +8,19 @@ DEFAULT_LLM_MODEL = "gpt-6-luna"
 RETIRED_LLM_MODEL_PREFIXES = ("gpt-4o", "gpt-4.1")
 
 
-def _bare_model(model: str) -> str:
+def bare_model(model: str) -> str:
     # An OpenRouter variant (``gpt-6-luna:nitro``) is the same model.
     return model.removeprefix("openai/").split(":", 1)[0]
 
 
 def is_luna_model(model: str) -> bool:
-    return _bare_model(model) == DEFAULT_LLM_MODEL
+    return bare_model(model) == DEFAULT_LLM_MODEL
 
 
 def is_retired_model(model: str) -> bool:
-    return _bare_model(model).startswith(RETIRED_LLM_MODEL_PREFIXES)
+    return bare_model(model).startswith(RETIRED_LLM_MODEL_PREFIXES)
 
 
 def is_reasoning_model(model: str) -> bool:
     """A model OpenAI refuses ``temperature`` on and sends ``reasoning`` to."""
-    return _bare_model(model).startswith(("gpt-5", "gpt-6", "o1", "o3"))
+    return bare_model(model).startswith(("gpt-5", "gpt-6", "o1", "o3"))

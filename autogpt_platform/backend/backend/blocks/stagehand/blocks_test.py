@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 
 import pytest
@@ -189,3 +190,47 @@ def test_otto_respells_a_prefixed_current_stagehand_model_without_a_move():
 
     assert fixed["nodes"][0]["input_default"]["model"] == "gpt-6.1-terra"
     assert fixer.retired_models_replaced == []
+
+
+def stored_node(model: str):
+    """A Stagehand node's database row, as the builder's workflow read loads it."""
+    from prisma.models import AgentNode
+
+    return AgentNode(
+        id="node",
+        agentBlockId=StagehandObserveBlock().id,
+        agentGraphId="graph",
+        agentGraphVersion=1,
+        constantInput=json.dumps(saved_inputs(StagehandObserveBlock, model)),  # type: ignore[arg-type]
+        metadata=json.dumps({}),  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.parametrize("saved, runs_on, _", RUNS)
+def test_the_builder_shows_and_saves_a_retired_node_as_its_replacement(
+    saved: str, runs_on: StagehandRecommendedLLMModel, _: str
+):
+    """A workflow read for the builder carries the model the node runs, so
+    the picker shows it, not the block default, and a save keeps it. The
+    stored row is left as it is."""
+    from backend.data.graph import NodeModel
+
+    row = stored_node(saved)
+
+    node = NodeModel.from_db(row)
+
+    assert node.input_default["model"] == runs_on.value
+    assert (
+        node.input_default["model_credentials"]
+        == saved_inputs(StagehandObserveBlock, saved)["model_credentials"]
+    )
+    assert row.constantInput["model"] == saved  # type: ignore[index]
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-4-6", "gpt-6-luna", "gpt-5"])
+def test_the_builder_reads_any_other_stagehand_value_as_stored(model: str):
+    """A current model, and a value the list never offered, are left for the
+    input check to accept or refuse."""
+    from backend.data.graph import NodeModel
+
+    assert NodeModel.from_db(stored_node(model)).input_default["model"] == model

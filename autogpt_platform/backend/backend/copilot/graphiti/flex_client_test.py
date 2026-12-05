@@ -94,7 +94,7 @@ async def test_reasoning_model_skips_temperature_keeps_flex(model: str):
         max_tokens=128,
     )
     chat_kwargs = chat_create_mock.await_args.kwargs
-    assert chat_kwargs["temperature"] is None
+    assert "temperature" not in chat_kwargs
     assert chat_kwargs["extra_body"] == {"service_tier": "flex"}
 
 

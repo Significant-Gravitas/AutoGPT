@@ -6,12 +6,11 @@ keep validating, but no new work may start on one."""
 import json
 from collections import deque
 from collections.abc import Iterable, Sequence
-from enum import Enum
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from backend.blocks import get_block
+from backend.blocks.own_model_lists import own_model_replacement
 from backend.data.llm_registry.llm_models import (
     LLMModel,
     is_switched_off,
@@ -187,26 +186,14 @@ def block_replacement(block_id: Any, model: Any, offered: set[str]) -> str | Non
     fallbacks cover."""
     if not isinstance(block_id, str) or not isinstance(model, str) or model in offered:
         return None
-    block = get_block(block_id)
-    field = block.input_schema.model_fields.get("model") if block else None
-    model_type = field.annotation if field else None
-    if (
-        not isinstance(model_type, type)
-        or not issubclass(model_type, Enum)
-        or model_type is LLMModel
-    ):
-        return None
     named = llm_model_named(model)
     if named is not None and named.value in offered:
         # Another spelling of a model the block offers: a respelling, not a move.
         return None
     # The catalog's spelling too, so a provider-prefixed one resolves.
     for spelling in dict.fromkeys([model, *([named.value] if named else [])]):
-        try:
-            runs = model_type(spelling).value
-        except ValueError:
-            continue
-        if runs in offered and not is_switched_off(runs):
+        runs = own_model_replacement(block_id, spelling)
+        if runs is not None and runs in offered and not is_switched_off(runs):
             return runs
     return None
 

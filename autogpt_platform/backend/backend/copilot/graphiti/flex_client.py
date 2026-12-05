@@ -22,107 +22,10 @@ every release, so ``extra_body`` is the forward-compatible path
 does).
 """
 
-from typing import Any
-
-from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel
-
-from backend.util.llm.providers import OPENAI_LEAST_REASONING_EFFORT
-
 from .llm_client import GraphitiOpenAIClient
-from .models import is_luna_model, is_reasoning_model
 
 
 class FlexOpenAIClient(GraphitiOpenAIClient):
-    """Add flex-tier routing to ``GraphitiOpenAIClient``.
-
-    Luna requests delegate to the parent adapter; other models retain the
-    upstream request shape with ``service_tier`` injected here.
-    """
+    """``GraphitiOpenAIClient`` with every call on OpenAI's flex tier."""
 
     SERVICE_TIER = "flex"
-
-    @classmethod
-    def _effort(cls, model: str, reasoning: str | None) -> str | None:
-        """The effort sent for *reasoning*. graphiti-core's default,
-        ``"auto"``, is a sentinel the API refuses: it becomes the model's
-        least effort when we know it, else graphiti-core's own pick."""
-        if reasoning == "auto":
-            least = OPENAI_LEAST_REASONING_EFFORT.get(model.removeprefix("openai/"))
-            if least is not None:
-                return least
-        return cls._resolve_reasoning_effort(model, reasoning)
-
-    async def _create_structured_completion(
-        self,
-        model: str,
-        messages: list[ChatCompletionMessageParam],
-        temperature: float | None,
-        max_tokens: int,
-        response_model: type[BaseModel],
-        reasoning: str | None = None,
-        verbosity: str | None = None,
-    ):
-        if is_luna_model(model):
-            return await super()._create_structured_completion(
-                model,
-                messages,
-                temperature,
-                max_tokens,
-                response_model,
-                reasoning,
-                verbosity,
-            )
-        reasoning_model = is_reasoning_model(model)
-
-        request_kwargs: dict[str, Any] = {
-            "model": model,
-            "input": messages,
-            "max_output_tokens": max_tokens,
-            "text_format": response_model,
-            "extra_body": {"service_tier": self.SERVICE_TIER},
-        }
-
-        temperature_value = temperature if not reasoning_model else None
-        if temperature_value is not None:
-            request_kwargs["temperature"] = temperature_value
-
-        effort = self._effort(model, reasoning)
-        if reasoning_model and effort:
-            request_kwargs["reasoning"] = {"effort": effort}
-
-        if reasoning_model and verbosity is not None:
-            request_kwargs["text"] = {"verbosity": verbosity}
-
-        return await self.client.responses.parse(**request_kwargs)
-
-    async def _create_completion(
-        self,
-        model: str,
-        messages: list[ChatCompletionMessageParam],
-        temperature: float | None,
-        max_tokens: int,
-        response_model: type[BaseModel] | None = None,
-        reasoning: str | None = None,
-        verbosity: str | None = None,
-    ):
-        if is_luna_model(model):
-            return await super()._create_completion(
-                model,
-                messages,
-                temperature,
-                max_tokens,
-                response_model,
-                reasoning,
-                verbosity,
-            )
-        reasoning_model = is_reasoning_model(model)
-
-        return await self.client.chat.completions.create(
-            model=model,
-            messages=messages,
-            temperature=temperature if not reasoning_model else None,
-            max_tokens=max_tokens,
-            response_format={"type": "json_object"},
-            extra_body={"service_tier": self.SERVICE_TIER},
-        )
