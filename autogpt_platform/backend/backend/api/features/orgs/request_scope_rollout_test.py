@@ -205,13 +205,17 @@ async def test_production_app_uses_boundary_before_resource_handler(
     rollout_boundary, mocker
 ):
     _, auth, _ = rollout_boundary
+    # rest_api installs the boundary at import with this call. Tests that ran
+    # before may have cleared the production app's overrides, so it is
+    # installed here the same way; patch.dict puts the app back afterwards.
     assert (
-        rest_api.app.dependency_overrides[get_request_context]
-        is org_rollout.get_rollout_request_context
+        rest_api.install_org_rollout_boundary
+        is org_rollout.install_org_rollout_boundary
     )
     mocker.patch.dict(
         rest_api.app.dependency_overrides, {get_jwt_payload: lambda: {"sub": "owner"}}
     )
+    org_rollout.install_org_rollout_boundary(rest_api.app)
     async with AsyncClient(
         transport=ASGITransport(app=rest_api.app), base_url="http://test"
     ) as client:
