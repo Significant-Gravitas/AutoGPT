@@ -1,4 +1,5 @@
 "use client";
+import { AutoRoutedChip } from "./components/AutoRoutedChip/AutoRoutedChip";
 import { ChatContainer } from "./components/ChatContainer/ChatContainer";
 import type { FloatingControls } from "./components/ChatMessagesContainer/components/ThreadHeader";
 import { LocalPCBadge } from "./components/LocalPCBadge/LocalPCBadge";
@@ -117,6 +118,7 @@ function ChatHostView({
     sessionExecutionTarget,
     sessionChatStatus,
     sessionSentFrom,
+    sessionAutoRouted,
     sessionAutopilotMode,
     chatLlmAuthProvider,
     expertIdentity,
@@ -161,6 +163,22 @@ function ChatHostView({
           Test mode — this session runs workflows as simulation
         </div>
       )}
+      {sessionId && sessionAutoRouted ? (
+        <AutoRoutedChip
+          expertName={expertIdentity?.name ?? null}
+          messages={messages}
+          hasMoreMessages={hasMoreMessages}
+          isExpertWorking={
+            status === "streaming" ||
+            status === "submitted" ||
+            isReconnecting ||
+            isRestoringActiveSession ||
+            sessionChatStatus === "running" ||
+            sessionChatStatus === "queued"
+          }
+          onStop={stop}
+        />
+      ) : null}
       <div className="min-h-0 flex-1 overflow-hidden">
         <ChatContainer
           isUsageRefused={!!rateLimitMessage || usageRefresh.guarded}

@@ -99,6 +99,7 @@ export function useWorkflowImportAutoSubmit({
   isSendLocked?: boolean;
 }) {
   const setInitialPrompt = useCopilotUIStore((s) => s.setInitialPrompt);
+  const setSkipNextAutoRoute = useCopilotUIStore((s) => s.setSkipNextAutoRoute);
   const hasProcessedUrlPrompt = useRef(false);
 
   // After every commit, not just on mount: a workflow import can stash its
@@ -115,9 +116,13 @@ export function useWorkflowImportAutoSubmit({
       if (urlPrompt.filePart) {
         setPendingFileParts([urlPrompt.filePart]);
       }
-      void onSend(urlPrompt.prompt).catch(() => {
-        setInitialPrompt(urlPrompt.prompt);
-      });
+      // The app wrote this prompt, so it goes to the chat it was sent to.
+      setSkipNextAutoRoute(true);
+      void onSend(urlPrompt.prompt)
+        .catch(() => {
+          setInitialPrompt(urlPrompt.prompt);
+        })
+        .finally(() => setSkipNextAutoRoute(false));
     } else {
       setInitialPrompt(urlPrompt.prompt);
     }
