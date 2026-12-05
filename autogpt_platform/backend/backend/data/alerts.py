@@ -20,6 +20,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from prisma.enums import AlertCause, AlertConditionStatus
+from prisma.errors import UniqueViolationError
 from prisma.models import AlertCondition
 from prisma.types import AlertConditionWhereInput
 from pydantic import BaseModel
@@ -87,20 +88,15 @@ async def raise_alert_condition(
     """
     dedupe_since = datetime.now(tz=timezone.utc) - ALERT_DEDUPE_WINDOW
     try:
-        existing = await AlertCondition.prisma().find_unique(
-            where={"userId_causeKey": {"userId": user_id, "causeKey": cause_key}}
-        )
+        existing = await _find_condition(user_id, cause_key)
         payload = SafeJson(data)
         if existing is None:
-            created = await AlertCondition.prisma().create(
-                data={
-                    "userId": user_id,
-                    "cause": cause,
-                    "causeKey": cause_key,
-                    "data": payload,
-                }
-            )
-            return AlertConditionDTO.from_db(created)
+            created = await _create_unless_raced(user_id, cause, cause_key, payload)
+            if created is not None:
+                return AlertConditionDTO.from_db(created)
+            existing = await _find_condition(user_id, cause_key)
+            if existing is None:
+                raise DatabaseError(f"Alert condition {cause_key} vanished mid-raise")
 
         recently_alerted = (
             existing.sentAt is not None and existing.sentAt > dedupe_since
@@ -136,6 +132,31 @@ async def raise_alert_condition(
         raise DatabaseError(
             f"Failed to raise alert condition {cause_key} for user {user_id}: {e}"
         ) from e
+
+
+async def _find_condition(user_id: str, cause_key: str) -> AlertCondition | None:
+    return await AlertCondition.prisma().find_unique(
+        where={"userId_causeKey": {"userId": user_id, "causeKey": cause_key}}
+    )
+
+
+async def _create_unless_raced(
+    user_id: str, cause: AlertCause, cause_key: str, payload: SafeJson
+) -> AlertCondition | None:
+    """The new row, or None when a raise of the same condition made it first,
+    after this one read that there was none: two approval cards parked in one
+    parallel tool batch sync the chat's alert at the same moment."""
+    try:
+        return await AlertCondition.prisma().create(
+            data={
+                "userId": user_id,
+                "cause": cause,
+                "causeKey": cause_key,
+                "data": payload,
+            }
+        )
+    except UniqueViolationError:
+        return None
 
 
 async def resolve_alert_condition(user_id: str, cause_key: str) -> bool:
