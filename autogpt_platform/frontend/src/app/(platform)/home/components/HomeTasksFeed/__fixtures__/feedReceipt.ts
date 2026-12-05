@@ -23,6 +23,9 @@ const max = face("max", "Max", "Sales");
 const frankie = face("frankie", "Frankie", "Ops");
 const remy = face("remy", "Remy", "Email & Lifecycle");
 
+/** The receipt's team, with their faces. */
+export const receiptFaces = { max, frankie, remy };
+
 /** Friday's feed: the trial ends tomorrow, Saturday, at 9:00 AM (UTC). */
 export const TRIAL_ENDS = new Date("2026-12-05T09:00:00Z");
 const TRIAL_STARTED = new Date("2026-11-28T09:00:00Z");
