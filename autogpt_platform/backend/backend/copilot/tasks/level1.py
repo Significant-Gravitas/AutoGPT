@@ -290,13 +290,24 @@ def _status_events(
 def _new_ask(facts: TaskFacts, decision: Level1Decision) -> bool:
     """Whether the task, already waiting, asks something new: another kind
     of ask, a new item, or more cards or results to check. Fewer of the
-    same is an answer, not an ask."""
+    same is an answer, not an ask, unless the person wrote since it was
+    asked: what waits then was asked again, however many."""
     write = _COUNTED.get(decision.reason)
-    if write is None:
+    if write is None or _wrote_since_logged(facts, decision):
         return True
     before = count_in(facts.waiting_on, write)
     now = count_in(decision.waiting_on, write)
     return before is None or now is None or now > before
+
+
+def _wrote_since_logged(facts: TaskFacts, decision: Level1Decision) -> bool:
+    """Whether an ask in words waits on a new item because the person wrote
+    since the latest entry named one: that item was the words before with
+    an earlier message. New words alone make a new item but ask nothing."""
+    asks = facts.asks
+    if asks is None or asks.logged is None or decision.reason not in WORDS_ASKS:
+        return False
+    return asks.logged != wait_item(facts.waiting_on, asks.wrote_at)
 
 
 def _item(facts: TaskFacts, decision: Level1Decision) -> str | None:

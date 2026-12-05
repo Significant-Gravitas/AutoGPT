@@ -680,7 +680,10 @@ the Tasks section of `docs/engineering/tracking-plan.md`; names are in
   email reads them, but marks whether the entry asks anything new
   (`new_ask`): one of two cards answered changes "Your OK on 2 actions" to
   "Your OK on 1 action" and starts no wait; a card added while the task
-  waits does.
+  waits does, and so does a sign-in, a pause or a result to check asked
+  again after the person wrote in the chat (writing cleared the results
+  before it, so every result to check then is new, however many). The
+  person writing does not ask cards still waiting again.
 - **Answers.** An approval answer is sent by the review service once it is
   stored (`backend/copilot/tasks/answer_analytics.py`), with where it was
   given: Home sends `surface: home`; the chat sends `chat`, or `email` when
