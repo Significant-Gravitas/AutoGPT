@@ -20116,7 +20116,7 @@
     "/api/tasks/{task_id}/answer": {
       "post": {
         "tags": ["tasks", "private"],
-        "summary": "Answer",
+        "summary": "Answer Task Question",
         "description": "Answer the task's question with one of the choices it offered: the\npick goes to the chat as the person's answer.",
         "operationId": "answer_task_question",
         "security": [{ "HTTPBearerJWT": [] }],
@@ -41772,6 +41772,14 @@
             "maxLength": 64,
             "minLength": 1,
             "title": "Session Id"
+          },
+          "from_session_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64, "minLength": 1 },
+              { "type": "null" }
+            ],
+            "title": "From Session Id",
+            "description": "The chat that handed the work out, where the task shows as a pointer: another of the user's chats."
           }
         },
         "type": "object",

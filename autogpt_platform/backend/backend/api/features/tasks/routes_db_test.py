@@ -2,6 +2,7 @@
 reaches, skip, the empty feed and a busy one."""
 
 import time
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.routing import APIRoute
@@ -279,3 +280,43 @@ async def test_an_old_task_row_with_no_words_reads_with_the_plain_ones(
     for task_id in (working, done):
         row = await expert_tasks.get_expert_task(task_id, user_id)
         assert row is not None and row.standing is None and row.result is None
+
+
+async def test_tracking_from_the_chat_that_handed_it_out_shows_its_pointer(
+    user_id, client_for, tasks_on
+):
+    otto_chat = await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    async with client_for(user_id) as client:
+        tracked = await client.post(
+            "/api/tasks/track",
+            json={"session_id": expert_chat, "from_session_id": otto_chat},
+        )
+        pointers = (await client.get(f"/api/tasks/chat/{otto_chat}")).json()
+
+    assert tracked.status_code == 200
+    assert tracked.json()["from_session_id"] == otto_chat
+    assert [view["id"] for view in pointers["pointers"]] == [tracked.json()["id"]]
+
+
+async def test_tracking_from_a_chat_that_is_not_theirs_or_itself_is_refused(
+    user_id, other_user_id, client_for, tasks_on
+):
+    chat = await new_chat(user_id)
+    their_chat = await new_chat(other_user_id)
+    archived = await new_chat(user_id)
+    await ChatSession.prisma().update(
+        where={"id": archived}, data={"archivedAt": datetime.now(UTC)}
+    )
+    async with client_for(user_id) as client:
+        itself, theirs, gone = [
+            await client.post(
+                "/api/tasks/track",
+                json={"session_id": chat, "from_session_id": source},
+            )
+            for source in (chat, their_chat, archived)
+        ]
+
+    assert itself.status_code == 422
+    assert theirs.status_code == 404 and gone.status_code == 404
+    assert await expert_tasks.list_chat_tasks(chat, user_id) == []

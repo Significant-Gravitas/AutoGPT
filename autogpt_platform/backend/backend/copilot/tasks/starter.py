@@ -71,19 +71,27 @@ async def start_starter_task(
 
 
 async def track_chat(
-    *, user_id: str, session_id: str, turn_id: str | None = None
+    *,
+    user_id: str,
+    session_id: str,
+    turn_id: str | None = None,
+    from_session_id: str | None = None,
 ) -> ExpertTask | None:
     """Make *session_id* a task because the person asked to track it.
 
     The chat's open task when it has one; otherwise a new task named after
     what the customer last asked, kept from the chat's current end on. Asking
-    twice before anything new is said starts one task. None while tasks are
-    off, or when the chat is not the user's.
+    twice before anything new is said starts one task; asking again after
+    tracking stopped starts a new one. *from_session_id* is the chat that
+    handed the work out (the caller checks it is the user's), where the new
+    task shows as a pointer. None while tasks are off, or when the chat is
+    not the user's.
     """
     if not await tasks_enabled(user_id):
         return None
     db = expert_tasks_db()
-    open_tasks = await db.list_chat_tasks(session_id, user_id, open_only=True)
+    tasks = await db.list_chat_tasks(session_id, user_id)
+    open_tasks = [task for task in tasks if task.is_open]
     if open_tasks:
         return open_tasks[-1]
     page = await chat_db().get_chat_messages_paginated(
@@ -98,17 +106,28 @@ async def track_chat(
         user_id=user_id,
         session_id=session_id,
         origin=ExpertTaskOrigin.TRACKED,
-        origin_ref=f"{TRACKED_REF_PREFIX}{last}",
+        origin_ref=_tracked_ref(last, tasks),
         title=fallback_title(
             [], ask_text(start) if start else page.session.title or ""
         ),
         expert_id=page.session.expert_id,
+        from_session_id=from_session_id,
         start_message_id=start.id if start else None,
         start_sequence=start.sequence if start else None,
         last_sequence=last,
         turn_id=turn_id,
     )
     return await db.create_expert_task(draft)
+
+
+def _tracked_ref(last: int, tasks: list[ExpertTask]) -> str:
+    """One key per tracking: the chat's end, and how many tasks it has had
+    when that key was taken by a task since closed. A double click reads the
+    same tasks, so it gets the same key and one task."""
+    ref = f"{TRACKED_REF_PREFIX}{last}"
+    if all(task.origin_ref != ref for task in tasks):
+        return ref
+    return f"{ref}:{len(tasks)}"
 
 
 async def _starter_draft(

@@ -71,11 +71,16 @@ async def list_chat_tasks(
 async def track_chat(
     request: TrackChatRequest, user_id: str = Security(tasks_user)
 ) -> TaskView:
-    chats = await expert_task_reads.get_task_chats(user_id, [request.session_id])
-    chat = chats.get(request.session_id)
-    if chat is None or chat.archived:
+    source = request.from_session_id
+    if source == request.session_id:
+        raise HTTPException(status_code=422, detail="A chat can't track itself.")
+    wanted = [request.session_id, *([source] if source else [])]
+    chats = await expert_task_reads.get_task_chats(user_id, wanted)
+    if any(chats.get(chat) is None or chats[chat].archived for chat in wanted):
         raise HTTPException(status_code=404, detail="Chat not found")
-    task = await starter.track_chat(user_id=user_id, session_id=request.session_id)
+    task = await starter.track_chat(
+        user_id=user_id, session_id=request.session_id, from_session_id=source
+    )
     if task is None:
         raise HTTPException(status_code=404, detail="Chat not found")
     return await _view(user_id, task)

@@ -127,6 +127,39 @@ async def test_tracking_a_chat_names_the_task_by_its_last_ask(user_id, tasks_on)
     assert task.last_sequence == 3
 
 
+async def test_tracking_from_the_chat_that_handed_it_out_points_back_there(
+    user_id, tasks_on
+):
+    otto_chat = await new_chat(user_id)
+    expert_chat = await new_chat(user_id, await new_expert(user_id))
+    await _say(expert_chat, 0, "user", "Follow up with the quote requests")
+
+    task = await starter.track_chat(
+        user_id=user_id, session_id=expert_chat, from_session_id=otto_chat
+    )
+
+    assert task is not None and task.from_session_id == otto_chat
+    pointers = await expert_tasks.list_pointer_tasks(otto_chat, user_id)
+    assert [pointer.id for pointer in pointers] == [task.id]
+
+
+async def test_tracking_again_after_a_stop_starts_a_new_task(user_id, tasks_on):
+    """Nothing new said since the stop: the stopped task stays stopped and
+    tracking starts a new one."""
+    chat_id = await new_chat(user_id)
+    await _say(chat_id, 0, "user", "Keep an eye on the supplier quotes")
+    first = await starter.track_chat(user_id=user_id, session_id=chat_id)
+    assert first is not None
+    await expert_tasks.cancel_chat_tasks(user_id, [chat_id], "untracked")
+
+    again = await starter.track_chat(user_id=user_id, session_id=chat_id)
+    twice = await starter.track_chat(user_id=user_id, session_id=chat_id)
+
+    assert again is not None and again.id != first.id
+    assert again.status == ExpertTaskStatus.WORKING
+    assert twice is not None and twice.id == again.id
+
+
 async def test_tracking_someone_elses_chat_is_refused(user_id, other_user_id, tasks_on):
     chat_id = await new_chat(other_user_id)
 

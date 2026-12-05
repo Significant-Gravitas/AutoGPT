@@ -186,6 +186,13 @@ class HomeFeed(BaseModel):
 
 class TrackChatRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=64)
+    from_session_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=64,
+        description="The chat that handed the work out, where the task shows "
+        "as a pointer: another of the user's chats.",
+    )
 
 
 class TaskAnswerRequest(BaseModel):
