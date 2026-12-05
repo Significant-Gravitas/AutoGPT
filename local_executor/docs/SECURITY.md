@@ -384,6 +384,11 @@ An off can still be lost in these ways, which this version does not close:
   with `AUTOGPT_SHIM_ENABLE_SHELL=true` set for the account the service
   runs in, or in the shell `install` ran in (which it writes into the
   service's command), the file's off does not hold.
+- `autogpt-shim install` is given the option, and the service that is
+  already running is not started again. A running service keeps the
+  options it was started with, so it goes on running what was just
+  turned off until it restarts. What `install` prints restarts it
+  (Linux), or says how to stop it and start it again (macOS, Windows).
 - A program that runs as the same account writes `tray.json` or the config
   file, as above.
 - An install from before 2026-12 had both off unless asked for, and

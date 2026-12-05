@@ -632,6 +632,70 @@ def test_status_linux_includes_systemctl_commands(tmp_path: Path) -> None:
     assert status.disable_command == "autogpt-shim uninstall"
 
 
+def test_the_steps_install_prints_start_a_running_service_again(tmp_path: Path) -> None:
+    """A service that is running keeps the options it was started with:
+    written into its entry, `--disable-shell` is nothing to the process
+    until it starts again. The Linux steps were `daemon-reload` and
+    `enable --now`, which start a service that isn't running and leave one
+    that is as it was, so a person who set the service up again to turn
+    commands off went on running them, having been told how to turn them
+    off. The steps restart it now, which also starts one that wasn't
+    running, and each OS's notes say how a running one gets the options."""
+    linux = install_mod.status_for("linux", home=tmp_path)
+    assert linux.enable_command == (
+        "systemctl --user daemon-reload && "
+        "systemctl --user enable autogpt-shim.service && "
+        "systemctl --user restart autogpt-shim.service"
+    )
+    said = " ".join(linux.notes)
+    assert "enable --now" not in linux.enable_command and "enable --now" not in said
+    assert "A service that is running keeps the options it was started with." in said
+
+    mac = " ".join(install_mod.status_for("darwin", home=tmp_path).notes)
+    assert "keeps the options it was loaded with" in mac
+    assert "`launchctl bootout gui/$(id -u)/co.agpt.shim`" in mac
+
+    with patch.dict("os.environ", {"LOCALAPPDATA": str(tmp_path / "LocalAppData")}):
+        windows = " ".join(install_mod.status_for("windows", home=tmp_path).notes)
+    assert "keeps the options it was started with" in windows
+    assert '`schtasks /End /TN "\\AutoGPT\\Shim"`' in windows
+    assert '`schtasks /Run /TN "\\AutoGPT\\Shim"`' in windows
+
+
+def test_install_with_an_option_prints_the_step_that_makes_the_service_take_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The whole of it, as a person runs it: `install --disable-shell` on a
+    computer whose service is running writes the option into the unit, and
+    what it then says to run restarts the service."""
+    from autogpt_local_executor import cli
+
+    config = tmp_path / "config.toml"
+    config.write_text("", encoding="utf-8")
+    monkeypatch.setattr(install_mod, "_current_platform_for_install", lambda: "linux")
+    monkeypatch.setattr(install_mod, "default_stdout_log", lambda: tmp_path / "out.log")
+    monkeypatch.setattr(install_mod, "default_stderr_log", lambda: tmp_path / "err.log")
+    monkeypatch.setattr(install_mod, "resolve_shim_command", lambda: ("/usr/bin/autogpt-shim",))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    for field in ("platform_url", "platform_ws_url", "platform_oauth_url", "oauth_client_id"):
+        monkeypatch.delenv(f"AUTOGPT_SHIM_{field.upper()}", raising=False)
+    monkeypatch.setattr(
+        sys, "argv", ["autogpt-shim", "--config", str(config), "install", "--disable-shell"]
+    )
+
+    cli.main()
+
+    out = capsys.readouterr().out
+    unit = install_mod.target_path_for("linux", None).read_text(encoding="utf-8")
+    [exec_start] = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+    assert exec_start.endswith(" start --disable-shell")
+    assert (
+        "To activate, run:\n"
+        "  systemctl --user daemon-reload && systemctl --user enable autogpt-shim.service && "
+        "systemctl --user restart autogpt-shim.service\n"
+    ) in out
+
+
 def test_status_windows_includes_schtasks_commands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -897,14 +897,14 @@ async def test_daemon_preflight_looks_for_the_driver_off_the_event_loop(
     monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "linux")
     loop_thread = threading.get_ident()
     looked_from: list[int] = []
-    is_file = Path.is_file
+    stat = os.stat
 
-    def watched(self: Path) -> bool:
-        if self == FAKE.absolute():
+    def watched(path: Any, *args: Any, **more: Any) -> os.stat_result:
+        if isinstance(path, Path) and path == FAKE.absolute():
             looked_from.append(threading.get_ident())
-        return is_file(self)
+        return stat(path, *args, **more)
 
-    monkeypatch.setattr(Path, "is_file", watched)
+    monkeypatch.setattr(os, "stat", watched)
 
     await _daemon(_with_driver(tmp_path))._preflight_or_raise()
 

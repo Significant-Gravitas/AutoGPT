@@ -1640,8 +1640,9 @@ The shim also closes a connection itself (1000) to send a new `HELLO`
 when one it sent left `computer_use` out only for want of the desktop's
 display (a Linux systemd service started at login, before the desktop
 exported it) and the display is up now, or only because cua-driver had not
-been found or had not started (on macOS, had not answered for the grants)
-by the time `HELLO` had to go, and has now: everything `HELLO` waits for
+been found or had not started (on macOS, had not answered for the grants,
+or a grant was missing that a later check has found given) by the time
+`HELLO` had to go, and has now: everything `HELLO` waits for
 ends within seven seconds of its beginning (five to find the driver, read
 the display and start it, and what is left for the screen's size), inside
 the ten the platform gives it. It waits until nothing is under

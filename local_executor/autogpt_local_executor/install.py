@@ -507,6 +507,20 @@ def target_path_for(platform_name: str, home: Path | None = None) -> Path:
     raise ValueError(f"Unsupported platform for autostart install: {platform_name!r}")
 
 
+# What `install` prints so that the service runs with what it was just given.
+# A service that is running already keeps the options it was started with
+# (`--disable-shell`, say): written into the entry, they are nothing to the
+# process until it is started again. The steps used to start a service that
+# wasn't running and leave one that was as it was, so a person who set the
+# service up again to turn commands off went on running them. Each OS's
+# steps now say how a running one is started again.
+SYSTEMD_ACTIVATE = (
+    "systemctl --user daemon-reload && "
+    f"systemctl --user enable {SYSTEMD_UNIT_NAME} && "
+    f"systemctl --user restart {SYSTEMD_UNIT_NAME}"
+)
+
+
 def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
     target = target_path_for(platform_name, home)
     installed = target.is_file()
@@ -522,12 +536,18 @@ def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
             notes=(
                 "RunAtLoad + KeepAlive are set; launchd starts the shim at "
                 "login and restarts it if it dies.",
+                "A service that is loaded already keeps the options it was loaded with "
+                "until it is stopped and loaded again. To start it with the ones this "
+                "`install` was given, stop it first with "
+                f"`launchctl bootout gui/$(id -u)/{LAUNCHD_LABEL}`, and run the command "
+                "above once it has stopped.",
             ),
         )
     if platform_name in ("linux", "wsl2"):
         notes: tuple[str, ...] = (
-            "Enable with: systemctl --user daemon-reload && "
-            "systemctl --user enable --now autogpt-shim.service",
+            "A service that is running keeps the options it was started with. `restart` "
+            "starts it again with the ones this `install` was given, and starts it where "
+            "it wasn't running.",
         )
         if platform_name == "wsl2":
             notes = notes + (
@@ -542,7 +562,7 @@ def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
             platform=platform_name,
             target_path=target,
             installed=installed,
-            enable_command="systemctl --user enable --now autogpt-shim.service",
+            enable_command=SYSTEMD_ACTIVATE,
             disable_command=UNINSTALL_COMMAND,
             notes=notes,
         )
@@ -562,6 +582,11 @@ def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
                 "If another account on this computer has registered it, schtasks "
                 "refuses this one, and `autogpt-shim start` is how this account "
                 "runs the shim.",
+                "If this account's task is registered already, schtasks asks before it "
+                "replaces it. What the task has started keeps the options it was started "
+                "with: to start it again with the ones this `install` was given, run "
+                f'`schtasks /End /TN "{TASKSCHED_TASK_NAME}"` and then '
+                f'`schtasks /Run /TN "{TASKSCHED_TASK_NAME}"`.',
             ),
         )
     return AutostartStatus(

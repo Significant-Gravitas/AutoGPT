@@ -44,6 +44,7 @@ from .computer_use.catalog import REVIEWED_DRIVER_VERSION, same_minor
 from .computer_use.driver import (
     COMPUTER_USE_INSTALL,
     driver_environment,
+    driver_path_problem,
     ensure_executable,
     without_the_driver,
 )
@@ -262,6 +263,11 @@ def _check_computer_use(config: ShimConfig, plat: str) -> list[CheckResult]:
         ]
     binary = find_driver_binary(config.cua_driver_path)
     if binary is None:
+        # A driver the config names that can't be found is not one to add:
+        # what is wrong with the path is what there is to say.
+        why = driver_path_problem(config.cua_driver_path)
+        if why is not None:
+            return [CheckResult("FAIL", "cua-driver", f"not found: {why}", blocking=True)]
         return [
             CheckResult(
                 "FAIL",

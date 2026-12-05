@@ -610,21 +610,33 @@ are for the look for the driver, the read of the desktop's display (a
 Linux service that started before the desktop) and the driver's start,
 together; the screen's size, asked of a driver that has started, has what
 is left to seven. Each of these is given what is left, and none a time of
-its own on top. A driver that has never started and isn't up by then (its
+its own on top, and none is handed to the worker threads that file and
+audit work share, where it would wait behind them. A driver that has
+never started and isn't up by then (its
 first start, on a slow disk or behind a virus scan) is left out of that
 HELLO, which goes with files and commands. The start goes on by itself;
 once it is done and nothing is under way, the shim closes the connection
 to say HELLO again, and that HELLO offers computer use. The same for a
 look that is still under way when HELLO has to go (a folder on `PATH` on
 a slow mount): once it has found the driver, the driver is started, and
-HELLO is said again. A start that fails, or a look that finds no driver,
+HELLO is said again. One watch does this, from what HELLO left computer
+use out for: while the reason is one that can change (the look, the
+start, the desktop's display on a Linux service, a macOS permission),
+it waits, asks again what is in the way, and waits for that, until
+nothing is. A start that fails, or a look that finds no driver,
 brings no new HELLO: the log and `status` say why, and the next
-connection tries again. The machine's start
+connection tries again. A `cua_driver_path` that can't be read (a folder
+this account can't search) is a driver that isn't there, with what the
+OS said of it in the log and in `doctor`: it never keeps the computer
+from connecting. The machine's start
 on macOS waits five seconds, likewise, for the driver to start and answer
 for the grants before it connects; past that it connects without computer
 use, the check goes on, and HELLO is said again once it has passed. A
 start that gave up on the look before any check was made has the check
-made once the driver is found.
+made once the driver is found. A check that finds a permission missing
+brings no new HELLO, and the connection goes on watching: once a later
+check finds it given (every chat's session checks as it starts), HELLO
+is said again.
 `autogpt-shim doctor` runs cua-driver's own
 `doctor` (on Windows and Linux; on macOS it asks the driver its version
 instead, see "A cua-driver the person installed themselves"), starts the

@@ -551,6 +551,16 @@ With `AUTOGPT_SHIM_ENABLE_SHELL=true` set in either, a config file that
 says `enable_shell = false` does not turn commands off.
 `autogpt-shim status` says which are on.
 
+A service that is already running keeps the options it was started with:
+what `install` writes is read when the service next starts. So run what
+`install` prints after it has written the entry. On Linux that restarts
+the service (`systemctl --user restart autogpt-shim.service`, which also
+starts one that wasn't running). On macOS a service that is loaded
+already is stopped first (`launchctl bootout gui/$(id -u)/co.agpt.shim`)
+and then loaded again. On Windows the task is ended and run again
+(`schtasks /End /TN "\AutoGPT\Shim"`, then `schtasks /Run /TN "\AutoGPT\Shim"`).
+Until then, the service runs commands and computer use as it did before.
+
 Computer use needs a desktop, and a driver that every download brings.
 Where it can't work (a server with no desktop, an install without the
 driver, a Mac that has not granted the permissions), the computer connects

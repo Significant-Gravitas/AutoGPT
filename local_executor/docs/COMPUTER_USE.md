@@ -249,7 +249,9 @@ can keep a running program from seeing a permission it was given after it
 started, which is why the restart. The start waits five seconds for the
 driver to be found, and five for it to start and answer; a slower one
 doesn't hold the connection, and computer use is offered, with a
-reconnect, once its check has passed. A
+reconnect, once its check has passed. A connection that went without
+computer use for a missing permission says HELLO again once a later
+check finds it given. A
 permission taken away while the
 shim runs is found gone by the next chat's check: computer use is not
 offered from then on, to that chat or a later one, and `status` says which

@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -32,7 +33,7 @@ from autogpt_local_executor import cli, handlers, local_state, platform_info, wh
 from autogpt_local_executor.audit import AuditWriter
 from autogpt_local_executor.computer_use import driver as driver_module
 from autogpt_local_executor.config import ShimConfig, load_config
-from autogpt_local_executor.daemon import ShimDaemon
+from autogpt_local_executor.daemon import ShimDaemon, _Until
 from autogpt_local_executor.local_state import DaemonState
 from autogpt_local_executor.protocol import (
     HelloAckMessage,
@@ -499,6 +500,9 @@ async def test_a_computer_with_no_driver_offers_what_one_with_a_driver_does_but_
         _config(tmp_path, audit_log_path=tmp_path / "second.log"), with_a_driver=False
     )
 
+    # With both HELLOs at files and commands alone, taking computer use
+    # from one would change nothing, and the two would still be equal.
+    assert "computer_use" in with_one
     assert without == with_one - {"computer_use"}
 
 
@@ -626,6 +630,22 @@ def _a_machine(tmp_path: Path, *, platform: str = "linux") -> ShimDaemon:
     return daemon
 
 
+def _waits_for(daemon: ShimDaemon) -> _Until | None:
+    """What the session's watch waits for after the daemon's last HELLO:
+    what that HELLO left computer use out for, where the reason can change
+    by itself. None where HELLO offered it, or left it out for good."""
+    left_out = daemon._hello_left_out
+    return None if left_out is None else left_out.until
+
+
+def _watch(daemon: ShimDaemon, ws: Any) -> asyncio.Task[None]:
+    """The watch a session starts after its HELLO, as _run_session starts
+    it: from what that HELLO left computer use out for, and nothing else."""
+    left_out = daemon._hello_left_out
+    assert left_out is not None and left_out.until is not None
+    return asyncio.create_task(daemon._hello_again_once_computer_use_can_be_offered(ws, left_out))
+
+
 def _the_start_has(seconds: float, daemon: ShimDaemon, monkeypatch: pytest.MonkeyPatch) -> None:
     """Give the driver's start `seconds` of HELLO's time, counted from when
     HELLO asks for the tool list.
@@ -675,7 +695,7 @@ async def test_the_first_hello_does_not_wait_for_a_driver_that_is_slow_to_start(
         offered = set(hello.payload.capabilities)
         assert {"files", "shell"} <= offered and "computer_use" not in offered
         assert hello.payload.computer_use_driver is None
-        assert daemon._hello_waits_for_driver is True
+        assert _waits_for(daemon) is _Until.THE_START
         assert daemon._computer_use_problem == "not_starting"
 
         await asyncio.wait_for(daemon._computer_handler.driver.start_under_way(), 30)
@@ -684,7 +704,7 @@ async def test_the_first_hello_does_not_wait_for_a_driver_that_is_slow_to_start(
 
         assert "computer_use" in again.payload.capabilities
         assert loop.time() - began < 2.5
-        assert daemon._hello_waits_for_driver is False and daemon._computer_use_problem is None
+        assert daemon._hello_left_out is None and daemon._computer_use_problem is None
     finally:
         await daemon._computer_handler.close()
 
@@ -747,10 +767,10 @@ async def test_a_driver_that_was_slow_and_then_did_not_start_brings_no_new_hello
     try:
         hello = await daemon._build_hello()
         assert "computer_use" not in hello.payload.capabilities
-        assert daemon._hello_waits_for_driver is True
+        assert _waits_for(daemon) is _Until.THE_START
 
         with caplog.at_level(logging.WARNING, logger="autogpt_local_executor.daemon"):
-            await asyncio.wait_for(daemon._hello_again_once_the_driver_is_ready(ws), 30)
+            await asyncio.wait_for(_watch(daemon, ws), 30)
     finally:
         await daemon._computer_handler.close()
 
@@ -769,7 +789,8 @@ async def test_a_driver_that_fails_at_once_is_not_waited_for_at_all(
         await daemon._computer_handler.close()
 
     assert "computer_use" not in hello.payload.capabilities
-    assert daemon._hello_waits_for_driver is False
+    # Left out, with nothing more to come: no watch is started for it.
+    assert daemon._hello_left_out is not None and _waits_for(daemon) is None
 
 
 async def test_a_mac_connects_without_waiting_for_a_slow_check_of_its_grants(
@@ -800,41 +821,65 @@ async def test_a_mac_connects_without_waiting_for_a_slow_check_of_its_grants(
         hello = await daemon._build_hello()
         assert "computer_use" not in hello.payload.capabilities
         assert {"files", "shell"} <= set(hello.payload.capabilities)
-        assert daemon._hello_waits_for_driver is True
+        assert _waits_for(daemon) is _Until.THE_GRANTS
 
-        await asyncio.wait_for(daemon._hello_again_once_the_driver_is_ready(ws), 30)
+        await asyncio.wait_for(_watch(daemon, ws), 30)
         assert ws.closed_with == (1000, "Computer use is available now")
         assert daemon._computer_handler.driver.permissions_granted is True
         again = await daemon._build_hello()
         assert "computer_use" in again.payload.capabilities
-        assert daemon._hello_waits_for_driver is False
+        assert daemon._hello_left_out is None
     finally:
         daemon._end_the_grants_check()
         await daemon._computer_handler.close()
 
 
-async def test_a_slow_check_that_finds_a_grant_missing_brings_no_new_hello(
+async def test_a_grant_a_check_found_missing_brings_a_new_hello_only_once_it_is_given(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
 ) -> None:
+    """A check that finds a permission missing is no reason for a new
+    HELLO: it would leave computer use out again. But a person can give the
+    permission at any time, and every chat's session checks as it starts.
+    Once a check finds it given, the connection that went without says
+    HELLO again. It used to stop watching when the check came back, and
+    went without computer use for as long as it lasted."""
     from autogpt_local_executor import daemon as daemon_module
 
     monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
     monkeypatch.setenv("FAKE_CUA_PERMISSIONS_SLOW_SECONDS", "1")
     monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps({"screen_recording": True}))
     monkeypatch.setattr(daemon_module, "DRIVER_PREFLIGHT_SECONDS", 0.3)
+    monkeypatch.setattr(daemon_module, "GRANTS_WATCH_SECONDS", 0.02)
     daemon = _a_machine(tmp_path, platform="darwin")
+    driver = daemon._computer_handler.driver
     ws = _Socket()
     daemon._ws = ws
+    watch: asyncio.Task[None] | None = None
     try:
         await daemon._preflight_or_raise()
         await daemon._build_hello()
-        await asyncio.wait_for(daemon._hello_again_once_the_driver_is_ready(ws), 30)
+        assert _waits_for(daemon) is _Until.THE_GRANTS
+        watch = _watch(daemon, ws)
+        check = daemon._grants_check
+        assert check is not None
+        await asyncio.wait_for(asyncio.shield(check), 30)
+        # The check is in, and found Accessibility missing. Nothing is
+        # said again, however long the watch goes on.
+        await asyncio.sleep(0.3)
+        assert ws.closed_with is None and not watch.done()
+        assert daemon._computer_use_problem == "accessibility"
+
+        # As a chat's session's check does, once the person has given it.
+        driver.permissions_granted = True
+        await ws.wait_closed()
+        await asyncio.wait_for(watch, 30)
     finally:
+        if watch is not None:
+            watch.cancel()
         daemon._end_the_grants_check()
         await daemon._computer_handler.close()
 
-    assert ws.closed_with is None
-    assert daemon._computer_use_problem == "accessibility"
+    assert ws.closed_with == (1000, "Computer use is available now")
 
 
 async def test_a_grant_found_missing_while_hello_waits_for_the_driver_is_not_offered(
@@ -897,22 +942,27 @@ def _a_look_that_takes(
     monkeypatch.setattr(driver_module, "_runnable_driver", slow)
 
 
-async def test_hello_does_not_wait_for_the_desktops_display_past_its_own_time(
+async def test_hello_waits_for_the_desktops_display_to_its_own_deadline_and_no_longer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
 ) -> None:
     """A service that systemd started before the desktop reads the
     desktop's display from the user manager. HELLO waited for that read for
     three seconds whatever it had already spent on the driver: eight of the
-    platform's ten with a look that took its five. It has what is left of
-    HELLO's time now. A read that isn't in by then goes on, HELLO goes
-    without computer use, and the watch for the display says HELLO again."""
+    platform's ten with a look that took its five. And it waited in one of
+    the worker threads every session's file work shares, counting from when
+    the thread took the read up, so a queue for those threads came on top.
+
+    It waits on the event loop now, to HELLO's own deadline. A read that
+    isn't in by then goes on, HELLO goes without computer use, and what it
+    left out says what to watch for: the display."""
     monkeypatch.setattr(platform_info, "detect_platform", lambda: "linux")
     for name in ("DISPLAY", "WAYLAND_DISPLAY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("AUTOGPT_SHIM_SUPERVISOR", "systemd")
-    answered = threading.Event()
+    began_to_read, answered = threading.Event(), threading.Event()
 
     def a_manager_that_does_not_answer() -> None:
+        began_to_read.set()
         answered.wait(30)
 
     monkeypatch.setattr(
@@ -922,20 +972,42 @@ async def test_hello_does_not_wait_for_the_desktops_display_past_its_own_time(
     )
     monkeypatch.setattr(handlers, "HELLO_DRIVER_SECONDS", 0.5)
     daemon = _a_machine(tmp_path)
+
+    async def the_driver_is_found_at_once(by: float | None = None) -> bool:
+        # The look is another test's: this one's time is the display's.
+        return True
+
+    monkeypatch.setattr(
+        daemon._computer_handler, "driver_found_for_hello", the_driver_is_found_at_once
+    )
     loop = asyncio.get_running_loop()
+    # The loop goes on while HELLO waits: nothing of the read holds it.
+    turns = 0
+
+    async def other_work() -> None:
+        nonlocal turns
+        while True:
+            turns += 1
+            await asyncio.sleep(0.01)
+
+    other = asyncio.create_task(other_work())
     try:
         began = loop.time()
         hello = await daemon._build_hello()
         took = loop.time() - began
     finally:
+        other.cancel()
         answered.set()
         await daemon._computer_handler.close()
 
-    # Well inside the three seconds the read was waited for.
-    assert took < 2.0, took
+    # The read was made, and waited for: for HELLO's own half second, and
+    # not the three seconds it had of its own.
+    assert began_to_read.is_set()
+    assert 0.4 <= took < 2.0, took
+    assert turns > 10
     offered = set(hello.payload.capabilities)
     assert {"files", "shell"} <= offered and "computer_use" not in offered
-    assert daemon._hello_waits_for_display is True
+    assert _waits_for(daemon) is _Until.A_DISPLAY
 
 
 async def test_the_screens_size_is_asked_within_what_is_left_of_hellos_time(
@@ -951,14 +1023,26 @@ async def test_the_screens_size_is_asked_within_what_is_left_of_hellos_time(
     daemon = _a_machine(tmp_path)
     handler = daemon._computer_handler
     loop = asyncio.get_running_loop()
-    look = handler.driver_found_for_hello
+    # HELLO's deadline, as it takes it, and the end it gives the size.
+    deadline, size = handler.hello_deadline, handler.screen_size
+    taken: list[float] = []
+    given: list[float | None] = []
+
+    def hello_deadline() -> float:
+        taken.append(deadline())
+        return taken[-1]
+
+    async def screen_size(by: float | None = None) -> tuple[int, int] | None:
+        given.append(by)
+        return await size(by=by)
 
     async def a_look_that_takes_nearly_all_of_the_drivers_time(by: float | None = None) -> bool:
-        found = await look(by=by)
         assert by is not None
         await asyncio.sleep(max(by - loop.time() - 0.1, 0))
-        return found
+        return True
 
+    monkeypatch.setattr(handler, "hello_deadline", hello_deadline)
+    monkeypatch.setattr(handler, "screen_size", screen_size)
     monkeypatch.setattr(
         handler, "driver_found_for_hello", a_look_that_takes_nearly_all_of_the_drivers_time
     )
@@ -971,9 +1055,15 @@ async def test_the_screens_size_is_asked_within_what_is_left_of_hellos_time(
     finally:
         await handler.close()
 
+    assert "computer_use" in hello.payload.capabilities
+    # The size was asked of the driver, once, and with the end of HELLO's
+    # one deadline: not skipped, and not given a time of its own.
+    assert [call["tool"] for call in records(fake_log, "call")] == ["get_screen_size"]
+    assert len(taken) == 1
+    assert given == [pytest.approx(taken[0] + handlers.HELLO_SCREEN_SECONDS)]
     # The driver's second and the size's third of one, and not the size's
     # own two seconds after the look.
-    assert took < 2.2, took
+    assert 1.2 <= took < 2.2, took
     assert hello.payload.screen_resolution is None
 
 
@@ -1047,9 +1137,9 @@ async def test_a_slow_look_that_finds_no_driver_says_so_and_brings_no_new_hello(
         hello = await daemon._build_hello()
         assert "computer_use" not in hello.payload.capabilities
         assert daemon._computer_use_problem == "not_starting"
-        assert daemon._hello_waits_for_driver is True
+        assert _waits_for(daemon) is _Until.THE_LOOK
 
-        await asyncio.wait_for(daemon._hello_again_once_the_driver_is_ready(ws), 30)
+        await asyncio.wait_for(_watch(daemon, ws), 30)
     finally:
         await daemon._computer_handler.close()
 
@@ -1121,9 +1211,9 @@ async def test_a_mac_whose_start_gave_up_on_the_look_checks_its_grants_once_the_
         hello = await daemon._build_hello()
         assert "computer_use" not in hello.payload.capabilities
         assert {"files", "shell"} <= set(hello.payload.capabilities)
-        assert daemon._hello_waits_for_driver is True
+        assert _waits_for(daemon) is _Until.THE_GRANTS
 
-        await asyncio.wait_for(daemon._hello_again_once_the_driver_is_ready(ws), 30)
+        await asyncio.wait_for(_watch(daemon, ws), 30)
         assert ws.closed_with == (1000, "Computer use is available now")
         assert daemon._computer_handler.driver.permissions_granted is True
         again = await daemon._build_hello()
@@ -1136,25 +1226,20 @@ async def test_a_mac_whose_start_gave_up_on_the_look_checks_its_grants_once_the_
 # ── The reason a Mac's HELLO gives is the newest ─────────────────────────────
 
 
-def _while_the_capabilities_are_read(
-    happens: Any, monkeypatch: pytest.MonkeyPatch, loop: asyncio.AbstractEventLoop
+def _while_hello_looks_for_the_driver(
+    happens: Any, daemon: ShimDaemon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Run `happens` on the event loop while HELLO is in the thread that
-    reads the capabilities: where a check that was under way comes in."""
-    real = platform_info.detect_capabilities
+    """Run `happens` while HELLO waits for its look for the driver, the
+    first thing it waits for: where a check that was under way comes in."""
+    handler = daemon._computer_handler
+    look = handler.driver_found_for_hello
 
-    def detect(**given: Any) -> list[str]:
-        happened = threading.Event()
+    async def found(by: float | None = None) -> bool:
+        there = await look(by=by)
+        happens()
+        return there
 
-        def now() -> None:
-            happens()
-            happened.set()
-
-        loop.call_soon_threadsafe(now)
-        assert happened.wait(10)
-        return real(**given)
-
-    monkeypatch.setattr(platform_info, "detect_capabilities", detect)
+    monkeypatch.setattr(handler, "driver_found_for_hello", found)
 
 
 def _a_mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ShimDaemon, DaemonState]:
@@ -1171,11 +1256,12 @@ async def test_a_grant_named_while_hello_is_made_is_not_written_over_by_an_older
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
 ) -> None:
     """HELLO took its reason ("a part it needs did not start", with the
-    machine's check still under way) before it read the capabilities, and
-    wrote it after. A check that came in between and found Accessibility
-    missing had said so by name, and HELLO wrote the older reason over it:
-    `status` and the menu sent a person to the logs where a permission was
-    missing, until the next check."""
+    machine's check still under way) before its waits, and wrote it after
+    them. A check that came in between and found Accessibility missing had
+    said so by name, and HELLO wrote the older reason over it: `status`
+    and the menu sent a person to the logs where a permission was missing,
+    until the next check. The reason is read where it is written, after
+    the waits."""
     daemon, state = _a_mac(tmp_path, monkeypatch)
     loop = asyncio.get_running_loop()
     # As the machine's start leaves it where its check outlasts its wait.
@@ -1186,7 +1272,7 @@ async def test_a_grant_named_while_hello_is_made_is_not_written_over_by_an_older
         daemon._computer_use_works("accessibility", "Accessibility permission not granted")
         check.set_result(None)
 
-    _while_the_capabilities_are_read(the_check_finds_accessibility_missing, monkeypatch, loop)
+    _while_hello_looks_for_the_driver(the_check_finds_accessibility_missing, daemon, monkeypatch)
     try:
         hello = await daemon._build_hello()
         problem = state.computer_use_problem
@@ -1197,21 +1283,22 @@ async def test_a_grant_named_while_hello_is_made_is_not_written_over_by_an_older
     assert "computer_use" not in hello.payload.capabilities
     assert problem == "accessibility"
     assert daemon._computer_use_problem == "accessibility"
+    # And still something to wait for: the next check that passes.
+    assert _waits_for(daemon) is _Until.THE_GRANTS
 
 
-async def test_grants_found_while_hello_is_made_bring_a_new_hello(
+async def test_grants_that_come_while_hello_is_made_are_gone_by_in_that_hello(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
 ) -> None:
     """A chat's session, starting, finds the grants the machine's own check
-    did not. This HELLO had left computer use out already, and wrote the
-    old finding over the new: Accessibility was said to be missing when it
-    no longer was, and nothing said HELLO again."""
+    did not, while the machine's HELLO is being made. That HELLO had read
+    the grants before its waits: it left computer use out, wrote the old
+    finding over the new, so that Accessibility was said to be missing when
+    it no longer was, and nothing said HELLO again. Read after the waits,
+    they are there, and this HELLO offers computer use."""
     daemon, state = _a_mac(tmp_path, monkeypatch)
     driver = daemon._computer_handler.driver
     loop = asyncio.get_running_loop()
-    ws = _Socket()
-    daemon._ws = ws
-    daemon._running = True
     # The machine's own check, done some time ago, found one missing.
     done = daemon._grants_check = loop.create_future()
     done.set_result(None)
@@ -1221,17 +1308,253 @@ async def test_grants_found_while_hello_is_made_bring_a_new_hello(
         driver.permissions_granted = True
         state.computer_use_works(None)
 
-    _while_the_capabilities_are_read(a_chats_check_passes, monkeypatch, loop)
+    _while_hello_looks_for_the_driver(a_chats_check_passes, daemon, monkeypatch)
     try:
         await driver.snapshot()
         hello = await daemon._build_hello()
-        assert "computer_use" not in hello.payload.capabilities
-        assert state.computer_use_problem is None
-        assert daemon._hello_waits_for_driver is True
-
-        await asyncio.wait_for(daemon._hello_again_once_the_driver_is_ready(ws), 30)
+        problem = state.computer_use_problem
     finally:
         await daemon._computer_handler.close()
         state.close("stopped")
 
+    assert "computer_use" in hello.payload.capabilities
+    assert problem is None and daemon._hello_left_out is None
+
+
+# ── A driver that can't be looked at is no driver, and no more than that ─────
+
+
+def _a_folder_this_account_cant_search(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A path the OS refuses to look at, on whatever OS runs the tests: a
+    driver in a folder this account has no permission to search."""
+    hidden = tmp_path / "another-account" / "cua-driver"
+    stat = os.stat
+
+    def refused(path: Any, *args: Any, **more: Any) -> os.stat_result:
+        if isinstance(path, str | os.PathLike) and os.fspath(path) == str(hidden):
+            raise PermissionError(13, "Permission denied", str(hidden))
+        return stat(path, *args, **more)
+
+    monkeypatch.setattr(os, "stat", refused)
+    return hidden
+
+
+async def test_a_driver_path_that_cant_be_read_is_no_driver_and_the_computer_still_connects(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    a_desktop: None,
+) -> None:
+    """`cua_driver_path` under a folder this account can't search: the look
+    for the driver raised PermissionError (Path.is_file does, up to Python
+    3.13), out of the shim's start and out of HELLO, which catch only a
+    look that takes too long. The shim ended before it connected, and the
+    computer's files and commands went with computer use. Before computer
+    use was on unless turned off, only a computer that had asked for it
+    ever looked.
+
+    It is a driver that isn't there, with the reason said: the computer
+    connects for files and commands, `status` says computer use is not
+    working, and the log says what the OS said of the path."""
+    hidden = _a_folder_this_account_cant_search(tmp_path, monkeypatch)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    config = _config(tmp_path, session_id=None, cua_driver_path=str(hidden))
+    state = DaemonState.open(config)
+    daemon = _daemon(config, state=state)
+    try:
+        with caplog.at_level(logging.INFO, logger="autogpt_local_executor.daemon"):
+            await daemon._preflight_or_raise()
+            hello = await asyncio.wait_for(daemon._build_hello(), 60)
+        offered = set(hello.payload.capabilities)
+        problem = state.computer_use_problem
+    finally:
+        await daemon._computer_handler.close()
+        state.close("stopped")
+
+    assert {"files", "shell"} <= offered and "computer_use" not in offered
+    assert problem == "missing"
+    # Nothing more will come by itself: no watch is started for it.
+    assert daemon._hello_left_out is not None and _waits_for(daemon) is None
+    [said] = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert said.startswith(
+        "Going on without computer use, for files and commands: cua-driver was not found: "
+        f"`cua_driver_path` names {hidden}, which can't be read: "
+    )
+    assert "Permission denied" in said and said.endswith("Run `autogpt-shim doctor`.")
+
+
+async def test_whatever_the_look_for_the_driver_raises_is_no_driver_with_the_reason(
+    monkeypatch: pytest.MonkeyPatch, fake_log: Path
+) -> None:
+    """Not only a folder that can't be searched: any error from the disk on
+    the way to the driver (a mount that answers with an I/O error, a name
+    the OS won't take) is a driver that isn't there, for every caller of
+    the bridge's one look: the shim's start, HELLO, the watch after it and
+    the driver's own start."""
+
+    def a_disk_that_fails(_explicit: Any = None) -> Path | None:
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(driver_module, "find_driver_binary", a_disk_that_fails)
+    bridge = fake_bridge()
+    try:
+        assert await bridge.find_binary() is None
+        assert bridge.why_not_found is not None and "Input/output error" in bridge.why_not_found
+        with pytest.raises(driver_module.DriverUnavailable):
+            await bridge.snapshot()
+    finally:
+        await bridge.close()
+
+
+def test_a_driver_path_that_cant_be_read_is_not_found_by_any_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from autogpt_local_executor import doctor
+
+    hidden = _a_folder_this_account_cant_search(tmp_path, monkeypatch)
+    monkeypatch.setattr(platform_info, "detect_platform", lambda: "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+
+    assert driver_module.find_driver_binary(str(hidden)) is None
+    assert platform_info.can_do_computer_use(str(hidden)) is False
+    # `doctor` says what is wrong with the path, and not how to add a driver.
+    [check] = doctor._check_computer_use(_config(tmp_path, cua_driver_path=str(hidden)), "linux")
+    assert (check.marker, check.label, check.blocking) == ("FAIL", "cua-driver", True)
+    assert check.detail.startswith(f"not found: `cua_driver_path` names {hidden}, which can't")
+    # A path with no file at it is a driver that is not installed, as before.
+    nothing = str(tmp_path / "nothing-here")
+    assert driver_module.driver_path_problem(nothing) is None
+    [check] = doctor._check_computer_use(_config(tmp_path, cua_driver_path=nothing), "linux")
+    assert check.detail.startswith("not installed")
+
+
+# ── While the reason can change, something is watching ───────────────────────
+
+
+class _ADesktopToCome:
+    """A Linux service that follows the user manager's display, which is
+    not up yet: `up` once the desktop has exported it. Counts the looks."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import concurrent.futures
+        from types import SimpleNamespace
+
+        from autogpt_local_executor import daemon as daemon_module
+
+        self.up = False
+        self.looks = 0
+        read: concurrent.futures.Future[bool] = concurrent.futures.Future()
+        read.set_result(False)
+        manager = SimpleNamespace(following=lambda: True, refresh=lambda: read)
+        monkeypatch.setattr(daemon_module, "DISPLAY_WATCH_SECONDS", 0.01)
+        monkeypatch.setattr(daemon_module, "HELLO_AGAIN_SECONDS", 0.01)
+        monkeypatch.setattr(platform_info, "detect_platform", lambda: "linux")
+        monkeypatch.setattr(platform_info, "session_display", manager)
+        monkeypatch.setattr(platform_info, "linux_display_problem", self._problem)
+
+    def _problem(self, _environ: Any = None) -> str | None:
+        self.looks += 1
+        return None if self.up else "no display yet"
+
+
+async def test_a_look_that_outlasts_hello_with_the_display_still_to_come_keeps_a_watch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
+) -> None:
+    """A service that started before the desktop, on a computer whose look
+    for the driver is slow. HELLO went without the look's answer, and the
+    watch for the look, once it had found the driver and no display,
+    ended: it was the watch for the driver, and the one for the display
+    had not been started, since HELLO had not got as far as the display.
+    Nothing was left watching, and computer use stayed off after the
+    desktop came up. One watch waits for whatever is in the way, one
+    thing after another, until nothing is."""
+    desktop = _ADesktopToCome(monkeypatch)
+    _a_look_that_takes(0.6, monkeypatch)
+    monkeypatch.setattr(handlers, "HELLO_DRIVER_SECONDS", 0.2)
+    daemon = _a_machine(tmp_path)
+    ws = _Socket()
+    session = asyncio.create_task(daemon._run_session(ws))
+    try:
+        await _until(lambda: bool(ws.sent))
+        assert "computer_use" not in ws.said_hello_with()
+        assert _waits_for(daemon) is _Until.THE_LOOK
+        # The look is in, the driver is found, and the display isn't up:
+        # the watch goes on looking for it.
+        monkeypatch.setattr(handlers, "HELLO_DRIVER_SECONDS", 5.0)
+        await _until(lambda: desktop.looks >= 3)
+        assert ws.closed_with is None
+        assert daemon._computer_use_problem == "no_desktop"
+
+        desktop.up = True
+        await ws.wait_closed()
+        await asyncio.wait_for(session, timeout=30)
+    finally:
+        session.cancel()
+        await daemon._computer_handler.close()
+
     assert ws.closed_with == (1000, "Computer use is available now")
+
+
+async def test_a_display_that_comes_up_just_after_hello_looked_still_brings_a_new_hello(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
+) -> None:
+    """HELLO left computer use out for want of the display, and then asked
+    again, after a wait, whether the session was one that waits for a
+    display: a second look, which found the display there by then and so
+    said no. No watch was started, and the connection went without
+    computer use with the desktop up. What HELLO left out, and what that
+    waits for, come from the one look now."""
+    desktop = _ADesktopToCome(monkeypatch)
+    problem = desktop._problem
+
+    def up_after_the_first_look(_environ: Any = None) -> str | None:
+        answer = problem()
+        desktop.up = True
+        return answer
+
+    monkeypatch.setattr(platform_info, "linux_display_problem", up_after_the_first_look)
+    daemon = _a_machine(tmp_path)
+    ws = _Socket()
+    session = asyncio.create_task(daemon._run_session(ws))
+    try:
+        await ws.wait_closed()
+        await asyncio.wait_for(session, timeout=30)
+    finally:
+        session.cancel()
+        await daemon._computer_handler.close()
+
+    assert "computer_use" not in ws.said_hello_with()
+    assert ws.closed_with == (1000, "Computer use is available now")
+
+
+async def test_nothing_that_asking_about_computer_use_raises_keeps_the_computer_from_connecting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path, a_desktop: None
+) -> None:
+    """The last guard, for what no one foresaw: an error from any part
+    computer use needs, at the start or in HELLO, used to end the start or
+    fail the handshake (at every connection, so the computer never
+    connected). It is computer use that is not working, said as that, and
+    the computer connects for files and commands."""
+    daemon = _a_machine(tmp_path)
+    handler = daemon._computer_handler
+
+    async def a_part_that_breaks(**_given: Any) -> Any:
+        raise RuntimeError("a part of computer use broke")
+
+    try:
+        # Its own patch, taken back by itself: the test's others stay.
+        with monkeypatch.context() as broken:
+            broken.setattr(handler.driver, "find_binary", a_part_that_breaks)
+            await daemon._preflight_or_raise()
+        assert daemon._computer_use_problem == "not_starting"
+
+        monkeypatch.setattr(handler, "hello_snapshot", a_part_that_breaks)
+        hello = await daemon._build_hello()
+    finally:
+        await handler.close()
+
+    offered = set(hello.payload.capabilities)
+    assert {"files", "shell"} <= offered and "computer_use" not in offered
+    assert daemon._computer_use_problem == "not_starting"
+    # Nothing to wait for: the next connection's HELLO asks again.
+    assert daemon._hello_left_out is not None and _waits_for(daemon) is None
