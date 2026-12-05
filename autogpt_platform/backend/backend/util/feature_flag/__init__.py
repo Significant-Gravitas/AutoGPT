@@ -195,6 +195,10 @@ class Flag(str, Enum):
     # can hire and try one before it launches. Default off; target it at staff.
     EXPERT_DRAFTS = "expert-drafts"
 
+    # Jev names a specialist model's block to AutoPilot when sure one fits
+    # (``copilot/model_hints.py``). A proof of concept; off calls no Jev.
+    COPILOT_MODEL_HINTS = "copilot-model-hints"
+
 
 def initialize_feature_flags() -> None:
     """Start the PostHog flag client and load its definitions."""
