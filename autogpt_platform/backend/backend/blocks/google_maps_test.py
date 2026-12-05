@@ -38,7 +38,7 @@ def _response(status: int, body: Any = None) -> Response:
 class _FakeRequests:
     """Stands in for the Requests class: records calls, replies in order."""
 
-    def __init__(self, *responses: Response):
+    def __init__(self, *responses: Response | BaseException):
         self.responses = list(responses)
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
@@ -47,7 +47,10 @@ class _FakeRequests:
 
     async def post(self, url: str, **kwargs: Any) -> Response:
         self.calls.append((url, kwargs))
-        return self.responses.pop(0)
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        return response
 
 
 def _page(count: int, token: str = "", start: int = 0) -> Response:
@@ -62,8 +65,11 @@ def _page(count: int, token: str = "", start: int = 0) -> Response:
 async def test_search_request(monkeypatch):
     fake = _FakeRequests(_page(3))
     monkeypatch.setattr(google_maps, "Requests", fake)
-    places = await GoogleMapsSearchBlock().search_places(KEY, "pizza in Rome", 5000, 5)
+    places, requests = await GoogleMapsSearchBlock().search_places(
+        KEY, "pizza in Rome", 5000, 5
+    )
     assert [place.place_id for place in places] == ["place-0", "place-1", "place-2"]
+    assert requests == 1
     url, kwargs = fake.calls[0]
     assert url == SEARCH_URL
     assert kwargs["json"] == {"textQuery": "pizza in Rome", "pageSize": 5}
@@ -82,8 +88,11 @@ async def test_search_pages_until_it_has_max_results(monkeypatch):
         _page(20, "page-2"), _page(20, "page-3", start=20), _page(5, start=40)
     )
     monkeypatch.setattr(google_maps, "Requests", fake)
-    places = await GoogleMapsSearchBlock().search_places(KEY, "cafes in Paris", 0, 45)
+    places, requests = await GoogleMapsSearchBlock().search_places(
+        KEY, "cafes in Paris", 0, 45
+    )
     assert len(places) == 45
+    assert requests == 3
     bodies = [kwargs["json"] for _, kwargs in fake.calls]
     assert bodies == [
         {"textQuery": "cafes in Paris", "pageSize": 20},
@@ -96,9 +105,11 @@ async def test_search_pages_until_it_has_max_results(monkeypatch):
 async def test_search_stops_when_google_has_no_more_pages(monkeypatch):
     fake = _FakeRequests(_page(7))
     monkeypatch.setattr(google_maps, "Requests", fake)
-    places = await GoogleMapsSearchBlock().search_places(KEY, "museums", 0, 60)
+    places, requests = await GoogleMapsSearchBlock().search_places(
+        KEY, "museums", 0, 60
+    )
     assert len(places) == 7
-    assert len(fake.calls) == 1
+    assert requests == len(fake.calls) == 1
 
 
 def test_place_fields():
@@ -170,10 +181,50 @@ async def test_errors_stop_the_search(monkeypatch):
         await GoogleMapsSearchBlock().search_places(KEY, "pizza", 0, 5)
 
 
-@pytest.mark.parametrize(
-    "places, credits", [(0, 0), (1, 6), (20, 6), (21, 12), (60, 18)]
-)
-def test_platform_key_pricing_is_per_page_of_results(places: int, credits: int):
+@pytest.mark.asyncio
+async def test_a_timeout_is_a_handled_error(monkeypatch):
+    fake = _FakeRequests(TimeoutError())
+    monkeypatch.setattr(google_maps, "Requests", fake)
+    with pytest.raises(ValueError, match="didn't answer the search in time"):
+        await GoogleMapsSearchBlock().search_places(KEY, "pizza", 0, 5)
+
+
+@pytest.mark.asyncio
+async def test_a_later_page_failing_keeps_the_earlier_places(monkeypatch):
+    fake = _FakeRequests(
+        _page(20, "page-2"),
+        _response(504, {"error": {"status": "DEADLINE_EXCEEDED"}}),
+    )
+    monkeypatch.setattr(google_maps, "Requests", fake)
+    places, requests = await GoogleMapsSearchBlock().search_places(
+        KEY, "cafes in Paris", 0, 45
+    )
+    assert len(places) == 20
+    assert requests == 1
+
+
+@pytest.mark.asyncio
+async def test_run_reports_one_item_per_request_even_with_no_places(monkeypatch):
+    fake = _FakeRequests(_page(0))
+    monkeypatch.setattr(google_maps, "Requests", fake)
+    block = GoogleMapsSearchBlock()
+    input_data = GoogleMapsSearchBlock.Input(
+        credentials=google_maps.TEST_CREDENTIALS_INPUT,  # type: ignore[arg-type]
+        query="nothing here",
+    )
+    outputs = [
+        output
+        async for output in block.run(
+            input_data, credentials=google_maps.TEST_CREDENTIALS
+        )
+    ]
+    assert outputs == []
+    assert block.execution_stats.provider_cost == 1
+    assert block.execution_stats.provider_cost_type == "items"
+
+
+@pytest.mark.parametrize("requests, credits", [(0, 0), (1, 6), (2, 12), (3, 18)])
+def test_platform_key_pricing_is_per_request(requests: int, credits: int):
     platform = {
         "credentials": {
             "id": google_maps_credentials.id,
@@ -182,7 +233,7 @@ def test_platform_key_pricing_is_per_page_of_results(places: int, credits: int):
         }
     }
     block = GoogleMapsSearchBlock()
-    stats = NodeExecutionStats(provider_cost=places, provider_cost_type="items")
+    stats = NodeExecutionStats(provider_cost=requests, provider_cost_type="items")
     assert block_usage_cost(block, platform, stats=stats)[0] == credits
     user_key = {"credentials": google_maps.TEST_CREDENTIALS_INPUT}
     assert block_usage_cost(block, user_key, stats=stats)[0] == 0

@@ -1145,14 +1145,14 @@ BLOCK_COSTS: dict[Type[Block], list[BlockCost]] = {
     # Google Maps Search, when the platform's Maps key is used. Each page of up
     # to 20 places is one Places API (New) Text Search request, billed at the
     # Enterprise rate ($0.035) because the phone, website and rating fields
-    # are requested. x1.5 at 1 credit = $0.01 rounds up to 6 credits a page,
-    # billed after the run from the place count. People who bring their own
-    # key pay Google directly.
+    # are requested. x1.5 at 1 credit = $0.01 rounds up to 6 credits a
+    # request, billed after the run from the number of requests Google
+    # answered (a search that finds nothing is still one request). People who
+    # bring their own key pay Google directly.
     GoogleMapsSearchBlock: [
         BlockCost(
             cost_amount=6,
             cost_type=BlockCostType.ITEMS,
-            cost_divisor=20,
             cost_filter={
                 "credentials": {
                     "id": google_maps_credentials.id,

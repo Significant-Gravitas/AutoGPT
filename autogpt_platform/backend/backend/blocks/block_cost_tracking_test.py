@@ -458,14 +458,14 @@ class TestUnrealTextToSpeechBlockCostTracking:
 
 
 # ---------------------------------------------------------------------------
-# GoogleMapsSearchBlock — item count from search_places results
+# GoogleMapsSearchBlock — one item per Text Search request Google answered
 # ---------------------------------------------------------------------------
 
 
 class TestGoogleMapsSearchBlockCostTracking:
     @pytest.mark.asyncio
-    async def test_merge_stats_called_with_place_count(self):
-        """provider_cost equals number of returned places, type == 'items'."""
+    async def test_merge_stats_called_with_request_count(self):
+        """provider_cost is the number of Text Search requests, type 'items'."""
         from backend.blocks.google_maps import TEST_CREDENTIALS as MAPS_CREDS
         from backend.blocks.google_maps import (
             TEST_CREDENTIALS_INPUT as MAPS_CREDS_INPUT,
@@ -481,7 +481,7 @@ class TestGoogleMapsSearchBlockCostTracking:
             patch.object(
                 GoogleMapsSearchBlock,
                 "search_places",
-                return_value=fake_places,
+                return_value=(fake_places, 2),
             ),
             patch.object(
                 block, "merge_stats", side_effect=lambda s: accumulated.append(s)
@@ -495,12 +495,12 @@ class TestGoogleMapsSearchBlockCostTracking:
                 pass
 
         assert len(accumulated) == 1
-        assert accumulated[0].provider_cost == 4.0
+        assert accumulated[0].provider_cost == 2.0
         assert accumulated[0].provider_cost_type == "items"
 
     @pytest.mark.asyncio
-    async def test_empty_results_tracks_zero(self):
-        """Zero places returned results in provider_cost=0.0."""
+    async def test_empty_results_still_track_the_request(self):
+        """A search that finds no places is still one billed request."""
         from backend.blocks.google_maps import TEST_CREDENTIALS as MAPS_CREDS
         from backend.blocks.google_maps import (
             TEST_CREDENTIALS_INPUT as MAPS_CREDS_INPUT,
@@ -514,7 +514,7 @@ class TestGoogleMapsSearchBlockCostTracking:
             patch.object(
                 GoogleMapsSearchBlock,
                 "search_places",
-                return_value=[],
+                return_value=([], 1),
             ),
             patch.object(
                 block, "merge_stats", side_effect=lambda s: accumulated.append(s)
@@ -528,7 +528,7 @@ class TestGoogleMapsSearchBlockCostTracking:
                 pass
 
         assert len(accumulated) == 1
-        assert accumulated[0].provider_cost == 0.0
+        assert accumulated[0].provider_cost == 1.0
         assert accumulated[0].provider_cost_type == "items"
 
 

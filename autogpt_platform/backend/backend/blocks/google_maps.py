@@ -1,5 +1,7 @@
+import logging
 from typing import Any, Literal
 
+import aiohttp
 from pydantic import BaseModel, Field, SecretStr
 
 from backend.blocks._base import (
@@ -19,6 +21,8 @@ from backend.data.model import (
 )
 from backend.integrations.providers import ProviderName
 from backend.util.request import Requests, Response
+
+logger = logging.getLogger(__name__)
 
 TEST_CREDENTIALS = APIKeyCredentials(
     id="01234567-89ab-cdef-0123-456789abcdef",
@@ -96,7 +100,7 @@ class GoogleMapsSearchBlock(Block):
         radius: int = SchemaField(
             description=(
                 "Not used: Google needs a centre point to apply a radius, so "
-                "name the area in the query instead. Kept so existing agents "
+                "name the area in the query instead. Kept so existing workflows "
                 "still load."
             ),
             default=5000,
@@ -149,20 +153,23 @@ class GoogleMapsSearchBlock(Block):
                 ),
             ],
             test_mock={
-                "search_places": lambda *args, **kwargs: [
-                    {
-                        "name": "Test Restaurant",
-                        "address": "123 Test St, New York, NY 10001",
-                        "phone": "(555) 123-4567",
-                        "rating": 4.5,
-                        "reviews": 100,
-                        "website": "https://testrestaurant.com",
-                        "place_id": "ChIJTestRestaurant0123456789",
-                        "latitude": 40.7505,
-                        "longitude": -73.9934,
-                        "google_maps_url": "https://maps.google.com/?cid=1234567890",
-                    }
-                ]
+                "search_places": lambda *args, **kwargs: (
+                    [
+                        {
+                            "name": "Test Restaurant",
+                            "address": "123 Test St, New York, NY 10001",
+                            "phone": "(555) 123-4567",
+                            "rating": 4.5,
+                            "reviews": 100,
+                            "website": "https://testrestaurant.com",
+                            "place_id": "ChIJTestRestaurant0123456789",
+                            "latitude": 40.7505,
+                            "longitude": -73.9934,
+                            "google_maps_url": "https://maps.google.com/?cid=1234567890",
+                        }
+                    ],
+                    1,
+                )
             },
             test_credentials=TEST_CREDENTIALS,
             effect=BlockEffect.READ,
@@ -171,15 +178,17 @@ class GoogleMapsSearchBlock(Block):
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
-        places = await self.search_places(
+        places, requests = await self.search_places(
             credentials.api_key,
             input_data.query,
             input_data.radius,
             input_data.max_results,
         )
+        # Google bills each Text Search request that succeeds, even one that
+        # finds no places, so the run is charged per request.
         self.merge_stats(
             NodeExecutionStats(
-                provider_cost=float(len(places)), provider_cost_type="items"
+                provider_cost=float(requests), provider_cost_type="items"
             )
         )
         for place in places:
@@ -187,23 +196,42 @@ class GoogleMapsSearchBlock(Block):
 
     async def search_places(
         self, api_key: SecretStr, query: str, radius: int, max_results: int
-    ) -> list[Place]:
+    ) -> tuple[list[Place], int]:
         """Search Places API (New), a page of up to 20 places at a time.
+
+        Returns the places found and the number of requests Google answered.
+        If a later page fails, the places from the earlier pages are kept.
 
         `radius` is accepted for existing agents, but a radius needs a centre
         point, which the block doesn't have, so it isn't sent.
         """
         places: list[Place] = []
+        requests = 0
         page_token = ""
         while len(places) < max_results:
-            response = await self._search_page(
-                api_key, query, min(PAGE_SIZE, max_results - len(places)), page_token
-            )
+            try:
+                response = await self._search_page(
+                    api_key,
+                    query,
+                    min(PAGE_SIZE, max_results - len(places)),
+                    page_token,
+                )
+            except ValueError as error:
+                if not requests:
+                    raise
+                logger.warning(
+                    "Google Maps Search kept %d places after page %d failed: %s",
+                    len(places),
+                    requests + 1,
+                    error,
+                )
+                break
+            requests += 1
             places.extend(to_place(place) for place in response.get("places") or [])
             page_token = response.get("nextPageToken", "")
             if not page_token:
                 break
-        return places[:max_results]
+        return places[:max_results], requests
 
     @staticmethod
     async def _search_page(
@@ -212,15 +240,23 @@ class GoogleMapsSearchBlock(Block):
         body: dict[str, Any] = {"textQuery": query, "pageSize": page_size}
         if page_token:
             body["pageToken"] = page_token
-        response = await Requests(raise_for_status=False, retry_max_attempts=3).post(
-            SEARCH_URL,
-            headers={
-                "X-Goog-Api-Key": api_key.get_secret_value(),
-                "X-Goog-FieldMask": SEARCH_FIELDS,
-            },
-            json=body,
-            allow_redirects=False,
-        )
+        try:
+            response = await Requests(
+                raise_for_status=False, retry_max_attempts=3
+            ).post(
+                SEARCH_URL,
+                headers={
+                    "X-Goog-Api-Key": api_key.get_secret_value(),
+                    "X-Goog-FieldMask": SEARCH_FIELDS,
+                },
+                json=body,
+                allow_redirects=False,
+            )
+        except (aiohttp.ClientError, TimeoutError) as error:
+            raise ValueError(
+                "Google Maps didn't answer the search in time or couldn't be "
+                "reached. Try again."
+            ) from error
         if not response.ok:
             raise ValueError(search_error(response))
         return response.json()
