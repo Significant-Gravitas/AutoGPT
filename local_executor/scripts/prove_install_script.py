@@ -1376,11 +1376,12 @@ def prove_connect(address: str, install: Install, there: Build, scratch: Path) -
         )
         said = " ".join(said.split())
         expect(
-            "This computer has no keychain, and one is where AutoGPT keeps its sign-in." in said,
+            "No keychain can be reached from this terminal, and one is where AutoGPT keeps its "
+            "sign-in." in said,
             "the build says what keeps it from signing in",
         )
         expect(
-            "it is not signed in and not set to start at login" in said,
+            "Whether it is signed in can't be read until the keychain can be" in said,
             "and what is true of the computer",
         )
         expect(

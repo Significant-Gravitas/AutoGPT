@@ -827,6 +827,13 @@ connect_this_computer() {
     say ""
     status=0
     "$link" "$@" connect </dev/null || status=$?
+    if [ "$status" = 78 ]; then
+        # The build's status for a setting it can't go by (an address it
+        # refuses, say), which it ends with before it signs anything in or
+        # starts anything: so nothing started AutoGPT again. With any other
+        # status it may have, and its own lines say how the computer is left.
+        still_the_version_it_had >&2
+    fi
     exit "$status"
 }
 

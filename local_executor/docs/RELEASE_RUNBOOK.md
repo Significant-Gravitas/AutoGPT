@@ -245,7 +245,11 @@ turns away nothing the build would take
 Where the install took another version's place and the build was not
 handed `connect`, the script adds that an AutoGPT that is running goes on
 with the version it had until it next starts. A build that has `connect`
-starts it again itself, as the version that was installed.
+starts it again itself, as the version that was installed, so with one
+the script says it only where the build ends with status 78: its status
+for a setting it can't go by, which it ends with before it starts
+anything. That is a promise of the build's that the script goes by
+(`tests/test_install_script_connect.py` holds the program to it).
 
 ---
 

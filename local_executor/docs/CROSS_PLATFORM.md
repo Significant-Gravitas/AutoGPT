@@ -216,7 +216,7 @@ the daemon are each asked:
 |---|---|---|
 | Starts at each login | `launchctl print-disabled gui/<uid>` does not list the job as `disabled` (`true` on older systems), and no entry under the earlier label is in `~/Library/LaunchAgents` | `systemctl --user show` says `UnitFileState=enabled`, and not `NeedDaemonReload=yes`: it has read the unit as its file is now |
 | Runs it as its own process | The `pid = <n>` of `launchctl print gui/<uid>/co.agpt.shim`, loaded in the login session and not in `user/<uid>` | `MainPID`, while `ActiveState` is a running one |
-| Was started as this run would start it | The daemon's own word, `started_as` in its `status.json`: a name made of the AutoGPT it connects to and signs in at, the arguments it was started with and its version (`local_state.name_of_a_start`). `connect` makes the same name for the entry it wants, and the daemon's `pid` there has to be the service manager's | The same |
+| Was started as this run would start it | The daemon's own word, `started_as` in its `status.json`: a name made of the AutoGPT it connects to and signs in at, every setting it was given (by its config file, its options and its environment, not the ones left at their defaults), the arguments it was started with and its version (`local_state.name_of_a_start`). `connect` makes the same name for the entry it wants, from the settings the service will load: the config file and the entry's options, read as the program reads them, with nothing of the terminal's environment (`connect.what_a_start_comes_to`). The daemon's `pid` there has to be the service manager's | The same |
 
 Only where all three hold, and the entry's file is as wanted, does a run
 write nothing, tell the service manager nothing, and leave the keychain
@@ -224,9 +224,33 @@ unread. Anything else gets the whole sequence again: write, read, turn
 on, start again. Each step is safe to repeat, so a run after one that
 failed half way ends where a first run would, with no record kept of
 which step failed. The service manager and the daemon are asked again
-after the sign-in, which a person can make take minutes, and once more
-before the last line; "started by hand" is said only of a daemon whose
-process the service manager says is not its own.
+after the sign-in, which a person can make take minutes, once more
+before the last line, and after a step that failed; "started by hand" is
+said only of a daemon whose process the service manager says is not its
+own.
+
+**Yes, no, or could not be asked.** Each of those answers is one of
+three, and the third is never read as either of the others. systemd that
+can't be reached (`su` from another account has no session of yours to
+reach it through), and launchd whose `print-disabled` gives no answer,
+or has no login session to answer for, leave "starts at each login"
+unknown: `connect` then says that the computer is connected and that this
+could not be checked, with why, and ends 1. It does not say "started by
+hand", which is the service manager's word too. With nobody logged in at
+a Mac's screen it says that the entry is written, and promises a start at
+the next login there only where launchd said it does not keep the job
+off. A keychain that can't be read is the same for the sign-in: whether
+one is kept is not known, and "not signed in" is said only where the
+keychain said so and none was made.
+
+**Which sign-in.** A daemon's state is kept for the address it connects
+to, and one address can be signed in to through more than one set of
+pages (`--platform-oauth-url`). So the daemon also says which sign-in it
+uses (`signs_in_as`, `local_state.name_of_a_sign_in`). A connected
+computer's keychain is left unread only where that is the sign-in this
+run's entry would use; for another, or for a daemon of an earlier version
+that says none, the keychain is asked, since the entry uses this run's
+sign-in at the next login.
 
 It loads the LaunchAgent in the login session (`gui/<uid>`) by name, and
 not with `launchctl load`, which over SSH loads it in the account's
@@ -238,9 +262,13 @@ An earlier version's LaunchAgent (`install.FORMER_LAUNCHD_LABEL`) would
 start a second daemon for the same computer at each login. `install`
 takes it away when it writes the entry; `connect` also looks for it at
 every start, and does not load its own job where the earlier one could
-not be unloaded or its file not removed. With nobody logged in at the
-Mac's screen and the earlier version running (loaded over SSH), it
-writes nothing and leaves that one running.
+not be unloaded or its file not removed. Where the file can't be
+removed, the entry `install` wrote first is put back as it was (gone, or
+with what it held): left beside the other, both would be loaded at the
+next login. With nobody logged in at the Mac's screen and the earlier
+version running (loaded over SSH), it writes nothing and leaves that one
+running; it does the same where launchd gives no answer for the login
+session, and unloads nothing on no answer.
 
 What the daemon's state file held before this run's start is not taken
 for this start's word: a last word from an earlier run (it had no sign-in
@@ -257,10 +285,27 @@ session those have
 the `pid` line and the `print-disabled` list as `connect` parses them, a
 job turned off while it is loaded, one loaded in the background session,
 an earlier label's job and entry, and unload, turn on and load each time.
-Both use a throwaway service of the test's own. Not run anywhere yet: the
-whole command on a Mac (a real keychain, a real sign-in, a real LaunchAgent
-of AutoGPT's), a Mac nobody is logged in at with an agent loaded over SSH,
+Both use a throwaway service of the test's own. The whole command has
+run on a real Linux desktop (Debian 13, systemd 257, GNOME Keyring 48):
+a first run, a second, a restart, a logout, over SSH, from `su`, in a
+container, and with lingering on. Not run anywhere yet: the whole command
+on a Mac (a real keychain, a real sign-in, a real LaunchAgent of
+AutoGPT's), a Mac nobody is logged in at with an agent loaded over SSH
+(among it, what `launchctl print-disabled gui/<uid>` answers with no such
+session: the code takes any answer but a list for "could not be asked"),
 and macOS versions other than the runners'.
+
+**A locked keychain under systemd.** With lingering on and nobody at the
+desktop after a restart, the service can't read its sign-in: the daemon
+ends 75 and systemd starts it again every 5 seconds (`RestartSec=5`),
+with one line in `shim.err.log` each time, until a login at the desktop
+unlocks the keychain, and it then connects within seconds. `loginctl
+enable-linger` therefore keeps AutoGPT running after a logout and does
+not start it without a login after a restart, and the lines that name it
+say so. The restarts themselves are left as they are for now: waiting
+inside the program for the keychain is the change that would end them
+(a longer `RestartSec` would only trade them for a slower connect after
+the login, and launchd has no equal).
 
 #### The Windows task's account
 

@@ -20,6 +20,7 @@ what it was started with, and ends as the test says.
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import subprocess
@@ -759,6 +760,65 @@ def test_an_update_no_build_connects_says_that_what_runs_goes_on_with_the_versio
     assert run.stderr.endswith(_STILL_THE_VERSION_IT_HAD)
     assert _STILL_THE_VERSION_IT_HAD not in run.stdout
     assert "If the executor is running" not in run.stdout + run.stderr
+
+
+@posix
+def test_an_update_whose_connect_is_refused_before_anything_starts_says_what_runs_goes_on(
+    computer: Computer,
+) -> None:
+    """The build ends 78 for a setting it can't go by (an address it
+    refuses, say), and has by then signed nothing in and started nothing:
+    an AutoGPT that was running runs on, as the version it had. The
+    script's lines said a newer version was installed, and no more."""
+    first = _archive(computer.folder / "first", "first", program=_HAS_CONNECT)
+    computer.installed(first)
+    second = _archive(computer.folder / "second", "second", program=_HAS_CONNECT)
+
+    run = computer.install(
+        "connect", AUTOGPT_SHIM_INSTALL_ARCHIVE=str(second), STAND_IN_CONNECT_STATUS="78"
+    )
+
+    assert run.returncode == 78
+    assert _starts(computer)[-1] == ["connect"]
+    assert run.stderr == _STILL_THE_VERSION_IT_HAD
+    assert _STILL_THE_VERSION_IT_HAD not in run.stdout
+
+
+@posix
+@pytest.mark.parametrize(
+    ("update", "status"), [(True, 1), (True, 130), (False, 78)], ids=["1", "130", "first, 78"]
+)
+def test_any_other_end_of_connect_says_nothing_of_a_version_that_goes_on(
+    computer: Computer, update: bool, status: int
+) -> None:
+    """With 1 the build may have started AutoGPT again, as the version
+    that was installed, before it ended: the script can't know, and the
+    build's own lines say how the computer is left. And a first install
+    has no version that runs on."""
+    if update:
+        computer.installed(_archive(computer.folder / "first", "first", program=_HAS_CONNECT))
+    second = _archive(computer.folder / "second", "second", program=_HAS_CONNECT)
+
+    run = computer.install(
+        "connect", AUTOGPT_SHIM_INSTALL_ARCHIVE=str(second), STAND_IN_CONNECT_STATUS=str(status)
+    )
+
+    assert run.returncode == status
+    assert "goes on with the version it had" not in run.stdout + run.stderr
+
+
+def test_the_program_ends_78_only_before_it_signs_anything_in_or_starts_anything() -> None:
+    """What the script goes by when it says, after 78, that an AutoGPT
+    that was running runs on: 78 is the program's status for a setting it
+    can't go by, and every place it ends with it comes before the run is
+    made that reaches the keychain, the browser or the service manager."""
+    source = inspect.getsource(connect)
+    run_is_made = source.index("    connect = Connect(\n")
+    ends = [found.start() for found in re.finditer(r"\breturn SETTING\b", source)]
+    assert ends and all(end < run_is_made for end in ends), ends
+    assert "SETTING" not in inspect.getsource(connect.Connect)
+    assert connect.SETTING == 78
+    assert '    if [ "$status" = 78 ]; then\n' in _text(INSTALL_SH)
 
 
 @posix
