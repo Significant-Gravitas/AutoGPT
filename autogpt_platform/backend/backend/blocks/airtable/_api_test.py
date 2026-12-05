@@ -388,3 +388,94 @@ async def test_record_endpoints_url_encode_table_name(table_name: str):
             mock_requests.delete.call_args.args[0]
             == f"{base_url}?records[]={record_id}"
         )
+
+
+@pytest.mark.asyncio
+async def test_list_webhook_payloads_does_not_log_record_values(
+    caplog: pytest.LogCaptureFixture,
+):
+    credentials = APIKeyCredentials(
+        provider="airtable",
+        api_key=SecretStr("patTestKey"),
+    )
+    sensitive_payload = {
+        "payloads": [
+            {
+                "timestamp": "2026-12-04T00:00:00.000Z",
+                "baseTransactionNumber": 1,
+                "actionMetadata": {"source": "client", "sourceMetadata": {}},
+                "payloadFormat": "v0",
+                "changedTablesById": {
+                    "tblCustomers": {
+                        "changedRecordsById": {
+                            "rec0001": {
+                                "current": {
+                                    "cellValuesByFieldId": {
+                                        "fldName": "Alice Example",
+                                        "fldSSN": "123-45-6789",
+                                        "fldCard": "4111-1111-1111-1111",
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        ],
+        "cursor": 2,
+        "mightHaveMore": False,
+        "payloadFormat": "v0",
+    }
+
+    mock_response = MagicMock()
+    mock_response.json.return_value = sensitive_payload
+    mock_requests = MagicMock()
+    mock_requests.get = AsyncMock(return_value=mock_response)
+
+    with (
+        caplog.at_level("INFO", logger="backend.blocks.airtable._api"),
+        patch("backend.blocks.airtable._api.Requests", return_value=mock_requests),
+    ):
+        result = await list_webhook_payloads(credentials, "appBase1", "achWebhook1")
+
+    assert len(result.payloads) == 1
+    assert result.cursor == 2
+    log_text = "\n".join(caplog.messages)
+    assert "123-45-6789" not in log_text
+    assert "4111-1111-1111-1111" not in log_text
+    assert "Alice Example" not in log_text
+    assert "payload_count=1" in log_text
+
+
+@pytest.mark.asyncio
+async def test_list_webhook_payloads_validation_error_omits_response_body(
+    caplog: pytest.LogCaptureFixture,
+):
+    credentials = APIKeyCredentials(
+        provider="airtable",
+        api_key=SecretStr("patTestKey"),
+    )
+    invalid_sensitive_payload = {
+        "payloads": "not-a-list-secret-ssn-123-45-6789",
+        "cursor": "bad-cursor-Alice-Example",
+    }
+
+    mock_response = MagicMock()
+    mock_response.json.return_value = invalid_sensitive_payload
+    mock_requests = MagicMock()
+    mock_requests.get = AsyncMock(return_value=mock_response)
+
+    with (
+        caplog.at_level("INFO", logger="backend.blocks.airtable._api"),
+        patch("backend.blocks.airtable._api.Requests", return_value=mock_requests),
+        pytest.raises(ValueError) as exc_info,
+    ):
+        await list_webhook_payloads(credentials, "appBase1", "achWebhook1")
+
+    error_text = str(exc_info.value)
+    assert "achWebhook1" in error_text
+    assert "123-45-6789" not in error_text
+    assert "Alice-Example" not in error_text
+    log_text = "\n".join(caplog.messages)
+    assert "123-45-6789" not in log_text
+    assert "Alice-Example" not in log_text
