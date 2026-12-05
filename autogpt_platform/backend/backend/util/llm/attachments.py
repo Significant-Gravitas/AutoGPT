@@ -386,6 +386,10 @@ def _too_many_pixels(name: str) -> str:
 def _shrink(image: Image.Image, name: str) -> tuple[bytes, str]:
     """The first frame, scaled to fit ``MAX_IMAGE_SIDE`` in place: PNG when
     it has transparency and fits, JPEG otherwise."""
+    if image.mode.startswith("I"):
+        # 16- and 32-bit samples: converting clips them at 255, so scale the
+        # 16-bit range into 8 bits first (a 16-bit PNG opens as "I;16"/"I").
+        image = image.convert("I").point(lambda v: v * (1 / 256)).convert("L")
     image.thumbnail((MAX_IMAGE_SIDE, MAX_IMAGE_SIDE), Image.Resampling.LANCZOS)
     # Turned after shrinking, so only the small copy is ever rotated.
     ImageOps.exif_transpose(image, in_place=True)

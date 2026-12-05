@@ -499,3 +499,17 @@ def test_a_pillow_conversion_error_is_the_unsupported_file_message(
 
     with pytest.raises(ValueError, match="Send PNG, JPEG, GIF or WebP"):
         to_attachment(image_bytes((3000, 10)), "odd.png")
+
+
+def test_a_16_bit_png_keeps_its_contrast():
+    row = (1000).to_bytes(2, "little") * 50 + (40000).to_bytes(2, "little") * 50
+    image = Image.frombytes("I;16", (100, 100), row * 100)
+    out = io.BytesIO()
+    image.save(out, format="PNG")
+
+    attachment = to_attachment(out.getvalue(), "scan.png")
+
+    sent = decoded(attachment).convert("L")
+    dark, light = sent.getpixel((10, 50)), sent.getpixel((90, 50))
+    assert isinstance(dark, int) and isinstance(light, int)
+    assert dark < 20 and light > 140
