@@ -2,8 +2,19 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from . import publish_test, revocation
-from .publish_test import EXPERT, KIND, NAME, USER, _seed
+from . import publish, publish_test, revocation
+from .contract import register_source_adapter
+from .publish_test import (
+    BODY_V1,
+    BODY_V2,
+    EXPERT,
+    KIND,
+    NAME,
+    USER,
+    _Adapter,
+    _content,
+    _seed,
+)
 
 workspace = publish_test.workspace
 
@@ -86,3 +97,101 @@ async def test_retry_after_repair_exception_recovers_without_overriding_owner_pa
     after = await fake_store.get_head(USER, EXPERT, NAME)
     assert after.current_version_id == restored.id
     assert (await fake_store.get_version(USER, restored.id)).state == "ready"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_eligible_base", [True, False])
+async def test_revocation_skips_ineligible_fallback_and_restores_or_pauses(
+    fake_store, workspace, with_eligible_base
+):
+    """When the newest ready fallback depends on an unavailable source,
+    revocation either restores an older eligible version or pauses the skill."""
+    from backend.data.skill_publication import VersionDraft
+
+    register_source_adapter(_Adapter(fake_store))
+    source_e = await fake_store.upsert_source_revision(
+        USER,
+        expert_id=EXPERT,
+        source_kind=KIND,
+        source_id="source-e",
+        revision="1",
+        evidence_refs=[],
+        outcome_signals=[],
+    )
+    source_a = await fake_store.upsert_source_revision(
+        USER,
+        expert_id=EXPERT,
+        source_kind=KIND,
+        source_id="source-a",
+        revision="1",
+        evidence_refs=[],
+        outcome_signals=[],
+    )
+    dep_e = publish.SourceSnapshot(
+        source_id=source_e.id,
+        source_kind=source_e.source_kind,
+        source_ref=source_e.source_id,
+        revision=source_e.revision,
+        epoch=source_e.epoch,
+    ).as_dependency()
+    dep_a = publish.SourceSnapshot(
+        source_id=source_a.id,
+        source_kind=source_a.source_kind,
+        source_ref=source_a.source_id,
+        revision=source_a.revision,
+        epoch=source_a.epoch,
+    ).as_dependency()
+
+    specs = (
+        [
+            (BODY_V1, "edited", []),
+            (BODY_V2, "saved_overnight", [dep_e]),
+            (BODY_V2, "saved_overnight", [dep_a]),
+        ]
+        if with_eligible_base
+        else [
+            (BODY_V1, "saved_overnight", [dep_e]),
+            (BODY_V2, "saved_overnight", [dep_a]),
+        ]
+    )
+    versions = []
+    for body, origin, sources in specs:
+        head = await fake_store.ensure_head(USER, EXPERT, NAME)
+        committed = await fake_store.commit_version_safe(
+            USER,
+            head=head,
+            expected_current_version=head.current_version,
+            draft=VersionDraft(
+                content=_content(body),
+                description="Import a CSV",
+                triggers=["csv"],
+                origin=origin,
+                base_version_id=head.current_version_id,
+                sources=sources,
+            ),
+        )
+        await fake_store.complete_publication(
+            USER, version_id=committed.version.id, review_id=None
+        )
+        versions.append(committed.version)
+
+    # Source E becomes inaccessible without invalidating V_E.
+    fake_store.sources.pop(source_e.id)
+    excluded_a = await fake_store.set_source_eligibility(
+        USER, source_a.id, "excluded", excluded_by_user_id=USER
+    )
+    affected = await revocation.invalidate_versions_for_source(
+        USER, excluded_a, "source excluded"
+    )
+    assert versions[-1].id in affected
+
+    head = await fake_store.get_head(USER, EXPERT, NAME)
+    assert head is not None
+    if with_eligible_base:
+        restored = await fake_store.get_version(USER, head.current_version_id)
+        assert restored is not None
+        assert restored.state == "ready"
+        assert restored.restored_from_version_id == versions[0].id
+        assert head.use_paused_at is None
+    else:
+        assert head.use_paused_at is not None

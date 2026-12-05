@@ -52,3 +52,15 @@ async def latest_independent_version_id(user_id: str, head_id: str) -> str | Non
         head_id,
     )
     return str(rows[0]["id"]) if rows else None
+
+
+async def list_independent_version_ids(user_id: str, head_id: str) -> list[str]:
+    rows = await query_raw_with_schema(
+        """SELECT "id" FROM {schema_prefix}"SkillVersion"
+        WHERE "userId" = $1 AND "headId" = $2 AND "state" = 'ready'
+              AND "content" <> ''
+        ORDER BY "version" DESC""",
+        user_id,
+        head_id,
+    )
+    return [str(row["id"]) for row in rows]

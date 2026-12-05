@@ -28,22 +28,39 @@ async def invalidate_versions_for_source(
         replaced = head.current_version_id if head is not None else None
         if head is None or replaced is None or replaced not in affected_ids:
             continue
-        fallback = await versions.latest_independent_version_id(user_id, head.id)
-        if fallback is None:
+        first_fallback = await versions.latest_independent_version_id(user_id, head.id)
+        candidate_ids = [first_fallback] if first_fallback is not None else []
+        loaded_all = False
+        restored = False
+        conflict = False
+        idx = 0
+        while idx < len(candidate_ids):
+            candidate_id = candidate_ids[idx]
+            idx += 1
+            outcome = await restore_version(
+                user_id=user_id,
+                expert_id=expert_id,
+                skill_name=skill_name,
+                version_id=candidate_id,
+                actor_user_id=user_id,
+                reason="Restored after a source became unavailable",
+                suppress_behavior=False,
+                replacing_version_id=replaced,
+            )
+            if outcome.status == "applied":
+                restored = True
+                break
+            if outcome.status == "conflict":
+                conflict = True
+                break
+            if outcome.status == "stale_eligibility" and not loaded_all:
+                loaded_all = True
+                more_ids = await versions.list_independent_version_ids(user_id, head.id)
+                candidate_ids.extend(vid for vid in more_ids if vid != first_fallback)
+
+        if not restored and not conflict:
             # Conditional: a deletion (or a newer version) landing since the
             # head was read must not inherit this pause.
             await versions.pause_use_if_current(user_id, head.id, replaced)
-            await invalidate_skills_index_cache(user_id, expert_id)
-            continue
-        await restore_version(
-            user_id=user_id,
-            expert_id=expert_id,
-            skill_name=skill_name,
-            version_id=fallback,
-            actor_user_id=user_id,
-            reason="Restored after a source became unavailable",
-            suppress_behavior=False,
-            replacing_version_id=replaced,
-        )
         await invalidate_skills_index_cache(user_id, expert_id)
     return [v.id for v in affected]
