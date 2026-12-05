@@ -71,6 +71,7 @@ export function CreateAPIKeyForm({ form, onSubmit, isPending }: Props) {
             <FormControl>
               <PermissionsCheckboxGroup
                 label="Permissions"
+                description="A key can only do what your own account is allowed to do in this organization. Ticking a permission never adds access you don’t already have."
                 idPrefix="api-key"
                 groups={PERMISSION_GROUPS}
                 value={field.value}
