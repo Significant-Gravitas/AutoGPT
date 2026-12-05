@@ -1,6 +1,11 @@
 """The "Your team" row: one state per member, counted from the same cards
 Home shows. Pure: no database, no clock."""
 
+import pytest
+
+from backend.copilot.tasks.words import QUESTION, approvals_line, fallback_standing
+from backend.data.expert_task_models import ExpertTaskStep
+
 from .feed_fixtures import NOW, S, chat_row, compose, task_row
 
 
@@ -54,10 +59,33 @@ def test_a_working_task_with_no_words_gives_its_member_no_line():
     assert max_row.state == "working" and max_row.line is None
 
 
-def test_a_task_working_because_its_chat_runs_gives_its_member_a_line():
-    """A task waiting on the person whose chat runs a turn reads as working."""
-    task = task_row("q", S.NEEDS_YOU, standing="Writing the follow-ups")
+@pytest.mark.parametrize(
+    "status, waiting_on",
+    [(S.NEEDS_YOU, QUESTION), (S.NEEDS_YOU, approvals_line(10)), (S.STUCK, None)],
+    ids=["question", "approvals", "stuck"],
+)
+def test_a_task_working_only_because_its_chat_runs_says_its_step(status, waiting_on):
+    """Right after the person answers, the task's chat runs while its record
+    still waits on them: the row says the step in progress, never the
+    keeper's "Waiting on you" line, which no card is behind any more."""
+    steps = [
+        ExpertTaskStep(name="Wrote the draft", state="done"),
+        ExpertTaskStep(name="Schedule it for Thursday", state="todo"),
+    ]
+    standing = fallback_standing(steps, status, waiting_on)
+    task = task_row("q", status, steps=steps, standing=standing, waiting_on=waiting_on)
     feed = compose([task], chats={"chat-q": chat_row("chat-q", "running")})
     [max_row] = [row for row in feed.team if row.expert and row.expert.id == "max"]
 
-    assert max_row.line == "Writing the follow-ups"
+    assert feed.cards == []
+    assert max_row.state == "working"
+    assert max_row.line == "Schedule it for Thursday"
+
+
+def test_a_task_working_only_because_its_chat_runs_with_no_steps_has_no_line():
+    standing = fallback_standing([], S.NEEDS_YOU, QUESTION)
+    task = task_row("q", S.NEEDS_YOU, standing=standing, waiting_on=QUESTION)
+    feed = compose([task], chats={"chat-q": chat_row("chat-q", "running")})
+    [max_row] = [row for row in feed.team if row.expert and row.expert.id == "max"]
+
+    assert max_row.state == "working" and max_row.line is None
