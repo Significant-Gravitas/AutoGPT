@@ -1375,3 +1375,33 @@ class TestFileParts:
         ]
 
         assert estimate_file_tokens(messages) == 4096
+
+    @pytest.mark.asyncio
+    async def test_a_retry_keeps_the_question_with_its_files(self):
+        """On a retry the question and its files sit mid-conversation; with
+        keep_file_messages, compaction deletes the failed reply and leaves
+        the question, even when the request still doesn't fit."""
+        question = {
+            "role": "user",
+            "content": [{"type": "text", "text": "What is it?"}, self.IMAGE],
+        }
+        messages = [
+            {"role": "system", "content": "Answer in JSON."},
+            question,
+            {"role": "assistant", "content": "word " * 3000},
+            {"role": "user", "content": "That was not JSON. Try again."},
+        ]
+
+        dropped = await compress_context(
+            messages, target_tokens=4100, client=None, reserve=0
+        )
+        kept = await compress_context(
+            messages,
+            target_tokens=4100,
+            client=None,
+            reserve=0,
+            keep_file_messages=True,
+        )
+
+        assert question not in dropped.messages
+        assert question in kept.messages

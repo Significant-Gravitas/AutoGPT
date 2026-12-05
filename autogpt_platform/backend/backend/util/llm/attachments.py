@@ -62,6 +62,9 @@ logger = logging.getLogger(__name__)
 # Only these formats' parsers ever see a file's bytes (Pillow's JPEG parser
 # opens an MPO itself).
 _PIL_FORMATS = ["PNG", "JPEG", "GIF", "WEBP"]
+# Colour modes every provider takes as they are. Others (CMYK, 16-bit and
+# the rest) are converted to RGB first.
+_PASS_THROUGH_MODES = frozenset({"RGB", "RGBA", "L", "LA", "P", "1"})
 _PDF_MAGIC = b"%PDF-"
 _EXIF_ORIENTATION = 0x0112
 _JPEG_QUALITY = 85
@@ -72,6 +75,10 @@ UNSUPPORTED_FILE_MESSAGE = (
 )
 
 AttachmentKind = Literal["image", "pdf"]
+
+
+class FileRejected(ValueError):
+    """A file refused with a message for the user."""
 
 
 class LLMAttachment(BaseModel):
@@ -330,7 +337,7 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
         with Image.open(io.BytesIO(raw), formats=_PIL_FORMATS) as image:
             mime_type = _IMAGE_FORMATS.get(image.format or "")
             if mime_type is None:
-                raise ValueError(UNSUPPORTED_FILE_MESSAGE.format(name=name))
+                raise FileRejected(UNSUPPORTED_FILE_MESSAGE.format(name=name))
             animated = bool(getattr(image, "is_animated", False))
             # A photo turned by its EXIF tag is turned in its pixels instead:
             # not every provider reads the tag.
@@ -339,6 +346,7 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
                 not animated
                 and not turned
                 and image.format != "MPO"
+                and image.mode in _PASS_THROUGH_MODES
                 and max(image.size) <= MAX_IMAGE_SIDE
                 and len(raw) <= MAX_IMAGE_BYTES
             ):
@@ -355,14 +363,17 @@ def _prepare_image(raw: bytes, name: str) -> tuple[bytes, str]:
                 (math.ceil(image.width * scale), math.ceil(image.height * scale)),
             )
             if image.width * image.height > MAX_DECODE_PIXELS:
-                raise ValueError(_too_many_pixels(name))
+                raise FileRejected(_too_many_pixels(name))
             image.seek(0)
             image.load()
             return _shrink(image, name)
+    except FileRejected:
+        raise
     except Image.DecompressionBombError as e:
-        raise ValueError(_too_many_pixels(name)) from e
-    except (UnidentifiedImageError, OSError, SyntaxError, EOFError) as e:
-        raise ValueError(UNSUPPORTED_FILE_MESSAGE.format(name=name)) from e
+        raise FileRejected(_too_many_pixels(name)) from e
+    # Pillow raises ValueError for modes and data it can't convert.
+    except (UnidentifiedImageError, OSError, SyntaxError, EOFError, ValueError) as e:
+        raise FileRejected(UNSUPPORTED_FILE_MESSAGE.format(name=name)) from e
 
 
 def _too_many_pixels(name: str) -> str:
@@ -393,7 +404,7 @@ def _shrink(image: Image.Image, name: str) -> tuple[bytes, str]:
     jpeg = io.BytesIO()
     frame.save(jpeg, format="JPEG", quality=_JPEG_QUALITY, optimize=True)
     if jpeg.tell() > MAX_IMAGE_BYTES:
-        raise ValueError(
+        raise FileRejected(
             f"{name} is too large to send, even scaled down to "
             f"{MAX_IMAGE_SIDE} pixels a side."
         )

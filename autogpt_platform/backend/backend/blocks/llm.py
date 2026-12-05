@@ -578,6 +578,7 @@ async def _llm_call(
             # target down, and the last-resort trim only by what is over.
             start_cap=target,
             trim_to_fit=True,
+            keep_file_messages=True,
         )
         if result.error:
             logger.warning(

@@ -919,6 +919,7 @@ async def compress_context(
     floor_cap: int = 128,
     hard_limit_tokens: int | None = None,
     trim_to_fit: bool = False,
+    keep_file_messages: bool = False,
 ) -> CompressResult:
     """
     Unified context compression that combines summarization and truncation strategies.
@@ -958,6 +959,10 @@ async def compress_context(
                     messages down from ``start_cap``, cut the larger one by
                     just what is over the budget, so a single long prompt
                     keeps as much as fits.
+    keep_file_messages  Never delete a message that carries images or PDFs.
+                    The LLM blocks send the question and its files in one
+                    message; on a retry it sits mid-conversation, and
+                    deleting it would send the retry without them.
 
     Returns
     -------
@@ -1134,6 +1139,7 @@ async def compress_context(
                 msg is not None
                 and not _is_tool_message(msg)
                 and not _is_objective_message(msg)
+                and not (keep_file_messages and _has_file_parts(msg))
             ):
                 deletable.append(i)
         if not deletable:

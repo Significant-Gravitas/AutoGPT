@@ -42,7 +42,7 @@ def image_bytes(
     size: tuple[int, int], fmt: str = "PNG", mode: str = "RGB", **save: object
 ) -> bytes:
     out = io.BytesIO()
-    Image.new(mode, size, "red" if mode == "RGB" else (255, 0, 0, 128)).save(
+    Image.new(mode, size, "red" if mode in ("RGB", "CMYK") else (255, 0, 0, 128)).save(
         out, format=fmt, **save
     )
     return out.getvalue()
@@ -480,3 +480,22 @@ def test_images_for_a_pdf_only_model_are_refused():
 def test_an_image_format_outside_the_list_is_never_parsed():
     with pytest.raises(ValueError, match="Send PNG, JPEG, GIF or WebP"):
         to_attachment(image_bytes((10, 10), "TIFF"), "scan.tiff")
+
+
+def test_a_small_cmyk_jpeg_is_sent_as_rgb():
+    attachment = to_attachment(image_bytes((40, 40), "JPEG", mode="CMYK"), "print.jpg")
+
+    assert decoded(attachment).mode == "RGB"
+    assert attachment.mime_type == "image/jpeg"
+
+
+def test_a_pillow_conversion_error_is_the_unsupported_file_message(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    def fails(*_: object, **__: object) -> tuple[bytes, str]:
+        raise ValueError("conversion from La to L not supported")
+
+    monkeypatch.setattr(attachments, "_shrink", fails)
+
+    with pytest.raises(ValueError, match="Send PNG, JPEG, GIF or WebP"):
+        to_attachment(image_bytes((3000, 10)), "odd.png")
