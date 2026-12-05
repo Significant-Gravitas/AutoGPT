@@ -2954,10 +2954,10 @@ def test_revoke_names_connect_with_the_config_file_it_was_given(
 ) -> None:
     said, _err = _revoked(tmp_path, monkeypatch, capsys, config="")
 
-    assert said == (
-        f"Tokens revoked. Run `autogpt-shim --config {tmp_path / 'config.toml'} connect` to "
-        "sign in and connect again."
-    )
+    # Typed as a shell takes it: a path with a backslash in it (a Windows
+    # runner's temporary folder) is in quotes.
+    typed = shlex.join(["autogpt-shim", "--config", str(tmp_path / "config.toml"), "connect"])
+    assert said == f"Tokens revoked. Run `{typed}` to sign in and connect again."
 
 
 def test_revoke_for_the_hosted_autogpt_names_the_short_command(
