@@ -461,7 +461,14 @@ async def main():
                 (p for p in profiles if p.userId == graph.userId), None
             )
 
-            org_id, team_id = pick_tenancy(user.id)
+            # An entry its user created must sit where the workflow does; the
+            # database refuses any other tenancy for it.
+            created_by_user = graph.userId == user.id
+            org_id, team_id = (
+                (graph.organizationId, graph.teamId)
+                if created_by_user
+                else pick_tenancy(user.id)
+            )
             library_agent = await db.libraryagent.create(
                 data={
                     "userId": user.id,
@@ -471,7 +478,7 @@ async def main():
                     "imageUrl": None,
                     "useGraphIsActiveVersion": random.choice([True, False]),
                     "isFavorite": random.choice([True, False]),
-                    "isCreatedByUser": random.choice([True, False]),
+                    "isCreatedByUser": created_by_user,
                     "isArchived": random.choice([True, False]),
                     "isDeleted": random.choice([True, False]),
                     "organizationId": org_id,
@@ -637,12 +644,14 @@ async def main():
     store_listings = []
     print("Inserting store listings")
     for graph in agent_graphs:
-        user = random.choice(users)
         slug = faker.slug()
+        # A listing is its workflow owner's, in the workflow's organization:
+        # the database refuses a version whose tenancy differs from either.
         listing = await db.storelisting.create(
             data={
                 "agentGraphId": graph.id,
-                "owningUserId": user.id,
+                "owningUserId": graph.userId,
+                "owningOrgId": graph.organizationId,
                 "hasApprovedVersion": random.choice([True, False]),
                 "slug": slug,
             }
@@ -667,6 +676,8 @@ async def main():
                 "isFeatured": random.choice([True, False]),
                 "isAvailable": True,
                 "storeListingId": listing.id,
+                "organizationId": graph.organizationId,
+                "teamId": graph.teamId,
                 "submissionStatus": random.choice(
                     [
                         prisma.enums.SubmissionStatus.PENDING,
