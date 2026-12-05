@@ -18,6 +18,19 @@
 # ~/.local/bin/autogpt-shim is a link to the one in use. Run the command
 # again to update.
 #
+# With `connect` after it, the command goes on from the install and connects
+# the computer: the build signs it in, sets AutoGPT to start at login and
+# starts it (`autogpt-shim connect`). The setup card gives the command so,
+# and for an AutoGPT that is not the hosted one with its two addresses:
+#
+#     curl ... | sh -s -- connect
+#     curl ... | sh -s -- connect --platform-url '<backend>' --platform-oauth-url '<address>/auth'
+#
+# The addresses reach the build as arguments of its own, and it is the build
+# that says whether each is one it can use. A build from before `connect` is
+# installed all the same, and the script then prints the commands that build
+# has for the rest and ends with status 1.
+#
 # AUTOGPT_SHIM_INSTALL_RELEASE installs the download of another release than
 # the newest: that release's tag, as in autogpt-platform-beta-v0.12.2.
 #
@@ -71,10 +84,71 @@ cleanup() {
     fi
 }
 
+take_address() {
+    # $1 is the option and $2 the address it was given. Whether the address
+    # is one AutoGPT can be reached at is for the build to say, which knows
+    # (`autogpt-shim connect`). What is refused here, before anything is
+    # downloaded, is what no address holds, and what must not reach a
+    # terminal when this script prints a command with the address in it.
+    case "$2" in
+        '' | *[[:space:][:cntrl:]]* | *\\*)
+            fail "$1 was given what is no address: it is empty, or has a space, a control character or a backslash in it. Run the command again as AutoGPT shows it."
+            ;;
+    esac
+    case "$1" in
+        --platform-url)
+            if [ -n "$platform_url" ]; then
+                fail "$1 is there twice. Run the command again as AutoGPT shows it."
+            fi
+            platform_url=$2
+            ;;
+        *)
+            if [ -n "$oauth_url" ]; then
+                fail "$1 is there twice. Run the command again as AutoGPT shows it."
+            fi
+            oauth_url=$2
+            ;;
+    esac
+}
+
 read_options() {
-    for option in "$@"; do
-        fail "\"$option\" is not an option of this installer, which has none. Run the command again without it."
+    # What follows `sh -s --`. Nothing: install, and no more. `connect`: go
+    # on and connect the computer, to the AutoGPT at the two addresses
+    # where they are given, else to the hosted one.
+    connect=no
+    platform_url=''
+    oauth_url=''
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            connect)
+                connect=yes
+                ;;
+            --platform-url | --platform-oauth-url)
+                if [ $# -lt 2 ]; then
+                    fail "$1 has no address after it. Run the command again as AutoGPT shows it."
+                fi
+                take_address "$1" "$2"
+                shift
+                ;;
+            --platform-url=* | --platform-oauth-url=*)
+                take_address "${1%%=*}" "${1#*=}"
+                ;;
+            *)
+                fail "\"$1\" is not an option of this installer. It takes \"connect\", and with it --platform-url and --platform-oauth-url, each with an address. Run the command again as AutoGPT shows it."
+                ;;
+        esac
+        shift
     done
+    if [ "$connect" = no ] && [ -n "$platform_url$oauth_url" ]; then
+        fail "--platform-url and --platform-oauth-url go with \"connect\", which is not there. Run the command again as AutoGPT shows it."
+    fi
+    # What the lines of a run that goes well call the download. With
+    # `connect` a person reads them who was shown one command, and no name
+    # for a part of AutoGPT.
+    product='the Local PC executor'
+    if [ "$connect" = yes ]; then
+        product=AutoGPT
+    fi
 }
 
 unsupported() {
@@ -377,7 +451,7 @@ fetch_build() {
         say "Installing the build in $local_archive..."
     else
         packed=$work/$archive
-        say "Downloading the Local PC executor for this computer ($target)..."
+        say "Downloading $product for this computer ($target)..."
         fetch "$archive"
         actual=$(sha256_of "$packed") || exit 1
         if [ "$actual" != "$sha" ]; then
@@ -579,11 +653,15 @@ report() {
             say "AUTOGPT_SHIM_INSTALL_RELEASE is set as well ($release) and was not used: AUTOGPT_SHIM_INSTALL_ARCHIVE names the build to install."
         fi
     fi
+    found=$(command -v autogpt-shim 2>/dev/null || true)
+    if [ "$connect" = yes ]; then
+        report_before_connecting
+        return
+    fi
     if [ "$had_install" = yes ] && { [ "$placed" = yes ] || [ "$moved" = yes ]; }; then
         say "If the executor is running, restart it to use this install."
     fi
     say ""
-    found=$(command -v autogpt-shim 2>/dev/null || true)
     if [ -z "$found" ]; then
         find_profile
         if [ -z "$profile" ]; then
@@ -613,6 +691,115 @@ report() {
     say "Next, go back to AutoGPT and run the sign-in command it shows."
 }
 
+report_before_connecting() {
+    # What `report` says after the install where the command goes on to
+    # connect the computer: there is no next step to send the person to,
+    # and no command for them to type, so only what they may want later.
+    if [ "$had_install" = yes ] && { [ "$placed" = yes ] || [ "$moved" = yes ]; }; then
+        say "If AutoGPT is already running on this computer, it goes on with the version it had until it next starts."
+    fi
+    if [ -z "$found" ]; then
+        find_profile
+        if [ -z "$profile" ]; then
+            say "To use the autogpt-shim command in a terminal later, add $bin_dir to your PATH in the profile of your shell (${their_shell:-SHELL is not set}), which this installer does not know. In sh, bash and zsh the line is:"
+            say "  $line"
+        elif ! add_to_profile; then
+            say "To use the autogpt-shim command in a terminal later, add this line to $profile, which could not be changed:"
+            say "  $line"
+        elif [ "$added" = yes ]; then
+            say "$bin_dir was added to your PATH in $profile, so that new terminals have the autogpt-shim command."
+        fi
+    elif [ "$(real_folder "$(dirname "$found")")" != "$(real_folder "$bin_dir")" ]; then
+        say "Another autogpt-shim comes first on your PATH: $found. Remove that one, or the autogpt-shim command will run it and not this install."
+    fi
+}
+
+quoted() {
+    # $1 as one word of a command a person may paste: as it is where every
+    # character of it is plain, else in single quotes, with a single quote
+    # of its own written as '\''.
+    case "$1" in
+        '' | *[!A-Za-z0-9@%+=:,./_-]*) ;;
+        *)
+            printf '%s' "$1"
+            return
+            ;;
+    esac
+    rest=$1
+    out=''
+    while :; do
+        case "$rest" in
+            *\'*)
+                out="$out${rest%%\'*}'\\''"
+                rest=${rest#*\'}
+                ;;
+            *) break ;;
+        esac
+    done
+    printf "'%s'" "$out$rest"
+}
+
+typed() {
+    # A command of the install as a person types it in this terminal: by
+    # its name where that name runs this install here, else by its path.
+    # $@ are its arguments.
+    typed_as=$(quoted "$link")
+    if [ -n "$found" ] && [ "$(real_folder "$(dirname "$found")")" = "$(real_folder "$bin_dir")" ]; then
+        typed_as=autogpt-shim
+    fi
+    for word in "$@"; do
+        typed_as="$typed_as $(quoted "$word")"
+    done
+    printf '%s\n' "$typed_as"
+}
+
+connect_this_computer() {
+    # The addresses, each as one argument of the build's own, whatever it
+    # holds: nothing of them is read as shell, here or there.
+    set --
+    if [ -n "$platform_url" ]; then
+        set -- "$@" "--platform-url=$platform_url"
+    fi
+    if [ -n "$oauth_url" ]; then
+        set -- "$@" "--platform-oauth-url=$oauth_url"
+    fi
+    # Whether the build has `connect`, asked before anything is signed in,
+    # written or started: a build takes a request for a command's help and
+    # does nothing else, and ends with 2 for a command it does not have.
+    known=0
+    "$link" connect --help </dev/null >/dev/null 2>&1 || known=$?
+    case "$known" in
+        0) ;;
+        2)
+            {
+                say ""
+                say "AutoGPT is installed on this computer, but it is not signed in and not started: the version that was installed ($said) is from before this one command could do that. Until a newer version is released, these commands do it."
+                say "Sign this computer in:"
+                say "  $(typed "$@" auth)"
+                say "Start AutoGPT, which stays connected for as long as this runs:"
+                say "  $(typed "$@" start)"
+                say "Or have it start at each login instead, with this and then the command it prints:"
+                say "  $(typed "$@" install)"
+            } >&2
+            exit 1
+            ;;
+        *)
+            {
+                say ""
+                say "AutoGPT is installed on this computer, but it is not signed in and not started: the version that was installed ($said) could not be asked to (\"autogpt-shim connect --help\" ended with status $known). Run the command again, and if it ends the same way, tell whoever runs your AutoGPT."
+            } >&2
+            exit 1
+            ;;
+    esac
+    # The download is done with, and the sign-in may wait for minutes.
+    cleanup
+    work=''
+    say ""
+    status=0
+    "$link" "$@" connect </dev/null || status=$?
+    exit "$status"
+}
+
 main() {
     read_options "$@"
     find_target
@@ -640,7 +827,7 @@ main() {
     note_builds
 
     if [ -z "$local_archive" ]; then
-        say "Looking for the Local PC executor in $where..."
+        say "Looking for $product in $where..."
         listed_sha256
     fi
     name_build
@@ -655,6 +842,9 @@ main() {
     fi
     point_command
     report
+    if [ "$connect" = yes ]; then
+        connect_this_computer
+    fi
 }
 
 main "$@"

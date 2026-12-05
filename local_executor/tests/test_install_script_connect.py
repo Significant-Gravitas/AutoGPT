@@ -1,0 +1,818 @@
+"""install.sh with `connect`: the setup card's one command for a Mac or a
+Linux computer.
+
+    curl ... | sh -s -- connect
+    curl ... | sh -s -- connect --platform-url '<backend>' --platform-oauth-url '<address>/auth'
+
+After the install, the script hands `connect` and the two addresses to the
+build it put in place (`autogpt-shim connect`, tests/test_connect.py),
+which signs the computer in, sets AutoGPT to start at login and starts it.
+
+The script and the build are of different ages: a deployment serves the
+script, and the build is the newest release's. So the script asks the
+build whether it has `connect` before anything is signed in or started,
+and for one from before it prints the commands that build has.
+
+As in tests/test_install_scripts.py, this runs the real script on a
+computer of stand-ins. The build here is a shell script that writes down
+what it was started with, and ends as the test says.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from autogpt_local_executor import cli, config, connect
+from tests.test_install_scripts import (
+    FAILED,
+    IN_THIS_TERMINAL,
+    INSTALL_SH,
+    PROFILE_LINE,
+    ROOT,
+    VERSION,
+    Computer,
+    _archive,
+    _refused,
+    _text,
+    posix,
+)
+
+# A build that has `connect`. Every start is written down, one a line, with
+# \037 after each argument. Asked for the command's help it says nothing
+# is done, as the real one; asked to connect, it keeps what it was given to
+# read, says a last line, and ends as STAND_IN_CONNECT_STATUS says.
+_HAS_CONNECT = r"""#!/bin/sh
+here=$(dirname "$0")
+if [ -n "${STAND_IN_LOG:-}" ]; then
+    echo "$here" >> "$STAND_IN_LOG.runs"
+    { printf '%s\037' "$@"; printf '\n'; } >> "$STAND_IN_LOG.shim"
+fi
+case "$*" in
+    --version)
+        echo "autogpt-shim VERSION (LABEL)"
+        exit 0
+        ;;
+    "connect --help")
+        echo "usage: autogpt-shim connect [-h]"
+        exit 0
+        ;;
+esac
+for last in "$@"; do :; done
+if [ "$last" = connect ]; then
+    cat > "$STAND_IN_LOG.read"
+    echo "This computer is connected to AutoGPT."
+    exit "${STAND_IN_CONNECT_STATUS:-0}"
+fi
+echo "the stand-in was started with something the script has no use for: $*" >&2
+exit 64
+"""
+
+# A build from before `connect`, which answers for a command it doesn't
+# have as the program's argument parser does (the release v0.12.2's among
+# them): its usage, an error that names the commands it has, and status 2.
+_BEFORE_CONNECT = r"""#!/bin/sh
+here=$(dirname "$0")
+if [ -n "${STAND_IN_LOG:-}" ]; then
+    echo "$here" >> "$STAND_IN_LOG.runs"
+    { printf '%s\037' "$@"; printf '\n'; } >> "$STAND_IN_LOG.shim"
+fi
+if [ "$*" = --version ]; then
+    echo "autogpt-shim VERSION (LABEL)"
+    exit 0
+fi
+for word in "$@"; do
+    if [ "$word" = connect ]; then
+        echo "usage: autogpt-shim [-h] [--version] {auth,start,status,install} ..." >&2
+        echo "autogpt-shim: error: argument command: invalid choice: 'connect' (choose from 'auth', 'start', 'status', 'install')" >&2
+        exit ${STAND_IN_ASKED_STATUS:-2}
+    fi
+done
+echo "the stand-in was started with something the script has no use for: $*" >&2
+exit 64
+"""
+
+BACKEND = "https://backend.example.com"
+SIGN_IN_PAGES = "https://app.example.com/auth"
+# What the script says where the install is in place and the rest is not.
+NOT_CONNECTED = "AutoGPT is installed on this computer, but it is not signed in and not started:"
+
+
+@pytest.fixture
+def computer(tmp_path: Path) -> Computer:
+    return Computer(tmp_path)
+
+
+def _starts(computer: Computer) -> list[list[str]]:
+    """What the build was started with, each time, after the two times the
+    script runs every build to ask what it is."""
+    log = Path(f"{computer.log}.shim")
+    if not log.exists():
+        return []
+    starts = [line.split("\x1f")[:-1] for line in log.read_text(encoding="utf-8").splitlines()]
+    return [start for start in starts if start != ["--version"]]
+
+
+def _connects(computer: Computer, **how: object) -> Path:
+    """Release a build that has `connect`, as the newest."""
+    archive = _archive(computer.folder / "dist", program=_HAS_CONNECT, **how)  # type: ignore[arg-type]
+    computer.released(archive)
+    return archive
+
+
+# ── The script hands on to the build ─────────────────────────────────────────
+
+
+@posix
+def test_connect_goes_on_from_the_install_to_the_build(computer: Computer) -> None:
+    archive = _connects(computer)
+
+    run = computer.install("connect")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    # Asked first whether it has the command, then handed it, with nothing
+    # else: the hosted AutoGPT is the build's own default.
+    assert _starts(computer) == [["connect", "--help"], ["connect"]]
+    # The install is as any other.
+    assert os.readlink(computer.link) == str(
+        computer.build(archive) / "autogpt-shim" / "autogpt-shim"
+    )
+    assert computer.working_folders() == []
+    # What a person reads: a download, what was installed and where, and
+    # then the build's own lines, the last of which says it is connected.
+    assert run.stdout == (
+        "Looking for AutoGPT in the newest AutoGPT release...\n"
+        "Downloading AutoGPT for this computer (linux-x86_64)...\n"
+        "\n"
+        f"Installed autogpt-shim {VERSION} (one):\n"
+        f"  {computer.link}\n"
+        f"{computer.commands} was added to your PATH in {computer.home}/.bashrc, so that new "
+        "terminals have the autogpt-shim command.\n"
+        "\n"
+        "This computer is connected to AutoGPT.\n"
+    )
+    assert run.stderr == ""
+    # There is no next step to go back to AutoGPT for, and no command to
+    # open a new terminal for.
+    assert "go back to AutoGPT" not in run.stdout
+    assert "new terminal for the next step" not in run.stdout
+    assert not re.search(r"executor|daemon|token", run.stdout)
+
+
+@posix
+@pytest.mark.parametrize(
+    ("given", "handed"),
+    [
+        (
+            ["connect", "--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES],
+            [f"--platform-url={BACKEND}", f"--platform-oauth-url={SIGN_IN_PAGES}", "connect"],
+        ),
+        # Either alone, as the program takes them.
+        (["connect", "--platform-url", BACKEND], [f"--platform-url={BACKEND}", "connect"]),
+        (
+            ["connect", "--platform-oauth-url", SIGN_IN_PAGES],
+            [f"--platform-oauth-url={SIGN_IN_PAGES}", "connect"],
+        ),
+        # In the other order, and written with an equals sign.
+        (
+            ["connect", f"--platform-oauth-url={SIGN_IN_PAGES}", f"--platform-url={BACKEND}"],
+            [f"--platform-url={BACKEND}", f"--platform-oauth-url={SIGN_IN_PAGES}", "connect"],
+        ),
+        (
+            ["--platform-url", BACKEND, "connect"],
+            [f"--platform-url={BACKEND}", "connect"],
+        ),
+        # A deployment on this computer, over plain HTTP.
+        (
+            ["connect", "--platform-url", "http://localhost:8006"],
+            ["--platform-url=http://localhost:8006", "connect"],
+        ),
+    ],
+    ids=["both", "the backend", "the sign-in pages", "with =", "before connect", "loopback"],
+)
+def test_the_two_addresses_reach_the_build_as_its_own_options(
+    computer: Computer, given: list[str], handed: list[str]
+) -> None:
+    _connects(computer)
+
+    run = computer.install(*given)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _starts(computer) == [["connect", "--help"], handed]
+
+
+# An address that is one word to the script, and would be more to a shell
+# that read it again: each of these does something when it is evaluated.
+_NOT_TO_BE_RUN = [
+    "https://autogpt.example/$(touch${IFS}RAN)",
+    "https://autogpt.example/`touch${IFS}RAN`",
+    "https://autogpt.example/;touch${IFS}RAN",
+    "https://autogpt.example/&&touch${IFS}RAN",
+    "https://autogpt.example/|touch${IFS}RAN",
+    "https://autogpt.example/'$(touch${IFS}RAN)'",
+    'https://autogpt.example/"$(touch${IFS}RAN)"',
+    "https://autogpt.example/$HOME/*",
+    "-o/dev/null",
+    "--help",
+]
+
+
+@posix
+@pytest.mark.parametrize("address", _NOT_TO_BE_RUN)
+@pytest.mark.parametrize("build", ["has connect", "before connect"])
+def test_an_address_is_handed_on_as_one_argument_and_never_read_as_shell(
+    computer: Computer, address: str, build: str
+) -> None:
+    """The addresses come from the command line of a `curl | sh`. Whether
+    one is an address AutoGPT can use is for the build to say, which gets
+    it as it came: nothing in it is run, here or in a command the script
+    prints."""
+    program = _HAS_CONNECT if build == "has connect" else _BEFORE_CONNECT
+    computer.released(_archive(computer.folder / "dist", program=program))
+    ran = computer.folder / "cwd"
+    ran.mkdir()
+
+    run = subprocess.run(
+        ["/bin/sh", str(INSTALL_SH), "connect", "--platform-url", address],
+        env={
+            "PATH": computer.path,
+            "HOME": str(computer.home),
+            "XDG_DATA_HOME": str(computer.data),
+            "SHELL": "/bin/bash",
+            "STAND_IN_LOG": str(computer.log),
+            "STAND_IN_RELEASES": str(computer.releases),
+        },
+        cwd=ran,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+    if build == "has connect":
+        assert run.returncode == 0, run.stdout + run.stderr
+        assert _starts(computer) == [
+            ["connect", "--help"],
+            [f"--platform-url={address}", "connect"],
+        ]
+    else:
+        assert run.returncode == 1, run.stdout + run.stderr
+        assert _starts(computer) == [["connect", "--help"]]
+        # The commands it prints, pasted into a shell, start the program
+        # with that same one argument.
+        typed = [line[2:] for line in run.stderr.splitlines() if line.startswith("  ")]
+        assert len(typed) == 3
+        for line, command in zip(typed, ("auth", "start", "install"), strict=True):
+            pasted = subprocess.run(
+                ["/bin/sh", "-c", f"set -- {line}; shift; printf '%s\\037' \"$@\""],
+                cwd=ran,
+                env={"PATH": "/usr/bin:/bin", "HOME": str(computer.home)},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            assert pasted.stdout.split("\x1f")[:-1] == [f"--platform-url={address}", command]
+    assert list(ran.iterdir()) == [], "something in the address was run"
+    assert not list(computer.home.glob("RAN"))
+
+
+@posix
+@pytest.mark.parametrize("status", [1, 78, 130])
+def test_the_command_ends_as_the_build_ended(computer: Computer, status: int) -> None:
+    """1 where something is left for the person to do, 78 for an address
+    the build refuses: the script adds no word of its own to the build's."""
+    archive = _connects(computer)
+
+    run = computer.install(
+        "connect", "--platform-url", "http://autogpt.example", STAND_IN_CONNECT_STATUS=str(status)
+    )
+
+    assert run.returncode == status
+    assert run.stdout.endswith("\n\nThis computer is connected to AutoGPT.\n")
+    assert run.stderr == ""
+    # The install it made stands.
+    assert computer.says() == f"autogpt-shim {VERSION} (one)"
+    assert computer.builds() == [computer.build(archive).name]
+    assert computer.working_folders() == []
+
+
+@posix
+def test_the_build_is_given_nothing_to_read(computer: Computer) -> None:
+    """Piped as the card pipes it, the script is what `sh` reads its
+    commands from, and what `sh` has not read yet is there for whatever it
+    starts. The build, started from it, is given none of it.
+
+    Here more follows the script than a shell reads ahead, so there is
+    something left for the build to be given."""
+    _connects(computer)
+    env = {
+        "PATH": computer.path,
+        "HOME": str(computer.home),
+        "XDG_DATA_HOME": str(computer.data),
+        "SHELL": "/bin/bash",
+        "STAND_IN_LOG": str(computer.log),
+        "STAND_IN_RELEASES": str(computer.releases),
+    }
+    piped = computer.folder / "piped"
+    piped.write_bytes(INSTALL_SH.read_bytes() + b"# What follows the script.\n" * 40_000)
+
+    with open(piped, "rb") as script:
+        run = subprocess.run(
+            ["/bin/sh", "-s", "--", "connect", "--platform-url", BACKEND],
+            env=env,
+            stdin=script,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _starts(computer) == [["connect", "--help"], [f"--platform-url={BACKEND}", "connect"]]
+    assert Path(f"{computer.log}.read").read_bytes() == b""
+    assert run.stdout.endswith("This computer is connected to AutoGPT.\n")
+
+
+@posix
+def test_without_connect_the_build_is_only_asked_what_it_is(computer: Computer) -> None:
+    """With no argument the script installs, and no more, as it did."""
+    _connects(computer)
+
+    run = computer.install()
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _starts(computer) == []
+    assert computer.runs_of_a_build() == ["unpacked", "in place"]
+    assert "Looking for the Local PC executor in the newest AutoGPT release...\n" in run.stdout
+    assert "Downloading the Local PC executor for this computer (linux-x86_64)...\n" in run.stdout
+    assert run.stdout.endswith("Next, go back to AutoGPT and run the sign-in command it shows.\n")
+
+
+@posix
+def test_the_download_is_gone_before_the_build_waits_for_a_sign_in(computer: Computer) -> None:
+    """The sign-in may wait for minutes, and the archive is tens of megabytes."""
+    archive = _archive(
+        computer.folder / "dist",
+        program=_HAS_CONNECT.replace(
+            'cat > "$STAND_IN_LOG.read"',
+            'cat > "$STAND_IN_LOG.read"; ls -A "$XDG_DATA_HOME/autogpt-local-executor" > "$STAND_IN_LOG.there"',
+        ),
+    )
+    computer.released(archive)
+
+    run = computer.install("connect")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert Path(f"{computer.log}.there").read_text(encoding="utf-8") == "standalone\n"
+
+
+# ── A build from before `connect` ────────────────────────────────────────────
+
+
+@posix
+@pytest.mark.parametrize(
+    ("given", "options"),
+    [
+        (["connect"], ""),
+        (
+            ["connect", "--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES],
+            f" --platform-url={BACKEND} --platform-oauth-url={SIGN_IN_PAGES}",
+        ),
+    ],
+    ids=["the hosted AutoGPT", "another"],
+)
+def test_a_build_from_before_connect_is_installed_and_given_its_own_commands(
+    computer: Computer, given: list[str], options: str
+) -> None:
+    """A deployment serves the script and the newest release is the build:
+    until a release has `connect`, the card's command meets a build without
+    it. Nothing is half done: the install is whole, nothing was signed in
+    or started, and the commands that build has are printed."""
+    archive = _archive(computer.folder / "dist", program=_BEFORE_CONNECT)
+    computer.released(archive)
+
+    run = computer.install(*given)
+
+    assert run.returncode == 1
+    # The build was asked, and was never started to connect.
+    assert _starts(computer) == [["connect", "--help"]]
+    command = str(computer.link)
+    assert run.stderr == (
+        "\n"
+        f"{NOT_CONNECTED} the version that was installed (autogpt-shim {VERSION} (one)) is "
+        "from before this one command could do that. Until a newer version is released, "
+        "these commands do it.\n"
+        "Sign this computer in:\n"
+        f"  {command}{options} auth\n"
+        "Start AutoGPT, which stays connected for as long as this runs:\n"
+        f"  {command}{options} start\n"
+        "Or have it start at each login instead, with this and then the command it prints:\n"
+        f"  {command}{options} install\n"
+    )
+    # Not the build's own usage and error, which name its parts.
+    assert "invalid choice" not in run.stdout + run.stderr
+    assert FAILED not in run.stderr
+    # Installed, and said so.
+    assert f"Installed autogpt-shim {VERSION} (one):\n  {computer.link}\n" in run.stdout
+    assert computer.says() == f"autogpt-shim {VERSION} (one)"
+    assert computer.builds() == [computer.build(archive).name]
+    assert computer.working_folders() == []
+
+
+@posix
+def test_the_commands_are_typed_by_name_where_the_name_runs_the_install(
+    computer: Computer,
+) -> None:
+    """By its full path in a terminal that has no `autogpt-shim` yet, which
+    is every terminal straight after a first install."""
+    computer.released(_archive(computer.folder / "dist", program=_BEFORE_CONNECT))
+    on_path = f"{computer.commands}{os.pathsep}{computer.path}"
+
+    run = computer.install("connect", "--platform-url", BACKEND, PATH=on_path)
+
+    assert run.returncode == 1
+    assert f"\n  autogpt-shim --platform-url={BACKEND} auth\n" in run.stderr
+    assert f"\n  autogpt-shim --platform-url={BACKEND} start\n" in run.stderr
+    assert str(computer.link) not in run.stderr
+
+
+@posix
+def test_a_command_under_a_folder_with_a_space_is_typed_in_quotes(tmp_path: Path) -> None:
+    computer = Computer(tmp_path)
+    home = tmp_path / "home of alex"
+    home.mkdir()
+    computer.released(_archive(computer.folder / "dist", program=_BEFORE_CONNECT))
+
+    run = computer.install("connect", HOME=str(home))
+
+    assert run.returncode == 1
+    assert f"\n  '{home}/.local/bin/autogpt-shim' auth\n" in run.stderr
+
+
+@posix
+@pytest.mark.parametrize("status", [1, 64, 126])
+def test_a_build_that_cannot_be_asked_is_not_taken_for_one_from_before_connect(
+    computer: Computer, status: int
+) -> None:
+    """Only the status a build ends with for a command it doesn't have (2)
+    is that answer. Any other is a build that didn't answer."""
+    computer.released(_archive(computer.folder / "dist", program=_BEFORE_CONNECT))
+
+    run = computer.install("connect", STAND_IN_ASKED_STATUS=str(status))
+
+    assert run.returncode == 1
+    assert run.stderr == (
+        "\n"
+        f"{NOT_CONNECTED} the version that was installed (autogpt-shim {VERSION} (one)) "
+        f'could not be asked to ("autogpt-shim connect --help" ended with status {status}). Run '
+        "the command again, and if it ends the same way, tell whoever runs your AutoGPT.\n"
+    )
+    assert _starts(computer) == [["connect", "--help"]]
+    assert "from before" not in run.stderr
+
+
+def test_a_build_answers_the_scripts_question_as_the_script_reads_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The script asks a build for `connect --help`. This program ends 0
+    for it, having done nothing else. For a command it doesn't have, as a
+    build from before `connect` is asked, the same parser ends 2."""
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "connect", "--help"])
+    with pytest.raises(SystemExit) as ended:
+        cli.main()
+    assert ended.value.code == 0
+    said = capsys.readouterr()
+    assert said.out.startswith("usage: autogpt-shim connect ")
+    # Not even the warning every command starts with.
+    assert "WARNING" not in said.out + said.err
+
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "connect-as-no-build-has-it", "--help"])
+    with pytest.raises(SystemExit) as ended:
+        cli.main()
+    assert ended.value.code == 2
+    assert "invalid choice: 'connect-as-no-build-has-it'" in capsys.readouterr().err
+
+
+def test_the_program_takes_the_addresses_as_the_script_hands_them() -> None:
+    """Before the command, each with an equals sign: the one form in which
+    an address that starts with a hyphen is still the option's value."""
+    parser = cli._build_parser()
+
+    given = parser.parse_args(
+        [f"--platform-url={BACKEND}", f"--platform-oauth-url={SIGN_IN_PAGES}", "connect"]
+    )
+    assert (given.command, given.platform_url, given.platform_oauth_url) == (
+        "connect",
+        BACKEND,
+        SIGN_IN_PAGES,
+    )
+    assert (
+        parser.parse_args(["--platform-url=-o/dev/null", "connect"]).platform_url == "-o/dev/null"
+    )
+    # And as a person types them after it, where the card's command has them.
+    typed = parser.parse_args(["connect", "--platform-url", BACKEND])
+    assert (typed.platform_url, typed.platform_oauth_url) == (BACKEND, None)
+
+
+# ── What the script refuses, before it downloads anything ────────────────────
+
+
+@posix
+@pytest.mark.parametrize("option", ["--platform-url", "--platform-oauth-url"])
+@pytest.mark.parametrize(
+    "address",
+    [
+        "",
+        " ",
+        "https://autogpt.example/a b",
+        "https://autogpt.example/\ttab",
+        "https://autogpt.example/\nid",
+        "https://autogpt.example\\@evil.example",
+        "https://autogpt.example/\x1b[2J",
+        "https://autogpt.example/\x7f",
+    ],
+    ids=[
+        "empty",
+        "a space",
+        "with a space",
+        "with a tab",
+        "two lines",
+        "a backslash",
+        "an escape",
+        "a delete",
+    ],
+)
+def test_what_is_no_address_is_refused_by_the_name_of_its_option(
+    computer: Computer, option: str, address: str
+) -> None:
+    """What no address holds, and what must never reach a terminal in a
+    command the script prints. The program refuses each of these as well
+    (test_the_script_refuses_nothing_the_program_takes)."""
+    _connects(computer)
+
+    run = computer.install("connect", option, address)
+
+    _refused(run, f"{option} was given what is no address")
+    # The address is not shown: a control character in it would be sent
+    # to the terminal.
+    assert address not in run.stderr or address in ("", " ")
+    assert "\x1b" not in run.stderr and "\x7f" not in run.stderr
+    assert computer.curl_calls() == []
+    assert not computer.base.exists()
+    assert not computer.link.exists()
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "",
+        " ",
+        "https://autogpt.example/a b",
+        "https://autogpt.example/\ttab",
+        "https://autogpt.example/\nid",
+        "https://autogpt.example\\@evil.example",
+        "https://autogpt.example/\x1b[2J",
+        "https://autogpt.example/\x7f",
+    ],
+)
+def test_the_script_refuses_nothing_the_program_takes(address: str) -> None:
+    """The script's own look at an address is only what keeps it out of a
+    terminal. What is an address AutoGPT can use is the program's to say
+    (config), and each one the script turns away the program does too."""
+    for schemes in ({"https", "http"}, {"https", "wss", "http", "ws"}):
+        with pytest.raises(ValueError):
+            config._validate_platform_endpoint(address, schemes)
+
+
+@posix
+@pytest.mark.parametrize(
+    ("given", "why"),
+    [
+        (["connect", "--platform-url"], "--platform-url has no address after it"),
+        (["connect", "--platform-oauth-url"], "--platform-oauth-url has no address after it"),
+        (
+            ["connect", "--platform-url", BACKEND, "--platform-url", BACKEND],
+            "--platform-url is there twice",
+        ),
+        (
+            ["connect", f"--platform-oauth-url={SIGN_IN_PAGES}", "--platform-oauth-url", BACKEND],
+            "--platform-oauth-url is there twice",
+        ),
+        (
+            ["--platform-url", BACKEND],
+            '--platform-url and --platform-oauth-url go with "connect", which is not there',
+        ),
+        (["connect", "--bogus"], '"--bogus" is not an option of this installer'),
+        (["connect", "start"], '"start" is not an option of this installer'),
+        (["connect", "--platform-ws-url", BACKEND], '"--platform-ws-url" is not an option'),
+        (["Connect"], '"Connect" is not an option of this installer'),
+    ],
+)
+def test_a_command_it_cannot_read_is_refused_before_any_download(
+    computer: Computer, given: list[str], why: str
+) -> None:
+    _connects(computer)
+
+    run = computer.install(*given)
+
+    _refused(run, why)
+    assert "Run the command again as AutoGPT shows it." in run.stderr
+    assert computer.curl_calls() == []
+    assert not computer.base.exists()
+
+
+# ── What it says of the install, on the way to connecting ────────────────────
+
+
+@posix
+def test_an_update_says_that_what_runs_goes_on_with_the_version_it_had(
+    computer: Computer,
+) -> None:
+    first = _archive(computer.folder / "first", "first", program=_HAS_CONNECT)
+    computer.installed(first)
+    second = _archive(computer.folder / "second", "second", program=_HAS_CONNECT)
+
+    run = computer.install("connect", AUTOGPT_SHIM_INSTALL_ARCHIVE=str(second))
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert (
+        "If AutoGPT is already running on this computer, it goes on with the version it had "
+        "until it next starts.\n"
+    ) in run.stdout
+    assert "If the executor is running" not in run.stdout
+
+
+@posix
+def test_a_second_run_installs_nothing_and_hands_on_all_the_same(computer: Computer) -> None:
+    """On a computer that is connected, the build is what says that
+    nothing was changed (tests/test_connect.py)."""
+    _connects(computer)
+    assert computer.install("connect").returncode == 0
+    profile = (computer.home / ".bashrc").read_bytes()
+
+    run = computer.install("connect")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stdout == (
+        "Looking for AutoGPT in the newest AutoGPT release...\n"
+        "\n"
+        f"autogpt-shim {VERSION} (one) is already installed:\n"
+        f"  {computer.link}\n"
+        "\n"
+        "This computer is connected to AutoGPT.\n"
+    )
+    assert (computer.home / ".bashrc").read_bytes() == profile
+    assert _starts(computer)[-2:] == [["connect", "--help"], ["connect"]]
+
+
+@posix
+def test_the_profile_gets_the_line_as_it_does_without_connect(computer: Computer) -> None:
+    _connects(computer)
+
+    run = computer.install("connect")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert (computer.home / ".bashrc").read_text(encoding="utf-8") == f"{PROFILE_LINE}\n"
+    # The line to run in this terminal is for a next step, and there is none.
+    assert IN_THIS_TERMINAL not in run.stdout
+
+
+@posix
+def test_for_a_shell_it_does_not_know_it_prints_the_line_for_later(computer: Computer) -> None:
+    _connects(computer)
+
+    run = computer.install("connect", SHELL="/usr/bin/tcsh")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert (
+        f"To use the autogpt-shim command in a terminal later, add {computer.commands} to your "
+        "PATH in the profile of your shell (/usr/bin/tcsh), which this installer does not know. "
+        'In sh, bash and zsh the line is:\n  export PATH="$HOME/.local/bin:$PATH"\n'
+    ) in run.stdout
+    assert run.stdout.endswith("\n\nThis computer is connected to AutoGPT.\n")
+
+
+@posix
+def test_a_profile_it_cannot_change_is_named_with_the_line_for_later(computer: Computer) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root can write to any file")
+    _connects(computer)
+    profile = computer.home / ".bashrc"
+    profile.write_text("# theirs\n", encoding="utf-8")
+    profile.chmod(0o400)
+
+    run = computer.install("connect")
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert (
+        "To use the autogpt-shim command in a terminal later, add this line to "
+        f'{profile}, which could not be changed:\n  export PATH="$HOME/.local/bin:$PATH"\n'
+    ) in run.stdout
+    assert profile.read_text(encoding="utf-8") == "# theirs\n"
+
+
+@posix
+def test_another_command_first_on_path_is_named(computer: Computer) -> None:
+    _connects(computer)
+    theirs = computer.stand_in("autogpt-shim", "echo theirs", folder=computer.folder / "theirs")
+    path = f"{theirs.parent}{os.pathsep}{computer.path}"
+
+    run = computer.install("connect", PATH=path)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert (
+        f"Another autogpt-shim comes first on your PATH: {theirs}. Remove that one, or the "
+        "autogpt-shim command will run it and not this install.\n"
+    ) in run.stdout
+    # The script starts its own install, by its path, and not that one.
+    assert _starts(computer) == [["connect", "--help"], ["connect"]]
+
+
+@posix
+def test_a_failed_install_is_not_followed_by_a_connect(computer: Computer) -> None:
+    """Nothing to hand on to: the newest release has no download."""
+    run = computer.install("connect")
+
+    _refused(run, "the newest AutoGPT release has no Local PC executor download yet")
+    assert _starts(computer) == []
+
+
+# ── The docs give the command, and the lines it ends with ────────────────────
+
+_README = ROOT / "README.md"
+_SECTION = "### One command that also connects the computer"
+_UNIX_CONNECT = (
+    "curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' "
+    "| sh -s -- connect"
+)
+
+
+def _the_readmes_section() -> str:
+    readme = _README.read_text(encoding="utf-8")
+    return readme[readme.index(_SECTION) : readme.index("### The Windows app")]
+
+
+def test_the_readme_gives_the_command_that_connects_and_what_it_says() -> None:
+    section = _the_readmes_section()
+
+    # As the card gives it over HTTPS, for the hosted AutoGPT and for another.
+    assert f"```bash\n{_UNIX_CONNECT}\n```" in section
+    assert (
+        f"```bash\n{_UNIX_CONNECT} --platform-url '<its backend>' "
+        "--platform-oauth-url '<your AutoGPT address>/auth'\n```"
+    ) in section
+    # The two lines it ends with, as the program says them.
+    for said in (connect.SAYS_CONNECTED, connect.SAYS_ALREADY_CONNECTED):
+        assert f"```text\n{said}\n```" in section, said
+    # The statuses it ends with.
+    assert (connect.CONNECTED, connect.NOT_CONNECTED, connect.SETTING) == (0, 1, 78)
+    assert "It ends with status 0 when" in section and "1 when something is left" in section
+    assert "and 78 for a setting it can't go by" in section
+    # And where it is sent to from the other documents.
+    assert "one-command-that-also-connects-the-computer" in (
+        ROOT / "docs" / "CROSS_PLATFORM.md"
+    ).read_text(encoding="utf-8")
+
+
+@posix
+def test_the_docs_quote_what_a_build_from_before_connect_is_told(computer: Computer) -> None:
+    """The README has all of it and the release runbook its first line, for
+    the newest release there is, which is from before `connect`."""
+    archive = _archive(
+        computer.folder / "dist",
+        "autogpt-platform-beta-v0.12.2",
+        version="0.0.1.dev0",
+        program=_BEFORE_CONNECT,
+    )
+    computer.released(archive)
+
+    run = computer.install("connect", PATH=f"{computer.commands}{os.pathsep}{computer.path}")
+
+    assert run.returncode == 1
+    told = run.stderr.strip("\n")
+    assert f"```text\n{told}\n```" in _the_readmes_section()
+    runbook = (ROOT / "docs" / "RELEASE_RUNBOOK.md").read_text(encoding="utf-8")
+    assert f"```text\n{told.splitlines()[0]}\n```" in runbook
+
+
+def test_the_script_names_the_build_its_options_as_the_program_spells_them() -> None:
+    """The two options are the program's own, and the script hands each on
+    under the name it was given by."""
+    script = _text(INSTALL_SH)
+    parser = cli._build_parser()
+    options = {option for action in parser._actions for option in action.option_strings}
+
+    handed = set(re.findall(r'set -- "\$@" "(--[a-z-]+)=\$', script))
+    assert handed == {"--platform-url", "--platform-oauth-url"} <= options
+    assert "            --platform-url | --platform-oauth-url)\n" in script
+    assert "            --platform-url=* | --platform-oauth-url=*)\n" in script
+    # Handed on as arguments. Nothing of the script reads a string as shell.
+    assert not re.search(r"^\s*eval\b|\beval \"|\$\(eval|\bsh -c\b", script, re.MULTILINE)
+    assert '    "$link" "$@" connect </dev/null || status=$?\n' in script
+    assert '    "$link" connect --help </dev/null >/dev/null 2>&1 || known=$?\n' in script

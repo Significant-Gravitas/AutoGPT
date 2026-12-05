@@ -254,6 +254,9 @@ _UNIX_COMMAND = (
 # For an address on this computer itself over plain HTTP, which curl can't
 # be held to HTTPS for: it follows no redirect.
 _LOOPBACK_COMMAND = "curl -fsSL --max-redirs 0 '<your AutoGPT address>/local-pc/install.sh' | sh"
+# The same commands where they go on to connect the computer.
+_UNIX_CONNECT = f"{_UNIX_COMMAND} -s -- connect"
+_LOOPBACK_CONNECT = f"{_LOOPBACK_COMMAND} -s -- connect"
 _WINDOWS_COMMAND = "irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex"
 
 
@@ -322,10 +325,15 @@ def test_the_readme_gives_both_commands_and_the_manual_way() -> None:
     assert "## Install (alpha)" in readme
 
 
-def test_the_setup_card_the_proof_and_the_readme_give_one_command() -> None:
-    card = next(FRONTEND.glob("src/app/**/LocalExecutorSetup/helpers.ts")).read_text(
+def _card() -> str:
+    """The setup card's helper, which builds the commands it shows."""
+    return next(FRONTEND.glob("src/app/**/LocalExecutorSetup/helpers.ts")).read_text(
         encoding="utf-8"
     )
+
+
+def test_the_setup_card_the_proof_and_the_readme_give_one_command() -> None:
+    card = _card()
     proof = _script("prove_install_script")
     address = "<your AutoGPT address>"
 
@@ -334,11 +342,103 @@ def test_the_setup_card_the_proof_and_the_readme_give_one_command() -> None:
     # redirect.
     assert proof.card_command(address, powershell=False) == _LOOPBACK_COMMAND
     assert proof.card_command(address, powershell=True) == _WINDOWS_COMMAND
+    assert proof.card_command(address, "connect", powershell=False) == _LOOPBACK_CONNECT
     assert "\"curl --proto '=https' --tlsv1.2 -fsSL\"" in card
     assert '"curl -fsSL --max-redirs 0"' in card
     assert '"curl -fsSL"' not in card
-    assert "`${curl} ${shellArgument(script)} | sh`" in card
-    assert "`irm -MaximumRedirection 0 ${shellArgument(powerShellScript)} | iex`" in card
+    # What the card pipes the script to: `sh`, which installs and no more,
+    # or `sh -s --` and what it hands the script, which goes on to connect
+    # the computer (_what_the_card_hands_the_script).
+    piped = re.findall(r"`\$\{curl\} \$\{shellArgument\(script\)\} \| (sh[^`]*)`", card)
+    assert piped in (["sh"], ["sh -s -- ${connect}"]), piped
+    assert (piped == ["sh"]) is (_what_the_card_hands_the_script(card) == [])
+    # Windows has the app, and a card may show no command for it. One that
+    # does shows this one.
+    shows = re.findall(r"`(irm [^`]*)`", card)
+    as_ever = "irm -MaximumRedirection 0 ${shellArgument(powerShellScript)} | iex"
+    assert shows in ([], [as_ever]), shows
+    assert ("install.ps1" in card) is bool(shows)
+
+
+# What the card puts in an address's place in a command: the address in
+# single quotes (`shellArgument`).
+_AN_ADDRESS_FROM_THE_CARD = re.compile(r"\$\{shellArgument\((?:platformURL|oauthURL)\)\}")
+
+
+def _what_the_card_hands_the_script(card: str) -> list[str]:
+    """Each thing the card puts after `sh -s --`, as its helper spells it,
+    or nothing for a card whose command only installs. The card has two:
+    `connect` for the hosted AutoGPT, and `connect` with the two addresses
+    for any other."""
+    return re.findall(r"""[`"](connect(?: [^`"]*)?)[`"]""", card)
+
+
+def test_what_the_setup_card_hands_the_script_is_what_the_script_takes() -> None:
+    """The card's command is `... | sh -s -- connect`, with the two
+    addresses of a deployment that is not the hosted AutoGPT. A word in it
+    the script doesn't take would end every such command with a refusal,
+    for every person who pastes it."""
+    handed = _what_the_card_hands_the_script(_card())
+    # The card as it is on a branch from before its command connects hands
+    # the script nothing, and this holds nothing of it.
+    assert handed in ([], _THE_CARDS_TWO), handed
+    script = _text(INSTALL_SH)
+    for command in _THE_CARDS_TWO:
+        words = _AN_ADDRESS_FROM_THE_CARD.sub("ADDRESS", command).split(" ")
+        assert words[0] == "connect"
+        assert "            connect)\n" in script
+        # After it, each option the script reads, and its address.
+        assert words[1::2] == ["--platform-url", "--platform-oauth-url"][: len(words) // 2]
+        assert set(words[2::2]) <= {"ADDRESS"}
+        assert "            --platform-url | --platform-oauth-url)\n" in script
+
+
+# The two things a card that connects hands the script.
+_THE_CARDS_TWO = [
+    "connect",
+    "connect --platform-url ${shellArgument(platformURL)} "
+    "--platform-oauth-url ${shellArgument(oauthURL)}",
+]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="install.sh is for macOS and Linux")
+@pytest.mark.parametrize("command", _THE_CARDS_TWO, ids=["the hosted AutoGPT", "another"])
+def test_the_script_takes_what_a_card_that_connects_hands_it(tmp_path: Path, command: str) -> None:
+    """Run for real: the words as that card spells them, with an address
+    where it puts one, through a shell as a pasted command goes."""
+    computer = Computer(tmp_path)
+    computer.released(_archive(computer.folder / "dist", program=_STAND_IN_THAT_CONNECTS))
+    spelled = command.replace(
+        "${shellArgument(platformURL)}", "'https://backend.example.com'"
+    ).replace("${shellArgument(oauthURL)}", "'https://app.example.com/auth'")
+    assert "${" not in spelled
+    # A shell reads the words, as it reads a command that was pasted.
+    pasted = tmp_path / "pasted.sh"
+    pasted.write_text(f'exec /bin/sh "{INSTALL_SH}" {spelled}\n', encoding="utf-8")
+
+    run = computer.install(SCRIPT=str(pasted))
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    started_with = " ".join(_EXPECTED_BY_THE_BUILD[command])
+    assert run.stdout.endswith(f"\nconnected with: {started_with}\n")
+
+
+# A build that has `connect`, and says what it was started with.
+_STAND_IN_THAT_CONNECTS = """#!/bin/sh
+case "$*" in
+    --version) echo "autogpt-shim VERSION (LABEL)" ;;
+    "connect --help") echo "usage: autogpt-shim connect" ;;
+    *) echo "connected with: $*" ;;
+esac
+"""
+_EXPECTED_BY_THE_BUILD = {
+    _THE_CARDS_TWO[0]: ["connect"],
+    _THE_CARDS_TWO[1]: [
+        "--platform-url=https://backend.example.com",
+        "--platform-oauth-url=https://app.example.com/auth",
+        "connect",
+    ],
+}
 
 
 def _matches(path: str, pattern: str) -> bool:
@@ -1028,14 +1128,20 @@ def test_the_list_of_checksums_is_read_as_sha256sum_writes_it(
 
 @posix
 @pytest.mark.parametrize("option", ["--bogus", "--computer-use", "--no-computer-use", "-h", ""])
-def test_it_takes_no_option(computer: Computer, option: str) -> None:
+def test_it_takes_no_option_but_connect_and_its_two(computer: Computer, option: str) -> None:
     """--computer-use went with the packages it added: every download has
-    the driver. A word the script doesn't know is never passed over."""
+    the driver. A word the script doesn't know is never passed over.
+    `connect`, and what it takes, are in tests/test_install_script_connect.py."""
     computer.released(_archive(computer.folder / "dist"))
 
     run = computer.install(option)
 
-    _refused(run, f'"{option}" is not an option of this installer, which has none')
+    _refused(
+        run,
+        f'"{option}" is not an option of this installer. It takes "connect", and with it '
+        "--platform-url and --platform-oauth-url, each with an address. Run the command again "
+        "as AutoGPT shows it.",
+    )
     assert computer.curl_calls() == []
     assert not computer.base.exists()
 

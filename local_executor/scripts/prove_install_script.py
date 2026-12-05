@@ -20,6 +20,11 @@ one byte of its licence changed), has the companion write its autostart
 entry, checks that the script refuses what it should, and removes each
 install with the README's commands.
 
+On macOS and Linux it runs the card's command with `connect` after it as
+well, as far as that goes with no AutoGPT to sign in to: the build is
+handed the addresses and refuses one it can't use, and with no keychain it
+signs nothing in and starts nothing.
+
 It also has the script download the build, with no network and no release:
 the releases are folders on this computer, laid out as GitHub lays out a
 repository's. On macOS and Linux a stand-in for curl, first on PATH, hands
@@ -1317,6 +1322,75 @@ def prove_refusals(address: str, install: Install, there: Build, scratch: Path) 
         install.expect_tidy()
 
 
+# ── The command that goes on to connect ──────────────────────────────────────
+
+
+def prove_connect(address: str, install: Install, there: Build, scratch: Path) -> None:
+    """The card's command with `connect` after it (macOS and Linux): the
+    script hands on to the build, with the addresses it was given.
+
+    As far as that goes with no AutoGPT to sign in to. The build refuses an
+    address it can't connect to, before it signs anything in. And with no
+    keychain, which is this proof's own environment on Linux, it signs
+    nothing in and starts nothing. Past that it would open a browser and
+    wait for a person, so a Mac, which has a keychain, stops at the first."""
+    given = install.terminal.having(**{ARCHIVE_SETTING: str(there.archive)})
+    asked = scratch / "service-manager-asked"
+
+    def asked_for() -> list[str]:
+        return asked.read_text(encoding="utf-8").splitlines() if asked.exists() else []
+
+    with stage("With connect, the build is handed the addresses, and refuses one it can't use"):
+        before = asked_for()
+        status, said = given.install(
+            address,
+            "connect",
+            "--platform-url",
+            "http://autogpt.example",
+            "--platform-oauth-url",
+            "https://autogpt.example/auth",
+        )
+        said = " ".join(said.split())
+        expect(f"{there.says} is already installed:" in said, "the install is as it was")
+        expect(
+            "--platform-url is not an address AutoGPT can connect to" in said,
+            "the build names the option whose address it refuses",
+        )
+        expect(status == 78, f"the command ends as the build does for it (78, not {status})")
+        expect("go back to AutoGPT" not in said, "it sends the person to no next step")
+        expect(asked_for() == before, "no service manager was asked anything")
+        install.expect_is(there)
+        install.expect_tidy()
+    if MACOS:
+        return
+    with stage("With connect and no keychain, nothing is signed in and nothing is started"):
+        before = asked_for()
+        status, said = given.install(
+            address, "connect", "--platform-url", "https://autogpt.example"
+        )
+        said = " ".join(said.split())
+        expect(
+            "This computer has no keychain, and one is where AutoGPT keeps its sign-in." in said,
+            "the build says what keeps it from signing in",
+        )
+        expect(
+            "it is not signed in and not set to start at login" in said,
+            "and what is true of the computer",
+        )
+        expect(
+            "--platform-url https://autogpt.example connect" in said,
+            "and the command that goes on from there, for the same AutoGPT",
+        )
+        expect(status == 1, f"the command ends with 1 (not {status})")
+        looked = asked_for()[len(before) :]
+        expect(
+            looked == ["systemctl --user show --property=ActiveState autogpt-shim.service"],
+            f"the service manager was asked whether AutoGPT runs, and told nothing ({looked})",
+        )
+        install.expect_is(there)
+        install.expect_tidy()
+
+
 # A program that starts from a run's working folder and from nowhere else:
 # what a rule of the computer that allows programs by their folder makes of
 # a build. In C#, which every Windows can compile.
@@ -1815,6 +1889,8 @@ def prove_build(public: Served, archive: Path, scratch: Path, tidy: contextlib.E
         prove_update_while_running(address, install, third, first, scratch)
         there = first
     prove_refusals(address, install, there, scratch)
+    if not WINDOWS:
+        prove_connect(address, install, there, scratch)
     if WINDOWS:
         prove_a_build_that_does_not_start_in_place_is_taken_out(address, install, there, scratch)
     else:

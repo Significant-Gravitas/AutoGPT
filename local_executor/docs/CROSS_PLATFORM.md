@@ -189,6 +189,41 @@ Computer use runs on cua-driver; see [COMPUTER_USE.md](COMPUTER_USE.md) and
 | Restart after an exit | launchd, on any non-zero exit (`KeepAlive: {SuccessfulExit=false}`), at most every 10 s | systemd, on failure after 5 s (`Restart=on-failure`), except after 77 and 78 | The shim itself: the task runs `autogpt-shim start --supervise` | Task Scheduler doesn't start a program again after it exits. Its restart-on-failure setting applies when the action can't be started at all; a program that starts and then exits, with whatever code, is a run that completed. So under the task the shim runs its daemon as a child process and starts it again after an exit that asks for it (75) or a crash, with a pause of 5 s that doubles up to a minute while the daemon doesn't stay up for a minute. 0, 77 and 78 end it, as under systemd. A plain `autogpt-shim start` in a terminal has no such loop. |
 | Headless server / no DM | Works (still has launchd) | Works (with `enable-linger`) | Works | None require a logged-in GUI session for the WebSocket loop. |
 
+#### One command: `connect`
+
+On macOS and Linux `autogpt-shim connect` does the three steps a computer
+took one by one: `auth`, `install` and the service manager's own command
+to turn the entry on. It is what the setup card's command runs after the
+install (`install.sh ... connect`, in the [README](../README.md#one-command-that-also-connects-the-computer)),
+and it asks the person for something only where it can't do it itself.
+
+| Step | macOS | Linux | Where it can't |
+|---|---|---|---|
+| Sign in, if no sign-in is kept | Opens the browser, unless the session came in over SSH (`SSH_CONNECTION`, `SSH_TTY`): then it prints the address | Opens the browser where there is a display (`DISPLAY`, `WAYLAND_DISPLAY`, a forwarded one included); without one it prints the address, since Python's `webbrowser` would start a text browser in the terminal and wait for it | No keychain, a locked one, or one that gives no answer within a minute: nothing is signed in, and nothing else is changed. A sign-in AutoGPT refuses, or that nobody makes within five minutes: the same |
+| Start at login | Writes the LaunchAgent. launchd loads every LaunchAgent in `~/Library/LaunchAgents` at a login at the Mac's screen, so the file is what sets it | Writes the unit, then `systemctl --user daemon-reload` and `systemctl --user enable --now autogpt-shim.service` | Linux with no user manager to reach (`systemctl --user` fails or is missing: a container, a shell from `su`): no unit is written, and it gives `autogpt-shim start` |
+| Start now | `launchctl enable gui/<uid>/co.agpt.shim`, then `launchctl bootstrap gui/<uid> <plist>`, which starts it (`RunAtLoad`). One that is loaded and not running, having ended for a sign-in it lacked, is started with `launchctl kickstart` | The `--now` above. A unit whose entry changed while it ran is started again with `systemctl --user restart` | A Mac nobody is logged in at (`launchctl print gui/<uid>` fails): it stays set to start at the next login there, and `connect` gives `autogpt-shim start` |
+| Wait until connected | Reads the daemon's state (`status.json`, as `status` does) for up to a minute | The same | It says what the daemon says of itself, and names the log or `autogpt-shim status` |
+
+It loads the LaunchAgent in the login session (`gui/<uid>`) by name, and
+not with `launchctl load`, which over SSH loads it in the account's
+background session, where there is no keychain and no screen. One it
+finds loaded there it unloads and loads in the login session instead. An
+entry that changed (another AutoGPT's addresses) is unloaded and loaded
+again on macOS, since launchd keeps what the entry held when it loaded it.
+
+A second run on a computer that is connected asks the service manager two
+things (`systemctl --user show` and `is-enabled`, or two `launchctl
+print`s), writes nothing, and does not read the keychain. What the
+daemon's state file held before this run's start is not taken for this
+start's word: a last word from an earlier run (it had no sign-in then)
+would otherwise send a person who is signed in to sign in again.
+
+The macOS half is written from launchd's documented behaviour and is run
+only against stand-ins for `launchctl` (`tests/test_connect.py`), and in CI
+as far as the refusal of an address a real macOS build can't use
+(`scripts/prove_install_script.py`). It has not been run against a real
+launchd.
+
 #### The Windows task's account
 
 The Windows task is one account's own. `install` asks `whoami` for the SID
