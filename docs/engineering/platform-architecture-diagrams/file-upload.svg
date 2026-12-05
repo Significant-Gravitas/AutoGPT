@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg width="592pt" height="493.6pt" viewBox="0.00 0.00 592 493.6" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<defs>
+<g id="i0" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#4A5568"/><g fill="none" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="9" r="3.4"/><path d="M5.5 19c0-3.4 2.9-5.6 6.5-5.6s6.5 2.2 6.5 5.6"/></g></g>
+<g id="i1" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#C35A17"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M2.5 8h19"/><path d="M10 11.5l-2.5 2.5 2.5 2.5M14 11.5l2.5 2.5-2.5 2.5"/></g></g>
+<g id="i2" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#9A6A12"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8l8.5 4.6v9.2L12 21.2l-8.5-4.6V7.4z"/><path d="M3.5 7.4L12 12l8.5-4.6M12 12v9.2"/></g></g>
+<g id="i3" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#5E7A23"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M2.5 13.5h19"/><circle cx="17.5" cy="16" r=".6" fill="#FFFFFF"/></g></g>
+<g id="i4" transform="scale(1.125)"><rect width="24" height="24" rx="4" fill="#2B5FA8"/><g transform="translate(4.2 4.2) scale(0.65)" fill="none" stroke="#FFFFFF" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8v-13"/><path d="M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/></g></g>
+</defs>
+<rect x="0" y="0" width="592" height="493.6" fill="#ffffff"/>
+
+<g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(4 440.6)">
+<title>G</title>
+<g id="NDID_#/actors/platformUsers" class="cluster">
+<title>cluster_#/actors/platformUsers</title>
+<g id="a_NDID_#/actors/platformUsers"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="245,-376.4 245,-428.6 333,-428.6 333,-376.4 245,-376.4"/>
+<text text-anchor="middle" x="289" y="-383.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">Platform users</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/rest_server" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/rest_server</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/rest_server"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="197,-152.6 197,-257.6 381,-257.6 381,-152.6 197,-152.6"/>
+<text text-anchor="middle" x="289" y="-212.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">Upload endpoint (/api/</text>
+<text text-anchor="middle" x="289" y="-199.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">workspace/files/upload, :8006)</text>
+<text text-anchor="middle" x="289" y="-186.3" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[rest_server] &#160;</text>
+<text text-anchor="middle" x="289" y="-173.1" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;autogpt_platform&#45;backend &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.yml#/resources/clamav" class="cluster">
+<title>cluster_docker&#45;compose.yml#/resources/clamav</title>
+<g id="a_NDID_docker&#45;compose.yml#/resources/clamav"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="8,-8 8,-86.6 156,-86.6 156,-8 8,-8"/>
+<text text-anchor="middle" x="82" y="-41.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">ClamAV (clamd)</text>
+<text text-anchor="middle" x="82" y="-28.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;clamav/clamav&#45;debian &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/workspace&#45;data" class="cluster">
+<title>cluster_docker&#45;compose.platform.yml#/resources/workspace&#45;data</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/workspace&#45;data"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="223,-8 223,-86.6 355,-86.6 355,-8 223,-8"/>
+<text text-anchor="middle" x="289" y="-41.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">workspace&#45;data volume</text>
+<text text-anchor="middle" x="289" y="-28.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[workspace&#45;data] &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.yml#/resources/db" class="cluster">
+<title>cluster_docker&#45;compose.yml#/resources/db</title>
+<g id="a_NDID_docker&#45;compose.yml#/resources/db"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="422,-8 422,-86.6 576,-86.6 576,-8 422,-8"/>
+<text text-anchor="middle" x="499" y="-41.7" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000">PostgreSQL (file records)</text>
+<text text-anchor="middle" x="499" y="-28.5" font-family="Helvetica Neue,Helvetica,Arial,Arimo,Liberation Sans,sans-serif" font-size="11.00" fill="#000000"> &#160;[db] pgvector pg15 &#160;</text>
+</a>
+</g>
+</g>
+<g id="NDID_#/actors/platformUsers" class="node">
+<title>#/actors/platformUsers</title>
+<g id="a_NDID_#/actors/platformUsers"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="331,-426.6 247,-426.6 247,-399.6 331,-399.6 331,-426.6"/>
+<use xlink:href="#i0" x="275.5" y="-426.6"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/rest_server" class="node">
+<title>docker&#45;compose.platform.yml#/resources/rest_server</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/rest_server"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="379,-255.6 199,-255.6 199,-228.6 379,-228.6 379,-255.6"/>
+<use xlink:href="#i1" x="275.5" y="-255.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;#/actors/platformUsers&#45;docker&#45;compose.platform.yml#/resources/rest_server" class="edge">
+<title>#/actors/platformUsers&#45;&gt;docker&#45;compose.platform.yml#/resources/rest_server</title>
+<g id="a_edge&#45;#/actors/platformUsers&#45;docker&#45;compose.platform.yml#/resources/rest_server"><a xlink:title=" ">
+<path fill="none" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" d="M289,-376.4039C289,-343.7565 289,-296.8357 289,-267.972"/>
+<polygon fill="#d81b60" fill-opacity="0.549020" stroke="#d81b60" stroke-width="1.5" stroke-opacity="0.549020" points="293.2001,-267.8698 289,-255.8699 284.8001,-267.8699 293.2001,-267.8698"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.yml#/resources/clamav" class="node">
+<title>docker&#45;compose.yml#/resources/clamav</title>
+<g id="a_NDID_docker&#45;compose.yml#/resources/clamav"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="154,-84.6 10,-84.6 10,-57.6 154,-57.6 154,-84.6"/>
+<use xlink:href="#i2" x="68.5" y="-84.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/rest_server&#45;docker&#45;compose.yml#/resources/clamav" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/rest_server&#45;&gt;docker&#45;compose.yml#/resources/clamav</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/rest_server&#45;docker&#45;compose.yml#/resources/clamav"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M197.0007,-166.1006C164.4803,-139.2359 130.4263,-111.1043 107.8958,-92.4922"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="110.3079,-89.0371 98.3814,-84.6325 104.9581,-95.5131 110.3079,-89.0371"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.platform.yml#/resources/workspace&#45;data" class="node">
+<title>docker&#45;compose.platform.yml#/resources/workspace&#45;data</title>
+<g id="a_NDID_docker&#45;compose.platform.yml#/resources/workspace&#45;data"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="352,-84.6 226,-84.6 226,-57.6 352,-57.6 352,-84.6"/>
+<use xlink:href="#i3" x="275.5" y="-84.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/rest_server&#45;docker&#45;compose.platform.yml#/resources/workspace&#45;data" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/rest_server&#45;&gt;docker&#45;compose.platform.yml#/resources/workspace&#45;data</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/rest_server&#45;docker&#45;compose.platform.yml#/resources/workspace&#45;data"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M289,-152.6044C289,-132.203 289,-112.1055 289,-96.972"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="293.2001,-96.8698 289,-84.8699 284.8001,-96.8699 293.2001,-96.8698"/>
+</a>
+</g>
+</g>
+<g id="NDID_docker&#45;compose.yml#/resources/db" class="node">
+<title>docker&#45;compose.yml#/resources/db</title>
+<g id="a_NDID_docker&#45;compose.yml#/resources/db"><a xlink:title=" ">
+<polygon fill="transparent" stroke="transparent" points="574,-84.6 424,-84.6 424,-57.6 574,-57.6 574,-84.6"/>
+<use xlink:href="#i4" x="485.5" y="-84.6"/>
+</a>
+</g>
+</g>
+<g id="edge&#45;docker&#45;compose.platform.yml#/resources/rest_server&#45;docker&#45;compose.yml#/resources/db" class="edge">
+<title>docker&#45;compose.platform.yml#/resources/rest_server&#45;&gt;docker&#45;compose.yml#/resources/db</title>
+<g id="a_edge&#45;docker&#45;compose.platform.yml#/resources/rest_server&#45;docker&#45;compose.yml#/resources/db"><a xlink:title=" ">
+<path fill="none" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" d="M380.9973,-167.1879C414.5225,-139.8888 449.8437,-111.1272 473.0053,-92.2671"/>
+<polygon fill="#212121" fill-opacity="0.549020" stroke="#212121" stroke-width="1.5" stroke-opacity="0.549020" points="475.7279,-95.4665 482.3812,-84.6325 470.4239,-88.9528 475.7279,-95.4665"/>
+</a>
+</g>
+</g>
+<g class="step"><rect x="281.0" y="-328.8" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="289.0" y="-317.0" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">T</text></g>
+<g class="step"><rect x="140.7" y="-134.2" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="148.7" y="-122.4" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">1</text></g>
+<g class="step"><rect x="281.0" y="-130.8" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="289.0" y="-119.0" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">2</text></g>
+<g class="step"><rect x="422.9" y="-134.6" width="16" height="16" rx="8" fill="#ffffff" stroke="#000000" stroke-width="1"/><text x="430.9" y="-122.8" text-anchor="middle" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="10" font-weight="bold" fill="#000000">3</text></g>
+</g>
+<g class="band">
+<line x1="11.00" y1="451.80" x2="581.00" y2="451.80" stroke="#0B2545" stroke-width="0.79"/>
+<text x="11.00" y="470.50" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="7.92" fill="#4a5068">Diagram</text>
+<text x="61.60" y="470.50" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="11.00" fill="#1a1a2e">AutoGPT Platform services and use cases (Docker Compose)</text>
+<text x="11.00" y="487.00" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="7.92" fill="#4a5068">Use case</text>
+<text x="61.60" y="487.00" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="11.00" fill="#1a1a2e">“File upload with virus scanning”</text>
+<text x="581.00" y="487.00" text-anchor="end" font-family="Helvetica,Arial,Arimo,Hiragino Sans,Hiragino Kaku Gothic ProN,Noto Sans JP,Noto Sans CJK JP,Yu Gothic,Meiryo,sans-serif" font-size="9.46" fill="#4a5068">835eab3</text>
+</g>
+</svg>
