@@ -441,6 +441,14 @@ the approvals of one kind from one park as one card
 (`tasks/approvals.py::approval_group_key`: same task, same subject, same park
 turn). A card parked in a later turn never joins an older group.
 
+- **The call a card names.** A card names its call by the model's own id for
+  it, the id the chat saves the call and its result under, so the keeper,
+  Home, the email and the chat's alert find it by the chat's call id. The
+  baseline engine runs each call under that id; on the Claude Agent SDK
+  engine the CLI names it in each MCP request's `_meta`
+  (`claudecode/toolUseId`) and the copilot server's handler runs the tool
+  under it (`sdk/model_call_id.py`). A card the gate parks for a tool
+  registered straight onto the MCP server names no call, as below.
 - **What the answers came to.** An answered card's result row now says whether
   the approved call worked (`metadata.held_call.succeeded`), since a tool's
   error is still an approved run. Level 1 counts each answer: sent, not sent

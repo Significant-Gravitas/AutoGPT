@@ -163,11 +163,14 @@ async def screen_non_registry_read(
     *,
     outside: tuple[Any, ...] | None = None,
     full: dict[str, Any] | None = None,
+    tool_call_id: str | None = None,
 ) -> dict[str, Any]:
     """``result`` as capped for the model, or the stub that replaces it.
 
     ``outside`` is what the handler declared came from outside AutoGPT, placed
-    in ``full``, its result before the cap; None judges all of ``result``."""
+    in ``full``, its result before the cap; None judges all of ``result``.
+    ``tool_call_id`` is the model's id for the call, which a held read's card
+    names; a stand-in where the request named none."""
     text = _text_of(result)
     blocks = [b for b in result.get("content") or () if isinstance(b, dict)]
     images = tuple(
@@ -184,9 +187,7 @@ async def screen_non_registry_read(
         success=not result.get("isError"),
         text=text,
         images=images,
-        # The MCP handler never sees the SDK's tool_use_id; registry tools
-        # on this engine use the same stand-in.
-        tool_call_id=f"sdk-{uuid.uuid4().hex[:12]}",
+        tool_call_id=tool_call_id or f"sdk-{uuid.uuid4().hex[:12]}",
         outside=outside,
         full=_text_of(full or result),
     )

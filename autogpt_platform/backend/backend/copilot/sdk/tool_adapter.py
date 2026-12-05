@@ -79,6 +79,7 @@ from .e2b_file_tools import (
     get_read_tool_handler,
     get_write_tool_handler,
 )
+from .model_call_id import model_call_from_request, model_call_id
 from .tool_display import SDKToolDisplayBridge
 
 if TYPE_CHECKING:
@@ -235,9 +236,9 @@ def _output_key(tool_name: str, tool_input: Any = None) -> str:
     the UI.  Including a canonical serialization of the call's input
     disambiguates the common case where the two calls differ.
 
-    The in-process MCP handler never sees the SDK ``tool_use_id`` (only the
-    arguments), so the input is the most specific key available on the stash
-    side.  Empty/falsy input falls back to the name-only key: such calls
+    The stash keys by the call's input, the most specific key it had before
+    the handler could read the SDK ``tool_use_id`` (``model_call_id``).
+    Empty/falsy input falls back to the name-only key: such calls
     can't be disambiguated, and two identical calls produce interchangeable
     outputs so a swap between them is not user-visible.
     """
@@ -352,8 +353,12 @@ async def _execute_tool_sync(
     is pending, so a long sub-Otto / graph execution doesn't trip the
     30-min idle safety net (SECRT-2247). A genuine hang is handled by the
     broader session lifecycle (user closes the tab / cancel endpoint).
+
+    The call runs under the model's own id for it, as the baseline engine's
+    do, so an approval card it parks names the call its saved rows carry; a
+    stand-in only where the request named none (the External API's server).
     """
-    effective_id = f"sdk-{uuid.uuid4().hex[:12]}"
+    effective_id = model_call_id() or f"sdk-{uuid.uuid4().hex[:12]}"
     token = model_view.set(cap_late_tool_result)
     try:
         result = await base_tool.execute(
@@ -911,6 +916,7 @@ def _make_truncating_wrapper(
                 user_id,
                 session,
                 truncated,
+                tool_call_id=model_call_id(),
                 outside=(
                     result.outside if isinstance(result, DeclaredResult) else None
                 ),
@@ -948,10 +954,11 @@ def _make_truncating_wrapper(
         return truncated
 
     async def wrapper(args: dict[str, Any]) -> dict[str, Any]:
-        if tool_display_bridge is None:
-            return await execute(args)
-        with tool_display_bridge.execution_context(tool_name, args) as clean_args:
-            return await execute(clean_args)
+        with model_call_from_request():
+            if tool_display_bridge is None:
+                return await execute(args)
+            with tool_display_bridge.execution_context(tool_name, args) as clean_args:
+                return await execute(clean_args)
 
     return wrapper
 
