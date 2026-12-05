@@ -549,10 +549,14 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   `context`: what the Expert wrote since the person last wrote in the chat
   (the turn that asked), read for Home in one query for the chats asking
   such a question. A pick should never be made blind: an Expert asking
-  "OK to send this?" shows the draft first, so Home shows it too. When that
-  text is longer than the card shows (2,000 characters), or could not be
-  read, the card offers no choices and the answer route refuses a pick;
-  the chat answers it.
+  "OK to send this?" shows the draft first, so Home shows it too. Only the
+  newest 12 of those messages are read, each up to 4,000 characters; one
+  more message is read to tell whether it wrote more than that (a turn
+  that writes the draft and then a short line between each of many tool
+  calls writes a message for each line). When that text is longer than
+  the card shows (2,000 characters), is missing older messages or the end
+  of one, or could not be read, the card offers no choices and the answer
+  route refuses a pick; the chat answers it.
 - **Why a task closed and how it started.** Every `TaskView` has
   `cancel_reason` ("untracked", "reassigned", "expert_reset" or "archived";
   null for one that did not close that way or whose log does not say),
@@ -595,7 +599,10 @@ and asks for no tasks.
   wrote" (markdown, as in the chat): in the right pane, and above the
   choices on a narrow Home and in the Expert's sheet, where there is no
   right pane. The pressed choice shows it is sending; when the pick does
-  not land, focus goes back to it. Long choices wrap inside their buttons.
+  not land, focus goes back to it. A pick the chat could not start a turn
+  for says why as "Try that step again" does (no plan, the usage limit, or
+  too many tasks running at once in the server's words). Long choices wrap
+  inside their buttons.
 - **Try that step again** on a stuck card uses the same continue helper as
   the chat's card, and one reading of the continue route's errors
   (`copilot/continueFailure.ts`, shared with the paused card's Keep going):
