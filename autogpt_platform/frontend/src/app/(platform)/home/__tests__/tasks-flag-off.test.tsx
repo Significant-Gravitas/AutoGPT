@@ -1,26 +1,34 @@
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { withNuqsTestingAdapter } from "nuqs/adapters/testing";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { EmptySession } from "@/app/(platform)/copilot/components/EmptySession/EmptySession";
 import { getGetFeatureFlagsMockHandler } from "@/app/api/__generated__/endpoints/feature-flags/feature-flags.msw";
+import { getGetHomeFeedMockHandler200 } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import type { User } from "@/lib/auth/types";
 import { server } from "@/mocks/mock-server";
 import { Flag } from "@/services/feature-flags/use-get-flag";
 import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { homeFeed } from "../components/HomeTasksFeed/__fixtures__/feeds";
 import { makeDashboard } from "./heldItems";
 
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({ user: null, isUserLoading: false, isLoggedIn: true }),
 }));
 
-// Every flag answered: tasks off, the rest null (their defaults).
-function serveTasksOff() {
+// Every flag answered: tasks off (or on), the rest null (their defaults),
+// after `wait` ms.
+function serveTasksOff(tasks = false, wait = 0) {
   const flags: Record<string, unknown> = Object.fromEntries(
     Object.values(Flag).map((flag) => [flag, null]),
   );
-  flags[Flag.EXPERT_TASKS] = false;
-  server.use(getGetFeatureFlagsMockHandler({ flags, configured: true }));
+  flags[Flag.EXPERT_TASKS] = tasks;
+  server.use(
+    getGetFeatureFlagsMockHandler(async () => {
+      await delay(wait);
+      return { flags, configured: true };
+    }),
+  );
 }
 
 const requestedPaths: string[] = [];
@@ -73,3 +81,42 @@ test("with tasks off, Home is today's Home and asks for no tasks", async () => {
     requestedPaths.filter((path) => path.startsWith("/api/proxy/api/tasks")),
   ).toEqual([]);
 });
+
+test("with tasks on, Home waits for the flag and never draws the old Home", async () => {
+  serveTasksOff(true, 300);
+  server.use(getGetHomeFeedMockHandler200(homeFeed()));
+  const drewOldHome = watchFor(
+    (root) =>
+      Boolean(root.querySelector('[aria-label="Loading Home…"]')) ||
+      /Your recap/.test(root.textContent ?? ""),
+  );
+  const Wrapper = withNuqsTestingAdapter({ searchParams: "" });
+  try {
+    render(
+      <Wrapper>
+        <EmptySession
+          isCreatingSession={false}
+          onCreateSession={() => {}}
+          onSend={() => {}}
+        />
+      </Wrapper>,
+    );
+
+    expect(
+      await screen.findByRole("region", { name: "Your tasks" }),
+    ).toBeDefined();
+    expect(drewOldHome.seen).toBe(false);
+  } finally {
+    drewOldHome.stop();
+  }
+});
+
+// Whether the page ever matched, from now on, render by render.
+function watchFor(match: (root: HTMLElement) => boolean) {
+  const state = { seen: false, stop: () => observer.disconnect() };
+  const observer = new MutationObserver(() => {
+    if (match(document.body)) state.seen = true;
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+  return state;
+}

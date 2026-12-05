@@ -1,0 +1,189 @@
+import {
+  getGetTaskMockHandler,
+  getReassignTaskMockHandler,
+  getStopTrackingTaskMockHandler,
+} from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
+import type { TaskView } from "@/app/api/__generated__/models/taskView";
+import { server } from "@/mocks/mock-server";
+import {
+  cleanup,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { flags, renderChat, serveChat } from "./chatHarness";
+import {
+  OTTO_SESSION,
+  SAM,
+  chatTasks,
+  handoffRow,
+  taskView,
+  userRow,
+} from "./fixtures";
+
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("@/components/molecules/Toast/use-toast", () => ({
+  toast,
+  useToast: () => ({ toast }),
+}));
+vi.mock("@/services/feature-flags/use-get-flag", async (importOriginal) =>
+  (await import("./chatMocks")).flagMock(importOriginal as never),
+);
+vi.mock(
+  "use-stick-to-bottom",
+  async () => (await import("./chatMocks")).stickToBottomMock,
+);
+vi.mock(
+  "@/components/organisms/Conversation/Conversation",
+  async () => (await import("./chatMocks")).conversationMock,
+);
+vi.mock(
+  "../../ChatMessagesContainer/components/ChainMessageParts",
+  async () => (await import("./chatMocks")).chainMock,
+);
+vi.mock(
+  "../../ChatMessagesContainer/components/AssistantMessageActions",
+  async () => (await import("./chatMocks")).actionsMock,
+);
+vi.mock(
+  "framer-motion",
+  async () =>
+    (await import("../../ExpertTaskCard/__tests__/framerMotionMock"))
+      .framerMotionMock,
+);
+
+const ROWS = [
+  {
+    ...userRow(0, "Can someone follow up with yesterday's quote requests?"),
+    id: `${OTTO_SESSION}-seq-0`,
+  },
+  handoffRow(1, "chat-max"),
+];
+
+function pointer(overrides: Partial<TaskView> = {}) {
+  return taskView({
+    id: "task-max",
+    title: "Follow up with yesterday's quote requests",
+    session_id: "chat-max",
+    from_session_id: OTTO_SESSION,
+    origin: "HANDOFF",
+    standing: "Reading the 8 requests",
+    ...overrides,
+  });
+}
+
+beforeEach(() => {
+  flags.tasks = true;
+  toast.mockReset();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+async function findPointer(name = "Follow up with yesterday's quote requests") {
+  return screen.findByRole("article", { name });
+}
+
+async function giveTo(card: HTMLElement, name: string) {
+  await userEvent.click(
+    within(card).getByRole("button", { name: "Give it to someone else" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", {
+      name: new RegExp(`^Give it to ${name},`),
+    }),
+  );
+}
+
+describe("acting on the pointer card", () => {
+  test("giving it to someone else moves the pointer to them", async () => {
+    const state = { pointers: [pointer()] };
+    serveChat({ tasks: () => chatTasks([], state.pointers) });
+    const moved = new Date("2026-12-04T10:00:00Z");
+    const requests: unknown[] = [];
+    server.use(
+      getReassignTaskMockHandler(async ({ request }) => {
+        requests.push(await request.json());
+        const next = pointer({
+          id: "task-sam",
+          expert: SAM,
+          session_id: "chat-sam",
+          created_at: moved,
+          standing: null,
+        });
+        state.pointers = [
+          pointer({
+            status: "CANCELLED",
+            live_status: "CANCELLED",
+            finished_at: moved,
+          }),
+          next,
+        ];
+        return next;
+      }),
+    );
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    await giveTo(await findPointer(), "Sam");
+    await waitFor(() =>
+      expect(requests).toEqual([{ expert_id: "expert-sam" }]),
+    );
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("link", { name: "Open Sam's chat" })
+          .getAttribute("href"),
+      ).toBe("/copilot?sessionId=chat-sam#task-task-sam"),
+    );
+    expect(screen.getAllByTestId("task-pointer-card")).toHaveLength(1);
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Sam has the task now." }),
+    );
+    // The picked menu item went with the old pointer: focus goes to the new.
+    await waitFor(() =>
+      expect(document.activeElement?.id).toBe("task-task-sam"),
+    );
+  });
+  test("stop tracking from the pointer stops the task and says where it stays", async () => {
+    const state = { pointers: [pointer()] };
+    serveChat({ tasks: () => chatTasks([], state.pointers) });
+    const stopped: string[] = [];
+    const closed = pointer({ status: "CANCELLED", live_status: "CANCELLED" });
+    server.use(
+      getStopTrackingTaskMockHandler(({ params }) => {
+        stopped.push(String(params.taskId));
+        state.pointers = [closed];
+        return closed;
+      }),
+      getGetTaskMockHandler({
+        ...closed,
+        events: [
+          {
+            id: "e1",
+            kind: "cancelled",
+            data: { reason: "untracked" },
+            created_at: new Date(),
+          },
+        ],
+      }),
+    );
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    const card = await findPointer();
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Stop tracking" }),
+    );
+    expect(await within(card).findByText("Stopped tracking")).toBeDefined();
+    expect(stopped).toEqual(["task-max"]);
+    expect(
+      within(card).getByText(
+        "It stays in Max's chat, and nothing shows on Home.",
+      ),
+    ).toBeDefined();
+    expect(
+      within(card).getByRole("link", { name: "Open Max's chat" }),
+    ).toBeDefined();
+    await waitFor(() => expect(document.activeElement).toBe(card));
+  });
+});

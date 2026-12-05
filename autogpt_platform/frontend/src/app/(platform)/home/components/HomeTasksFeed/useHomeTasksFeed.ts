@@ -1,0 +1,99 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import {
+  getGetHomeFeedQueryKey,
+  useGetHomeFeed,
+} from "@/app/api/__generated__/endpoints/tasks/tasks";
+import { okData } from "@/app/api/helpers";
+import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
+import { useTrackFunnelViewOnce } from "@/services/experts/use-track-funnel-view-once";
+import { cardsById, toHomeTasksView } from "./helpers";
+import { useFeedCallbacks } from "./useFeedCallbacks";
+import { useStickyCards } from "./useStickyCards";
+
+const REFRESH_MS = 60_000;
+const REFRESH_AFTER_MS = 400;
+
+interface Args {
+  suggestions: ReturnType<typeof useSuggestedTasks>;
+  /** The page can start an idea now (a chat can be made, nothing locks it). */
+  canStartIdeas: boolean;
+  onMessageExpert: (expertId: string | null) => void;
+}
+
+/** Home's tasks: the feed read every minute and on focus, kept steady under
+ *  the person (nothing leaves without an answer), as the cards' view. */
+export function useHomeTasksFeed({
+  suggestions,
+  canStartIdeas,
+  onMessageExpert,
+}: Args) {
+  const query = useGetHomeFeed({
+    query: {
+      select: (response) => okData(response) ?? null,
+      staleTime: 0,
+      refetchInterval: REFRESH_MS,
+      refetchOnWindowFocus: true,
+    },
+  });
+  const feed = query.data ?? null;
+  const sticky = useStickyCards(feed?.cards);
+  const [ideaIndex, setIdeaIndex] = useState(0);
+  const refreshSoon = useRefreshSoon();
+  useTrackFunnelViewOnce("home_viewed", Boolean(feed));
+
+  const callbacks = useFeedCallbacks({
+    feed,
+    cards: cardsById(sticky.cards),
+    sticky,
+    suggestions,
+    refreshSoon,
+    reread: async () => (await query.refetch()).data ?? null,
+    onAnotherIdea: () => setIdeaIndex((index) => index + 1),
+    onMessageExpert,
+  });
+
+  const view = feed
+    ? toHomeTasksView(feed, {
+        now: new Date(query.dataUpdatedAt),
+        cards: sticky.cards,
+        skippedHere: sticky.skippedHere,
+        ideaIndex,
+        startingId: suggestions.sendingId,
+        canStart: canStartIdeas && suggestions.isRosterLoaded,
+      })
+    : null;
+
+  return {
+    view,
+    attention: feed?.attention ?? [],
+    // A failed refresh keeps the last feed; only a first load that failed
+    // takes the section.
+    status: query.isLoading ? "loading" : view ? "ready" : "error",
+    retry: () => void query.refetch(),
+    callbacks,
+  } as const;
+}
+
+/** One feed read per burst of answers; the cards stay steady meanwhile. */
+function useRefreshSoon() {
+  const queryClient = useQueryClient();
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  return function refreshSoon() {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      void queryClient.invalidateQueries({
+        queryKey: getGetHomeFeedQueryKey(),
+      });
+    }, REFRESH_AFTER_MS);
+  };
+}

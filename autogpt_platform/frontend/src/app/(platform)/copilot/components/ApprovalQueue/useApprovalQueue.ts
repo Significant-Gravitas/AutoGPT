@@ -27,6 +27,11 @@ export interface Receipt extends HeldReceipt {
 interface Args {
   items: ApprovalItem[];
   answered?: PendingHumanReviewModel[];
+  // Cards that moved into a task card: gone from here, not answered.
+  movedAway?: ReadonlySet<string>;
+  // Until the chat's task list answers, nothing shows and nothing counts as
+  // gone: a card may be on its way into a task card, or still be the chat's.
+  waiting?: boolean;
   // Whether the chat's turn starts now; false while other cards still wait.
   onAnswered: (turnFollows: boolean) => void;
   onContinued?: () => void;
@@ -39,6 +44,8 @@ const FADE_MS = duration.base * 1000;
 export function useApprovalQueue({
   items,
   answered,
+  movedAway,
+  waiting = false,
   onAnswered,
   onContinued,
 }: Args) {
@@ -84,12 +91,16 @@ export function useApprovalQueue({
     ]);
   }, [answered]);
 
-  // A card that leaves the poll without an answer from here was answered on Home or another tab.
+  // A card that leaves the poll without an answer from here was answered on
+  // Home or another tab; one that moved into a task card was not answered.
   useEffect(() => {
+    if (waiting) return;
     const current = new Set(items.map((item) => item.reviewId));
     const gone = [...seen.current.values()].filter(
       (item) =>
-        !current.has(item.reviewId) && !answeredHere.current.has(item.reviewId),
+        !current.has(item.reviewId) &&
+        !answeredHere.current.has(item.reviewId) &&
+        !movedAway?.has(item.reviewId),
     );
     if (gone.length > 0) {
       setReceipts((prev) => [
@@ -102,7 +113,7 @@ export function useApprovalQueue({
       ]);
     }
     seen.current = new Map(items.map((item) => [item.reviewId, item]));
-  }, [items]);
+  }, [items, movedAway, waiting]);
 
   async function answer(
     batch: ApprovalItem[],
@@ -193,6 +204,7 @@ export function useApprovalQueue({
   // Once every card is answered and off the server's list, the box leaves; a
   // card still listed would come back if its receipt went with it.
   const settled =
+    !waiting &&
     !reviewing &&
     pending.length === 0 &&
     shown.length > 0 &&

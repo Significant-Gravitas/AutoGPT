@@ -1,0 +1,97 @@
+"use client";
+
+import { Text } from "@/components/atoms/Text/Text";
+import { cn } from "@/lib/utils";
+import { useId } from "react";
+import {
+  isOpenStatus,
+  personName,
+  type ExpertTaskCancelReason,
+  type ExpertTaskPerson,
+  type ExpertTaskStatus,
+} from "../../helpers";
+import { LiveLine } from "../LiveLine/LiveLine";
+import { TaskHeader } from "../TaskHeader/TaskHeader";
+import { TaskStatus } from "../TaskStatus/TaskStatus";
+import { PointerActions } from "./PointerActions";
+
+export interface TaskPointerCardProps {
+  title: string;
+  /** The Expert whose chat the task runs in; `null` is Otto. */
+  expert: ExpertTaskPerson | null;
+  status: ExpertTaskStatus;
+  /** Where things stand, e.g. "Reading the 8 requests". */
+  currentLine?: string | null;
+  stuckReason?: string | null;
+  cancelReason?: ExpertTaskCancelReason;
+  /** Link to the Expert's chat. */
+  chatHref: string;
+  teammates?: ExpertTaskPerson[];
+  onReassign?: (expertId: string) => void;
+  onStopTracking?: () => void;
+  id?: string;
+  className?: string;
+}
+
+/** In the chat that handed the work over: who has it, where it stands, and
+ *  the way to their chat. Only facts here; the Expert speaks in its own chat. */
+export function TaskPointerCard({
+  title,
+  expert,
+  status,
+  currentLine,
+  stuckReason,
+  cancelReason,
+  chatHref,
+  teammates = [],
+  onReassign,
+  onStopTracking,
+  id,
+  className,
+}: TaskPointerCardProps) {
+  const titleId = useId();
+  const isOpen = isOpenStatus(status);
+  const name = personName(expert);
+  const showLine = Boolean(currentLine) && isOpen && status !== "stuck";
+
+  return (
+    <article
+      id={id}
+      aria-labelledby={titleId}
+      data-testid="task-pointer-card"
+      data-status={status}
+      className={cn(
+        "flex w-full max-w-lg flex-col gap-3 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus focus-visible:outline-solid",
+        className,
+      )}
+    >
+      <TaskHeader titleId={titleId} title={title} expert={expert} />
+      {showLine && currentLine ? (
+        <LiveLine
+          text={currentLine}
+          tone={status === "needs_you" ? "waiting" : "working"}
+        />
+      ) : null}
+      <TaskStatus
+        status={status}
+        expertName={name}
+        cancelReason={cancelReason}
+        stuckReason={stuckReason}
+        elsewhere
+      />
+      <div className="flex flex-col gap-1.5 border-t border-separator pt-2.5">
+        <Text variant="body" tone="muted">
+          It runs in {name}&apos;s chat.
+        </Text>
+        <PointerActions
+          expertName={name}
+          chatHref={chatHref}
+          showQuietActions={isOpen}
+          teammates={teammates}
+          onReassign={onReassign}
+          onStopTracking={onStopTracking}
+        />
+      </div>
+    </article>
+  );
+}

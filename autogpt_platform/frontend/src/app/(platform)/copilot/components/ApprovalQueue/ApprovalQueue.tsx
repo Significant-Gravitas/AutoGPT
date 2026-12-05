@@ -18,6 +18,7 @@ import {
 } from "./helpers";
 import { useApprovalQueue } from "./useApprovalQueue";
 import { useChatReview } from "./useChatReview";
+import { approveManyLabel, queueWords, rejectManyLabels } from "./actionWords";
 
 interface Props {
   // Oldest first, as the gate raised them.
@@ -31,6 +32,13 @@ interface Props {
   expert?: HomeExpert | null;
   onAnswered: (turnFollows: boolean) => void;
   onContinued?: () => void;
+  // Inside a task card: the region's own name, who asks, and buttons that
+  // name the action. Without it the queue reads as the chat's own.
+  forTask?: { label: string; asker: string } | null;
+  // Cards that moved into a task card: gone from here, not answered.
+  movedAway?: ReadonlySet<string>;
+  // The chat's task list is on its way, so no card counts as gone yet.
+  waiting?: boolean;
 }
 
 // From this many cards up, each collapses to one line.
@@ -44,8 +52,18 @@ export function ApprovalQueue({
   expert = null,
   onAnswered,
   onContinued,
+  forTask = null,
+  movedAway,
+  waiting = false,
 }: Props) {
-  const queue = useApprovalQueue({ items, answered, onAnswered, onContinued });
+  const queue = useApprovalQueue({
+    items,
+    answered,
+    movedAway,
+    waiting,
+    onAnswered,
+    onContinued,
+  });
   const review = useChatReview({ queue, reviews, expert });
   const { pending, receipts, leaving } = queue;
   const dialogOpen = review.carousel.open;
@@ -58,6 +76,7 @@ export function ApprovalQueue({
   const anyBusy = pending.some(
     (item) => queue.statusOf(item.reviewId) !== "idle",
   );
+  const { label, asker, verbOf, allVerb } = queueWords(forTask, pending);
 
   const dialog = (
     <HeldReviewDialog
@@ -70,7 +89,7 @@ export function ApprovalQueue({
   if (queue.collapsed)
     return (
       <section
-        aria-label="Waiting for you"
+        aria-label={label}
         className="overflow-hidden rounded-xl border border-border-base bg-surface"
       >
         <QueueHeader
@@ -86,7 +105,7 @@ export function ApprovalQueue({
 
   return (
     <section
-      aria-label="Waiting for you"
+      aria-label={label}
       className={cn(
         "overflow-hidden rounded-xl border border-border-base bg-surface transition-opacity duration-200 motion-reduce:transition-none",
         leaving && "opacity-0",
@@ -98,7 +117,7 @@ export function ApprovalQueue({
         approveAll={
           approvable
             ? {
-                count: approvable.length,
+                label: approveManyLabel(approvable.length, allVerb),
                 busy: anyBusy,
                 onClick: () => queue.answer(approvable, true),
               }
@@ -111,7 +130,7 @@ export function ApprovalQueue({
       />
       {showModeLine && pending.length > 0 && (
         <p className="border-b border-separator px-4 py-2 text-body text-foreground-tertiary">
-          {modeLine(mode)}
+          {modeLine(mode, asker)}
         </p>
       )}
       <ol className="divide-y divide-separator">
@@ -129,6 +148,7 @@ export function ApprovalQueue({
                 item={item}
                 bare={isBare(item)}
                 status={queue.statusOf(item.reviewId)}
+                verb={verbOf(item)}
                 onOpen={() => queue.setOpenId(item.reviewId)}
                 onApprove={() => queue.answer([item], true)}
                 onReject={() => queue.answer([item], false)}
@@ -139,6 +159,7 @@ export function ApprovalQueue({
                 status={queue.statusOf(item.reviewId)}
                 failed={queue.hasFailed(item.reviewId)}
                 expertName={expertName}
+                verb={verbOf(item)}
                 onApprove={(rule, scope) =>
                   queue.answer([item], true, rule, scope)
                 }
@@ -159,6 +180,8 @@ export function ApprovalQueue({
             pending.length >= 2
               ? {
                   count: pending.length,
+                  ...rejectManyLabels(pending.length, allVerb),
+                  asker,
                   confirming: queue.confirmRejectAll,
                   onAsk: () => queue.setConfirmRejectAll(true),
                   onCancel: () => queue.setConfirmRejectAll(false),
