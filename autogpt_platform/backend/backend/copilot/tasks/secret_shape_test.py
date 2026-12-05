@@ -192,6 +192,22 @@ def test_a_card_split_by_any_one_separator_is_withheld(split_by):
         ("PIN: 7 9 2 2", "7 9 2 2"),
         ("the password for the wifi is 4EBtDyQXk", "4EBtDyQXk"),
         ("creds: jo:4EBtDyQXk", "4EBtDyQXk"),
+        # A PIN's name with a word for it, in any case: a review found these
+        # sent while "my pin 4821" was withheld.
+        ("my pin number 4821", "4821"),
+        ("Pin code 4821", "4821"),
+        ("pin no. 4821", "4821"),
+        ("Pin No 4821", "4821"),
+        ("pin # 4821", "4821"),
+        ("pin#4821", "4821"),
+        # A short code given with what it is for.
+        ("the PIN for my card is 4821", "4821"),
+        ("PIN for my debit card: 4821", "4821"),
+        ("the CVV on the back is 123", "123"),
+        ("cvv of the card: 123", "123"),
+        ("passcode for the alarm: 4821", "4821"),
+        ("the pass code for the gate is 4821", "4821"),
+        ("the OTP for the bank is 4821", "4821"),
     ],
 )
 def test_a_value_given_for_a_secret_s_name_is_withheld_however_phrased(said, value):
@@ -224,6 +240,19 @@ def test_a_value_given_for_a_secret_s_name_is_withheld_however_phrased(said, val
         "pin code 90210 area",
         "pin number 12345 on the board",
         "the password for the account is required",
+        # Names a review found withheld in notes: a credential's state, a year
+        # or a status code after a code's name, a number on the next line.
+        "The credential is invalid, please reconnect Gmail",
+        "Your credential is missing for Notion",
+        "The GitHub credential is expired since 2026-12-01",
+        "The password is incorrect",
+        "OTP 2026 rollout plan",
+        "Auth code 401 returned by the API",
+        "Notes: change the door code\n4821 tickets sold",
+        "Todo:\n- update password\n- 2026-12-08 deploy",
+        "update password 2026-12-08 deploy",
+        "Your boarding pass ABC12345 is attached",
+        "pass 2026-12-08 to finance",
     ],
 )
 def test_ordinary_prose_goes_in_whole(said):

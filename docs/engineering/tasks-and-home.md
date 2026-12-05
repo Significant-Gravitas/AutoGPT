@@ -227,31 +227,49 @@ message and the step in progress are shortened but never dropped, so a
 message trimmed from the latest is kept, shortened, as their last ask. Open
 steps before the one in progress are counted apart ("2 earlier steps not
 done"), never as steps after it. Tool arguments and outputs, file contents
-and code blocks never go in, nor do control characters, invisible marks
-(a zero-width space, a soft hyphen) or halves of a broken character pair;
-every text goes through `packet_text.clean_text`. A line shaped like a
-secret is replaced by `[withheld]`, and a message holding a private key, or
-a secret split across its lines, is withheld whole. The test
-(`secret_shape.py`) is stricter than the Sentry scrubber's, which it starts
-from: known key prefixes, a value given for a secret's name in any common
-phrasing ("PIN number: 1234", "CVV is: 123", "PIN-1234", "the password for
-the wifi is ..."), a short code given for a PIN, a card's security code or a
-one-time, sign-in or door code, and any long run of letters and digits. ":"
-or "=" gives any value; a word, an arrow or a dash ("is", "was", " - ")
-gives one only when it is no plain word, so a note such as "API key -
-rotate it monthly" goes in. A payment card number is replaced by
-`[withheld]` where it stands and the rest of the message goes in
-(`card_number.py`): a card number is one unbroken run of 13 to 19 digits,
-or groups in a layout card brands print (4-4-4-4, 4-4-4-4-3, 4-6-5, 4-6-4
-and the like) split all the way through by one kind of separator, that
-passes the Luhn check. It is found wherever it sits in a row of numbers
-split the same way ("Card 1 4111 1111 1111 1111", a card and its security
-code). Groups split by a line break, a tab, a comma, a slash or a mark with
-a space after it count only beside a word for a card, since ordinary lists
-of dates, prices, times, years and phone numbers are split that way; a
+and code blocks never go in, nor do control characters or halves of a
+broken character pair; every text goes through `packet_text.clean_text`.
+Invisible marks (a zero-width space, a soft hyphen, a joiner) and marks
+drawn on a digit are read past by every test below, so they hide nothing,
+and kept in the text sent, so an emoji, a keycap or a word that needs a
+joiner goes in as written. A line shaped like a secret is replaced by
+`[withheld]`, and a message holding a private key, or a secret split across
+its lines, is withheld whole. The test (`secret_shape.py`) is stricter than
+the Sentry scrubber's, which it starts from: known key prefixes, a value
+given for a secret's name in any common phrasing ("PIN number: 1234", "CVV
+is: 123", "PIN-1234", "the password for the wifi is ...", "the PIN for my
+card is 1234"), a short code given for a PIN, a card's security code or a
+one-time, sign-in or door code, and any long run of letters and digits.
+":" or "=" gives any value; "is" gives a plain word only for a password, a
+PIN or a card's code, and never one that says how it is ("the password is
+incorrect"); a word, an arrow or a dash otherwise gives one only when it is
+no plain word, so "API key - rotate it monthly" and "the credential is
+invalid" go in. A code whose name names other numbers too (an OTP, an
+auth, door or access code) is four to eight digits that are no year right
+after its name ("OTP 2026 rollout plan" goes in), and a bulleted line is a
+value only after a line that ends giving one ("Password:"). A payment card
+number is replaced by `[withheld]` where it stands and the rest of the
+message goes in (`card_number.py`): a card number is one unbroken run of 13
+to 19 digits, or groups in a layout card brands print (4-4-4-4, 4-4-4-4-3,
+4-6-5, 4-6-4 and the like) split all the way through by one kind of
+separator (whitespace of any kind, one mark alone such as a dash, dot,
+slash, comma, colon or plus, or one mark with spaces on both sides), that
+starts with a card network's prefix (Visa's 4, Mastercard's 51 to 55 and
+2221 to 2720, Amex's 34 and 37, and the other networks' ranges) and passes
+the Luhn check. A run of groups is tested whole, never in part, so a run of
+five or more groups of four (a tracking number, a row of codes or phone
+numbers) is no card, and a number of another size beside a card ("Card 1",
+a security code after it) is not part of it. Whitespace of every kind is
+one separator because the packet collapses it: no card goes out in the
+single-space layout after the check read it as something else. Groups
+split by a mark with a space after it only (", ", ". "), as lists are
+written, count only beside a word for a card ("card", "Visa", "CVV"); a
 number after "+", an IMEI, ISBN or ICCID label or an IBAN's head is never
-one. The known cost: four or more 4-digit numbers on one line, split by
-single spaces, read as a card about one time in ten for each four of them.
+one. The known cost: a list of four 4-digit numbers split one of the ways a
+card is (one per line, by a tab, a comma or a slash) reads as a card when
+its digits happen to, about one time in twenty, and so does an unbroken
+order number of 13 to 19 digits; years, timestamps and tracking numbers
+start with no network's prefix.
 Task titles sent to Jev's which-task question are cleaned the same way.
 
 Its settings, all in the chat config: `CHAT_TASK_KEEPER_PACKET_MAX_BYTES`

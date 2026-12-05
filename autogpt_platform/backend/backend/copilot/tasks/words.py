@@ -118,15 +118,23 @@ def visible_text(text: str) -> str:
     whitespace, invisible format marks (a zero-width space, a soft hyphen),
     halves of a broken pair, and marks drawn on a digit. Hidden between the
     groups of a number, these would keep it from reading as one."""
+    return visible_places(text)[0]
+
+
+def visible_places(text: str) -> tuple[str, list[int]]:
+    """*text* as ``visible_text`` reads it, and the place in *text* of each
+    character it keeps, so what is found in it can be found in *text*."""
     kept: list[str] = []
-    for char in text:
+    places: list[int] = []
+    for place, char in enumerate(text):
         category = unicodedata.category(char)
         if category in _UNSHOWN and not char.isspace():
             continue
         if category in _COMBINING and kept and kept[-1].isdigit():
             continue
         kept.append(char)
-    return "".join(kept)
+        places.append(place)
+    return "".join(kept), places
 
 
 def trim_words(text: str, limit: int) -> str:
