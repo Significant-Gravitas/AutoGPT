@@ -12,6 +12,9 @@ import { render, screen, waitFor } from "@/tests/integrations/test-utils";
 import { homeFeed } from "../components/HomeTasksFeed/__fixtures__/feeds";
 import { makeDashboard } from "./heldItems";
 
+const { capture } = vi.hoisted(() => ({ capture: vi.fn() }));
+vi.mock("posthog-js", () => ({ default: { capture } }));
+
 vi.mock("@/lib/auth/hooks/useAuth", () => ({
   useAuth: () => ({ user: null, isUserLoading: false, isLoggedIn: true }),
 }));
@@ -37,6 +40,7 @@ function recordPath({ request }: { request: Request }) {
 }
 
 beforeEach(() => {
+  capture.mockReset();
   requestedPaths.length = 0;
   server.events.on("request:start", recordPath);
   useAuthStore.setState({
@@ -79,6 +83,11 @@ test("with tasks off, Home is today's Home and asks for no tasks", async () => {
   expect(screen.getByRole("heading", { name: "Now & next" })).toBeDefined();
   expect(
     requestedPaths.filter((path) => path.startsWith("/api/proxy/api/tasks")),
+  ).toEqual([]);
+  expect(
+    capture.mock.calls.filter(([event]) =>
+      String(event).startsWith("home_task_card_"),
+    ),
   ).toEqual([]);
 });
 

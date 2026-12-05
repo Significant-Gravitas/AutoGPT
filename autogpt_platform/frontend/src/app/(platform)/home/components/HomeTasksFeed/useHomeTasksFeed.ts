@@ -7,6 +7,7 @@ import {
 import { okData } from "@/app/api/helpers";
 import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/SuggestedTasks/useSuggestedTasks";
 import { useTrackFunnelViewOnce } from "@/services/experts/use-track-funnel-view-once";
+import { openCardOrder } from "./cardEvents";
 import { cardsById, toHomeTasksView } from "./helpers";
 import { useFeedCallbacks } from "./useFeedCallbacks";
 import { useStickyCards } from "./useStickyCards";
@@ -42,17 +43,6 @@ export function useHomeTasksFeed({
   const refreshSoon = useRefreshSoon();
   useTrackFunnelViewOnce("home_viewed", Boolean(feed));
 
-  const callbacks = useFeedCallbacks({
-    feed,
-    cards: cardsById(sticky.cards),
-    sticky,
-    suggestions,
-    refreshSoon,
-    reread: async () => (await query.refetch()).data ?? null,
-    onAnotherIdea: () => setIdeaIndex((index) => index + 1),
-    onMessageExpert,
-  });
-
   const view = feed
     ? toHomeTasksView(feed, {
         now: new Date(query.dataUpdatedAt),
@@ -63,6 +53,18 @@ export function useHomeTasksFeed({
         canStart: canStartIdeas && suggestions.isRosterLoaded,
       })
     : null;
+
+  const callbacks = useFeedCallbacks({
+    feed,
+    cards: cardsById(sticky.cards),
+    order: openCardOrder(view?.cards ?? [], sticky.skippedHere),
+    sticky,
+    suggestions,
+    refreshSoon,
+    reread: async () => (await query.refetch()).data ?? null,
+    onAnotherIdea: () => setIdeaIndex((index) => index + 1),
+    onMessageExpert,
+  });
 
   return {
     view,

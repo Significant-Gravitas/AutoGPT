@@ -98,7 +98,10 @@ export function useFeedAnswers({ sticky, reread, refreshSoon }: Args) {
     const name = toExpertView(card.expert).name;
     return sending(card, async () => {
       try {
-        const response = await answerNextStep(card.task.id, { accept });
+        const response = await answerNextStep(card.task.id, {
+          accept,
+          surface: "home",
+        });
         if (!accept) return landed();
         const repeats = Boolean(okData(response)?.routine_id);
         return landed(
