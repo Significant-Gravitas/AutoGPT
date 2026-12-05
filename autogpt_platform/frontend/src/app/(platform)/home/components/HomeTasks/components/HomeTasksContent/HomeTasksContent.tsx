@@ -1,6 +1,6 @@
 import { type ReactNode, useId } from "react";
 import { Text } from "@/components/atoms/Text/Text";
-import { getHeading, needsAnswer } from "../../helpers";
+import { getHeading, needsAnswer, placeOf } from "../../helpers";
 import { liveTeam, waitingNames, workingNames } from "../../teamHelpers";
 import type { HomeTasksCallbacks, HomeTasksView } from "../../types";
 import { useCardQueue } from "../../useCardQueue";
@@ -38,7 +38,9 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
   // While the receipt leads, no card is on screen, so none is reported
   // shown (a result's is what marks it seen) and none asks above the rows.
   const current = receipt ? null : queue.current;
-  useCardShown(current, callbacks.onCardShown);
+  useCardShown(current, (card) =>
+    callbacks.onCardShown?.(card, placeOf(card, queue.open)),
+  );
   const needs = queue.open.filter(needsAnswer);
   const waiting = needs.length;
   const working = workingNames(team);

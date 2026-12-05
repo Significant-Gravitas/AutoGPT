@@ -152,3 +152,16 @@ def test_several_tasks_are_introduced_by_what_they_are(kinds, intro):
     assert intro in email.text
     assert intro in email.html
     assert "in this order" not in email.text
+
+
+def test_a_longer_emails_home_button_says_it_came_from_the_email():
+    home = "https://platform.example/copilot?from=task_email&email=e1&link=button"
+    email = _render(
+        TaskUpdateData(
+            tasks=[_task(), _task(kind="ready", title="Plan the offsite")],
+            home_url=home,
+        )
+    )
+
+    assert f'href="{home.replace("&", "&amp;")}"' in email.html
+    assert f"Open Home: {home}" in email.text

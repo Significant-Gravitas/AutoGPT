@@ -4,6 +4,7 @@ import {
 } from "@/app/api/__generated__/endpoints/tasks/tasks";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import { useContext, useRef, useState } from "react";
+import { chatAnswerSurface } from "../../taskEmailLanding";
 import { CopilotChatActionsContext } from "../CopilotChatActionsProvider/useCopilotChatActions";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useCopilotUIStore } from "../../store";
@@ -29,7 +30,11 @@ export function useTaskResultActions() {
 
   async function answerNextStep(view: TaskView, accept: boolean) {
     const answer = await attempt(
-      () => nextStep.mutateAsync({ taskId: view.id, data: { accept } }),
+      () =>
+        nextStep.mutateAsync({
+          taskId: view.id,
+          data: { accept, surface: chatAnswerSurface(view.session_id) },
+        }),
       (error) => ({
         title: "Couldn't answer that",
         description: actionErrorText(error),

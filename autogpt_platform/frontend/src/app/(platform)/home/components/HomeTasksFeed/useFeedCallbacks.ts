@@ -10,6 +10,7 @@ import type { useSuggestedTasks } from "@/app/(platform)/copilot/components/Sugg
 import type { HomeTasksCallbacks } from "../HomeTasks/types";
 import { RETRY_ACTION } from "./cardHelpers";
 import { feedIdeas, ideaAsTask, taskChatHref } from "./helpers";
+import { useCardEvents } from "./useCardEvents";
 import { useFeedAnswers } from "./useFeedAnswers";
 import type { useStickyCards } from "./useStickyCards";
 
@@ -38,6 +39,7 @@ export function useFeedCallbacks({
 }: Args) {
   const router = useRouter();
   const answers = useFeedAnswers({ sticky, reread, refreshSoon });
+  const events = useCardEvents(feed?.tasks_group);
 
   // The task's chat, opened at the task's card.
   function openChat(task: TaskView) {
@@ -79,15 +81,18 @@ export function useFeedCallbacks({
       const card = cards.get(id);
       if (card) return answers.answerStep(card, accept);
     },
-    onCardShown(view) {
+    onCardShown(view, place) {
       const card = cards.get(view.id);
-      if (card?.kind !== "result" || sticky.wasSeenHere(view.id)) return;
+      if (!card) return;
+      events.cardShown(card, place);
+      if (card.kind !== "result" || sticky.wasSeenHere(view.id)) return;
       sticky.markSeenHere(view.id);
       void markTaskSeen(card.task.id).catch(() => undefined);
     },
-    onSkip(id) {
+    onSkip(id, place) {
       const card = cards.get(id);
       if (!card) return;
+      events.cardSkipped(card, place);
       // The card is at the back here at once; a skip the server missed only
       // means it is back in its place on the next visit.
       sticky.markSkippedHere(id);

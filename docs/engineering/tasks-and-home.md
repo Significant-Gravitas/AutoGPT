@@ -52,17 +52,24 @@ and off leaves chat, Home, prompts and tools exactly as they are today.
   returns before the hook's first task query when tasks are off.
 - **The browser** reads only `useGetFlag(Flag.EXPERT_TASKS)`.
   `GET /api/feature-flags` serves it as true for a user on the `on` arm, so
-  the page never reads experiment arms.
+  the page never reads experiment arms. It asks for the arm only when the
+  flag said no, and that ask enrols the account, so a signed-in account's
+  first page load is where most accounts join the test group.
 - **Locally:** `FORCE_FLAG_EXPERT_TASKS=true` in `backend/.env` and
   `NEXT_PUBLIC_FORCE_FLAG_EXPERT_TASKS=true` in `frontend/.env`.
 - **For one account on dev:** create the boolean flag `expert-tasks` in the
   Dev PostHog project, off for everyone, with one release condition on the
   person property `email` equal to that account's email (signed-in reads send
   `email`). The backend and the page follow within a few minutes.
-- **As a test group later:** make `expert-tasks-test` a multivariate flag with
-  arms `control` and `on`, and store each user's arm with
-  `experiments.assign`. A stored `on` turns tasks on for that user like the
-  flag does; `control` leaves them off.
+- **As a test group:** make `expert-tasks-test` a multivariate flag with
+  arms `control` and `on`; its release conditions say who may be in it. The
+  first time anything asks whether tasks are on for an account the flag
+  leaves off, the switch stores the account's arm (`experiments.assign`,
+  within the same 1.5 s limit), so accounts join the test where they would
+  first see tasks. A stored `on` turns tasks on for that user like the flag
+  does; `control` leaves them off. An account the `expert-tasks` flag already
+  turns on is never put in the test. `tasks_group(user_id)` says which way
+  tasks are on for an account (`on`, `flag`, or none), for the task events.
 - **The keeper's optional levels:** `CHAT_TASK_KEEPER_JEV_ENABLED=false` turns
   off the Jev checks and `CHAT_TASK_KEEPER_LLM_ENABLED=false` the small model,
   each on its own. The saved-facts level always runs while tasks are on.
@@ -900,9 +907,16 @@ email the limit drops is not sent later, and its tasks stay on Home.
   action"), so an email about something new never repeats an earlier one
   word for word. With one task the button opens its chat at its card; with
   several, each task links to its card and the button opens Home.
-- **The link.** `/copilot?sessionId=<chat>#task-<task id>`
+- **The link.** `/copilot?sessionId=<chat>&task=<task id>&from=task_email&email=<email id>&link=<button or task>#task-<task id>`
   (`backend/copilot/tasks/card_link.py`). The chat's task card uses
-  `task-<task id>` as its element id.
+  `task-<task id>` as its element id. Each email has its own id
+  (`TaskUpdateData.email_id`), made by `send_task_update` before the email
+  is recorded and kept on each task's `email_sent` record, so an open can be
+  checked against the person the email went to; the button of an email about several tasks
+  opens Home with the same marks and no task (`home_url`). The task id is in
+  the query as well as the hash because signing in loses the hash: the page
+  puts the hash back, records the open (see Measuring it) and drops the
+  marks, with tasks on only.
 - **Chat approvals.** With tasks on, the chat's awaiting-review alert leaves
   out the approvals of a task that needs the person (`find_task_by_link`,
   status NEEDS_YOU), since this email tells those and only those. A card
@@ -944,9 +958,97 @@ email the limit drops is not sent later, and its tasks stay on Home.
 - **Previews.** `task-update-needs-you`, `task-update-ready-with-file` and
   `task-update-three-at-once` in `backend/notifications/design_system_fixtures.py`.
 - **Analytics.** `task_update_runner.on_task_email_sent` runs in the consumer
-  once a task email has really been sent, with the ids of every task it told
-  about (`TaskUpdateData.task_ids`): the place for `expert_task_email_sent`.
+  once a task email has really been sent and sends `expert_task_email_sent`
+  for each task it told about (`TaskUpdateData.told`: ids, owner, origin and
+  kind only). See Measuring it.
 - **Not yet.** A question or a credential request from a thread another chat
   delegated to (it works for that chat and has no task of its own) belongs
   to no task, so no email tells it; Home's list of open questions shows it.
   The task that delegated keeps working meanwhile.
+
+## Measuring it
+
+PostHog events for tasks (SECRT-3924). The full list with every property is
+the Tasks section of `docs/engineering/tracking-plan.md`; names are in
+`backend/util/posthog_events.py` and `frontend/src/services/analytics/posthog-events.ts`.
+
+- **Who.** Only accounts with tasks on send them. Every sender asks
+  `analytics_group(user_id)` (which reads `tasks_group`) first and sends
+  nothing without a group; with no PostHog key it asks nothing and reads
+  nothing. Each event names the group
+  (`tasks_group`: `on` for the test arm, `flag` for the flag), and the test
+  arm's events add `$feature/expert-tasks-test: on` so PostHog experiments
+  can read them. Home's card events take the group from the feed
+  (`HomeFeed.tasks_group`).
+- **What.** Ids, fixed words, counts, seconds and booleans. Never a title, an
+  ask, a step, a result, a file name, a prompt, an Expert's name or an email
+  address. A word read back from the task's log is sent only when it is one
+  of the known words, else `other`
+  (`backend/copilot/tasks/analytics_privacy_db_test.py` drives every event
+  with marked text and checks none of it comes out).
+- **From the task's log.** `expert_task_created`,
+  `expert_task_waiting_started`, `expert_task_answered` for a question,
+  `expert_task_finished`, `expert_task_stuck`, `expert_task_cancelled` and
+  the next step offered or accepted are sent by
+  `backend/data/expert_task_analytics.py` right after the write that logged
+  them commits, whoever wrote it (the keeper, the tasks API, the next-step
+  tool, an Expert's reset). A write that lost the version check, was rolled
+  back or found the task already there logs nothing, so it sends nothing.
+  Each is keyed by task, version and kind, so a retry is the same event.
+  Level 1 logs `needs_you` whenever the waiting words change, because the
+  email reads them, but marks whether the entry asks anything new
+  (`new_ask`): one of two cards answered changes "Your OK on 2 actions" to
+  "Your OK on 1 action" and starts no wait; a card added while the task
+  waits does, and so does a sign-in, a pause or a result to check asked
+  again after the person wrote in the chat (writing cleared the results
+  before it, so every result to check then is new, however many). The
+  person writing does not ask cards still waiting again.
+- **Answers.** An approval answer is sent by the review service once it is
+  stored (`backend/copilot/tasks/answer_analytics.py`), with where it was
+  given: Home sends `surface: home`; the chat sends `chat`, or `email` when
+  that chat was opened from the task email in the same tab (the page keeps
+  this in session storage); the API and chat bots read `other`. One event
+  per task per request, counting only the cards that request answered: a
+  card another surface had already answered the same way (a stale tab, a
+  retry, two answers at once) was counted there, so the event never counts
+  it twice or credits it to the wrong place
+  (`process_all_reviews_for_execution` reports those cards in
+  `answered_elsewhere`). A question counts as
+  answered when the person writes back in its chat (level 1 logs it). A
+  next step taken up says where too.
+- **The email.** `expert_task_email_sent` once the email has really gone,
+  one per task it told, keyed by the email's id and dated when it was
+  queued, so a redelivery is the same event even after midnight. The email's
+  id is made before it is recorded, kept on each task's `email_sent` record
+  and carried by its links. `expert_task_email_opened` when the app is
+  opened from one of its links: the page posts `POST /api/tasks/email-opened`
+  once (404 while tasks are off; 204 always otherwise, since it is only
+  analytics). It counts only when the email id is on one of the person's
+  `email_sent` records (and the named task's), so a forwarded email or a
+  made-up id sends nothing. Keyed by email and task at the open's own time:
+  the same link opened again the same day counts once, and a later day's
+  open is a new one.
+- **Properties.** Every event names the group. Events about one task carry
+  its id, owner, origin, status and chat; `expert_task_email_sent` has no
+  status or chat, and the email's Home button open (`opened: home`) carries
+  only the group, `email_id`, `link` and `opened`.
+- **Home.** `home_task_card_shown` (once per card a visit) and
+  `home_task_card_skipped`, from the browser. Home only renders with tasks
+  on, and like the server's senders the page sends nothing when the feed
+  names no group (`HomeFeed.tasks_group` is null when the group read failed
+  or the flag went off within the switch's minute). A card's `position` and
+  `cards_total` come from the card queue itself (`HomeTasksContent` passes
+  the shown card's place to `onCardShown`, `useCardQueue` a skipped card's
+  to `onSkip`): its place among the cards
+  still open, skipped ones at the back, however an earlier card was
+  answered. Answering a card is the server's `expert_task_answered` with
+  `surface: home`, not a browser event.
+- **Limits.** Every sender goes through one gate,
+  `backend/util/task_analytics.py::analytics_group`: no PostHog key reads
+  nothing, and the group read is cut off after a second. A sender's own
+  reads after it (the answered cards' tasks, the opened email's record and
+  task) are cut off after another second, and an answer with no task card
+  in it (a graph's own review) reads nothing at all. A send never raises:
+  analytics never holds a turn, fails a write or a request, or makes the
+  email consumer send twice.
+

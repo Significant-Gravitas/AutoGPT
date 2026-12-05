@@ -4,6 +4,7 @@ import {
   getDoneCount,
   getOpenCards,
   nextCardAfter,
+  placeOf,
 } from "./helpers";
 import type {
   HomeTaskAnswer,
@@ -142,7 +143,7 @@ export function useCardQueue(
         callbacks.onOpenInChat(card);
       },
       skip(card) {
-        callbacks.onSkip(card.id);
+        callbacks.onSkip(card.id, placeOf(card, open));
         const next = nextCardAfter(card, open);
         setSkipped((prev) => [...prev.filter((id) => id !== card.id), card.id]);
         show("Moved to the back. It still needs you.");

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.api.features.home.models import HomeAttentionItem
+from backend.copilot.tasks.gating import TasksGroup
 from backend.data.expert_task_models import (
     ExpertTaskNextStep,
     ExpertTaskResult,
@@ -263,6 +264,11 @@ class HomeFeed(BaseModel):
     finished: list[TaskView] = Field(default_factory=list)
     scheduled: list[TaskView] = Field(default_factory=list)
     receipt: TrialReceipt | None = None
+    tasks_group: TasksGroup | None = Field(
+        default=None,
+        description="How tasks are on for the account, which Home's card events "
+        'carry: "on" is the expert-tasks-test arm, "flag" the expert-tasks flag.',
+    )
 
 
 class NextStepAnswerResponse(BaseModel):

@@ -119,7 +119,9 @@ describe("A finished task's result on Home", () => {
     ).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Yes, every Monday" }));
 
-    await waitFor(() => expect(answers.bodies).toEqual([{ accept: true }]));
+    await waitFor(() =>
+      expect(answers.bodies).toEqual([{ accept: true, surface: "home" }]),
+    );
     expect(answers.urls[0]).toMatch(/t-agencies\/next-step$/);
     expect(
       await screen.findByText("Max will do this on a schedule now."),

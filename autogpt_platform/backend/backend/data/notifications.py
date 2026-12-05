@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Generic, Literal, Optional, TypeVar, Union
 
-from prisma.enums import BriefingFrequency, NotificationType
+from prisma.enums import BriefingFrequency, ExpertTaskOrigin, NotificationType
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from backend.util.logging import TruncatedLogger
@@ -265,10 +265,14 @@ class TrialUpdateData(LifecycleData):
 # ──────────────────────────── Task updates ────────────────────────────
 
 
+# What a task email tells about a task: it needs the person, or it is ready.
+TaskEmailKind = Literal["needs_you", "ready"]
+
+
 class TaskUpdateItem(BaseModel):
     """One task in Otto's email: what it needs from the person, or what is ready."""
 
-    kind: Literal["needs_you", "ready"]
+    kind: TaskEmailKind
     title: str
     expert: str | None = Field(
         default=None, description="The Expert who has the task; None is Otto."
@@ -278,6 +282,16 @@ class TaskUpdateItem(BaseModel):
     files: list[str] = Field(default_factory=list)
     more_files: int = 0
     url: str = Field(description="The task's chat, opened at the task's card.")
+
+
+class TaskEmailTold(BaseModel):
+    """One task an email tells about, as its analytics record it: ids and
+    kinds only."""
+
+    task_id: str
+    expert_id: str | None = None
+    origin: ExpertTaskOrigin | None = None
+    kind: TaskEmailKind
 
 
 class TaskUpdateData(BaseNotificationData):
@@ -290,6 +304,22 @@ class TaskUpdateData(BaseNotificationData):
     task_ids: list[str] = Field(
         default_factory=list,
         description="Every task the email tells about, listed or counted.",
+    )
+    email_id: str = Field(
+        default="", description="The email's own id, which its links carry."
+    )
+    told: list[TaskEmailTold] = Field(
+        default_factory=list,
+        description="Every task the email tells about, in its order, for analytics.",
+    )
+    home_url: str | None = Field(
+        default=None,
+        description="Home, from the button of an email about several tasks.",
+    )
+    queued_at: datetime | None = Field(
+        default=None,
+        description="When the email was queued: its sent events' time, so a "
+        "redelivery the next day is still the same event.",
     )
 
 

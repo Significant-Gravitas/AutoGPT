@@ -9,6 +9,8 @@ import {
   type EventName,
 } from "@/services/analytics/posthog-events";
 import type { HireRequestSurface } from "@/app/api/__generated__/models/hireRequestSurface";
+import type { HomeFeedTasksGroup } from "@/app/api/__generated__/models/homeFeedTasksGroup";
+import type { HomeTaskCardKind } from "@/app/api/__generated__/models/homeTaskCardKind";
 import type { ExpertThreadSource } from "@/services/experts/expert-thread-source";
 import * as Sentry from "@sentry/nextjs";
 import posthog from "posthog-js";
@@ -17,6 +19,27 @@ export type FunnelViewEvent =
   | typeof ExpertsFunnelEvent.EXPERTS_SECTION_VIEWED
   | typeof ExpertsFunnelEvent.HOME_VIEWED
   | typeof ExpertsFunnelEvent.BRIEFING_OPENED;
+
+/** What both Home task card events carry: ids, the card's kind and place,
+ *  counts and the tasks group. Never the card's words. */
+export interface HomeTaskCardEventProperties {
+  task_id: string;
+  card_kind: HomeTaskCardKind;
+  /** 0-based place among the open cards when it happened, skipped cards at
+   *  the back; cards answered on this page or elsewhere are not open. */
+  position: number;
+  /** How many cards were open. */
+  cards_total: number;
+  /** How many other waiting items the card holds up. */
+  holds: number;
+  /** The Expert who has the task; null is Otto. */
+  expert_id: string | null;
+  owner: "expert" | "otto";
+  /** How tasks are on for the account: the test arm ("on") or the flag. */
+  tasks_group: NonNullable<HomeFeedTasksGroup>;
+  /** Set for the test arm, so PostHog experiments can read it. */
+  "$feature/expert-tasks-test"?: "on";
+}
 
 interface FunnelEventProperties {
   [ExpertsFunnelEvent.EXPERT_PROFILE_OPENED]: { template_id: string };
@@ -52,6 +75,11 @@ interface FunnelEventProperties {
   };
   [ExpertsFunnelEvent.HOME_SUGGESTIONS_COLLAPSED]: { open: number };
   [ExpertsFunnelEvent.HOME_SUGGESTIONS_EXPANDED]: { open: number };
+  [ExpertsFunnelEvent.HOME_TASK_CARD_SHOWN]: HomeTaskCardEventProperties & {
+    /** Skipped before, on this page or another visit. */
+    skipped: boolean;
+  };
+  [ExpertsFunnelEvent.HOME_TASK_CARD_SKIPPED]: HomeTaskCardEventProperties;
 }
 
 type FunnelEvent = FunnelViewEvent | keyof FunnelEventProperties;

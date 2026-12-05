@@ -7,6 +7,8 @@ import type { PendingHumanReviewModel } from "@/app/api/__generated__/models/pen
 import { ReviewStatus } from "@/app/api/__generated__/models/reviewStatus";
 import { toast } from "@/components/molecules/Toast/use-toast";
 import { useProcessReviews } from "@/hooks/useProcessReviews";
+import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { chatAnswerSurface } from "../../taskEmailLanding";
 import type { HeldReceipt } from "@/app/(platform)/home/components/NeedsYou/useHeldReview";
 import { HeldOutcomesContext } from "../ChatMessagesContainer/HeldOutcomesContext";
 import { useHeldAnswersStore } from "./heldAnswersStore";
@@ -51,6 +53,7 @@ export function useApprovalQueue({
 }: Args) {
   const outcomes = useContext(HeldOutcomesContext);
   const { processReviews } = useProcessReviews();
+  const tasksOn = useGetFlag(Flag.EXPERT_TASKS) === true;
   const { mutateAsync: continueChat, isPending: isContinuing } =
     usePostV2ContinueChatWithAnsweredReviews();
   const recordAnswers = useHeldAnswersStore((state) => state.record);
@@ -132,6 +135,10 @@ export function useApprovalQueue({
     ids.forEach((id) => answeredHere.current.add(id));
     let ok = false;
     let turnFollows = true;
+    // Where it was given, for the task events: tasks on only.
+    const surface = tasksOn
+      ? chatAnswerSurface(batch[0]?.scope.session_id)
+      : undefined;
     try {
       const res = await processReviews(
         batch.map((item) => ({
@@ -142,7 +149,7 @@ export function useApprovalQueue({
         })),
         batch.map((item) => item.scope),
         // This box can continue, so an answer here waits for the chat's others.
-        { waitForOtherCards: true },
+        { waitForOtherCards: true, surface },
       );
       ok = isAccepted(res);
       turnFollows = isTurnStarting(res);

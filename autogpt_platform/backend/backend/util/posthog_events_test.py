@@ -70,6 +70,16 @@ LIVE_EVENT_NAMES = {
     "feedback_prompt_shown",
     "feedback_prompt_answered",
     "otto_mistake_flagged",
+    "expert_task_created",
+    "expert_task_waiting_started",
+    "expert_task_answered",
+    "expert_task_finished",
+    "expert_task_stuck",
+    "expert_task_cancelled",
+    "expert_task_next_step_offered",
+    "expert_task_next_step_accepted",
+    "expert_task_email_sent",
+    "expert_task_email_opened",
 }
 
 PLANNED_EVENT_NAMES: set[str] = set()

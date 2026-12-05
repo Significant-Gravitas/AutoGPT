@@ -460,3 +460,52 @@ def test_a_task_that_closed_keeps_no_standing_line(facts):
 
     assert changes.standing is None
     assert "standing" in changes.clear
+
+
+def _answered_questions(facts: TaskFacts) -> list[dict]:
+    decision = derive(facts)
+    assert decision is not None
+    _, events = task_changes(facts, decision, turn_id="t", last_sequence=9, now=NOW)
+    return [e.data for e in events if e.kind == "answered" and "outcome" not in e.data]
+
+
+def test_the_customer_writing_back_answers_the_question_the_task_waited_on():
+    facts = _facts(
+        status=S.NEEDS_YOU, waiting_on="Your answer", rows={"customer_wrote_at": 7}
+    )
+
+    assert _answered_questions(facts) == [{"kind": "question"}]
+
+
+def test_a_question_answered_and_a_new_one_asked_logs_both():
+    facts = _facts(
+        status=S.NEEDS_YOU,
+        waiting_on="Your answer",
+        question_open=True,
+        rows={"customer_wrote_at": 7},
+    )
+    decision = derive(facts)
+    assert decision is not None
+
+    _, events = task_changes(facts, decision, turn_id="t", last_sequence=9, now=NOW)
+
+    assert [e.data for e in events if e.kind == "answered"] == [{"kind": "question"}]
+
+
+@pytest.mark.parametrize(
+    "facts",
+    [
+        # Still waiting on its question, and the customer has not written.
+        {"status": S.NEEDS_YOU, "waiting_on": "Your answer", "question_open": True},
+        # Writing in the chat while the task waits on something else.
+        {
+            "status": S.NEEDS_YOU,
+            "waiting_on": "Your OK on 1 action",
+            "rows": {"customer_wrote_at": 7},
+        },
+        # Writing in the chat while the task was not waiting at all.
+        {"rows": {"customer_wrote_at": 7}},
+    ],
+)
+def test_no_question_answered_without_a_reply_to_one(facts):
+    assert _answered_questions(_facts(**facts)) == []

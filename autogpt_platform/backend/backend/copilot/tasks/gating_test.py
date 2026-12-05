@@ -49,15 +49,30 @@ def _flag(mocker, enabled: bool | Exception) -> AsyncMock:
     return read
 
 
-def _stored_arm(mocker, arm: str | None | Exception) -> AsyncMock:
+def _answer(arm: str | None | Exception) -> AsyncMock:
     if isinstance(arm, Exception):
-        read = AsyncMock(side_effect=arm)
-    else:
-        assignment = None if arm is None else MagicMock(variant=arm)
-        read = AsyncMock(return_value=assignment)
-    store = MagicMock(get_experiment_assignment=read)
+        return AsyncMock(side_effect=arm)
+    return AsyncMock(return_value=None if arm is None else MagicMock(variant=arm))
+
+
+def _stored_arm(mocker, arm: str | None | Exception) -> AsyncMock:
+    """The arm the first switch check enrols the user in (``assign``)."""
+    return _arms(mocker, assigned=arm)
+
+
+def _arms(
+    mocker,
+    *,
+    assigned: str | None | Exception = None,
+    stored: str | None | Exception = None,
+) -> AsyncMock:
+    """``assign`` answers *assigned*; the read-only lookup answers *stored*.
+    Returns ``assign``; ``.stored`` on it is the lookup."""
+    assign = _answer(assigned)
+    assign.stored = _answer(stored)
+    store = MagicMock(assign=assign, get_experiment_assignment=assign.stored)
     mocker.patch.object(gating, "experiments_db", return_value=store)
-    return read
+    return assign
 
 
 async def test_off_when_the_flag_is_off_and_no_arm_is_stored(mocker):
@@ -283,3 +298,94 @@ def test_with_no_posthog_key_the_dev_override_still_turns_tasks_on(
     monkeypatch.setenv("FORCE_FLAG_EXPERT_TASKS", "true")
 
     assert gating.tasks_may_be_on() is True
+
+
+async def test_the_first_switch_check_enrols_the_account_in_the_test_group(mocker):
+    """An account is bucketed the first time anything asks whether tasks are
+    on for it, the way backend-decided experiments assign at their decision
+    point; PostHog's release conditions say who may be bucketed."""
+    _flag(mocker, False)
+    assign = _arms(mocker, assigned="control")
+
+    assert await gating.tasks_enabled(USER) is False
+    assign.assert_awaited_once_with(USER, Experiment.EXPERT_TASKS)
+    assign.stored.assert_not_awaited()
+
+
+async def test_an_account_with_the_flag_on_is_never_enrolled(mocker):
+    _flag(mocker, True)
+    assign = _arms(mocker, assigned="control")
+
+    assert await gating.tasks_enabled(USER) is True
+    assert await gating.tasks_group(USER) == "flag"
+    assign.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "flag, assigned, stored, group",
+    [
+        (False, "on", None, "on"),
+        (False, "control", None, None),
+        (False, None, None, None),
+        (True, None, None, "flag"),
+        (True, None, "control", "flag"),
+        # Enrolled before the flag reached the account: still in the test.
+        (True, None, "on", "on"),
+    ],
+)
+async def test_the_group_tasks_are_on_through(mocker, flag, assigned, stored, group):
+    _flag(mocker, flag)
+    _arms(mocker, assigned=assigned, stored=stored)
+
+    assert await gating.tasks_group(USER) == group
+
+
+@pytest.mark.parametrize(
+    "flag, assigned, stored",
+    [
+        (RuntimeError("flag read"), "on", None),
+        (False, ConnectionError("no manager"), None),
+    ],
+)
+async def test_the_group_is_none_on_any_error_and_never_raises(
+    mocker, flag, assigned, stored
+):
+    _flag(mocker, flag)
+    _arms(mocker, assigned=assigned, stored=stored)
+
+    assert await gating.tasks_group(USER) is None
+
+
+async def test_a_failed_lookup_of_a_flag_accounts_arm_reads_as_the_flag(mocker):
+    _flag(mocker, True)
+    _arms(mocker, stored=ConnectionError("no manager"))
+
+    assert await gating.tasks_group(USER) == "flag"
+
+
+@pytest.mark.parametrize("user_id", [None, ""])
+async def test_no_user_has_no_group(mocker, user_id):
+    flag = _flag(mocker, True)
+
+    assert await gating.tasks_group(user_id) is None
+    flag.assert_not_awaited()
+
+
+async def test_the_group_is_kept_for_a_minute_and_a_failed_read_is_not(mocker):
+    flag = _flag(mocker, False)
+    _arms(mocker, assigned=ConnectionError("no manager"))
+    assert await gating.tasks_group(USER) is None
+
+    _arms(mocker, assigned="on")
+    assert await gating.tasks_group(USER) == "on"
+    assert await gating.tasks_group(USER) == "on"
+    assert flag.await_count == 2
+
+
+async def test_with_no_posthog_key_nobody_is_in_a_group(mocker, posthog_configured):
+    posthog_configured.return_value = False
+    _flag(mocker, False)
+    assign = _arms(mocker, assigned="on")
+
+    assert await gating.tasks_group(USER) is None
+    assign.assert_not_awaited()

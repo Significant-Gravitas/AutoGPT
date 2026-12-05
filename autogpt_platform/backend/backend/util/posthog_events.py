@@ -118,6 +118,23 @@ class PostHogEvent(StrEnum):
     EMAIL_BOUNCED = "email_bounced"
     EMAIL_COMPLAINED = "email_complained"
 
+    # Tasks (SECRT-3924), sent only for accounts with tasks on:
+    # backend/data/expert_task_analytics.py (from the task's event log, after
+    # the write commits), backend/copilot/tasks/answer_analytics.py (an
+    # approval answer, with where it was given),
+    # backend/notifications/task_update_runner.py (the task email really
+    # sent) and backend/api/features/tasks/email_opened.py (the email opened).
+    EXPERT_TASK_CREATED = "expert_task_created"
+    EXPERT_TASK_WAITING_STARTED = "expert_task_waiting_started"
+    EXPERT_TASK_ANSWERED = "expert_task_answered"
+    EXPERT_TASK_FINISHED = "expert_task_finished"
+    EXPERT_TASK_STUCK = "expert_task_stuck"
+    EXPERT_TASK_CANCELLED = "expert_task_cancelled"
+    EXPERT_TASK_NEXT_STEP_OFFERED = "expert_task_next_step_offered"
+    EXPERT_TASK_NEXT_STEP_ACCEPTED = "expert_task_next_step_accepted"
+    EXPERT_TASK_EMAIL_SENT = "expert_task_email_sent"
+    EXPERT_TASK_EMAIL_OPENED = "expert_task_email_opened"
+
 
 class PlannedPostHogEvent(StrEnum):
     """Planned in the tracking plan and NOT emitted yet.
