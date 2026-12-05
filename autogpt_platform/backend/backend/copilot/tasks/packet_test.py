@@ -360,6 +360,19 @@ def test_a_value_given_for_a_secret_s_name_never_goes_in(said):
         ("My login is jane and my pw is Tr0ub4dor&3", ["Tr0ub4dor"]),
         ("the cvv: 4821 for it", ["4821"]),
         ("my PIN is 9021", ["9021"]),
+        # The same data in other common layouts.
+        ("card 4242\t4242\t4242\t4242 exp 12/29", ["4242"]),
+        ("card 4242 4242\n4242 4242 exp 12/29", ["4242"]),
+        ("card 4242\n4242\n4242\n4242 exp 12/29", ["4242"]),
+        ("card 4242  4242  4242  4242", ["4242"]),
+        ("card 4242.4242.4242.4242 exp 12/29", ["4242"]),
+        ("card 4242 - 4242 - 4242 - 4242", ["4242"]),
+        ("pass: Tr0ub4dor&3", ["Tr0ub4dor"]),
+        ("my pass is Tr0ub4dor&3", ["Tr0ub4dor"]),
+        ("security code 123", ["123"]),
+        ("the security code: 4821", ["4821"]),
+        ("Password:\nTr0ub4dor&3 for the bank", ["Tr0ub4dor"]),
+        ("my PIN is\n9021", ["9021"]),
     ],
 )
 def test_a_payment_card_or_a_short_code_never_goes_in(said, kept_out):
@@ -370,7 +383,13 @@ def test_a_payment_card_or_a_short_code_never_goes_in(said, kept_out):
 
 @pytest.mark.parametrize(
     "said",
-    ["Invoice 2026-12-04 for order 1234 5678", "Call 415 555 0132 at 9"],
+    [
+        "Invoice 2026-12-04 for order 1234 5678",
+        "Call 415 555 0132 at 9",
+        "Call 415.555.0132 at 9",
+        "Release 1.2.3 is out on 2026.12.04",
+        "Bought 3 passes for 120",
+    ],
 )
 def test_an_ordinary_number_still_goes_in(said):
     assert clean_text(said, 600) == said

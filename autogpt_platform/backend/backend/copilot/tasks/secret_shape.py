@@ -3,10 +3,11 @@
 The packet (``packet.py``) is sent to Jev and to the small model, so it is
 held to a stricter test than the Sentry scrubber's (``has_secret_shape``),
 which it starts from: known key prefixes, a value given for a secret's name,
-a short code given for a card's or a lock's name (a CVC, a PIN), a payment
-card number, a private key, and any long run of letters and digits that reads
-as random. Missing a secret costs more than withholding a line, so the test
-errs wide.
+a short code given for a card's or a lock's name (a CVC, a PIN, a security
+code), a payment card number however its digit groups are split, a private
+key, and any long run of letters and digits that reads as random. The packet
+also checks its lines joined, for a secret split across them. Missing a
+secret costs more than withholding a line, so the test errs wide.
 """
 
 import re
@@ -28,7 +29,7 @@ _KNOWN_KEY = re.compile(
 # the name when it holds a digit.
 _NAME = (
     r"(?:api[\s_-]?key|(?:auth|access|refresh|bearer)?[\s_-]?token|secret|"
-    r"password|passwd|passcode|pwd|pw|pin|cvc|cvv|"
+    r"password|passwd|passcode|pass|pwd|pw|pin|cvc|cvv|"
     r"private[\s_-]?key|client[\s_-]?secret)"
 )
 _NAMED_VALUE = re.compile(
@@ -43,12 +44,17 @@ _RANDOM_RUN = re.compile(
     r"[A-Za-z0-9_+/=]{24,}"
 )
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
-# A card's security code or a PIN, given for its name: a few digits.
+# A card's security code, a PIN or a sign-in code, given for its name: a few
+# digits.
 _SHORT_CODE = re.compile(
-    r"\b(?:cvc2?|cvv2?|cid|pin)\b\s*(?:[:=#]|\bis\b)?\s*\d{3,8}\b", re.IGNORECASE
+    r"\b(?:cvc2?|cvv2?|cid|pin|security\s+code|verification\s+code)\b"
+    r"\s*(?:[:=#]|\bis\b)?\s*\d{3,8}\b",
+    re.IGNORECASE,
 )
-# Digits in groups split by one space or dash, as a card number is written.
-_DIGIT_RUN = re.compile(r"\d+(?:[ -]\d+)*")
+# What splits the digit groups of a card number as people write one: any run
+# of spaces, tabs, dots or dashes.
+_GROUP_GAP = r"[\s.-]+"
+_DIGIT_RUN = re.compile(rf"\d+(?:{_GROUP_GAP}\d+)*")
 _CARD_DIGITS = range(13, 20)
 
 
@@ -64,6 +70,17 @@ def looks_secret(line: str) -> bool:
     )
 
 
+def splits_a_named_value(before: str, line: str) -> bool:
+    """Whether a secret's name ends *before* and its value starts *line*, as
+    in "Password:" on one line and the password on the next."""
+    joined = f"{before} {line}"
+    return any(
+        match.start() < len(before) < match.end()
+        for pattern in (_NAMED_VALUE, _SHORT_CODE)
+        for match in pattern.finditer(joined)
+    )
+
+
 def holds_private_key(text: str) -> bool:
     """Whether *text* holds a private key, whose lines are withheld as one."""
     return _PRIVATE_KEY.search(text) is not None
@@ -73,7 +90,7 @@ def _holds_card_number(line: str) -> bool:
     """Whether *line* holds a payment card number: 13 to 19 digits, whole
     groups of a run of digit groups, that pass the Luhn check."""
     for run in _DIGIT_RUN.finditer(line):
-        groups = re.split(r"[ -]", run.group())
+        groups = re.split(_GROUP_GAP, run.group())
         for start in range(len(groups)):
             digits = ""
             for group in groups[start:]:

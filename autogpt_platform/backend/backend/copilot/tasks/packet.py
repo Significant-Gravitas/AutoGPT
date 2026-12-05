@@ -35,7 +35,11 @@ from backend.copilot.tasks.packet_fit import (
     render_record,
     render_turn,
 )
-from backend.copilot.tasks.secret_shape import holds_private_key, looks_secret
+from backend.copilot.tasks.secret_shape import (
+    holds_private_key,
+    looks_secret,
+    splits_a_named_value,
+)
 from backend.copilot.tasks.signals import (
     APPROVAL_TYPE,
     FILE_WRITTEN_TYPE,
@@ -143,13 +147,28 @@ def clean_text(text: str, max_chars: int) -> str:
 def _safe_text(text: str) -> str:
     """*text* on one line, without code blocks, URL credentials or any line
     shaped like a secret (``secret_shape.py``); all of it withheld when it
-    holds a private key."""
+    holds a private key, or a secret split across its lines. Each line is
+    read with its whitespace collapsed, as it is sent out."""
     if holds_private_key(text):
         return WITHHELD
     text = _CODE_BLOCK.sub("[code]", text)
-    lines = [redact_urls_in_text(line) for line in text.splitlines()]
-    kept = [WITHHELD if looks_secret(line) else line for line in lines]
-    return " ".join(" ".join(kept).split())
+    lines = [" ".join(redact_urls_in_text(line).split()) for line in text.splitlines()]
+    kept = " ".join(_kept_lines([line for line in lines if line]))
+    return WITHHELD if looks_secret(kept) else kept
+
+
+def _kept_lines(lines: list[str]) -> list[str]:
+    """Each line, or WITHHELD for one shaped like a secret or one that gives
+    the value for a secret's name the line before ends with."""
+    return [
+        (
+            WITHHELD
+            if looks_secret(line)
+            or (place > 0 and splits_a_named_value(lines[place - 1], line))
+            else line
+        )
+        for place, line in enumerate(lines)
+    ]
 
 
 def _record(task: ExpertTask, limits: PacketLimits) -> PacketRecord:
