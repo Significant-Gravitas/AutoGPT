@@ -4,7 +4,8 @@ is sent at all.
 
 The task, its steps, standing, waiting line, result, files, next step, the
 Expert's name, the approval card and the words written into the event log
-all hold a marker; every sender is driven; no captured property may hold the
+(a question's answer and an accepted next step name a made-up surface) all
+hold a marker; every sender is driven; no captured property may hold the
 marker, and each is an id, a known word, a number or a boolean.
 """
 
@@ -133,7 +134,10 @@ async def _every_event(user_id: str) -> None:
         waiting_on=_said("waiting on"),
     )
     task = await _write(
-        task, ExpertTaskEventDraft(kind="answered", data={"kind": "question"})
+        task,
+        ExpertTaskEventDraft(
+            kind="answered", data={"kind": "question", "surface": _said("surface")}
+        ),
     )
     await _answer_an_approval(user_id, task)
     task = await _write(
