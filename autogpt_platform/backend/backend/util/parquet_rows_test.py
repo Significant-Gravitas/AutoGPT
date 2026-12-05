@@ -2,6 +2,7 @@ import io
 import json
 import subprocess
 import sys
+import threading
 from datetime import date, datetime, time
 from decimal import Decimal
 from types import SimpleNamespace
@@ -14,7 +15,11 @@ import pytest
 
 from backend.util import json as backend_json
 from backend.util import parquet_rows
-from backend.util.parquet_rows import MAX_PARQUET_CELLS, read_parquet_rows
+from backend.util.parquet_rows import (
+    MAX_PARQUET_CELLS,
+    MAX_PARQUET_READERS,
+    read_parquet_rows,
+)
 
 
 def test_a_table_comes_back_as_rows_with_iso_dates():
@@ -77,6 +82,105 @@ def test_the_child_gets_only_the_allowed_environment(
 
     assert "DATABASE_URL" not in seen
     assert set(seen) <= set(parquet_rows.CHILD_ENV_ALLOWLIST)
+
+
+def test_no_more_readers_run_at_once_than_the_cap(monkeypatch: pytest.MonkeyPatch):
+    inside = 0
+    counted = threading.Lock()
+    at_cap = threading.Event()
+    over_cap = threading.Event()
+    finish = threading.Event()
+
+    def run(*args, **kwargs):
+        nonlocal inside
+        with counted:
+            inside += 1
+            if inside >= MAX_PARQUET_READERS:
+                at_cap.set()
+            if inside > MAX_PARQUET_READERS:
+                over_cap.set()
+        # Every started reader is held here, so `inside` is the number running.
+        finish.wait(timeout=30)
+        with counted:
+            inside -= 1
+        return SimpleNamespace(
+            returncode=parquet_rows._EXIT_OK,
+            stdout=b'{"columns": [], "data": []}',
+            stderr=b"",
+        )
+
+    monkeypatch.setattr(parquet_rows.subprocess, "run", run)
+    content = _parquet(pd.DataFrame({"a": [1]}))
+    start = threading.Barrier(MAX_PARQUET_READERS * 2, timeout=30)
+    done: list[object] = []
+
+    def read():
+        start.wait()
+        # Collected: a thread that drops what it raises reads as a pass.
+        try:
+            done.append(read_parquet_rows(content))
+        except Exception as e:
+            done.append(e)
+
+    assert (
+        _free_slots(parquet_rows._reader_slots) == MAX_PARQUET_READERS
+    ), "a test before this one left a reader held"
+    readers = [
+        threading.Thread(target=read, daemon=True)
+        for _ in range(MAX_PARQUET_READERS * 2)
+    ]
+    for reader in readers:
+        reader.start()
+    try:
+        assert at_cap.wait(timeout=30), "the readers never ran side by side"
+        assert not over_cap.wait(
+            timeout=1
+        ), f"more than {MAX_PARQUET_READERS} readers ran at once"
+    finally:
+        finish.set()
+        for reader in readers:
+            reader.join(timeout=30)
+
+    # Those past the cap waited for a reader and then read, rather than being refused.
+    assert done == [[[]]] * (MAX_PARQUET_READERS * 2), done
+    assert _free_slots(parquet_rows._reader_slots) == MAX_PARQUET_READERS
+
+
+def test_a_read_that_waits_too_long_for_a_reader_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(parquet_rows, "PARQUET_READER_WAIT_SECONDS", 0.01)
+    # Readers of its own, drained: monkeypatch puts the shared ones back after.
+    taken = threading.BoundedSemaphore(MAX_PARQUET_READERS)
+    monkeypatch.setattr(parquet_rows, "_reader_slots", taken)
+    for _ in range(MAX_PARQUET_READERS):
+        assert taken.acquire()
+
+    with pytest.raises(ValueError, match="being read at once"):
+        read_parquet_rows(b"")
+
+
+def test_a_read_that_fails_gives_its_reader_back(monkeypatch: pytest.MonkeyPatch):
+    def run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="python", timeout=0.001)
+
+    monkeypatch.setattr(parquet_rows.subprocess, "run", run)
+    slots = threading.BoundedSemaphore(MAX_PARQUET_READERS)
+    monkeypatch.setattr(parquet_rows, "_reader_slots", slots)
+
+    with pytest.raises(ValueError, match="longer than"):
+        read_parquet_rows(b"")
+
+    assert _free_slots(slots) == MAX_PARQUET_READERS
+
+
+def _free_slots(slots: threading.BoundedSemaphore) -> int:
+    """Readers nobody holds, counted without keeping any. More than the cap means
+    one was released twice."""
+    held = [n for n in range(MAX_PARQUET_READERS * 2) if slots.acquire(timeout=0.05)]
+    for _ in held:
+        slots.release()
+    return len(held)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the cap is set only on Linux")
