@@ -69,12 +69,15 @@ export function useTaskActions() {
       }),
     );
     const view = tracked?.status === 200 ? tracked.data : null;
-    // Their chat has a task of its own already: it stays tracked there.
+    // Their chat has a task of its own already: it stays tracked there, and
+    // nothing here changes, so focus stays where it is.
     if (view && from && view.from_session_id !== from.fromSessionId) {
       toast({
         title: `${from.ownerName}'s chat is tracked already`,
         description: "Open their chat to see the task.",
       });
+      settle(null);
+      return true;
     }
     settle(view?.id ?? fromTaskId);
     return tracked !== null;
