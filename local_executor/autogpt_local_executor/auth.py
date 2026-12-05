@@ -141,6 +141,15 @@ class OAuthDenied(ValueError):
     show, unlike other failures, whose text can hold a token."""
 
 
+class SignInTimedOut(ValueError):
+    """Nobody finished the sign-in in the browser within the time the
+    callback waits (CALLBACK_TIMEOUT_SECONDS)."""
+
+
+class CallbackPortsBusy(RuntimeError):
+    """Every port the sign-in may come back to on this computer is taken."""
+
+
 @dataclass(frozen=True)
 class CredentialScope:
     backend_url: str
@@ -556,6 +565,20 @@ class KeychainTokenStore:
             client_id=self.scope.client_id,
         )
 
+    def signed_in(self) -> bool:
+        """Whether a sign-in for this deployment is kept on this computer,
+        read in the caller's own thread. A record that can't be verified
+        is none: a new sign-in replaces it.
+
+        Not a coroutine like the reads below, for `connect`, which reads
+        it in a thread it can stop waiting for: a keychain that waits to
+        be unlocked holds the read, and a thread of the event loop's is one
+        the program's end waits for."""
+        try:
+            return self._read_record() is not None
+        except CredentialScopeError:
+            return False
+
     async def get_access_token(self) -> str | None:
         record = await asyncio.to_thread(self._read_record)
         return record["access_token"] if record is not None else None
@@ -922,8 +945,15 @@ class OAuthFlow:
                 "Run `autogpt-shim auth` with the intended deployment configuration."
             )
 
-    def run(self) -> None:
-        """Execute the full auth flow interactively."""
+    def run(self, *, ask: Callable[[str, int], None] | None = None) -> None:
+        """Execute the full auth flow interactively.
+
+        `ask` sends the person to the sign-in page in the caller's own
+        way and words: it is given the page's address, and the port on
+        this computer the sign-in comes back to. With one, nothing is
+        printed here and no browser is opened (`connect`, which opens none
+        where there is no screen to open it on). Without, as `auth` does
+        it: the address is printed and a browser opened on it."""
         code_verifier, code_challenge = self._generate_pkce_pair()
         state = secrets.token_urlsafe(32)
         server, auth_code, oauth_error, callback_port = self._bind_callback_server(
@@ -935,15 +965,24 @@ class OAuthFlow:
             redirect_port=callback_port,
         )
 
-        print("\nOpening browser for AutoGPT authentication...")
-        print(f"If it doesn't open automatically, visit:\n  {auth_url}\n")
-        webbrowser.open(auth_url)
+        if ask is None:
+            print("\nOpening browser for AutoGPT authentication...")
+            print(f"If it doesn't open automatically, visit:\n  {auth_url}\n")
+            webbrowser.open(auth_url)
+        else:
+            try:
+                ask(auth_url, callback_port)
+            except BaseException:
+                # The wait below is what closes the port otherwise.
+                server.server_close()
+                raise
 
         code = self._wait_for_callback(server, auth_code, oauth_error)
         tokens = asyncio.run(self._exchange_code(code, code_verifier, redirect_port=callback_port))
         self._ensure_scope()
         asyncio.run(self.token_store.store_tokens(tokens["access_token"], tokens["refresh_token"]))
-        print("Authentication successful. Tokens stored in OS keychain.")
+        if ask is None:
+            print("Authentication successful. Tokens stored in OS keychain.")
 
     async def refresh_token(self) -> None:
         """Use the stored refresh token to obtain a new access token.
@@ -1156,7 +1195,7 @@ class OAuthFlow:
                     server.server_close()
                     continue
             return server, auth_code, oauth_error, port
-        raise RuntimeError(f"Could not bind OAuth callback on ports {first_port}-{last_port}")
+        raise CallbackPortsBusy(f"Could not bind OAuth callback on ports {first_port}-{last_port}")
 
     @staticmethod
     def _wait_for_callback(
@@ -1193,7 +1232,7 @@ class OAuthFlow:
         if not auth_code:
             if oauth_error:
                 raise OAuthDenied(oauth_error[0])
-            raise ValueError("OAuth callback timed out")
+            raise SignInTimedOut("OAuth callback timed out")
         return auth_code[0]
 
     async def _exchange_code(

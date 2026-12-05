@@ -62,3 +62,22 @@ def _away_from_the_real_service_manager(monkeypatch: pytest.MonkeyPatch) -> None
         raise AssertionError(f"a test reached the real service manager: {argv}")
 
     monkeypatch.setattr(install, "run_command", reached)
+
+
+@pytest.fixture(autouse=True)
+def _away_from_the_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test from opening a browser. A sign-in opens one on its
+    page (`auth`, and `connect` where there is a screen), and here that is
+    the browser of whoever runs the tests, on their own desktop, with a
+    tab for each test that got that far. A test of the sign-in stands in
+    for the browser itself, which replaces this.
+
+    It fails the test with pytest's own failure, which is no Exception: a
+    sign-in that fails for any other reason is caught and said in words
+    (cli._cmd_auth, connect), and an AssertionError would be said so too,
+    by a test that then passed."""
+
+    def opened(address: object, *more: object, **named: object) -> bool:
+        pytest.fail(f"a test opened a real browser: {address}")
+
+    monkeypatch.setattr("webbrowser.open", opened)

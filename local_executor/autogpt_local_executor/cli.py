@@ -3,6 +3,7 @@ CLI entry point — `autogpt-shim <command>`
 
 Commands:
     auth       Run the OAuth flow to authenticate with the AutoGPT platform
+    connect    Sign in if needed, start at login, start now, and wait until connected
     start      Start the shim daemon (foreground)
     status     Show whether this computer is connected, and the configuration
     pause      Close the connection, and make none until `resume`
@@ -53,6 +54,14 @@ def main() -> None:
         if exit_code:
             sys.exit(exit_code)
         return
+
+    if args.command == "connect":
+        # The one command the setup card gives a Mac or a Linux computer:
+        # it loads the config itself, and says what it can't do in its own
+        # words (connect).
+        from . import connect
+
+        sys.exit(connect.run(args))
 
     if args.command == "start" and args.supervise:
         # The daemon runs in a child process, which loads the config itself
@@ -152,6 +161,18 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("auth", help="Authenticate with the AutoGPT platform (OAuth)")
+    connect_p = sub.add_parser(
+        "connect",
+        help="Connect this computer in one step (macOS and Linux): sign it in if it isn't, "
+        "set AutoGPT to start at login, start it, and wait until it is connected",
+    )
+    for option in ("--platform-url", "--platform-oauth-url"):
+        connect_p.add_argument(
+            option,
+            default=argparse.SUPPRESS,
+            help=f"As {option} before the command, which is where the setup card's one "
+            "command gives it.",
+        )
     start_p = sub.add_parser("start", help="Start the shim daemon")
     start_p.add_argument(
         "--session-id",
