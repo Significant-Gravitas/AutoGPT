@@ -1328,6 +1328,9 @@ def _build_catalog() -> CatalogPayload:
                 context_window=524288,
                 max_output_tokens=262144,
                 price_tier=2,
+                # Reasons by default; a small call asks for low effort
+                # (``small_call_reasoning``).
+                supports_reasoning=True,
                 # Live OpenRouter rate as of 2026-10-29: $0.70/$2.10 per 1M
                 # on every Mistral route (down from the $1.36/$4.18 seen on
                 # 2026-10-21); cache read $0.07; 150 credits per USD.
