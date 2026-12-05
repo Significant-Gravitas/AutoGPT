@@ -1,5 +1,6 @@
 import { differenceInCalendarDays } from "date-fns";
 import type { HomeFeed } from "@/app/api/__generated__/models/homeFeed";
+import type { ReceiptScheduledTask } from "@/app/api/__generated__/models/receiptScheduledTask";
 import type { TaskExpert } from "@/app/api/__generated__/models/taskExpert";
 import type { TaskView } from "@/app/api/__generated__/models/taskView";
 import type { TrialReceipt } from "@/app/api/__generated__/models/trialReceipt";
@@ -30,7 +31,7 @@ function on(day: string, time = "14:00") {
   return new Date(`2026-${day}T${time}:00Z`);
 }
 
-function done(
+export function done(
   id: string,
   expert: TaskExpert,
   title: string,
@@ -49,21 +50,26 @@ function done(
   });
 }
 
-function repeats(
+export function repeats(
   id: string,
   expert: TaskExpert,
   title: string,
-  nextRun: Date,
-): TaskView {
-  return taskView(id, {
-    expert,
-    title,
-    status: "SCHEDULED",
-    live_status: "SCHEDULED",
-    origin: "SCHEDULE",
-    standing: "Runs on its own",
-    next_run_at: nextRun,
-  });
+  nextRun: Date | null,
+  cron?: string,
+): ReceiptScheduledTask {
+  return {
+    ...taskView(id, {
+      expert,
+      title,
+      status: "SCHEDULED",
+      live_status: "SCHEDULED",
+      origin: "SCHEDULE",
+      standing: "Runs on its own",
+      next_run_at: nextRun,
+    }),
+    crons: cron ? [cron] : [],
+    timezone: cron ? "UTC" : null,
+  };
 }
 
 export const weekFinished = [
@@ -105,12 +111,19 @@ export const weekFinished = [
 ];
 
 export const weekScheduled = [
-  repeats("a1", frankie, "Daily digest of new orders", TRIAL_ENDS),
+  repeats(
+    "a1",
+    frankie,
+    "Daily digest of new orders",
+    TRIAL_ENDS,
+    "0 9 * * 1-5",
+  ),
   repeats(
     "a2",
     remy,
     "Friday newsletter results",
     new Date("2026-12-11T10:00:00Z"),
+    "0 10 * * 5",
   ),
 ];
 
@@ -128,7 +141,9 @@ export function receipt(overrides: Partial<TrialReceipt> = {}): TrialReceipt {
     finished: weekFinished.length,
     scheduled: weekScheduled.length,
     started: weekFinished.length + weekScheduled.length,
-    finished_tasks: weekFinished,
+    has_had_task: true,
+    // As the server sends them: the newest first.
+    finished_tasks: [...weekFinished].reverse(),
     scheduled_tasks: weekScheduled,
     starter: null,
     ...overrides,
@@ -176,6 +191,7 @@ export const trialEmptyWeekFeed = homeFeed({
     finished: 0,
     scheduled: 0,
     started: 0,
+    has_had_task: false,
     finished_tasks: [],
     scheduled_tasks: [],
     starter: studiosIdea,

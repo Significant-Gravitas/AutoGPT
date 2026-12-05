@@ -14,6 +14,7 @@ import {
   trialWeekFeed,
   trialWeekWithCardFeed,
 } from "../components/HomeTasksFeed/__fixtures__/feedReceipt";
+import { facts, receiptCard, rows } from "./receiptQueries";
 import { fakeSuggestions, renderTasksFeed } from "./renderTasksFeed";
 import { serveFeeds } from "./taskFeed";
 
@@ -35,23 +36,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function receiptCard(name: string) {
-  return screen.findByRole("article", { name });
-}
-
-// A no-break space keeps "9:00 AM" on one line; read it as a space.
-function rows(region: HTMLElement) {
-  return within(region)
-    .getAllByRole("button")
-    .map((row) => row.textContent?.replace(/\u00a0/g, " "));
-}
-
-function facts(card: HTMLElement) {
-  return within(card)
-    .getAllByRole("term")
-    .map((term) => [term.textContent, term.nextElementSibling?.textContent]);
-}
-
 describe("the trial-end receipt, a week with work", () => {
   test("leads Home with Otto's receipt, counted by the server", async () => {
     serveFeeds(trialWeekWithCardFeed);
@@ -60,9 +44,10 @@ describe("the trial-end receipt, a week with work", () => {
     expect(
       await screen.findByRole("heading", { name: "Your trial ends tomorrow" }),
     ).toBeDefined();
+    // The card waiting behind the receipt is named, so it isn't missed.
     expect(
       screen.getByText(
-        "Before the card is charged, here is what the week added up to.",
+        "Before the card is charged, here is what the week added up to. 1 thing needs you after this.",
       ),
     ).toBeDefined();
     const card = await receiptCard("Your first week with the team");
@@ -102,9 +87,10 @@ describe("the trial-end receipt, a week with work", () => {
     const repeats = within(card).getByRole("region", {
       name: "Runs on its own from now on",
     });
+    // Each with how often it runs, as the prototype has it.
     expect(rows(repeats)).toEqual([
-      "Daily digest of new ordersNext run tomorrow 9:00 AM",
-      "Friday newsletter resultsNext run Dec 11, 10:00 AM",
+      "Daily digest of new ordersEvery weekday at 9:00 AM",
+      "Friday newsletter resultsEvery Friday at 10:00 AM",
     ]);
   });
 
@@ -150,8 +136,9 @@ describe("the trial-end receipt, a week with work", () => {
       await screen.findByRole("article", { name: "OK to send this email?" }),
     ).toBeDefined();
     expect(screen.queryByText("Your first week with the team")).toBeNull();
+    // Something waited behind the receipt: never "nothing else to do".
     expect(screen.getByRole("status").textContent).toBe(
-      "Nothing else to do. Your plan starts tomorrow.",
+      "Your plan starts tomorrow.",
     );
     const heading = screen.getByRole("heading", { name: "1 thing needs you" });
     await waitFor(() => expect(document.activeElement).toBe(heading));
@@ -197,7 +184,7 @@ describe("the trial-end receipt, a week with nothing done", () => {
     ).toBeDefined();
     expect(
       screen.getByText(
-        "Nothing finished this week. One task now would show you what the team is for.",
+        "Nothing finished during your trial. One task now would show you what the team is for.",
       ),
     ).toBeDefined();
     const card = await receiptCard("The team hasn't had a real task yet");
@@ -225,7 +212,7 @@ describe("the trial-end receipt, a week with nothing done", () => {
     );
   });
 
-  test("a week whose tasks never finished says that, and lets the waiting card through", async () => {
+  test("a trial whose tasks never finished says that, and lets the waiting card through for this visit", async () => {
     serveFeeds(
       homeFeed({
         ...trialWeekWithCardFeed,
@@ -243,9 +230,11 @@ describe("the trial-end receipt, a week with nothing done", () => {
       }),
     );
     const user = userEvent.setup();
-    renderTasksFeed();
+    const { unmount } = renderTasksFeed();
 
-    const card = await receiptCard("The team hasn't finished a task yet");
+    const card = await receiptCard(
+      "The team hasn't finished a task during your trial",
+    );
     expect(
       within(card).getByRole("button", { name: "Give Otto this task" }),
     ).toBeDefined();
@@ -254,6 +243,14 @@ describe("the trial-end receipt, a week with nothing done", () => {
     );
     expect(
       await screen.findByRole("article", { name: "OK to send this email?" }),
+    ).toBeDefined();
+
+    // Showing what waits keeps nothing: the receipt, its task and its way
+    // to cancel lead Home again on the next visit.
+    unmount();
+    renderTasksFeed();
+    expect(
+      await receiptCard("The team hasn't finished a task during your trial"),
     ).toBeDefined();
   });
 
@@ -266,6 +263,7 @@ describe("the trial-end receipt, a week with nothing done", () => {
           finished: 0,
           scheduled: 0,
           started: 0,
+          has_had_task: false,
           finished_tasks: [],
           scheduled_tasks: [],
           starter: null,

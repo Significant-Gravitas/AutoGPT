@@ -3,53 +3,48 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import type { HomeTaskStarterView, HomeTrialReceiptView } from "../../types";
 import { CardShell } from "../CardShell/CardShell";
-import { ExpertByline } from "../ExpertByline/ExpertByline";
 import { SheetRow } from "../SheetParts/SheetRow";
-import { WhyNowPill } from "../WhyNowPill/WhyNowPill";
-import { EMPTY_WEEK_LINE, getEndsLine, getReceiptTitle } from "./helpers";
+import { EMPTY_WEEK_LINE, UNDER_WAY_LINE } from "./helpers";
+import { ReceiptFoot } from "./ReceiptFoot";
+import { ReceiptHeader } from "./ReceiptHeader";
 
 interface Props {
   receipt: HomeTrialReceiptView;
   /** Something waits on the person behind the receipt. */
   hasWaiting: boolean;
+  /** A task is being worked on now: no second one is offered. */
+  isUnderWay: boolean;
   isStarting: boolean;
   canStart: boolean;
   onStart: (starter: HomeTaskStarterView) => void;
+  onKeep: () => void;
   onMessageOtto: () => void;
   onShowWaiting: () => void;
 }
 
-/** A week with nothing done: one line, one task to start now, and the way
- *  to cancel. */
+/** A trial with nothing done: one line, one task to start now (or, with
+ *  one under way, a way to let Home carry on), and the way to cancel. */
 export function ReceiptEmptyWeek({
   receipt,
   hasWaiting,
+  isUnderWay,
   isStarting,
   canStart,
   onStart,
+  onKeep,
   onMessageOtto,
   onShowWaiting,
 }: Props) {
   const headingId = useId();
-  const starter = receipt.starter;
+  const starter = isUnderWay ? null : receipt.starter;
   return (
     <CardShell
       labelledBy={headingId}
       main={
         <>
-          <ExpertByline expert={receipt.from} />
-          <Text
-            id={headingId}
-            as="h2"
-            variant="h4"
-            leading="snug"
-            className="mt-4 mb-2 text-balance break-words"
-          >
-            {getReceiptTitle(receipt)}
-          </Text>
-          <WhyNowPill>{getEndsLine(receipt)}</WhyNowPill>
+          <ReceiptHeader receipt={receipt} headingId={headingId} />
           <Text variant="body-md" tone="body" className="mt-3.5 text-pretty">
-            {EMPTY_WEEK_LINE}
+            {isUnderWay ? UNDER_WAY_LINE : EMPTY_WEEK_LINE}
           </Text>
           {/* Below 580 px the work pane is hidden: the task to start is
               named here instead, so the button never asks blind. */}
@@ -59,7 +54,11 @@ export function ReceiptEmptyWeek({
             </div>
           ) : null}
           <div className="mt-auto flex flex-wrap gap-2 pt-5">
-            {starter ? (
+            {isUnderWay ? (
+              <Button className="min-w-0 flex-1 basis-40" onClick={onKeep}>
+                Keep my team
+              </Button>
+            ) : starter ? (
               <Button
                 className="min-w-0 flex-1 basis-40"
                 loading={isStarting}
@@ -85,18 +84,7 @@ export function ReceiptEmptyWeek({
               Change plan or cancel
             </Button>
           </div>
-          {hasWaiting ? (
-            <div className="mt-1 flex justify-center">
-              <Button
-                variant="ghost"
-                size="small"
-                tone="quiet"
-                onClick={onShowWaiting}
-              >
-                Show what needs you
-              </Button>
-            </div>
-          ) : null}
+          <ReceiptFoot hasWaiting={hasWaiting} onShowWaiting={onShowWaiting} />
         </>
       }
       work={
@@ -113,7 +101,11 @@ export function ReceiptEmptyWeek({
   );
 }
 
-function StarterRow({ starter }: { starter: HomeTaskStarterView }) {
+interface StarterRowProps {
+  starter: HomeTaskStarterView;
+}
+
+function StarterRow({ starter }: StarterRowProps) {
   return (
     <SheetRow
       expert={starter.expert}

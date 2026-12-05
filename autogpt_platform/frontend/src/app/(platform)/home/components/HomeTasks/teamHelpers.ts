@@ -62,6 +62,13 @@ export function sortTeam(team: HomeTeamMemberView[]) {
     .map(({ member }) => member);
 }
 
+/** Who is working on a task now, by name, as the row shows them. */
+export function workingNames(team: HomeTeamMemberView[]) {
+  return team
+    .filter((member) => member.state === "working")
+    .map((member) => member.expert.name);
+}
+
 export function getTeamSummary(team: HomeTeamMemberView[]) {
   const count = (state: HomeTeamMemberView["state"]) =>
     team.filter((member) => member.state === state).length;

@@ -192,10 +192,13 @@ export interface HomeTrialReceiptView {
   key: string;
   /** Who speaks on the card: Otto. */
   from: HomeTaskExpertView;
-  /** On the person's own calendar. */
-  endsDay: "today" | "tomorrow";
+  /** On the person's own calendar; null when a clock change puts the end
+   *  further out than tomorrow, and `endsDate` says when. */
+  endsDay: "today" | "tomorrow" | null;
   /** "9:00 AM". */
   endsTime: string;
+  /** "Mon, Mar 9". */
+  endsDate: string;
   /** What the trial is called in a sentence: "week" for a 7-day trial. */
   period: "week" | "trial";
   /** "Pro at $19 a month", from billing. */
@@ -204,8 +207,13 @@ export interface HomeTrialReceiptView {
   scheduled: number;
   /** Tasks started over the trial, finished or not. */
   started: number;
-  /** The newest finished, in the order they finished; "Mon" as `when`. */
+  /** The team has had a task at some time, before the trial too. */
+  hasHadTask: boolean;
+  /** Finished over the trial as the server sent them, newest first; "Mon"
+   *  as `when`. The card shows the newest few, "See all" every one. */
   finishedTasks: HomeFinishedTaskView[];
+  /** On a schedule now, the first set up first; how often each runs as
+   *  its line, its next run as `when`. */
   scheduledTasks: HomeScheduledTaskView[];
   /** One task to start, when nothing finished and nothing repeats. */
   starter: HomeTaskStarterView | null;

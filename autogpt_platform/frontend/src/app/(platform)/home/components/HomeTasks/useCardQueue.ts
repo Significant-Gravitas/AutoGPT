@@ -12,20 +12,8 @@ import type {
   HomeTasksCallbacks,
 } from "./types";
 import { useCardAnswers, without } from "./useCardAnswers";
-import { useCardShown } from "./useCardShown";
 import { useConfirmation } from "./useConfirmation";
-import type { AutoFocus } from "./useFocusOnMount";
-
-/** Focus goes to the heading once no card is left to land on. */
-export const FOCUS_HEADING = "heading";
-
-interface Front {
-  /** The card in front. Pinned once shown, so a feed read that ranks
-   *  another card first never swaps it under the person. */
-  id: string | null;
-  /** Where focus goes next: a card's id, or the heading. */
-  focus: { id: string; mode: AutoFocus } | null;
-}
+import { FOCUS_HEADING, useFrontCard } from "./useFrontCard";
 
 /** One card at a time: what is open, which one shows, what was answered or
  *  skipped here, what the person ticked and sent on each card, and the
@@ -33,41 +21,19 @@ interface Front {
 export function useCardQueue(
   cards: HomeTaskCardView[],
   callbacks: HomeTasksCallbacks,
-  /** Something else leads Home (the trial receipt): no card is on screen,
-   *  so none is reported shown until it goes. */
-  { isCovered = false }: { isCovered?: boolean } = {},
 ) {
   const [answered, setAnswered] = useState<Record<string, string>>({});
   const [skipped, setSkipped] = useState<string[]>([]);
   const [unticked, setUnticked] = useState<Record<string, string[]>>({});
-  const [front, setFront] = useState<Front>({ id: null, focus: null });
-  const [shownId, setShownId] = useState<string | null>(null);
   const { confirmation, show } = useConfirmation();
   const answers = useCardAnswers();
-
   const open = getOpenCards(cards, answered, skipped);
-  const current = open.find((card) => card.id === front.id) ?? open[0] ?? null;
-
-  // Another card came to the front without the person moving: pin it. If
-  // the one before it went because it was answered somewhere else, say so,
-  // as an answer here would, and give focus that fell with it to the card
-  // that took its place.
-  if ((current?.id ?? null) !== shownId) {
-    setShownId(current?.id ?? null);
-    const left = cards.find((card) => card.id === shownId);
-    const leftElsewhere = Boolean(left?.answered && !answered[left.id]);
-    if (left?.answered && leftElsewhere) show(left.answered);
-    if (leftElsewhere || (current && current.id !== front.id)) {
-      setFront((prev) => ({
-        id: current?.id ?? null,
-        focus: leftElsewhere
-          ? { id: current?.id ?? FOCUS_HEADING, mode: "if-lost" }
-          : prev.focus,
-      }));
-    }
-  }
-
-  useCardShown(isCovered ? null : current, callbacks.onCardShown);
+  const { current, setFront, focusFor } = useFrontCard(
+    cards,
+    open,
+    answered,
+    show,
+  );
 
   // The front moves on only when the answered card is the one in front: an
   // answer that lands after the person stepped away, or one given in an
@@ -188,10 +154,6 @@ export function useCardQueue(
         });
       },
     };
-  }
-
-  function focusFor(id: string): AutoFocus {
-    return front.focus?.id === id ? front.focus.mode : null;
   }
 
   return {

@@ -12,6 +12,8 @@ interface Props {
   receipt: HomeTrialReceiptView;
   /** Something waits on the person behind the receipt. */
   hasWaiting: boolean;
+  /** A task is being worked on now. */
+  isUnderWay: boolean;
   startingId: string | null;
   canStart: boolean;
   onKeep: () => void;
@@ -21,44 +23,35 @@ interface Props {
   onOpenFinished: (task: HomeFinishedTaskView) => void;
   onOpenScheduled: (task: HomeScheduledTaskView) => void;
   onSeeAllFinished: (from: HTMLElement) => void;
+  onSeeAllScheduled: (from: HTMLElement) => void;
 }
 
 /** Otto's card in a trial's last day: the week as a receipt before the
  *  card is charged, or, when nothing was done, one task to start now. */
 export function TrialReceipt({
   receipt,
-  hasWaiting,
   startingId,
   canStart,
-  onKeep,
-  onShowWaiting,
+  isUnderWay,
   onStart,
   onMessageOtto,
-  onOpenFinished,
-  onOpenScheduled,
-  onSeeAllFinished,
+  ...shared
 }: Props) {
   if (isEmptyWeek(receipt)) {
     const starterId = receipt.starter?.id ?? null;
     return (
       <ReceiptEmptyWeek
         receipt={receipt}
-        hasWaiting={hasWaiting}
+        hasWaiting={shared.hasWaiting}
+        isUnderWay={isUnderWay}
         isStarting={starterId !== null && startingId === starterId}
         canStart={canStart && !startingId}
         onStart={onStart}
+        onKeep={shared.onKeep}
         onMessageOtto={onMessageOtto}
-        onShowWaiting={onShowWaiting}
+        onShowWaiting={shared.onShowWaiting}
       />
     );
   }
-  return (
-    <ReceiptWeek
-      receipt={receipt}
-      onKeep={onKeep}
-      onOpenFinished={onOpenFinished}
-      onOpenScheduled={onOpenScheduled}
-      onSeeAllFinished={onSeeAllFinished}
-    />
-  );
+  return <ReceiptWeek receipt={receipt} {...shared} />;
 }

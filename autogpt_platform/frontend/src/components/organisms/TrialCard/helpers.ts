@@ -106,7 +106,9 @@ export function describeTrialTimeLeft(endsAt: Date | string, now = new Date()) {
   };
 }
 
-function getNearDay(end: Date, now: Date) {
+/** "today" or "tomorrow" on the local calendar, else null: a clock change
+ *  can put an end under a day away two dates out. */
+export function getNearDay(end: Date, now: Date) {
   const tomorrow = new Date(now);
   tomorrow.setDate(now.getDate() + 1);
   if (end.toDateString() === now.toDateString()) return "today" as const;

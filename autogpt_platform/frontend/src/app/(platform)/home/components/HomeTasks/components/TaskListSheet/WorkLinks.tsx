@@ -5,6 +5,8 @@ import { finishedLabel, plural } from "../../helpers";
 interface Props {
   finished: number;
   scheduled: number;
+  /** What `finished` counts over: this week, or the trial. */
+  period?: "week" | "trial";
   /** Each is handed the button pressed, so focus can go back to it. */
   onOpenFinished: (from: HTMLElement) => void;
   onOpenScheduled: (from: HTMLElement) => void;
@@ -16,6 +18,7 @@ interface Props {
 export function WorkLinks({
   finished,
   scheduled,
+  period,
   onOpenFinished,
   onOpenScheduled,
   className,
@@ -30,7 +33,7 @@ export function WorkLinks({
           tone="quiet"
           onClick={(event) => onOpenFinished(event.currentTarget)}
         >
-          {finishedLabel(finished)}
+          {finishedLabel(finished, period)}
         </Button>
       ) : null}
       {scheduled > 0 ? (
