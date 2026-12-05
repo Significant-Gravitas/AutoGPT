@@ -305,7 +305,7 @@ describe("the computer list on the new chat page", () => {
     await user.click(
       await screen.findByRole("menuitem", { name: "Connect a computer" }),
     );
-    await screen.findByText("Waiting for a signed-in executor…");
+    await screen.findByText("Waiting for a signed-in computer…");
 
     expect(await requestsOverHalfAMinute()).toBeGreaterThanOrEqual(
       POLLED_THROUGHOUT,

@@ -37,9 +37,10 @@ The platform-side code (WebSocket route, `LocalPCShim`, `ShimConnectionManager`,
 
 Run the command for your operating system, on the computer you want AutoGPT
 to use. Nothing has to be installed first: no Python, no pipx, no Git. Your
-deployment serves the script, and its Local PC setup card (in a new chat's
-folder dialog, while no computer is connected) shows both commands with its
-own address in them.
+deployment serves the script. Its Local PC setup card (in a new chat's
+folder dialog, while no computer is connected) shows the macOS and Linux
+command with its own address in it, and for Windows a link to
+[the app](#the-windows-app) in the command's place.
 
 macOS or Linux:
 

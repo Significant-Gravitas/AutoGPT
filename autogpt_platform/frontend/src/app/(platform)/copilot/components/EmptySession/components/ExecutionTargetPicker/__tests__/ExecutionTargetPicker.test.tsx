@@ -1,7 +1,16 @@
 import { useCopilotUIStore } from "@/app/(platform)/copilot/store";
+import type { WindowsApp } from "@/app/api/local-pc/windows-app/helpers";
 import { server } from "@/mocks/mock-server";
+import { environment } from "@/services/environment";
 import { Key, storage } from "@/services/storage/local-storage";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import {
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@/tests/integrations/test-utils";
+import { notifyManager, QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +19,23 @@ import { ExecutionTargetPicker } from "../ExecutionTargetPicker";
 const EXECUTORS_URL = "http://localhost:3000/api/proxy/api/copilot/executors";
 const DIRECTORIES_URL =
   "http://localhost:3000/api/proxy/api/copilot/executors/machine-1/directories";
+const WINDOWS_APP_URL = "http://localhost:3000/api/local-pc/windows-app";
+const NEWEST_WINDOWS_APP =
+  "https://github.com/Significant-Gravitas/AutoGPT/releases/latest/download/AutoGPTLocalPC-win-x64-Setup.exe";
+const RELEASED_WINDOWS_APP =
+  "https://github.com/Significant-Gravitas/AutoGPT/releases/download/autogpt-platform-beta-v0.12.3/AutoGPTLocalPC-win-x64-Setup.exe";
+const NO_WINDOWS_APP_YET =
+  "The newest AutoGPT release has no Windows app to download yet. This card looks again by itself and shows the download when a release has it. Until then, see Other ways to install below.";
+const MAC_APP_IS_COMING =
+  "The Mac app is coming. Until then, AutoGPT can be installed on a Mac from a terminal.";
+const WHAT_THE_COMMAND_DOES =
+  "It installs AutoGPT, opens your browser to sign in, and sets it to start when you log in.";
+
+const WINDOWS_PC =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const INSTALL_FROM_A_TERMINAL = "Install from a terminal";
+const MAC =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
 
 const MACHINE = {
   machine_id: "machine-1",
@@ -353,43 +379,40 @@ describe("ExecutionTargetPicker", () => {
   it("teaches setup and keeps polling when no computer is connected", async () => {
     const user = userEvent.setup();
     mockMachines([]);
+    servedAt("http://localhost:3000", "http://localhost:8006/api");
 
     render(<ExecutionTargetPicker />);
     await openTheSetupSteps(user);
 
-    expect(
-      screen.getByRole("region", { name: "Connect a Computer" }),
-    ).toBeDefined();
-    const origin = window.location.origin;
-    expect(screen.getByText("macOS or Linux")).toBeDefined();
-    expect(
-      screen.getByText(
-        `curl -fsSL --max-redirs 0 '${origin}/local-pc/install.sh' | sh`,
-      ),
-    ).toBeDefined();
-    expect(screen.getByText("Windows (PowerShell)")).toBeDefined();
+    const card = screen.getByRole("region", { name: "Connect a Computer" });
+    // The tests run in a browser that says it is on Linux.
+    expect(chosenSystem()).toBe("Linux");
+    expect(screen.getByText("Paste this into a terminal:")).toBeDefined();
     expect(
       screen.getByText(
-        `irm -MaximumRedirection 0 '${origin}/local-pc/install.ps1' | iex`,
+        "curl -fsSL --max-redirs 0 'http://localhost:3000/local-pc/install.sh' | sh -s -- connect --platform-url 'http://localhost:8006' --platform-oauth-url 'http://localhost:3000/auth'",
       ),
     ).toBeDefined();
+    expect(screen.getByText(WHAT_THE_COMMAND_DOES)).toBeDefined();
+    expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
+    // On Linux the command is there at once, with nothing to open first.
+    expect(
+      screen.queryByRole("button", { name: INSTALL_FROM_A_TERMINAL }),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy" })).toBeDefined();
     // Nothing has to be installed first, so the card names nothing to install.
-    expect(screen.queryByText(/Python|Git required|pipx install/)).toBeNull();
+    expect(card.textContent).not.toMatch(/Python|Git required|pipx/);
     expect(
-      screen
-        .getByRole("link", { name: "Install with pipx instead" })
+      within(card)
+        .getByRole("link", { name: "Other ways to install" })
         .getAttribute("href"),
     ).toBe(
-      "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#with-pipx",
+      "https://github.com/Significant-Gravitas/AutoGPT/blob/dev/local_executor/README.md#install-alpha",
     );
     expect(
       screen.getByText(
-        /autogpt-shim --platform-url .* --platform-oauth-url .* auth/,
+        "Install AutoGPT on the Mac, Windows PC, or Linux computer you want it to use. It connects securely to AutoGPT, so you can choose its folders here even when this chat is open on another device.",
       ),
-    ).toBeDefined();
-    expect(screen.getByText("autogpt-shim install")).toBeDefined();
-    expect(
-      screen.getByText(/even when this chat is open on another device/i),
     ).toBeDefined();
     expect(screen.getByRole("button", { name: "Check Again" })).toBeDefined();
   });
@@ -397,55 +420,602 @@ describe("ExecutionTargetPicker", () => {
   it("gives the one-line install on a deployment reached over HTTPS", async () => {
     const user = userEvent.setup();
     mockMachines([]);
-    vi.spyOn(window.location, "origin", "get").mockReturnValue(
-      "https://autogpt.example.com",
-    );
+    servedAt("https://autogpt.example.com", "https://api.example.com/api");
 
     render(<ExecutionTargetPicker />);
     await openTheSetupSteps(user);
 
-    expect(
-      await screen.findByText(
-        "curl --proto '=https' --tlsv1.2 -fsSL 'https://autogpt.example.com/local-pc/install.sh' | sh",
-      ),
-    ).toBeDefined();
-    expect(
-      screen.getByText(
-        "irm -MaximumRedirection 0 'https://autogpt.example.com/local-pc/install.ps1' | iex",
-      ),
-    ).toBeDefined();
-    expect(screen.queryByText(/reached over plain HTTP/)).toBeNull();
+    for (const system of ["Linux", "macOS"]) {
+      await showTheCommandFor(user, system);
+
+      expect(
+        screen.getByText(
+          "curl --proto '=https' --tlsv1.2 -fsSL 'https://autogpt.example.com/local-pc/install.sh' | sh -s -- connect --platform-url 'https://api.example.com' --platform-oauth-url 'https://autogpt.example.com/auth'",
+        ),
+      ).toBeDefined();
+      expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
+      expect(screen.queryByText(/reached over plain HTTP/)).toBeNull();
+    }
   });
 
-  it("pipes no script to a shell on a deployment reached over plain HTTP", async () => {
+  it("names no address in the command on the hosted AutoGPT, which is where it connects by itself", async () => {
     const user = userEvent.setup();
     mockMachines([]);
-    vi.spyOn(window.location, "origin", "get").mockReturnValue(
-      "http://autogpt.lan:3000",
-    );
+    readOn(MAC);
+    servedAt("https://platform.agpt.co", "https://backend.agpt.co/api");
 
     render(<ExecutionTargetPicker />);
     await openTheSetupSteps(user);
 
-    expect(
-      await screen.findByText(
-        "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.",
-      ),
-    ).toBeDefined();
-    expect(screen.queryByText(/local-pc\/install/)).toBeNull();
-    expect(screen.queryByText("macOS or Linux")).toBeNull();
-    expect(screen.queryByText("Windows (PowerShell)")).toBeNull();
-    // An install made with pipx refuses plain HTTP to another computer too.
-    expect(
-      screen.queryByRole("link", { name: "Install with pipx instead" }),
-    ).toBeNull();
-    // The rest of the card is the same as on any deployment.
+    for (const system of ["macOS", "Linux"]) {
+      await showTheCommandFor(user, system);
+
+      expect(
+        screen.getByText(
+          "curl --proto '=https' --tlsv1.2 -fsSL 'https://platform.agpt.co/local-pc/install.sh' | sh -s -- connect",
+        ),
+      ).toBeDefined();
+      expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
+    }
+  });
+
+  it("offers nothing on a deployment reached over plain HTTP, which a computer refuses to connect to", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    servedAt("http://autogpt.lan:3000", "http://autogpt.lan:8006/api");
+    const asked = mockWindowsApp({
+      state: "available",
+      url: RELEASED_WINDOWS_APP,
+    });
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    const card = screen.getByRole("region", { name: "Connect a Computer" });
+    for (const system of ["Linux", "macOS", "Windows"]) {
+      await user.click(screen.getByRole("tab", { name: system }));
+
+      expect(chosenSystem()).toBe(system);
+      expect(
+        screen.getByText(
+          "This AutoGPT deployment is reached over plain HTTP, which the Local PC executor refuses unless AutoGPT runs on that same computer. Serve it over HTTPS to connect a computer.",
+        ),
+      ).toBeDefined();
+      // No script is piped to a shell, no app is downloaded, and no file is
+      // written to point one at this deployment.
+      expect(actionsOnTheTab()).toEqual({ commands: 0, links: [] });
+      expect(card.textContent).not.toMatch(
+        /local-pc\/install|Paste this|Set-Content|Point the app|Open the file|Mac app is coming/,
+      );
+      // Nothing to open, and nothing to copy.
+      expect(
+        within(card)
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["Check Again"]);
+      // The other ways refuse plain HTTP to another computer too.
+      expect(within(card).queryAllByRole("link")).toEqual([]);
+    }
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("opens on Windows with the app to download, and nothing else to do", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    readOn(WINDOWS_PC);
+    servedAt("https://platform.agpt.co", "https://backend.agpt.co/api");
+    mockWindowsApp({ state: "available", url: RELEASED_WINDOWS_APP });
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    expect(chosenSystem()).toBe("Windows");
+    const download = screen.getByRole("link", { name: "Download for Windows" });
+    await waitFor(() =>
+      expect(download.getAttribute("href")).toBe(RELEASED_WINDOWS_APP),
+    );
     expect(
       screen.getByText(
-        /autogpt-shim --platform-url .* --platform-oauth-url 'http:\/\/autogpt\.lan:3000\/auth' auth/,
+        "Open the file. AutoGPT installs, starts, and asks you to sign in. After that it starts with Windows and stays connected.",
       ),
     ).toBeDefined();
+    const tab = screen.getByRole("tabpanel");
+    expect(tab.textContent).toContain(
+      "The app is not signed yet, so Windows asks before it opens the file: choose More info, then Run anyway.",
+    );
+    // On the hosted AutoGPT the app needs pointing nowhere.
+    expect(actionsOnTheTab()).toEqual({
+      commands: 0,
+      links: ["Download for Windows"],
+    });
+    expect(screen.queryByText("Point the app at this AutoGPT")).toBeNull();
+    // A person installs an app: none of the command line's words on the way.
+    expect(tab.textContent).not.toMatch(
+      /shim|daemon|executor|token|setup|velopack|terminal|powershell/i,
+    );
   });
+
+  it("links to the newest release until the answer comes, then to the release's own file", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    readOn(WINDOWS_PC);
+    let answer = () => {};
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    server.use(
+      http.get(WINDOWS_APP_URL, async () => {
+        await answered;
+        return HttpResponse.json({
+          state: "available",
+          url: RELEASED_WINDOWS_APP,
+        });
+      }),
+    );
+
+    render(<ExecutionTargetPicker />);
+    try {
+      await openTheSetupSteps(user);
+
+      expect(
+        screen
+          .getByRole("link", { name: "Download for Windows" })
+          .getAttribute("href"),
+      ).toBe(NEWEST_WINDOWS_APP);
+    } finally {
+      answer();
+    }
+
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("link", { name: "Download for Windows" })
+          .getAttribute("href"),
+      ).toBe(RELEASED_WINDOWS_APP),
+    );
+  });
+
+  it.each([
+    [
+      "GitHub could not be asked",
+      () => HttpResponse.json({ state: "unknown" }),
+    ],
+    [
+      "the deployment's own answer fails",
+      () => new HttpResponse(null, { status: 500 }),
+    ],
+    ["the answer is not one the card knows", () => HttpResponse.text("<html>")],
+    [
+      "the answer names a file that is not a release's own",
+      () =>
+        HttpResponse.json({
+          state: "available",
+          url: "https://example.com/AutoGPTLocalPC-win-x64-Setup.exe",
+        }),
+    ],
+  ])(
+    "keeps the link to the newest release when %s",
+    async (_case, routeAnswer) => {
+      const user = userEvent.setup();
+      mockMachines([]);
+      readOn(WINDOWS_PC);
+      server.use(http.get(WINDOWS_APP_URL, routeAnswer));
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+
+      render(<ExecutionTargetPicker />, { queryClient });
+      await openTheSetupSteps(user);
+      await theCardHasHeardAboutTheWindowsApp(queryClient);
+
+      expect(
+        screen
+          .getByRole("link", { name: "Download for Windows" })
+          .getAttribute("href"),
+      ).toBe(NEWEST_WINDOWS_APP);
+      expect(screen.queryByText(NO_WINDOWS_APP_YET)).toBeNull();
+    },
+  );
+
+  it("offers no download while the newest release has no Windows app", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    readOn(WINDOWS_PC);
+    servedAt("https://app.example.com", "https://api.example.com/api");
+    mockWindowsApp({ state: "not-yet" });
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    await waitFor(() =>
+      // With no file to open, nothing says to open one, or to prepare for it.
+      expect(screen.getByRole("tabpanel").textContent).toBe(NO_WINDOWS_APP_YET),
+    );
+    expect(actionsOnTheTab()).toEqual({ commands: 0, links: [] });
+    // What the sentence points to is there, under the tabs.
+    expect(
+      screen.getByRole("link", { name: "Other ways to install" }),
+    ).toBeDefined();
+  });
+
+  it("looks again by itself, and offers the download once the release has it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mockMachines([]);
+    readOn(WINDOWS_PC);
+    let released = false;
+    const asked = vi.fn();
+    server.use(
+      http.get(WINDOWS_APP_URL, () => {
+        asked();
+        return HttpResponse.json(
+          released
+            ? { state: "available", url: RELEASED_WINDOWS_APP }
+            : { state: "not-yet" },
+        );
+      }),
+    );
+
+    try {
+      render(<ExecutionTargetPicker />);
+      await openTheSetupSteps(user);
+      await waitFor(() =>
+        expect(screen.getByRole("tabpanel").textContent).toBe(
+          NO_WINDOWS_APP_YET,
+        ),
+      );
+      // The download arrives with no click, so the place it arrives in is
+      // one a screen reader is told about, and is there before it changes.
+      const announced = screen
+        .getByRole("tabpanel")
+        .querySelector('[aria-live="polite"]');
+      expect(announced?.textContent).toBe(NO_WINDOWS_APP_YET);
+      expect(asked).toHaveBeenCalledTimes(1);
+
+      released = true;
+      // Only the test moves the clock across the minute.
+      vi.setTimerTickMode("manual");
+      await act(() => vi.advanceTimersByTimeAsync(59_000));
+      expect(asked).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      vi.setTimerTickMode("interval");
+
+      const download = await screen.findByRole("link", {
+        name: "Download for Windows",
+      });
+      expect(download.getAttribute("href")).toBe(RELEASED_WINDOWS_APP);
+      expect(announced?.contains(download)).toBe(true);
+      expect(announced?.isConnected).toBe(true);
+      expect(screen.getByRole("tabpanel").textContent).not.toContain(
+        "no Windows app",
+      );
+      expect(asked).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [
+      "a self-hosted AutoGPT",
+      "https://app.example.com",
+      "https://api.example.com/api",
+      String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://api.example.com"', 'platform_oauth_url = "https://app.example.com/auth"'`,
+    ],
+    [
+      "the hosted backend behind another frontend",
+      "https://dev-builder.agpt.co",
+      "https://backend.agpt.co/api",
+      String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://backend.agpt.co"', 'platform_oauth_url = "https://dev-builder.agpt.co/auth"'`,
+    ],
+    [
+      "the hosted frontend before another backend",
+      "https://platform.agpt.co",
+      "https://dev-server.agpt.co/api",
+      String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://dev-server.agpt.co"', 'platform_oauth_url = "https://platform.agpt.co/auth"'`,
+    ],
+  ])(
+    "first gives the line that points the app at %s",
+    async (_case, origin, apiURL, command) => {
+      const user = userEvent.setup();
+      mockMachines([]);
+      readOn(WINDOWS_PC);
+      servedAt(origin, apiURL);
+      mockWindowsApp({ state: "available", url: RELEASED_WINDOWS_APP });
+
+      render(<ExecutionTargetPicker />);
+      await openTheSetupSteps(user);
+
+      const settings = screen.getByText("Point the app at this AutoGPT");
+      expect(
+        screen.getByText(
+          String.raw`The app connects to the hosted AutoGPT unless a settings file names another. Before you open it, run this in PowerShell. It writes that file (%APPDATA%\autogpt-local-executor\config.toml), in the place of one that is there.`,
+        ),
+      ).toBeDefined();
+      expect(screen.getByText(command)).toBeDefined();
+      expect(actionsOnTheTab()).toEqual({
+        commands: 1,
+        links: ["Download for Windows"],
+      });
+      // The file has to be written before the app is opened.
+      const download = screen.getByRole("link", {
+        name: "Download for Windows",
+      });
+      expect(
+        settings.compareDocumentPosition(download) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        screen.getByText(command).compareDocumentPosition(download) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    },
+  );
+
+  it("opens on macOS on a Mac, with the app coming and the command folded away", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    readOn(MAC);
+    servedAt("https://app.example.com", "https://api.example.com/api");
+    const asked = mockWindowsApp({
+      state: "available",
+      url: RELEASED_WINDOWS_APP,
+    });
+    const command =
+      "curl --proto '=https' --tlsv1.2 -fsSL 'https://app.example.com/local-pc/install.sh' | sh -s -- connect --platform-url 'https://api.example.com' --platform-oauth-url 'https://app.example.com/auth'";
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    const card = screen.getByRole("region", { name: "Connect a Computer" });
+    expect(chosenSystem()).toBe("macOS");
+    expect(screen.getByText(MAC_APP_IS_COMING)).toBeDefined();
+    const terminal = screen.getByRole("button", {
+      name: INSTALL_FROM_A_TERMINAL,
+    });
+    expect(terminal.getAttribute("aria-expanded")).toBe("false");
+    // No command anywhere on the card until a person asks for it.
+    expect(actionsOnTheTab()).toEqual({ commands: 0, links: [] });
+    expect(card.querySelector("code")).toBeNull();
+    expect(card.textContent).not.toMatch(/curl|install\.sh|Paste this/);
+    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+    // Nothing asks about the Windows app until its tab is shown.
+    expect(asked).not.toHaveBeenCalled();
+
+    await user.click(terminal);
+
+    expect(terminal.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText(MAC_APP_IS_COMING)).toBeDefined();
+    const opened = whatTheCommandLineShows();
+    expect(opened).toEqual({
+      label: "Paste this into a terminal:",
+      command,
+      copy: "Copy",
+      does: WHAT_THE_COMMAND_DOES,
+    });
+    expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
+    // It is the panel the control says it opens.
+    expect(
+      document
+        .getElementById(terminal.getAttribute("aria-controls") ?? "")
+        ?.contains(screen.getByText(command)),
+    ).toBe(true);
+
+    // The Linux tab shows the same four things, with nothing to open.
+    await user.click(screen.getByRole("tab", { name: "Linux" }));
+    expect(chosenSystem()).toBe("Linux");
+    expect(
+      screen.queryByRole("button", { name: INSTALL_FROM_A_TERMINAL }),
+    ).toBeNull();
+    expect(screen.queryByText(MAC_APP_IS_COMING)).toBeNull();
+    expect(whatTheCommandLineShows()).toEqual(opened);
+
+    // The computer to connect is often not the one the chat is open on.
+    await user.click(screen.getByRole("tab", { name: "Windows" }));
+    expect(chosenSystem()).toBe("Windows");
+    const download = await screen.findByRole("link", {
+      name: "Download for Windows",
+    });
+    await waitFor(() =>
+      expect(download.getAttribute("href")).toBe(RELEASED_WINDOWS_APP),
+    );
+    expect(screen.queryByText("Paste this into a terminal:")).toBeNull();
+    expect(asked).toHaveBeenCalledTimes(1);
+
+    // Back on macOS the command is folded away again.
+    await user.click(screen.getByRole("tab", { name: "macOS" }));
+    expect(
+      screen
+        .getByRole("button", { name: INSTALL_FROM_A_TERMINAL })
+        .getAttribute("aria-expanded"),
+    ).toBe("false");
+    expect(card.querySelector("code")).toBeNull();
+  });
+
+  it("opens and folds the Mac's command with the keyboard", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    readOn(MAC);
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    const terminal = screen.getByRole("button", {
+      name: INSTALL_FROM_A_TERMINAL,
+    });
+    terminal.focus();
+    await user.keyboard("{Enter}");
+    expect(terminal.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Paste this into a terminal:")).toBeDefined();
+
+    await user.keyboard(" ");
+    expect(terminal.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Paste this into a terminal:")).toBeNull();
+  });
+
+  it.each(["Linux", "macOS"])(
+    "copies the whole command on the %s tab, and says so",
+    async (system) => {
+      const user = userEvent.setup();
+      mockMachines([]);
+      servedAt("https://app.example.com", "https://api.example.com/api");
+
+      render(<ExecutionTargetPicker />);
+      await openTheSetupSteps(user);
+      await showTheCommandFor(user, system);
+
+      const said = whatIsSaidOfTheCopy();
+      expect(said.textContent).toBe("");
+      await user.click(screen.getByRole("button", { name: "Copy" }));
+
+      // Its end is off the edge of its box, and comes along all the same.
+      expect(await navigator.clipboard.readText()).toBe(
+        "curl --proto '=https' --tlsv1.2 -fsSL 'https://app.example.com/local-pc/install.sh' | sh -s -- connect --platform-url 'https://api.example.com' --platform-oauth-url 'https://app.example.com/auth'",
+      );
+      expect(
+        await screen.findByRole("button", { name: "Copied" }),
+      ).toBeDefined();
+      expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+      // The same element as before the click, so a screen reader hears it.
+      expect(said.isConnected).toBe(true);
+      expect(said.textContent).toBe("Command copied.");
+    },
+  );
+
+  it("copies the line that points the Windows app at this AutoGPT", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    readOn(WINDOWS_PC);
+    servedAt("https://app.example.com", "https://api.example.com/api");
+    mockWindowsApp({ state: "available", url: RELEASED_WINDOWS_APP });
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+    await user.click(await screen.findByRole("button", { name: "Copy" }));
+
+    expect(await navigator.clipboard.readText()).toBe(
+      String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://api.example.com"', 'platform_oauth_url = "https://app.example.com/auth"'`,
+    );
+    expect(await screen.findByRole("button", { name: "Copied" })).toBeDefined();
+  });
+
+  it("offers Copy again two seconds after a copy", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    mockMachines([]);
+
+    try {
+      render(<ExecutionTargetPicker />);
+      await openTheSetupSteps(user);
+      const said = whatIsSaidOfTheCopy();
+      await user.click(screen.getByRole("button", { name: "Copy" }));
+      await screen.findByRole("button", { name: "Copied" });
+
+      // Only the test moves the clock across the two seconds.
+      vi.setTimerTickMode("manual");
+      await act(() => vi.advanceTimersByTimeAsync(1_900));
+      expect(screen.getByRole("button", { name: "Copied" })).toBeDefined();
+      await act(() => vi.advanceTimersByTimeAsync(100));
+      vi.setTimerTickMode("interval");
+
+      expect(screen.getByRole("button", { name: "Copy" })).toBeDefined();
+      expect(said.textContent).toBe("");
+
+      // A second copy is said again.
+      await user.click(screen.getByRole("button", { name: "Copy" }));
+      await screen.findByRole("button", { name: "Copied" });
+      expect(said.textContent).toBe("Command copied.");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("says so where a person can see it when the command can't be copied", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+    const said = whatIsSaidOfTheCopy();
+    expect(said.classList.contains("sr-only")).toBe(true);
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
+      new DOMException("Write permission denied.", "NotAllowedError"),
+    );
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+
+    await waitFor(() =>
+      expect(said.textContent).toBe(
+        "Could not copy the command. Select it and copy it by hand.",
+      ),
+    );
+    expect(said.classList.contains("sr-only")).toBe(false);
+    // Nothing claims a copy that did not happen.
+    expect(screen.getByRole("button", { name: "Copy" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+  });
+
+  it("moves between the kinds of computer with the keyboard", async () => {
+    const user = userEvent.setup();
+    mockMachines([]);
+    readOn(MAC);
+    mockWindowsApp({ state: "not-yet" });
+
+    render(<ExecutionTargetPicker />);
+    await openTheSetupSteps(user);
+
+    const tabs = screen.getByRole("tablist", { name: "Kind of computer" });
+    expect(
+      within(tabs)
+        .getAllByRole("tab")
+        .map((tab) => tab.textContent),
+    ).toEqual(["Windows", "macOS", "Linux"]);
+    screen.getByRole("tab", { name: "macOS" }).focus();
+    await user.keyboard("{ArrowLeft}");
+
+    expect(chosenSystem()).toBe("Windows");
+    await waitFor(() =>
+      expect(screen.getByRole("tabpanel").textContent).toBe(NO_WINDOWS_APP_YET),
+    );
+  });
+
+  it.each([
+    [
+      "the hosted AutoGPT",
+      "https://platform.agpt.co",
+      "https://backend.agpt.co/api",
+    ],
+    [
+      "a self-hosted AutoGPT",
+      "https://app.example.com",
+      "https://api.example.com/api",
+    ],
+    ["this computer", "http://localhost:3000", "http://localhost:8006/api"],
+  ])(
+    "holds one thing to do for each kind of computer on %s, and none of the steps that came after it",
+    async (_case, origin, apiURL) => {
+      const user = userEvent.setup();
+      mockMachines([]);
+      servedAt(origin, apiURL);
+      mockWindowsApp({ state: "available", url: RELEASED_WINDOWS_APP });
+
+      render(<ExecutionTargetPicker />);
+      await openTheSetupSteps(user);
+
+      for (const system of ["Linux", "macOS", "Windows"]) {
+        await showTheCommandFor(user, system);
+        if (system === "Windows") {
+          await screen.findByRole("link", { name: "Download for Windows" });
+        }
+
+        const card = screen.getByRole("region", {
+          name: "Connect a Computer",
+        });
+        expect(card.textContent).not.toMatch(
+          /autogpt-shim|Keep the computer connected|Start automatically|pipx|Local PC executor|Sign in to this|install\.ps1/,
+        );
+        expect(wordsOfTheCard()).not.toMatch(/config\.toml/);
+        expect(card.querySelector("details")).toBeNull();
+      }
+    },
+  );
 
   it("shows the setup card as waiting, with nothing on it that looks like success", async () => {
     const user = userEvent.setup();
@@ -455,7 +1025,7 @@ describe("ExecutionTargetPicker", () => {
     await openTheSetupSteps(user);
 
     const waiting = await screen.findByText(
-      "Waiting for a signed-in executor…",
+      "Waiting for a signed-in computer…",
     );
     const card = screen.getByRole("region", { name: "Connect a Computer" });
     expect(inASuccessColour(card)).toEqual([]);
@@ -763,6 +1333,99 @@ function inASuccessColour(root: HTMLElement) {
   return Array.from(root.querySelectorAll("*")).filter((element) =>
     /\bsuccess\b/.test(element.getAttribute("class") ?? ""),
   );
+}
+
+function readOn(userAgent: string) {
+  vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(userAgent);
+}
+
+function servedAt(origin: string, apiURL: string) {
+  vi.spyOn(window.location, "origin", "get").mockReturnValue(origin);
+  vi.spyOn(environment, "getAGPTServerApiUrl").mockReturnValue(apiURL);
+}
+
+function mockWindowsApp(answer: WindowsApp) {
+  const asked = vi.fn();
+  server.use(
+    http.get(WINDOWS_APP_URL, () => {
+      asked();
+      return HttpResponse.json(answer);
+    }),
+  );
+  return asked;
+}
+
+// The cache has the answer before the card has heard it: React Query tells
+// its observers in a later flush.
+async function theCardHasHeardAboutTheWindowsApp(queryClient: QueryClient) {
+  await waitFor(() =>
+    expect(
+      queryClient.getQueryState(["local-pc", "windows-app"])?.status,
+    ).not.toBe("pending"),
+  );
+  await act(
+    () => new Promise<void>((resolve) => notifyManager.schedule(resolve)),
+  );
+}
+
+// Picks the tab, and on macOS opens the command, which is folded away there.
+async function showTheCommandFor(
+  user: ReturnType<typeof userEvent.setup>,
+  system: string,
+) {
+  await user.click(screen.getByRole("tab", { name: system }));
+  if (system !== "macOS") return;
+  await user.click(
+    screen.getByRole("button", { name: INSTALL_FROM_A_TERMINAL }),
+  );
+}
+
+// Where the card says a copy was made, or could not be. The dialog has a
+// status of its own, for a computer that connects.
+function whatIsSaidOfTheCopy() {
+  return within(screen.getByRole("tabpanel")).getByRole("status");
+}
+
+// The four things the Linux tab shows, and the macOS tab once opened.
+function whatTheCommandLineShows() {
+  const tab = screen.getByRole("tabpanel");
+  const command = tab.querySelector("code");
+  const block = command?.closest("pre")?.parentElement?.parentElement;
+  return {
+    label: block?.previousElementSibling?.textContent,
+    command: command?.textContent,
+    copy: block ? within(block).getByRole("button").textContent : undefined,
+    does: block?.nextElementSibling?.textContent,
+  };
+}
+
+function chosenSystem() {
+  return screen.getByRole("tab", { selected: true }).textContent;
+}
+
+// What the chosen tab gives a person to do: commands to run and links to follow.
+function actionsOnTheTab() {
+  const tab = screen.getByRole("tabpanel");
+  return {
+    commands: tab.querySelectorAll("code").length,
+    links: within(tab)
+      .queryAllByRole("link")
+      .map((link) => link.textContent),
+  };
+}
+
+// The card's words without the line that points the Windows app at a
+// deployment, which names the settings file it writes.
+function wordsOfTheCard() {
+  const card = screen
+    .getByRole("region", { name: "Connect a Computer" })
+    .cloneNode(true) as HTMLElement;
+  for (const title of Array.from(card.querySelectorAll("p"))) {
+    if (title.textContent === "Point the app at this AutoGPT") {
+      title.parentElement?.remove();
+    }
+  }
+  return card.textContent ?? "";
 }
 
 async function chooseLocalPC(user: ReturnType<typeof userEvent.setup>) {

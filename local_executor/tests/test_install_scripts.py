@@ -390,10 +390,10 @@ def _anchors(markdown: str) -> set[str]:
 _BACKEND_HINTS = (
     FRONTEND.parent / "backend" / "backend" / "copilot" / "tools" / "local_pc_errors.py"
 )
-# The two sections a person is sent to by their address, from outside the
-# package's documents: the document, the section, and each file that
-# carries the address. The backend's hints and the shim hold theirs in two
-# pieces.
+# The sections a person is sent to by their address, from outside the
+# package's documents: the document, the section, each file that carries
+# the address, and one of the package's own documents that links to the
+# section. The backend's hints and the shim hold theirs in two pieces.
 _SECTIONS_SENT_TO = [
     (
         "README.md",
@@ -403,9 +403,16 @@ _SECTIONS_SENT_TO = [
             INSTALL_PS1,
             ROOT / "scripts" / "prove_install_script.py",
             Path(__file__),
-            next(FRONTEND.glob("src/app/**/LocalExecutorSetup/LocalExecutorSetup.tsx"), None),
             _BACKEND_HINTS,
         ],
+        "docs/CROSS_PLATFORM.md",
+    ),
+    # The setup card's "Other ways to install": every way but the card's own.
+    (
+        "README.md",
+        "install-alpha",
+        [next(FRONTEND.glob("src/app/**/LocalExecutorSetup/LocalExecutorSetup.tsx"), None)],
+        "packaging/README.md",
     ),
     (
         "docs/COMPUTER_USE.md",
@@ -414,17 +421,18 @@ _SECTIONS_SENT_TO = [
             ROOT / "autogpt_local_executor" / "computer_use" / "driver.py",
             _BACKEND_HINTS,
         ],
+        "README.md",
     ),
 ]
 
 
 @pytest.mark.parametrize(
-    ("document", "section", "carriers"),
+    ("document", "section", "carriers", "linked_by"),
     _SECTIONS_SENT_TO,
-    ids=[f"{document}#{section}" for document, section, _carriers in _SECTIONS_SENT_TO],
+    ids=[f"{document}#{section}" for document, section, _carriers, _by in _SECTIONS_SENT_TO],
 )
 def test_every_link_to_a_section_people_are_sent_to_names_a_heading_it_has(
-    document: str, section: str, carriers: list[Path]
+    document: str, section: str, carriers: list[Path], linked_by: str
 ) -> None:
     """The scripts, the setup card, the shim and the backend's hints send
     a person to a section of the README or of COMPUTER_USE.md, by its
@@ -433,7 +441,7 @@ def test_every_link_to_a_section_people_are_sent_to_names_a_heading_it_has(
     sent_to = ROOT / document
     anchors = _anchors(sent_to.read_text(encoding="utf-8"))
     assert section in anchors, sorted(anchors)
-    if document == "README.md":
+    if INSTALL_SH in carriers:
         assert section == MANUAL_INSTALL.rsplit("#", 1)[1]
 
     address = f"https://{_MAIN_REPOSITORY}/blob/dev/local_executor/{document}#{section}"
@@ -459,10 +467,7 @@ def test_every_link_to_a_section_people_are_sent_to_names_a_heading_it_has(
             if linked == sent_to.resolve():
                 assert anchor in anchors, (other, anchor)
                 linked_from.append((other, anchor))
-    assert (
-        "README.md" if document != "README.md" else "docs/CROSS_PLATFORM.md",
-        section,
-    ) in linked_from, linked_from
+    assert (linked_by, section) in linked_from, linked_from
 
 
 @pytest.mark.parametrize("document", _DOCUMENTS)
