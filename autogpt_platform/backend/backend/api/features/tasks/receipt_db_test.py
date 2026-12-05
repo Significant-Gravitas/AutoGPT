@@ -3,15 +3,17 @@ counts match the task records over the trial, and it is there only in the
 trial's last day, only for an account with tasks on."""
 
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from prisma.enums import ExpertTaskStatus
-from prisma.models import ChatSession, ExpertTask
+from prisma.models import ChatSession, ExpertTask, ExpertTaskLink
 
 from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_draft
+from backend.executor.scheduler import CopilotTurnJobInfo
 
-from . import receipt
+from . import receipt, sources
 from .receipt_fixtures import OFFER, save_trial
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -22,6 +24,7 @@ _LAST_DAY = timedelta(hours=6)
 _RECEIPT_READS = (
     "count_scheduled_tasks",
     "count_tasks_started",
+    "has_tasks",
     "list_finished_since",
     "list_scheduled_tasks",
 )
@@ -91,8 +94,10 @@ async def test_an_active_week_counts_what_the_task_records_say(
     assert shown["finished"] == 3
     assert shown["scheduled"] == 1
     assert shown["started"] == 6
-    assert [task["id"] for task in shown["finished_tasks"]] == finished
-    assert [task["title"] for task in shown["finished_tasks"]][0] == "Week task 0"
+    assert shown["has_had_task"] is True
+    # Newest first: the card shows the newest few, the sheet all of them.
+    assert [task["id"] for task in shown["finished_tasks"]] == finished[::-1]
+    assert [task["title"] for task in shown["finished_tasks"]][0] == "Week task 2"
     assert all(task["expert"]["id"] == expert for task in shown["finished_tasks"])
     assert [task["id"] for task in shown["scheduled_tasks"]] == [repeats]
     assert shown["starter"] is None
@@ -125,8 +130,8 @@ async def test_the_counts_go_past_the_rows_the_receipt_lists(
     shown = (await _feed(client_for, user_id))["receipt"]
 
     assert shown["finished"] == 4
-    # The newest two, in the order they finished.
-    assert [task["id"] for task in shown["finished_tasks"]] == ids[2:]
+    # The newest two, newest first.
+    assert [task["id"] for task in shown["finished_tasks"]] == ids[:1:-1]
 
 
 async def test_an_empty_week_has_zero_counts_and_one_starter_task(
@@ -139,9 +144,91 @@ async def test_an_empty_week_has_zero_counts_and_one_starter_task(
     shown = feed["receipt"]
     assert shown is not None
     assert (shown["finished"], shown["scheduled"], shown["started"]) == (0, 0, 0)
+    assert shown["has_had_task"] is False
     assert shown["finished_tasks"] == [] and shown["scheduled_tasks"] == []
     assert shown["starter"] is not None
     assert shown["starter"]["ask"].startswith("Want me to")
+
+
+async def test_tasks_from_before_the_trial_are_not_its_work_but_are_had(
+    user_id, client_for, tasks_on
+):
+    trial = await save_trial(user_id, ends_in=_LAST_DAY)
+    assert trial.started_at is not None
+    await _task(
+        user_id,
+        ExpertTaskStatus.DONE,
+        finishedAt=trial.started_at - timedelta(hours=3),
+        createdAt=trial.started_at - timedelta(days=1),
+    )
+
+    feed = await _feed(client_for, user_id)
+
+    shown = feed["receipt"]
+    assert (shown["finished"], shown["scheduled"], shown["started"]) == (0, 0, 0)
+    # The team has had a task, just none during the trial.
+    assert shown["has_had_task"] is True
+    assert shown["starter"] is not None
+    assert feed["finished_this_week"] == 1
+
+
+async def test_a_trial_whose_only_work_repeats_gets_the_receipt_not_a_starter(
+    user_id, client_for, tasks_on
+):
+    await save_trial(user_id, ends_in=_LAST_DAY)
+    digest = await _task(user_id, ExpertTaskStatus.SCHEDULED, title="Daily digest")
+
+    shown = (await _feed(client_for, user_id))["receipt"]
+
+    assert (shown["finished"], shown["scheduled"]) == (0, 1)
+    assert [task["id"] for task in shown["scheduled_tasks"]] == [digest]
+    assert shown["starter"] is None
+
+
+async def test_a_repeating_task_says_how_often_it_runs(
+    user_id, client_for, tasks_on, mocker
+):
+    await save_trial(user_id, ends_in=_LAST_DAY)
+    digest = await _task(user_id, ExpertTaskStatus.SCHEDULED, title="Daily digest")
+    unread = await _task(user_id, ExpertTaskStatus.SCHEDULED, title="Gone quiet")
+    await ExpertTaskLink.prisma().create(
+        data={"taskId": digest, "kind": "routine", "refId": "routine-digest"}
+    )
+    await ExpertTaskLink.prisma().create(
+        data={"taskId": unread, "kind": "routine", "refId": "routine-gone"}
+    )
+    _serve_jobs(
+        mocker,
+        _turn_job(user_id, "job-1", routine_id="routine-digest", cron="0 9 * * 1-5"),
+        _turn_job(user_id, "job-2", routine_id="routine-other", cron="0 7 * * *"),
+    )
+
+    shown = (await _feed(client_for, user_id))["receipt"]
+
+    rows = {task["id"]: task for task in shown["scheduled_tasks"]}
+    assert rows[digest]["crons"] == ["0 9 * * 1-5"]
+    assert rows[digest]["timezone"] == "America/New_York"
+    assert rows[digest]["next_run_at"] is not None
+    # No job of its own: no cadence, never another task's.
+    assert rows[unread]["crons"] == []
+    assert rows[unread]["timezone"] is None
+
+
+async def test_a_scheduler_that_cannot_be_read_costs_only_the_cadence(
+    user_id, client_for, tasks_on, mocker
+):
+    await save_trial(user_id, ends_in=_LAST_DAY)
+    digest = await _task(user_id, ExpertTaskStatus.SCHEDULED, title="Daily digest")
+    client = MagicMock()
+    client.get_execution_schedules = AsyncMock(side_effect=RuntimeError("down"))
+    mocker.patch.object(sources, "get_scheduler_client", return_value=client)
+
+    shown = (await _feed(client_for, user_id))["receipt"]
+
+    assert shown["scheduled"] == 1
+    assert [(task["id"], task["crons"]) for task in shown["scheduled_tasks"]] == [
+        (digest, [])
+    ]
 
 
 @pytest.mark.parametrize(
@@ -219,3 +306,21 @@ async def _archive_chat_of(task_id: str, user_id: str) -> None:
 
 def _at(value: str) -> datetime:
     return datetime.fromisoformat(value)
+
+
+def _turn_job(user_id: str, job_id: str, **fields) -> CopilotTurnJobInfo:
+    return CopilotTurnJobInfo(
+        id=job_id,
+        name=job_id,
+        user_id=user_id,
+        message="Run the digest",
+        next_run_time=(datetime.now(UTC) + timedelta(hours=18)).isoformat(),
+        timezone="America/New_York",
+        **fields,
+    )
+
+
+def _serve_jobs(mocker, *jobs: CopilotTurnJobInfo) -> None:
+    client = MagicMock()
+    client.get_execution_schedules = AsyncMock(return_value=list(jobs))
+    mocker.patch.object(sources, "get_scheduler_client", return_value=client)

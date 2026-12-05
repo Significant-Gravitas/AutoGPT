@@ -32,7 +32,7 @@ from backend.util.settings import Settings
 from .feed import compose_home_feed, to_ideas
 from .models import HomeFeed, HomeIdea, TaskDetail, TaskExpert, TaskView
 from .receipt import ReceiptReads, compose_receipt, read_receipt
-from .views import ViewInputs, task_detail, task_view
+from .views import TaskCadence, ViewInputs, task_detail, task_view
 
 logger = logging.getLogger(__name__)
 settings = Settings()
@@ -163,15 +163,24 @@ async def load_inputs(
         }
     )
     scheduled = [task for task in tasks if task.status == ExpertTaskStatus.SCHEDULED]
-    reviews, next_runs = await asyncio.gather(
-        _waiting_reviews(user_id, review_ids), _next_runs(user_id, scheduled, links)
+    reviews, jobs = await asyncio.gather(
+        _waiting_reviews(user_id, review_ids), _turn_jobs(user_id, scheduled, links)
     )
     return ViewInputs(
         links=links,
         chats=chats,
         reviews=reviews,
         experts=experts,
-        next_runs=next_runs,
+        next_runs={
+            task_id: run
+            for task_id, task_jobs in jobs.items()
+            if (run := _next_run(task_jobs)) is not None
+        },
+        cadences={
+            task_id: cadence
+            for task_id, task_jobs in jobs.items()
+            if (cadence := _cadence(task_jobs)) is not None
+        },
     )
 
 
@@ -216,13 +225,13 @@ async def _waiting_reviews(
     }
 
 
-async def _next_runs(
+async def _turn_jobs(
     user_id: str,
     scheduled: Sequence[ExpertTask],
     links: dict[str, list[ExpertTaskLink]],
-) -> dict[str, datetime]:
-    """Each scheduled task's next run, from the jobs of its routine or
-    follow-up. Asks the scheduler only when a task is scheduled."""
+) -> dict[str, list[CopilotTurnJobInfo]]:
+    """Each scheduled task's jobs: those of its routine or follow-up. Asks
+    the scheduler only when a task is scheduled."""
     if not scheduled:
         return {}
     try:
@@ -233,23 +242,38 @@ async def _next_runs(
     except Exception:
         logger.warning(f"Tasks could not load schedules for {user_id[:_LOG_ID_CHARS]}")
         return {}
-    runs = {task.id: _next_run(links.get(task.id, []), jobs) for task in scheduled}
-    return {task_id: run for task_id, run in runs.items() if run is not None}
+    return {task.id: _jobs_of(links.get(task.id, []), jobs) for task in scheduled}
 
 
-def _next_run(
+def _jobs_of(
     links: Sequence[ExpertTaskLink],
     jobs: Sequence[GraphExecutionJobInfo | CopilotTurnJobInfo],
-) -> datetime | None:
+) -> list[CopilotTurnJobInfo]:
     refs = {link.ref_id for link in links if link.kind in ("routine", "followup")}
-    runs = [
-        run
+    return [
+        job
         for job in jobs
-        if job.kind == "copilot_turn"
+        if isinstance(job, CopilotTurnJobInfo)
         and refs & {job.id, job.schedule_id, job.routine_id}
-        and (run := parse_datetime(job.next_run_time)) is not None
+    ]
+
+
+def _next_run(jobs: Sequence[CopilotTurnJobInfo]) -> datetime | None:
+    runs = [
+        run for job in jobs if (run := parse_datetime(job.next_run_time)) is not None
     ]
     return min(runs, default=None)
+
+
+def _cadence(jobs: Sequence[CopilotTurnJobInfo]) -> TaskCadence | None:
+    """The crons a task runs on, in the zone of its jobs. A one-off has none."""
+    repeating = [job for job in jobs if job.cron]
+    if not repeating:
+        return None
+    return TaskCadence(
+        crons=sorted({job.cron for job in repeating if job.cron}),
+        timezone=repeating[0].timezone,
+    )
 
 
 async def _ideas(user_id: str, experts: dict[str, TaskExpert]) -> list[HomeIdea]:

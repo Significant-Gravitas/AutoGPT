@@ -101,6 +101,12 @@ async def count_tasks_started(user_id: str, since: datetime) -> int:
     )
 
 
+async def has_tasks(user_id: str) -> bool:
+    """Whether the user's team has ever had a task, of any age or status."""
+    row = await prisma.models.ExpertTask.prisma().find_first(where={"userId": user_id})
+    return row is not None
+
+
 async def count_scheduled_tasks(user_id: str) -> int:
     """How many of the user's tasks run on a schedule now. A task in an
     archived chat runs no more, whatever its row still says."""

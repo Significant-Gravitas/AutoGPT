@@ -159,10 +159,24 @@ class TrialReceiptPlan(BaseModel):
     currency: str
 
 
+class ReceiptScheduledTask(TaskView):
+    """A task on a schedule, with how often it runs as the scheduler has it."""
+
+    crons: list[str] = Field(
+        default_factory=list,
+        description="Unix cron, read in `timezone`. Empty when the scheduler "
+        "has no job for it or could not be read.",
+    )
+    timezone: str | None = Field(
+        default=None, description="The IANA zone the crons run in."
+    )
+
+
 class TrialReceipt(BaseModel):
     """What the trial added up to, shown on Home in its last day only, while
     it is set to turn into a paid plan. Counted from the task records over
-    the trial; the lists hold the newest few of each."""
+    the trial. The lists hold up to 50 of each: the newest finished, and the
+    scheduled ones set up first."""
 
     started_at: datetime
     ends_at: datetime
@@ -171,13 +185,20 @@ class TrialReceipt(BaseModel):
     finished: int = Field(description="Tasks finished during the trial.")
     scheduled: int = Field(description="Tasks that run on a schedule now.")
     started: int = Field(description="Tasks started during the trial.")
+    has_had_task: bool = Field(
+        default=False,
+        description="The team has had a task at some time, before the trial too.",
+    )
     finished_tasks: list[TaskView] = Field(
         default_factory=list,
-        description="The newest finished, in the order they finished.",
+        description="Finished during the trial, newest first.",
     )
-    scheduled_tasks: list[TaskView] = Field(default_factory=list)
+    scheduled_tasks: list[ReceiptScheduledTask] = Field(
+        default_factory=list, description="On a schedule now, the first set up first."
+    )
     starter: HomeIdea | None = Field(
-        default=None, description="One task to start, when nothing was done."
+        default=None,
+        description="One task to start, when nothing finished and nothing repeats.",
     )
 
 
