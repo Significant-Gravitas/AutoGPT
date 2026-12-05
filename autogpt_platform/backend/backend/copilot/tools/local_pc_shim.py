@@ -458,7 +458,7 @@ class ShimConnectionManager:
             if previous_websocket is not None and previous_websocket is not ws:
                 shim._fail_in_flight(
                     ConnectionError(
-                        f"[LocalPC] Another shim replaced session {session_id[:12]}"
+                        f"[LocalPC] The computer reconnected for session {session_id[:12]}"
                     )
                 )
             previous_reader = shim._replace_connection(ws, hello or ShimHello())
@@ -551,7 +551,7 @@ class ShimConnectionManager:
             transport = self._relay_transports.get(session_id)
         if transport is None:
             raise ConnectionError(
-                f"[LocalPC] Shim for session {session_id[:12]} is not connected"
+                f"[LocalPC] The computer for session {session_id[:12]} is not connected"
             )
         shim = self._shims.get(session_id)
         if shim is None:
@@ -742,7 +742,7 @@ class ShimConnectionManager:
             if direct is not None:
                 return direct
             raise TimeoutError(
-                f"[LocalPC] Shim for session {session_id[:12]} did not connect "
+                f"[LocalPC] The computer for session {session_id[:12]} did not connect "
                 f"within {timeout}s"
             ) from exc
 
@@ -774,7 +774,7 @@ class ShimConnectionManager:
             if shim is not None:
                 shim._fail_in_flight(
                     ConnectionError(
-                        f"[LocalPC] Shim connection closed for session {session_id[:12]}"
+                        f"[LocalPC] The computer's connection closed for session {session_id[:12]}"
                     )
                 )
 
@@ -1296,13 +1296,13 @@ class _RecordingProxy:
         if unavailable_channels:
             raise ShimRecordingError(
                 "RECORDING_CHANNEL_UNAVAILABLE",
-                "The requested recording channel was not advertised by the local executor.",
+                "The requested recording channel was not advertised by the computer.",
                 {"unavailable_channels": unavailable_channels},
             )
         if interpretation_route not in self._shim.recording_routes:
             raise ShimRecordingError(
                 "INTERPRETATION_UNAVAILABLE",
-                "The requested interpretation route was not advertised by the local executor.",
+                "The requested interpretation route was not advertised by the computer.",
                 {"interpretation_route": interpretation_route},
             )
 
@@ -1353,13 +1353,13 @@ class _RecordingProxy:
         if resp.get("type") != "RECORDING_CONSENT_RESULT":
             raise ShimRecordingError(
                 "PROTOCOL_ERROR",
-                "The local executor returned an invalid recording consent response.",
+                "The computer returned an invalid recording consent response.",
             )
         result = RecordingConsentResult.from_payload(resp.get("payload") or {})
         if result.mode != mode:
             raise ShimRecordingError(
                 "CONSENT_SCOPE_MISMATCH",
-                "The local executor consent was issued for different recording settings.",
+                "The computer consent was issued for different recording settings.",
                 {
                     "requested_mode": mode,
                     "approved_mode": result.mode,
@@ -1368,7 +1368,7 @@ class _RecordingProxy:
         if result.interpretation_route not in self._shim.recording_routes:
             raise ShimRecordingError(
                 "CONSENT_SCOPE_MISMATCH",
-                "The local executor returned a consent route it did not advertise.",
+                "The computer returned a consent route it did not advertise.",
                 {
                     "requested_interpretation_route": interpretation_route,
                     "approved_interpretation_route": result.interpretation_route,
@@ -1379,7 +1379,7 @@ class _RecordingProxy:
         ):
             raise ShimRecordingError(
                 "CONSENT_REQUIRED",
-                "The local executor returned expired recording consent.",
+                "The computer returned expired recording consent.",
             )
         return result
 
@@ -1404,7 +1404,7 @@ class _RecordingProxy:
         if not consent.consent_token:
             raise ShimRecordingError(
                 "CONSENT_REQUIRED",
-                "The local executor approved recording without issuing a consent token.",
+                "The computer approved recording without issuing a consent token.",
             )
         recording_id = await self.start(
             mode=mode,
@@ -1445,7 +1445,7 @@ class _RecordingProxy:
         if not recording_id:
             raise ShimRecordingError(
                 "PROTOCOL_ERROR",
-                "The local executor returned an empty recording ID.",
+                "The computer returned an empty recording ID.",
             )
         self._shim._ensure_recording_buffer(recording_id, started=True)
         return recording_id
@@ -1458,7 +1458,7 @@ class _RecordingProxy:
         if summary.recording_id != recording_id:
             raise ShimRecordingError(
                 "PROTOCOL_ERROR",
-                "The local executor returned a summary for a different recording.",
+                "The computer returned a summary for a different recording.",
             )
         return summary
 
@@ -1482,13 +1482,13 @@ class _RecordingProxy:
         if resp.get("type") != "RECORDING_REVIEW_APPLIED":
             raise ShimRecordingError(
                 "PROTOCOL_ERROR",
-                "The local executor returned an invalid recording review response.",
+                "The computer returned an invalid recording review response.",
             )
         applied = RecordingReviewApplied.from_payload(resp.get("payload") or {})
         if applied.recording_id != recording_id:
             raise ShimRecordingError(
                 "PROTOCOL_ERROR",
-                "The local executor applied review to a different recording.",
+                "The computer applied review to a different recording.",
             )
         return applied
 
@@ -1506,13 +1506,13 @@ class _RecordingProxy:
         if not isinstance(recording, dict):
             raise ShimRecordingError(
                 "PROTOCOL_ERROR",
-                "The local executor returned an invalid recording payload.",
+                "The computer returned an invalid recording payload.",
             )
         parsed = WorkflowRecording.from_payload(recording)
         if parsed.recording_id != recording_id:
             raise ShimRecordingError(
                 "PROTOCOL_ERROR",
-                "The local executor returned data for a different recording.",
+                "The computer returned data for a different recording.",
             )
         return parsed
 
@@ -1552,7 +1552,7 @@ class LocalPCShim(LocalPCExecutorMarker):
                        .pause(), .kill(), .sandbox_id
 
     Extended attributes (LocalPC-only; safe to read via isinstance check):
-        .allowed_root, .machine_id, .platform, .arch, .capabilities,
+        .allowed_root, .machine_id, .display_name, .platform, .arch, .capabilities,
         .shim_version, .screen_resolution, .local_llm_models, .hardware_devices,
         .computer_use_driver, .computer_use_tools
 
@@ -1574,6 +1574,10 @@ class LocalPCShim(LocalPCExecutorMarker):
         ``autogpt-local-executor/docs/WORKFLOW_RECORDING.md``.
         Only usable when the shim advertised the ``recording`` capability.
     """
+
+    # The computer's own label from its HELLO, by default its hostname: how
+    # the model names the computer to the user. Empty until a HELLO sets it.
+    display_name: str = ""
 
     def __init__(
         self,
@@ -1642,6 +1646,7 @@ class LocalPCShim(LocalPCExecutorMarker):
 
     def _apply_hello(self, hello: ShimHello) -> None:
         self.machine_id = hello.machine_id
+        self.display_name = hello.display_name
         self.platform = hello.platform
         self.arch = hello.arch
         self.shim_version = hello.shim_version
@@ -1751,7 +1756,7 @@ class LocalPCShim(LocalPCExecutorMarker):
             await asyncio.wait_for(event.wait(), timeout=timeout)
         except asyncio.TimeoutError as exc:
             raise ShimOverloadedError(
-                f"[LocalPC] Shim has reported pending_capacity=0 for {timeout}s; "
+                f"[LocalPC] The computer has reported pending_capacity=0 for {timeout}s; "
                 f"refusing to send {msg_type}"
             ) from exc
 
@@ -1773,7 +1778,7 @@ class LocalPCShim(LocalPCExecutorMarker):
         ):
             raise ShimComputerUseError(
                 "COMPUTER_USE_CONNECTION_CHANGED",
-                "The Local PC executor reconnected while computer access was being "
+                "The computer reconnected while computer access was being "
                 "checked. Retry after the current machine and capabilities are reviewed.",
             )
         websocket = self._ws
@@ -1865,7 +1870,7 @@ class LocalPCShim(LocalPCExecutorMarker):
                 ):
                     raise ShimComputerUseError(
                         "COMPUTER_USE_CONNECTION_CHANGED",
-                        "The Local PC executor reconnected before this computer-use "
+                        "The computer reconnected before this computer-use "
                         "operation could be retried. Review the current machine and "
                         "capabilities before trying again.",
                     )
@@ -1905,7 +1910,7 @@ class LocalPCShim(LocalPCExecutorMarker):
                     wire_id=first.wire_id,
                     message=(
                         f"[LocalPC] FILE_WRITE (id={first.wire_id}) was sent but "
-                        "the shim did not ACK before the connection dropped"
+                        "the computer did not ACK before the connection dropped"
                     ),
                 ) from first
             raise OpUnconfirmedError(
@@ -1940,19 +1945,19 @@ class LocalPCShim(LocalPCExecutorMarker):
 
     async def _recv_loop(self, websocket: TextTransport) -> None:
         disconnect_error = ConnectionError(
-            f"[LocalPC] Shim connection closed for session {self.sandbox_id[:12]}"
+            f"[LocalPC] The computer's connection closed for session {self.sandbox_id[:12]}"
         )
         try:
             async for raw in websocket.iter_text():
                 self._process_raw_message(raw)
         except asyncio.CancelledError:
             disconnect_error = ConnectionError(
-                f"[LocalPC] Shim connection cancelled for session {self.sandbox_id[:12]}"
+                f"[LocalPC] The computer's connection was cancelled for session {self.sandbox_id[:12]}"
             )
             raise
         except Exception:
             disconnect_error = ConnectionError(
-                f"[LocalPC] Shim connection lost for session {self.sandbox_id[:12]}"
+                f"[LocalPC] The computer's connection was lost for session {self.sandbox_id[:12]}"
             )
             logger.debug(
                 "[LocalPC] Shim recv loop ended for %s",

@@ -30,7 +30,11 @@ from backend.copilot.model import ChatSession, LocalExecutionTargetMetadata
 from backend.copilot.model_router import ResolvedModel
 from backend.copilot.permissions import CopilotPermissions, all_known_tool_names
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
-from backend.copilot.tools.local_pc_shim import ComputerUseDriver, LocalPCShim
+from backend.copilot.tools.local_pc_shim import (
+    ComputerUseDriver,
+    LocalPCShim,
+    ShimHello,
+)
 from backend.copilot.turn_tracing import TurnTrace
 from backend.data.sharing.workspace_refs import extract_workspace_file_ids
 
@@ -46,12 +50,12 @@ from .service import (
     _build_system_prompt_value,
     _close_codex_gateway_for_finally,
     _detach_turn_local_executor,
-    _hidden_short_names_for_local_pc,
     _hidden_short_names_for_permissions,
     _humanise_tool_list,
     _idle_timeout_threshold,
-    _is_local_pc_computer_approved,
     _is_sdk_disconnect_error,
+    _local_pc_access,
+    _local_pc_screen_off,
     _normalize_model_name,
     _prepare_file_attachments,
     _raise_deferred_codex_cleanup_error,
@@ -511,16 +515,23 @@ class TestExecutorSetup:
         detach.assert_awaited_once_with(presence, "session-1")
         shim.kill.assert_awaited_once()
 
-    @pytest.mark.asyncio
-    async def test_computer_use_registration_revalidates_machine_scope(self):
+    def _computer(self, *capabilities: str) -> LocalPCShim:
         shim = LocalPCShim.__new__(LocalPCShim)
         shim.machine_id = "machine-1"
-        shim.capabilities = ["computer_use"]
-        shim.capability_set = frozenset({"computer_use"})
+        shim.display_name = "OFFICE-PC"
+        shim.platform = "windows"
+        shim.allowed_root = "C:\\work"
+        shim.capabilities = list(capabilities)
+        shim.capability_set = frozenset(capabilities)
         shim.computer_use_driver = ComputerUseDriver(
             name="cua-driver", version="0.38.0", runtime="direct"
         )
         shim.computer_use_tools = ["click", "type_text"]
+        return shim
+
+    @pytest.mark.asyncio
+    async def test_computer_use_registration_revalidates_machine_scope(self):
+        shim = self._computer("computer_use")
 
         with (
             patch(
@@ -529,22 +540,169 @@ class TestExecutorSetup:
                 return_value=True,
             ) as flag,
             patch(
-                "backend.copilot.sdk.service.is_computer_use_approved",
+                "backend.copilot.sdk.service.get_computer_use_consent",
                 new_callable=AsyncMock,
-                return_value=True,
-            ) as approved,
+                return_value="approved",
+            ) as consent,
         ):
-            result = await _is_local_pc_computer_approved(shim, "session-1", "user-1")
+            result = await _local_pc_screen_off(shim, "session-1", "user-1")
 
-        assert result is True
+        assert result is None
         flag.assert_awaited_once_with("user-1")
-        approved.assert_awaited_once_with(
+        consent.assert_awaited_once_with(
             "session-1",
             "user-1",
             machine_id="machine-1",
             driver="cua-driver 0.38.0",
             tools=("click", "type_text"),
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("rolled_out", "capabilities", "consent", "expected"),
+        [
+            # The flag first: while it is off, no switch on the computer helps.
+            (False, ("computer_use",), "approved", "not_rolled_out"),
+            (False, (), "pending", "not_rolled_out"),
+            (True, ("files", "shell"), "approved", "not_offered"),
+            (True, ("computer_use",), "pending", "not_approved"),
+            (True, ("computer_use",), "denied", "declined"),
+            (True, ("computer_use",), "approved", None),
+        ],
+    )
+    async def test_screen_control_is_off_for_the_first_reason_that_holds(
+        self, rolled_out, capabilities, consent, expected
+    ):
+        """SECRT-3953: with the gate a yes or no, nothing could tell the
+        model, or the user, which of these it was."""
+        with (
+            patch(
+                "backend.copilot.sdk.service.is_computer_use_enabled",
+                new_callable=AsyncMock,
+                return_value=rolled_out,
+            ),
+            patch(
+                "backend.copilot.sdk.service.get_computer_use_consent",
+                new_callable=AsyncMock,
+                return_value=consent,
+            ),
+        ):
+            reason = await _local_pc_screen_off(
+                self._computer(*capabilities), "session-1", "user-1"
+            )
+
+        assert reason == expected
+
+    @pytest.mark.asyncio
+    async def test_a_computer_that_offers_no_driver_offers_no_screen_control(self):
+        shim = self._computer("computer_use")
+        shim.computer_use_driver = None
+        with patch(
+            "backend.copilot.sdk.service.is_computer_use_enabled",
+            new_callable=AsyncMock,
+            return_value=True,
+        ):
+            assert (
+                await _local_pc_screen_off(shim, "session-1", "user-1") == "not_offered"
+            )
+
+    @pytest.mark.asyncio
+    async def test_a_reconnect_during_the_approval_read_leaves_it_off(self):
+        """The approval covers the connection it was read for."""
+        shim = self._computer("computer_use")
+        shim._connection_generation = 1
+
+        async def reconnects(*_args, **_kwargs):
+            shim._connection_generation += 1
+            return "approved"
+
+        with (
+            patch(
+                "backend.copilot.sdk.service.is_computer_use_enabled",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "backend.copilot.sdk.service.get_computer_use_consent",
+                side_effect=reconnects,
+            ),
+        ):
+            assert (
+                await _local_pc_screen_off(shim, "session-1", "user-1")
+                == "not_approved"
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("capabilities", "commands"),
+        [(("files", "shell"), True), (("files",), False)],
+    )
+    async def test_the_turns_view_of_the_computer_comes_from_its_hello(
+        self, capabilities, commands
+    ):
+        with patch(
+            "backend.copilot.sdk.service.is_computer_use_enabled",
+            new_callable=AsyncMock,
+            return_value=False,
+        ):
+            access = await _local_pc_access(
+                self._computer(*capabilities), "session-1", "user-1"
+            )
+
+        assert access.name == "OFFICE-PC"
+        assert access.platform == "windows"
+        assert access.commands is commands
+        assert access.screen_off == "not_rolled_out"
+        assert access.screen_tools is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("capabilities", "consent"),
+        [
+            (("files",), "pending"),
+            (("computer_use",), "pending"),
+            (("computer_use",), "denied"),
+            (("computer_use",), "approved"),
+        ],
+    )
+    async def test_the_turn_has_the_screen_tools_wherever_the_feature_is_rolled_out(
+        self, capabilities, consent
+    ):
+        """Whatever the computer offers and whether or not the chat was
+        approved: the tools are how the model knows the computer can do it,
+        and a call says what is off. Registering them grants nothing."""
+        with (
+            patch(
+                "backend.copilot.sdk.service.is_computer_use_enabled",
+                new_callable=AsyncMock,
+                return_value=True,
+            ),
+            patch(
+                "backend.copilot.sdk.service.get_computer_use_consent",
+                new_callable=AsyncMock,
+                return_value=consent,
+            ),
+        ):
+            access = await _local_pc_access(
+                self._computer(*capabilities), "session-1", "user-1"
+            )
+
+        assert access.screen_tools is True
+
+    def test_a_hello_gives_the_computer_its_name(self):
+        """Otto was given no name to call the computer by."""
+        shim = LocalPCShim.__new__(LocalPCShim)
+        assert shim.display_name == ""
+        shim._apply_hello(
+            ShimHello(
+                machine_id="machine-1",
+                display_name="OFFICE-PC",
+                platform="windows",
+                arch="x86_64",
+                allowed_root="C:\\work",
+            )
+        )
+        assert shim.display_name == "OFFICE-PC"
 
     def test_local_pc_env_context_escapes_untrusted_hello_metadata(self):
         context = build_local_pc_env_context(
@@ -3083,21 +3241,30 @@ class TestHiddenShortNamesForPermissions:
         assert all_known_tool_names() - hidden == all_known_tool_names()
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("platform", "capabilities", "expected"),
     [
-        ("linux", ["files"], {"bash_exec", "grep", "start_desktop", "desktop_browser"}),
+        ("linux", ["files"], {"grep", "start_desktop", "desktop_browser"}),
         ("windows", ["files", "shell"], {"grep", "start_desktop", "desktop_browser"}),
         ("darwin", ["files", "shell"], {"start_desktop", "desktop_browser"}),
     ],
 )
-def test_local_pc_shell_tools_follow_hello_capabilities(
+async def test_local_pc_shell_tools_follow_hello_capabilities(
     platform: str, capabilities: list[str], expected: set[str]
 ) -> None:
+    """``bash_exec`` is never among them: it stays in the tool list where the
+    computer offers no commands, and a call says so (SECRT-3953)."""
     shim = LocalPCShim.__new__(LocalPCShim)
     shim.platform = platform
     shim.capability_set = frozenset(capabilities)
-    assert _hidden_short_names_for_local_pc(shim) == expected
+    with patch(
+        "backend.copilot.sdk.service.is_computer_use_enabled",
+        new_callable=AsyncMock,
+        return_value=False,
+    ):
+        access = await _local_pc_access(shim, "session-1", "user-1")
+    assert access.hidden_tools() == expected
 
 
 # SECRT-2378: warm context must not accumulate in the CLI --resume transcript.

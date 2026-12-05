@@ -32,7 +32,7 @@ from backend.util import tracing
 from backend.util.truncate import truncate
 from backend.util.workspace import WorkspaceManager
 
-from .capability_gates import gate_denied, gate_denied_error
+from .capability_gates import gate_denied, gate_denied_error, off_on_the_computer
 from .models import (
     ApprovalRequiredResponse,
     ErrorResponse,
@@ -641,6 +641,22 @@ class BaseTool:
                 toolName=self.name,
                 output=gate_denied_error(
                     self.name, session.session_id
+                ).model_dump_json(),
+                success=False,
+            )
+
+        # A tool the turn has that is off on the chat's own computer right
+        # now. Before the gate below, so the user is never asked to approve a
+        # call that cannot run.
+        off_now = off_on_the_computer(self.name)
+        if off_now is not None:
+            return StreamToolOutputAvailable(
+                toolCallId=tool_call_id,
+                toolName=self.name,
+                output=ErrorResponse(
+                    message=off_now,
+                    error="tool_disabled",
+                    session_id=session.session_id,
                 ).model_dump_json(),
                 success=False,
             )

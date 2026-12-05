@@ -23,6 +23,7 @@ from backend.copilot.capabilities.sources import (
     mcp_catalog_entries,
     tool_entries,
 )
+from backend.copilot.context import turn_sandbox
 
 if TYPE_CHECKING:
     from backend.copilot.tools.base import BaseTool
@@ -65,7 +66,12 @@ def get_registry() -> CapabilityIndex:
                     raise RuntimeError(
                         "Capability registry used before configure_tools()"
                     )
-                _registry = CapabilityIndex(build_entries(_tools, _groups))
+                # The first search of a process builds this for every chat
+                # after it, inside one chat's turn. ``bash_exec`` describes
+                # itself by the turn's computer, so built there the index
+                # would tell every other chat about that chat's machine.
+                with turn_sandbox(None):
+                    _registry = CapabilityIndex(build_entries(_tools, _groups))
                 logger.info(f"Capability registry built: {len(_registry)} entries")
     return _registry
 

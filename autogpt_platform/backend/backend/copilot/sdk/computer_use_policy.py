@@ -11,10 +11,12 @@ that comes back offering more asks again.
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.copilot.local_pc_access import (
+    LOCAL_PC_COMPUTER_TOOL,
+    LOCAL_PC_COMPUTER_TOOLS_TOOL,
+)
 from backend.copilot.tools.local_pc_shim import ShimConnectionGuard, ShimHello
 
-LOCAL_PC_COMPUTER_TOOLS_TOOL = "local_pc_computer_tools"
-LOCAL_PC_COMPUTER_TOOL = "local_pc_computer"
 LOCAL_PC_COMPUTER_TOOL_NAMES: frozenset[str] = frozenset(
     {LOCAL_PC_COMPUTER_TOOLS_TOOL, LOCAL_PC_COMPUTER_TOOL}
 )
@@ -61,8 +63,3 @@ def guard_scope(
         driver=guard.computer_use_driver,
         tools=guard.computer_use_tools,
     )
-
-
-def local_pc_tool_names(scope: ComputerUseScope | None) -> frozenset[str]:
-    """The MCP tools to register for a scope: both, or none."""
-    return LOCAL_PC_COMPUTER_TOOL_NAMES if scope is not None else frozenset()

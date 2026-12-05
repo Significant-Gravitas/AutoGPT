@@ -14,7 +14,10 @@ from backend.copilot.ai_spans import ToolSpanTimer
 from backend.copilot.context import get_execution_context, is_allowed_local_path
 from backend.copilot.pending_messages import drain_and_format_for_injection
 from backend.copilot.tools import deferred_name_message, is_deferred_name_slip
-from backend.copilot.tools.capability_gates import tool_refused_message
+from backend.copilot.tools.capability_gates import (
+    local_pc_refusal,
+    tool_refused_message,
+)
 
 from .governor import TurnGovernor
 from .tool_adapter import (
@@ -148,6 +151,11 @@ def _deny_unlisted(tool_name: str) -> dict[str, Any]:
     # the CLI is likely to answer a named one before this hook runs.
     if is_deferred_name_slip(name):
         return _deny(deferred_name_message(name))
+    # Off on the chat's own computer: the reason and the switch, with no
+    # "cannot be bypassed", which reads as nothing the user can do.
+    off_here = local_pc_refusal(name)
+    if off_here is not None:
+        return _deny(off_here)
     return _deny(
         f"[SECURITY] {tool_refused_message(name)} This is enforced by the "
         "platform and cannot be bypassed."
