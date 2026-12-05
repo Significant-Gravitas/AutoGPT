@@ -234,9 +234,18 @@ passes each to the build as one argument (`--platform-url=<as given>`)
 and never reads one as shell. Whether an address is one AutoGPT can be
 reached at is the build's to say (`config.py`), which names the option
 and ends 78. The script itself refuses, before it downloads anything,
-only what no address holds and what must not reach a terminal in a
-command it prints: an empty one, and one with a space, a control
-character or a backslash in it.
+only what must not reach a terminal in a command it prints, which for a
+build from before `connect` is each address three times: an empty one,
+one with a space, a control character or a backslash in it, and one that
+holds a user name or a password before the name, or anything after a `?`
+or a `#`. The build refuses every one of those as well, so the script
+turns away nothing the build would take
+(`tests/test_install_script_connect.py` holds the two to each other).
+
+Where the install took another version's place and the build was not
+handed `connect`, the script adds that an AutoGPT that is running goes on
+with the version it had until it next starts. A build that has `connect`
+starts it again itself, as the version that was installed.
 
 ---
 

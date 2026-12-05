@@ -463,6 +463,14 @@ class AutostartStatus:
     # `systemctl disable` the unit file.
     disable_command: str | None
     notes: tuple[str, ...] = ()
+    # macOS, from `install_autostart`: what is left of a LaunchAgent under
+    # the earlier label (_forget_former_launchagent), which the notes say
+    # in words. A stop that failed with the service perhaps still running,
+    # and why its file is still there. With either, loading this entry
+    # makes two that start for one computer: `connect`, which loads the
+    # entry itself, doesn't where either is set.
+    former_stuck: ServiceStop | None = None
+    former_entry_problem: str | None = None
 
 
 def _current_platform_for_install() -> str:
@@ -611,6 +619,7 @@ def install_autostart(
     Path(ctx.stdout_log).parent.mkdir(parents=True, exist_ok=True)
     writer(ctx, target)
     former_notes: tuple[str, ...] = ()
+    former = _FormerLaunchAgent()
     if plat == "darwin":
         # Once the new entry is written: with the earlier service unloaded
         # first, a write that then failed (a full disk) left the Mac with
@@ -630,7 +639,12 @@ def install_autostart(
                 "start for this computer.",
             )
     status = status_for(plat, home)
-    return replace(status, notes=status.notes + former_notes)
+    return replace(
+        status,
+        notes=status.notes + former_notes,
+        former_stuck=former.stuck,
+        former_entry_problem=former.entry_problem,
+    )
 
 
 # ── Stopping the service ─────────────────────────────────────────────────────
@@ -1021,15 +1035,25 @@ class _FormerLaunchAgent:
     entry_problem: str | None = None
 
 
-def _forget_former_launchagent(home: Path | None, run: CommandRunner) -> _FormerLaunchAgent:
+def _forget_former_launchagent(
+    home: Path | None,
+    run: CommandRunner,
+    *,
+    label: str = FORMER_LAUNCHD_LABEL,
+    uid: int | None = None,
+) -> _FormerLaunchAgent:
     """Stop, unload and remove a LaunchAgent left under the earlier label.
 
     Left alone it would start a second shim for the same computer at every
     login, beside the one under LAUNCHD_LABEL, and the platform lets one
-    connection per computer stand."""
-    plist = (home or Path.home()) / "Library" / "LaunchAgents" / f"{FORMER_LAUNCHD_LABEL}.plist"
+    connection per computer stand.
+
+    `label` and `uid` are the earlier label and this account, but for a
+    test that asks the real launchd: it gives a label of its own, so that
+    an earlier version on the computer it runs on is never what is stopped."""
+    plist = (home or Path.home()) / "Library" / "LaunchAgents" / f"{label}.plist"
     entry_installed = plist.is_file()
-    service = _stop_launchd(run, label=FORMER_LAUNCHD_LABEL, uid=_user_id())
+    service = _stop_launchd(run, label=label, uid=_user_id() if uid is None else uid)
     notes: list[str] = []
     entry_problem = None
     if service.found and service.problem is None:

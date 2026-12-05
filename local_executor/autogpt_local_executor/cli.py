@@ -430,6 +430,9 @@ async def _cmd_start(config) -> int:
                 state = local_state.DaemonState.open(config)
             except local_state.AlreadyRunning as exc:
                 return _already_running(exc.pid)
+            # Its own word of what it was started as, which `connect` holds
+            # the service manager's start to (local_state.name_of_a_start).
+            state.started_as(local_state.name_of_a_start(config, sys.argv[1:]))
         # The shim's own ID for this computer, unless the person set one: the
         # first start makes the value it is derived from (machine_identity).
         # Of all the commands, only this one does.

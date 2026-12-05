@@ -27,7 +27,6 @@ import subprocess
 import sys
 import threading
 import time
-import uuid
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -36,306 +35,35 @@ import keyring.errors
 import pytest
 
 from autogpt_local_executor import auth, cli, connect, install, local_state
-from autogpt_local_executor.config import ShimConfig
+from autogpt_local_executor.config import ShimConfig, environment_variable
+from tests.connect_world import (
+    ADDRESS,
+    BACKEND,
+    BY_HAND,
+    FORMER_LABEL,
+    LABEL,
+    PORT,
+    PROGRAM,
+    SIGN_IN_PAGES,
+    UID,
+    UNIT,
+    Systemd,
+    World,
+)
 from tests.test_uninstall import real_service_manager_asked_for
 
 # Before tests/conftest.py puts a refusal in its place for every test.
 _REAL_RUN_COMMAND = install.run_command
 
-UNIT = "autogpt-shim.service"
-LABEL = "co.agpt.shim"
-UID = 501
-PROGRAM = "/opt/autogpt/bin/autogpt-shim"
-ADDRESS = "https://platform.example.com/auth/authorize?client_id=autogpt-local-executor"
-PORT = 41899
-BACKEND = "https://backend.example.com"
-SIGN_IN_PAGES = "https://app.example.com/auth"
 # What no line a person reads may name: a part of the program, or what the
 # sign-in is made of.
 _PARTS = re.compile(r"shim|daemon|executor|token", re.IGNORECASE)
 # What a line may hold of those words all the same: the command's own name,
-# where a person has to type it or a file is named after it, and the name
-# of a setting's variable.
-_NAMES = re.compile(r"autogpt-shim|autogpt-local-executor|AUTOGPT_SHIM_[A-Z_]+")
-
-
-def _result(code: int | None, text: str = "", failure: str | None = None) -> Any:
-    return install.CommandResult(code, text, failure)
-
-
-class Clock:
-    """The time of day and the time that only goes forward, as one number
-    the test moves: a wait here takes no time."""
-
-    def __init__(self) -> None:
-        self.now = 1_700_000_000.0
-
-    def __call__(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.now += seconds
-
-
-class Daemon:
-    """What the daemon says of itself in its state file. A start is what
-    `comes_to` says of it: where the daemon is, by how long after the start."""
-
-    def __init__(self, clock: Clock) -> None:
-        self._clock = clock
-        self.starts = 0
-        self._started_at: float | None = None
-        # What its file held before any start of this run.
-        self.before: local_state.State | None = None
-        # For each start in turn (the last one for every later start): what
-        # the daemon says, and from how many seconds after the start.
-        self.comes_to: list[list[tuple[float, str, str | None]]] = [
-            [(0.0, local_state.STARTING, None), (1.0, local_state.CONNECTED, None)]
-        ]
-
-    def state(self, phase: str, why: str | None = None, *, at: float | None = None) -> Any:
-        return local_state.State(
-            phase=phase,
-            since=self._clock.now,
-            why=why,
-            signed_in=None,
-            computer_use=False,
-            busy=False,
-            last_work_at=None,
-            pid=4242,
-            written_at=self._clock.now if at is None else at,
-            live=phase != local_state.STOPPED,
-        )
-
-    def started(self) -> None:
-        self.starts += 1
-        self._started_at = self._clock.now
-
-    def read(self) -> local_state.State | None:
-        if self._started_at is None:
-            return self.before
-        said = self.comes_to[min(self.starts, len(self.comes_to)) - 1]
-        since = self._clock.now - self._started_at
-        reached = [(after, phase, why) for after, phase, why in said if after <= since]
-        after, phase, why = reached[-1]
-        return self.state(phase, why, at=self._started_at + after)
-
-
-class Systemd:
-    """systemd's manager for the account, as `systemctl --user` answers."""
-
-    def __init__(self, daemon: Daemon) -> None:
-        self.daemon = daemon
-        # What systemctl says where it can't reach the manager.
-        self.no_manager: str | None = None
-        # No systemctl on this computer.
-        self.missing = False
-        self.enabled = False
-        self.active = "inactive"
-        # What it says to a verb it refuses.
-        self.refuses: dict[str, str] = {}
-        self.linger = "no"
-        self.calls: list[str] = []
-
-    def __call__(self, argv: Sequence[str], timeout: float) -> Any:
-        self.calls.append(" ".join(argv))
-        if argv[0] == "loginctl":
-            assert list(argv) == ["loginctl", "show-user", str(UID), "--property=Linger"]
-            return _result(0, f"Linger={self.linger}\n")
-        assert list(argv[:2]) == ["systemctl", "--user"], argv
-        if self.missing:
-            return _result(None, failure="`systemctl` was not found on PATH")
-        if self.no_manager is not None:
-            return _result(1, self.no_manager)
-        verb = argv[2]
-        if verb in self.refuses:
-            return _result(1, self.refuses[verb])
-        if verb == "show":
-            assert list(argv[3:]) == ["--property=ActiveState", UNIT]
-            return _result(0, f"ActiveState={self.active}\n")
-        if verb == "is-enabled":
-            assert list(argv[3:]) == [UNIT]
-            return _result(0, "enabled\n") if self.enabled else _result(1, "disabled\n")
-        if verb == "daemon-reload":
-            return _result(0)
-        if verb == "enable":
-            assert list(argv[3:]) == ["--now", UNIT]
-            self.enabled = True
-            if self.active != "active":
-                self._start()
-            return _result(0, "Created symlink default.target.wants/autogpt-shim.service.\n")
-        if verb == "restart":
-            assert list(argv[3:]) == [UNIT]
-            self._start()
-            return _result(0)
-        raise AssertionError(f"systemctl was asked for something `connect` has no use for: {argv}")
-
-    def _start(self) -> None:
-        self.active = "active"
-        self.daemon.started()
-
-    def did(self) -> list[str]:
-        """What it was told to do, without what it was only asked."""
-        asked = ("show", "is-enabled")
-        return [call for call in self.calls if call.split()[2] not in asked]
-
-
-class Launchd:
-    """launchd, as `launchctl` answers for the account 501."""
-
-    def __init__(self, daemon: Daemon) -> None:
-        self.daemon = daemon
-        # The sessions the service is loaded in: gui/501, user/501.
-        self.loaded: set[str] = set()
-        # Whether somebody is logged in at the Mac's screen as the account.
-        self.login = True
-        self.missing = False
-        self.refuses: dict[str, tuple[int, str]] = {}
-        self.calls: list[str] = []
-
-    def __call__(self, argv: Sequence[str], timeout: float) -> Any:
-        self.calls.append(" ".join(argv))
-        assert argv[0] == "launchctl", argv
-        if self.missing:
-            return _result(None, failure="`launchctl` was not found on PATH")
-        verb = argv[1]
-        if verb in self.refuses:
-            return _result(*self.refuses[verb])
-        if verb == "print":
-            if argv[2].count("/") == 1:
-                # The session itself.
-                assert argv[2] == f"gui/{UID}", argv
-                return _result(0, "gui/501 = {\n}\n") if self.login else self._no_session()
-            session, _slash, label = argv[2].rpartition("/")
-            if label == LABEL and session in self.loaded:
-                return _result(0, f"{argv[2]} = {{\n\tstate = running\n}}\n")
-            return _result(113, "Could not find service")
-        if verb == "enable":
-            assert list(argv[2:]) == [f"gui/{UID}/{LABEL}"]
-            return _result(0)
-        if verb == "bootstrap":
-            session, plist = argv[2], argv[3]
-            assert session == f"gui/{UID}", argv
-            if not self.login:
-                return _result(
-                    125, "Bootstrap failed: 125: Domain does not support specified action"
-                )
-            # launchd reads the file it is handed.
-            assert plistlib.loads(Path(plist).read_bytes())["Label"] == LABEL
-            self.loaded.add(session)
-            self.daemon.started()
-            return _result(0)
-        if verb == "bootout":
-            self.loaded.discard(argv[2].rpartition("/")[0])
-            return _result(0)
-        if verb == "kickstart":
-            assert argv[-1] == f"gui/{UID}/{LABEL}", argv
-            self.daemon.started()
-            return _result(0)
-        raise AssertionError(f"launchctl was asked for something `connect` has no use for: {argv}")
-
-    @staticmethod
-    def _no_session() -> Any:
-        return _result(113, "Could not find domain for user gui: 501")
-
-    def did(self) -> list[str]:
-        return [call for call in self.calls if call.split()[1] != "print"]
-
-
-class SignIn:
-    """The sign-in in a browser: what it was handed to send the person to
-    its page with is called, as the real one calls it, and then it ends as
-    the test says."""
-
-    def __init__(self) -> None:
-        self.times = 0
-        self.ends_with: BaseException | None = None
-
-    def __call__(self, ask: Callable[[str, int], None]) -> None:
-        self.times += 1
-        ask(ADDRESS, PORT)
-        if self.ends_with is not None:
-            raise self.ends_with
-
-
-class World:
-    """A computer `connect` runs on, with everything it reaches stood in."""
-
-    def __init__(self, home: Path, platform: str) -> None:
-        self.home = home
-        self.platform = platform
-        self.clock = Clock()
-        self.daemon = Daemon(self.clock)
-        self.systemd = Systemd(self.daemon)
-        self.launchd = Launchd(self.daemon)
-        self.manager: Any = self.launchd if platform == "darwin" else self.systemd
-        self.sign_in = SignIn()
-        # Whether a sign-in is kept, or what the keychain fails with.
-        self.kept: bool | BaseException = False
-        self.keychain_read = 0
-        self.environ: dict[str, str] = {"DISPLAY": ":0"} if platform != "darwin" else {}
-        self.browser: list[str] = []
-        self.browser_opens: bool | BaseException = True
-        self.said: list[str] = []
-        self.options: tuple[str, ...] = ()
-        self.notes: tuple[str, ...] = ()
-        self.log = home / "logs" / "autogpt.err.log"
-
-    def _kept(self) -> bool:
-        self.keychain_read += 1
-        if isinstance(self.kept, BaseException):
-            raise self.kept
-        if self.sign_in.times and self.sign_in.ends_with is None:
-            return True
-        return self.kept
-
-    def _open(self, address: str) -> bool:
-        self.browser.append(address)
-        if isinstance(self.browser_opens, BaseException):
-            raise self.browser_opens
-        return self.browser_opens
-
-    def typed(self, command: str) -> str:
-        return shlex.join(["autogpt-shim", *self.options, command])
-
-    @property
-    def entry(self) -> connect.Entry:
-        return connect.wanted_entry(
-            self.platform, None, self.options, run=self.manager, home=self.home
-        )
-
-    def connect(self) -> int:
-        computer = connect.Computer(
-            platform=self.platform,
-            run=self.manager,
-            say=self.said.append,
-            uid=UID,
-            environ=self.environ,
-            clock=self.clock,
-            monotonic=self.clock,
-            sleep=self.clock.sleep,
-            open_browser=self._open,
-        )
-        return connect.Connect(
-            computer,
-            entry=self.entry,
-            kept=self._kept,
-            sign_in=self.sign_in,
-            state=self.daemon.read,
-            typed=self.typed,
-            log=self.log,
-            notes=self.notes,
-        ).run()
-
-    def connected_before(self) -> None:
-        """As a first run left it: signed in, the entry written and taken
-        by the service manager, and the daemon connected."""
-        self.kept = True
-        assert self.connect() == connect.CONNECTED
-        self.said.clear()
-        self.manager.calls.clear()
-        self.browser.clear()
-        self.keychain_read = 0
+# where a person has to type it or a file is named after it, the name of a
+# setting's variable, and the names launchd knows the service by.
+_NAMES = re.compile(
+    r"autogpt-shim|autogpt-local-executor|AUTOGPT_SHIM_[A-Z_]+|co\.agpt\.shim|net\.autogpt\.shim"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -355,16 +83,24 @@ def _a_computer_of_stand_ins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(connect, "KEYCHAIN_SECONDS", 240.0)
 
 
+def _a_world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str) -> World:
+    world = World(tmp_path / "home", platform)
+    # A job launchd is waited for to let go of takes no time here either.
+    monkeypatch.setattr(install, "_monotonic", world.clock)
+    monkeypatch.setattr(install, "_sleep", world.clock.sleep)
+    return world
+
+
 @pytest.fixture
-def linux(tmp_path: Path) -> Iterator[World]:
-    world = World(tmp_path / "home", "linux")
+def linux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    world = _a_world(tmp_path, monkeypatch, "linux")
     yield world
     _names_no_part(_without_the_tests_folder(world))
 
 
 @pytest.fixture
-def mac(tmp_path: Path) -> Iterator[World]:
-    world = World(tmp_path / "home", "darwin")
+def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
+    world = _a_world(tmp_path, monkeypatch, "darwin")
     yield world
     _names_no_part(_without_the_tests_folder(world))
 
@@ -377,9 +113,25 @@ def _without_the_tests_folder(world: World) -> list[str]:
 
 def _names_no_part(lines: Sequence[str]) -> None:
     """Every line a person reads says AutoGPT and this computer: never a
-    part of the program. A command's name is there to be typed."""
+    part of the program. A command's name is there to be typed, and the
+    address of the sign-in page is an address, whatever AutoGPT calls the
+    permission it asks for in it."""
     for line in lines:
+        if re.fullmatch(r"\s+https?://\S+", line):
+            continue
         assert not _PARTS.search(_NAMES.sub("", line)), line
+
+
+# What `connect` asks systemd, in one question, and what it tells it to do
+# wherever something is left to do: all of it, each time.
+_ASKED = (
+    f"systemctl --user show --property=ActiveState,UnitFileState,NeedDaemonReload,MainPID {UNIT}"
+)
+_THE_WHOLE_OF_IT = [
+    "systemctl --user daemon-reload",
+    f"systemctl --user enable {UNIT}",
+    f"systemctl --user restart {UNIT}",
+]
 
 
 def _unit(world: World) -> str:
@@ -404,15 +156,14 @@ def test_a_first_run_signs_in_starts_at_login_and_says_when_it_is_connected(
     assert linux.sign_in.times == 1
     assert linux.browser == [ADDRESS]
     # 2. It wrote the entry, for the AutoGPT it was given, and had systemd
-    # read it and take it; 3. which also starts it.
+    # read it and turn it on; 3. and start it.
     assert (
         f"ExecStart={PROGRAM} --platform-url {BACKEND} --platform-oauth-url {SIGN_IN_PAGES} start\n"
         in _unit(linux)
     )
-    assert linux.systemd.did() == [
-        "systemctl --user daemon-reload",
-        f"systemctl --user enable --now {UNIT}",
-    ]
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+    # What runs is what systemd runs, for the AutoGPT it was given.
+    assert linux.systemd.runs == (BACKEND, linux.daemon.pid)
     # Everything it said, in order: one line says that it is connected.
     assert linux.said == [
         "Opening your browser to sign this computer in to AutoGPT. If no browser opens, open "
@@ -464,11 +215,8 @@ def test_a_second_run_changes_nothing_and_says_so(linux: World) -> None:
     assert linux.connect() == connect.CONNECTED
 
     assert linux.said == [connect.SAYS_ALREADY_CONNECTED]
-    # It asked systemd two things and told it nothing.
-    assert linux.systemd.calls == [
-        f"systemctl --user show --property=ActiveState {UNIT}",
-        f"systemctl --user is-enabled {UNIT}",
-    ]
+    # It asked systemd one thing and told it nothing.
+    assert linux.systemd.calls == [_ASKED]
     assert (unit.read_bytes(), unit.stat().st_mtime_ns) == written
     # A computer that is connected is signed in: the keychain, which may
     # ask the person for a password, is not read.
@@ -478,9 +226,10 @@ def test_a_second_run_changes_nothing_and_says_so(linux: World) -> None:
 
 
 def test_an_entry_that_holds_what_is_wanted_is_one_install_would_write(linux: World) -> None:
-    """`connect` compares the file with what it would hold, and leaves it
-    alone where they match. Were the two to be rendered apart, every run
-    would write the entry and start AutoGPT again."""
+    """`connect` compares the file with what it would hold, and writes it
+    only where they differ. Were the two to be rendered apart, no run would
+    find the computer as it would have it, and every run would start
+    AutoGPT again."""
     entry = linux.entry
     assert not entry.as_wanted
 
@@ -490,23 +239,73 @@ def test_an_entry_that_holds_what_is_wanted_is_one_install_would_write(linux: Wo
     assert entry.path == linux.home / ".config" / "systemd" / "user" / UNIT
 
 
+async def test_a_daemon_says_it_was_started_as_the_entry_starts_it(
+    linux: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The name `connect` holds the service's daemon to is the one a real
+    `autogpt-shim start` writes into its state when it is started with the
+    entry's own arguments: the two are made by one function, from the
+    config each comes to and the arguments each has."""
+    linux.options = ("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+    entry = linux.entry
+    entry.write()
+    started_with = shlex.split(
+        next(
+            line.removeprefix("ExecStart=")
+            for line in _unit(linux).splitlines()
+            if line.startswith("ExecStart=")
+        )
+    )
+    assert started_with[0] == PROGRAM
+    # As the program reads its own command line when the entry starts it.
+    monkeypatch.setattr(sys, "argv", started_with)
+    arguments = cli._build_parser().parse_args(started_with[1:])
+    config = cli._build_config(arguments)
+
+    class Ran:
+        ended_why = "ended"
+
+        def __init__(self, **given: Any) -> None:
+            written.append(local_state.read(local_state.folder(config)))
+
+        async def run(self) -> None:
+            return None
+
+    written: list[local_state.State | None] = []
+    monkeypatch.setattr("autogpt_local_executor.daemon.ShimDaemon", Ran)
+    monkeypatch.setattr("autogpt_local_executor.daemon.resolve_machine_id", lambda config: "m")
+
+    assert await cli._cmd_start(config) == 0
+
+    (state,) = written
+    assert state is not None and state.live
+    assert state.started_as == entry.started_as
+    # Its last word says it as well.
+    last = local_state.read(local_state.folder(config))
+    assert last is not None and last.started_as == entry.started_as
+    # And another AutoGPT, other arguments or another version is another name.
+    other = ShimConfig(platform_url="https://other.example.com")
+    name = local_state.name_of_a_start
+    assert name(other, started_with[1:]) != entry.started_as
+    assert name(config, [*started_with[1:-1], "--enable-shell", "start"]) != entry.started_as
+    monkeypatch.setattr("autogpt_local_executor.packaged.release", lambda: "a-later-release")
+    assert name(config, started_with[1:]) != entry.started_as
+
+
 def test_connected_to_another_autogpt_it_is_started_again_for_this_one(linux: World) -> None:
     """The entry names the AutoGPT to connect to, and systemd goes by what
     it read: the service that runs is started again with the new one."""
     linux.options = ("--platform-url", "https://first.example.com")
     linux.connected_before()
-    linux.options = ("--platform-url", BACKEND)
     # Its state is kept for each AutoGPT apart: of this one there is none.
-    linux.daemon = Daemon(linux.clock)
-    linux.systemd.daemon = linux.daemon
+    linux.options = ("--platform-url", BACKEND)
 
     assert linux.connect() == connect.CONNECTED
 
     assert f"--platform-url {BACKEND} start" in _unit(linux)
-    assert linux.systemd.did() == [
-        "systemctl --user daemon-reload",
-        f"systemctl --user restart {UNIT}",
-    ]
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+    assert linux.systemd.runs == (BACKEND, linux.daemon.pid)
+    assert not linux.daemons("https://first.example.com").runs
     assert linux.said[-1] == connect.SAYS_CONNECTED
 
 
@@ -514,16 +313,13 @@ def test_a_service_that_is_enabled_and_stopped_is_started(linux: World) -> None:
     """After a sign-in it lacked the service ended, and systemd doesn't
     start it again after that end (77)."""
     linux.connected_before()
-    linux.systemd.active = "failed"
-    linux.daemon = Daemon(linux.clock)
-    linux.daemon.before = linux.daemon.state(
-        local_state.STOPPED, "signed_out", at=linux.clock.now - 3600
-    )
-    linux.systemd.daemon = linux.daemon
+    linux.daemon.stop("signed_out")
+    linux.clock.sleep(3600)
 
     assert linux.connect() == connect.CONNECTED
 
-    assert linux.systemd.did() == [f"systemctl --user enable --now {UNIT}"]
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+    assert linux.daemon.starts == 2
     assert linux.said == [connect.SAYS_WAITING_TO_CONNECT, connect.SAYS_CONNECTED]
 
 
@@ -537,19 +333,11 @@ def test_what_the_state_file_held_before_the_start_is_not_this_starts_word(
     linux.daemon.before = linux.daemon.state(
         local_state.STOPPED, "signed_out", at=linux.clock.now - 60
     )
-    # The new daemon takes a few seconds to write its first word.
+    # The new daemon takes a few seconds to write its first word: until
+    # then its file holds the earlier one.
     linux.daemon.comes_to = [
         [(5.0, local_state.STARTING, None), (8.0, local_state.CONNECTED, None)]
     ]
-    read = linux.daemon.read
-
-    def before_until_it_writes() -> local_state.State | None:
-        started = linux.daemon._started_at
-        if started is not None and linux.clock.now - started < 5.0:
-            return linux.daemon.before
-        return read()
-
-    linux.daemon.read = before_until_it_writes  # type: ignore[method-assign]
 
     assert linux.connect() == connect.CONNECTED
 
@@ -579,8 +367,8 @@ def test_with_no_screen_to_open_a_browser_on_it_prints_the_address_and_waits(
         "To sign this computer in to AutoGPT, open this address in a browser:",
         f"  {ADDRESS}",
         f"The sign-in ends by sending that browser to http://localhost:{PORT} on this computer. "
-        "If the browser is on another computer, connect to this one from it with "
-        f'"ssh -L {PORT}:localhost:{PORT}" first.',
+        f'If the browser is on another computer, run "ssh -N -L {PORT}:localhost:{PORT} '
+        '<this computer>" there first, and keep it open while you sign in.',
         "Waiting for you to sign in there, for up to 5 minutes...",
     ]
     assert linux.sign_in.times == 1
@@ -844,48 +632,55 @@ def test_with_no_service_manager_it_signs_in_and_says_how_to_start_it(
     assert linux.daemon.starts == 0
 
 
-def test_a_computer_connected_by_hand_is_not_said_to_be_stopped_nor_told_to_start(
+def test_a_connected_computer_with_no_service_manager_is_not_said_to_be_stopped_nor_by_hand(
     linux: World,
 ) -> None:
     """Somebody ran `autogpt-shim start` in a terminal, in a container say,
-    and then pastes the card's command. What connects the computer runs."""
+    and then pastes the card's command. What connects the computer runs,
+    and is not told to be started. Whose it is, is not said: the service
+    manager could not be asked, and from a session that can't reach it
+    ("su") the service itself may be what connects the computer."""
     linux.systemd.no_manager = "Failed to connect to bus: No medium found"
-    linux.daemon.before = linux.daemon.state(local_state.CONNECTED)
+    linux.daemon.by_hand()
 
     assert linux.connect() == connect.NOT_CONNECTED
 
     assert linux.said == [
-        "This computer is connected to AutoGPT now, by an AutoGPT that was started by hand, "
-        "but it could not be set to start at login: the service manager that would start it "
-        "(systemd's, for your account) can't be reached from this terminal (Failed to connect "
-        "to bus: No medium found). That is usual in a container, and in a session that is no "
-        'login of your own ("su", say).'
+        "This computer is connected to AutoGPT now, but it could not be set to start at login: "
+        "the service manager that would start it (systemd's, for your account) can't be "
+        "reached from this terminal (Failed to connect to bus: No medium found). That is usual "
+        'in a container, and in a session that is no login of your own ("su", say).'
     ]
     # Connected is signed in: nobody is sent to a browser, or asked by a keychain.
     assert linux.keychain_read == 0 and linux.sign_in.times == 0
-    assert linux.daemon.starts == 0
+    assert linux.daemon.pid == BY_HAND and linux.daemon.runs
 
 
 def test_a_computer_connected_by_hand_is_set_to_start_at_login_all_the_same(
     linux: World,
 ) -> None:
-    linux.daemon.before = linux.daemon.state(local_state.CONNECTED)
-    # The service's own start finds the connection kept, and ends (78).
-    linux.daemon.started = lambda: None  # type: ignore[method-assign]
+    """The service's own start finds the connection kept and ends (78), so
+    what connects the computer is still the one started by hand. Both
+    halves of the last line are true, and it does not say that the
+    terminal can be closed: the one that connects it may run in it."""
+    linux.daemon.by_hand()
 
     assert linux.connect() == connect.CONNECTED
 
-    assert linux.systemd.did() == [
-        "systemctl --user daemon-reload",
-        f"systemctl --user enable --now {UNIT}",
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+    assert linux.systemd.enabled
+    assert linux.daemon.pid == BY_HAND and linux.daemon.runs
+    assert linux.said == [
+        connect.SAYS_WAITING_TO_CONNECT,
+        "This computer is connected to AutoGPT now, by an AutoGPT that was started by hand, "
+        "and is set to connect by itself each time you log in.",
     ]
-    assert linux.said == [connect.SAYS_WAITING_TO_CONNECT, connect.SAYS_CONNECTED]
     assert linux.keychain_read == 0
 
 
 def test_on_a_mac_connected_by_hand_with_nobody_at_the_screen_it_says_so(mac: World) -> None:
     mac.launchd.login = False
-    mac.daemon.before = mac.daemon.state(local_state.CONNECTED)
+    mac.daemon.by_hand()
 
     assert mac.connect() == connect.NOT_CONNECTED
 
@@ -945,11 +740,8 @@ def test_a_sign_in_autogpt_no_longer_takes_is_made_again(linux: World, why: str)
     assert linux.connect() == connect.CONNECTED
 
     assert linux.sign_in.times == 1
-    assert linux.systemd.did() == [
-        "systemctl --user daemon-reload",
-        f"systemctl --user enable --now {UNIT}",
-        f"systemctl --user restart {UNIT}",
-    ]
+    # The whole of it, and after the sign-in the whole of it again.
+    assert linux.systemd.did() == [*_THE_WHOLE_OF_IT, *_THE_WHOLE_OF_IT]
     assert linux.said == [
         connect.SAYS_WAITING_TO_CONNECT,
         "AutoGPT no longer accepts the sign-in this computer had, so it has to sign in again.",
@@ -1152,7 +944,9 @@ def test_on_a_mac_it_loads_the_entry_in_the_login_session(mac: World) -> None:
         f"launchctl enable gui/{UID}/{LABEL}",
         f"launchctl bootstrap gui/{UID} {_plist(mac)}",
     ]
-    assert mac.launchd.loaded == {f"gui/{UID}"}
+    # Loaded there with what the entry holds, and run as launchd's own.
+    assert mac.launchd.loaded == {f"gui/{UID}": entry["ProgramArguments"]}
+    assert mac.launchd.runs == (f"gui/{UID}", BACKEND, mac.daemon.pid)
     assert mac.browser == [ADDRESS]
     assert mac.said[-2:] == [connect.SAYS_WAITING_TO_CONNECT, connect.SAYS_CONNECTED]
 
@@ -1164,25 +958,34 @@ def test_on_a_mac_a_second_run_changes_nothing_and_says_so(mac: World) -> None:
     assert mac.connect() == connect.CONNECTED
 
     assert mac.said == [connect.SAYS_ALREADY_CONNECTED]
+    # It asked launchd three things and told it nothing: whether the job
+    # is loaded in each session, and whether it is turned off.
     assert mac.launchd.calls == [
         f"launchctl print gui/{UID}/{LABEL}",
         f"launchctl print user/{UID}/{LABEL}",
+        f"launchctl print-disabled gui/{UID}",
     ]
     assert (_plist(mac).read_bytes(), _plist(mac).stat().st_mtime_ns) == written
     assert mac.keychain_read == 0
 
 
-def test_on_a_mac_a_service_that_is_loaded_and_not_running_is_started(mac: World) -> None:
+def test_on_a_mac_a_job_that_is_loaded_and_not_running_is_loaded_again(mac: World) -> None:
     """It ended for a sign-in it lacked, and launchd doesn't start it
-    again by itself after that (`start` ends 0 for it there)."""
+    again by itself after that (`start` ends 0 for it there). It is not
+    started as it stands: launchd would start it as it was loaded,
+    whatever its file says since. It is let go of and loaded from the file."""
     mac.connected_before()
-    mac.daemon = Daemon(mac.clock)
-    mac.daemon.before = mac.daemon.state(local_state.STOPPED, "signed_out", at=mac.clock.now - 60)
-    mac.launchd.daemon = mac.daemon
+    mac.daemon.stop("signed_out")
+    mac.clock.sleep(60)
 
     assert mac.connect() == connect.CONNECTED
 
-    assert mac.launchd.did() == [f"launchctl kickstart gui/{UID}/{LABEL}"]
+    assert mac.launchd.did() == [
+        f"launchctl bootout gui/{UID}/{LABEL}",
+        f"launchctl enable gui/{UID}/{LABEL}",
+        f"launchctl bootstrap gui/{UID} {_plist(mac)}",
+    ]
+    assert mac.daemon.starts == 2
 
 
 def test_on_a_mac_nobody_is_logged_in_at_it_starts_at_the_next_login_there(mac: World) -> None:
@@ -1235,26 +1038,26 @@ def test_on_a_mac_one_loaded_in_the_background_session_is_moved_to_the_login(mac
     """Loaded over SSH with `launchctl load`, it runs where there is no
     keychain and no screen."""
     mac.connected_before()
-    mac.launchd.loaded = {f"user/{UID}"}
-    mac.daemon = Daemon(mac.clock)
-    mac.launchd.daemon = mac.daemon
+    launchd = mac.launchd
+    launchd.loaded[f"user/{UID}"] = launchd.loaded.pop(f"gui/{UID}")
+    assert launchd.runs is not None
+    launchd.runs = (f"user/{UID}", *launchd.runs[1:])
 
     assert mac.connect() == connect.CONNECTED
 
-    assert mac.launchd.did() == [
+    assert launchd.did() == [
         f"launchctl bootout user/{UID}/{LABEL}",
         f"launchctl enable gui/{UID}/{LABEL}",
         f"launchctl bootstrap gui/{UID} {_plist(mac)}",
     ]
-    assert mac.launchd.loaded == {f"gui/{UID}"}
+    assert set(launchd.loaded) == {f"gui/{UID}"}
+    assert launchd.runs == (f"gui/{UID}", mac.address, mac.daemon.pid)
 
 
 def test_on_a_mac_an_entry_that_changed_is_loaded_again(mac: World) -> None:
     mac.options = ("--platform-url", "https://first.example.com")
     mac.connected_before()
     mac.options = ("--platform-url", BACKEND)
-    mac.daemon = Daemon(mac.clock)
-    mac.launchd.daemon = mac.daemon
 
     assert mac.connect() == connect.CONNECTED
 
@@ -1279,7 +1082,13 @@ def test_on_a_mac_a_sign_in_autogpt_no_longer_takes_is_made_again(mac: World) ->
     assert mac.connect() == connect.CONNECTED
 
     assert mac.sign_in.times == 1
-    assert mac.launchd.did()[-1] == f"launchctl kickstart -k gui/{UID}/{LABEL}"
+    # After the sign-in the whole of it again: let go of, turned on, loaded.
+    assert mac.launchd.did()[-3:] == [
+        f"launchctl bootout gui/{UID}/{LABEL}",
+        f"launchctl enable gui/{UID}/{LABEL}",
+        f"launchctl bootstrap gui/{UID} {_plist(mac)}",
+    ]
+    assert mac.daemon.starts == 2
 
 
 @pytest.mark.parametrize("variable", ["SSH_CONNECTION", "SSH_TTY"])
@@ -1309,6 +1118,777 @@ def test_on_a_mac_a_locked_keychain_says_how_to_unlock_it_there(mac: World) -> N
     assert not _plist(mac).exists()
 
 
+# ── What it must not take for done ───────────────────────────────────────────
+#
+# The reproductions of the review of pull request #17819, each red on the
+# code as it was reviewed. One family: `connect` took what is on disk, or
+# that a daemon's state says "connected", for what the service manager
+# runs. Its two promises are "connected now, to the AutoGPT this run was
+# given" and "connects by itself at each login", and each is read from the
+# thing that makes it true: the daemon's own word of what it was started
+# as, and what the service manager says it has read, has enabled and runs.
+
+FIRST = "https://first.example.com"
+
+
+def _connected_to(world: World, address: str) -> None:
+    """What both promises come to: the service manager runs a daemon for
+    that AutoGPT, as its own process, and that daemon says it is connected."""
+    daemon = world.daemons(address)
+    state = daemon.read()
+    assert state is not None and state.connected, (address, state, world.said)
+    runs = world.manager.runs
+    assert runs is not None and runs[-2:] == (address, daemon.pid), (runs, daemon.pid)
+
+
+# ── A. Written is not applied ────────────────────────────────────────────────
+
+
+def test_an_entry_that_is_written_and_was_never_read_is_read_and_started(linux: World) -> None:
+    """`install` for another AutoGPT writes the entry and no more. The file
+    then says B while systemd still has A's unit, and runs it."""
+    linux.options = ("--platform-url", FIRST)
+    linux.connected_before()
+    linux.options = ("--platform-url", BACKEND)
+    linux.entry.write()
+    assert linux.entry.as_wanted
+
+    assert linux.connect() == connect.CONNECTED, linux.said
+
+    _connected_to(linux, BACKEND)
+    assert not linux.daemons(FIRST).runs
+
+
+def test_a_run_after_a_reload_that_failed_reads_the_entry_and_starts_it(linux: World) -> None:
+    """The first run wrote B's entry, and systemd then did not read it. A
+    second run has to finish what the first could not: nothing it finds on
+    disk says that it was done."""
+    linux.options = ("--platform-url", FIRST)
+    linux.connected_before()
+    linux.options = ("--platform-url", BACKEND)
+    linux.systemd.refuses["daemon-reload"] = "Failed to reload daemon: Connection timed out"
+    assert linux.connect() == connect.NOT_CONNECTED
+    assert linux.entry.as_wanted
+    del linux.systemd.refuses["daemon-reload"]
+    linux.forget()
+
+    assert linux.connect() == connect.CONNECTED, linux.said
+
+    _connected_to(linux, BACKEND)
+
+
+def test_an_autogpt_changed_inside_the_config_file_is_the_one_started(
+    linux: World, tmp_path: Path
+) -> None:
+    """The entry names the config file, and not what the file names. So
+    its text is the same before and after, and the service goes on with
+    the AutoGPT it read when it started."""
+    linux.config_path = tmp_path / "config.toml"
+    linux.config_path.write_text("", encoding="utf-8")
+    linux.config_file_names = FIRST
+    linux.connected_before()
+    unit = (linux.home / ".config" / "systemd" / "user" / UNIT).read_text(encoding="utf-8")
+    linux.config_file_names = BACKEND
+    assert linux.entry.as_wanted and linux.entry.text == unit
+
+    assert linux.connect() == connect.CONNECTED, linux.said
+
+    _connected_to(linux, BACKEND)
+    assert not linux.daemons(FIRST).runs
+
+
+def test_on_a_mac_a_job_that_could_not_be_unloaded_is_not_started_as_it_was_loaded(
+    mac: World,
+) -> None:
+    """The first run wrote B's entry and launchd did not let go of A's
+    job. A second run finds B's file and a job that is loaded: A's, which
+    is what launchd starts when it is told to start "it"."""
+    mac.options = ("--platform-url", FIRST)
+    mac.connected_before()
+    mac.options = ("--platform-url", BACKEND)
+    mac.launchd.refuses["bootout"] = (5, "Boot-out failed: 5: Input/output error")
+    assert mac.connect() == connect.NOT_CONNECTED
+    assert mac.entry.as_wanted
+    del mac.launchd.refuses["bootout"]
+    # A's daemon ends meanwhile: loaded, and not running.
+    mac.daemons(FIRST).stop("signed_out")
+    mac.forget()
+
+    assert mac.connect() == connect.CONNECTED, mac.said
+
+    assert mac.launchd.loaded[f"gui/{UID}"][1:3] == ["--platform-url", BACKEND]
+    _connected_to(mac, BACKEND)
+    assert mac.daemons(FIRST).starts == 1
+
+
+def test_a_service_of_an_earlier_version_is_started_again_as_this_one(linux: World) -> None:
+    """The install put a newer build in place, and what runs was started
+    before it: connected, and not what this run would start."""
+    linux.connected_before()
+    linux.daemon.started_as = "what an earlier version says, or nothing"
+
+    assert linux.connect() == connect.CONNECTED, linux.said
+
+    assert linux.daemon.starts == 2
+    _connected_to(linux, linux.address)
+    assert linux.daemon.read().started_as == linux.entry.started_as
+
+
+def test_an_entry_another_install_wrote_and_systemd_read_is_written_again(linux: World) -> None:
+    """What runs is as this run would start it, and systemd has read the
+    unit as its file is. But the file is another AutoGPT's by now (an
+    `install` for it, and a reload): the next login starts that one."""
+    linux.connected_before()
+    wanted = linux.entry.text
+    linux.options = ("--platform-url", FIRST)
+    another = linux.entry.text
+    linux.options = ()
+    assert another != wanted
+    linux.systemd.file.write_text(another, encoding="utf-8")
+    linux.systemd.read = another
+
+    assert linux.connect() == connect.CONNECTED
+
+    assert linux.systemd.file.read_text(encoding="utf-8") == wanted
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+    assert linux.said[-1] == connect.SAYS_CONNECTED
+    _connected_to(linux, linux.address)
+
+
+def test_a_unit_systemd_has_not_read_as_its_file_is_now_is_read(linux: World) -> None:
+    """Everything else is as this run would have it. What systemd would
+    start, at a login or after a crash, is what it read before."""
+    linux.connected_before()
+    assert linux.systemd.read is not None
+    linux.systemd.read += "# as it was when systemd read it\n"
+
+    assert linux.connect() == connect.CONNECTED
+
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+    assert linux.systemd.read == linux.entry.text
+    assert connect.SAYS_ALREADY_CONNECTED not in linux.said
+    assert linux.said[-1] == connect.SAYS_CONNECTED
+
+
+def test_a_daemon_started_by_hand_as_the_entry_starts_it_is_not_taken_for_the_services(
+    linux: World,
+) -> None:
+    """Typed as the entry has it, a daemon says it was started as the
+    entry would start it. What tells it from the service's is its
+    process: the one systemd runs is another."""
+    linux.connected_before()
+    daemon = linux.daemon
+    as_the_entry = daemon.started_as
+    daemon.stop()
+    daemon.comes_to = [[(0.0, local_state.CONNECTED, None)]]
+    daemon.start(BY_HAND, as_the_entry)
+    # The unit's own start, on its way out: one is connected already.
+    linux.systemd.another_process = 5150
+    linux.forget()
+
+    assert linux.connect() == connect.CONNECTED
+
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+    assert linux.said == [connect.SAYS_WAITING_TO_CONNECT, connect.SAYS_BY_HAND_AND_AT_LOGIN]
+    assert daemon.pid == BY_HAND and daemon.runs
+
+
+def test_on_a_mac_a_job_that_is_loaded_in_the_background_session_as_well_is_let_go_of_there(
+    mac: World,
+) -> None:
+    """Loaded and connected in the login session, as this run would have
+    it, and loaded once more over SSH, in the background session: two
+    that launchd starts for one computer."""
+    mac.connected_before()
+    launchd = mac.launchd
+    launchd.loaded[f"user/{UID}"] = list(launchd.loaded[f"gui/{UID}"])
+
+    assert mac.connect() == connect.CONNECTED
+
+    assert set(launchd.loaded) == {f"gui/{UID}"}
+    assert f"launchctl bootout user/{UID}/{LABEL}" in launchd.did()
+    assert mac.said[-1] == connect.SAYS_CONNECTED
+    _connected_to(mac, mac.address)
+
+
+# ── B. What was seen before a long wait ──────────────────────────────────────
+
+
+def _ends_while_the_person_signs_in(world: World) -> None:
+    """The service runs, with no sign-in to connect with: its daemon ends
+    half a minute in, and the person takes two minutes to sign in."""
+    world.connected_before()
+    world.kept = False
+    world.daemon.comes_to = [
+        world.daemon.comes_to[0],
+        [(0.0, local_state.STARTING, None), (30.0, local_state.STOPPED, "signed_out")],
+        [(0.0, local_state.STARTING, None), (1.0, local_state.CONNECTED, None)],
+    ]
+    # As at a login: the service manager starts what it has.
+    if world.platform == "darwin":
+        world.launchd.start(f"gui/{UID}")
+    else:
+        world.systemd.start()
+    world.forget()
+    world.sign_in.meanwhile = lambda: world.clock.sleep(120)
+
+
+def test_a_service_that_ended_while_the_person_signed_in_is_started(linux: World) -> None:
+    _ends_while_the_person_signs_in(linux)
+
+    assert linux.connect() == connect.CONNECTED, linux.said
+
+    assert linux.sign_in.times == 1
+    assert linux.daemon.starts == 3
+    _connected_to(linux, linux.address)
+
+
+def test_on_a_mac_a_job_that_ended_while_the_person_signed_in_is_started(mac: World) -> None:
+    _ends_while_the_person_signs_in(mac)
+
+    assert mac.connect() == connect.CONNECTED, mac.said
+
+    assert mac.sign_in.times == 1
+    assert mac.daemon.starts == 3
+    _connected_to(mac, mac.address)
+
+
+def test_a_service_that_runs_without_the_sign_in_just_made_is_started_again(linux: World) -> None:
+    """It runs as this run would start it, and was started before the
+    person signed in: it ends for the lack of a sign-in, or goes on
+    without one. It is started again, not waited for."""
+    linux.connected_before()
+    linux.daemon.comes_to = [
+        linux.daemon.comes_to[0],
+        [(0.0, local_state.CONNECTING, "retrying")],
+        [(0.0, local_state.STARTING, None), (1.0, local_state.CONNECTED, None)],
+    ]
+    linux.systemd.start()
+    linux.forget()
+    linux.kept = False
+
+    assert linux.connect() == connect.CONNECTED
+
+    assert linux.sign_in.times == 1
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+    assert linux.daemon.starts == 3
+    assert linux.said[-1] == connect.SAYS_CONNECTED
+
+
+# ── D. macOS: do no harm ─────────────────────────────────────────────────────
+
+
+def test_on_a_mac_nobody_is_at_what_runs_in_the_background_is_left_running(mac: World) -> None:
+    """Over SSH, with nobody logged in at the screen. The job in the
+    background session is all that connects this Mac, and the login
+    session it is to move to is not there to take it."""
+    mac.connected_before()
+    launchd = mac.launchd
+    launchd.loaded[f"user/{UID}"] = launchd.loaded.pop(f"gui/{UID}")
+    assert launchd.runs is not None
+    launchd.runs = (f"user/{UID}", *launchd.runs[1:])
+    launchd.login = False
+    process = mac.daemon.pid
+
+    status = mac.connect()
+
+    assert [call for call in launchd.calls if "bootout" in call] == []
+    assert mac.daemon.runs and mac.daemon.pid == process
+    state = mac.daemon.read()
+    assert state is not None and state.connected
+    assert status == connect.NOT_CONNECTED
+    assert not any("by hand" in line for line in mac.said), mac.said
+
+
+def test_on_a_mac_an_earlier_entry_that_cannot_be_removed_keeps_this_one_from_loading(
+    mac: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`install` leaves the earlier version's entry in place where it
+    can't remove it, and says so in a note. Loaded beside it, this one
+    makes two that start at each login."""
+    mac.kept = True
+    former = mac.launchd.former_file
+    former.parent.mkdir(parents=True)
+    former.write_text("<plist/>", encoding="utf-8")
+    unlink = Path.unlink
+
+    def refused(path: Path, missing_ok: bool = False) -> None:
+        if path == former:
+            raise PermissionError(1, "Operation not permitted", str(path))
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", refused)
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert [call for call in mac.launchd.did() if "bootstrap" in call] == [], mac.launchd.did()
+    assert mac.daemon.starts == 0
+    assert any("Operation not permitted" in line for line in mac.said), mac.said
+
+
+def test_on_a_mac_a_job_that_is_turned_off_and_still_loaded_is_turned_on(mac: World) -> None:
+    """`launchctl disable` leaves a loaded job running until the login
+    ends, and keeps it from loading at the next one."""
+    mac.connected_before()
+    mac.launchd.off = True
+
+    status = mac.connect()
+
+    assert not mac.launchd.off, mac.said
+    assert status == connect.CONNECTED
+    assert f"launchctl enable gui/{UID}/{LABEL}" in mac.launchd.did()
+    assert mac.said[-1] == connect.SAYS_CONNECTED
+
+
+def test_a_service_that_does_not_start_again_is_not_said_to_be_started_by_hand(
+    linux: World,
+) -> None:
+    """The daemon that is connected is the service manager's own: its
+    process is the one systemd runs."""
+    linux.options = ("--platform-url", BACKEND)
+    linux.connected_before()
+    # The same AutoGPT, with something of its entry changed.
+    linux.options = ("--platform-url", BACKEND, "--platform-oauth-url", "https://b.example/auth")
+    linux.systemd.refuses["restart"] = "Job for autogpt-shim.service failed."
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert not any("by hand" in line for line in linux.said), linux.said
+    assert linux.said[0] == (
+        "AutoGPT is installed and signed in on this computer, but could not be set to start at "
+        "login and started: systemd did not start it. It said: Job for autogpt-shim.service "
+        "failed."
+    )
+
+
+def test_a_connected_computer_a_step_failed_on_is_said_to_be_connected_and_not_told_to_start(
+    linux: World,
+) -> None:
+    """Connected as an earlier run started it, and systemd does not read
+    the entry this run wrote. What ran still runs, and is the service's
+    own: it is not told to be started, nor said to be started by hand."""
+    linux.options = ("--platform-url", BACKEND)
+    linux.connected_before()
+    linux.options = ("--platform-url", BACKEND, "--platform-oauth-url", "https://b.example/auth")
+    linux.systemd.refuses["daemon-reload"] = "Access denied"
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [
+        "This computer is connected to AutoGPT now, but it could not be set to start at login: "
+        "systemd did not read the new entry. It said: Access denied"
+    ]
+    assert linux.daemon.starts == 1 and linux.daemon.runs
+
+
+def test_on_a_mac_an_earlier_version_that_may_still_run_is_looked_for_at_every_start(
+    mac: World,
+) -> None:
+    """Also where this run writes no entry: nothing is unloaded, and this
+    one is not loaded again beside what may be running. The computer is
+    connected, by launchd's own job, and that is what is said."""
+    mac.connected_before()
+    mac.launchd.former_file.write_text("<plist/>", encoding="utf-8")
+    mac.launchd.former_cannot_be_asked = True
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert mac.launchd.did() == []
+    assert mac.daemon.starts == 1 and mac.daemon.runs
+    assert mac.said == [
+        "This computer is connected to AutoGPT now, but it could not be set to start at login: "
+        "an earlier version of AutoGPT that starts at login may still be running, and the two "
+        f"would run together: `launchctl print gui/{UID}/{FORMER_LABEL}` did not finish within "
+        f"10 s. Stop it with: launchctl bootout gui/$(id -u)/{FORMER_LABEL}"
+    ]
+
+
+def test_on_a_mac_nobody_is_at_says_what_connects_it_was_left_running(mac: World) -> None:
+    mac.connected_before()
+    launchd = mac.launchd
+    launchd.loaded[f"user/{UID}"] = launchd.loaded.pop(f"gui/{UID}")
+    assert launchd.runs is not None
+    launchd.runs = (f"user/{UID}", *launchd.runs[1:])
+    launchd.login = False
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert mac.said == [
+        "This computer is connected to AutoGPT now, and AutoGPT starts by itself the next time "
+        "you log in at this Mac's screen. Nobody is logged in there as you, so what connects "
+        "it now was left running."
+    ]
+    assert launchd.did() == []
+
+
+def test_on_a_mac_nobody_is_at_an_earlier_version_that_runs_is_left_running(mac: World) -> None:
+    """A Mac set up over SSH by an earlier version: its job runs in the
+    background session. Writing this version's entry takes the earlier
+    one away (`install`), and with nobody logged in at the screen nothing
+    would take its place: the Mac would lose what connects it."""
+    mac.kept = True
+    launchd = mac.launchd
+    launchd.login = False
+    launchd.former = {f"user/{UID}"}
+    launchd.former_file.parent.mkdir(parents=True)
+    launchd.former_file.write_text("<plist/>", encoding="utf-8")
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    # Nothing was told to launchd, and nothing written or removed.
+    assert launchd.did() == []
+    assert launchd.former == {f"user/{UID}"}
+    assert launchd.former_file.read_text(encoding="utf-8") == "<plist/>"
+    assert not launchd.file.exists()
+    assert mac.said == [
+        "An earlier version of AutoGPT is running on this Mac, and was left as it is. This "
+        "version starts where you are logged in at the Mac's screen, and nobody is logged in "
+        "there as you, so it could not take the earlier one's place. Log in at the screen, "
+        "then run this again:",
+        "  autogpt-shim connect",
+    ]
+
+
+def test_on_a_mac_nobody_is_at_an_earlier_versions_entry_that_runs_nothing_is_replaced(
+    mac: World,
+) -> None:
+    """Its entry is there and launchd has nothing of it loaded: nothing
+    that runs is lost by taking the entry away, and this version's is
+    written for the next login at the screen."""
+    mac.kept = True
+    launchd = mac.launchd
+    launchd.login = False
+    launchd.former_file.parent.mkdir(parents=True)
+    launchd.former_file.write_text("<plist/>", encoding="utf-8")
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert not launchd.former_file.exists()
+    assert launchd.file.is_file()
+    assert launchd.did() == []
+    assert mac.said[0].startswith(
+        "AutoGPT is installed and signed in on this Mac, and starts the next time you log in "
+        "at its screen."
+    )
+
+
+def test_on_a_mac_an_earlier_version_that_may_still_run_keeps_this_one_from_loading(
+    mac: World,
+) -> None:
+    """launchd can't be asked about the earlier version's job, and its
+    entry is there: it may be running, and this one is not loaded beside it."""
+    mac.kept = True
+    mac.launchd.former_file.parent.mkdir(parents=True)
+    mac.launchd.former_file.write_text("<plist/>", encoding="utf-8")
+    mac.launchd.former_cannot_be_asked = True
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert [call for call in mac.launchd.did() if "bootstrap" in call] == []
+    assert mac.said == [
+        "AutoGPT is installed and signed in on this computer, but could not be set to start at "
+        "login and started: an earlier version of AutoGPT that starts at login may still be "
+        f"running, and the two would run together: `launchctl print gui/{UID}/{FORMER_LABEL}` "
+        "did not finish within 10 s. Stop it with: launchctl bootout gui/$(id -u)/"
+        f"{FORMER_LABEL}",
+        connect.SAYS_START_IT_YOURSELF,
+        "  autogpt-shim start",
+    ]
+
+
+def test_on_a_mac_an_earlier_versions_entry_is_taken_away_before_this_one_is_loaded(
+    mac: World,
+) -> None:
+    """Also on a run that writes no entry: `install` looks for the earlier
+    one only when it writes, and a first run may have written and stopped."""
+    mac.connected_before()
+    mac.launchd.former_file.write_text("<plist/>", encoding="utf-8")
+    mac.launchd.former = {f"gui/{UID}"}
+
+    assert mac.connect() == connect.CONNECTED
+
+    assert not mac.launchd.former_file.exists()
+    assert mac.launchd.former == set()
+    assert mac.launchd.did()[0] == f"launchctl bootout gui/{UID}/{FORMER_LABEL}"
+    assert mac.said[-1] == connect.SAYS_CONNECTED
+
+
+def test_on_a_mac_a_job_launchd_does_not_turn_on_is_said(mac: World) -> None:
+    mac.kept = True
+    mac.launchd.refuses["enable"] = (1, "Could not enable service: 1: Operation not permitted")
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert mac.said[0] == (
+        "AutoGPT is installed and signed in on this computer, but could not be set to start at "
+        "login and started: launchd did not turn it on. It said: Could not enable service: 1: "
+        "Operation not permitted"
+    )
+    assert [call for call in mac.launchd.did() if "bootstrap" in call] == []
+
+
+@pytest.mark.parametrize(
+    ("listed", "off"),
+    [
+        (f'disabled services = {{\n\t"{LABEL}" => disabled\n}}\n', True),
+        (f'disabled services = {{\n\t"{LABEL}" => enabled\n}}\n', False),
+        # As launchd wrote the list before: true is turned off.
+        (f'disabled services = {{\n\t"{LABEL}" => true\n}}\n', True),
+        (f'disabled services = {{\n\t"{LABEL}" => false\n}}\n', False),
+        # Not in the list: never turned off.
+        ('disabled services = {\n\t"com.apple.Siri.agent" => disabled\n}\n', False),
+        # Another job, whose name this one's begins or ends.
+        (f'disabled services = {{\n\t"{LABEL}.helper" => disabled\n}}\n', False),
+    ],
+    ids=["disabled", "enabled", "true", "false", "not listed", "another job"],
+)
+def test_on_a_mac_whether_the_job_is_turned_off_is_read_from_launchds_list(
+    mac: World, listed: str, off: bool
+) -> None:
+    def run(argv: Sequence[str], timeout: float) -> Any:
+        if argv[1] == "print-disabled":
+            return install.CommandResult(0, listed)
+        return install.CommandResult(113, "Could not find service")
+
+    computer = connect.Computer(platform="darwin", run=run, say=mac.said.append, uid=UID)
+
+    seen = connect.Launchd(computer, mac.entry, mac.home).look()
+
+    assert seen.reachable
+    assert seen.at_login is not off
+    assert bool(seen.not_at_login) is off
+
+
+@pytest.mark.parametrize(
+    ("printed", "process"),
+    [
+        ("gui/501/co.agpt.shim = {\n\tstate = running\n\tpid = 4711\n}\n", 4711),
+        ("gui/501/co.agpt.shim = {\n    state = running\n    pid = 12\n}\n", 12),
+        ("gui/501/co.agpt.shim = {\n\tstate = not running\n\tlast exit code = 0\n}\n", None),
+        # Not the number of another thing that is said of the job.
+        ("gui/501/co.agpt.shim = {\n\tspawn type = 0\n\tjetsam pid = none\n}\n", None),
+    ],
+    ids=["running", "running, spaces", "not running", "no such line"],
+)
+def test_on_a_mac_the_process_of_a_job_is_read_from_what_launchd_prints(
+    printed: str, process: int | None
+) -> None:
+    assert connect._process_of(printed) == process
+
+
+def test_a_service_that_runs_as_wanted_and_is_on_its_way_is_not_started_over(
+    linux: World,
+) -> None:
+    """Running as this run would start it, enabled, and not connected yet:
+    the network is down, say. Nothing is left to start, so nothing is."""
+    linux.connected_before()
+    linux.daemon.comes_to = [
+        linux.daemon.comes_to[0],
+        [(0.0, local_state.CONNECTING, "retrying"), (20.0, local_state.CONNECTED, None)],
+    ]
+    linux.systemd.start()
+    linux.forget()
+
+    assert linux.connect() == connect.CONNECTED
+
+    assert linux.systemd.did() == []
+    assert linux.daemon.starts == 2
+    assert linux.said == [connect.SAYS_WAITING_TO_CONNECT, connect.SAYS_CONNECTED]
+
+
+def test_the_last_line_says_at_each_login_only_of_what_systemd_says_then(linux: World) -> None:
+    """systemd answered that it turned the service on, and does not have
+    it turned on: a unit it holds for one that can't be (it says "static",
+    or "masked"). The daemon is connected, and that is all that is said."""
+    linux.kept = True
+    took = Systemd.__call__
+
+    def turns_nothing_on(self: Systemd, argv: Sequence[str], timeout: float) -> Any:
+        answer = took(self, argv, timeout)
+        if argv[2] == "enable":
+            self.enabled = False
+        return answer
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Systemd, "__call__", turns_nothing_on)
+        status = linux.connect()
+
+    assert status == connect.NOT_CONNECTED
+    assert linux.said == [
+        connect.SAYS_WAITING_TO_CONNECT,
+        "This computer is connected to AutoGPT now, but it is not set to connect by itself "
+        "each time you log in: systemd does not have it turned on.",
+    ]
+
+
+def test_the_last_line_says_at_each_login_only_of_a_unit_systemd_has_read(linux: World) -> None:
+    """The unit's file was changed again behind this run, after systemd
+    read it: what systemd would start is not what the file says."""
+    linux.kept = True
+    took = Systemd.__call__
+
+    def written_again_behind_it(self: Systemd, argv: Sequence[str], timeout: float) -> Any:
+        answer = took(self, argv, timeout)
+        if argv[2] == "restart":
+            assert self.read is not None
+            self.read += "# as it was when systemd read it\n"
+        return answer
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Systemd, "__call__", written_again_behind_it)
+        status = linux.connect()
+
+    assert status == connect.NOT_CONNECTED
+    assert linux.said == [
+        connect.SAYS_WAITING_TO_CONNECT,
+        "This computer is connected to AutoGPT now, but it is not set to connect by itself "
+        "each time you log in: systemd has not read its entry as it is now.",
+    ]
+
+
+def test_on_a_mac_the_last_line_says_at_each_login_only_of_a_job_that_is_on(mac: World) -> None:
+    mac.kept = True
+    took = type(mac.launchd).__call__
+
+    def turns_nothing_on(self: Any, argv: Sequence[str], timeout: float) -> Any:
+        answer = took(self, argv, timeout)
+        if argv[1] == "bootstrap":
+            # Turned off again behind it: by a management profile, say.
+            self.off = True
+        return answer
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(type(mac.launchd), "__call__", turns_nothing_on)
+        status = mac.connect()
+
+    assert status == connect.NOT_CONNECTED
+    assert mac.said[-1] == (
+        "This computer is connected to AutoGPT now, but it is not set to connect by itself "
+        "each time you log in: launchd was told to keep it off."
+    )
+
+
+def test_what_was_seen_before_a_slow_keychain_is_not_acted_on_after_it(linux: World) -> None:
+    """The keychain may take a minute to answer. A service that ended in
+    that minute is not taken for the one that ran before it."""
+    linux.connected_before()
+    linux.daemon.comes_to = [
+        linux.daemon.comes_to[0],
+        [(0.0, local_state.CONNECTING, "retrying")],
+        [(0.0, local_state.STARTING, None), (1.0, local_state.CONNECTED, None)],
+    ]
+    linux.systemd.start()
+    linux.forget()
+    answers = linux._kept
+
+    def slow() -> bool:
+        linux.clock.sleep(50)
+        # It ended meanwhile, with a word the wait would hold on for.
+        linux.daemon.stop("crashed")
+        return answers()
+
+    linux._kept = slow  # type: ignore[method-assign]
+
+    assert linux.connect() == connect.CONNECTED
+
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+    assert linux.daemon.starts == 3
+
+
+# ── The settings only this terminal has ──────────────────────────────────────
+
+
+def test_every_setting_the_program_reads_from_its_environment_is_decided() -> None:
+    """One decision in `connect` for each: carried into the entry, refused,
+    or noted. A setting added to the config, or a variable the program
+    starts to read, is one more that AutoGPT started at login will not get
+    from the terminal, and it fails here until `connect` says what it does
+    about that."""
+    of_the_config = {environment_variable(setting) for setting in ShimConfig.model_fields}
+    # The variables the program's own source names, which are not all of
+    # them the config's: it reads three as they are.
+    named: set[str] = set()
+    package = Path(connect.__file__).parent
+    for source in package.rglob("*.py"):
+        named |= set(
+            re.findall(r"AUTOGPT_SHIM_[A-Z0-9_]*[A-Z0-9]", source.read_text(encoding="utf-8"))
+        )
+    assert {"AUTOGPT_SHIM_FALLBACK_DIR", "AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE"} <= named
+
+    decided = set(connect.TERMINAL_SETTINGS)
+    assert of_the_config - decided == set(), "a setting of the config `connect` does not decide"
+    assert named - decided == set(), "a variable the program reads that `connect` does not decide"
+    assert decided - of_the_config - named == set(), "a decision for a setting there is not"
+    assert len(of_the_config) == len(ShimConfig.model_fields) > 30
+
+
+def test_what_connect_carries_and_refuses_is_what_install_does() -> None:
+    """`install` hands the service some settings as options, and refuses
+    the ones that choose the sign-in and that no option carries. `connect`
+    writes the same entry."""
+    decisions = connect.TERMINAL_SETTINGS
+
+    def variables(decision: connect.Terminal) -> set[str]:
+        return {name for name, made in decisions.items() if made is decision}
+
+    options = {environment_variable(setting) for _flag, setting in cli._SERVICE_OPTIONS}
+    # A session of one chat is an option of `install`'s, and not `connect`'s.
+    assert variables(connect.Terminal.CARRIED) == options - {"AUTOGPT_SHIM_SESSION_ID"}
+    assert variables(connect.Terminal.ONE_CHAT) == {"AUTOGPT_SHIM_SESSION_ID"}
+    assert variables(connect.Terminal.ANOTHER_AUTOGPT) == {
+        environment_variable(setting) for setting in cli._UNCARRIED_DEPLOYMENT_SETTINGS
+    }
+    assert variables(connect.Terminal.ANOTHER_FOLDER) == {"AUTOGPT_SHIM_FALLBACK_DIR"}
+    # The entries set this one themselves.
+    for template in ("systemd.service.template", "launchd.plist.template"):
+        assert "AUTOGPT_SHIM_SUPERVISOR" in install._read_template(template)
+    assert variables(connect.Terminal.THE_ENTRYS_OWN) == {"AUTOGPT_SHIM_SUPERVISOR"}
+
+
+def test_a_state_folder_only_this_terminal_names_ends_it_before_the_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The program keeps what it says of itself in that folder. With it
+    named only here, the service would connect and say so in the account's
+    own folder, and this run would wait on one nothing writes to."""
+    signed_in: list[object] = []
+    systemd = _through_the_command_line(
+        tmp_path, monkeypatch, sign_in=lambda flow, ask=None: signed_in.append(flow)
+    )
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "another-folder"))
+
+    assert _main(tmp_path, "connect") == connect.SETTING
+
+    assert capsys.readouterr().err == (
+        "Configuration error: AUTOGPT_SHIM_FALLBACK_DIR is set in this terminal, but AutoGPT "
+        "started at login doesn't get this terminal's settings, so it would keep what it says "
+        "of itself in another folder than the one this run reads. Take it out of this "
+        "terminal, then run this again.\n"
+    )
+    assert signed_in == [] and systemd.calls == []
+    assert not (tmp_path / "another-folder").exists()
+
+
+def test_a_passphrase_only_this_terminal_has_is_noted_with_no_file_to_put_it_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    systemd.no_manager = "Failed to connect to bus: No medium found"
+    monkeypatch.setenv("AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE", "not-to-be-shown")
+    # And one the entry sets for the service itself, which is said nothing of.
+    monkeypatch.setenv("AUTOGPT_SHIM_SUPERVISOR", "systemd")
+
+    assert _main(tmp_path, "connect") == connect.NOT_CONNECTED
+
+    said = capsys.readouterr().out
+    assert (
+        "\nNote: AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE is set in this terminal, but AutoGPT started "
+        "at login doesn't get this terminal's settings.\n"
+    ) in said
+    assert "not-to-be-shown" not in said
+    assert "AUTOGPT_SHIM_SUPERVISOR" not in said
+
+
 # ── The command line ─────────────────────────────────────────────────────────
 
 
@@ -1330,11 +1910,18 @@ def _through_the_command_line(
 ) -> Systemd:
     """Stand in for what `autogpt-shim connect` reaches of the computer
     when it is run as the command: the service manager, the keychain's
-    answer and the sign-in. Returns the stand-in for systemd, with a daemon
-    whose state no start changes: the real file says what the daemon is."""
+    answer and the sign-in. Returns the stand-in for systemd.
+
+    What that systemd starts is the real thing as far as `connect` reads
+    it: a daemon's own state file, written as `autogpt-shim start` writes
+    it for the arguments the unit gives, by this process."""
+    world = _a_world(tmp_path, monkeypatch, platform)
     monkeypatch.setattr(install, "_current_platform_for_install", lambda: platform)
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.setenv("HOME", str(world.home))
+    monkeypatch.setenv("USERPROFILE", str(world.home))
+    # The program's own folder is the account's, under that home, as the
+    # service's is: nothing of this terminal names another.
+    monkeypatch.delenv("AUTOGPT_SHIM_FALLBACK_DIR", raising=False)
     monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.delenv("SSH_CONNECTION", raising=False)
     monkeypatch.setattr("shutil.which", lambda name, path=None: PROGRAM)
@@ -1347,11 +1934,38 @@ def _through_the_command_line(
         ask(flow._build_auth_url("challenge", state="state", redirect_port=PORT), PORT)
 
     monkeypatch.setattr(auth.OAuthFlow, "run", sign_in or signs_in)
-    systemd = Systemd(Daemon(Clock()))
-    systemd.daemon.started = lambda: None  # type: ignore[method-assign]
-    monkeypatch.setattr(install, "run_command", systemd)
+
+    def started(arguments: Sequence[str]) -> tuple[str, int]:
+        """A start by the service manager, as the program reads its own
+        command line: it opens its state, says what it was started as, and
+        connects."""
+        config = cli._build_config(cli._build_parser().parse_args(list(arguments)))
+        state = local_state.DaemonState.open(config)
+        _STARTED.append(state)
+        state.started_as(local_state.name_of_a_start(config, list(arguments)))
+        state.set(local_state.CONNECTED, signed_in=True)
+        state._put(state._payload())
+        # And the stand-in knows it runs it, as this process.
+        daemon = world.daemons(config.platform_url)
+        daemon.comes_to = [[(0.0, local_state.CONNECTED, None)]]
+        daemon.start(os.getpid(), state._fields["started_as"])
+        return (config.platform_url, os.getpid())
+
+    world.start = started  # type: ignore[method-assign,assignment]
+    monkeypatch.setattr(install, "run_command", world.systemd)
     (tmp_path / "config.toml").write_text("", encoding="utf-8")
-    return systemd
+    return world.systemd
+
+
+# The real states a test's stand-in for systemd opened, which hold a lock.
+_STARTED: list[local_state.DaemonState] = []
+
+
+@pytest.fixture(autouse=True)
+def _daemons_end_with_the_test() -> Iterator[None]:
+    yield
+    while _STARTED:
+        _STARTED.pop().close("stopped")
 
 
 def _main(tmp_path: Path, *arguments: str, config: bool = True) -> int:
@@ -1367,30 +1981,19 @@ def _main(tmp_path: Path, *arguments: str, config: bool = True) -> int:
     return code if isinstance(code, int) else 1
 
 
-def _a_daemon_that_is_connected(config: ShimConfig) -> local_state.DaemonState:
-    """The real state file of a daemon for `config`'s AutoGPT that is this
-    process, and says it is connected."""
-    state = local_state.DaemonState.open(config)
-    state.set(local_state.CONNECTED, signed_in=True)
-    state._put(state._payload())
-    return state
-
-
 def test_the_command_connects_the_computer_for_the_addresses_it_is_given(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """As the setup card's command runs it: `connect`, then the two
     addresses. Everything is real but the service manager, the keychain's
-    answer and the browser."""
+    answer and the browser: the config, the entry, and the state a daemon
+    writes, which is where `connect` reads that it is connected and what
+    it was started as."""
     systemd = _through_the_command_line(tmp_path, monkeypatch)
-    config = ShimConfig(platform_url=BACKEND, platform_oauth_url=SIGN_IN_PAGES)
-    daemon = _a_daemon_that_is_connected(config)
-    try:
-        status = _main(
-            tmp_path, "connect", "--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES
-        )
-    finally:
-        daemon.close("stopped")
+
+    status = _main(
+        tmp_path, "connect", "--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES
+    )
 
     assert status == connect.CONNECTED
     unit = tmp_path / "home" / ".config" / "systemd" / "user" / UNIT
@@ -1409,20 +2012,30 @@ def test_the_command_connects_the_computer_for_the_addresses_it_is_given(
         f"ExecStart={' '.join(install._systemd_word(word) for word in starts)}\n"
         in unit.read_text(encoding="utf-8")
     )
-    assert systemd.did() == [
-        "systemctl --user daemon-reload",
-        f"systemctl --user enable --now {UNIT}",
-    ]
+    assert systemd.did() == _THE_WHOLE_OF_IT
     said = capsys.readouterr().out
     # After the program's own warning, which every command prints, and
     # which ends with an empty line whatever it says.
     assert said.startswith("WARNING: ")
     lines = said.split("\n\n", 1)[1].splitlines()
-    assert lines == [
+    assert lines[-3:] == [
+        connect.SAYS_SIGNED_IN,
         connect.SAYS_WAITING_TO_CONNECT,
         connect.SAYS_CONNECTED,
     ]
     _names_no_part(lines)
+    # The daemon it read that of is the one its entry started.
+    (daemon,) = _STARTED
+    written = local_state.read(daemon.where)
+    assert written is not None and written.connected and written.pid == os.getpid()
+
+    # And run again, it finds the computer as it would have it.
+    systemd.calls.clear()
+    assert _main(
+        tmp_path, "connect", "--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES
+    ) == (connect.CONNECTED)
+    assert capsys.readouterr().out.endswith(f"\n\n{connect.SAYS_ALREADY_CONNECTED}\n")
+    assert systemd.calls == [_ASKED]
 
 
 def test_the_command_signs_in_at_the_address_it_is_given(
@@ -1954,126 +2567,241 @@ def _a_computer(platform: str, uid: int) -> connect.Computer:
     )
 
 
+def _an_entry(path: Path) -> connect.Entry:
+    """An entry whose file is the test's own to write, for a real service
+    manager to be asked about."""
+
+    def write() -> install.AutostartStatus:
+        raise AssertionError("the test writes this entry's file itself")
+
+    return connect.Entry(path=path, text="", write=write, started_as="")
+
+
 @_real_manager
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="systemd is Linux's")
-def test_real_systemd_takes_a_unit_starts_it_and_starts_it_again(tmp_path: Path) -> None:
-    """What `connect` asks of `systemctl --user`, of the real one: whether
-    the unit starts at login and runs, to take it and start it, and to
-    start it again where its entry changed while it ran."""
-    if _really(["systemctl", "--user", "show-environment"]).returncode != 0:
-        pytest.skip("no systemd user manager to ask")
-    runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if not runtime:
-        pytest.skip("no XDG_RUNTIME_DIR to keep a throwaway unit in")
-    unit = f"autogpt-shim-test-{uuid.uuid4().hex[:12]}.service"
-    # The user manager reads units from here too, and it is gone at logout.
-    unit_file = Path(runtime) / "systemd" / "user" / unit
-    unit_file.parent.mkdir(parents=True, exist_ok=True)
+def test_real_systemd_says_what_it_has_of_a_unit_and_takes_it_whole_each_time(
+    tmp_path: Path, real_systemd_unit: Path
+) -> None:
+    """What `connect` asks of `systemctl --user`, of the real one. What it
+    reads: whether the unit starts at login as its file is now, and the
+    process systemd runs it as. And what it tells it: to read the entry,
+    turn it on and start it, all three each time, whatever was there."""
+    unit_file = real_systemd_unit
+    unit = unit_file.name
     script, started = _a_program(tmp_path, stays=True)
-    entry = connect.Entry(path=unit_file, text="", write=lambda: None)
-    service = connect.Systemd(_a_computer("linux", os.getuid()), entry)
+    service = connect.Systemd(_a_computer("linux", os.getuid()), _an_entry(unit_file))
     service.unit = unit
+    off = "systemd does not have it turned on."
+
+    def write(described: str) -> None:
+        unit_file.write_text(
+            f"[Unit]\nDescription={described}\n"
+            "[Service]\n"
+            f'ExecStart="{sys.executable}" "{script}"\n'
+            "[Install]\nWantedBy=default.target\n",
+            encoding="utf-8",
+        )
+
+    def running(nth: int) -> connect.Service:
+        """As it is once systemd has it whole, as its `nth` start."""
+        _until(lambda: len(started()) == nth, f"start {nth} of the unit")
+        return connect.Service(
+            reachable=True, at_login=True, pid=int(started()[nth - 1]), loaded=True
+        )
 
     # A unit systemd has never heard of: it can be asked, and has nothing.
-    nothing = service.look()
-    assert nothing == connect.Service(reachable=True)
+    nothing = connect.Service(reachable=True, not_at_login=off, loaded=True)
+    assert service.look() == nothing
+    # Its file written, and nothing told to systemd: that is no start at
+    # login yet, and nothing runs.
+    write("as it was written first")
+    assert service.look() == nothing
 
-    unit_file.write_text(
-        "[Service]\n"
-        f'ExecStart="{sys.executable}" "{script}"\n'
-        "[Install]\nWantedBy=default.target\n",
-        encoding="utf-8",
+    assert service.start(nothing) is None
+    first = running(1)
+    # The process is systemd's own word, and it is the program's.
+    assert service.look() == first
+
+    # Told again with nothing changed: a new process in place of the one
+    # it ran, and still at login.
+    assert service.start(first) is None
+    second = running(2)
+    assert service.look() == second
+
+    # Its file changed since systemd read it: systemd still runs what it
+    # read before, and what it would start at a login is not this file.
+    write("as it was written again")
+    stale = service.look()
+    assert stale == connect.Service(
+        reachable=True,
+        not_at_login="systemd has not read its entry as it is now.",
+        pid=second.pid,
+        loaded=True,
     )
-    try:
-        assert service.start(nothing, entry_changed=True, live=False) is None
-        _until(lambda: len(started()) == 1, "the unit to start")
-        running = service.look()
-        assert running == connect.Service(reachable=True, at_login=True, running=True)
+    assert service.start(stale) is None
+    third = running(3)
+    assert service.look() == third
 
-        # Enabled and running, with the entry as it was: it is told nothing.
-        assert service.start(running, entry_changed=False, live=True) is None
-        # An entry that changed while it ran: it is started again.
-        assert service.start(running, entry_changed=True, live=True) is None
-        _until(lambda: len(started()) == 2, "the unit to be started again")
-        assert service.start_again() is None
-        _until(lambda: len(started()) == 3, "the unit to be started a third time")
+    # Turned off while it runs: it goes on running, and no login starts it.
+    assert _really(["systemctl", "--user", "disable", unit]).returncode == 0
+    turned_off = service.look()
+    assert turned_off == connect.Service(
+        reachable=True, not_at_login=off, pid=third.pid, loaded=True
+    )
+    assert service.start(turned_off) is None
+    fourth = running(4)
+    assert service.look() == fourth
 
-        # Enabled and stopped, as after an end systemd doesn't restart.
-        assert _really(["systemctl", "--user", "stop", unit]).returncode == 0
-        stopped = service.look()
-        assert stopped == connect.Service(reachable=True, at_login=True, running=False)
-        assert service.start(stopped, entry_changed=False, live=False) is None
-        _until(lambda: len(started()) == 4, "the stopped unit to start")
-        assert len(set(started())) == 4
-    finally:
-        _really(["systemctl", "--user", "disable", "--now", unit])
-        unit_file.unlink(missing_ok=True)
-        _really(["systemctl", "--user", "daemon-reload"])
+    # On and stopped, as after an end systemd doesn't start it again from.
+    assert _really(["systemctl", "--user", "stop", unit]).returncode == 0
+    stopped = service.look()
+    assert stopped == connect.Service(reachable=True, at_login=True, loaded=True)
+    assert service.start(stopped) is None
+    assert service.look() == running(5)
+    assert len(set(started())) == 5
+
+
+# launchd keeps what it was last told of a label, on or off, for good: in a
+# list of the account's that is no file in its home folder, and that has no
+# command to take a label out of. `connect` turns its job on each time it
+# loads it, so a test of that leaves a line there. These tests use the same
+# two labels at every run, so that it is two lines however often they run,
+# and leave both turned on, as a label launchd was never told of is. Their
+# files are in the test's own folder, never in ~/Library/LaunchAgents.
+_A_LABEL = f"{LABEL}.test-connect"
+_A_FORMER_LABEL = f"{FORMER_LABEL}.test-connect"
+
+
+def _real_launchd(home: Path, uid: int) -> tuple[connect.Launchd, Path, Path]:
+    """`connect`'s launchd for an agent of the test's own, the agent's
+    file, and the file an earlier version's would have."""
+    agents = home / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True)
+    plist = agents / f"{_A_LABEL}.plist"
+    service = connect.Launchd(_a_computer("darwin", uid), _an_entry(plist), home=home)
+    service.label = _A_LABEL
+    service.former_label = _A_FORMER_LABEL
+    return service, plist, agents / f"{_A_FORMER_LABEL}.plist"
+
+
+def _an_agent(label: str, script: Path) -> bytes:
+    return plistlib.dumps(
+        {"Label": label, "ProgramArguments": [sys.executable, str(script)], "RunAtLoad": True}
+    )
+
+
+def _launchd_has(target: str) -> bool:
+    return _really(["launchctl", "print", target]).returncode == 0
+
+
+def _launchd_lets_go_of_the_tests_agents(uid: int) -> None:
+    for label in (_A_LABEL, _A_FORMER_LABEL):
+        for session in (f"gui/{uid}", f"user/{uid}"):
+            _really(["launchctl", "bootout", f"{session}/{label}"])
+            _until(lambda: not _launchd_has(f"{session}/{label}"), f"launchd to let go of {label}")
+        _really(["launchctl", "enable", f"gui/{uid}/{label}"])
 
 
 @_real_manager
 @pytest.mark.skipif(sys.platform != "darwin", reason="launchd is macOS's")
-def test_real_launchd_loads_an_agent_in_the_login_session_and_starts_it(tmp_path: Path) -> None:
+def test_real_launchd_says_what_it_has_of_an_agent_and_loads_it_anew_each_time(
+    tmp_path: Path,
+) -> None:
     """What `connect` asks of `launchctl`, of the real one, in the session
-    at the Mac's screen: to load an agent, which starts it; to start one
-    that is loaded and not running; to load one again whose entry changed;
-    and to move one that is loaded in the background session."""
+    at the Mac's screen. What it reads: the process launchd runs the job
+    as, whether the job was turned off, and whether an earlier version's
+    entry is in place. And what it tells it: to let go of what it has
+    loaded, in either session, turn the job on, and load it from its file,
+    each time."""
     uid = os.getuid()
-    if _really(["launchctl", "print", f"gui/{uid}"]).returncode != 0:
+    here, background = f"gui/{uid}", f"user/{uid}"
+    if not _launchd_has(here):
         pytest.skip("nobody is logged in at this Mac's screen as this account")
-    label = f"co.agpt.shim.test-{uuid.uuid4().hex[:12]}"
-    plist = tmp_path / f"{label}.plist"
-    script, started = _a_program(tmp_path, stays=False)
-    service = connect.Launchd(
-        _a_computer("darwin", uid), connect.Entry(path=plist, text="", write=lambda: None)
-    )
-    service.label = label
+    service, plist, former_plist = _real_launchd(tmp_path / "home", uid)
+    script, started = _a_program(tmp_path, stays=True)
 
-    nothing = service.look()
-    assert nothing == connect.Service(reachable=True)
-
-    plist.write_bytes(
-        plistlib.dumps(
-            {
-                "Label": label,
-                "ProgramArguments": [sys.executable, str(script)],
-                "RunAtLoad": True,
-                # As the program's own entry: an end with 0 is not started again.
-                "KeepAlive": {"SuccessfulExit": False},
-            }
+    def running(nth: int) -> connect.Service:
+        """As it is once launchd has loaded it at the screen, as its
+        `nth` start."""
+        _until(lambda: len(started()) == nth, f"start {nth} of the agent")
+        return connect.Service(
+            reachable=True, at_login=True, pid=int(started()[nth - 1]), loaded=True
         )
-    )
+
+    # What a run of this test that was ended half way left.
+    _launchd_lets_go_of_the_tests_agents(uid)
     try:
-        # Loaded, which starts it (RunAtLoad).
-        assert service.start(nothing, entry_changed=True, live=False) is None
-        _until(lambda: len(started()) >= 1, "the agent to start")
-        loaded = service.look()
-        assert loaded == connect.Service(reachable=True, at_login=True)
+        # A job launchd doesn't have: it can be asked, and runs nothing.
+        nothing = connect.Service(reachable=True, at_login=True)
+        assert service.look() == nothing
 
-        # Loaded and not running, having ended with 0: it is started.
-        assert service.start(loaded, entry_changed=False, live=False) is None
-        _until(lambda: len(started()) >= 2, "the loaded agent to be started")
-        # An entry that changed: launchd lets go of it and loads it again.
-        assert service.start(loaded, entry_changed=True, live=True) is None
-        _until(lambda: len(started()) >= 3, "the agent to be loaded again")
-        assert service.look() == connect.Service(reachable=True, at_login=True)
-        assert service.start_again() is None
-        _until(lambda: len(started()) >= 4, "the agent to be started again")
+        plist.write_bytes(_an_agent(_A_LABEL, script))
+        assert service.start(nothing) is None
+        first = running(1)
+        # The process is launchd's own word, and it is the program's.
+        assert service.look() == first
 
-        # One loaded in the background session, as over SSH, is moved.
-        assert _really(["launchctl", "bootout", f"gui/{uid}/{label}"]).returncode in (0, 36)
-        _until(
-            lambda: _really(["launchctl", "print", f"gui/{uid}/{label}"]).returncode != 0,
-            "launchd to let go of the agent",
+        # Told again with nothing changed: launchd lets go of the one it
+        # had and loads the file anew, which is a new process.
+        assert service.start(first) is None
+        second = running(2)
+        assert service.look() == second
+
+        # Turned off while it is loaded: launchd goes on running it, and
+        # loads it at no login. That is no start at login.
+        assert _really(["launchctl", "disable", f"{here}/{_A_LABEL}"]).returncode == 0
+        turned_off = service.look()
+        assert turned_off == connect.Service(
+            reachable=True,
+            not_at_login="launchd was told to keep it off.",
+            pid=second.pid,
+            loaded=True,
         )
-        if _really(["launchctl", "bootstrap", f"user/{uid}", str(plist)]).returncode == 0:
+        assert service.start(turned_off) is None
+        third = running(3)
+        assert service.look() == third
+        starts = 3
+
+        # Loaded in the background session, where one loaded over SSH
+        # lands: it is moved to the session at the screen.
+        assert _really(["launchctl", "bootout", f"{here}/{_A_LABEL}"]).returncode in (0, 36)
+        _until(lambda: not _launchd_has(f"{here}/{_A_LABEL}"), "launchd to let go of the agent")
+        if _really(["launchctl", "bootstrap", background, str(plist)]).returncode == 0:
+            starts += 1
+            _until(lambda: len(started()) == starts, "the agent to start in the background")
             elsewhere = service.look()
-            assert elsewhere == connect.Service(reachable=True, elsewhere=True)
-            assert service.start(elsewhere, entry_changed=False, live=False) is None
-            assert service.look() == connect.Service(reachable=True, at_login=True)
+            assert elsewhere == connect.Service(
+                reachable=True, at_login=True, pid=int(started()[starts - 1]), elsewhere=True
+            )
+            assert service.start(elsewhere) is None
+            starts += 1
+            assert service.look() == running(starts)
+            assert not _launchd_has(f"{background}/{_A_LABEL}")
+        seen = service.look()
+
+        # An earlier version's agent, loaded and with its entry in place:
+        # it would start beside this one at each login. It is let go of,
+        # and its entry removed, before this one is loaded.
+        (tmp_path / "former").mkdir()
+        former_script, former_started = _a_program(tmp_path / "former", stays=True)
+        former_plist.write_bytes(_an_agent(_A_FORMER_LABEL, former_script))
+        assert _really(["launchctl", "bootstrap", here, str(former_plist)]).returncode == 0
+        _until(lambda: len(former_started()) == 1, "the earlier version's agent to start")
+        beside = service.look()
+        assert beside == connect.Service(
+            reachable=True,
+            not_at_login="an entry of an earlier version of AutoGPT is still in place.",
+            pid=seen.pid,
+            loaded=seen.loaded,
+        )
+        assert service.start(beside) is None
+        assert not former_plist.exists()
+        assert not _launchd_has(f"{here}/{_A_FORMER_LABEL}")
+        starts += 1
+        assert service.look() == running(starts)
+        assert len(set(started())) == starts
     finally:
-        for session in (f"gui/{uid}", f"user/{uid}"):
-            _really(["launchctl", "bootout", f"{session}/{label}"])
+        _launchd_lets_go_of_the_tests_agents(uid)
 
 
 @_real_manager
@@ -2082,27 +2810,28 @@ def test_real_launchd_has_no_login_session_for_an_account_nobody_is_logged_in_as
     tmp_path: Path,
 ) -> None:
     """What `connect` reads as nobody being logged in at the Mac's screen:
-    launchd doesn't take the entry, and has no such session to print."""
+    launchd has no such session to print. It is asked that before anything
+    is let go of, and then nothing is: the answer is all there is."""
     nobody = 399_999_999
-    if _really(["launchctl", "print", f"gui/{nobody}"]).returncode == 0:
+    if _launchd_has(f"gui/{nobody}"):
         pytest.skip("launchd has a login session for the account this test made up")
-    label = f"co.agpt.shim.test-{uuid.uuid4().hex[:12]}"
-    plist = tmp_path / f"{label}.plist"
+    service, plist, _former_plist = _real_launchd(tmp_path / "home", nobody)
     script, started = _a_program(tmp_path, stays=False)
-    plist.write_bytes(
-        plistlib.dumps({"Label": label, "ProgramArguments": [sys.executable, str(script)]})
-    )
-    service = connect.Launchd(
-        _a_computer("darwin", nobody), connect.Entry(path=plist, text="", write=lambda: None)
-    )
-    service.label = label
+    plist.write_bytes(_an_agent(_A_LABEL, script))
+    asked: list[list[str]] = []
+
+    def run(argv: Sequence[str], timeout: float) -> Any:
+        asked.append(list(argv))
+        return _REAL_RUN_COMMAND(argv, timeout)
+
+    service._run = run
 
     seen = service.look()
-    assert seen == connect.Service(reachable=True)
-    try:
-        why = service.start(seen, entry_changed=True, live=False)
-    finally:
-        _really(["launchctl", "bootout", f"gui/{nobody}/{label}"])
+    assert seen == connect.Service(reachable=True, at_login=True)
+    del asked[:]
+    # As if launchd had it loaded in both sessions: neither is let go of.
+    why = service.start(connect.Service(reachable=True, loaded=True, elsewhere=True))
 
     assert why == connect.NO_LOGIN_AT_THE_SCREEN
+    assert asked == [["launchctl", "print", f"gui/{nobody}"]]
     assert started() == []

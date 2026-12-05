@@ -568,6 +568,57 @@ def test_what_is_no_address_is_refused_by_the_name_of_its_option(
     assert not computer.link.exists()
 
 
+# Where a password or a key is written in an address, and what the script
+# says of each. The program takes none of these (config). A build from
+# before `connect` is handed none, and the script prints what it was given
+# in the commands it has for that build.
+_USER = "with a user name or a password in it"
+_AFTER = 'with something after a "?" or a "#" in it'
+_HOLDS_A_SECRET = {
+    "a user name and a password": ("https://alex:hunter2@autogpt.example", _USER),
+    "a password alone": ("https://:hunter2@autogpt.example/auth", _USER),
+    "a user name alone": ("https://hunter2@autogpt.example", _USER),
+    "in capitals": ("HTTPS://alex:hunter2@AutoGPT.example", _USER),
+    "before a port": ("https://alex:hunter2@autogpt.example:8443/auth", _USER),
+    "over a web socket": ("wss://alex:hunter2@autogpt.example", _USER),
+    "with no https before it": ("alex:hunter2@autogpt.example", _USER),
+    "before a question mark": ("https://alex:hunter2@autogpt.example?next", _USER),
+    "a key after a question mark": ("https://autogpt.example/auth?key=hunter2", _AFTER),
+    "a key straight after the name": ("https://autogpt.example?hunter2", _AFTER),
+    "a key after a hash": ("https://autogpt.example/auth#hunter2", _AFTER),
+    "a key after both": ("https://autogpt.example/?#hunter2", _AFTER),
+    "a key after a second question mark": ("https://autogpt.example/??hunter2", _AFTER),
+}
+
+
+@posix
+@pytest.mark.parametrize("build", ["has connect", "before connect"])
+@pytest.mark.parametrize("option", ["--platform-url", "--platform-oauth-url"])
+@pytest.mark.parametrize(
+    ("address", "why"), list(_HOLDS_A_SECRET.values()), ids=list(_HOLDS_A_SECRET)
+)
+def test_an_address_that_holds_a_password_or_a_key_is_refused_before_any_download(
+    computer: Computer, build: str, option: str, address: str, why: str
+) -> None:
+    """Whatever build the newest release has. For one from before `connect`
+    the script prints the commands that build has, each with the addresses
+    it was given: a password in one would be printed three times, for a
+    person to copy to whoever helps them."""
+    program = _HAS_CONNECT if build == "has connect" else _BEFORE_CONNECT
+    computer.released(_archive(computer.folder / "dist", program=program))
+
+    run = computer.install("connect", option, address)
+
+    _refused(run, f"{option} was given an address {why}, which AutoGPT does not take.")
+    assert "Run the command again as AutoGPT shows it." in run.stderr
+    # Neither the address nor anything of it is shown.
+    assert "hunter2" not in run.stdout + run.stderr
+    assert computer.curl_calls() == []
+    assert not computer.base.exists()
+    assert not computer.link.exists()
+    assert _starts(computer) == []
+
+
 @pytest.mark.parametrize(
     "address",
     [
@@ -579,15 +630,48 @@ def test_what_is_no_address_is_refused_by_the_name_of_its_option(
         "https://autogpt.example\\@evil.example",
         "https://autogpt.example/\x1b[2J",
         "https://autogpt.example/\x7f",
+        *(address for address, _why in _HOLDS_A_SECRET.values()),
     ],
 )
 def test_the_script_refuses_nothing_the_program_takes(address: str) -> None:
-    """The script's own look at an address is only what keeps it out of a
-    terminal. What is an address AutoGPT can use is the program's to say
-    (config), and each one the script turns away the program does too."""
+    """The script's own look at an address is only what keeps it, and a
+    password in it, out of a terminal. What is an address AutoGPT can use
+    is the program's to say (config), and each one the script turns away
+    the program does too."""
     for schemes in ({"https", "http"}, {"https", "wss", "http", "ws"}):
         with pytest.raises(ValueError):
             config._validate_platform_endpoint(address, schemes)
+
+
+# Addresses the program takes that are one character from one the script
+# refuses: an @ after the name's end, and a "?" or a "#" with nothing after.
+_TAKEN_ALL_THE_SAME = [
+    "https://autogpt.example/?",
+    "https://autogpt.example/#",
+    "https://autogpt.example/?#",
+    "https://autogpt.example?",
+    "https://autogpt.example#",
+    "https://autogpt.example/a@b",
+    "https://autogpt.example/alex:hunter2@there",
+    "HTTPS://AutoGPT.example:8443/auth",
+    "wss://autogpt.example",
+    "http://localhost:8006",
+    "http://[::1]:8006/auth",
+]
+
+
+@posix
+@pytest.mark.parametrize("address", _TAKEN_ALL_THE_SAME)
+def test_the_script_hands_on_an_address_the_program_takes_that_is_close_to_one_it_refuses(
+    computer: Computer, address: str
+) -> None:
+    config._validate_platform_endpoint(address, {"https", "wss", "http", "ws"})
+    _connects(computer)
+
+    run = computer.install("connect", "--platform-url", address)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _starts(computer) == [["connect", "--help"], [f"--platform-url={address}", "connect"]]
 
 
 @posix
@@ -630,10 +714,19 @@ def test_a_command_it_cannot_read_is_refused_before_any_download(
 # ── What it says of the install, on the way to connecting ────────────────────
 
 
+_STILL_THE_VERSION_IT_HAD = (
+    "If AutoGPT is already running on this computer, it goes on with the version it had "
+    "until it next starts.\n"
+)
+
+
 @posix
-def test_an_update_says_that_what_runs_goes_on_with_the_version_it_had(
+def test_an_update_the_build_connects_says_nothing_of_a_version_that_goes_on(
     computer: Computer,
 ) -> None:
+    """The build starts an AutoGPT that is running again, as the version
+    that was just installed (tests/test_connect.py): what the script said
+    of it before the build was handed anything would be untrue by its end."""
     first = _archive(computer.folder / "first", "first", program=_HAS_CONNECT)
     computer.installed(first)
     second = _archive(computer.folder / "second", "second", program=_HAS_CONNECT)
@@ -641,11 +734,43 @@ def test_an_update_says_that_what_runs_goes_on_with_the_version_it_had(
     run = computer.install("connect", AUTOGPT_SHIM_INSTALL_ARCHIVE=str(second))
 
     assert run.returncode == 0, run.stdout + run.stderr
-    assert (
-        "If AutoGPT is already running on this computer, it goes on with the version it had "
-        "until it next starts.\n"
-    ) in run.stdout
+    assert _starts(computer)[-1] == ["connect"]
+    assert "goes on with the version it had" not in run.stdout + run.stderr
     assert "If the executor is running" not in run.stdout
+
+
+@posix
+@pytest.mark.parametrize("status", [2, 1], ids=["from before connect", "cannot be asked"])
+def test_an_update_no_build_connects_says_that_what_runs_goes_on_with_the_version_it_had(
+    computer: Computer, status: int
+) -> None:
+    """Nothing started it again, so it is said, last, with the rest of
+    what was not done."""
+    first = _archive(computer.folder / "first", "first", program=_BEFORE_CONNECT)
+    computer.installed(first)
+    second = _archive(computer.folder / "second", "second", program=_BEFORE_CONNECT)
+
+    run = computer.install(
+        "connect", AUTOGPT_SHIM_INSTALL_ARCHIVE=str(second), STAND_IN_ASKED_STATUS=str(status)
+    )
+
+    assert run.returncode == 1
+    assert run.stderr.startswith(f"\n{NOT_CONNECTED} ")
+    assert run.stderr.endswith(_STILL_THE_VERSION_IT_HAD)
+    assert _STILL_THE_VERSION_IT_HAD not in run.stdout
+    assert "If the executor is running" not in run.stdout + run.stderr
+
+
+@posix
+def test_a_first_install_no_build_connects_says_nothing_of_a_version_that_goes_on(
+    computer: Computer,
+) -> None:
+    computer.released(_archive(computer.folder / "dist", program=_BEFORE_CONNECT))
+
+    run = computer.install("connect")
+
+    assert run.returncode == 1
+    assert "goes on with the version it had" not in run.stdout + run.stderr
 
 
 @posix

@@ -200,29 +200,67 @@ and it asks the person for something only where it can't do it itself.
 | Step | macOS | Linux | Where it can't |
 |---|---|---|---|
 | Sign in, if no sign-in is kept | Opens the browser, unless the session came in over SSH (`SSH_CONNECTION`, `SSH_TTY`): then it prints the address | Opens the browser where there is a display (`DISPLAY`, `WAYLAND_DISPLAY`, a forwarded one included); without one it prints the address, since Python's `webbrowser` would start a text browser in the terminal and wait for it | No keychain, a locked one, or one that gives no answer within a minute: nothing is signed in, and nothing else is changed. A sign-in AutoGPT refuses, or that nobody makes within five minutes: the same |
-| Start at login | Writes the LaunchAgent. launchd loads every LaunchAgent in `~/Library/LaunchAgents` at a login at the Mac's screen, so the file is what sets it | Writes the unit, then `systemctl --user daemon-reload` and `systemctl --user enable --now autogpt-shim.service` | Linux with no user manager to reach (`systemctl --user` fails or is missing: a container, a shell from `su`): no unit is written, and it gives `autogpt-shim start` |
-| Start now | `launchctl enable gui/<uid>/co.agpt.shim`, then `launchctl bootstrap gui/<uid> <plist>`, which starts it (`RunAtLoad`). One that is loaded and not running, having ended for a sign-in it lacked, is started with `launchctl kickstart` | The `--now` above. A unit whose entry changed while it ran is started again with `systemctl --user restart` | A Mac nobody is logged in at (`launchctl print gui/<uid>` fails): it stays set to start at the next login there, and `connect` gives `autogpt-shim start` |
+| Start at login | Writes the LaunchAgent where its file is not as this run wants it. launchd loads every LaunchAgent in `~/Library/LaunchAgents` at a login at the Mac's screen, unless the job was turned off, so the file and `launchctl enable gui/<uid>/co.agpt.shim` are what set it | Writes the unit where its file is not as wanted, then `systemctl --user daemon-reload` and `systemctl --user enable autogpt-shim.service` | Linux with no user manager to reach (`systemctl --user` fails or is missing: a container, a shell from `su`): no unit is written, and it gives `autogpt-shim start` |
+| Start now | `launchctl print gui/<uid>` first, before anything is unloaded. Then an earlier version's agent is taken away, the job is unloaded wherever it is loaded (`launchctl bootout`, in `gui/<uid>` and `user/<uid>`), turned on (`launchctl enable`) and loaded from its file (`launchctl bootstrap gui/<uid> <plist>`), which starts it (`RunAtLoad`). A job is never started as it stands (`kickstart`): launchd runs it as it was loaded, whatever its file says since | `systemctl --user restart autogpt-shim.service`, which starts a unit that is stopped and replaces one that runs | A Mac nobody is logged in at (`launchctl print gui/<uid>` fails): nothing is unloaded, it stays set to start at the next login there, and `connect` gives `autogpt-shim start` where nothing runs |
 | Wait until connected | Reads the daemon's state (`status.json`, as `status` does) for up to a minute | The same | It says what the daemon says of itself, and names the log or `autogpt-shim status` |
+
+**One rule for "nothing to do".** `connect` takes neither of the two
+things it ends by saying from the entry's file. The file says what a
+login would start; it does not say that the service manager read it, nor
+that what runs was started from it (`install` writes it and no more, a
+reload or an unload can fail after it is written, and a config file it
+names can change under a service that runs). So the service manager and
+the daemon are each asked:
+
+| | macOS | Linux |
+|---|---|---|
+| Starts at each login | `launchctl print-disabled gui/<uid>` does not list the job as `disabled` (`true` on older systems), and no entry under the earlier label is in `~/Library/LaunchAgents` | `systemctl --user show` says `UnitFileState=enabled`, and not `NeedDaemonReload=yes`: it has read the unit as its file is now |
+| Runs it as its own process | The `pid = <n>` of `launchctl print gui/<uid>/co.agpt.shim`, loaded in the login session and not in `user/<uid>` | `MainPID`, while `ActiveState` is a running one |
+| Was started as this run would start it | The daemon's own word, `started_as` in its `status.json`: a name made of the AutoGPT it connects to and signs in at, the arguments it was started with and its version (`local_state.name_of_a_start`). `connect` makes the same name for the entry it wants, and the daemon's `pid` there has to be the service manager's | The same |
+
+Only where all three hold, and the entry's file is as wanted, does a run
+write nothing, tell the service manager nothing, and leave the keychain
+unread. Anything else gets the whole sequence again: write, read, turn
+on, start again. Each step is safe to repeat, so a run after one that
+failed half way ends where a first run would, with no record kept of
+which step failed. The service manager and the daemon are asked again
+after the sign-in, which a person can make take minutes, and once more
+before the last line; "started by hand" is said only of a daemon whose
+process the service manager says is not its own.
 
 It loads the LaunchAgent in the login session (`gui/<uid>`) by name, and
 not with `launchctl load`, which over SSH loads it in the account's
 background session, where there is no keychain and no screen. One it
-finds loaded there it unloads and loads in the login session instead. An
-entry that changed (another AutoGPT's addresses) is unloaded and loaded
-again on macOS, since launchd keeps what the entry held when it loaded it.
+finds loaded there it unloads and loads in the login session instead,
+once it knows there is such a session.
 
-A second run on a computer that is connected asks the service manager two
-things (`systemctl --user show` and `is-enabled`, or two `launchctl
-print`s), writes nothing, and does not read the keychain. What the
-daemon's state file held before this run's start is not taken for this
-start's word: a last word from an earlier run (it had no sign-in then)
-would otherwise send a person who is signed in to sign in again.
+An earlier version's LaunchAgent (`install.FORMER_LAUNCHD_LABEL`) would
+start a second daemon for the same computer at each login. `install`
+takes it away when it writes the entry; `connect` also looks for it at
+every start, and does not load its own job where the earlier one could
+not be unloaded or its file not removed. With nobody logged in at the
+Mac's screen and the earlier version running (loaded over SSH), it
+writes nothing and leaves that one running.
 
-The macOS half is written from launchd's documented behaviour and is run
-only against stand-ins for `launchctl` (`tests/test_connect.py`), and in CI
-as far as the refusal of an address a real macOS build can't use
-(`scripts/prove_install_script.py`). It has not been run against a real
-launchd.
+What the daemon's state file held before this run's start is not taken
+for this start's word: a last word from an earlier run (it had no sign-in
+then) would otherwise send a person who is signed in to sign in again.
+
+**What has been run where.** The Linux half runs against the real
+`systemctl --user` in CI (`test_real_systemd_says_what_it_has_of_a_unit_and_takes_it_whole_each_time`):
+the four properties as `connect` reads them, a unit never heard of, one
+written and not read, one changed since it was read, one turned off while
+it runs, one stopped, and the three commands each time. The macOS half
+runs against the real `launchctl` on CI's macOS runners, in the login
+session those have
+(`test_real_launchd_says_what_it_has_of_an_agent_and_loads_it_anew_each_time`):
+the `pid` line and the `print-disabled` list as `connect` parses them, a
+job turned off while it is loaded, one loaded in the background session,
+an earlier label's job and entry, and unload, turn on and load each time.
+Both use a throwaway service of the test's own. Not run anywhere yet: the
+whole command on a Mac (a real keychain, a real sign-in, a real LaunchAgent
+of AutoGPT's), a Mac nobody is logged in at with an agent loaded over SSH,
+and macOS versions other than the runners'.
 
 #### The Windows task's account
 

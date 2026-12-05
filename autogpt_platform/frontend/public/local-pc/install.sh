@@ -88,11 +88,31 @@ take_address() {
     # $1 is the option and $2 the address it was given. Whether the address
     # is one AutoGPT can be reached at is for the build to say, which knows
     # (`autogpt-shim connect`). What is refused here, before anything is
-    # downloaded, is what no address holds, and what must not reach a
-    # terminal when this script prints a command with the address in it.
+    # downloaded, is what must not reach a terminal when this script prints
+    # a command with the address in it, for a build from before `connect`:
+    # what no address holds, and where a password or a key is written. The
+    # build refuses each of these as well, so nothing it would take is
+    # turned away here.
     case "$2" in
         '' | *[[:space:][:cntrl:]]* | *\\*)
             fail "$1 was given what is no address: it is empty, or has a space, a control character or a backslash in it. Run the command again as AutoGPT shows it."
+            ;;
+    esac
+    # What names the computer AutoGPT is on: after the two slashes, up to
+    # the next slash, question mark or hash. A user name and a password
+    # are written there, before an @.
+    named=${2#*://}
+    named=${named%%[/?#]*}
+    case "$named" in
+        *@*)
+            fail "$1 was given an address with a user name or a password in it, which AutoGPT does not take. Run the command again as AutoGPT shows it."
+            ;;
+    esac
+    # Anything after a question mark, up to a hash, and anything after a
+    # hash.
+    case "$2" in
+        *\?[!#]* | *\#?*)
+            fail "$1 was given an address with something after a \"?\" or a \"#\" in it, which AutoGPT does not take. Run the command again as AutoGPT shows it."
             ;;
     esac
     case "$1" in
@@ -695,9 +715,8 @@ report_before_connecting() {
     # What `report` says after the install where the command goes on to
     # connect the computer: there is no next step to send the person to,
     # and no command for them to type, so only what they may want later.
-    if [ "$had_install" = yes ] && { [ "$placed" = yes ] || [ "$moved" = yes ]; }; then
-        say "If AutoGPT is already running on this computer, it goes on with the version it had until it next starts."
-    fi
+    # Nothing of an AutoGPT that is running: the build starts it again as
+    # this install, where it has `connect` (still_the_version_it_had).
     if [ -z "$found" ]; then
         find_profile
         if [ -z "$profile" ]; then
@@ -711,6 +730,15 @@ report_before_connecting() {
         fi
     elif [ "$(real_folder "$(dirname "$found")")" != "$(real_folder "$bin_dir")" ]; then
         say "Another autogpt-shim comes first on your PATH: $found. Remove that one, or the autogpt-shim command will run it and not this install."
+    fi
+}
+
+still_the_version_it_had() {
+    # Where this run put a version in place of another and the build was
+    # not handed `connect`, which starts a running AutoGPT again as the
+    # version that was installed: nothing did, so what runs is the other.
+    if [ "$had_install" = yes ] && { [ "$placed" = yes ] || [ "$moved" = yes ]; }; then
+        say "If AutoGPT is already running on this computer, it goes on with the version it had until it next starts."
     fi
 }
 
@@ -780,6 +808,7 @@ connect_this_computer() {
                 say "  $(typed "$@" start)"
                 say "Or have it start at each login instead, with this and then the command it prints:"
                 say "  $(typed "$@" install)"
+                still_the_version_it_had
             } >&2
             exit 1
             ;;
@@ -787,6 +816,7 @@ connect_this_computer() {
             {
                 say ""
                 say "AutoGPT is installed on this computer, but it is not signed in and not started: the version that was installed ($said) could not be asked to (\"autogpt-shim connect --help\" ended with status $known). Run the command again, and if it ends the same way, tell whoever runs your AutoGPT."
+                still_the_version_it_had
             } >&2
             exit 1
             ;;

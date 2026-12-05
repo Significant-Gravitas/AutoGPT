@@ -72,13 +72,13 @@ import secrets
 import sys
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import IO, Any, TypeVar
 
 from .audit import _fallback_path
-from .auth import _lock_without_waiting, _unlock
+from .auth import CredentialScope, _lock_without_waiting, _unlock
 from .config import ShimConfig, _canonical_endpoint
 from .fsops import temporary_sibling
 
@@ -152,6 +152,33 @@ def own_folder() -> Path:
     return _fallback_path().parent
 
 
+def name_of_a_start(config: ShimConfig, arguments: Sequence[str]) -> str:
+    """A name for one start of the daemon: the AutoGPT it connects to and
+    signs in at, the arguments it is started with, and the program's
+    version.
+
+    The daemon says it of its own start (DaemonState.started_as). `connect`
+    makes it for the start it would have the service manager make, and
+    takes what runs for that start only where the daemon says the same: a
+    daemon that connects to another AutoGPT (a config file that was changed
+    under it), one started from an entry that has changed since, and one of
+    an earlier version each say another name. The entry's file can't tell:
+    it says what would be started, not what was.
+
+    A name and not the things themselves: the arguments can hold a folder,
+    and the state file holds none."""
+    from . import packaged
+    from ._version import __version__
+
+    start = [
+        asdict(CredentialScope.from_config(config)),
+        list(arguments),
+        packaged.version_line(__version__),
+    ]
+    told = json.dumps(start, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(told.encode()).hexdigest()[:16]
+
+
 def folder(config: ShimConfig) -> Path:
     """Where the state of the daemon for `config`'s deployment is kept:
     `state/<a name made from the address it connects to>` in the shim's own
@@ -179,6 +206,10 @@ class State:
     # What the daemon made up for this run of it, which names it together
     # with `pid`; None in a state from before there was one.
     run: str | None = None
+    # What the daemon says it was started as (name_of_a_start): the AutoGPT
+    # it connects to and signs in at, the arguments it was started with and
+    # its version, as one name. None in a state from before there was one.
+    started_as: str | None = None
     # In a last word whose reason is IDLE: the ask the daemon stopped for
     # (IdleStop.id).
     answered: str | None = None
@@ -249,6 +280,7 @@ def read(
             written_at=written_at,
             live=held["phase"] != STOPPED and fresh and (runs or process_runs)(pid),
             run=_a_name(held.get("run")),
+            started_as=_a_name(held.get("started_as")),
             answered=_a_name(held.get("answered")),
         )
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
@@ -657,6 +689,12 @@ class DaemonState:
         state = cls(where, computer_use=config.enable_computer_use, lock=lock)
         state._put(state._payload())
         return state
+
+    def started_as(self, name: str) -> None:
+        """Say what this daemon was started as (name_of_a_start), in every
+        word it writes from here on, its last one included."""
+        self._fields["started_as"] = name
+        self._put(self._payload())
 
     def set(
         self,

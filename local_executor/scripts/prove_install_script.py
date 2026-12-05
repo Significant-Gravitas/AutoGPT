@@ -1365,7 +1365,13 @@ def prove_connect(address: str, install: Install, there: Build, scratch: Path) -
         return
     with stage("With connect and no keychain, nothing is signed in and nothing is started"):
         before = asked_for()
-        status, said = given.install(
+        # No keychain, whatever the shell this proof is run from says of
+        # one: a PYTHON_KEYRING_BACKEND of its own reaches the build, and
+        # one that keeps nothing and refuses nothing (keyring's `null`)
+        # answers that no sign-in is kept, which sends the build on to a
+        # sign-in nobody is there to make.
+        no_keychain = given.having(PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
+        status, said = no_keychain.install(
             address, "connect", "--platform-url", "https://autogpt.example"
         )
         said = " ".join(said.split())
@@ -1384,8 +1390,12 @@ def prove_connect(address: str, install: Install, there: Build, scratch: Path) -
         expect(status == 1, f"the command ends with 1 (not {status})")
         looked = asked_for()[len(before) :]
         expect(
-            looked == ["systemctl --user show --property=ActiveState autogpt-shim.service"],
-            f"the service manager was asked whether AutoGPT runs, and told nothing ({looked})",
+            looked
+            == [
+                "systemctl --user show "
+                "--property=ActiveState,UnitFileState,NeedDaemonReload,MainPID autogpt-shim.service"
+            ],
+            f"the service manager was asked what it has of AutoGPT, and told nothing ({looked})",
         )
         install.expect_is(there)
         install.expect_tidy()
