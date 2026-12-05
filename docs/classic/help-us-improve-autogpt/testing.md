@@ -1,6 +1,6 @@
-# Running tests
+# Running Tests
 
-To run all tests, use the following command:
+To run all tests, use the following command in the `classic` folder:
 
 ```shell
 pytest
@@ -17,25 +17,25 @@ python -m pytest
 - To run without integration tests:
 
 ```shell
-pytest --without-integration
+pytest -m "not integration"
 ```
 
 - To run without *slow* integration tests:
 
 ```shell
-pytest --without-slow-integration
+pytest -m "not slow"
 ```
 
 - To run tests and see coverage:
 
 ```shell
-pytest --cov=autogpt --without-integration --without-slow-integration
+pytest --cov=autogpt -m "not integration and not slow"
 ```
 
 ## Running the linter
 
 This project uses [flake8](https://flake8.pycqa.org/en/latest/) for linting.
-We currently use the following rules: `E303,W293,W291,W292,E305,E231,E302`.
+We currently use the default rules with a maximum line length of 88, ignoring `E203` (see `classic/.flake8`).
 See the [flake8 rules](https://www.flake8rules.com/) for more information.
 
 To run the linter:

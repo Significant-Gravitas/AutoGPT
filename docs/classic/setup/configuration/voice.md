@@ -1,15 +1,15 @@
-# Text to Speech
+# Voice
 
 Enter this command to use TTS _(Text-to-Speech)_ for AutoGPT
 
 ```shell
-./autogpt.sh --speak
+poetry run autogpt run --speak
 ```
 
 Eleven Labs provides voice technologies such as voice design, speech synthesis, and
 premade voices that AutoGPT can use for speech.
 
-1. Go to [ElevenLabs](https://beta.elevenlabs.io/) and make an account if you don't
+1. Go to [ElevenLabs](https://elevenlabs.io/) and make an account if you don't
     already have one.
 2. Choose and setup the *Starter* plan.
 3. Click the top right icon and find *Profile* to locate your API Key.
@@ -17,12 +17,13 @@ premade voices that AutoGPT can use for speech.
 In the `.env` file set:
 
 - `ELEVENLABS_API_KEY`
-- `ELEVENLABS_VOICE_1_ID` (example: _"premade/Adam"_)
+- `ELEVENLABS_VOICE_ID` (example: _"Adam"_)
 
 ### List of available voices
 
-!!! note
-    You can use either the name or the voice ID to configure a voice
+{% hint style="info" %}
+You can use either the name or the voice ID to configure a voice
+{% endhint %}
 
 | Name   | Voice ID |
 | ------ | -------- |
