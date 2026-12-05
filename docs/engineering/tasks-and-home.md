@@ -244,7 +244,10 @@ joiner goes in as written. A line shaped like a secret is replaced by
 its lines, is withheld whole. Ordinary text comes first: a list, a note, a
 to-do item, a tracking number, a link or prose that names a password or a
 key without giving one goes in as written, even where that lets a rarer
-way of writing a secret through (see the known gaps below).
+way of writing a secret through (see the known gaps below). The filter is
+extra protection: the classifier service (Jev) already reads similar text
+elsewhere in the product without one, and the shapes it misses are listed
+under the known gaps below.
 
 The test (`secret_shape.py`) starts from the Sentry scrubber's: known key
 prefixes, a value given for a secret's name in any common phrasing ("PIN
