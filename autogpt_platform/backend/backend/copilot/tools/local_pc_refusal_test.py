@@ -14,10 +14,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from backend.copilot.context import set_execution_context
-from backend.copilot.local_pc_access import LocalPCAccess, off_sentence
+from backend.copilot.local_pc_access import _TAKEN_AS, LocalPCAccess, off_sentence
 from backend.copilot.model import LocalExecutionTargetMetadata
+from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.copilot.sdk.security_hooks import create_security_hooks
-from backend.copilot.sdk.tool_adapter import MCP_TOOL_PREFIX
+from backend.copilot.sdk.tool_adapter import (
+    MCP_TOOL_PREFIX,
+    _normalize_hidden_tool_names,
+)
 
 from . import execute_tool
 from ._test_data import make_session
@@ -69,8 +73,10 @@ def _in_a_local_pc_turn(
     platform: str = "windows",
     screen_off: str | None = "not_offered",
     also_hidden: frozenset[str] = frozenset(),
+    permissions: CopilotPermissions | None = None,
 ) -> LocalPCAccess:
-    """The turn as the engine sets it up for a chat on a connected computer."""
+    """The turn as the engine sets it up for a chat on a connected computer.
+    *also_hidden* and *permissions* are what the turn's own gates took."""
     computer = _computer(commands=commands, platform=platform)
     access = LocalPCAccess(
         name=computer.display_name,
@@ -82,10 +88,31 @@ def _in_a_local_pc_turn(
         USER,
         session,
         sandbox=computer,
+        permissions=permissions,
         hidden_tools=access.hidden_tools() | also_hidden,
         local_pc_access=access,
     )
     return access
+
+
+def _as_a_permission_is_answered(session, name: str) -> str:
+    """What a turn that is on no computer answers a call to *name* its
+    permissions took."""
+    set_execution_context(USER, session, hidden_tools=frozenset({name}))
+    answer = tool_refused_message(name)
+    assert OLD_ANSWER in answer
+    return answer
+
+
+async def _hook_reason(name: str) -> str:
+    """What the CLI's hook answers a call to *name* the turn did not list."""
+    pre = create_security_hooks(USER, allowed_tools=set())["PreToolUse"][0].hooks[0]
+    result = await pre(
+        {"tool_name": f"{MCP_TOOL_PREFIX}{name}", "tool_input": {}},
+        tool_use_id=None,
+        context={},
+    )
+    return result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 async def _call(session, name: str, args: dict) -> dict:
@@ -147,13 +174,108 @@ class TestCommandsOff:
         set_execution_context(USER, session)
         assert off_on_the_computer("bash_exec") is None
 
-    def test_grep_stays_hidden_and_says_what_works_meanwhile(self, session):
-        access = _in_a_local_pc_turn(session, commands=False, platform="darwin")
-        assert tool_refused_message("grep") == (
+    @pytest.mark.parametrize("platform", ["darwin", "windows"])
+    def test_grep_stays_hidden_and_says_what_works_meanwhile(self, session, platform):
+        """On Windows too, where `findstr` would need the commands that are
+        off: the model is not sent to `bash_exec` to be refused there."""
+        access = _in_a_local_pc_turn(session, commands=False, platform=platform)
+        refusal = tool_refused_message("grep")
+        assert refusal == (
             "`grep` did not run. "
             f"{off_sentence('commands', 'not_offered', access)} Until then, "
             "find files with `glob` and read one with `read_file`."
         )
+        assert "bash_exec" not in refusal
+
+
+class TestAToolTheTurnsPermissionsTook:
+    """Answered as a permission is answered in any chat, whatever is off on
+    the computer as well: the switch there would not bring the tool back, so
+    naming it sends the user to do something that does not help."""
+
+    @pytest.mark.parametrize("commands", [True, False], ids=["on", "off"])
+    @pytest.mark.parametrize(
+        "permissions",
+        [None, CopilotPermissions(tools=["bash_exec"])],
+        ids=["hidden", "hidden-and-denied"],
+    )
+    async def test_bash_exec_is_not_said_to_be_off_on_the_computer(
+        self, session, commands, permissions
+    ):
+        as_a_permission = _as_a_permission_is_answered(session, "bash_exec")
+        _in_a_local_pc_turn(
+            session,
+            commands=commands,
+            also_hidden=frozenset({"bash_exec"}),
+            permissions=permissions,
+        )
+
+        # The gate's own words, a call through the tool, and the CLI's hook.
+        assert tool_refused_message("bash_exec") == as_a_permission
+        body = await _call(session, "bash_exec", {"command": "dir"})
+        assert body["message"] == as_a_permission
+        assert await _hook_reason("bash_exec") == (
+            f"[SECURITY] {as_a_permission} This is enforced by the platform "
+            "and cannot be bypassed."
+        )
+        for phrase in ("Commands", "by the clock", "--disable-shell"):
+            assert phrase not in as_a_permission
+        # The computer is still read: it is not what the answer is about.
+        assert (off_on_the_computer("bash_exec") is None) == commands
+
+    async def test_a_permission_alone_is_enough_for_bash_exec(self, session):
+        """Not in the hidden set, as on an engine that hides nothing."""
+        as_a_permission = _as_a_permission_is_answered(session, "bash_exec")
+        _in_a_local_pc_turn(
+            session,
+            commands=False,
+            permissions=CopilotPermissions(tools=["bash_exec"]),
+        )
+        body = await _call(session, "bash_exec", {"command": "dir"})
+        assert body["message"] == as_a_permission
+
+    @pytest.mark.parametrize(
+        ("platform", "commands"),
+        [("darwin", False), ("windows", False), ("windows", True)],
+    )
+    async def test_grep_is_not_said_to_wait_on_commands(
+        self, session, platform, commands
+    ):
+        """A permission takes ``grep`` by the SDK's name for it."""
+        as_a_permission = _as_a_permission_is_answered(session, "grep")
+        _in_a_local_pc_turn(
+            session,
+            commands=commands,
+            platform=platform,
+            also_hidden=frozenset({"Grep"}),
+        )
+        assert tool_refused_message("grep") == as_a_permission
+        assert (await _hook_reason("grep")).startswith(f"[SECURITY] {as_a_permission}")
+        assert "Commands" not in as_a_permission
+
+    @pytest.mark.parametrize("name", [ACTS, CATALOG])
+    @pytest.mark.parametrize("screen_off", [None, "not_offered", "declined"])
+    async def test_a_computer_use_tool_is_not_said_to_be_off_on_the_computer(
+        self, session, name, screen_off
+    ):
+        as_a_permission = _as_a_permission_is_answered(session, name)
+        _in_a_local_pc_turn(
+            session, screen_off=screen_off, also_hidden=frozenset({name})
+        )
+        assert tool_refused_message(name) == as_a_permission
+        reason = await _hook_reason(name)
+        assert reason.startswith(f"[SECURITY] {as_a_permission}")
+        assert "omputer use is off" not in reason
+        assert local_pc_answer(f"tool:{name}", session.session_id) is None
+
+    def test_the_file_tools_are_taken_by_the_names_the_wording_looks_for(self):
+        """The sentences about ``grep`` read a permission on a file tool
+        from the SDK's name for it in the turn's hidden set: a name a
+        permission can hold, which the turn then hides the tool for."""
+        for tool, taken_as in _TAKEN_AS.items():
+            assert taken_as in ALL_TOOL_NAMES
+            hides = _normalize_hidden_tool_names({taken_as}, use_e2b=True)
+            assert tool in hides - {taken_as}, taken_as
 
 
 class TestHiddenTools:

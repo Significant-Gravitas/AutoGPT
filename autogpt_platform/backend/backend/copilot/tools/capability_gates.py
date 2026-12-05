@@ -72,10 +72,11 @@ def tool_refused_message(name: str) -> str:
     it is also told where that work can still be set up: in a chat with the
     user, where the same tool is available.
 
-    A tool the chat's connected computer does not give, or has off, is
-    answered with why and how the user turns it on (``local_pc_refusal``):
-    "not available in this session" sent Otto telling a user to open a chat
-    where desktop access is enabled, which is no such thing (SECRT-3953).
+    A tool the chat's connected computer does not give is answered with why
+    (``local_pc_refusal``): "not available in this session" sent Otto telling
+    a user to open a chat where desktop access is enabled, which is no such
+    thing (SECRT-3953). A tool the turn's own permissions took is not the
+    computer's to explain, whatever is off on the computer as well.
     """
     off_here = local_pc_refusal(name)
     if off_here is not None:
@@ -116,16 +117,19 @@ def off_on_the_computer(name: str) -> str | None:
 
 
 def local_pc_refusal(name: str) -> str | None:
-    """The answer to a call of *name* that this turn's connected computer
-    does not give or has off, or None: outside a Local PC chat, and for any
-    tool that is neither."""
+    """The answer to a call of *name* that this turn refused because its
+    connected computer does not give the tool, or None: outside a Local PC
+    chat, and where something else keeps the tool from the turn.
+
+    Never the answer for ``bash_exec``. The computer leaves it in the tool
+    list with commands on or off, so a turn that refuses it does so for its
+    permissions, and "turn on Commands" would not help. A call to a tool the
+    turn has learns commands are off from ``off_on_the_computer``, which
+    ``BaseTool`` asks once the turn's own gates have passed."""
     access = get_current_local_pc_access()
-    hidden = (
-        None
-        if access is None
-        else tool_refusal(name, access, get_current_hidden_tools())
-    )
-    return hidden or off_on_the_computer(name)
+    if access is None:
+        return None
+    return tool_refusal(name, access, get_current_hidden_tools())
 
 
 def local_pc_answer(

@@ -270,6 +270,55 @@ async def test_a_turn_whose_permissions_took_one_of_the_two_tools_is_not_sent_to
         assert f"`{taken}`" not in answer
 
 
+async def test_a_command_the_turns_permissions_took_is_not_blamed_on_the_computer():
+    """Commands are off on the computer as well, and its switch would not
+    help: the permission still refuses the call. The answer is the one a
+    permission gets in any chat."""
+    pc = computer(commands=False, screen=True)
+
+    turn = await chat(pc, [_THAT_DAY[3]], taken=frozenset({"bash_exec"}))
+    [command] = turn.answers
+
+    assert "bash_exec" not in turn.tools
+    assert "'bash_exec' is not available in this session" in command
+    for phrase in ("Commands are off", "by the clock", "--disable-shell"):
+        assert phrase not in command
+    pc.commands.run.assert_not_awaited()
+
+
+async def test_grep_on_the_owners_computer_is_not_sent_to_commands_that_are_off():
+    """Windows, commands off: `findstr` with `bash_exec` would come back
+    refused, so the answer is what works now."""
+    pc = computer(commands=False, screen=False)
+
+    turn = await chat(pc, [("grep", {"pattern": "invoice"})])
+    [search] = turn.answers
+
+    assert "grep" not in turn.tools
+    assert search.startswith('`grep` did not run. Commands are off on "OFFICE-PC"')
+    assert search.endswith(
+        "Until then, find files with `glob` and read one with `read_file`."
+    )
+    assert "bash_exec" not in search
+    assert {"glob", "read_file"} <= turn.tools
+
+
+async def test_grep_does_not_send_the_model_to_a_file_tool_a_permission_took():
+    """A permission takes `glob` by the SDK's name for it, `Glob`, which is
+    how the turn's hidden set carries it."""
+    pc = computer(commands=True, screen=True)
+
+    turn = await chat(pc, [("grep", {"pattern": "invoice"})], taken=frozenset({"Glob"}))
+    [search] = turn.answers
+
+    assert "glob" not in turn.tools
+    assert {"read_file", "bash_exec"} <= turn.tools
+    assert search == (
+        "`grep` did not run. A Windows computer has no grep. Read a file with "
+        "`read_file` or run `findstr` with `bash_exec`."
+    )
+
+
 async def test_a_call_made_after_the_user_approves_in_the_same_turn_runs():
     """The tools are registered when the turn begins and the approval is read
     when a call is made, so a call that follows the user's yes is let through

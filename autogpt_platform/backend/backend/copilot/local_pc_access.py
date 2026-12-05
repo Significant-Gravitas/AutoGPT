@@ -40,6 +40,9 @@ SCREEN_TOOLS = frozenset({LOCAL_PC_COMPUTER_TOOLS_TOOL, LOCAL_PC_COMPUTER_TOOL})
 # A Local PC chat never has these: they start and drive a cloud box, which is
 # not the computer every other tool in the chat works on.
 CLOUD_DESKTOP_TOOLS = frozenset({"start_desktop", "desktop_browser"})
+# The name a turn's permissions take each of these by: the SDK's own name for
+# the file tool. A turn that hid either name does not have the tool.
+_TAKEN_AS = {"grep": "Grep", "glob": "Glob", "read_file": "Read"}
 
 _NAME_MAX_CHARS = 64
 # The entry in the Windows app's menu, and the flag that turns each off for a
@@ -139,9 +142,10 @@ def off_refusal(
 def tool_refusal(
     name: str, access: LocalPCAccess, hidden: frozenset[str]
 ) -> str | None:
-    """What a call to *name* is answered with when this turn's computer does
-    not give it. None when *name* is not hidden by the computer. *hidden* is
-    everything the turn hid, so the answer names no tool the turn lacks."""
+    """What a call to *name* is answered with when this turn's computer is
+    what keeps it from the turn. None when it is not: see
+    :func:`why_unavailable`. *hidden* is everything the turn hid, so the
+    answer names no tool the turn lacks."""
     why = why_unavailable(name, access, hidden)
     return None if why is None else f"`{name}` did not run. {why}"
 
@@ -149,24 +153,46 @@ def tool_refusal(
 def why_unavailable(
     name: str, access: LocalPCAccess, hidden: frozenset[str]
 ) -> str | None:
-    """Why this turn's computer does not give *name*, or None as
-    :func:`tool_refusal` returns it."""
+    """Why this turn's computer does not give *name*. None for a tool the
+    computer does not hide, and for ``grep`` where the turn's permissions took
+    it as well: nothing the user turns on would then bring it back, so the
+    answer is the one a permission gets."""
     if name not in access.hidden_tools():
         return None
     if name in CLOUD_DESKTOP_TOOLS:
+        # True whatever else took the tool: it names no switch.
         return _no_cloud_desktop(access, hidden)
-    if access.is_windows:
-        no_grep = "A Windows computer has no grep. Find files with `glob`"
-        if "bash_exec" in hidden:
-            # The turn's permissions took the tool that runs `findstr`.
-            return f"{no_grep} and read one with `read_file`."
-        return (
-            f"{no_grep}, read one with `read_file`, or run `findstr` with `bash_exec`."
-        )
-    return (
-        f"{off_sentence('commands', 'not_offered', access)} Until then, find "
-        "files with `glob` and read one with `read_file`."
-    )
+    if _TAKEN_AS["grep"] in hidden:
+        return None
+    # What turning commands on brings back: ``grep`` itself, or on Windows
+    # `findstr` through ``bash_exec``, on a turn that has that tool.
+    runs_commands = "bash_exec" not in hidden
+    if not access.commands and (runs_commands or not access.is_windows):
+        off = off_sentence("commands", "not_offered", access)
+        instead = _instead_of_grep(hidden, findstr=False)
+        return f"{off} Until then, {instead}." if instead else off
+    # Windows from here. `findstr` only where commands are on: sent to
+    # ``bash_exec`` with them off, the model is told they are off.
+    instead = _instead_of_grep(hidden, findstr=access.commands and runs_commands)
+    no_grep = "A Windows computer has no grep."
+    return f"{no_grep} {instead[0].upper()}{instead[1:]}." if instead else no_grep
+
+
+def _instead_of_grep(hidden: frozenset[str], *, findstr: bool) -> str:
+    """What does the work of ``grep`` on a turn that hid *hidden*, naming
+    only tools the turn has. *findstr* says the turn can run that command.
+    The computer always offers files, so only a permission takes the two
+    file tools."""
+    ways: list[str] = []
+    if not {"glob", _TAKEN_AS["glob"]} & hidden:
+        ways.append("find files with `glob`")
+    if not {"read_file", _TAKEN_AS["read_file"]} & hidden:
+        ways.append(f"read {'one' if ways else 'a file'} with `read_file`")
+    if findstr:
+        ways.append("run `findstr` with `bash_exec`")
+    if len(ways) == 3:
+        return f"{ways[0]}, {ways[1]}, or {ways[2]}"
+    return (" or " if findstr else " and ").join(ways)
 
 
 def called_by_name(name: str, tools: frozenset[str]) -> str:

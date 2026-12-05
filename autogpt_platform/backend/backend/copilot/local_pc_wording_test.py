@@ -191,8 +191,10 @@ def _produced_texts() -> list[str]:
             for name in SCREEN_TOOLS
             for reason in ("not_rolled_out", "not_offered", "not_approved", "declined")
         ]
-        # With both computer use tools, and with each a permission can leave.
-        for took in (frozenset(), *(frozenset({name}) for name in SCREEN_TOOLS)):
+        # With every tool, and without each one a permission can take that a
+        # sentence would otherwise name (a file tool by the SDK's name).
+        taken_one_at_a_time = (*SCREEN_TOOLS, "bash_exec", "Glob", "Read")
+        for took in (frozenset(), *(frozenset({name}) for name in taken_one_at_a_time)):
             hidden = access.hidden_tools() | took
             texts += [
                 tool_refusal(name, access, hidden) or ""

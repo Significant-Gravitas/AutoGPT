@@ -248,13 +248,19 @@ class TestRefusals:
             "`bash_exec`."
         )
 
-    def test_grep_without_commands_says_so_and_what_works_meanwhile(self):
-        access = _access(platform="darwin", commands=False)
-        assert _refusal("grep", access) == (
+    @pytest.mark.parametrize("platform", PLATFORMS)
+    def test_grep_without_commands_says_so_and_what_works_meanwhile(self, platform):
+        """On Windows as well. Sent to `findstr` with `bash_exec` there, the
+        model would call a tool that answers that commands are off."""
+        access = _access(platform=platform, commands=False)
+        refusal = _refusal("grep", access)
+        assert refusal == (
             "`grep` did not run. "
             f"{off_sentence('commands', 'not_offered', access)} Until then, "
             "find files with `glob` and read one with `read_file`."
         )
+        assert "bash_exec" not in refusal
+        assert "findstr" not in refusal
 
     @pytest.mark.parametrize("access", EVERY_STATE, ids=repr)
     def test_never_the_phrase_that_sent_the_user_to_another_chat(self, access):
@@ -356,26 +362,121 @@ class TestOnlyToolsTheTurnHas:
             f"no cloud desktop.{how} {STAND_IN}"
         )
 
-    def test_grep_on_windows_without_the_tool_that_runs_commands(self):
-        assert _refusal("grep", _access(), "bash_exec") == (
+    @pytest.mark.parametrize(
+        ("took", "instead"),
+        [
+            (
+                (),
+                " Find files with `glob`, read one with `read_file`, or run "
+                "`findstr` with `bash_exec`.",
+            ),
+            (("bash_exec",), " Find files with `glob` and read one with `read_file`."),
+            (
+                ("Glob",),
+                " Read a file with `read_file` or run `findstr` with `bash_exec`.",
+            ),
+            (("Read",), " Find files with `glob` or run `findstr` with `bash_exec`."),
+            (("Glob", "Read"), " Run `findstr` with `bash_exec`."),
+            (("Glob", "bash_exec"), " Read a file with `read_file`."),
+            (("Read", "bash_exec"), " Find files with `glob`."),
+            (("Glob", "Read", "bash_exec"), ""),
+        ],
+    )
+    def test_grep_on_windows_names_what_does_its_work_on_this_turn(self, took, instead):
+        """A permission takes a file tool by the SDK's name for it."""
+        assert _refusal("grep", _access(), *took) == (
+            f"`grep` did not run. A Windows computer has no grep.{instead}"
+        )
+
+    @pytest.mark.parametrize(
+        ("took", "until_then"),
+        [
+            ((), " Until then, find files with `glob` and read one with `read_file`."),
+            (("Glob",), " Until then, read a file with `read_file`."),
+            (("Read",), " Until then, find files with `glob`."),
+            (("Glob", "Read"), ""),
+        ],
+    )
+    @pytest.mark.parametrize("platform", ["windows", "linux"])
+    def test_grep_without_commands_names_the_file_tools_the_turn_has(
+        self, platform, took, until_then
+    ):
+        access = _access(platform=platform, commands=False)
+        assert _refusal("grep", access, *took) == (
+            "`grep` did not run. "
+            f"{off_sentence('commands', 'not_offered', access)}{until_then}"
+        )
+
+    def test_grep_without_commands_or_bash_exec_names_the_switch_only_if_it_helps(
+        self,
+    ):
+        """Commands are off and the turn's permissions took ``bash_exec``.
+        Off Windows, turning commands on brings ``grep`` back. On Windows it
+        would bring back only `findstr` through the tool the turn lacks, so
+        the switch is not named."""
+        linux = _access(platform="linux", commands=False)
+        assert _refusal("grep", linux, "bash_exec") == (
+            "`grep` did not run. "
+            f"{off_sentence('commands', 'not_offered', linux)} Until then, "
+            "find files with `glob` and read one with `read_file`."
+        )
+        assert _refusal("grep", _access(commands=False), "bash_exec") == (
             "`grep` did not run. A Windows computer has no grep. Find files "
             "with `glob` and read one with `read_file`."
         )
 
     @pytest.mark.parametrize("access", EVERY_STATE, ids=repr)
-    @pytest.mark.parametrize("took", [ACTS, CATALOG, "bash_exec"])
-    def test_no_sentence_names_a_tool_the_turns_permissions_took(self, access, took):
+    def test_grep_the_turns_permissions_took_is_not_the_computers_to_explain(
+        self, access: LocalPCAccess
+    ):
+        """Nothing the user turns on would bring it back, so the answer is
+        the one a permission gets, not "commands are off"."""
+        hidden = access.hidden_tools() | {"Grep"}
+        assert tool_refusal("grep", access, hidden) is None
+        assert why_unavailable("grep", access, hidden) is None
+
+    @pytest.mark.parametrize("access", EVERY_STATE, ids=repr)
+    @pytest.mark.parametrize(
+        ("took", "tool"),
+        [
+            (ACTS, ACTS),
+            (CATALOG, CATALOG),
+            ("bash_exec", "bash_exec"),
+            # The file tools are taken by the SDK's names for them.
+            ("Glob", "glob"),
+            ("Read", "read_file"),
+        ],
+    )
+    def test_no_sentence_names_a_tool_the_turns_permissions_took(
+        self, access, took, tool
+    ):
         hidden = access.hidden_tools() | {took}
-        left = access.screen_tools_with(hidden)
-        said = [
-            # What a call to a tool the computer hides is answered with.
-            *(tool_refusal(name, access, hidden) for name in access.hidden_tools()),
-            search_note(CLOUD_DESKTOP_TOOLS, True, access, hidden),
-            *(called_by_name(name, left) for name in left),
-        ]
-        for sentence in said:
-            assert sentence is not None
-            assert f"`{took}`" not in sentence, sentence
+        for sentence in _said(access, hidden):
+            assert f"`{tool}`" not in sentence, sentence
+
+    @pytest.mark.parametrize(
+        "access", [state for state in EVERY_STATE if not state.commands], ids=repr
+    )
+    def test_no_sentence_sends_the_model_to_commands_that_are_off(self, access):
+        """What the computer offers is the other thing that takes a tool
+        away. The computer use tools are named on or off on purpose: a call
+        to one is how the model learns why it is off and where the switch
+        is. `bash_exec` is only ever a second way to do something."""
+        for sentence in _said(access, access.hidden_tools()):
+            assert "`bash_exec`" not in sentence, sentence
+
+
+def _said(access: LocalPCAccess, hidden: frozenset[str]) -> list[str]:
+    """Every sentence that names a tool to call, on a turn that hid
+    *hidden*: the answer to each tool the computer hides, the note a search
+    opens with, and the answer to an id for a computer use tool."""
+    left = access.screen_tools_with(hidden)
+    refusals = [tool_refusal(name, access, hidden) for name in access.hidden_tools()]
+    return [
+        *(refusal for refusal in refusals if refusal is not None),
+        search_note(CLOUD_DESKTOP_TOOLS, True, access, hidden),
+        *(called_by_name(name, left) for name in left),
+    ]
 
 
 class TestSearchNote:
