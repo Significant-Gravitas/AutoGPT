@@ -82,4 +82,27 @@ describe("RunAgentInputs integer input", () => {
       "9007199254740993",
     );
   });
+
+  it("emits empty string instead of snapping back when clearing a date with a default", () => {
+    const onChange = vi.fn();
+    const dateWithDefaultSchema: BlockIOSubSchema = {
+      type: "string",
+      format: "date",
+      title: "Due date",
+      default: "2026-01-01",
+    };
+
+    render(
+      <RunAgentInputs
+        schema={dateWithDefaultSchema}
+        value="2026-05-05"
+        onChange={onChange}
+      />,
+    );
+
+    const input = document.querySelector('input[type="date"]');
+    expect(input).not.toBeNull();
+    fireEvent.change(input!, { target: { value: "" } });
+    expect(onChange).toHaveBeenCalledWith("");
+  });
 });

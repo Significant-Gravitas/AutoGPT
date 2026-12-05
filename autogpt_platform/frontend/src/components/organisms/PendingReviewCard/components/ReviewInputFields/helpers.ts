@@ -81,11 +81,18 @@ function withoutDefault(schema: Schema): Schema {
 }
 
 /** What a field's edit puts in the payload: a number field sends its text,
- *  and the payload holds the number it reads as, or none once emptied. */
+ *  and the payload holds the number it reads as, or none once emptied;
+ *  a cleared date field drops back to no payload value rather than "". */
 export function payloadValue(schema: BlockIOSubSchema, value: unknown) {
   if (typeof value !== "string") return value;
-  if (resolveDataType(schema).type !== DataType.NUMBER) return value;
-  return parseNumberInput(value);
+  switch (resolveDataType(schema).type) {
+    case DataType.NUMBER:
+      return parseNumberInput(value);
+    case DataType.DATE:
+      return value || undefined;
+    default:
+      return value;
+  }
 }
 
 function isCredentials(key: string, value: unknown, schema?: Schema) {

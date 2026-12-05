@@ -1,6 +1,7 @@
 import type { BlockIOSubSchema } from "@/lib/autogpt-server-api/types";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  emptyRequiredDates,
   emptyRequiredNumbers,
   readFormValues,
   toCalendarDate,
@@ -221,5 +222,59 @@ describe("emptyRequiredNumbers", () => {
     { values: { count: "" }, empty: [] },
   ])("finds $empty empty in $values", ({ values, empty }) => {
     expect(emptyRequiredNumbers(form, values)).toStrictEqual(empty);
+  });
+});
+
+describe("readFormValues for cleared date defaults", () => {
+  const dateForm: ObjectSchema = {
+    type: "object",
+    properties: {
+      due: {
+        type: "string",
+        format: "date",
+        default: "2026-01-01",
+        title: "due",
+      },
+      nullableDue: {
+        anyOf: [{ type: "string", format: "date" }, { type: "null" }],
+        default: "2026-01-01",
+        title: "nullableDue",
+      },
+      optionalDay: {
+        type: "string",
+        format: "date",
+        title: "optionalDay",
+      },
+      requiredDue: {
+        type: "string",
+        format: "date",
+        default: "2026-01-01",
+        title: "requiredDue",
+      },
+    } as Record<string, BlockIOSubSchema>,
+    required: ["requiredDue"],
+  };
+
+  it("restores default, sends null for nullable, and omits optional on empty date", () => {
+    expect(
+      readFormValues(dateForm, {
+        due: "",
+        nullableDue: "",
+        optionalDay: "",
+      }),
+    ).toStrictEqual({
+      due: "2026-01-01",
+      nullableDue: null,
+    });
+  });
+
+  it("reports empty string for required date field as missing", () => {
+    expect(emptyRequiredDates(dateForm, { requiredDue: "" })).toStrictEqual([
+      "requiredDue",
+    ]);
+    expect(
+      emptyRequiredDates(dateForm, { requiredDue: "2026-02-02" }),
+    ).toStrictEqual([]);
+    expect(emptyRequiredDates(dateForm, { due: "" })).toStrictEqual([]);
   });
 });

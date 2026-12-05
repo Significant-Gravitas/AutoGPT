@@ -27,6 +27,7 @@ import {
 } from "react";
 import { getVisibleFields } from "../AgentInputsReadOnly/helpers";
 import {
+  emptyRequiredDates,
   emptyRequiredNumbers,
   missingInputsToast,
   readFormValues,
@@ -364,11 +365,15 @@ export function useAgentRunModal(
       values: Record<string, any>,
     ) => {
       const required = (schema?.required as string[]) || [];
-      // A number's text that reads as no number, such as 1e309, is missing
-      // too: it would be sent as the field's default, or not at all.
+      // A number's text that reads as no number (such as 1e309) or an emptied
+      // date input with a schema default cannot be sent as a real value.
       const noNumber = emptyRequiredNumbers(schema, values);
+      const noDate = emptyRequiredDates(schema, values);
       return required.filter(
-        (field) => !isFilled(values[field]) || noNumber.includes(field),
+        (field) =>
+          !isFilled(values[field]) ||
+          noNumber.includes(field) ||
+          noDate.includes(field),
       );
     };
 
