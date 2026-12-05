@@ -49,7 +49,9 @@ export function approvalKey(reviewId: string, toolCallId: string) {
 }
 
 /** Whether a task card shows this approval, so the chat's queue leaves it
- *  out. Review ids repeat across parks; the call id tells them apart. */
+ *  out. Review ids repeat across parks; the call id tells them apart. A card
+ *  that names no call (an MCP tool's) is the one waiting under its review
+ *  id, whichever proposal's call the task's link holds it by. */
 export function isOnTaskCard(
   onCards: ReadonlySet<string> | undefined,
   review: PendingHumanReviewModel,
@@ -60,6 +62,10 @@ export function isOnTaskCard(
     payload && typeof payload.tool_call_id === "string"
       ? payload.tool_call_id
       : "";
+  if (!callId) {
+    const prefix = approvalKey(review.node_exec_id, "");
+    return [...onCards].some((key) => key.startsWith(prefix));
+  }
   return (
     onCards.has(approvalKey(review.node_exec_id, callId)) ||
     onCards.has(approvalKey(review.node_exec_id, ""))

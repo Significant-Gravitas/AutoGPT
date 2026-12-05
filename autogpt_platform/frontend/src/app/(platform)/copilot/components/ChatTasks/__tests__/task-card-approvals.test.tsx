@@ -120,6 +120,25 @@ describe("approvals the task waits on", () => {
     ).toBeDefined();
   });
 
+  test("an MCP tool's card, which names no call, sits in the card too", async () => {
+    const launch = folder("mcp", "Launch");
+    const noCall = {
+      ...launch,
+      payload: { ...(launch.payload as object), tool_call_id: "" },
+    };
+    serveChat({
+      reviews: [noCall, folder("other", "Invoices")],
+      tasks: chatTasks([waitingOn(noCall.node_exec_id)]),
+    });
+    renderChat(ROWS);
+    const card = await findCard();
+    const ask = await within(card).findByRole("region", { name: CARD_QUEUE });
+    expect(within(ask).getByText("Launch")).toBeDefined();
+    const queue = await waitFor(() => chatQueue() as HTMLElement);
+    expect(within(queue).getByText("Invoices")).toBeDefined();
+    expect(within(queue).queryByText("Launch")).toBeNull();
+  });
+
   test("answering on the card sends it, follows the turn and reads the task again", async () => {
     serveChat({
       reviews: [QUOTES],
