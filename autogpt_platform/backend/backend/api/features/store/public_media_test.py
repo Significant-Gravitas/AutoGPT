@@ -5,7 +5,7 @@ import pytest
 
 from backend.util.settings import Settings
 
-from . import public_media
+from . import local_media, public_media
 
 OWNER = "owner-1"
 OWN_IMAGE = "users/owner-1/images/shot.png"
@@ -40,6 +40,47 @@ def mock_storage_client(mocker):
 def public_bucket(mock_settings):
     mock_settings.config.public_site_media_bucket = "public-bucket"
     return mock_settings
+
+
+@pytest.mark.parametrize(
+    ("legacy", "private", "public", "enabled"),
+    [
+        (
+            "",
+            "",
+            "",
+            True,
+        ),  # nothing configured: media is on disk, which has both areas
+        ("one-bucket", "", "", False),  # legacy single bucket: no second destination
+        ("", "a-private", "a-public", True),  # split buckets, as Dev and prod run
+        (
+            "",
+            "a-private",
+            "",
+            False,
+        ),  # a private bucket with no public one to publish into
+        (
+            "",
+            "",
+            "a-public",
+            True,
+        ),  # media on disk, published into the public directory
+    ],
+)
+def test_publishing_enabled_over_every_reachable_bucket_configuration(
+    monkeypatch, legacy, private, public, enabled
+):
+    """`validate_cloud_storage_bucket_separation` refuses a partial split only on a
+    cloud deployment, so a self-hosted install reaches all five."""
+    settings = Settings()
+    monkeypatch.setattr(settings.config, "media_gcs_bucket_name", legacy)
+    monkeypatch.setattr(settings.config, "private_user_data_bucket", private)
+    monkeypatch.setattr(settings.config, "public_site_media_bucket", public)
+    monkeypatch.setattr(
+        "backend.api.features.store.public_media.Settings", lambda: settings
+    )
+
+    assert public_media.publishing_enabled() is enabled
 
 
 async def test_publish_urls_is_a_noop_when_unset(mock_settings, mock_storage_client):
@@ -177,3 +218,47 @@ async def test_publish_urls_falls_back_to_the_legacy_bucket_as_public(
     mock_storage_client.copy.assert_awaited_once_with(
         "private-bucket", OWN_IMAGE, "test-bucket", new_name=OWN_IMAGE
     )
+
+
+@pytest.fixture
+def local_storage(mock_settings, monkeypatch, tmp_path):
+    monkeypatch.setattr(mock_settings.config, "media_gcs_bucket_name", "")
+    monkeypatch.setattr(
+        mock_settings.config, "workspace_storage_dir", str(tmp_path / "workspaces")
+    )
+    monkeypatch.setattr(mock_settings.config, "platform_base_url", "")
+    monkeypatch.setattr(
+        "backend.api.features.store.local_media.Settings", lambda: mock_settings
+    )
+    return mock_settings
+
+
+async def test_publish_urls_copies_local_media_into_the_public_directory(
+    local_storage,
+):
+    await local_media.store_media(OWNER, "images", "shot.png", b"art", private=True)
+    url = f"/api/store/submissions/media/{OWNER}/images/shot.png"
+
+    result = await public_media.publish_urls([url, None, url], [OWNER])
+
+    assert result == {url: f"/api/store/media/{OWNER}/images/shot.png"}
+    assert local_media.get_media_path(OWNER, "images", "shot.png").read_bytes() == (
+        b"art"
+    )
+
+
+async def test_publish_urls_skips_local_media_of_another_owner(local_storage):
+    await local_media.store_media(
+        "someone-else", "images", "shot.png", b"art", private=True
+    )
+    url = "/api/store/submissions/media/someone-else/images/shot.png"
+
+    assert await public_media.publish_urls([url], [OWNER]) == {}
+    assert not local_media.get_media_path("someone-else", "images", "shot.png").exists()
+
+
+async def test_publish_urls_skips_local_media_that_is_not_there(local_storage):
+    url = f"/api/store/submissions/media/{OWNER}/images/missing.png"
+
+    assert await public_media.publish_urls([url], [OWNER]) == {}
+    assert not local_media.get_media_path(OWNER, "images", "missing.png").exists()

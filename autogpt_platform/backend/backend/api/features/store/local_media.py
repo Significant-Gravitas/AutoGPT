@@ -26,22 +26,36 @@ _SAFE_PATH_COMPONENT = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 async def store_media(
-    user_id: str, media_type: str, filename: str, content: bytes
-) -> str:
-    """Publish fully validated media atomically so readers never see partial writes."""
-    await asyncio.to_thread(_write_media, user_id, media_type, filename, content)
-    return media_url(user_id, media_type, filename)
+    user_id: str,
+    media_type: str,
+    filename: str,
+    content: bytes,
+    *,
+    private: bool = False,
+) -> None:
+    """Write fully validated media atomically so readers never see partial writes."""
+    await asyncio.to_thread(
+        _write_media, user_id, media_type, filename, content, private
+    )
 
 
-async def check_media_exists(user_id: str, filename: str) -> str | None:
-    """Find named uploads using the same extension normalization as storage."""
-    return await asyncio.to_thread(_check_media_exists, user_id, filename)
+async def publish_media(user_id: str, media_type: str, filename: str) -> None:
+    """Copy private media into the area the public media route serves."""
+    await asyncio.to_thread(_copy_to_public_area, user_id, media_type, filename)
+
+
+async def find_private_media(user_id: str, filename: str) -> tuple[str, str] | None:
+    """The media type and stored name of a private upload under this name,
+    normalizing the extension the way storage does."""
+    return await asyncio.to_thread(_find_private_media, user_id, filename)
 
 
 async def media_metadata(
-    user_id: str, media_type: str, filename: str
+    user_id: str, media_type: str, filename: str, *, private: bool = False
 ) -> dict[str, str]:
-    return await asyncio.to_thread(_media_metadata, user_id, media_type, filename)
+    return await asyncio.to_thread(
+        _media_metadata, user_id, media_type, filename, private
+    )
 
 
 async def stream_media(
@@ -49,8 +63,10 @@ async def stream_media(
     media_type: str,
     filename: str,
     byte_range: tuple[int, int] | None = None,
+    *,
+    private: bool = False,
 ) -> AsyncIterator[bytes]:
-    path = get_media_path(user_id, media_type, filename)
+    path = get_media_path(user_id, media_type, filename, private=private)
     if not path.is_file():
         raise FileNotFoundError("Media not found")
 
@@ -73,12 +89,14 @@ async def stream_media(
         await asyncio.to_thread(file.close)
 
 
-def get_media_path(user_id: str, media_type: str, filename: str) -> Path:
-    """Resolve a file inside the media root, rejecting traversal and escaping symlinks."""
+def get_media_path(
+    user_id: str, media_type: str, filename: str, *, private: bool = False
+) -> Path:
+    """Resolve a file inside its media root, rejecting traversal and escaping symlinks."""
     if media_type not in MEDIA_TYPES:
         raise ValueError("Invalid media type")
 
-    base_dir = os.path.realpath(media_root())
+    base_dir = os.path.realpath(private_media_root() if private else media_root())
     candidate = os.path.realpath(
         os.path.join(
             base_dir,
@@ -114,6 +132,12 @@ def media_root() -> Path:
     return get_data_path() / "store-media"
 
 
+def private_media_root() -> Path:
+    """Inside the media volume, so every service sees it, and out of the public
+    route's reach, which only names `users/{id}/{type}/{file}` under the root."""
+    return media_root() / "private"
+
+
 def media_url(user_id: str, media_type: str, filename: str) -> str:
     """Return a public backend URL or a same-origin path for local installations."""
     path = (
@@ -129,7 +153,14 @@ def validate_path_component(value: str) -> str:
     return value
 
 
-def _check_media_exists(user_id: str, filename: str) -> str | None:
+def _copy_to_public_area(user_id: str, media_type: str, filename: str) -> None:
+    source = get_media_path(user_id, media_type, filename, private=True)
+    if not source.is_file():
+        raise FileNotFoundError("Private media not found")
+    _write_media(user_id, media_type, filename, source.read_bytes(), False)
+
+
+def _find_private_media(user_id: str, filename: str) -> tuple[str, str] | None:
     try:
         validate_path_component(user_id)
         validate_path_component(filename)
@@ -138,23 +169,28 @@ def _check_media_exists(user_id: str, filename: str) -> str | None:
             return None
         canonical_filename = stored_filename(filename, content_type, True)
         for media_type in ("images", "videos"):
-            if get_media_path(user_id, media_type, canonical_filename).is_file():
-                return media_url(user_id, media_type, canonical_filename)
+            path = get_media_path(user_id, media_type, canonical_filename, private=True)
+            if path.is_file():
+                return media_type, canonical_filename
     except ValueError:
         return None
     return None
 
 
-def _media_metadata(user_id: str, media_type: str, filename: str) -> dict[str, str]:
-    path = get_media_path(user_id, media_type, filename)
+def _media_metadata(
+    user_id: str, media_type: str, filename: str, private: bool
+) -> dict[str, str]:
+    path = get_media_path(user_id, media_type, filename, private=private)
     try:
         return {"size": str(path.stat().st_size)}
     except FileNotFoundError as error:
         raise FileNotFoundError("Media not found") from error
 
 
-def _write_media(user_id: str, media_type: str, filename: str, content: bytes) -> None:
-    file_path = get_media_path(user_id, media_type, filename)
+def _write_media(
+    user_id: str, media_type: str, filename: str, content: bytes, private: bool
+) -> None:
+    file_path = get_media_path(user_id, media_type, filename, private=private)
     file_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = tempfile.NamedTemporaryFile(dir=file_path.parent, delete=False)
     temporary_path = Path(temporary.name)
