@@ -590,9 +590,14 @@ email the limit drops is not sent later, and its tasks stay on Home.
   not set, it returns without a query. Otherwise it hands each due account
   to the notification work queue (`PassWorkKind.TASK_UPDATE`).
 - **What a task holds.** A task that needs the person holds a set of items:
-  - each approval card linked to it that still waits, known by its link (a
-    review id can come back for another call, a link cannot), read as Home
-    reads it: the link waits and its review is `WAITING` for the same call;
+  - each approval card linked to it that still waits, known by its review
+    row (a review id comes back for each new park, its row is new each
+    time), read as Home reads it: a link waits and its review is `WAITING`
+    for the same call. A card that names no call (an MCP tool's) is
+    returned again while it waits each time the same call is proposed, and
+    each proposal is linked on its own: it is still one item, one action
+    for level 1 and one part of one card on Home
+    (`expert_task_links.card_links`);
   - the chat's open question, whether or not a card comes before it in the
     waiting line, known by its words (case and spacing aside) and the time
     of the person's last own message in the chat before it was asked. A

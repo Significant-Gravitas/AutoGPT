@@ -37,7 +37,7 @@ from backend.copilot.tasks.start import ChatRead
 from backend.copilot.turn_pause import pause_of
 from backend.data.db_accessors import expert_tasks_db, experts_db
 from backend.data.expert_task_asks import TaskAsks
-from backend.data.expert_task_links import holds_call, waits_on_card
+from backend.data.expert_task_links import card_links, holds_call
 from backend.data.expert_task_models import (
     ExpertTask,
     ExpertTaskFile,
@@ -128,11 +128,7 @@ async def gather_facts(
         paused=paused and holds_chat_facts,
         archived=read.session.archived_at is not None,
         question_open=read.question_open and holds_chat_facts,
-        waiting_approvals=sum(
-            link.ref_id in waiting_cards
-            and waits_on_card(link, waiting_cards[link.ref_id])
-            for link in links
-        ),
+        waiting_approvals=len(card_links(links, waiting_cards)),
         scheduled=await still_scheduled(task.user_id, task.expert_id, links),
         status=task.status,
         steps=task.steps,

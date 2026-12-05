@@ -22,7 +22,7 @@ from backend.data.expert_task_models import ExpertTask
 
 from . import card_copy
 from .models import ApprovalPart, HomeCardKind, HomeTaskCard, TaskView
-from .views import ViewInputs, link_text, waiting_review
+from .views import ViewInputs, link_text, waiting_links
 
 S = ExpertTaskStatus
 
@@ -80,12 +80,8 @@ def _approval_cards(
 ) -> list[HomeTaskCard]:
     groups: defaultdict[str, list[ApprovalPart]] = defaultdict(list)
     asks: dict[str, str] = {}
-    for link in inputs.links.get(task.id, []):
-        review = (
-            waiting_review(link, inputs.reviews) if link.kind == "approval" else None
-        )
-        if review is None:
-            continue
+    for link in waiting_links(inputs.links.get(task.id, []), inputs.reviews):
+        review = inputs.reviews[link.ref_id]
         key = approval_group_key(task.id, link)
         headline = card_copy.review_headline(review)
         asks.setdefault(key, headline.ask)

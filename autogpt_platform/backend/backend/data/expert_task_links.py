@@ -6,6 +6,7 @@ by ``(kind, ref_id, tool_call_id)`` so each thing belongs to one task. Every
 function takes the owner's user id and matches on it through the task.
 """
 
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -42,6 +43,25 @@ def waits_on_card(link: ExpertTaskLink, payload: Any) -> bool:
         return False
     call_id = payload.get("tool_call_id") if isinstance(payload, dict) else None
     return holds_call(link, link.ref_id, call_id if isinstance(call_id, str) else "")
+
+
+def card_links(
+    links: Iterable[ExpertTaskLink], payloads: Mapping[str, Any]
+) -> list[ExpertTaskLink]:
+    """The links of *links* that wait on a card, one per card, oldest first:
+    *payloads* holds the payload of each WAITING card by review id. A card
+    that names no call (an MCP tool's) is held by every link of its review
+    id: the same call proposed again while it waits returns the same card,
+    and each proposal is linked on its own. It is one card all the same, so
+    it counts once, by its first link. Home, the email and level 1 all count
+    cards this way."""
+    held: dict[str, ExpertTaskLink] = {}
+    for link in links:
+        if link.ref_id in held or link.ref_id not in payloads:
+            continue
+        if waits_on_card(link, payloads[link.ref_id]):
+            held[link.ref_id] = link
+    return list(held.values())
 
 
 async def link_task(task_id: str, user_id: str, link: ExpertTaskLinkDraft) -> bool:

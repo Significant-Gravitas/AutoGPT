@@ -5,6 +5,7 @@ or one the small model did not word) reads with the plain ones the keeper
 writes (``copilot/tasks/words.py``). Pure: every input is read beforehand,
 in bulk."""
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from prisma.enums import ExpertTaskStatus
@@ -12,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.tasks.words import fallback_result, fallback_standing
-from backend.data.expert_task_links import waits_on_card
+from backend.data.expert_task_links import card_links
 from backend.data.expert_task_models import (
     OPEN_STATUSES,
     ExpertTask,
@@ -44,6 +45,7 @@ class ViewInputs(BaseModel):
 
 def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
     links = inputs.links.get(task.id, [])
+    waiting = {link.id for link in waiting_links(links, inputs.reviews)}
     return TaskView(
         id=task.id,
         title=task.title,
@@ -63,9 +65,7 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
         result=shown_result(task),
         next_step=task.next_step,
         approvals=[
-            _approval_view(link, inputs.reviews)
-            for link in links
-            if link.kind == "approval"
+            _approval_view(link, waiting) for link in links if link.kind == "approval"
         ],
         skipped=is_skipped(task),
         seen=task.seen_at is not None,
@@ -144,15 +144,14 @@ def expert_of(
     return experts.get(expert_id) or TaskExpert(id=expert_id, name="", role="")
 
 
-def waiting_review(
-    link: ExpertTaskLink, reviews: dict[str, PendingHumanReviewModel]
-) -> PendingHumanReviewModel | None:
-    """The waiting card this approval link is for. Review ids repeat across
-    parks, so a card parked by another call is not this link's."""
-    review = reviews.get(link.ref_id)
-    if review is None or not waits_on_card(link, review.payload):
-        return None
-    return review
+def waiting_links(
+    links: Sequence[ExpertTaskLink], reviews: dict[str, PendingHumanReviewModel]
+) -> list[ExpertTaskLink]:
+    """The approval links that wait on a card still waiting, one per card
+    (``card_links``): review ids repeat across parks, so a card parked by
+    another call is not a link's, and a card that names no call is held by
+    each identical proposal's link but shows once."""
+    return card_links(links, {ref: review.payload for ref, review in reviews.items()})
 
 
 def link_text(link: ExpertTaskLink, key: str) -> str:
@@ -160,14 +159,12 @@ def link_text(link: ExpertTaskLink, key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _approval_view(
-    link: ExpertTaskLink, reviews: dict[str, PendingHumanReviewModel]
-) -> ApprovalLinkView:
+def _approval_view(link: ExpertTaskLink, waiting: set[str]) -> ApprovalLinkView:
     return ApprovalLinkView(
         review_id=link.ref_id,
         tool_call_id=link.tool_call_id,
         tool=link_text(link, "tool"),
         headline=link_text(link, "headline"),
         state=link.state,
-        waiting=waiting_review(link, reviews) is not None,
+        waiting=link.id in waiting,
     )

@@ -3,10 +3,14 @@
 A task that needs the person holds a set of items, each with a key and the
 time it first appeared:
 
-- ``card:<link id>``, one per approval card linked to the task that still
-  waits, as Home reads it: the link waits, and its review is WAITING for the
-  same call (review ids repeat across parks; link ids do not). It appeared
-  when it was linked.
+- ``card:<review id>@<parked at>``, one per approval card linked to the task
+  that still waits, as Home reads it: a link waits, and its review is
+  WAITING for the same call. A card is its review row: review ids repeat
+  across parks, a new park writes a new row, and a card that names no call
+  (an MCP tool's) is held by a link for each time the same call was
+  proposed while it waited (``expert_task_links.card_links``), so it is one
+  item however many links hold it. It appeared when it was first linked
+  after it was parked.
 - the item its latest ``needs_you`` entry names, when that entry is a
   question or an ask in words (a sign-in, a pause, a result it cannot
   confirm). Level 1 names it (``expert_task_asks``): a question by its words,
@@ -71,7 +75,10 @@ FROM {_S}"ExpertTask" t JOIN {_S}"ChatSession" s ON s.id = t."sessionId"
 WHERE t.id = $1 AND t."userId" = $2"""
 
 _ITEMS = f"""
-SELECT 'card:' || l.id AS key, 'card' AS kind, l."createdAt" AS at
+SELECT 'card:' || r."nodeExecId" || '@' || r."createdAt"::text AS key,
+  'card' AS kind,
+  coalesce(min(l."createdAt") FILTER (WHERE l."createdAt" >= r."createdAt"),
+    min(l."createdAt")) AS at
 FROM {_S}"ExpertTaskLink" l
 JOIN {_S}"PendingHumanReview" r
   ON r."nodeExecId" = l."refId" AND r."userId" = t."userId"
@@ -79,6 +86,7 @@ WHERE t.status = 'NEEDS_YOU' AND l."taskId" = t.id AND l.kind = 'approval'
   AND coalesce(l.state, 'waiting') = 'waiting' AND r.status = 'WAITING'
   AND (l."toolCallId" = ''
     OR coalesce(r.payload->>'tool_call_id', '') IN ('', l."toolCallId"))
+GROUP BY r."nodeExecId", r."createdAt"
 UNION ALL
 SELECT asked.item, asked.ask, (
     SELECT min(e."createdAt") FROM {_S}"ExpertTaskEvent" e
