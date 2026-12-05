@@ -63,3 +63,45 @@ it("offers a new verification link when a trial needs a proven address", async (
     name: /Resend verification email \(\d+s\)/,
   });
 });
+
+it.each([
+  { what: "a rate-limited resend", answer: () => rejection(429) },
+  { what: "a refused resend", answer: () => rejection(500) },
+  { what: "a resend the network drops", answer: () => HttpResponse.error() },
+])("$what leaves the button ready for another try", async ({ answer }) => {
+  const asked = vi.fn();
+  server.use(
+    getGetTrialsGetTrialStatusMockHandler200(
+      trialResponse({ eligible: true, active: false, status: null }),
+    ),
+    http.post("*/api/credits/trial", () =>
+      HttpResponse.json(REFUSAL, { status: 428 }),
+    ),
+    http.post("*/api/auth/send-verification-email", () => {
+      asked();
+      return answer();
+    }),
+  );
+
+  render(<TrialCard />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /start 7-day trial/i }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Resend verification email" }),
+  );
+
+  await waitFor(() => expect(asked).toHaveBeenCalled());
+  // No cooldown: nothing was sent, so the next attempt waits on nothing. The
+  // name would read "Resend verification email (60s)" and this would throw.
+  await waitFor(() => {
+    const button = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Resend verification email",
+    });
+    expect(button.disabled).toBe(false);
+  });
+});
+
+function rejection(status: number) {
+  return HttpResponse.json({ message: "no" }, { status });
+}
