@@ -34181,6 +34181,12 @@
             "title": "Verified",
             "description": "client_host is one the instance lists as verified",
             "default": false
+          },
+          "local_pc": {
+            "type": "boolean",
+            "title": "Local Pc",
+            "description": "The application is this instance's own app for connecting a computer as a Local PC, which signs in from that computer",
+            "default": false
           }
         },
         "type": "object",

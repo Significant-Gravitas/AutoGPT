@@ -24,9 +24,13 @@ from pydantic import BaseModel, Field
 from backend.copilot.config import ChatConfig
 from backend.data.auth.oauth import is_registered_redirect_uri
 
-APP_NAME = "AutoGPT Local Executor"
+# What a person is shown for the app: in the list of apps that can use their
+# account, and wherever the app is named to them. The product's words, not
+# the code's.
+APP_NAME = "AutoGPT Local PC Connection"
 APP_DESCRIPTION = (
-    "The Local PC companion (autogpt-shim), which links a computer to AutoGPT."
+    "AutoGPT on a computer you connect, so Otto can work in the folders you "
+    "choose there."
 )
 # `autogpt-shim auth` listens on the first free port of these.
 CALLBACK_PORTS = range(41899, 41911)
@@ -55,6 +59,13 @@ class RegistrationCheck(BaseModel):
         default_factory=list,
         description="What differs from the definition without stopping sign-in.",
     )
+
+
+def is_local_pc_app(client_id: str) -> bool:
+    """Whether `client_id` is this deployment's own app for connecting a
+    computer. The consent page asks about the computer for it, where any
+    other app gets the page that names the app and lists what it asks for."""
+    return client_id == ChatConfig().local_pc_executor_oauth_client_id
 
 
 async def ensure_local_executor_oauth_app(
@@ -148,6 +159,11 @@ def compare_registration(
         check.notes.append(
             "it may also request "
             f"{', '.join(extra_scopes)}, which the executor never asks for"
+        )
+    # A row keeps the name it was registered with, and people are shown it.
+    if app.name != APP_NAME:
+        check.notes.append(
+            f'it is named "{app.name}", and the app is now called "{APP_NAME}"'
         )
     # The executor only ever listens on the computer it runs on, so a callback
     # anywhere else hands a sign-in for this client to another machine.
