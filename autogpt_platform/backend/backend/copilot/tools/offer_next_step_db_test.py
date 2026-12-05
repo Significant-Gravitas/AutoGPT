@@ -60,9 +60,33 @@ async def test_the_step_is_stored_on_the_chats_open_task(user_id):
     assert isinstance(result, NextStepOfferedResponse)
     stored = await expert_tasks.get_expert_task(task.id, user_id)
     assert stored is not None and stored.next_step is not None
-    assert stored.next_step.model_dump() == STEP | {"state": "offered"}
+    assert stored.next_step.model_dump() == STEP | {
+        "button": "Yes, every Monday at 9:00",
+        "state": "offered",
+    }
     events = await expert_tasks.list_task_events(task.id, user_id)
     assert "next_step_offered" in [event.kind for event in events]
+
+
+@pytest.mark.parametrize(
+    "cron, button",
+    [("0 9 * * 1", "Yes, every Monday at 9:00"), (None, "Yes, just this once")],
+)
+async def test_a_repeat_s_button_says_when_it_repeats_whatever_the_model_wrote(
+    user_id, cron, button
+):
+    """A click on the button sets up what it says: a repeat's words come from
+    its cron, not from the model, which may have read a page nobody saw."""
+    chat_id = await new_chat(user_id)
+    task = await expert_tasks.create_expert_task(task_draft(user_id, chat_id))
+
+    result = await _offer(user_id, chat_id, button="Yes, just this once", cron=cron)
+
+    assert isinstance(result, NextStepOfferedResponse) and result.button == button
+    assert f'"{button}"' in result.message
+    stored = await expert_tasks.get_expert_task(task.id, user_id)
+    assert stored is not None and stored.next_step is not None
+    assert stored.next_step.button == button
 
 
 async def _finished(user_id: str, chat_id: str, ago: timedelta) -> str:

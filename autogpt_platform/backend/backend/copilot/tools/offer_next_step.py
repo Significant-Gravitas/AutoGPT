@@ -1,13 +1,15 @@
 """Offer the one next step when a task finishes.
 
 The step is stored on the chat's task, which shows it as a card under the
-reply with a button that says what will happen ("Yes, every Monday"). It is a
-card, so the reply itself still ends without an offer. Only while tasks are on
-for the user; the engines declare this tool only then. Never on a turn nobody
-watches (a schedule fired it, or an automation opened the chat): such a turn
-reads pages nobody sees it read, and a step it worded would become standing
-work at one click. Routine turns are denied it outright
-(``permissions.ROUTINE_SELF_ESCALATION_TOOLS``).
+reply with a button that says what will happen ("Yes, every Monday at
+9:00"). A repeat's button is the server's words for its cron
+(``tasks.cadence``), whatever the model wrote, so a click never sets up a
+repeat the button did not name. It is a card, so the reply itself still ends
+without an offer. Only while tasks are on for the user; the engines declare
+this tool only then. Never on a turn nobody watches (a schedule fired it, or
+an automation opened the chat): such a turn reads pages nobody sees it read,
+and a step it worded would become standing work at one click. Routine turns
+are denied it outright (``permissions.ROUTINE_SELF_ESCALATION_TOOLS``).
 """
 
 import logging
@@ -18,6 +20,7 @@ from prisma.enums import ExpertTaskStatus
 
 from backend.copilot.context import is_unattended_turn
 from backend.copilot.model import ChatSession
+from backend.copilot.tasks.cadence import repeat_button
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import (
@@ -123,15 +126,26 @@ class OfferNextStepTool(BaseTool):
                 session_id=session_id,
             )
         return NextStepOfferedResponse(
-            message=(
-                "Offered. The card shows under your reply; don't repeat the offer "
-                "in text."
-            ),
+            message=_offered(step),
             task_id=task.id,
             button=step.button,
             cron=step.cron,
             session_id=session_id,
         )
+
+
+def _offered(step: ExpertTaskNextStep) -> str:
+    """The ack: the button as stored (a repeat's is the server's words) and
+    what a yes does."""
+    after = (
+        "A yes sets up the repeat."
+        if step.cron
+        else "A yes comes back as the button's words."
+    )
+    return (
+        f'Offered: "{step.button}". The card shows under your reply; don\'t '
+        f"repeat the offer in text. {after}"
+    )
 
 
 def _next_step(args: dict[str, Any]) -> tuple[ExpertTaskNextStep | None, str]:
@@ -152,7 +166,7 @@ def _next_step(args: dict[str, Any]) -> tuple[ExpertTaskNextStep | None, str]:
     return (
         ExpertTaskNextStep(
             ask=fields["ask"],
-            button=fields["button"],
+            button=repeat_button(cron) if cron else fields["button"],
             title=fields["title"],
             prompt=fields["prompt"],
             cron=cron,

@@ -2,14 +2,18 @@
 
 Yes with a cadence sets it up as a repeat: a routine for the same Expert,
 switched on and pinned to this chat, granted no connected account and run
-under the chat's filter, and a new scheduled task tied to it. Yes
-without one starts the step now: the step's prompt goes to the same chat as
-the customer's message (a normal chat turn) and a new starter task records
-it. No records the answer. The answer is claimed once on the task (a
-versioned write), so a double click starts one thing. When starting it fails
-before anything runs, the claim is given back and the step is offered again;
-once the routine is on or the message is on its way, the yes took effect and
-the claim stays, even if saving the new task fails.
+under the chat's filter, and a new scheduled task tied to it; its button
+named the cadence in the server's words (``tasks.cadence``). Yes without
+one starts the step now: the words of the button the customer clicked go to
+the same chat as their message (a normal chat turn), and a new starter task
+records it. The step's prompt is the model's own words, which the card never
+showed, so it never goes out as the customer's message; the Expert reads
+its own offer earlier in the chat. No records the answer. The answer is
+claimed once on the task (a versioned write), so a double click starts one
+thing. When starting it fails before anything runs, the claim is given back
+and the step is offered again; once the routine is on or the message is on
+its way, the yes took effect and the claim stays, even if saving the new
+task fails.
 """
 
 import logging
@@ -193,7 +197,7 @@ async def _start_now(
         send_to_chat(
             user_id=user_id,
             session_id=task.session_id,
-            message=step.prompt,
+            message=step.button,
             message_id=message_id,
             ctx=ctx,
         ),

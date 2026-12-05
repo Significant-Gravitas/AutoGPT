@@ -487,15 +487,23 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   The model worded the step, so the routine is granted none of the person's
   connected accounts until they grant it (its own setting), and its turns run
   under the chat's own filter (a builder chat's blocked tools stay blocked),
-  as a routine `schedule_routine` sets up runs under its turn's.
-  Yes without one: the step's prompt is sent to the same chat the way the chat
-  API sends a message (same admission; a running turn takes it as the next
-  message; at the running cap it waits in the turn queue) and a new STARTER
-  task records it. The answer is claimed once on the task, so a double click
-  starts one thing; when starting it fails the step is offered again.
+  as a routine `schedule_routine` sets up runs under its turn's. Its button
+  is the server's words for the cron (`tasks/cadence.py`: "Yes, every
+  weekday at 9:00", or "Yes, repeat on a schedule" for a shape they cannot
+  name), whatever the model wrote, so a click never sets up a repeat the
+  button did not name.
+  Yes without one: the words of the button the person clicked are sent to
+  the same chat the way the chat API sends a message (same admission; a
+  running turn takes it as the next message; at the running cap it waits in
+  the turn queue) and a new STARTER task records it. The step's prompt is
+  the model's own words, which the card does not show, so it never goes out
+  as the person's message; the expert reads its own offer earlier in the
+  chat, as when someone answers "yes" to an offer in text. The answer is
+  claimed once on the task, so a double click starts one thing; when
+  starting it fails the step is offered again.
 - **Not yet.** `receipt` stays null until the trial receipt lands. The card
-  for a next step shows its ask and button but not yet the prompt that will
-  run (`next_step.prompt`, which the task view carries).
+  for a next step shows its ask and button; the prompt behind a repeat
+  (`next_step.prompt`, which the task view carries) is not shown yet.
 
 ## Otto's email
 

@@ -29,12 +29,17 @@ async def _task(user_id: str, chat: str, status=ExpertTaskStatus.WORKING, **fiel
     return await new_task(task_draft(user_id, chat, **fields), status)
 
 
-async def _offer(user_id: str, task_id: str, cron: str | None = None) -> None:
+async def _offer(
+    user_id: str,
+    task_id: str,
+    cron: str | None = None,
+    button: str = "Yes, every weekday",
+) -> None:
     task = await expert_tasks.get_expert_task(task_id, user_id)
     assert task is not None
     step = ExpertTaskNextStep(
         ask="Want this every weekday?",
-        button="Yes, every weekday",
+        button=button,
         title="Morning digest",
         prompt="Send me the digest",
         cron=cron,
@@ -55,7 +60,7 @@ async def test_yes_without_a_cadence_sends_the_step_once(
     expert = await new_expert(user_id)
     chat = await new_chat(user_id, expert)
     task_id = await _task(user_id, chat, ExpertTaskStatus.DONE, expert_id=expert)
-    await _offer(user_id, task_id)
+    await _offer(user_id, task_id, button="Yes, send it now")
     send = mocker.patch.object(next_step, "send_to_chat", new=AsyncMock())
 
     async with client_for(user_id) as client:
@@ -75,7 +80,9 @@ async def test_yes_without_a_cadence_sends_the_step_once(
     assert started["session_id"] == chat and started["expert"]["id"] == expert
     assert started["start_message_id"] == send.await_args.kwargs["message_id"]
     assert send.await_count == 1
-    assert send.await_args.kwargs["message"] == "Send me the digest"
+    # The person's message is the button they clicked, never the prompt the
+    # model wrote behind it, which they did not see.
+    assert send.await_args.kwargs["message"] == "Yes, send it now"
     assert second.json()["next_task"]["id"] == started["id"]
 
 
