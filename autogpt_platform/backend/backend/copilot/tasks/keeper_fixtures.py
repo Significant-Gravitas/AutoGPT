@@ -20,7 +20,7 @@ from backend.copilot.tasks.chat_rows_fixtures import (
     user_row,
 )
 from backend.copilot.tasks.facts import RowFacts, TaskFacts
-from backend.copilot.tasks.level1 import Level1Decision
+from backend.copilot.tasks.level1_models import Level1Decision
 from backend.copilot.tasks.level3 import KeeperWords
 from backend.copilot.tasks.packet import PacketLimits
 from backend.copilot.tasks.start import ChatRead

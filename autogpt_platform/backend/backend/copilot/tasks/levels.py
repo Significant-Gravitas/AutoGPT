@@ -31,7 +31,7 @@ from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks import level2, level3
 from backend.copilot.tasks.facts import TaskFacts
-from backend.copilot.tasks.level1 import Level1Decision
+from backend.copilot.tasks.level1_models import Level1Decision
 from backend.copilot.tasks.level2_events import TaskPick, pick_event
 from backend.copilot.tasks.packet import (
     FIELD_CHARS,

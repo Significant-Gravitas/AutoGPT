@@ -29,7 +29,7 @@ from backend.blocks.typesafe._budget import prepare_state
 from backend.blocks.typesafe._client import call_jev
 from backend.copilot.config import ChatConfig
 from backend.copilot.tasks.facts import TaskFacts
-from backend.copilot.tasks.level1 import Level1Decision
+from backend.copilot.tasks.level1_models import Level1Decision
 from backend.copilot.tasks.level2_events import (
     JevPick,
     TaskPick,

@@ -27,7 +27,8 @@ a line from before a change; a closed task has none. Entering a status logs
 that needs the person logs ``needs_you`` when it starts to, when its words
 change, and when a question or an ask in words is a new item in the same
 words, naming the kind of ask, the item and, while it already waited,
-whether it asks something new (``level1_asks``).
+whether it asks something new (``level1_asks``). The events are written in
+``level1_events``.
 """
 
 from collections.abc import Sequence
@@ -35,11 +36,12 @@ from datetime import datetime
 from typing import Any
 
 from prisma.enums import ExpertTaskStatus
-from pydantic import BaseModel, Field
 
-from backend.copilot.tasks.facts import HeldAnswer, TaskFacts
+from backend.copilot.tasks.facts import TaskFacts
 from backend.copilot.tasks.level1_answers import answered_events
-from backend.copilot.tasks.level1_asks import UNCONFIRMED_ASK, asked_item, new_ask
+from backend.copilot.tasks.level1_asks import UNCONFIRMED_ASK
+from backend.copilot.tasks.level1_events import status_events, task_event
+from backend.copilot.tasks.level1_models import Level1Decision, LinkState
 from backend.copilot.tasks.outcomes import finished_result, link_state, result_after
 from backend.copilot.tasks.signals import merge_steps
 from backend.copilot.tasks.words import (
@@ -56,41 +58,11 @@ from backend.data.expert_task_models import (
     QUESTION_ASK,
     ExpertTaskChanges,
     ExpertTaskEventDraft,
-    ExpertTaskEventKind,
     ExpertTaskResult,
     ExpertTaskStep,
 )
 
 S = ExpertTaskStatus
-# The event a status writes besides ``status_changed``.
-_ENTERED: dict[ExpertTaskStatus, ExpertTaskEventKind] = {
-    S.NEEDS_YOU: "needs_you",
-    S.DONE: "finished",
-    S.STUCK: "stuck",
-    S.CANCELLED: "cancelled",
-}
-_CLOSED = frozenset({S.DONE, S.CANCELLED})
-
-
-class Level1Decision(BaseModel):
-    """What the facts make of the task."""
-
-    status: ExpertTaskStatus
-    reason: str
-    waiting_on: str | None = None
-    steps: list[ExpertTaskStep]
-    result: ExpertTaskResult | None = None
-    answered: list[HeldAnswer] = Field(default_factory=list)
-
-
-class LinkState(BaseModel):
-    """An approval link's new state, from an answer that reached the chat."""
-
-    review_id: str
-    tool_call_id: str
-    state: str
-    sequence: int = 0
-    """The answer's place in the chat."""
 
 
 def derive(facts: TaskFacts) -> Level1Decision | None:
@@ -142,13 +114,13 @@ def task_changes(
     """The one write *decision* makes on the task, and its events."""
     fields: dict[str, Any] = {"last_sequence": last_sequence, "last_turn_at": now}
     clear: set[str] = set()
-    events = _status_events(facts, decision, fields, turn_id, now)
+    events = status_events(facts, decision, fields, turn_id, now)
     _set_lines(facts, decision, fields, clear)
     if decision.steps != facts.steps:
         fields["steps"] = decision.steps
         done = sum(step.state == "done" for step in decision.steps)
         events.append(
-            _event("step_changed", turn_id, done=done, total=len(decision.steps))
+            task_event("step_changed", turn_id, done=done, total=len(decision.steps))
         )
     result = finished_result(decision.status, decision.result)
     if result != facts.result:
@@ -238,67 +210,3 @@ def _set_line(
         fields[name] = line
     else:
         clear.add(name)
-
-
-def _status_events(
-    facts: TaskFacts,
-    decision: Level1Decision,
-    fields: dict[str, Any],
-    turn_id: str | None,
-    now: datetime,
-) -> list[ExpertTaskEventDraft]:
-    item = None
-    if decision.status == S.NEEDS_YOU:
-        item = asked_item(facts, decision.reason, decision.waiting_on)
-    if decision.status == facts.status:
-        if decision.status != S.NEEDS_YOU:
-            return []
-        logged = facts.asks.logged if facts.asks else None
-        if decision.waiting_on == facts.waiting_on and item in (None, logged):
-            return []
-        asks_new = new_ask(facts, decision.reason, decision.waiting_on)
-        return [_asked_event("needs_you", decision, turn_id, item, new_ask=asks_new)]
-    fields["status"] = decision.status
-    if decision.status in _CLOSED:
-        fields["finished_at"] = now
-    events = [
-        _event(
-            "status_changed",
-            turn_id,
-            **{
-                "from": facts.status.value,
-                "to": decision.status.value,
-                "reason": decision.reason,
-            },
-        )
-    ]
-    entered = _ENTERED.get(decision.status)
-    if entered is not None:
-        events.append(_asked_event(entered, decision, turn_id, item))
-    return events
-
-
-def _asked_event(
-    kind: ExpertTaskEventKind,
-    decision: Level1Decision,
-    turn_id: str | None,
-    item: str | None,
-    *,
-    new_ask: bool | None = None,
-) -> ExpertTaskEventDraft:
-    asked = (
-        {"ask": decision.reason, "item": item, "new_ask": new_ask}
-        if kind == "needs_you"
-        else {}
-    )
-    return _event(kind, turn_id, waiting_on=decision.waiting_on, **asked)
-
-
-def _event(
-    kind: ExpertTaskEventKind, turn_id: str | None, **data: Any
-) -> ExpertTaskEventDraft:
-    return ExpertTaskEventDraft(
-        kind=kind,
-        turn_id=turn_id,
-        data={key: value for key, value in data.items() if value is not None},
-    )

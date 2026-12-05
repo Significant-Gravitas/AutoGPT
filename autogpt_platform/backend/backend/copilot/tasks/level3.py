@@ -40,7 +40,7 @@ from backend.copilot.inference.record import record
 from backend.copilot.inference.routing import has_platform_key, resolve_route
 from backend.copilot.rate_limit import platform_spend_refusal
 from backend.copilot.tasks.facts import TaskFacts
-from backend.copilot.tasks.level1 import Level1Decision
+from backend.copilot.tasks.level1_models import Level1Decision
 from backend.copilot.tasks.level2 import finish_refusal
 from backend.copilot.tasks.packet import TaskPacket
 from backend.copilot.tasks.words import (

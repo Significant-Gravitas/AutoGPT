@@ -15,7 +15,8 @@ from datetime import UTC, datetime
 from pydantic import BaseModel
 
 from backend.copilot.tasks.facts import TaskFacts
-from backend.copilot.tasks.level1 import Level1Decision, link_states, task_changes
+from backend.copilot.tasks.level1 import link_states, task_changes
+from backend.copilot.tasks.level1_models import Level1Decision
 from backend.copilot.tasks.levels import LevelsResult
 from backend.copilot.tasks.start import ChatRead
 from backend.data.db_accessors import expert_tasks_db
