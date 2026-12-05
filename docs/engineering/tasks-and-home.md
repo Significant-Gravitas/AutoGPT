@@ -523,8 +523,10 @@ chat never shows tasks.
   that handed the work out (Otto's), a stopped pointer offers "Track it":
   it tracks the Expert's chat again from there (`from_session_id`), and
   the new task's pointer takes the stopped card's place. When that chat
-  has an open task of its own already, a message says so and nothing
-  changes here.
+  has an open task of its own already (tracked there, or a new to-do
+  list), that task's pointer takes the stopped card's place instead. Only
+  when that task was handed out from another chat already does a message
+  say "Max's chat is tracked already", and nothing changes here.
 - **Trying a stuck step again.** "Ask Max to try again" picks the task back
   up through the chat's continue route (`ChatTasks/continueTask.ts`, which
   Home's "Try that step again" shares), never as a message from the
@@ -668,7 +670,10 @@ existing `/api/home` dashboard is a separate route and is unchanged.
   still the person's and open, so the pointer comes back there. "Track it"
   from the handing chat on a chat that already has an open task of its own
   (tracked there, or a new to-do list) records the handing chat on that
-  task, and its pointer takes the stopped one's place.
+  task when it was handed out from no chat, and its pointer takes the
+  stopped one's place. A task handed out from another chat already keeps
+  that chat, and the response's `from_session_id` names it, which the
+  handing chat reads as tracked already.
 - **The team row's line.** A working member's `line` says what their most
   recently updated working task is doing: its standing line ("Found 9 of
   15") when the task is stored as working. A task waiting on the person, or
