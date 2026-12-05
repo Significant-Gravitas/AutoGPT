@@ -790,12 +790,12 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=384000,
                 price_tier=1,
-                # OpenRouter 2026-12-03, median of 29 providers (Mancer 2):
-                # $0.2125/$0.75 per 1M, cache read $0.075.
+                # OpenRouter 2026-12-05, median of 27 providers:
+                # $0.2117/$0.876 per 1M, cache read $0.075.
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=31.875,
-                    output_credits_per_1m=112.5,
+                    input_credits_per_1m=31.755,
+                    output_credits_per_1m=131.4,
                     cache_read_credits_per_1m=11.25,
                 ),
             ),
@@ -1110,12 +1110,12 @@ def _build_catalog() -> CatalogPayload:
                 supports_image_input=True,
                 max_output_tokens=16384,
                 price_tier=1,
-                # OpenRouter 2026-12-03, median of 12 providers (ModelRun):
-                # $0.125/$0.34 per 1M, cache read $0.075.
+                # OpenRouter 2026-12-05, median of 13 providers:
+                # $0.135/$0.51 per 1M, cache read $0.075.
                 cost=CatalogModelCost(
                     run_credits=1,
-                    input_credits_per_1m=18.75,
-                    output_credits_per_1m=51.0,
+                    input_credits_per_1m=20.25,
+                    output_credits_per_1m=76.5,
                     cache_read_credits_per_1m=11.25,
                 ),
             ),

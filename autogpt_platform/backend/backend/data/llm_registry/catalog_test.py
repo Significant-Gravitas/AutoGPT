@@ -1123,15 +1123,15 @@ def test_qwen3_8_flash_bills_at_authored_rates():
 
 
 def test_deepseek_v4_1_flash_bills_at_authored_rates():
-    """DeepSeek V4.1 Flash (OpenRouter, median of 29 providers on
-    2026-12-03: $0.2125/$0.75 per 1M, $0.075/1M cached input; DeepSeek
+    """DeepSeek V4.1 Flash (OpenRouter, median of 27 providers on
+    2026-12-05: $0.2117/$0.876 per 1M, $0.075/1M cached input; DeepSeek
     does not serve it there itself) — flat tier and per-1M projections
     must match the authored catalog entry."""
     flash = LLMModel("deepseek/deepseek-v4.1-flash")
     assert MODEL_COST[flash] == 1
     assert TOKEN_COST[flash].model_dump() == {
-        "input": 31.875,
-        "output": 112.5,
+        "input": 31.755,
+        "output": 131.4,
         "cache_read": 11.25,
         "cache_creation": 0.0,
     }
@@ -1269,14 +1269,14 @@ def test_ling_3_0_flash_vl_bills_at_authored_rates():
 
 
 def test_gemma_4_31b_it_bills_at_authored_rates():
-    """Google Gemma 4 31B (OpenRouter, median of 12 providers on
-    2026-12-03: $0.125/$0.34 per 1M, $0.075/1M cached input) — flat tier
+    """Google Gemma 4 31B (OpenRouter, median of 13 providers on
+    2026-12-05: $0.135/$0.51 per 1M, $0.075/1M cached input) — flat tier
     and per-1M projections must match the authored catalog entry."""
     gemma = LLMModel("google/gemma-4-31b-it")
     assert MODEL_COST[gemma] == 1
     assert TOKEN_COST[gemma].model_dump() == {
-        "input": 18.75,
-        "output": 51.0,
+        "input": 20.25,
+        "output": 76.5,
         "cache_read": 11.25,
         "cache_creation": 0.0,
     }
