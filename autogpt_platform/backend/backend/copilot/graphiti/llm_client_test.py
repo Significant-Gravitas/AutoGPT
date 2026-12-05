@@ -1,4 +1,5 @@
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -132,3 +133,40 @@ def request_boundary():
         return httpx.Response(200, json=payload)
 
     return captured, httpx.MockTransport(respond)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("structured", [True, False])
+async def test_a_gpt_6_model_gets_a_reasoning_request_without_flex(structured):
+    """Per-user ingestion runs the plain client: an operator-set gpt-6 model
+    gets no temperature and a real effort for graphiti-core's "auto", and no
+    service tier."""
+    client = GraphitiOpenAIClient(
+        config=LLMConfig(api_key="test", model="gpt-6.1-terra")
+    )
+    parse = AsyncMock(return_value=object())
+    create = AsyncMock(return_value=object())
+    client.client.responses.parse = parse  # type: ignore[assignment]
+    client.client.chat.completions.create = create  # type: ignore[assignment]
+
+    if structured:
+        await client._create_structured_completion(
+            model="gpt-6.1-terra",
+            messages=[{"role": "user", "content": "hi"}],
+            temperature=0.5,
+            max_tokens=128,
+            response_model=ExtractedFact,
+            reasoning="auto",
+        )
+        body = parse.await_args.kwargs
+        assert body["reasoning"] == {"effort": "none"}
+    else:
+        await client._create_completion(
+            model="gpt-6.1-terra",
+            messages=[{"role": "user", "content": "hi"}],
+            temperature=0.5,
+            max_tokens=128,
+        )
+        body = create.await_args.kwargs
+    assert "temperature" not in body
+    assert "extra_body" not in body

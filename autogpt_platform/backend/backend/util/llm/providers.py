@@ -142,11 +142,15 @@ NO_REASONING_MAX_TOKENS = 512
 # Reasoning tokens count toward OpenAI's ``max_output_tokens``. A reply they use
 # up ends ``incomplete`` with no text, so AI Condition's 16-token call answers
 # nothing. GPT-6.1 Sol rejects ``none`` and ``minimal``, so ``low`` is its least.
-_OPENAI_LEAST_REASONING_EFFORT: dict[str, str] = {
+# GPT-6.2 Sol rejects ``none`` too; OpenAI lists no other effort for it, and
+# ``low`` is the next one on the GPT-6 models whose lists it gives. The Code
+# Generation block reads this too.
+OPENAI_LEAST_REASONING_EFFORT: dict[str, str] = {
     "gpt-6-luna": "none",
     "gpt-6.1-terra": "none",
     "gpt-5.6-sol": "none",
     "gpt-6.1-sol": "low",
+    "gpt-6.2-sol": "low",
 }
 # A small call on a model that still reasons at its least effort is capped at
 # no less than this, so the reasoning leaves room for the answer.
@@ -1354,11 +1358,11 @@ def small_call_openai_reasoning(
     """``reasoning`` and ``max_output_tokens`` for a native OpenAI call.
 
     A call capped at ``NO_REASONING_MAX_TOKENS`` or less, on a model in
-    ``_OPENAI_LEAST_REASONING_EFFORT``, asks for that model's least effort. A
+    ``OPENAI_LEAST_REASONING_EFFORT``, asks for that model's least effort. A
     model that still reasons at it is also capped at no less than
     ``SMALL_CALL_REASONING_FLOOR``. Any other call goes as it is.
     """
-    effort = _OPENAI_LEAST_REASONING_EFFORT.get(model)
+    effort = OPENAI_LEAST_REASONING_EFFORT.get(model)
     if effort is None or max_tokens > NO_REASONING_MAX_TOKENS:
         return None, max_tokens
     if effort != "none":

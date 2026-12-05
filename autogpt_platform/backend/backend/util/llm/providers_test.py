@@ -764,6 +764,7 @@ class TestSmallCallNativeReasoning:
             ),
             # Rejects none and minimal: low, with room to reason first.
             ("gpt-6.1-sol", 16, ({"effort": "low"}, SMALL_CALL_REASONING_FLOOR)),
+            ("gpt-6.2-sol", 16, ({"effort": "low"}, SMALL_CALL_REASONING_FLOOR)),
             # A bigger call keeps the model's default effort.
             (
                 "gpt-6.1-sol",

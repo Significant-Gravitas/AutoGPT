@@ -33,6 +33,7 @@ from backend.integrations.codex.models import (
 from backend.integrations.codex.transport import get_codex_transport
 from backend.integrations.credential_lease import CredentialLease
 from backend.integrations.providers import ProviderName
+from backend.util.llm.providers import OPENAI_LEAST_REASONING_EFFORT
 
 
 @dataclass
@@ -53,18 +54,19 @@ class CodexModel(str, Enum):
         replacement (``RETIRED_CODEX_MODELS``)."""
         return _replacement_for(value)
 
+    GPT6_2_SOL = "gpt-6.2-sol"
     GPT5_6_SOL = "gpt-5.6-sol"
     GPT5_6_TERRA = "gpt-5.6-terra"
     GPT5_6_LUNA = "gpt-5.6-luna"
-    GPT5_3_CODEX = "gpt-5.3-codex"
 
 
-# Models this block offered that OpenAI has shut down, and what a node saved on
-# one runs on. OpenAI shut gpt-5.1-codex down on 2026-07-23. gpt-5.3-codex is
-# this block's default and the one Codex model OpenAI still serves, at the
-# nearest price; OpenAI's listed gpt-5.6-sol costs several times more.
+# Models this block offered that OpenAI has shut down or is shutting down, and
+# what a node saved on one runs on. OpenAI shut gpt-5.1-codex down on
+# 2026-07-23 and shuts gpt-5.3-codex down on 2027-04-01; it lists gpt-6.2-sol,
+# this block's default, as the replacement for both.
 RETIRED_CODEX_MODELS: dict[str, CodexModel] = {
-    "gpt-5.1-codex": CodexModel.GPT5_3_CODEX,
+    "gpt-5.1-codex": CodexModel.GPT6_2_SOL,
+    "gpt-5.3-codex": CodexModel.GPT6_2_SOL,
 }
 
 
@@ -177,7 +179,7 @@ class CodeGenerationBlock(Block):
         )
         model: CodexModel = SchemaField(
             title="Codex Model",
-            default=CodexModel.GPT5_3_CODEX,
+            default=CodexModel.GPT6_2_SOL,
             description=(
                 "OpenAI API transport only. Codex App Server selects the current "
                 "subscription model from its live model catalog."
@@ -189,7 +191,8 @@ class CodeGenerationBlock(Block):
             default=CodexReasoningEffort.MEDIUM,
             description=(
                 "Controls the selected transport's reasoning effort. OpenAI API "
-                "does not support 'ultra'; select 'none' to omit reasoning config."
+                "does not support 'ultra'; select 'none' to omit reasoning config "
+                "(GPT-6.2 Sol, which needs one, gets 'low')."
             ),
             advanced=True,
         )
@@ -266,19 +269,19 @@ class CodeGenerationBlock(Block):
         self.execution_stats = NodeExecutionStats()
 
     _MODEL_USD_PER_1M: ClassVar[dict[CodexModel, tuple[float, float]]] = {
+        CodexModel.GPT6_2_SOL: (2.0, 10.0),
         CodexModel.GPT5_6_SOL: (5.0, 30.0),
         CodexModel.GPT5_6_TERRA: (2.5, 15.0),
         CodexModel.GPT5_6_LUNA: (1.0, 6.0),
-        CodexModel.GPT5_3_CODEX: (1.75, 14.0),
     }
     # OpenAI bills a request whose prompt is over 272K input tokens at a
     # higher long-context rate (developers.openai.com pricing, 2026-12-02).
     # A model missing here keeps its rate: gpt-5.6-luna's ($1/$6) already
-    # covers its $0.40/$1.80 long-context price, and gpt-5.3-codex's window
-    # is 400K with no long-context price listed. Add one with any new
+    # covers its $0.40/$1.80 long-context price. Add one with any new
     # 1M-window model whose rate is below its long-context price.
     _LONG_CONTEXT_INPUT_TOKENS: ClassVar[int] = 272_000
     _MODEL_LONG_CONTEXT_USD_PER_1M: ClassVar[dict[CodexModel, tuple[float, float]]] = {
+        CodexModel.GPT6_2_SOL: (4.0, 15.0),
         CodexModel.GPT5_6_SOL: (10.0, 45.0),
         CodexModel.GPT5_6_TERRA: (4.0, 18.0),
     }
@@ -337,6 +340,13 @@ class CodeGenerationBlock(Block):
             request_payload["instructions"] = system_prompt
         if max_output_tokens is not None:
             request_payload["max_output_tokens"] = max_output_tokens
+        if reasoning_effort == CodexReasoningEffort.NONE:
+            # "none" leaves the reasoning config out, which runs the model at
+            # its default effort (medium on GPT-6). A model that refuses
+            # ``none`` is sent its least effort instead.
+            reasoning_effort = CodexReasoningEffort(
+                OPENAI_LEAST_REASONING_EFFORT.get(model.value, reasoning_effort.value)
+            )
         if reasoning_effort != CodexReasoningEffort.NONE:
             request_payload["reasoning"] = {"effort": reasoning_effort.value}
 
