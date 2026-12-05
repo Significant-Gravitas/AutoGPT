@@ -28,7 +28,7 @@ PARQUET_READ_MEMORY_BYTES = 512 * 1024 * 1024
 PARQUET_READ_TIMEOUT_SECONDS = 30
 MAX_PARQUET_JSON_BYTES = 16 * 1024 * 1024
 MAX_PARQUET_READERS = 4  # Reader children at once, each holding its own memory
-PARQUET_READER_WAIT_SECONDS = 30  # Waited for a free reader before refusing a read
+PARQUET_READER_WAIT_SECONDS = 30  # How long a read waits for a reader before refusal
 
 # What the interpreter needs to start and find the backend package.
 CHILD_ENV_ALLOWLIST = (
@@ -51,7 +51,7 @@ _ARROW_THREADS = 2
 
 # Held from the moment a child starts, so a burst of reads cannot hold more than
 # MAX_PARQUET_READERS children's memory at once. A waiter blocks its own thread.
-_readers = threading.BoundedSemaphore(MAX_PARQUET_READERS)
+_reader_slots = threading.BoundedSemaphore(MAX_PARQUET_READERS)
 
 
 def read_parquet_rows(content: bytes) -> list[list[Any]]:
@@ -62,7 +62,7 @@ def read_parquet_rows(content: bytes) -> list[list[Any]]:
     takes too long to read, or waits too long for one of the
     ``MAX_PARQUET_READERS`` readers.
     """
-    if not _readers.acquire(timeout=PARQUET_READER_WAIT_SECONDS):
+    if not _reader_slots.acquire(timeout=PARQUET_READER_WAIT_SECONDS):
         raise ValueError(
             f"Too many Parquet files are being read at once: waited "
             f"{PARQUET_READER_WAIT_SECONDS}s for a free reader. Try again."
@@ -81,7 +81,7 @@ def read_parquet_rows(content: bytes) -> list[list[Any]]:
             f"Parquet file took longer than {PARQUET_READ_TIMEOUT_SECONDS}s to read"
         ) from e
     finally:
-        _readers.release()
+        _reader_slots.release()
     if done.returncode == _EXIT_OK:
         # A missing float, and an infinity, arrive as NaN or Infinity.
         table = json.loads(done.stdout, parse_constant=lambda _: None)

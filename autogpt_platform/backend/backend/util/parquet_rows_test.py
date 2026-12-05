@@ -112,11 +112,19 @@ def test_no_more_readers_run_at_once_than_the_cap(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(parquet_rows.subprocess, "run", run)
     content = _parquet(pd.DataFrame({"a": [1]}))
     start = threading.Barrier(MAX_PARQUET_READERS * 2, timeout=30)
+    done: list[object] = []
 
     def read():
         start.wait()
-        read_parquet_rows(content)
+        # Collected: a thread that drops what it raises reads as a pass.
+        try:
+            done.append(read_parquet_rows(content))
+        except Exception as e:
+            done.append(e)
 
+    assert (
+        _free_slots(parquet_rows._reader_slots) == MAX_PARQUET_READERS
+    ), "a test before this one left a reader held"
     readers = [
         threading.Thread(target=read, daemon=True)
         for _ in range(MAX_PARQUET_READERS * 2)
@@ -133,19 +141,46 @@ def test_no_more_readers_run_at_once_than_the_cap(monkeypatch: pytest.MonkeyPatc
         for reader in readers:
             reader.join(timeout=30)
 
+    # Those past the cap waited for a reader and then read, rather than being refused.
+    assert done == [[[]]] * (MAX_PARQUET_READERS * 2), done
+    assert _free_slots(parquet_rows._reader_slots) == MAX_PARQUET_READERS
+
 
 def test_a_read_that_waits_too_long_for_a_reader_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(parquet_rows, "PARQUET_READER_WAIT_SECONDS", 0.01)
-    # A reader of its own, drained: monkeypatch puts the shared one back after.
-    full = threading.BoundedSemaphore(MAX_PARQUET_READERS)
-    monkeypatch.setattr(parquet_rows, "_readers", full)
+    # Readers of its own, drained: monkeypatch puts the shared ones back after.
+    taken = threading.BoundedSemaphore(MAX_PARQUET_READERS)
+    monkeypatch.setattr(parquet_rows, "_reader_slots", taken)
     for _ in range(MAX_PARQUET_READERS):
-        assert full.acquire()
+        assert taken.acquire()
 
     with pytest.raises(ValueError, match="being read at once"):
-        read_parquet_rows(_parquet(pd.DataFrame({"a": [1]})))
+        read_parquet_rows(b"")
+
+
+def test_a_read_that_fails_gives_its_reader_back(monkeypatch: pytest.MonkeyPatch):
+    def run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd="python", timeout=0.001)
+
+    monkeypatch.setattr(parquet_rows.subprocess, "run", run)
+    slots = threading.BoundedSemaphore(MAX_PARQUET_READERS)
+    monkeypatch.setattr(parquet_rows, "_reader_slots", slots)
+
+    with pytest.raises(ValueError, match="longer than"):
+        read_parquet_rows(b"")
+
+    assert _free_slots(slots) == MAX_PARQUET_READERS
+
+
+def _free_slots(slots: threading.BoundedSemaphore) -> int:
+    """Readers nobody holds, counted without keeping any. More than the cap means
+    one was released twice."""
+    held = [n for n in range(MAX_PARQUET_READERS * 2) if slots.acquire(timeout=0.05)]
+    for _ in held:
+        slots.release()
+    return len(held)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the cap is set only on Linux")
