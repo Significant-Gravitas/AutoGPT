@@ -811,7 +811,7 @@ pnpm install
 
 Generate the API client:
 ```sh
-pnpm generate:api-client
+pnpm generate:api
 ```
 
 Run the frontend application:
