@@ -434,7 +434,7 @@ def check_xlsx_sheet_size(
     """Refuse a sheet past the .xlsx sheet caps, reporting each refusal to Sentry.
 
     The workbook is opened, and the sheet picked, the way pandas does it; a
-    sheet name it does not have is left for pandas to report.
+    sheet name it does not have, or no sheet at all, is left for pandas to report.
     """
     from openpyxl import load_workbook
 
@@ -442,6 +442,8 @@ def check_xlsx_sheet_size(
         return
     workbook = load_workbook(file, read_only=True, data_only=True, keep_links=False)
     try:
+        if not workbook.worksheets:
+            return
         if sheet_name and sheet_name not in [ws.title for ws in workbook.worksheets]:
             return
         sheet = workbook[sheet_name] if sheet_name else workbook.worksheets[0]

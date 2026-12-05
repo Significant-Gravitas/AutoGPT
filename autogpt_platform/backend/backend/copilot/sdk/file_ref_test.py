@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import typing
+from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pydantic
@@ -25,7 +27,7 @@ from backend.copilot.sdk.file_ref import (
     expand_file_refs_in_string,
     parse_file_ref,
 )
-from backend.util.file_content_parser import BINARY_FORMATS
+from backend.util.file_content_parser import BINARY_FORMATS, parse_file_content
 from backend.util.parquet_rows import MAX_PARQUET_CELLS
 from backend.util.type import coerce_inputs_to_schema
 
@@ -2001,6 +2003,65 @@ def _xlsx_wider_than_excel_allows() -> tuple[bytes, str]:
 _PAST_THE_LIMIT = {
     "parquet": _parquet_past_the_cell_limit,
     "xlsx": _xlsx_wider_than_excel_allows,
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape", ["no-sheet-declared", "sheet-missing"])
+async def test_bare_ref_to_a_workbook_without_a_sheet_is_refused(shape: str):
+    content = _WITHOUT_A_SHEET[shape]()
+    assert parse_file_content(content, "xlsx") == content
+    with patch(
+        "backend.copilot.sdk.file_ref.read_file_bytes",
+        new=AsyncMock(return_value=content),
+    ):
+        with pytest.raises(FileRefExpansionError):
+            await expand_file_refs_in_args(
+                {"data": "@@agptfile:workspace:///data.xlsx"},
+                user_id="u1",
+                session=_make_session(),
+            )
+
+
+def _workbook_declaring_no_sheet() -> bytes:
+    def drop_sheet(name: str, data: bytes) -> bytes | None:
+        if name != "xl/workbook.xml":
+            return data
+        data, dropped = re.subn(rb"<sheet [^>]*/>", b"", data)
+        assert dropped == 1
+        return data
+
+    return _rewritten_workbook(drop_sheet)
+
+
+def _workbook_missing_its_sheet() -> bytes:
+    return _rewritten_workbook(
+        lambda name, data: None if name == "xl/worksheets/sheet1.xml" else data
+    )
+
+
+def _rewritten_workbook(change: Callable[[str, bytes], bytes | None]) -> bytes:
+    """A one-sheet workbook with each member passed through *change*; None drops it."""
+    import io
+    import zipfile
+
+    from openpyxl import Workbook
+
+    saved = io.BytesIO()
+    Workbook().save(saved)
+    out = io.BytesIO()
+    with zipfile.ZipFile(saved) as src, zipfile.ZipFile(out, "w") as dst:
+        for info in src.infolist():
+            data = change(info.filename, src.read(info))
+            if data is not None:
+                dst.writestr(info, data)
+    assert out.getvalue() != saved.getvalue()
+    return out.getvalue()
+
+
+_WITHOUT_A_SHEET = {
+    "no-sheet-declared": _workbook_declaring_no_sheet,
+    "sheet-missing": _workbook_missing_its_sheet,
 }
 
 
