@@ -48,15 +48,35 @@ export function useTaskActions() {
     return stopped !== null;
   }
 
-  async function trackChat(sessionId: string, fromTaskId: string) {
+  /** Tracks `sessionId` again. From the chat that handed it out
+   *  (`fromSessionId`), the task shows there as a pointer once more. */
+  async function trackChat(
+    sessionId: string,
+    fromTaskId: string,
+    from?: { fromSessionId: string; ownerName: string },
+  ) {
     const tracked = await attempt(
-      () => track.mutateAsync({ data: { session_id: sessionId } }),
+      () =>
+        track.mutateAsync({
+          data: {
+            session_id: sessionId,
+            ...(from ? { from_session_id: from.fromSessionId } : {}),
+          },
+        }),
       (error) => ({
         title: "Couldn't track this chat",
         description: actionErrorText(error),
       }),
     );
-    settle(tracked?.status === 200 ? tracked.data.id : fromTaskId);
+    const view = tracked?.status === 200 ? tracked.data : null;
+    // Their chat has a task of its own already: it stays tracked there.
+    if (view && from && view.from_session_id !== from.fromSessionId) {
+      toast({
+        title: `${from.ownerName}'s chat is tracked already`,
+        description: "Open their chat to see the task.",
+      });
+    }
+    settle(view?.id ?? fromTaskId);
     return tracked !== null;
   }
 

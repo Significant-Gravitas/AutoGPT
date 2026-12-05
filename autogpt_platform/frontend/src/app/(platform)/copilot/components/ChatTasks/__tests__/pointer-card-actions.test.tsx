@@ -182,6 +182,9 @@ describe("acting on the pointer card", () => {
     expect(
       within(card).getByRole("link", { name: "Open Max's chat" }),
     ).toBeDefined();
+    expect(
+      within(card).getByRole("button", { name: "Track it" }),
+    ).toBeDefined();
     await waitFor(() => expect(document.activeElement).toBe(card));
     // The list says why it closed: no card reads its task again.
     expect(taskReads).toEqual([]);

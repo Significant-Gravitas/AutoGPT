@@ -89,11 +89,14 @@ export function startIndex(
 
 function cardsToPlace(tasks: TaskView[], pointers: TaskView[]): Pending[] {
   const remaining = [...pointers];
-  // The task a cancelled one was moved to was created the moment it closed.
+  // The task a cancelled one was moved to was created the moment it closed;
+  // a stopped pointer gives way to the one that tracked its chat again.
   function movedTo(view: TaskView): TaskView | null {
     if (view.status !== "CANCELLED") return null;
-    const index = remaining.findIndex((pointer) =>
-      sameInstant(pointer.created_at, view.finished_at),
+    const index = remaining.findIndex(
+      (pointer) =>
+        sameInstant(pointer.created_at, view.finished_at) ||
+        tracksAgain(view, pointer),
     );
     if (index < 0) return null;
     const [next] = remaining.splice(index, 1);
@@ -111,6 +114,17 @@ function cardsToPlace(tasks: TaskView[], pointers: TaskView[]): Pending[] {
     cards.push({ view: next, kind: "pointer", at: pointer, atKind: "pointer" });
   }
   return cards;
+}
+
+function tracksAgain(stopped: TaskView, pointer: TaskView) {
+  return (
+    stopped.cancel_reason === "untracked" &&
+    Boolean(stopped.from_session_id) &&
+    pointer.origin === "TRACKED" &&
+    pointer.session_id === stopped.session_id &&
+    pointer.from_session_id === stopped.from_session_id &&
+    new Date(pointer.created_at) >= new Date(stopped.finished_at ?? 0)
+  );
 }
 
 function anchorOf(card: Pending, args: Args): string | "trailing" | "hidden" {

@@ -62,7 +62,16 @@ export const Stuck: Story = {
 };
 
 export const StoppedTracking: Story = {
-  args: { status: "cancelled", cancelReason: "untracked" },
+  args: { status: "cancelled", cancelReason: "untracked", onTrack: fn() },
+};
+
+export const TrackingAgain: Story = {
+  args: {
+    status: "cancelled",
+    cancelReason: "untracked",
+    onTrack: fn(),
+    isTracking: true,
+  },
 };
 
 export const LongTitle: Story = {
