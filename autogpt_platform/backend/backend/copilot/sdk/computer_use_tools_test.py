@@ -162,6 +162,13 @@ class TestGating:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
+        ("handler", "name"),
+        [
+            ("_h_computer", "local_pc_computer"),
+            ("_h_computer_tools", "local_pc_computer_tools"),
+        ],
+    )
+    @pytest.mark.parametrize(
         ("rolled_out", "capabilities", "consent", "code", "says"),
         [
             (
@@ -204,6 +211,8 @@ class TestGating:
     async def test_a_refused_call_says_why_and_how_it_is_turned_on(
         self,
         monkeypatch: pytest.MonkeyPatch,
+        handler: str,
+        name: str,
         rolled_out: bool,
         capabilities: tuple[str, ...],
         consent: str,
@@ -214,7 +223,7 @@ class TestGating:
         out, so this is where the model learns screen control is off. It said
         "Skip computer use" or "ask the user to approve Local PC computer use
         in the AutoGPT UI", which told the user nothing they could do
-        (SECRT-3953)."""
+        (SECRT-3953). The refusal names the tool that was called."""
         shim = _shim(capabilities=capabilities)
         shim.display_name = "OFFICE-PC"
         _install(monkeypatch, shim)
@@ -225,14 +234,15 @@ class TestGating:
             tools, "get_computer_use_consent", AsyncMock(return_value=consent)
         )
 
-        result = await tools._h_computer({"tool": "click"})
+        result = await getattr(tools, handler)({"tool": "click"})
 
         payload = _payload(result)
         assert payload["code"] == code
-        assert payload["error"].startswith("`local_pc_computer` did not run. ")
+        assert payload["error"].startswith(f"`{name}` did not run. ")
         assert says in payload["error"]
         assert payload["error"].endswith("offer no other way around it.")
         shim.computer.call.assert_not_awaited()
+        shim.computer.tools.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_reconnect_during_consent_check_blocks_dispatch(

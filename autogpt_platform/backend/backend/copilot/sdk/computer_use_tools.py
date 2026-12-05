@@ -62,7 +62,7 @@ Gate = tuple[LocalPCShim, ShimConnectionGuard]
 
 
 async def _h_computer_tools(args: dict[str, Any]) -> dict[str, Any]:
-    gate = await _require_computer_use()
+    gate = await _require_computer_use(LOCAL_PC_COMPUTER_TOOLS_TOOL)
     if isinstance(gate, dict):
         return gate
     shim, guard = gate
@@ -96,7 +96,7 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
         not isinstance(timeout, int) or not 1 <= timeout <= _MAX_TIMEOUT_SECONDS
     ):
         return err("INVALID_ARGUMENT", "timeout_seconds must be 1-600")
-    gate = await _require_computer_use()
+    gate = await _require_computer_use(LOCAL_PC_COMPUTER_TOOL)
     if isinstance(gate, dict):
         return gate
     shim, guard = gate
@@ -133,14 +133,19 @@ async def _h_computer(args: dict[str, Any]) -> dict[str, Any]:
 
 async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
     """What a ``local_pc_computer`` call acts on, for the gate: a call that
-    reaches the disk asks on its own card. None where the handler refuses the
-    call anyway, which leaves the tool's own effect."""
+    reaches the disk asks on its own card. None for a call too malformed to
+    name one, which leaves the tool's own effect.
+
+    A call made while screen control is off is refused here, before the gate
+    decides anything: the tool is in the turn's list whether screen control
+    is on or not, and the gate would otherwise ask the user to approve, or
+    pay a supervisor to judge, an action that cannot run."""
     tool, arguments = args.get("tool"), args.get("arguments") or {}
     if not isinstance(tool, str) or not isinstance(arguments, dict):
         return None
-    gate = await _require_computer_use()
+    gate = await _require_computer_use(LOCAL_PC_COMPUTER_TOOL)
     if isinstance(gate, dict):
-        return None
+        raise CallRefused(gate)
     shim, guard = gate
     try:
         catalog = await shim.computer.tools(_guard=guard)
@@ -166,8 +171,9 @@ async def computer_use_subject(args: dict[str, Any]) -> Subject | None:
     return subject
 
 
-async def _require_computer_use() -> Gate | dict[str, Any]:
-    """The shim and its connection guard, or the MCP error to return.
+async def _require_computer_use(name: str) -> Gate | dict[str, Any]:
+    """The shim and its connection guard, or the MCP error to return to a
+    call of the tool *name*.
 
     The two tools are registered wherever the feature is rolled out to the
     account, so this check, run on every call, is all that lets one through:
@@ -179,7 +185,7 @@ async def _require_computer_use() -> Gate | dict[str, Any]:
     shim = sandbox if is_local_pc_executor(sandbox) else None
     # A held call replays here on a later turn, maybe after the flag changed.
     if not flag_user or not await is_computer_use_enabled(flag_user):
-        return _off("COMPUTER_USE_DISABLED", "not_rolled_out", shim)
+        return _off(name, "COMPUTER_USE_DISABLED", "not_rolled_out", shim)
     if not isinstance(shim, LocalPCShim):
         return err(
             "NO_CONNECTED_COMPUTER",
@@ -191,6 +197,7 @@ async def _require_computer_use() -> Gate | dict[str, Any]:
     scope = guard_scope(guard, shim.capability_set)
     if scope is None:
         return _off(
+            name,
             "CAPABILITY_NOT_GRANTED",
             "not_offered",
             shim,
@@ -210,6 +217,7 @@ async def _require_computer_use() -> Gate | dict[str, Any]:
     )
     if consent != "approved":
         return _off(
+            name,
             "COMPUTER_USE_CONSENT_REQUIRED",
             "declined" if consent == "denied" else "not_approved",
             shim,
@@ -224,19 +232,19 @@ async def _require_computer_use() -> Gate | dict[str, Any]:
 
 
 def _off(
+    name: str,
     code: str,
     reason: OffReason,
     shim: LocalPCShim | None,
     details: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The error for a call refused because screen control is off."""
+    """The error for a call of the tool *name* refused because screen control
+    is off."""
     computer = LocalPCAccess(
         name=shim.display_name if shim is not None else "",
         platform=shim.platform if shim is not None else "",
     )
-    return err(
-        code, off_refusal(LOCAL_PC_COMPUTER_TOOL, "screen", reason, computer), details
-    )
+    return err(code, off_refusal(name, "screen", reason, computer), details)
 
 
 LOCAL_PC_COMPUTER_TOOLS: list[

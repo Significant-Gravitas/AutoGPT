@@ -28,6 +28,7 @@ from backend.copilot.model import (
 from backend.copilot.pending_messages import PendingMessage
 from backend.copilot.sdk import tool_adapter
 from backend.copilot.sdk.computer_use_approval import _ASKS, _WRITES, computer_subject
+from backend.copilot.tools import TOOL_REGISTRY
 from backend.copilot.tools.local_pc_shim import ComputerUseDriver, LocalPCShim
 from backend.copilot.trial_cost_context import TrialCostContext
 from backend.util.json import sanitize_json
@@ -643,6 +644,103 @@ async def test_reading_the_tool_list_never_asks(rows, computer):
             "urls": "opens these links or files, each in the app that handles it",
         },
     }
+
+
+@pytest.mark.parametrize("mode", ["ask_first", "auto"])
+@pytest.mark.parametrize("consent", ["pending", "denied", None])
+async def test_a_call_while_screen_control_is_off_asks_nobody(
+    rows, computer, supervisor, monkeypatch: pytest.MonkeyPatch, mode, consent
+):
+    """The tool is in the turn's list whether or not screen control is on,
+    so a call can come while it is off. Ask First opened an approval card for
+    it and Auto paid a supervisor to judge it, and after the user's yes the
+    call was refused. It is refused first: nobody is asked about an action
+    that cannot run."""
+    if consent is None:
+        computer.capability_set = frozenset({"files"})
+    else:
+        monkeypatch.setattr(
+            tools, "get_computer_use_consent", AsyncMock(return_value=consent)
+        )
+
+    result = await _call_as_otto(_session(mode), computer)(_CLICK)
+
+    assert "`local_pc_computer` did not run" in result["content"][0]["text"]
+    assert result["isError"] is True
+    assert rows.rows == {}
+    supervisor.assert_not_awaited()
+    assert _sent(computer) == []
+
+
+@pytest.mark.parametrize("mode", ["ask_first", "auto"])
+@pytest.mark.parametrize("consent", ["pending", "denied", None])
+async def test_reading_the_tool_list_while_screen_control_is_off_asks_nobody(
+    rows, computer, supervisor, monkeypatch: pytest.MonkeyPatch, mode, consent
+):
+    """A read, so the gate never asks about it; the refusal names the tool
+    that was called, not the one that acts."""
+    if consent is None:
+        computer.capability_set = frozenset({"files"})
+    else:
+        monkeypatch.setattr(
+            tools, "get_computer_use_consent", AsyncMock(return_value=consent)
+        )
+    tool_adapter.set_execution_context("user-1", _session(mode), sandbox=computer)
+    read = _offered()[tools.LOCAL_PC_COMPUTER_TOOLS_TOOL]
+
+    result = await read({"tools": ["click"]})
+
+    refusal = json.loads(result["content"][0]["text"])["error"]
+    assert refusal.startswith("`local_pc_computer_tools` did not run. ")
+    assert rows.rows == {}
+    supervisor.assert_not_awaited()
+    computer.computer.tools.assert_not_awaited()
+
+
+_COMMAND = {"command": "del build"}
+
+
+def _run_as_otto(session: ChatSession, shim: LocalPCShim):
+    """``bash_exec`` as the SDK engine registers it for a turn on *shim*."""
+    shim.commands = MagicMock()
+    shim.commands.run = AsyncMock()
+    tool_adapter.set_execution_context("user-1", session, sandbox=shim)
+    return tool_adapter.create_tool_handler(TOOL_REGISTRY["bash_exec"])
+
+
+@pytest.mark.parametrize("mode", ["ask_first", "auto"])
+async def test_a_command_while_commands_are_off_asks_nobody(
+    rows, computer, supervisor, mode
+):
+    """``bash_exec`` stays in the tool list where the computer offers no
+    commands, and the same holds for it: refused before the gate, so no card
+    and no supervisor call for a command that cannot run."""
+    computer.capability_set = frozenset({"files"})
+
+    result = await _run_as_otto(_session(mode), computer)(_COMMAND)
+
+    assert "`bash_exec` did not run. Commands are off" in result["content"][0]["text"]
+    assert rows.rows == {}
+    supervisor.assert_not_awaited()
+    computer.commands.run.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", ["ask_first", "auto"])
+async def test_the_same_command_with_commands_on_is_put_to_the_gate(
+    rows, computer, supervisor, mode
+):
+    """What the test above would see were the refusal to come after the
+    gate: Ask First opens a card, Auto asks the supervisor."""
+    computer.capability_set = frozenset({"files", "shell"})
+    supervisor.return_value = Judgement(allowed=False, reason="not asked for")
+
+    await _run_as_otto(_session(mode), computer)(_COMMAND)
+
+    if mode == "ask_first":
+        assert len(rows.rows) == 1
+    else:
+        supervisor.assert_awaited_once()
+    computer.commands.run.assert_not_awaited()
 
 
 _UPLOAD = {
