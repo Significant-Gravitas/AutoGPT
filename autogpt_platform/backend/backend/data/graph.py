@@ -2477,7 +2477,7 @@ async def delete_graph_permanently(
                 where={"AgentPreset": {"is": version_filter}}
             )
             await AgentPreset.prisma(tx).delete_many(where=version_filter)
-            # An expert workflow's library agent only loses its link (ON DELETE SET
+            # An expert workflow only loses its library agent link (ON DELETE SET
             # NULL), so delete user expert workflows pointing to these agents.
             await ExpertWorkflow.prisma(tx).delete_many(
                 where={"LibraryAgent": {"is": version_filter}}

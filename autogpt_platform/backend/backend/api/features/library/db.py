@@ -11,6 +11,7 @@ import prisma.models
 import prisma.types
 from starlette.datastructures import Headers
 
+import backend.api.features.experts.scheduling as expert_scheduling
 import backend.api.features.store.image_gen as store_image_gen
 import backend.api.features.store.media as store_media
 import backend.data.graph as graph_db
@@ -818,9 +819,16 @@ async def update_agent_version_in_library(
                 "library in another organization"
             )
         if conflicts:
+            conflict_ids = [conflict.id for conflict in conflicts]
+            await _reassign_conflict_workflows_in_tx(
+                tx,
+                conflict_ids,
+                library_agent.id,
+                user_id,
+            )
             await _hard_delete_library_agents_in_tx(
                 tx,
-                [conflict.id for conflict in conflicts],
+                conflict_ids,
                 user_id,
             )
 
@@ -1191,6 +1199,51 @@ async def update_library_agent(
     )
 
 
+async def _reassign_conflict_workflows_in_tx(
+    tx: prisma.Prisma,
+    conflict_ids: list[str],
+    target_library_agent_id: str,
+    user_id: str,
+) -> None:
+    """Move expert workflows off conflicting LibraryAgent entries to the
+    surviving entry; delete duplicates only when the expert already links it,
+    removing any live schedule first so orphaned schedules don't keep firing."""
+    conflict_workflows = await prisma.models.ExpertWorkflow.prisma(tx).find_many(
+        where={
+            "libraryAgentId": {"in": conflict_ids},
+            "LibraryAgent": {"is": {"userId": user_id}},
+        },
+        order={"createdAt": "asc"},
+    )
+    if not conflict_workflows:
+        return
+
+    existing_rows = await prisma.models.ExpertWorkflow.prisma(tx).find_many(
+        where={"libraryAgentId": target_library_agent_id}
+    )
+    seen_experts = {row.expertId for row in existing_rows}
+
+    move_ids: list[str] = []
+    duplicate_rows: list[prisma.models.ExpertWorkflow] = []
+    for wf in conflict_workflows:
+        if wf.expertId in seen_experts:
+            duplicate_rows.append(wf)
+        else:
+            seen_experts.add(wf.expertId)
+            move_ids.append(wf.id)
+
+    if move_ids:
+        await prisma.models.ExpertWorkflow.prisma(tx).update_many(
+            where={"id": {"in": move_ids}},
+            data={"libraryAgentId": target_library_agent_id},
+        )
+    for wf in duplicate_rows:
+        if wf.scheduleId:
+            await expert_scheduling.delete_workflow_schedule(
+                wf.scheduleId, user_id, wf.expertId
+            )
+
+
 async def _hard_delete_library_agents_in_tx(
     tx: prisma.Prisma,
     library_agent_ids: list[str],
@@ -1199,7 +1252,10 @@ async def _hard_delete_library_agents_in_tx(
     """Remove expert-workflow links before hard-deleting library agents so
     Postgres ``ON DELETE SET NULL`` never leaves orphaned workflow rows."""
     await prisma.models.ExpertWorkflow.prisma(tx).delete_many(
-        where={"libraryAgentId": {"in": library_agent_ids}}
+        where={
+            "libraryAgentId": {"in": library_agent_ids},
+            "LibraryAgent": {"is": {"userId": user_id}},
+        }
     )
     return await prisma.models.LibraryAgent.prisma(tx).delete_many(
         where={"id": {"in": library_agent_ids}, "userId": user_id}
