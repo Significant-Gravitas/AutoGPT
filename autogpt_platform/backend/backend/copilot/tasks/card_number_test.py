@@ -1,8 +1,10 @@
 """Card numbers in the keeper's packet (``card_number.py``, read through
-``packet.clean_text``): a card is withheld beside other numbers and however
-its groups are split, with or without a word for a card near it; ordinary
-lists and long numbers go in as they are, and a list is withheld only when
-its whole run reads as a card, never for a part of it."""
+``packet.clean_text``): a card in a card's own layout (one run of digits,
+groups split by spaces or a dash) is withheld beside other numbers with or
+without a word for a card near it; one split the way a list is written is
+withheld only beside such a word. Ordinary lists, labelled numbers and
+numbers no card network issues go in as they are, and a run of groups is
+tested whole, never in part."""
 
 import random
 from collections.abc import Callable
@@ -14,12 +16,16 @@ from backend.copilot.tasks.packet_text import clean_text
 SAMPLES = 400
 MAX_CHARS = 600
 WITHHELD = "[withheld]"
-# Group sizes of the layouts card brands print.
-LAYOUTS = [(4, 4, 4, 4), (4, 6, 5), (4, 6, 4), (4, 4, 4, 4, 3)]
-# First digits of card networks' numbers: Visa, Mastercard, Amex, Discover,
-# JCB, UnionPay, Diners and Mir.
-NETWORKS = ["4", "51", "55", "2221", "2720", "34", "37", "6011", "65", "3528", "62"]
-NETWORKS += ["36", "300", "2200"]
+# First digits of card networks' numbers, with the layouts each prints:
+# Visa, Mastercard, Discover, JCB, UnionPay and Mir in groups of four (Visa's
+# 19 digits with a last group of three), Amex in 4-6-5 and Diners in 4-6-4.
+FOURS = (4, 4, 4, 4)
+NETWORKS = {
+    **dict.fromkeys(["4", "6011", "65", "3528", "62"], [FOURS, (4, 4, 4, 4, 3)]),
+    **dict.fromkeys(["51", "55", "2221", "2720", "2200"], [FOURS]),
+    **dict.fromkeys(["34", "37"], [(4, 6, 5)]),
+    **dict.fromkeys(["36", "300"], [(4, 6, 4)]),
+}
 
 
 def _sent(text: str) -> str:
@@ -38,8 +44,9 @@ def _check_digit(body: list[int]) -> int:
 def _card(r: random.Random) -> list[str]:
     """A made-up number in a card network's range that passes the Luhn
     check, as the groups of a layout a brand prints."""
-    sizes = r.choice(LAYOUTS)
-    head = [int(digit) for digit in r.choice(NETWORKS)]
+    network = r.choice(list(NETWORKS))
+    sizes = r.choice(NETWORKS[network])
+    head = [int(digit) for digit in network]
     body = head + [r.randint(0, 9) for _ in range(sum(sizes) - 1 - len(head))]
     digits = "".join(map(str, body)) + str(_check_digit(body))
     starts = [sum(sizes[:at]) for at in range(len(sizes))]
@@ -83,6 +90,7 @@ def test_a_card_beside_a_number_of_its_own_is_withheld(layout):
         ("Card 2 3782 822463 10005", ["822463"]),
         ("Amex 3782 822463 10005 1234", ["822463", "10005"]),
         ("Lines 10 4242 4242 4242 4242 are free", ["4242"]),
+        ("4242424242424242|12|2029|123", ["4242424242424242"]),
     ],
 )
 def test_the_card_of_a_row_of_numbers_is_withheld(said, kept_out):
@@ -161,6 +169,26 @@ LISTS: dict[str, Callable[[random.Random], str]] = {
     "epoch milliseconds": lambda r: f"At 17{_digits(r, 11)} it ran",
     "phone numbers in the E.164 form": lambda r: f"Numbers:\n{_e164(r)}\n{_e164(r)}",
     "UK IBANs": lambda r: f"Pay to {_iban(r)} by Friday",
+    "tracking numbers split by commas": lambda r: "Releases:\n"
+    + " ".join(_four(r, 5))
+    + ",9400 "
+    + " ".join(_four(r))
+    + f" {_digits(r, 2)}",
+    "rooms split by pipes": lambda r: "Room "
+    + " | ".join(_four(r, 3))
+    + f" | {r.randint(10, 99)}B",
+    "tracking numbers glued to letters": lambda r: f"Parcels JD{_digits(r, 18)}"
+    + f" and LX{_digits(r, 16)}",
+    "a phone number after its country code": lambda r: "Call +852 "
+    + " ".join(_four(r))
+    + " today",
+    "a decimal with a long fraction": lambda r: f"coverY: 56.{_digits(r, 14)}",
+    "an order number after its label": lambda r: f"Order {_digits(r, 16)} shipped",
+    "a tracking number after its label": lambda r: "Tracking number: "
+    + " ".join(_four(r)),
+    "an invoice number after its label": lambda r: f"Invoice #{_digits(r, 13)} paid",
+    "a ticket number after its label": lambda r: f"ticket no. {_digits(r, 15)}",
+    "a link to a user": lambda r: f"https://discord.com/users/{_digits(r, 18)}",
 }
 
 
@@ -179,38 +207,116 @@ def _luhn(digits: str) -> bool:
     return _check_digit(body) == int(digits[-1])
 
 
-# Four 4-digit numbers split the way a card can be: such a list is the
-# layout of a card, so it is withheld when its digits read as one (at most
-# about one in twenty), and only then.
-_Numbers = Callable[[random.Random], list[str]]
-CARD_SHAPED_LISTS: dict[str, tuple[_Numbers, str, str]] = {
-    "IDs one per line": (_four, "Payment IDs:\n{}", "\n"),
-    "times one per line": (lambda r: [_time(r) for _ in range(4)], "At:\n{}", "\n"),
-    "bulleted quotes": (_four, "Quotes:\n- {}", "\n- "),
-    "tickets split by commas": (_four, "Tickets {} are closed", ","),
-    "codes split by slashes": (_four, "Codes {}", "/"),
+def _luhn_valid_groups(r: random.Random) -> list[str]:
+    """Four groups of four that read as a card: in a network's range and
+    passing the Luhn check."""
+    while len(groups := _card(r)) != len(FOURS):
+        pass
+    return groups
+
+
+# How a list is written: one per line, by a tab, a comma, a slash, a colon,
+# a pipe, a plus sign, a bullet or a mark with spaces. Four 4-digit numbers
+# split so are a list, sent whole when no word for a card stands near them,
+# even when their digits read as a card: a review measured lists like these
+# withheld one time in ten to twenty.
+LIST_MARKS = {
+    "one per line": "\n",
+    "one per line, Windows": "\r\n",
+    "dash bullets": "\n- ",
+    "round bullets": "\n\u2022 ",
+    "a tab": "\t",
+    "rows of a table": " | ",
+    "a comma": ",",
+    "a comma and a space": ", ",
+    "a semicolon": "; ",
+    "a slash": "/",
+    "a spaced slash": " / ",
+    "a colon": ":",
+    "a pipe": "|",
+    "a plus sign": "+",
+    "a spaced dash": " - ",
+    "a middle dot": "\u00b7",
+    "a spaced middle dot": " \u00b7 ",
+    "a dot and a space": ". ",
 }
 
 
-def _card_shaped(shape: str, numbers: list[str]) -> str:
-    _, layout, split_by = CARD_SHAPED_LISTS[shape]
-    return layout.format(split_by.join(numbers))
+@pytest.mark.parametrize("mark", list(LIST_MARKS))
+def test_a_list_reading_as_a_card_goes_in_whole_with_no_card_word(mark):
+    r = random.Random(mark)
+    for _ in range(SAMPLES // 4):
+        said = "Payment IDs:\n" + LIST_MARKS[mark].join(_luhn_valid_groups(r))
+
+        assert clean_text(said, MAX_CHARS) == _sent(said)
 
 
-@pytest.mark.parametrize("shape", list(CARD_SHAPED_LISTS))
-def test_a_card_shaped_list_is_withheld_only_when_it_reads_as_a_card(shape):
+@pytest.mark.parametrize("mark", list(LIST_MARKS))
+def test_a_card_split_as_a_list_is_withheld_beside_a_card_word(mark):
+    card = LIST_MARKS[mark].join(["4242"] * 4)
+
+    assert clean_text(f"card no. {card}", MAX_CHARS) == "card no. [withheld]"
+
+
+# A card's own layouts: one run of digits, or groups split by spaces (of any
+# kind or number, on one line) or by a dash, dot or underscore with no space.
+CARD_LAYOUTS = {
+    "a space": " ",
+    "two spaces": "  ",
+    "a no-break space": "\u00a0",
+    "a thin space": "\u2009",
+    "an ideographic space": "\u3000",
+    "a hyphen": "-",
+    "an en dash": "\u2013",
+    "a non-breaking hyphen": "\u2011",
+    "a minus sign": "\u2212",
+    "a fullwidth hyphen": "\uff0d",
+    "a dot": ".",
+    "an underscore": "_",
+    "nothing": "",
+}
+
+
+@pytest.mark.parametrize("split_by", list(CARD_LAYOUTS))
+def test_a_card_in_a_card_s_layout_is_withheld_with_no_card_word(split_by):
+    card = CARD_LAYOUTS[split_by].join(["4242"] * 4)
+
+    assert clean_text(f"Here it is: {card}", MAX_CHARS) == "Here it is: [withheld]"
+
+
+def test_a_card_with_one_double_space_is_withheld():
+    said = "Here it is: 4242  4242 4242 4242"
+
+    assert clean_text(said, MAX_CHARS) == "Here it is: [withheld]"
+
+
+# Numbers in a card's own layout with no label: withheld only when they read
+# as a card, of a length the network of their first digits issues (a 13-digit
+# card is a Visa, a 14-digit one a Diners, a 15-digit one an Amex).
+RATES: dict[str, tuple[Callable[[random.Random], str], float]] = {
+    "four 4-digit numbers on a line": (lambda r: " ".join(_four(r)), 0.06),
+    "four 4-digit numbers split by hyphens": (lambda r: "-".join(_four(r)), 0.06),
+    "a 16-digit number": (lambda r: _digits(r, 16), 0.06),
+    "a 13-digit number": (lambda r: _digits(r, 13), 0.02),
+    "a 14-digit number": (lambda r: _digits(r, 14), 0.01),
+    "a 15-digit number": (lambda r: _digits(r, 15), 0.005),
+}
+
+
+@pytest.mark.parametrize("shape", list(RATES))
+def test_a_number_in_a_card_s_layout_is_withheld_only_when_it_reads_as_one(shape):
+    make, most = RATES[shape]
     r = random.Random(shape)
-    lists = [CARD_SHAPED_LISTS[shape][0](r) for _ in range(SAMPLES * 5)]
+    numbers = [make(r) for _ in range(SAMPLES * 5)]
 
     withheld = [
-        "".join(numbers)
-        for numbers in lists
-        if clean_text(_card_shaped(shape, numbers), MAX_CHARS)
-        != _sent(_card_shaped(shape, numbers))
+        number
+        for number in numbers
+        if clean_text(f"Here: {number}", MAX_CHARS) != f"Here: {number}"
     ]
 
-    assert all(_luhn(digits) for digits in withheld)
-    assert len(withheld) < len(lists) * 0.06
+    assert all(_luhn("".join(filter(str.isdigit, n))) for n in withheld)
+    assert len(withheld) <= len(numbers) * most
 
 
 @pytest.mark.parametrize(
@@ -269,21 +375,6 @@ def test_a_card_split_by_any_dash_dot_or_spaced_mark_is_withheld(split_by):
     text = clean_text(f"card no. {card} exp 12/29", MAX_CHARS)
 
     assert text == "card no. [withheld] exp 12/29"
-
-
-@pytest.mark.parametrize(
-    "split_by", ["/", ",", " - ", "\n", "\t", " \u00b7 ", "\u2013", ":", "|", "+"]
-)
-def test_a_card_split_by_any_card_separator_is_withheld_with_no_card_word(split_by):
-    card = split_by.join(["4242"] * 4)
-
-    assert clean_text(f"Here it is: {card}", MAX_CHARS) == "Here it is: [withheld]"
-
-
-def test_a_card_with_one_double_space_is_withheld():
-    said = "Here it is: 4242  4242 4242 4242"
-
-    assert clean_text(said, MAX_CHARS) == "Here it is: [withheld]"
 
 
 @pytest.mark.parametrize(
