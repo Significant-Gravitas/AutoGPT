@@ -60,12 +60,22 @@ def test_status_does_not_offer_the_step_that_turns_it_on_where_it_is_done(
     out = _status(world, monkeypatch, capsys)
 
     assert says in out
-    assert "enable:" not in out and "Enable with" not in out
+    # Neither the command that turns it on nor a note of how to: whatever
+    # `install` words them as (install.status_for).
+    assert "  enable: " not in out
+    notes = install.status_for(platform, home).notes
+    of_turning_it_on = [note for note in notes if note.startswith(cli._NOTES_OF_TURNING_IT_ON)]
+    assert not any(f"  note: {note}\n" in out for note in of_turning_it_on)
+    if platform == "linux":
+        assert of_turning_it_on, notes
     # Asked, and told nothing.
     assert world.manager.did() == []
     # What is still a choice stays: how to take it away, and on Linux how
     # to keep it running after a logout.
     assert "  disable: autogpt-shim uninstall\n" in out
+    for note in notes:
+        if note not in of_turning_it_on:
+            assert f"  note: {note}\n" in out
     if platform == "linux":
         assert "loginctl enable-linger" in out
 
@@ -86,8 +96,11 @@ def test_status_offers_the_step_where_it_is_not_done_or_not_known_to_be(
     out = _status(world, monkeypatch, capsys)
 
     assert "starts at login: yes" not in out
-    assert "  enable: systemctl --user enable --now autogpt-shim.service\n" in out
-    assert "  note: Enable with: " in out
+    # The step, and every note, as `install` gives them.
+    status = install.status_for("linux", home)
+    assert f"  enable: {status.enable_command}\n" in out
+    for note in status.notes:
+        assert f"  note: {note}\n" in out
 
 
 def test_on_a_mac_status_offers_the_step_for_a_job_launchd_keeps_off(
