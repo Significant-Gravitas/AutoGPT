@@ -105,6 +105,28 @@ describe("Your team", () => {
     ]);
   });
 
+  test("a working teammate says what they are doing, on one line", async () => {
+    serveFeeds(
+      homeFeed({
+        team: [
+          member(frankie, "working", { working: 2, line: "Found 9 of 15" }),
+          member(remy, "working", { working: 2 }),
+          member(null, "ready"),
+        ],
+      }),
+    );
+    renderTasksFeed();
+
+    const row = await screen.findByRole("region", { name: "Your team" });
+    const frankieCell = within(row).getByRole("button", {
+      name: "Frankie: Found 9 of 15",
+    });
+    expect(within(frankieCell).getByText("Found 9 of 15").className).toContain(
+      "truncate",
+    );
+    expect(memberNames()).toContain("Remy: Working on 2 tasks");
+  });
+
   test("moves an Expert on as soon as their card is answered", async () => {
     serveFeeds(morning);
     capturePosts(/\/api\/review\/action$/, 200, {

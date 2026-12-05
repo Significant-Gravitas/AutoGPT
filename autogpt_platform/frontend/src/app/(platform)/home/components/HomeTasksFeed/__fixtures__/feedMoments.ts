@@ -146,6 +146,7 @@ export const busyDayFeed = homeFeed({
     member(remy, "needs_you", { needs_you: 1 }),
     member(frankie, "needs_you", { needs_you: 1 }),
     member(max, "new_result", { new_results: 1 }),
+    member(lena, "working", { working: 1, line: "Found 9 of 15" }),
     member(jules, "scheduled", { scheduled: 1, next_run_at: TOMORROW_9AM }),
     member(null, "ready"),
   ],

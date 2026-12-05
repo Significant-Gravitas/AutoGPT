@@ -157,7 +157,9 @@ function toTeamView(member: TeamMemberState, now: Date): HomeTeamMemberView {
         : member.state === "new_result"
           ? member.new_results
           : undefined,
-    line: working > 1 ? `Working on ${working} tasks` : undefined,
+    // What they are doing; else how much, when it is more than one task.
+    line:
+      member.line || (working > 1 ? `Working on ${working} tasks` : undefined),
     nextRun: nextRunText(member.next_run_at, now),
     counts: { working, scheduled: member.scheduled ?? 0 },
   };
