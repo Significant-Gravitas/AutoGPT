@@ -618,9 +618,11 @@ class DatabaseManager(AppService):
     create_activity_event = _(create_activity_event)
 
     # ============ Experiments ============ #
-    # The copilot executor reads a user's stored tasks test arm here
-    # (``copilot.tasks.gating``); it keeps no Prisma connection.
+    # The copilot executor reads a user's stored tasks test arm here, and
+    # enrols them on the first read (``copilot.tasks.gating``); it keeps no
+    # Prisma connection.
     get_experiment_assignment = _(experiments_data.get_experiment_assignment)
+    assign = _(experiments_data.assign)
 
     # ============ Expert Tasks ============ #
     # The task keeper runs in the copilot executor, which keeps no Prisma
@@ -638,6 +640,7 @@ class DatabaseManager(AppService):
     update_task_link_state = _(expert_tasks_data.update_task_link_state)
     list_task_links = _(expert_tasks_data.list_task_links)
     find_task_by_link = _(expert_tasks_data.find_task_by_link)
+    find_tasks_by_approvals = _(expert_tasks_data.find_tasks_by_approvals)
     read_task_asks = _(expert_tasks_data.read_task_asks)
     # Otto's task email: the notification service keeps no Prisma connection.
     list_task_email_users = _(expert_tasks_data.list_task_email_users)
@@ -1282,6 +1285,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Experiments ============ #
     get_experiment_assignment = d.get_experiment_assignment
+    assign = d.assign
 
     # ============ Expert Tasks ============ #
     create_expert_task = d.create_expert_task
@@ -1297,6 +1301,7 @@ class DatabaseManagerAsyncClient(AppServiceClient):
     update_task_link_state = d.update_task_link_state
     list_task_links = d.list_task_links
     find_task_by_link = d.find_task_by_link
+    find_tasks_by_approvals = d.find_tasks_by_approvals
     read_task_asks = d.read_task_asks
     list_task_email_users = d.list_task_email_users
     list_due_task_emails = d.list_due_task_emails

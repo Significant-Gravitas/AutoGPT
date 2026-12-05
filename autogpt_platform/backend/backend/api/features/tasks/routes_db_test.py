@@ -2,6 +2,7 @@
 reaches, skip, the empty feed and a busy one."""
 
 import time
+from uuid import uuid4
 
 import pytest
 from fastapi.routing import APIRoute
@@ -57,6 +58,11 @@ async def test_with_tasks_off_every_route_is_missing_and_reads_no_task(
         ("get", "/api/tasks/home", None),
         ("get", f"/api/tasks/chat/{chat}", None),
         ("post", "/api/tasks/track", {"session_id": chat}),
+        (
+            "post",
+            "/api/tasks/email-opened",
+            {"email_id": str(uuid4()), "task_id": task_id, "link": "task"},
+        ),
         *((m, p.format(id=task_id), b) for m, p, b in _TASK_ROUTES),
     ]
     async with client_for(user_id) as client:

@@ -10,11 +10,12 @@ from autogpt_libs.auth.models import RequestContext
 from fastapi import APIRouter, HTTPException, Security
 
 from backend.copilot.tasks import starter
-from backend.copilot.tasks.gating import tasks_enabled
+from backend.copilot.tasks.gating import tasks_enabled, tasks_group
 from backend.data import expert_task_reads, expert_tasks
 from backend.data.expert_task_models import ExpertTask
 
 from . import actions
+from .email_opened import record_email_opened
 from .models import (
     ChatTasksResponse,
     HomeFeed,
@@ -22,6 +23,7 @@ from .models import (
     NextStepAnswerResponse,
     ReassignTaskRequest,
     TaskDetail,
+    TaskEmailOpened,
     TaskView,
     TrackChatRequest,
 )
@@ -49,7 +51,9 @@ async def get_home_feed(
     user_id: str = Security(tasks_user),
     ctx: RequestContext = Security(get_request_context),
 ) -> HomeFeed:
-    return await load_home_feed(user_id, datetime.now(UTC), ctx)
+    feed = await load_home_feed(user_id, datetime.now(UTC), ctx)
+    feed.tasks_group = await tasks_group(user_id)
+    return feed
 
 
 @router.get("/chat/{session_id}", operation_id="list_chat_tasks")
@@ -77,6 +81,15 @@ async def track_chat(
     if task is None:
         raise HTTPException(status_code=404, detail="Chat not found")
     return await _view(user_id, task)
+
+
+@router.post("/email-opened", operation_id="record_task_email_opened", status_code=204)
+async def record_task_email_opened(
+    request: TaskEmailOpened, user_id: str = Security(tasks_user)
+) -> None:
+    """The app was opened from a link in Otto's task email: for analytics
+    only, so it answers 204 whatever happens."""
+    await record_email_opened(user_id, request)
 
 
 @router.get("/{task_id}", operation_id="get_task")
@@ -121,7 +134,9 @@ async def next_step(
     user_id: str = Security(tasks_user),
     ctx: RequestContext = Security(get_request_context),
 ) -> NextStepAnswerResponse:
-    result = await answer_next_step(user_id, task_id, accept=request.accept, ctx=ctx)
+    result = await answer_next_step(
+        user_id, task_id, accept=request.accept, ctx=ctx, surface=request.surface
+    )
     started = [result.task, *([result.next_task] if result.next_task else [])]
     views = await load_views(user_id, started)
     return NextStepAnswerResponse(

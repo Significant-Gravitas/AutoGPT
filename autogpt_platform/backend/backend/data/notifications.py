@@ -280,6 +280,16 @@ class TaskUpdateItem(BaseModel):
     url: str = Field(description="The task's chat, opened at the task's card.")
 
 
+class TaskEmailTold(BaseModel):
+    """One task an email tells about, as its analytics record it: ids and
+    kinds only."""
+
+    task_id: str
+    expert_id: str | None = None
+    origin: str | None = None
+    kind: Literal["needs_you", "ready"]
+
+
 class TaskUpdateData(BaseNotificationData):
     """Otto's email when tasks need the person or have results. `tasks` arrives
     most urgent first and already capped; the counts carry the rest."""
@@ -290,6 +300,17 @@ class TaskUpdateData(BaseNotificationData):
     task_ids: list[str] = Field(
         default_factory=list,
         description="Every task the email tells about, listed or counted.",
+    )
+    email_id: str = Field(
+        default="", description="The email's own id, which its links carry."
+    )
+    told: list[TaskEmailTold] = Field(
+        default_factory=list,
+        description="Every task the email tells about, in its order, for analytics.",
+    )
+    home_url: str | None = Field(
+        default=None,
+        description="Home, from the button of an email about several tasks.",
     )
 
 

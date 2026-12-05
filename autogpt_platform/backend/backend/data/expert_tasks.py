@@ -22,6 +22,7 @@ from prisma.enums import ExpertTaskStatus
 from prisma.errors import UniqueViolationError
 
 from backend.data.db import transaction
+from backend.data.expert_task_analytics import send_written_events
 from backend.data.expert_task_asks import read_task_asks
 from backend.data.expert_task_emails import (
     list_due_task_emails,
@@ -31,6 +32,7 @@ from backend.data.expert_task_emails import (
 )
 from backend.data.expert_task_links import (
     find_task_by_link,
+    find_tasks_by_approvals,
     link_task,
     list_task_links,
     update_task_link_state,
@@ -51,6 +53,7 @@ __all__ = [
     "chat_task_watermark",
     "create_expert_task",
     "find_task_by_link",
+    "find_tasks_by_approvals",
     "get_expert_task",
     "link_task",
     "list_chat_tasks",
@@ -119,7 +122,10 @@ async def create_expert_task(draft: ExpertTaskDraft) -> ExpertTask:
         )
         if row is None:
             raise
-    return ExpertTask.from_db(row)
+        return ExpertTask.from_db(row)
+    task = ExpertTask.from_db(row)
+    await send_written_events(task, [created])
+    return task
 
 
 async def get_expert_task(task_id: str, user_id: str) -> ExpertTask | None:
@@ -192,7 +198,8 @@ async def update_expert_task(
 ) -> ExpertTask | None:
     """Apply *changes* and write *events* if the task is still at
     *expected_version*; the version moves on by one. None when another writer
-    got there first, or the task is not the user's: nothing is written then."""
+    got there first, or the task is not the user's: nothing is written then.
+    Once the write is in, its events go to analytics (``expert_task_analytics``)."""
     async with transaction() as tx:
         written = await prisma.models.ExpertTask.prisma(tx).update_many(
             where={"id": task_id, "userId": user_id, "version": expected_version},
@@ -207,7 +214,11 @@ async def update_expert_task(
         row = await prisma.models.ExpertTask.prisma(tx).find_unique(
             where={"id": task_id}
         )
-    return ExpertTask.from_db(row) if row else None
+    if row is None:
+        return None
+    task = ExpertTask.from_db(row)
+    await send_written_events(task, events)
+    return task
 
 
 async def list_task_events(

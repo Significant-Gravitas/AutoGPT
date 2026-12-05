@@ -1,0 +1,99 @@
+"""``expert_task_answered`` for approval cards, sent by the review service
+once the answers are stored, with where they were given (Home, the chat, the
+email; "other" for a caller that names none, such as the v2 API or a chat
+bot).
+
+One event per task per request: the cards of one task answered together are
+one answer (``decision`` approved, declined or mixed, with the counts). The
+same request again (a retry) has the same cards and decisions, so the same
+dedup key. An answer that lost to another surface raises before this runs,
+and a card no task holds sends nothing. Nothing is read with no PostHog key,
+and no task is read for an account in no tasks group. Never raises; cut off
+after a second.
+"""
+
+import asyncio
+import hashlib
+import logging
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any
+
+from backend.copilot.tasks.approvals import card_of
+from backend.copilot.tasks.gating import TasksGroup, tasks_group
+from backend.data.db_accessors import expert_tasks_db
+from backend.data.expert_task_models import ExpertTask
+from backend.util import posthog_client
+from backend.util.task_analytics import (
+    TaskAnswerSurface,
+    surface_of,
+    track_expert_task_approvals_answered,
+)
+
+logger = logging.getLogger(__name__)
+
+_TIMEOUT_S = 1.0
+
+
+async def track_review_answers(
+    user_id: str,
+    *,
+    surface: str | None,
+    payloads: Mapping[str, Any],
+    approved: Mapping[str, bool],
+) -> None:
+    """*payloads* are the answered cards' payloads by review id, *approved*
+    each card's answer."""
+    try:
+        if posthog_client.get_posthog_client() is None:
+            return
+        async with asyncio.timeout(_TIMEOUT_S):
+            await _track(user_id, surface, payloads, approved)
+    except Exception:
+        logger.warning("The answers' task events were not sent", exc_info=True)
+
+
+async def _track(
+    user_id: str,
+    surface: str | None,
+    payloads: Mapping[str, Any],
+    approved: Mapping[str, bool],
+) -> None:
+    group = await tasks_group(user_id)
+    if group is None:
+        return
+    calls = {
+        review_id: card.tool_call_id
+        for review_id, payload in payloads.items()
+        if review_id in approved and (card := card_of(review_id, payload))
+    }
+    if not calls:
+        return
+    held = await expert_tasks_db().find_tasks_by_approvals(user_id, list(calls.items()))
+    by_task: dict[str, tuple[ExpertTask, list[str]]] = {}
+    for card in held:
+        by_task.setdefault(card.task.id, (card.task, []))[1].append(card.review_id)
+    for task, review_ids in by_task.values():
+        _send(task, group, surface_of(surface), review_ids, calls, approved)
+
+
+def _send(
+    task: ExpertTask,
+    group: TasksGroup,
+    surface: TaskAnswerSurface,
+    review_ids: list[str],
+    calls: Mapping[str, str],
+    approved: Mapping[str, bool],
+) -> None:
+    answers = sorted(f"{r}:{calls[r]}:{approved[r]}" for r in review_ids)
+    digest = hashlib.sha256("|".join(answers).encode()).hexdigest()[:16]
+    yes = sum(approved[r] for r in review_ids)
+    track_expert_task_approvals_answered(
+        task=task,
+        group=group,
+        surface=surface,
+        approved=yes,
+        declined=len(review_ids) - yes,
+        answered_at=datetime.now(UTC),
+        dedup_key=f"{task.id}:answered:{digest}",
+    )

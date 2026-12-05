@@ -115,6 +115,8 @@ def test_every_exposed_method_has_a_constructible_rpc_schema() -> None:
 def test_experiment_assignment_read_is_registered() -> None:
     assert hasattr(DatabaseManager, "get_experiment_assignment")
     assert hasattr(DatabaseManagerAsyncClient, "get_experiment_assignment")
+    assert hasattr(DatabaseManager, "assign")
+    assert hasattr(DatabaseManagerAsyncClient, "assign")
 
 
 _EXPERT_TASK_METHODS = (
@@ -131,6 +133,7 @@ _EXPERT_TASK_METHODS = (
     "update_task_link_state",
     "list_task_links",
     "find_task_by_link",
+    "find_tasks_by_approvals",
     "read_task_asks",
     "list_task_email_users",
     "list_due_task_emails",

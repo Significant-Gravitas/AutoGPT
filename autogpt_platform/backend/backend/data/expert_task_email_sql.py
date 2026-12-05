@@ -117,6 +117,7 @@ _NOT_SKIPPED = """(t."skippedAt" IS NULL OR item.at > t."skippedAt")"""
 _CANDIDATES = f"""
 SELECT t.id AS task_id, t."userId" AS user_id, t."sessionId" AS session_id,
   t.title, t.status::text AS status, x.name AS expert_name,
+  t."expertId" AS expert_id, t.origin::text AS origin,
   t."waitingOn" AS waiting_on, asked.ask, held.cards, held.new_cards,
   EXISTS (SELECT 1 FROM {_S}"ExpertTaskEvent" sent WHERE sent."taskId" = t.id
     AND sent.kind = '{EMAIL_SENT}') AS emailed_before,

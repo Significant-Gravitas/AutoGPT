@@ -20018,6 +20018,37 @@
         }
       }
     },
+    "/api/tasks/email-opened": {
+      "post": {
+        "tags": ["tasks", "private"],
+        "summary": "Record Task Email Opened",
+        "description": "The app was opened from a link in Otto's task email: for analytics\nonly, so it answers 204 whatever happens.",
+        "operationId": "record_task_email_opened",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TaskEmailOpened" }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/tasks/home": {
       "get": {
         "tags": ["tasks", "private"],
@@ -31023,6 +31054,14 @@
               { "$ref": "#/components/schemas/TrialReceipt" },
               { "type": "null" }
             ]
+          },
+          "tasks_group": {
+            "anyOf": [
+              { "type": "string", "enum": ["on", "flag"] },
+              { "type": "null" }
+            ],
+            "title": "Tasks Group",
+            "description": "How tasks are on for the account, which Home's card events carry: \"on\" is the expert-tasks-test arm, \"flag\" the expert-tasks flag."
           }
         },
         "type": "object",
@@ -33698,7 +33737,17 @@
         "description": "Response when login is needed."
       },
       "NextStepAnswer": {
-        "properties": { "accept": { "type": "boolean", "title": "Accept" } },
+        "properties": {
+          "accept": { "type": "boolean", "title": "Accept" },
+          "surface": {
+            "anyOf": [
+              { "type": "string", "enum": ["home", "chat", "email"] },
+              { "type": "null" }
+            ],
+            "title": "Surface",
+            "description": "Where the answer was given, for analytics only."
+          }
+        },
         "type": "object",
         "required": ["accept"],
         "title": "NextStepAnswer"
@@ -40568,6 +40617,34 @@
           "updated_at"
         ],
         "title": "TaskDetail"
+      },
+      "TaskEmailOpened": {
+        "properties": {
+          "email_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Email Id",
+            "description": "The email's own id, from its link."
+          },
+          "task_id": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "Task Id",
+            "description": "The task the link opens; none for the button to Home."
+          },
+          "link": {
+            "type": "string",
+            "enum": ["button", "task"],
+            "title": "Link",
+            "description": "The email's one button, or a task's own line."
+          }
+        },
+        "type": "object",
+        "required": ["email_id", "link"],
+        "title": "TaskEmailOpened",
+        "description": "The app opened from a link in Otto's task email, for analytics only."
       },
       "TaskEventView": {
         "properties": {

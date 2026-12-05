@@ -3,12 +3,14 @@
 
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
 from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from pydantic import BaseModel, Field
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.api.features.home.models import HomeAttentionItem
+from backend.copilot.tasks.gating import TasksGroup
 from backend.data.expert_task_models import (
     ExpertTaskNextStep,
     ExpertTaskResult,
@@ -174,6 +176,11 @@ class HomeFeed(BaseModel):
     finished: list[TaskView] = Field(default_factory=list)
     scheduled: list[TaskView] = Field(default_factory=list)
     receipt: TrialReceipt | None = None
+    tasks_group: TasksGroup | None = Field(
+        default=None,
+        description="How tasks are on for the account, which Home's card events "
+        'carry: "on" is the expert-tasks-test arm, "flag" the expert-tasks flag.',
+    )
 
 
 class TrackChatRequest(BaseModel):
@@ -186,6 +193,23 @@ class ReassignTaskRequest(BaseModel):
 
 class NextStepAnswer(BaseModel):
     accept: bool
+    surface: Literal["home", "chat", "email"] | None = Field(
+        default=None, description="Where the answer was given, for analytics only."
+    )
+
+
+class TaskEmailOpened(BaseModel):
+    """The app opened from a link in Otto's task email, for analytics only."""
+
+    email_id: UUID = Field(description="The email's own id, from its link.")
+    task_id: str | None = Field(
+        default=None,
+        max_length=64,
+        description="The task the link opens; none for the button to Home.",
+    )
+    link: Literal["button", "task"] = Field(
+        description="The email's one button, or a task's own line."
+    )
 
 
 class NextStepAnswerResponse(BaseModel):

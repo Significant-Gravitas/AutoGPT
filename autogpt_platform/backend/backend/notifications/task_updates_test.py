@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from prisma.enums import ExpertTaskStatus, NotificationType
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus, NotificationType
 
 from backend.copilot.tasks.card_link import task_card_path
 from backend.data.expert_task_emails import TaskEmailDue
@@ -87,12 +87,15 @@ def test_each_task_links_to_its_card_and_names_who_has_it():
         ),
     )
 
-    first, second = task_updates.build_task_update(
+    data = task_updates.build_task_update(
         [waiting, finished], base_url=_BASE, max_tasks=5
-    ).tasks
+    )
+    first, second = data.tasks
 
-    assert first.url == f"{_BASE}{task_card_path('chat-a', 'a')}"
-    assert first.url.endswith("/copilot?sessionId=chat-a#task-a")
+    assert first.url == (
+        f"{_BASE}{task_card_path('chat-a', 'a', email_id=data.email_id, link='task')}"
+    )
+    assert first.url.endswith("#task-a")
     assert (first.expert, first.waiting_on, first.summary) == (
         "Max",
         "Your OK on the email",
@@ -216,3 +219,65 @@ def test_the_event_is_a_task_update_for_the_user():
         "u1",
         data,
     )
+
+
+def test_a_one_task_emails_button_opens_its_card_saying_it_came_from_it():
+    data = task_updates.build_task_update(
+        [_due("a", ExpertTaskStatus.NEEDS_YOU, 0)],
+        base_url=_BASE,
+        max_tasks=5,
+        email_id="email-1",
+    )
+
+    assert data.email_id == "email-1"
+    assert data.tasks[0].url == (
+        f"{_BASE}/copilot?sessionId=chat-a&task=a&from=task_email&email=email-1"
+        "&link=button#task-a"
+    )
+
+
+def test_each_task_and_the_home_button_of_a_longer_email_say_where_they_came_from():
+    data = task_updates.build_task_update(
+        [_due(n, ExpertTaskStatus.NEEDS_YOU, i) for i, n in enumerate("ab")],
+        base_url=_BASE,
+        max_tasks=5,
+        email_id="email-2",
+    )
+
+    assert [t.url for t in data.tasks] == [
+        f"{_BASE}/copilot?sessionId=chat-{n}&task={n}&from=task_email&email=email-2"
+        f"&link=task#task-{n}"
+        for n in "ab"
+    ]
+    assert data.home_url == f"{_BASE}/copilot?from=task_email&email=email-2&link=button"
+
+
+def test_every_email_has_its_own_id():
+    due = [_due("a", ExpertTaskStatus.NEEDS_YOU, 0)]
+
+    first = task_updates.build_task_update(due, base_url=_BASE, max_tasks=5)
+    second = task_updates.build_task_update(due, base_url=_BASE, max_tasks=5)
+
+    assert first.email_id and second.email_id
+    assert first.email_id != second.email_id
+
+
+def test_the_email_records_who_has_each_task_it_tells_and_how_it_started():
+    due = [
+        _due("r", ExpertTaskStatus.DONE, 0, result=ExpertTaskResult()).model_copy(
+            update={"expert_id": "expert-1", "origin": ExpertTaskOrigin.SCHEDULE}
+        ),
+        _due("n", ExpertTaskStatus.NEEDS_YOU, 1, expert=None),
+    ]
+
+    data = task_updates.build_task_update(due, base_url=_BASE, max_tasks=1)
+
+    assert [t.model_dump() for t in data.told] == [
+        {"task_id": "n", "expert_id": None, "origin": None, "kind": "needs_you"},
+        {
+            "task_id": "r",
+            "expert_id": "expert-1",
+            "origin": "SCHEDULE",
+            "kind": "ready",
+        },
+    ]

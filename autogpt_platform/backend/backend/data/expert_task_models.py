@@ -48,6 +48,9 @@ ExpertTaskEventKind = Literal[
 APPROVAL_ASK = "approval"
 QUESTION_ASK = "question"
 WORDS_ASKS = ("sign_in", "paused", "unconfirmed")
+# The ``origin_ref`` of a task that a finished task's next step started, when
+# the person said yes to it (``api/features/tasks/next_step.py``).
+NEXT_STEP_REF_PREFIX = "next:"
 # The nullable columns a change can empty, which a None field cannot say.
 ExpertTaskClearable = Literal[
     "standing",
@@ -279,6 +282,14 @@ class ExpertTaskLink(BaseModel):
                 "updated_at": row.updatedAt,
             }
         )
+
+
+class ExpertTaskApproval(BaseModel):
+    """An approval card, and the task it is tied to."""
+
+    review_id: str
+    tool_call_id: str
+    task: ExpertTask
 
 
 _STEPS = TypeAdapter(list[ExpertTaskStep])

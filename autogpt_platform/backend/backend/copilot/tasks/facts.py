@@ -26,6 +26,7 @@ from backend.copilot.tasks.signals import (
     latest_todo,
 )
 from backend.copilot.tasks.start import ChatRead
+from backend.copilot.tasks.words import QUESTION
 from backend.copilot.turn_pause import pause_of
 from backend.data.db_accessors import expert_tasks_db, experts_db
 from backend.data.expert_task_asks import TaskAsks
@@ -93,6 +94,16 @@ class TaskFacts(BaseModel):
     rows: RowFacts
     asks: TaskAsks | None = None
     """What the chat asks, as items; None when it could not be read."""
+
+    @property
+    def question_answered(self) -> bool:
+        """The task waited on its question and the customer wrote back in
+        the chat: an answer, whether or not the Expert asks another."""
+        return (
+            self.status == ExpertTaskStatus.NEEDS_YOU
+            and self.waiting_on == QUESTION
+            and self.rows.customer_wrote_at is not None
+        )
 
 
 async def gather_facts(

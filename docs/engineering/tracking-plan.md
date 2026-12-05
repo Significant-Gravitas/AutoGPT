@@ -211,6 +211,10 @@ turns.
 
 Automated work is measured separately: `schedule_fired` and `trigger_fired`.
 
+The `expert_task_*` events (see [Tasks](#tasks)) are something else: the
+record the Tasks feature keeps of a piece of work an Expert or Otto carries
+on with. They are not this unit and are not counted in it.
+
 ## Status legend
 
 | Status | Meaning |
@@ -444,6 +448,52 @@ merges the website pageviews into the new user:
 | `home_suggestions_expanded` | browser | live | `open` | Show brings them back. |
 | `listing_added_to_library` | backend | live | `store_listing_version_id`, `graph_id`, `library_agent_id` | A marketplace agent is added to the library for the first time. Only a user adding a listing counts (the library route and the add-to-library block). Restoring an entry the user already had does not, and neither does a system install: an add inside another write's transaction, an expert's hire preloads, or attaching a marketplace workflow to an expert (that is `workflow_installed_on_expert`). |
 | `listing_downloaded` | backend | live | `store_listing_version_id`, `graph_id` | A signed-in user downloads a marketplace agent file. Signed-out downloads have no user and are not sent. |
+
+## Tasks
+
+The Tasks feature and the new Home (SECRT-3924; how it works:
+`docs/engineering/tasks-and-home.md`). Sent only for an account with tasks
+on: the `expert-tasks` flag, or the `on` arm of the `expert-tasks-test`
+experiment. Every sender asks for the account's group first and sends nothing
+without one; with no PostHog key nothing is read at all. No event carries
+what anyone wrote: only ids, fixed words, counts, seconds and booleans (no
+titles, asks, steps, results, file names, prompts, Expert names or email
+addresses).
+
+Every `expert_task_*` event carries `task_id`, `expert_id` (null is Otto),
+`owner` (`expert`, `otto`), `origin` (how the task started: `todo_list`,
+`schedule`, `waiting`, `handoff`, `starter`, `tracked`) and `tasks_group`
+(`on`: the test arm; `flag`: the `expert-tasks` flag). The `on` arm adds
+`$feature/expert-tasks-test: on`. Events about one task also carry `status`
+(the task's status after the change: `working`, `needs_you`, `scheduled`,
+`done`, `stuck`, `cancelled`) and `chat_session_id`.
+
+The task events from the task's own log are sent after the write that logged
+them commits, keyed `<task_id>:<version>:<kind>`: a write that lost the
+version check, was rolled back or found the task already there logs nothing
+and sends nothing, and a retry of the same write is the same event.
+
+| Event | Sender | Status | Required properties | Fires when |
+| --- | --- | --- | --- | --- |
+| `expert_task_created` | backend | live | `steps_total`; `via: next_step` when a next step started it | A task is saved, once (`data/expert_tasks.py::create_expert_task`): from a to-do list, a schedule, a wait, a handoff, a starter, tracking a chat, a next step or a reassign. Keyed `<task_id>:created` at the task's own time. |
+| `expert_task_waiting_started` | backend | live | `waiting_for` (`question`, `approval`, `sign_in`, `unconfirmed`, `paused`; `other`), `new_ask` (true for a new ask while the task already waited) | The task starts to need the person, and again for each new ask while it waits. |
+| `expert_task_answered` | backend | live | `answer_kind` (`approval`, `question`), `surface` (`home`, `chat`, `email`: the chat opened from the task email in that tab; `other`: the API or a chat bot), `decision` (`approved`, `declined`, `mixed`, `replied`), `seconds_from_start`; approvals add `approved` and `declined` counts | An approval answer is stored (the review service, one event per task per request, keyed by the cards and answers so a retry is the same event), or the person writes back to the question the task waited on in its chat (`surface: chat`). An answer that lost to another surface sends nothing. This is also "a Home card answered" (`surface: home`). |
+| `expert_task_finished` | backend | live | `seconds_from_start`, `steps_total`, `steps_done`, `files`, `sent`, `not_sent`, `failed`, `unconfirmed` (counts), `reason` (`all_steps_done`, `jev_finished`, `jev_steps_done`, `llm_finished`; `other`), `decided_by_level` (1, 2 or 3) | The task is done. |
+| `expert_task_stuck` | backend | live | `reason` (`failed`, `action_failed`; `other`), `steps_total`, `steps_done` | The task is stuck. |
+| `expert_task_cancelled` | backend | live | `reason` (`archived`, `untracked`, `reassigned`, `expert_reset`; `other`), `from_status`, `seconds_from_start` | The task ends without finishing: its chat archived, tracking stopped, handed to another Expert, or the Expert reset. |
+| `expert_task_next_step_offered` | backend | live | `is_recurring` | The finished task offers its one next step (`offer_next_step`). |
+| `expert_task_next_step_accepted` | backend | live | `is_recurring`, `surface` (`home`, `chat`, `email`; `other`) | The person takes up the next step. If starting it fails, the step is offered again with no event, and a second yes sends a second event. |
+| `expert_task_email_sent` | backend | live | `kind` (`needs_you`, `ready`), `email_id`, `tasks_in_email`, `position` (0-based, most urgent first), `listed` (false: only counted in the email) | The task email has really been sent (`notifications/task_update_runner.py::on_task_email_sent`), one event per task it told the person about, keyed `<email_id>:<task_id>`, so a redelivery of the same email is the same event. |
+| `expert_task_email_opened` | backend | live | `email_id`, `link` (`button`, `task`), `opened` (`task`, `home`); the task's properties when a task's link | The app is opened from a link in the task email (`POST /api/tasks/email-opened`, called once by the page, which then drops the link's marks). Keyed `<email_id>:<task_id or home>`: the same link opened again counts once. A task that is not the person's sends nothing. |
+| `home_task_card_shown` | browser | live | `task_id`, `card_kind` (`approvals`, `question`, `stuck`, `result`, `setup`), `position` (0-based among the open cards), `cards_total`, `holds`, `skipped`, `expert_id`, `owner`, `tasks_group`; `$feature/expert-tasks-test: on` for the test arm | A task's card comes to the front on Home, once per card a visit (coming back to it sends nothing). |
+| `home_task_card_skipped` | browser | live | `task_id`, `card_kind`, `position`, `cards_total`, `holds`, `expert_id`, `owner`, `tasks_group`; `$feature/expert-tasks-test: on` for the test arm | Skip for now on a Home card. The server's own skip is not sent. |
+
+Which group an account is in is stored like the other experiments'
+(`analytics.experiment_assignment`): an account is put in the
+`expert-tasks-test` experiment the first time anything asks whether tasks
+are on for it, while that flag exists in PostHog (an account the
+`expert-tasks` flag already turns on is never put in it). PostHog's release
+conditions on the experiment flag say who may be.
 
 ## Monetization
 

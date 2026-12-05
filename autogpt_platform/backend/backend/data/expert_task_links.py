@@ -13,6 +13,7 @@ from prisma.errors import UniqueViolationError
 
 from backend.data.expert_task_models import (
     ExpertTask,
+    ExpertTaskApproval,
     ExpertTaskLink,
     ExpertTaskLinkDraft,
     ExpertTaskLinkKind,
@@ -106,3 +107,32 @@ async def find_task_by_link(
     if link is None or link.Task is None:
         return None
     return ExpertTask.from_db(link.Task)
+
+
+async def find_tasks_by_approvals(
+    user_id: str, cards: list[tuple[str, str]]
+) -> list[ExpertTaskApproval]:
+    """The user's tasks these approval cards, each a ``(review id, tool call
+    id)``, are tied to, in one read. A card no task holds is left out."""
+    if not cards:
+        return []
+    links = await prisma.models.ExpertTaskLink.prisma().find_many(
+        where={
+            "kind": "approval",
+            "OR": [
+                {"refId": review_id, "toolCallId": call_id}
+                for review_id, call_id in cards
+            ],
+            "Task": {"is": {"userId": user_id}},
+        },
+        include={"Task": True},
+    )
+    return [
+        ExpertTaskApproval(
+            review_id=link.refId,
+            tool_call_id=link.toolCallId,
+            task=ExpertTask.from_db(link.Task),
+        )
+        for link in links
+        if link.Task is not None
+    ]

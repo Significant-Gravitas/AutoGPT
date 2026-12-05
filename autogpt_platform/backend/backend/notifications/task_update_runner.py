@@ -13,11 +13,12 @@ about once: the record is taken, under a lock, before the email is queued, so
 a lost publish can drop an email but nothing is ever sent twice.
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from datetime import datetime, timedelta, timezone
 
-from backend.copilot.tasks.gating import tasks_enabled, tasks_may_be_on
+from backend.copilot.tasks.gating import tasks_enabled, tasks_group, tasks_may_be_on
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_emails import TaskEmailWindow
 from backend.data.notifications import (
@@ -28,14 +29,18 @@ from backend.data.notifications import (
 )
 from backend.notifications.queue import queue_notification_async, queue_pass_work
 from backend.notifications.task_updates import build_task_update, task_update_event
+from backend.util import posthog_client
 from backend.util.logging import TruncatedLogger
 from backend.util.settings import Settings
+from backend.util.task_email_analytics import track_expert_task_email_sent
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[TaskUpdates]")
 settings = Settings()
 
 # How many accounts one read of the pass returns.
 USER_PAGE_SIZE = 500
+# The sent events' group read rides on the email consumer: past this, none.
+_EVENTS_TIMEOUT_S = 1.0
 
 
 async def send_due_task_updates() -> None:
@@ -90,16 +95,45 @@ async def send_task_update(user_id: str, now: datetime) -> bool:
 
 async def on_task_email_sent(user_id: str, data: BaseNotificationData) -> None:
     """Runs once the email sender has really sent a task email, with its
-    payload: ``task_ids`` names every task it told the person about. Analytics
-    for a sent task email belong here (SECRT-3924). Never raises: the email is
-    out, and a failure here must not make the consumer send it again."""
+    payload: ``task_ids`` names every task it told the person about, ``told``
+    the same tasks for analytics. Sends ``expert_task_email_sent`` once per
+    task, keyed by the email's own id, so a redelivery is the same event.
+    Never raises: the email is out, and a failure here must not make the
+    consumer send it again."""
     try:
         told = TaskUpdateData.model_validate(data.model_dump())
         logger.info(
             f"Sent a task email to user {user_id} about {len(told.task_ids)} tasks"
         )
+        async with asyncio.timeout(_EVENTS_TIMEOUT_S):
+            await _send_sent_events(user_id, told)
     except Exception:
         logger.exception("The task email sent hook failed")
+
+
+async def _send_sent_events(user_id: str, email: TaskUpdateData) -> None:
+    """Nothing is read with no PostHog key, and nothing is sent for an
+    account in no tasks group or for an email queued before it had an id."""
+    if not email.email_id or not email.told:
+        return
+    if posthog_client.get_posthog_client() is None:
+        return
+    group = await tasks_group(user_id)
+    if group is None:
+        return
+    for position, task in enumerate(email.told):
+        track_expert_task_email_sent(
+            user_id=user_id,
+            group=group,
+            task_id=task.task_id,
+            expert_id=task.expert_id,
+            origin=task.origin,
+            kind=task.kind,
+            email_id=email.email_id,
+            tasks_in_email=len(email.told),
+            position=position,
+            listed=position < len(email.tasks),
+        )
 
 
 def task_email_window(now: datetime) -> TaskEmailWindow:

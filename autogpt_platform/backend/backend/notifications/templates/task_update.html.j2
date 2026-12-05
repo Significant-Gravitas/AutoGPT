@@ -42,7 +42,7 @@
           </table>
         </td></tr>
 {% if copy.more_line() %}{% call ui.para(size=14, lh=21) %}{{ copy.more_line() }}{% endcall %}{% endif %}
-{{ ui.cta('Open Home', urls.chat) }}
+{{ ui.cta('Open Home', home_url or urls.chat) }}
 {% endif %}
 {{ ui.close_row(copy.footer_line(), copy.footer_link(), urls.settings) }}
 {{ ui.sheet_close() }}

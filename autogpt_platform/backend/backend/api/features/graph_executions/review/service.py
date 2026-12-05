@@ -25,6 +25,7 @@ from backend.copilot.gate.workflow import (
     step_of,
     step_rule_keys,
 )
+from backend.copilot.tasks.answer_analytics import track_review_answers
 from backend.data.execution import (
     ExecutionContext,
     ExecutionStatus,
@@ -73,6 +74,7 @@ async def process_reviews(
     organization_id: Optional[str] = None,
     team_id: Optional[str] = None,
     wait_for_other_cards: bool = False,
+    surface: Optional[str] = None,
 ) -> ReviewOutcome:
     """Approve or reject reviews, then resume the run once none are pending.
 
@@ -80,6 +82,7 @@ async def process_reviews(
     that already knows it from the URL; without it the run is taken from the
     reviews themselves, which must then all belong to one. `wait_for_other_cards`
     is a chat queue's answer, which starts no turn while another card waits.
+    `surface` is where the answers were given, for the task events alone.
     """
     if not reviews:
         raise HTTPException(
@@ -133,6 +136,12 @@ async def process_reviews(
             )
             for review in reviews
         },
+    )
+    await track_review_answers(
+        user_id,
+        surface=surface,
+        payloads={key: review.payload for key, review in reviews_map.items()},
+        approved={review.node_exec_id: review.approved for review in reviews},
     )
 
     failed = await _record_auto_approvals(

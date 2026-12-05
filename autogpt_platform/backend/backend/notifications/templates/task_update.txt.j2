@@ -35,7 +35,7 @@ Hi {{ first_name | default('there', true) }}, {{ copy.intro_line() }}
 {{ copy.more_line() }}
 
 {% endif %}
-Open Home: {{ urls.chat }}
+Open Home: {{ home_url or urls.chat }}
 {% endif %}
 
 --

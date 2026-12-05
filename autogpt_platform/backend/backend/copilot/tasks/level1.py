@@ -23,7 +23,9 @@ writes nothing. Steps take the Expert's to-do ticks forward only. An open
 task's standing line is always the plain one for its record as decided
 (``words.fallback_standing``), from its first turn on, so a card never shows
 a line from before a change; a closed task has none. Entering a status logs
-``status_changed``; a task that needs the person logs ``needs_you`` when it
+``status_changed``; the customer writing back to the question a task waited
+on logs ``answered`` (kind "question"); a task that needs the person logs
+``needs_you`` when it
 starts to, when its words change, and when a question or an ask in words is
 a new item in the same words (``expert_task_asks``), naming the kind of ask
 and the item, which Otto's task email tells once.
@@ -152,6 +154,11 @@ def task_changes(
         _event("answered", turn_id, outcome=a.outcome, tool=a.tool_name)
         for a in decision.answered
     ]
+    if facts.question_answered:
+        answered = {"kind": QUESTION_ASK}
+        events.append(
+            ExpertTaskEventDraft(kind="answered", turn_id=turn_id, data=answered)
+        )
     if events:
         events.append(
             ExpertTaskEventDraft(

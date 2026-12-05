@@ -28,7 +28,7 @@ from datetime import datetime, timedelta
 import prisma.models
 import prisma.types
 from prisma import Prisma
-from prisma.enums import ExpertTaskStatus
+from prisma.enums import ExpertTaskOrigin, ExpertTaskStatus
 from pydantic import BaseModel, Field, TypeAdapter
 
 from backend.data.db import query_raw_with_schema, transaction
@@ -82,6 +82,8 @@ class TaskEmailDue(BaseModel):
     title: str
     status: ExpertTaskStatus
     expert_name: str | None
+    expert_id: str | None = None
+    origin: ExpertTaskOrigin | None = None
     waiting_on: str | None
     """What the task waits on, from its record."""
     ask: str | None = None
@@ -211,6 +213,8 @@ class _DueRow(BaseModel):
     title: str
     status: ExpertTaskStatus
     expert_name: str | None
+    expert_id: str | None
+    origin: ExpertTaskOrigin
     waiting_on: str | None
     ask: str | None
     cards: int
