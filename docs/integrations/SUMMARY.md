@@ -240,4 +240,7 @@
 * [Video Narration](block-integrations/video/narration.md)
 * [Video Text Overlay](block-integrations/video/text_overlay.md)
 * [Wolfram LLM API](block-integrations/wolfram/llm_api.md)
+* [Zendesk Comments](block-integrations/zendesk/comments.md)
+* [Zendesk Tickets](block-integrations/zendesk/tickets.md)
+* [Zendesk Users](block-integrations/zendesk/users.md)
 * [Zerobounce Validate Emails](block-integrations/zerobounce/validate_emails.md)

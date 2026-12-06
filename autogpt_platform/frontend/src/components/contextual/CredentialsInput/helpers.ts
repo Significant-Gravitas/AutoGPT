@@ -338,8 +338,8 @@ export function hasExistingHostCredential<
 }
 
 // Mirrors SCOPE_RULES in backend/data/credential_scope.py: these providers'
-// blocks connect to a server the workflow names, so a login's scope says which
-// one, as <scheme>://host[:port].
+// logins are for one server, so a login's scope says which one, as
+// <scheme>://host[:port].
 const SERVER_SCOPE_SCHEMES: Record<string, { value: string; label: string }[]> =
   {
     smtp: [{ value: "smtp", label: "SMTP" }],
@@ -348,6 +348,7 @@ const SERVER_SCOPE_SCHEMES: Record<string, { value: string; label: string }[]> =
       { value: "mysql", label: "MySQL" },
       { value: "mssql", label: "Microsoft SQL Server" },
     ],
+    zendesk: [{ value: "https", label: "HTTPS" }],
   };
 
 export function getServerScopeSchemes(provider: string) {
@@ -358,6 +359,7 @@ export function getServerScopeSchemes(provider: string) {
 const SERVER_EXAMPLES: Record<string, { host: string; port: number }> = {
   smtp: { host: "smtp.example.com", port: 587 },
   database: { host: "db.example.com", port: 5432 },
+  zendesk: { host: "yourcompany.zendesk.com", port: 443 },
 };
 
 const SERVER_PATTERN =
