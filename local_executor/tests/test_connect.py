@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import logging
 import os
 import plistlib
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -3316,17 +3318,31 @@ def test_revoke_names_auth_for_the_autogpt_it_was_run_for(
     )
 
 
-def test_on_windows_revoke_types_the_command_as_windows_takes_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("folder", "quoted"),
+    [
+        ("my folder", "my folder"),
+        ("a&b", "a&b"),
+        ("it's", "it''s"),
+    ],
+    ids=["a space", "an ampersand", "a single quote"],
+)
+def test_on_windows_revoke_types_the_command_as_powershell_takes_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    folder: str,
+    quoted: str,
 ) -> None:
-    """A path with a space in it is in double quotes there: single quotes,
-    which `sh` takes, are part of the word to `cmd`."""
-    folder = tmp_path / "my folder"
-    folder.mkdir()
-    (folder / "settings.toml").write_text("", encoding="utf-8")
-    monkeypatch.setattr(
-        sys, "argv", ["autogpt-shim", "--config", str(folder / "settings.toml"), "revoke"]
-    )
+    """The line is for PowerShell there, which is what a person on Windows
+    is told to use. A word it would read as more than a word is in single
+    quotes, with a single quote of its own written twice: in double
+    quotes, which `cmd` takes, PowerShell fills in a `$`, and with no
+    quotes an `&` ends the command."""
+    settings = tmp_path / folder / "settings.toml"
+    settings.parent.mkdir()
+    settings.write_text("", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "--config", str(settings), "revoke"])
     _through_the_command_line(tmp_path, monkeypatch, platform="windows")
 
     async def ended(self: auth.OAuthFlow) -> bool:
@@ -3337,11 +3353,113 @@ def test_on_windows_revoke_types_the_command_as_windows_takes_it(
     cli.main()
 
     said = capsys.readouterr().out.rstrip("\n").splitlines()[-1]
-    typed = subprocess.list2cmdline(
-        ["autogpt-shim", "--config", str(folder / "settings.toml"), "auth"]
+    path = str(tmp_path / quoted / "settings.toml")
+    assert said == f"Tokens revoked. Run `autogpt-shim --config '{path}' auth` to re-authenticate."
+    assert '"' not in said
+
+
+_AT = r"C:\Users\alex\AppData\Local\autogpt-local-executor\autogpt-shim\autogpt-shim.exe"
+
+
+@pytest.mark.parametrize(
+    ("words", "typed"),
+    [
+        # Nothing PowerShell reads as its own: as it is, an address included.
+        (
+            ["autogpt-shim", "--platform-url", "https://backend.example.com", "connect"],
+            "autogpt-shim --platform-url https://backend.example.com connect",
+        ),
+        (
+            [_AT, "--config", r"C:\Users\alex\shim.toml", "auth"],
+            rf"{_AT} --config C:\Users\alex\shim.toml auth",
+        ),
+        # A space, and each character that would end the word or the command.
+        (
+            ["autogpt-shim", "--config", r"C:\A B\shim.toml"],
+            r"autogpt-shim --config 'C:\A B\shim.toml'",
+        ),
+        (["autogpt-shim", "--config", r"C:\a&b.toml"], r"autogpt-shim --config 'C:\a&b.toml'"),
+        (["autogpt-shim", "--config", r"C:\a;b|c.toml"], r"autogpt-shim --config 'C:\a;b|c.toml'"),
+        (["autogpt-shim", "--config", r"C:\a,b.toml"], r"autogpt-shim --config 'C:\a,b.toml'"),
+        (
+            ["autogpt-shim", "--config", r"C:\(a)\{b}.toml"],
+            r"autogpt-shim --config 'C:\(a)\{b}.toml'",
+        ),
+        (
+            ["autogpt-shim", "--config", r"C:\$HOME\`a.toml"],
+            r"autogpt-shim --config 'C:\$HOME\`a.toml'",
+        ),
+        (["autogpt-shim", "--config", "@a.toml"], "autogpt-shim --config '@a.toml'"),
+        (["autogpt-shim", "--config", "#a.toml"], "autogpt-shim --config '#a.toml'"),
+        (["autogpt-shim", "--config", 'a"b.toml'], "autogpt-shim --config 'a\"b.toml'"),
+        (["autogpt-shim", "--config", ""], "autogpt-shim --config ''"),
+        # A single quote of the word's own is written twice, and so is each
+        # of the curled ones, which PowerShell reads as single quotes too.
+        (["autogpt-shim", "--config", r"C:\it's.toml"], r"autogpt-shim --config 'C:\it''s.toml'"),
+        (
+            ["autogpt-shim", "--config", "C:\\it\u2019s \u2018a\u201a\u201b.toml"],
+            "autogpt-shim --config 'C:\\it\u2019\u2019s \u2018\u2018a\u201a\u201a\u201b\u201b.toml'",
+        ),
+        # A program whose path is in quotes is a string to PowerShell: it is
+        # run with the call operator.
+        (
+            [r"C:\Program Files\AutoGPT\autogpt-shim.exe", "--config", r"C:\a&b.toml", "connect"],
+            r"& 'C:\Program Files\AutoGPT\autogpt-shim.exe' --config 'C:\a&b.toml' connect",
+        ),
+    ],
+)
+def test_a_command_for_windows_is_typed_word_by_word_as_powershell_takes_it(
+    words: list[str], typed: str
+) -> None:
+    assert connect.powershell_line(words) == typed
+
+
+_A_POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
+
+
+@pytest.mark.skipif(_A_POWERSHELL is None, reason="there is no PowerShell here to read the line")
+@pytest.mark.parametrize(
+    "folder",
+    ["plain", "my folder", "a&b", "it's", "50% of $HOME `x` (y) {z}; a,b @c #d"],
+    ids=["plain", "a space", "an ampersand", "a single quote", "the rest"],
+)
+def test_powershell_itself_reads_each_word_of_the_line_as_one(tmp_path: Path, folder: str) -> None:
+    """The line as a person pastes it, read by a real PowerShell: what is
+    run is given each word as it was, and the program, whose path has a
+    space in it, is run."""
+    assert _A_POWERSHELL is not None
+    program = tmp_path / "my programs" / "what it was given.ps1"
+    program.parent.mkdir()
+    program.write_text("ConvertTo-Json -Compress -InputObject @($args)\n", encoding="utf-8")
+    given = [
+        "--config",
+        str(tmp_path / folder / "settings.toml"),
+        "--platform-url",
+        "https://backend.example.com",
+        "auth",
+    ]
+
+    line = connect.powershell_line([str(program), *given])
+
+    assert line.startswith("& '")
+    read = subprocess.run(
+        [
+            _A_POWERSHELL,
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            line,
+        ],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+        check=False,
     )
-    assert f'"{folder / "settings.toml"}"' in typed and "'" not in typed
-    assert said == f"Tokens revoked. Run `{typed}` to re-authenticate."
+    assert read.returncode == 0, read.stdout + read.stderr
+    assert json.loads(read.stdout) == given
 
 
 def test_on_a_mac_or_linux_revoke_types_the_command_as_sh_takes_it(
@@ -3394,10 +3512,44 @@ def test_revoke_says_how_to_sign_in_again_on_an_output_that_cannot_carry_the_pat
 
     cli.main()  # ends 0, by returning
 
-    said = written.getvalue().decode("ascii").rstrip("\n").splitlines()[-1]
+    said, after = written.getvalue().decode("ascii").rstrip("\n").splitlines()[-2:]
     assert said.startswith("Tokens revoked. Run `")
     # The name as an escape, which is what that output can show of it.
     assert "caf\\xe9.toml" in said and f" {why}` to " in said
+    # And so the command is not one to run as it stands, which is said.
+    assert after == (
+        "The file's name has a character this terminal can't show, so the command above is "
+        "not exact: type the real name in its place."
+    )
+
+
+@pytest.mark.parametrize("named", ["café.toml", "settings.toml"])
+def test_revoke_says_no_more_than_the_command_where_the_output_can_carry_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """The command is the one to run wherever the output shows it as it
+    is, and nothing is added to it: the line about a name that can't be
+    shown is for a name that could not be."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    settings = tmp_path / named
+    settings.write_text("", encoding="utf-8")
+
+    async def ended(self: auth.OAuthFlow) -> bool:
+        return True
+
+    monkeypatch.setattr(auth.OAuthFlow, "revoke_tokens", ended)
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "--config", str(settings), "revoke"])
+    written = io.BytesIO()
+    carries_it = io.TextIOWrapper(written, encoding="utf-8", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", carries_it)
+
+    cli.main()  # ends 0, by returning
+
+    typed = shlex.join(["autogpt-shim", "--config", str(settings), "connect"])
+    assert written.getvalue().decode("utf-8").splitlines()[-1] == (
+        f"Tokens revoked. Run `{typed}` to sign in and connect again."
+    )
+    assert "can't show" not in written.getvalue().decode("utf-8")
 
 
 @pytest.mark.parametrize("command", ["status", "revoke", "pause"])

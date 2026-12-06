@@ -78,7 +78,6 @@ import os
 import re
 import shlex
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -453,17 +452,52 @@ def typed_with(args: Any, switches: Sequence[str] = ()) -> Callable[[str], str]:
     if args.config is not None:
         options += ["--config", str(args.config)]
     options += cli._service_global_args(args, {})
-    # As the shell of this kind of computer takes it: `sh` reads single
-    # quotes, and to Windows they are part of the word.
+    # As the shell of this kind of computer takes it: `sh` on a Mac and on
+    # Linux, and on Windows PowerShell, which is the shell the README has a
+    # person there use (powershell_line). Not `cmd`: the two read a line
+    # by different rules, and one line can't be right for both.
     windows = install._current_platform_for_install() == "windows"
 
     def typed(command: str) -> str:
         words = [*program, *options, command]
         if command in ("connect", "start"):
             words += switches
-        return subprocess.list2cmdline(words) if windows else shlex.join(words)
+        return powershell_line(words) if windows else shlex.join(words)
 
     return typed
+
+
+# What a word may hold for PowerShell to take it as it is, with no quotes:
+# letters and digits of any alphabet, and what a path, an address and an
+# option are made of. Anything else is one of the characters PowerShell
+# reads as its own (a space, `&`, `;`, `|`, `,`, `$`, a backquote, a
+# bracket, `@`, `#`, a quote) or is not known not to be.
+_POWERSHELL_PLAIN = re.compile(r"[\w./\\:=+%~-]+")
+# The characters PowerShell reads as a single quote: the plain one, and the
+# four curled ones a word processor puts in its place.
+_POWERSHELL_SINGLE_QUOTES = re.compile("['\u2018\u2019\u201a\u201b]")
+
+
+def powershell_line(words: Sequence[str]) -> str:
+    """`words` as one line for a person to paste into PowerShell, each of
+    them read back as the one word it is.
+
+    A word PowerShell would read as more than a word is in single quotes,
+    inside which it reads nothing as its own, with each single quote of
+    the word written twice. (Not double quotes, which the C runtime's
+    rules give: inside them PowerShell fills in a `$`, and an `&` with no
+    quotes at all ends the command.) A program whose path is in quotes is
+    a string to PowerShell, and is run with the call operator before it."""
+
+    def word(text: str) -> str:
+        if _POWERSHELL_PLAIN.fullmatch(text):
+            return text
+        twice = _POWERSHELL_SINGLE_QUOTES.sub(lambda quote: quote.group() * 2, text)
+        return f"'{twice}'"
+
+    line = [word(text) for text in words]
+    called = "& " if line and line[0] != words[0] else ""
+    return called + " ".join(line)
 
 
 def _same_file(one: str, other: str) -> bool:

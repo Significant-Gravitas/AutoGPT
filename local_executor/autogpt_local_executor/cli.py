@@ -831,8 +831,21 @@ async def _cmd_revoke(config, args=None) -> int:
     then = "to sign in and connect again" if command == "connect" else "to re-authenticate"
     # The sign-in is ended by now: a config file's name that this output
     # can't carry must not end the command before it says how to go on.
-    print(_printable(f"Tokens revoked. Run `{again}` {then}."))
+    says = f"Tokens revoked. Run `{again}` {then}."
+    shown = _printable(says)
+    print(shown)
+    if shown != says:
+        # What was shown in the place of a character names another file:
+        # the command is no longer one to run as it stands.
+        print(_NOT_EXACT)
     return 0
+
+
+# Said after a command that could not be shown as it is.
+_NOT_EXACT = (
+    "The file's name has a character this terminal can't show, so the command above is not "
+    "exact: type the real name in its place."
+)
 
 
 def _config_or_exit(load: Callable[[], ShimConfig]) -> ShimConfig:
