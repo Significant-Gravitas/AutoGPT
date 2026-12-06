@@ -171,7 +171,10 @@ resolves to nothing. A grant lasts as long as a paused box can, so a process a
 command left running keeps working.
 
 Without the proxy (`E2B_EGRESS_PROXY_ADDRESS` empty) commands get the real
-tokens as before, and the box's own environment gets nothing.
+tokens as before, and the box's own environment gets nothing. Emptying the
+address rolls the proxy back: a box pinned while it was set is un-pinned at
+its next reconnect, its credential forgotten, so it never keeps pointing at a
+proxy that is gone.
 
 ## Why a separate package
 
@@ -249,6 +252,14 @@ as every box losing either its egress or its TLS to bound hosts. A desktop
 paused with a browser open before the switch gets the CA when it resumes,
 but that browser read its policies when it started: it reaches bound hosts
 only once restarted.
+
+A deployment can switch the proxy on user by user: with
+`E2B_EGRESS_PROXY_PER_USER=true` as well, only the boxes of users the
+`e2b-egress-proxy` feature flag is on for are pinned. Each box follows its
+user's flag at its next create or reconnect: one switched off is un-pinned and
+gets the real tokens again, one switched on is pinned. A flag answer PostHog
+did not give (no client, a failed lookup) leaves a box as it was. Without the
+setting, every box behind the address is pinned.
 
 The same address is also what switches boxes from real tokens to placeholders
 (see "What a box holds"): from the moment it is set, a connected account works

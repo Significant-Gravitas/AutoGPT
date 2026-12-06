@@ -84,6 +84,12 @@ class Flag(str, Enum):
     # shim's cua-driver tools. Needs LOCAL_PC_EXECUTOR too, the shim offering
     # computer use, and the user's consent for the machine. Default off.
     LOCAL_PC_COMPUTER_USE = "local-pc-computer-use"
+    # Which users' E2B boxes egress through the credential swap proxy, read
+    # only when E2B_EGRESS_PROXY_PER_USER is on (``util/e2b_network``). A
+    # ROLLOUT control: off is direct egress and real tokens, as before the
+    # proxy, so it defaults False. An answer that is not PostHog's own (no
+    # client, a failed lookup) leaves a box as it was rather than flipping it.
+    E2B_EGRESS_PROXY = "e2b-egress-proxy"
     # Workflow recording — record a task the user performs on their machine
     # and generalize it into a reusable skill (UI-owned recording/review plus
     # list/generate/dry-run MCP tools). Gated as `flag(LOCAL_PC_EXECUTOR) AND

@@ -107,10 +107,11 @@ from backend.copilot.sandbox_status import (
 from backend.data.redis_client import get_redis_async
 from backend.util.e2b_network import (
     EgressOwner,
+    box_pinned,
     connect_sandbox,
     create_sandbox,
+    egress_address,
     forget_sandbox,
-    proxy_address,
     recorded_providers,
 )
 from backend.util.e2b_template import (
@@ -536,7 +537,7 @@ async def _keep_grants(sandbox_id: str) -> None:
     with; each reconnect restarts their clock.  Best effort: a failure costs
     only those placeholders, and commands grant their own again.
     """
-    if proxy_address() is None:
+    if not await box_pinned(sandbox_id):
         return
     try:
         await renew_box_grants(sandbox_id)
@@ -863,7 +864,7 @@ async def _release_turn(owner: SandboxOwner, session_id: str | None = None) -> b
 
 
 async def _placeholder_grants(
-    egress_owner: EgressOwner, session_id: str | None = None
+    egress_owner: EgressOwner, address: str | None, session_id: str | None = None
 ) -> dict[str, str]:
     """The credentials a new box starts with in its own environment, when it
     egresses through the swap proxy, and which are granted to it.
@@ -875,10 +876,11 @@ async def _placeholder_grants(
 
     Commands get their variables per call as well (``bash_exec``); these are
     for what does not start through a command, the desktop's browser and
-    terminal among them.  Nothing without the proxy: the real token is never
-    put in the box's environment.
+    terminal among them.  Nothing for a box that will not be pinned
+    (*address* is what it is created with): the real token is never put in
+    the box's environment.
     """
-    if proxy_address() is None or not egress_owner.swaps:
+    if address is None or not egress_owner.swaps:
         return {}
     assert egress_owner.user_id is not None  # ``swaps`` requires one
     try:
@@ -1048,8 +1050,11 @@ async def get_or_create_owner_sandbox(
                     else await _shared_ceiling(owner, providers, None, session_id)
                 ),
             )
+            # Decided once: the box is pinned to exactly what its starting
+            # placeholders assume.
+            address = await egress_address(egress_owner)
             box_grants = await _placeholder_grants(
-                egress_owner, None if owner.is_expert else session_id
+                egress_owner, address, None if owner.is_expert else session_id
             )
             box_env = placeholder_env(box_grants) if box_grants else {}
             last_exc: Exception | None = None
@@ -1059,6 +1064,7 @@ async def get_or_create_owner_sandbox(
                         create_sandbox(
                             AsyncSandbox,
                             egress_owner,
+                            egress=address,
                             template=template,
                             api_key=api_key,
                             timeout=timeout,
