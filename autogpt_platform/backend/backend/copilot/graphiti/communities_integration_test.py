@@ -28,6 +28,8 @@ import pytest
 
 from .communities import rebuild_communities_for_user
 
+pytestmark = pytest.mark.usefixtures("stub_graphiti_providers")
+
 
 def _make_user_id(group_id: str) -> str:
     """Recover the user_id that would derive into ``group_id``.

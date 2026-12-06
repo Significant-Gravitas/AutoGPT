@@ -32,6 +32,8 @@ from .config import graphiti_config
 from .falkordb_driver import open_driver
 from .recall_integration_fixtures import ALICE, ingest_facts
 
+pytestmark = pytest.mark.usefixtures("stub_graphiti_providers")
+
 # A refresh's budget in these tests, and what scheduling may add to it. The
 # bound stays in wall time and under a second: the refresh races real socket
 # deadlines and proxy delays of 0.5 to 2.5 s that each test then waits out,

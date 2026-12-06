@@ -259,7 +259,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.13", "3.14"]
     runs-on: ubuntu-latest
 
     steps:
@@ -381,22 +381,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.13", "3.14"]
         partition: [1, 2, 3, 4]
         exclude:
           - test-shard: billing-threads
             partition: 4
         include:
-          - python-version: "3.12"
+          - python-version: "3.13"
             test-shard: util-executor
             partition: 5
-          - python-version: "3.12"
+          - python-version: "3.13"
             test-shard: util-executor
             partition: 6
-          - python-version: "3.13"
+          - python-version: "3.14"
             test-shard: util-executor
             partition: 5
-          - python-version: "3.13"
+          - python-version: "3.14"
             test-shard: util-executor
             partition: 6
         test-shard:

@@ -534,6 +534,7 @@ jobs:
           TEST_LAYOUT: ${{ inputs.test_layout || 'paths' }}
           GRAPH_RUN_REQUEUE_DELAY_SECONDS: "1"
           COVERAGE_DEBUG: core
+          COVERAGE_DEBUG_FILE: coverage-core.log
         run: |
           export DATABASE_URL="postgresql://postgres:postgres@localhost:5432/${DATABASE_NAME}"
           export DIRECT_URL="$DATABASE_URL"
@@ -588,6 +589,7 @@ jobs:
             autogpt_platform/backend/junit-${{ matrix.test-shard }}-${{ matrix.partition }}.xml
             autogpt_platform/backend/shard-metrics-${{ matrix.test-shard }}-${{ matrix.partition }}.json
             autogpt_platform/backend/.coverage-${{ matrix.test-shard }}-${{ matrix.partition }}
+            autogpt_platform/backend/coverage-core.log
           include-hidden-files: true
           if-no-files-found: error
       - name: Stop the time-limit warning

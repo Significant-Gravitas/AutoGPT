@@ -121,6 +121,24 @@ class StubCrossEncoder(CrossEncoderClient):
 
 
 @pytest.fixture
+def stub_graphiti_providers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from graphiti_core import embedder
+
+    from . import flex_client, llm_client, reranker
+
+    monkeypatch.setattr(
+        llm_client, "GraphitiOpenAIClient", lambda **kwargs: ScriptedLLMClient()
+    )
+    monkeypatch.setattr(
+        flex_client, "FlexOpenAIClient", lambda **kwargs: ScriptedLLMClient()
+    )
+    monkeypatch.setattr(embedder, "OpenAIEmbedder", lambda **kwargs: StubEmbedder())
+    monkeypatch.setattr(
+        reranker, "CompatOpenAIRerankerClient", lambda **kwargs: StubCrossEncoder()
+    )
+
+
+@pytest.fixture
 def stub_graphiti_client():
     """Factory building a ``Graphiti`` with only the LLM boundary stubbed.
 
