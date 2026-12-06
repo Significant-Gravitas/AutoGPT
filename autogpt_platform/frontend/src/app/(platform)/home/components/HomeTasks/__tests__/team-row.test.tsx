@@ -1,6 +1,6 @@
 import { screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { longWords } from "../__fixtures__/edges";
 import {
   busyDay,
@@ -11,6 +11,12 @@ import {
 } from "../__fixtures__/moments";
 import type { HomeTasksView } from "../types";
 import { renderHomeTasks } from "./renderHomeTasks";
+
+const originalScrollIntoView = Element.prototype.scrollIntoView;
+
+afterEach(() => {
+  Element.prototype.scrollIntoView = originalScrollIntoView;
+});
 
 function teamRow() {
   return screen.getByRole("region", { name: "Your team" });
@@ -70,6 +76,33 @@ describe("Your team", () => {
 
     const add = within(teamRow()).getByRole("link", { name: /Add an Expert/ });
     expect(add.getAttribute("href")).toBe("/team");
+  });
+
+  test("a teammate reached by Tab is brought whole into view", async () => {
+    // Below 580 px the row scrolls sideways; a cell just past its edge would
+    // take focus with its ring hidden under the fade.
+    const reveal = vi.fn();
+    Element.prototype.scrollIntoView = reveal;
+    const user = userEvent.setup();
+    renderHomeTasks(firstVisit);
+    const [first] = within(teamRow()).getAllByRole("button");
+    first.focus();
+
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    await user.tab();
+
+    const add = within(teamRow()).getByRole("link", { name: /Add an Expert/ });
+    expect(document.activeElement).toBe(add);
+    const revealed = reveal.mock.contexts;
+    expect(revealed).toEqual([
+      ...within(teamRow()).getAllByRole("button"),
+      add,
+    ]);
+    for (const [options] of reveal.mock.calls) {
+      expect(options).toEqual({ block: "nearest", inline: "nearest" });
+    }
   });
 
   test("picking a teammate opens their tasks", async () => {

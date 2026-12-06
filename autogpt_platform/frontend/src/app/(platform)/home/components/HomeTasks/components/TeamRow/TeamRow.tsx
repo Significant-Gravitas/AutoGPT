@@ -6,6 +6,7 @@ import { Text } from "@/components/atoms/Text/Text";
 import { expertKey } from "../../helpers";
 import { getTeamSummary, sortTeam } from "../../teamHelpers";
 import type { HomeTaskExpertView, HomeTeamMemberView } from "../../types";
+import { revealCell } from "./helpers";
 import { TEAM_CELL_CLASS, TeamMemberButton } from "./TeamMemberButton";
 import { useTeamScroll } from "./useTeamScroll";
 
@@ -56,7 +57,11 @@ export function TeamRow({ team, onOpenMember }: Props) {
           ))}
           {team.length < ROOM_FOR_ADD ? (
             <li className={CELL_ITEM_CLASS}>
-              <NextLink href="/team" className={TEAM_CELL_CLASS}>
+              <NextLink
+                href="/team"
+                onFocus={revealCell}
+                className={TEAM_CELL_CLASS}
+              >
                 <span className="mb-1.5 grid size-11 place-items-center rounded-full border border-dashed border-border-strong">
                   <Icon
                     icon={PlusSignIcon}
