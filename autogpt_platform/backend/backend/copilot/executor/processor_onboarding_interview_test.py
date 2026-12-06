@@ -153,6 +153,7 @@ async def test_an_interview_turn_runs_before_the_plan_step():
         error_code=None,
         skip_error_publish=False,
         turn_id="turn-1",
+        turn_origin="chat",
     )
 
 
@@ -199,6 +200,7 @@ async def test_a_closed_interview_takes_no_turn_whatever_queued_it(stage: str):
         error_code=INTERVIEW_CLOSED,
         skip_error_publish=False,
         turn_id="turn-1",
+        turn_origin="chat",
     )
 
 
