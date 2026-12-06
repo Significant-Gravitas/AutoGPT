@@ -1,4 +1,5 @@
 import ast
+import json
 import os
 import re
 import subprocess
@@ -6,6 +7,8 @@ import tempfile
 import textwrap
 import unittest
 from pathlib import Path
+
+from verify_smoke_shards import SMOKE_TEST_FLOOR
 
 SEED_KEY_STEP = "Set up tests - Compute E2E test data cache key"
 SEED_PULL_STEP = "Set up tests - Pull cached E2E test data from GHCR"
@@ -51,25 +54,29 @@ def _step(workflow: str, name: str) -> str:
 def _matrix_legs(workflow: str, suite: str) -> list[dict[str, str]]:
     """Every e2e matrix leg of a suite, as its `key: value` lines."""
     e2e_job = workflow.split("\n  e2e_test:\n", 1)[1].split("\n    steps:\n", 1)[0]
-    legs: list[dict[str, str]] = []
-    for line in e2e_job.split("\n        include:\n", 1)[1].splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if not line.startswith(" " * 10):
-            break
-        entry = re.fullmatch(r"\s+(- )?(\w+): (.+?)\s*", line)
-        assert entry, line
-        if entry[1]:
-            legs.append({})
-        legs[-1][entry[2]] = entry[3]
-    return [leg for leg in legs if leg["suite"] == suite]
+    candidates = [
+        json.loads(value) for value in re.findall(r"'(\[\{[^\n]+\}\])'", e2e_job)
+    ]
+    assert len(candidates) == 3, "smoke, journeys and standalone matrices are required"
+    assert candidates[0] + candidates[1] == candidates[2]
+    return [
+        {
+            name: value if isinstance(value, str) else json.dumps(value)
+            for name, value in leg.items()
+        }
+        for leg in candidates[2]
+        if leg["suite"] == suite
+    ]
 
 
 def _matrix_leg(workflow: str, suite: str) -> dict[str, str]:
     legs = _matrix_legs(workflow, suite)
-    assert (
-        len(legs) == 1
-    ), f"expected one {suite} leg in the e2e matrix, found {len(legs)}"
+    assert legs, f"expected at least one {suite} leg in the e2e matrix"
+    first = {key: value for key, value in legs[0].items() if key != "shard_index"}
+    assert all(
+        {key: value for key, value in leg.items() if key != "shard_index"} == first
+        for leg in legs
+    )
     return legs[0]
 
 
@@ -125,11 +132,7 @@ class E2EMatrixContractTests(unittest.TestCase):
             line for line in workflow.splitlines() if "WRITE_BUILD_CACHE: ${{" in line
         )
         self.assertIn("matrix.suite == 'smoke' &&", write_cache)
-        for step in (
-            "Export Next.js build cache from BuildKit",
-            "Save Next.js build cache",
-            "Set up tests - Cache Playwright browsers",
-        ):
+        for step in ("Set up tests - Cache Playwright browsers",):
             with self.subTest(step=step):
                 body = workflow.split(f"- name: {step}\n", 1)[1].split(
                     "\n      - name:", 1
@@ -199,15 +202,20 @@ class E2EMatrixContractTests(unittest.TestCase):
                     {key: value for key, value in leg.items() if key != "shard_index"},
                     first,
                 )
-        self.assertNotIn("shard_index", _matrix_leg(workflow, "smoke"))
+        smoke = _matrix_legs(workflow, "smoke")
+        self.assertEqual([leg["shard_index"] for leg in smoke], ["1", "2", "3", "4"])
+        self.assertEqual({leg["shard_total"] for leg in smoke}, {"4"})
 
-        # Each leg hands Playwright its own shard; smoke runs whole.
+        # Each leg hands Playwright its own shard.
         (shard_flag,) = _shard_expressions(_step(workflow, PLAYWRIGHT_STEP))
         self.assertEqual(
             [_render(shard_flag, leg) for leg in legs],
             ["--shard=1/3", "--shard=2/3", "--shard=3/3"],
         )
-        self.assertEqual(_render(shard_flag, _matrix_leg(workflow, "smoke")), "")
+        self.assertEqual(
+            [_render(shard_flag, leg) for leg in smoke],
+            ["--shard=1/4", "--shard=2/4", "--shard=3/4", "--shard=4/4"],
+        )
 
     def test_each_leg_has_its_own_job_and_artifact_names(self):
         workflow = (
@@ -217,11 +225,11 @@ class E2EMatrixContractTests(unittest.TestCase):
         name = re.search(r"^    name: (.+)$", e2e_job, re.M)
         leg_name = re.search(r"^      E2E_LEG: (.+)$", e2e_job, re.M)
         assert name and leg_name
-        legs = [_matrix_leg(workflow, "smoke"), *_matrix_legs(workflow, "journeys")]
+        legs = [*_matrix_legs(workflow, "smoke"), *_matrix_legs(workflow, "journeys")]
         self.assertEqual(
             [_render(name[1], leg) for leg in legs],
             [
-                "end-to-end tests (smoke)",
+                *[f"end-to-end tests (smoke {part}/4)" for part in range(1, 5)],
                 "end-to-end tests (journeys 1/3)",
                 "end-to-end tests (journeys 2/3)",
                 "end-to-end tests (journeys 3/3)",
@@ -229,7 +237,15 @@ class E2EMatrixContractTests(unittest.TestCase):
         )
         self.assertEqual(
             [_render(leg_name[1], leg) for leg in legs],
-            ["smoke", "journeys-1", "journeys-2", "journeys-3"],
+            [
+                "smoke-1",
+                "smoke-2",
+                "smoke-3",
+                "smoke-4",
+                "journeys-1",
+                "journeys-2",
+                "journeys-3",
+            ],
         )
         # Two uploads of one artifact name in a run fail the second.
         for step, artifact in (
@@ -276,6 +292,7 @@ class E2EMatrixContractTests(unittest.TestCase):
         for leg in _matrix_legs(workflow, "journeys"):
             with self.subTest(leg=_render(name[1], leg)):
                 self.assertTrue(is_advisory(_render(name[1], leg)))
+                self.assertTrue(is_advisory("journeys / " + _render(name[1], leg)))
         self.assertFalse(is_advisory(_render(name[1], _matrix_leg(workflow, "smoke"))))
         # A shard added later is advisory with no checker edit.
         self.assertTrue(is_advisory("end-to-end tests (journeys 4/4)"))
@@ -474,7 +491,8 @@ class E2ESeedCacheContractTests(unittest.TestCase):
                 "steps.e2e-seed-create.outputs.publishable == 'true' && "
                 "steps.e2e-seed-verify.outcome == 'success' && "
                 "steps.e2e-playwright.outcome == 'success' && "
-                "steps.e2e-playwright-report.outcome == 'success'"
+                "steps.e2e-playwright-report.outcome == 'success' && "
+                "steps.e2e-seed-suite.outcome == 'success'"
             ],
         )
         self.assertIn("continue-on-error: true", save)
@@ -557,6 +575,7 @@ class E2ECoverageContractTests(unittest.TestCase):
         workflow = (
             Path(__file__).resolve().parents[1] / "workflows/platform-fullstack-ci.yml"
         ).read_text(encoding="utf-8")
+        self.assertEqual(SMOKE_TEST_FLOOR, 37)
         self.assertEqual(_matrix_leg(workflow, "smoke")["min_tests"], "37")
         # The whole journeys suite's inventory, one total on every shard.
         self.assertEqual(

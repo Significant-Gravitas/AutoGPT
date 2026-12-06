@@ -1,11 +1,9 @@
-from datetime import datetime, timedelta, timezone
 import unittest
-from unittest.mock import MagicMock, patch
+from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock, call, patch
 
 import requests
-
 from check_actions_status import get_paginated_items, process_check_runs
-
 
 PASSING_RUN = {
     "id": 102,
@@ -161,6 +159,17 @@ class ProcessCheckRunsTests(unittest.TestCase):
         smoke = {**first, "id": 10, "name": "end-to-end tests (smoke)"}
         self.assertEqual(process_check_runs([first, second]), (False, True))
         self.assertEqual(process_check_runs([first, second, smoke]), (False, False))
+
+    def test_reusable_workflow_keeps_only_journeys_advisory(self):
+        journeys = {
+            "id": 9,
+            "name": "journeys / end-to-end tests (journeys)",
+            "status": "completed",
+            "conclusion": "failure",
+        }
+        smoke = {**journeys, "id": 10, "name": "fullstack / end-to-end tests (smoke)"}
+        self.assertEqual(process_check_runs([journeys]), (False, True))
+        self.assertEqual(process_check_runs([journeys, smoke]), (False, False))
 
     def test_rejects_real_failure(self):
         failed_check = {**CANCELED_CHECK, "conclusion": "failure"}

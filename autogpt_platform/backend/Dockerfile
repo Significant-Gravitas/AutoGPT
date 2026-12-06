@@ -62,13 +62,14 @@ RUN python3 -m venv $POETRY_HOME/venv \
 COPY autogpt_platform/autogpt_libs /app/autogpt_platform/autogpt_libs
 COPY autogpt_platform/backend/poetry.lock autogpt_platform/backend/pyproject.toml /app/autogpt_platform/backend/
 WORKDIR /app/autogpt_platform/backend
-RUN poetry install --no-ansi --no-root
+RUN poetry install --no-ansi --no-root --compile
 
 # Generate Prisma client
 COPY autogpt_platform/backend/schema.prisma ./
 COPY autogpt_platform/backend/backend/data/partial_types.py ./backend/data/partial_types.py
 COPY autogpt_platform/backend/scripts/gen_prisma_types_stub.py ./scripts/
-RUN poetry run prisma generate && poetry run gen-prisma-stub
+RUN poetry run prisma generate && poetry run gen-prisma-stub \
+    && .venv/bin/python -m compileall -q .venv/lib/python3.13/site-packages/prisma
 
 # =============================== DB MIGRATOR =============================== #
 
@@ -208,6 +209,8 @@ COPY --from=docs-filter /docs /app/docs
 # (e.g., rest, executor, ws, db, scheduler, notification - see [tool.poetry.scripts])
 RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root
+RUN .venv/bin/python -m compileall -q -j 4 --invalidation-mode checked-hash \
+    backend /app/autogpt_platform/autogpt_libs/autogpt_libs
 
 # The skills catalog publish-skills-catalog publishes, last so an edit to it
 # rebuilds only this layer.

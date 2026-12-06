@@ -3,7 +3,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 SCRIPT = (
     Path(__file__).resolve().parents[3] / ".github/scripts/single_container_cache.py"
 )
@@ -37,6 +36,37 @@ class RegistryCacheTests(unittest.TestCase):
             "continue-on-error: ${{ github.event_name == 'pull_request' }}", login
         )
         self.assertNotIn("if:", login)
+
+    def test_pull_request_reads_its_manually_seeded_branch_without_writing(self):
+        for arch in ("amd64", "arm64"):
+            manual = self.settings("workflow_dispatch", "refs/heads/ci-speed", arch)
+            pull_request = cache.cache_settings(
+                "pull_request",
+                "refs/pull/1/merge",
+                IMAGE,
+                arch,
+                head_ref="ci-speed",
+            )
+            self.assertEqual(
+                pull_request, [line for line in manual if ".cache-from=" in line]
+            )
+            other_branch = cache.cache_settings(
+                "pull_request",
+                "refs/pull/2/merge",
+                IMAGE,
+                arch,
+                head_ref="another-branch",
+            )
+            self.assertNotEqual(pull_request[0], other_branch[0])
+            self.assertEqual(pull_request[1], other_branch[1])
+
+    def test_head_ref_does_not_change_release_cache_policy(self):
+        self.assertEqual(
+            cache.cache_settings(
+                "release", "refs/tags/v1", IMAGE, "amd64", head_ref="ci-speed"
+            ),
+            self.settings("release", "refs/tags/v1"),
+        )
 
     def test_only_dev_push_writes_the_shared_validation_cache(self):
         settings = self.settings("push")
@@ -115,3 +145,31 @@ class RegistryCacheTests(unittest.TestCase):
         self.assertNotIn("cache-to", release_job)
         self.assertNotIn("GHCR", release_job)
         self.assertNotIn("packages:", release_job)
+
+    def test_only_non_release_builds_move_frontend_checks_to_the_parallel_job(self):
+        workflow = (
+            SCRIPT.parents[1] / "workflows/platform-single-container-docker.yml"
+        ).read_text(encoding="utf-8")
+        frontend = workflow.split("  frontend-checks:", 1)[1].split(
+            "  authorize-publication:", 1
+        )[0]
+        self.assertIn("if: github.event_name != 'release'", frontend)
+        self.assertNotIn("continue-on-error", frontend)
+        self.assertIn("run: pnpm generate:api", frontend)
+        self.assertIn(
+            "run: python3 ../../.github/scripts/frontend_typecheck.py", frontend
+        )
+        self.assertIn("run: pnpm exec next lint", frontend)
+        validation = workflow.split("  build-and-scan:", 1)[1].split(
+            "  publish-platform-digests:", 1
+        )[0]
+        self.assertIn(
+            "single-container.args.NEXT_SKIP_BUILD_CHECKS=${{ github.event_name != 'release' }}",
+            validation,
+        )
+        publication = workflow.split("  publish-platform-digests:", 1)[1]
+        self.assertNotIn("NEXT_SKIP_BUILD_CHECKS", publication)
+        dockerfile = (
+            SCRIPT.parents[2] / "autogpt_platform/single-container/Dockerfile"
+        ).read_text(encoding="utf-8")
+        self.assertIn("ARG NEXT_SKIP_BUILD_CHECKS=false", dockerfile)

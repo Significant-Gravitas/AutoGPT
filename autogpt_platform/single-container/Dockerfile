@@ -33,8 +33,10 @@ ENV NODE_ENV=production \
 # package.json), so a NODE_OPTIONS cap here never took effect. A lower cap
 # doesn't get the build under 8 GiB either; see "Requirements" in
 # docs/platform/single-container.md.
+ARG NEXT_SKIP_BUILD_CHECKS=false
 RUN pnpm run generate:api \
-    && pnpm build \
+    && pnpm run copy:vad-assets \
+    && NODE_OPTIONS="--max-old-space-size=8192" pnpm exec next build --turbopack \
     && rm -f .env .env.local .env.production
 
 FROM node:24.22.1-bookworm-slim@sha256:55fb5f5a527ea2c5c4a95f963e48ef90aa38c7b346054fdc8ee9957a2b55d205 AS node-runtime
@@ -236,6 +238,8 @@ RUN POETRY_VIRTUALENVS_CREATE=true POETRY_VIRTUALENVS_IN_PROJECT=true \
     poetry install --no-ansi --only-root \
     && rm -f /app/autogpt_platform/backend/config.json \
     && ln -s /data/config/backend.json /app/autogpt_platform/backend/config.json
+RUN .venv/bin/python -m compileall -q -j 4 --invalidation-mode checked-hash \
+    backend /app/autogpt_platform/autogpt_libs/autogpt_libs
 
 ENV PATH="/opt/rabbitmq/sbin:/opt/erlang/bin:/opt/openssl/bin:/usr/lib/postgresql/15/bin:/app/autogpt_platform/backend/.venv/bin:${PATH}" \
     ERLANG_INSTALL_PATH_PREFIX=/opt/erlang \
