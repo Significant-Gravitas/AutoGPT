@@ -38,16 +38,25 @@ def main() -> None:
     parser = _build_parser()
     args = parser.parse_args()
     _configure_logging(args.log_level)
+    if args.command == "connect":
+        # The one command the setup card gives a Mac or a Linux computer.
+        # It is run here, before the warning every other command begins
+        # with, so that a run of `connect` prints none, however it is
+        # started and however it ends: the page a person approves its
+        # sign-in on says what they are giving access to, and what it
+        # prints is read by people who were shown one command and no part
+        # of the program. (Before, and not around: the warning's lines
+        # stay one statement after another, as another branch's change to
+        # their words finds them.) It loads the config itself, and says
+        # what it can't do in its own words (connect).
+        from . import connect
 
-    if _prints_the_warning(args.command):
-        print("WARNING: This is experimental, untested software.")
-        print(
-            "   It can give the AutoGPT platform access to local files and optional capabilities."
-        )
-        print(
-            "   Shell access, when explicitly enabled, is unrestricted at your user account level."
-        )
-        print("   Read docs/SECURITY.md before continuing.\n")
+        sys.exit(connect.run(args))
+
+    print("WARNING: This is experimental, untested software.")
+    print("   It can give the AutoGPT platform access to local files and optional capabilities.")
+    print("   Shell access, when explicitly enabled, is unrestricted at your user account level.")
+    print("   Read docs/SECURITY.md before continuing.\n")
 
     # install / uninstall don't need a full config load — they only need the
     # config path so the rendered autostart file points at the right file.
@@ -59,14 +68,6 @@ def main() -> None:
         if exit_code:
             sys.exit(exit_code)
         return
-
-    if args.command == "connect":
-        # The one command the setup card gives a Mac or a Linux computer:
-        # it loads the config itself, and says what it can't do in its own
-        # words (connect).
-        from . import connect
-
-        sys.exit(connect.run(args))
 
     if args.command == "start" and args.supervise:
         # The daemon runs in a child process, which loads the config itself
@@ -320,16 +321,6 @@ def _print_launchagent_stopped(fix: str) -> None:
         file=sys.stderr,
         flush=True,
     )
-
-
-def _prints_the_warning(command: str) -> bool:
-    """Whether a run of `command` begins with the warning that this is
-    experimental software. Every command does but `connect`, and a run of
-    `connect` prints none however it is started: it is the one command the
-    setup card gives, the page a person approves its sign-in on says what
-    they are giving access to, and what it prints is read by people who
-    were shown one command and no part of the program."""
-    return command != "connect"
 
 
 def _build_config(args, *, environment: bool = True):

@@ -270,7 +270,7 @@ def run(args: Any) -> int:
     # What was said so far goes out before anything this says on the
     # other stream: into a pipe or a file, a refusal would otherwise come
     # out ahead of it. (The program's own warning is not among it: a run
-    # of `connect` prints none, cli._prints_the_warning.)
+    # of `connect` prints none, cli.main.)
     sys.stdout.flush()
     platform = install._current_platform_for_install()
     typed = typed_with(args)

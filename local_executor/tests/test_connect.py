@@ -3358,12 +3358,39 @@ def test_every_other_command_still_prints_the_warning(
     assert capsys.readouterr().out.startswith("WARNING: This is experimental, untested software.\n")
 
 
-def test_the_warning_is_left_out_of_connect_and_of_no_other_command() -> None:
+def test_the_warning_is_left_out_of_connect_and_of_no_other_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every command the parser has is started through the program's own
+    `main`, and stopped at the first thing it does that a person could
+    see: the first line it prints, or `connect` being run. For every
+    command but `connect` that first line is the warning's."""
     parser = cli._build_parser()
     (commands,) = (action.choices for action in parser._actions if isinstance(action.choices, dict))
     assert "connect" in commands and len(commands) > 8
+    # The one command that takes nothing without a word after it.
+    needs = {"audit": ["verify"]}
 
-    assert [name for name in commands if not cli._prints_the_warning(name)] == ["connect"]
+    class Reached(Exception):
+        pass
+
+    def printed(*words: object, **_how: object) -> None:
+        raise Reached(str(words[0]) if words else "")
+
+    def connects(args: object) -> int:
+        raise Reached("connect is run")
+
+    monkeypatch.setattr("builtins.print", printed)
+    monkeypatch.setattr(connect, "run", connects)
+    first = {}
+    for name in commands:
+        monkeypatch.setattr(sys, "argv", ["autogpt-shim", name, *needs.get(name, [])])
+        with pytest.raises(Reached) as reached:
+            cli.main()
+        first[name] = str(reached.value)
+
+    assert first.pop("connect") == "connect is run"
+    assert set(first.values()) == {"WARNING: This is experimental, untested software."}, first
 
 
 def test_on_windows_it_says_that_autogpt_is_an_app_there_and_does_nothing(
