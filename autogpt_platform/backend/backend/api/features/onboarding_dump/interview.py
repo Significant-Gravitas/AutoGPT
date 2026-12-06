@@ -124,6 +124,8 @@ from backend.copilot.service import (
     strip_server_injected_tags,
 )
 from backend.data.db_accessors import chat_db
+from backend.data.experiments import Experiment, ExperimentAssignment
+from backend.data.experiments import assign as assign_experiment
 from backend.data.onboarding import (
     forget_onboarding_interview_session,
     forget_onboarding_voice_calls,
@@ -148,6 +150,10 @@ TURN_IN_PROGRESS = "turn_in_progress"
 # The take a hand-off answers with when a newer take owns the user's row
 # (``service.finalize_typed_dump``).
 SUPERSEDED = "superseded"
+
+# The arm of the interview experiment (``Experiment.ONBOARDING_INTERVIEW``)
+# that gets the interview; its other arm, ``control``, gets the brain dump.
+INTERVIEW_ARM = "interview"
 
 # Failed takes that are still the pipeline's last word on an interview's
 # words: a verdict on them, or a newer take that must not be replaced.
@@ -658,9 +664,11 @@ def _voice_calls_unreadable() -> HTTPException:
 
 async def interview_enabled(user_id: str) -> bool:
     """Whether the onboarding interview is on for the person: its flag's
-    answer, and off while the flag cannot be read. Off, nothing starts or
-    extends an interview or a call; finishing, ending and reading what is
-    under way stay open."""
+    answer, then their arm of the interview experiment
+    (:func:`interview_arm_admits`), and off while either cannot be read. The
+    arm is read only once the flag says on, so nobody the flag leaves out is
+    enrolled. Off, nothing starts or extends an interview or a call;
+    finishing, ending and reading what is under way stay open."""
     try:
         enabled, _ = await evaluate_feature_flag(
             Flag.ONBOARDING_INTERVIEW, user_id, default=False
@@ -668,7 +676,21 @@ async def interview_enabled(user_id: str) -> bool:
     except Exception:
         logger.warning("Onboarding interview flag could not be read", exc_info=True)
         return False
-    return enabled
+    if not enabled:
+        return False
+    try:
+        assignment = await assign_experiment(user_id, Experiment.ONBOARDING_INTERVIEW)
+    except Exception:
+        logger.warning("Onboarding interview arm could not be read", exc_info=True)
+        return False
+    return interview_arm_admits(assignment)
+
+
+def interview_arm_admits(assignment: ExperimentAssignment | None) -> bool:
+    """Whether the person's arm of the interview experiment gives them the
+    interview: the arm :data:`INTERVIEW_ARM`, or none at all, as nobody is
+    enrolled while no experiment runs. Any other arm gets the brain dump."""
+    return assignment is None or assignment.variant == INTERVIEW_ARM
 
 
 async def admit_onboarding_interview_turn(

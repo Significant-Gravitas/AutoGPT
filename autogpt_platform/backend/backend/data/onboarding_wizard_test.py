@@ -1,5 +1,6 @@
+import logging
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock
 
 import pytest
 from pydantic import ValidationError
@@ -366,3 +367,108 @@ def test_draft_requires_a_valid_captured_user(owner):
                 "wizardUserId": owner,
             }
         )
+
+
+def _first_save_on(mocker, *, shown: str | None):
+    prisma = mocker.patch("backend.data.onboarding.UserOnboarding.prisma")
+    prisma.return_value.upsert = AsyncMock(
+        return_value=Mock(notified=[], replyStepShown=shown)
+    )
+    prisma.return_value.update_many = AsyncMock(return_value=1)
+    return prisma.return_value
+
+
+async def _save_on(step: str) -> None:
+    await update_user_onboarding(
+        "user-one",
+        UserOnboardingUpdate.model_validate(
+            {
+                "wizardProgress": wizard_progress(currentStep=step),
+                "wizardRevision": 3,
+                "wizardUserId": "user-one",
+            }
+        ),
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize(
+    "step, shown",
+    [("interview", "interview"), ("painPoints", "brain_dump")],
+    ids=["interview", "brain_dump"],
+)
+async def test_the_first_save_on_a_reply_step_records_which_one_was_shown(
+    mocker, draft_transaction, step, shown
+):
+    table = _first_save_on(mocker, shown=None)
+
+    await _save_on(step)
+
+    draft_transaction.useronboarding.update_many.assert_awaited_once()
+    table.update_many.assert_awaited_once_with(
+        where={"userId": "user-one", "replyStepShown": None},
+        data={"replyStepShown": shown, "replyStepShownAt": ANY},
+    )
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_later_save_on_the_other_reply_step_changes_nothing(
+    mocker, draft_transaction
+):
+    table = _first_save_on(mocker, shown="interview")
+
+    await _save_on("painPoints")
+
+    draft_transaction.useronboarding.update_many.assert_awaited_once()
+    table.update_many.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.parametrize("step", ["role", "subscription"])
+async def test_a_save_on_any_other_step_records_no_reply_step(
+    mocker, draft_transaction, step
+):
+    table = _first_save_on(mocker, shown=None)
+
+    await _save_on(step)
+
+    table.update_many.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_refused_save_records_no_reply_step(mocker, draft_transaction):
+    table = _first_save_on(mocker, shown=None)
+    draft_transaction.useronboarding.update_many = AsyncMock(return_value=0)
+
+    with pytest.raises(RuntimeError, match="Onboarding progress changed"):
+        await _save_on("interview")
+
+    table.update_many.assert_not_awaited()
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_reply_step_that_cannot_be_recorded_never_fails_the_save(
+    mocker, draft_transaction, caplog
+):
+    table = _first_save_on(mocker, shown=None)
+    table.update_many = AsyncMock(side_effect=ConnectionError("database is down"))
+    saved = Mock(name="saved")
+    draft_transaction.useronboarding.find_unique_or_raise = AsyncMock(
+        return_value=saved
+    )
+
+    with caplog.at_level(logging.WARNING):
+        result = await update_user_onboarding(
+            "user-one",
+            UserOnboardingUpdate.model_validate(
+                {
+                    "wizardProgress": wizard_progress(currentStep="interview"),
+                    "wizardRevision": 3,
+                    "wizardUserId": "user-one",
+                }
+            ),
+        )
+
+    assert result is saved
+    assert "Onboarding reply step not recorded" in caplog.text
+    assert "ConnectionError" in caplog.text

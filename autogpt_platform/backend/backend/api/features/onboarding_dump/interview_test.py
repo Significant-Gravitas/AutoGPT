@@ -6,6 +6,7 @@ pipeline tests use, so these assert what reaches the understanding and the
 three background jobs, not just that a function was called.
 """
 
+import logging
 import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
@@ -15,6 +16,7 @@ from fakeredis import FakeServer
 from fakeredis.aioredis import FakeRedis
 from fastapi import BackgroundTasks, HTTPException
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
+from prisma.errors import PrismaError
 from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import interview, quality, service
@@ -61,6 +63,7 @@ from backend.copilot.onboarding_interview import (
     onboarding_interview_kickoff_metadata,
 )
 from backend.copilot.prompting import VOICE_TURN_PREFIX
+from backend.data.experiments import Experiment, ExperimentAssignment
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag
 from backend.voice_relay import locks
@@ -1112,6 +1115,82 @@ async def test_a_message_is_refused_while_the_interview_is_off_for_the_person(
     onboarding_interview_flag.assert_awaited_once_with(
         Flag.ONBOARDING_INTERVIEW, USER_ID, default=False
     )
+    allowance.assert_not_awaited()
+
+
+def _arm(variant: str) -> ExperimentAssignment:
+    return ExperimentAssignment(
+        experiment_key=Experiment.ONBOARDING_INTERVIEW.value,
+        variant=variant,
+        source="backend",
+        assigned_at=datetime.now(UTC),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arm, expected",
+    [
+        (None, True),
+        (_arm(interview.INTERVIEW_ARM), True),
+        (_arm("control"), False),
+        (_arm("a-later-arm"), False),
+    ],
+    ids=["not_enrolled", "interview_arm", "control_arm", "unknown_arm"],
+)
+async def test_the_interview_is_on_by_the_flag_and_the_persons_arm(
+    onboarding_interview_flag: AsyncMock,
+    onboarding_interview_arm: AsyncMock,
+    arm: ExperimentAssignment | None,
+    expected: bool,
+):
+    onboarding_interview_arm.return_value = arm
+
+    assert await interview.interview_enabled(USER_ID) is expected
+    onboarding_interview_arm.assert_awaited_once_with(
+        USER_ID, Experiment.ONBOARDING_INTERVIEW
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arm", [None, _arm(interview.INTERVIEW_ARM), _arm("control")])
+async def test_the_interview_is_off_with_its_flag_off_and_no_arm_is_read(
+    onboarding_interview_flag: AsyncMock,
+    onboarding_interview_arm: AsyncMock,
+    arm: ExperimentAssignment | None,
+):
+    """Nobody the flag leaves out is enrolled in the experiment."""
+    onboarding_interview_flag.return_value = (False, True)
+    onboarding_interview_arm.return_value = arm
+
+    assert await interview.interview_enabled(USER_ID) is False
+    onboarding_interview_arm.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_interview_is_off_while_the_persons_arm_cannot_be_read(
+    onboarding_interview_arm: AsyncMock, caplog: pytest.LogCaptureFixture
+):
+    onboarding_interview_arm.side_effect = PrismaError("connection lost")
+
+    with caplog.at_level(logging.WARNING):
+        assert await interview.interview_enabled(USER_ID) is False
+    assert "Onboarding interview arm could not be read" in caplog.text
+    assert USER_ID not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_message_is_refused_for_a_person_on_the_brain_dump_arm(
+    stored: StoredInterview,
+    allowance: AsyncMock,
+    onboarding_interview_arm: AsyncMock,
+):
+    onboarding_interview_arm.return_value = _arm("control")
+
+    with pytest.raises(HTTPException) as refused:
+        await interview.admit_onboarding_interview_turn(stored.session, USER_ID)
+
+    assert refused.value.status_code == 404
     allowance.assert_not_awaited()
 
 

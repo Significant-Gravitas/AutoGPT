@@ -229,6 +229,17 @@ def onboarding_interview_flag(mocker):
     )
 
 
+@pytest.fixture(autouse=True)
+def onboarding_interview_arm(mocker):
+    """Nobody is enrolled in the onboarding interview experiment in an API
+    test, so the flag alone decides, as with no experiment configured; the
+    tests of the arm serve one themselves."""
+    return mocker.patch(
+        "backend.api.features.onboarding_dump.interview.assign_experiment",
+        new=mocker.AsyncMock(return_value=None),
+    )
+
+
 @pytest.fixture
 def real_ban_lookup(mocker):
     """Undoes ``_no_bans``."""

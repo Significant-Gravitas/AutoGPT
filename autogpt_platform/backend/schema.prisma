@@ -531,6 +531,14 @@ model UserOnboarding {
   // the interview does not. NULL while no call has taken the interview.
   voiceInterviewCallId String? @unique
 
+  // Which reply step the wizard showed the user when they first reached it:
+  // "interview" (Otto) or "brain_dump". Set once, from the first wizard save
+  // whose current step is either, and never changed after
+  // (backend/data/onboarding.py), so the two can be compared by what each
+  // person actually got.
+  replyStepShown   String?
+  replyStepShownAt DateTime?
+
   userId String @unique
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
