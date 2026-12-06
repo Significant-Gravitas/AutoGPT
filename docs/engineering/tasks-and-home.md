@@ -1013,10 +1013,27 @@ email the limit drops is not sent later, and its tasks stay on Home.
   function through the DatabaseManager (`approvals.settle_review_alert`, one
   attempt, a failure only logged), so the alert resolves at once instead of
   at the alert engine's next pass and the account stops being due on every
-  pass; a run that parked no card leaves the alert alone. Both tellers
+  pass. It calls it as well after any run while a card waits, because the
+  run may have moved the task that holds a card to need the person; an alert
+  already sent, which the engine no longer re-derives, would otherwise go on
+  counting that card. A run with no card parked or waiting leaves the alert
+  alone. Both tellers
   re-derive the alert before telling it anyway, so this call changes when
   the alert is settled, never what is emailed. With tasks off the alert is as
   it was.
+- **Phone push for chat approvals.** The push to the person's phone
+  (`push.triggers.push_review_waiting`, from `sync_awaiting_review`) follows
+  the same count: it rings when the count of approvals no task that needs
+  the person holds has grown since the alert's stored count, once for the
+  newest of them, with that count as the badge. A card a task already asks
+  for does not ring. The hour's hold above keeps back only the alert's
+  email, not the push, so with tasks on a new card rings the phone as soon
+  as it is parked; once the keeper gives it to a task that needs the
+  person, Otto's task email tells it as well. The sync reads the stored
+  count before it reads the queue and the tasks, so a re-derive of the
+  alert that lands while it reads them (it rewrites the count) cannot make a
+  new card look old; only one landing between the card's save and that
+  first read still can. With tasks off the push is as it was.
 - **Previews.** `task-update-needs-you`, `task-update-ready-with-file` and
   `task-update-three-at-once` in `backend/notifications/design_system_fixtures.py`.
 - **Analytics.** `task_update_runner.on_task_email_sent` runs in the consumer
