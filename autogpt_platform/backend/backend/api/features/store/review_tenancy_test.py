@@ -62,7 +62,11 @@ async def test_review_rejects_inaccessible_subgraph_before_approval(mocker) -> N
             constantInput={"graph_id": "foreign-graph", "graph_version": 1},
         )
     ]
-    client = MagicMock(find_unique=AsyncMock(return_value=submission))
+    # Nor published in the Marketplace, which would let it through.
+    client = MagicMock(
+        find_unique=AsyncMock(return_value=submission),
+        find_many=AsyncMock(return_value=[]),
+    )
     mocker.patch("prisma.models.StoreListingVersion.prisma", return_value=client)
     mocker.patch.object(db, "get_sub_graphs", AsyncMock(return_value=[]))
     attachment_barriers = mocker.patch.object(db, "agent_graph_attachment_barriers")

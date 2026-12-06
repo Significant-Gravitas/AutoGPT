@@ -106,7 +106,11 @@ def _referenced_subgraph_versions(
 async def _get_exact_store_subgraphs(
     graph: prisma.models.AgentGraph,
 ) -> list[prisma.models.AgentGraph]:
-    """Resolve every referenced subgraph in the main graph's exact tenancy."""
+    """Resolve every referenced subgraph in the main graph's exact tenancy.
+
+    A referenced version published in the Marketplace by someone else is not
+    one of these, and is allowed, as upstream allows it: it is public, and the
+    runs of the listing start it (`is_graph_published_in_marketplace`)."""
     sub_graphs = await get_sub_graphs(graph)
     resolved = [graph, *sub_graphs]
     if any(
@@ -121,11 +125,27 @@ async def _get_exact_store_subgraphs(
     missing = _referenced_subgraph_versions(resolved) - {
         (candidate.id, candidate.version) for candidate in resolved
     }
-    if missing:
+    if missing and missing - await _published_versions(missing):
         raise NotFoundError(
             "Agent composition contains a missing or inaccessible subgraph"
         )
     return sub_graphs
+
+
+async def _published_versions(refs: set[tuple[str, int]]) -> set[tuple[str, int]]:
+    """Which of these graph versions are published in the Marketplace."""
+    published = await prisma.models.StoreListingVersion.prisma().find_many(
+        where={
+            "OR": [
+                {"agentGraphId": graph_id, "agentGraphVersion": version}
+                for graph_id, version in refs
+            ],
+            "submissionStatus": prisma.enums.SubmissionStatus.APPROVED,
+            "isDeleted": False,
+            "StoreListing": {"is": {"isDeleted": False}},
+        }
+    )
+    return {(version.agentGraphId, version.agentGraphVersion) for version in published}
 
 
 @asynccontextmanager
