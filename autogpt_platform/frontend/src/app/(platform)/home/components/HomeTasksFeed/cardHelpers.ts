@@ -11,6 +11,7 @@ import type {
   HomeTaskResult,
   HomeTaskWork,
 } from "../HomeTasks/types";
+import { firstName } from "../HomeTasks/helpers";
 import { toApprovalsView } from "./approvalCard";
 import { toExpertView } from "./expertHelpers";
 import { waitingSince } from "./timeHelpers";
@@ -204,8 +205,7 @@ function shortLabel(kind: HomeTaskCardView["kind"], name: string) {
 
 /** Whose a tag is, by first name, so a long name leaves room for the kind. */
 export function ownerOf(name: string) {
-  const first = name.trim().split(/\s+/)[0] || name;
-  return `${first}'s`;
+  return `${firstName(name)}'s`;
 }
 
 /** What the answers so far came to, as the card says it, in the past form

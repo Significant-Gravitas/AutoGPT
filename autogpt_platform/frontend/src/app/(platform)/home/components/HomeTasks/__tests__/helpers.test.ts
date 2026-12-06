@@ -1,6 +1,10 @@
 import { describe, expect, test } from "vitest";
 import { approveLabel } from "../components/GroupedApprovals/helpers";
 import { getStepWindow } from "../components/StepsPane/helpers";
+import {
+  giveTaskButton,
+  tellWhatToWorkOnButton,
+} from "../components/TrialReceipt/helpers";
 import { stuckLongTask } from "../__fixtures__/edges";
 import { tenEmails } from "../__fixtures__/cards";
 import { busyDay, lotsWaiting, nextMorning } from "../__fixtures__/moments";
@@ -50,5 +54,32 @@ describe("A long to-do list", () => {
     expect(view.steps.some((step) => step.state === "failed")).toBe(true);
     expect(view.doneBefore).toBe(292);
     expect(view.after).toBe(0);
+  });
+});
+
+describe("The trial's buttons that name an Expert", () => {
+  test("name a one-word name as it is", () => {
+    expect(giveTaskButton("Max")).toEqual({
+      label: "Give Max this task",
+      ariaLabel: undefined,
+    });
+    expect(tellWhatToWorkOnButton("Otto")).toEqual({
+      label: "Tell Otto what to work on",
+      ariaLabel: undefined,
+    });
+  });
+
+  test("show a long name by its first word, and say it whole after the words on screen", () => {
+    expect(
+      giveTaskButton("Maximiliana Alexandrova-Featherstonehaugh"),
+    ).toEqual({
+      label: "Give Maximiliana this task",
+      ariaLabel:
+        "Give Maximiliana this task, Maximiliana Alexandrova-Featherstonehaugh",
+    });
+    expect(tellWhatToWorkOnButton("Otto  Pilot ")).toEqual({
+      label: "Tell Otto what to work on",
+      ariaLabel: "Tell Otto what to work on, Otto Pilot",
+    });
   });
 });

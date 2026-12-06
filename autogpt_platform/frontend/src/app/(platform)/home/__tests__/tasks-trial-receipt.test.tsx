@@ -6,6 +6,7 @@ import {
   homeFeed,
   idea,
   max,
+  member,
 } from "../components/HomeTasksFeed/__fixtures__/feeds";
 import {
   receipt,
@@ -256,6 +257,38 @@ describe("the trial-end receipt, a week with nothing done", () => {
     expect(
       await receiptCard("The team hasn't finished a task during your trial"),
     ).toBeDefined();
+  });
+
+  test("a long-named Expert is named by first name, so the button still says what happens", async () => {
+    const maximiliana = {
+      ...max,
+      id: "expert-maximiliana",
+      name: "Maximiliana Alexandrova-Featherstonehaugh",
+    };
+    const starter = idea("idea-long", "Find 20 design studios", maximiliana);
+    serveFeeds(
+      homeFeed({
+        ...trialEmptyWeekFeed,
+        team: [member(null, "ready"), member(maximiliana, "ready")],
+        idea: starter,
+        receipt: receipt({
+          finished: 0,
+          scheduled: 0,
+          started: 0,
+          has_had_task: false,
+          finished_tasks: [],
+          scheduled_tasks: [],
+          starter,
+        }),
+      }),
+    );
+    renderTasksFeed();
+
+    const card = await receiptCard("The team hasn't had a real task yet");
+    const button = within(card).getByRole("button", {
+      name: "Give Maximiliana this task, Maximiliana Alexandrova-Featherstonehaugh",
+    });
+    expect(button.textContent).toBe("Give Maximiliana this task");
   });
 
   test("with no starter to offer, Otto takes the message", async () => {

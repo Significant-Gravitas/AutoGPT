@@ -4,7 +4,12 @@ import { Text } from "@/components/atoms/Text/Text";
 import type { HomeTaskStarterView, HomeTrialReceiptView } from "../../types";
 import { CardShell } from "../CardShell/CardShell";
 import { SheetRow } from "../SheetParts/SheetRow";
-import { EMPTY_WEEK_LINE, UNDER_WAY_LINE } from "./helpers";
+import {
+  EMPTY_WEEK_LINE,
+  giveTaskButton,
+  tellWhatToWorkOnButton,
+  UNDER_WAY_LINE,
+} from "./helpers";
 import { ReceiptFoot } from "./ReceiptFoot";
 import { ReceiptHeader } from "./ReceiptHeader";
 
@@ -39,6 +44,8 @@ export function ReceiptEmptyWeek({
 }: Props) {
   const headingId = useId();
   const starter = isUnderWay ? null : receipt.starter;
+  const give = starter ? giveTaskButton(starter.expert.name) : null;
+  const tell = tellWhatToWorkOnButton(receipt.from.name);
   return (
     <CardShell
       labelledBy={headingId}
@@ -60,18 +67,23 @@ export function ReceiptEmptyWeek({
               <Button className="flex-auto" onClick={onKeep}>
                 Keep my team
               </Button>
-            ) : starter ? (
+            ) : starter && give ? (
               <Button
                 className="flex-auto"
                 loading={isStarting}
                 disabled={!canStart}
+                aria-label={give.ariaLabel}
                 onClick={() => onStart(starter)}
               >
-                {`Give ${starter.expert.name} this task`}
+                {give.label}
               </Button>
             ) : (
-              <Button className="flex-auto" onClick={onMessageOtto}>
-                {`Tell ${receipt.from.name} what to work on`}
+              <Button
+                className="flex-auto"
+                aria-label={tell.ariaLabel}
+                onClick={onMessageOtto}
+              >
+                {tell.label}
               </Button>
             )}
             <Button

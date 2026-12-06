@@ -9,6 +9,11 @@ export function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/** "Maximiliana" for "Maximiliana Alexandrova-Featherstonehaugh". */
+export function firstName(name: string) {
+  return name.trim().split(/\s+/)[0] || name;
+}
+
 export function expertKey(expert: HomeTaskExpertView) {
   return expert.id ?? "otto";
 }
