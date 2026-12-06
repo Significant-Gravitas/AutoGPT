@@ -1,6 +1,8 @@
 """The words on Home cards. The Expert asks, in first person; nothing here says
 "agent" or "graph" (root AGENTS.md, "User-facing copy")."""
 
+import re
+
 from pydantic import BaseModel
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
@@ -46,6 +48,9 @@ _PAUSE_ASKS: dict[str, str] = {
         for reason, line in _PAUSED_FOR.items()
     },
 }
+# Words before a thing ("an update") and after it ("email to the client").
+_ARTICLES = frozenset({"a", "an", "the", "this", "these", "your", "my", "our"})
+_LINKS = frozenset({"in", "on", "into", "to", "from", "for", "with", "of", "about"})
 # A title starting with one of these is not something to do ("A digest of...").
 _NOT_VERBS = frozenset(
     {"a", "an", "the", "your", "my", "our", "this", "these", "daily", "weekly"}
@@ -93,9 +98,34 @@ def review_headline(review: PendingHumanReviewModel) -> CardHeadline:
 
 
 def approvals_ask(ask: str, parts: list[ApprovalPart]) -> str:
+    """One approval asks its own headline; several name what they are ("OK
+    to create these 10 library folders?"), or count them when the ask names
+    no thing after its verb."""
     if len(parts) == 1:
         return f"OK to {lower_first(parts[0].headline or ask)}?"
-    return f"OK to {lower_first(ask)}, all {len(parts)}?"
+    return f"OK to {_these(lower_first(ask), len(parts))}?"
+
+
+def _these(ask: str, count: int) -> str:
+    """ "create library folder" as "create these 10 library folders": the
+    thing after the verb, without its article, its last word made plural."""
+    verb, _, rest = ask.partition(" ")
+    words = rest.split()
+    while words and words[0].lower() in _ARTICLES:
+        words = words[1:]
+    end = next((i for i, w in enumerate(words) if w.lower() in _LINKS), len(words))
+    if end == 0 or not words[end - 1].isalpha():
+        return f"{ask}, all {count}"
+    words[end - 1] = _plural(words[end - 1])
+    return " ".join([verb, f"these {count}", *words])
+
+
+def _plural(word: str) -> str:
+    if re.search(r"[^aeiou]y$", word):
+        return f"{word[:-1]}ies"
+    if re.search(r"(s|x|ch|sh)$", word):
+        return f"{word}es"
+    return f"{word}s"
 
 
 def result_ask(view: TaskView) -> str:

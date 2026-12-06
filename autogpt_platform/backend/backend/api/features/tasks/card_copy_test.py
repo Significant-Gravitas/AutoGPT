@@ -4,8 +4,13 @@ from backend.copilot.tasks.level1 import PAUSED
 from backend.copilot.turn_pause import TurnPause
 from backend.data.expert_task_models import ExpertTaskStep
 
-from .card_copy import WHY_NOW, idea_ask
+from datetime import datetime, timezone
+
+import pytest
+
+from .card_copy import WHY_NOW, approvals_ask, idea_ask
 from .feed_fixtures import S, compose, task_row
+from .models import ApprovalPart
 
 
 def test_idea_asks_in_first_person():
@@ -51,3 +56,36 @@ def test_a_task_paused_for_budget_asks_to_carry_on():
     for card in cards.values():
         assert card.why_now != WHY_NOW["question"]
         assert card.why_now.startswith("Nothing more runs")
+
+
+def _parts(count: int) -> list[ApprovalPart]:
+    at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    return [
+        ApprovalPart(review_id=f"r{n}", tool_call_id=f"c{n}", created_at=at)
+        for n in range(count)
+    ]
+
+
+@pytest.mark.parametrize(
+    "ask, count, line",
+    [
+        ("Create library folder", 10, "OK to create these 10 library folders?"),
+        ("Post an update", 2, "OK to post these 2 updates?"),
+        ("Send email to the client", 3, "OK to send these 3 emails to the client?"),
+        ("Reply to inquiry", 4, "OK to reply to inquiry, all 4?"),
+        ("Approve", 5, "OK to approve, all 5?"),
+        ("Book a hotel stay", 2, "OK to book these 2 hotel stays?"),
+        ("Run this batch", 2, "OK to run these 2 batches?"),
+    ],
+)
+def test_a_grouped_ask_names_what_the_approvals_are(ask, count, line):
+    assert approvals_ask(ask, _parts(count)) == line
+
+
+def test_one_approval_asks_its_own_headline():
+    [part] = _parts(1)
+    part.headline = "Create library folder “Client notes”"
+
+    assert approvals_ask("Create library folder", [part]) == (
+        "OK to create library folder “Client notes”?"
+    )
