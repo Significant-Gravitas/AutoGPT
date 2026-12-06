@@ -182,7 +182,7 @@ async def test_block_outputs_and_cost():
 
 
 @pytest.mark.asyncio
-async def test_block_wraps_api_error_and_reports_no_cost():
+async def test_block_api_error_fails_the_run_and_reports_no_cost():
     block = AutomSearchBlock()
     with mock.patch.object(
         block,

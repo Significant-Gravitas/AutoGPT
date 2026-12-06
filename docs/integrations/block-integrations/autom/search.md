@@ -17,7 +17,7 @@ Searches Google, Google News, Bing, Brave, DuckDuckGo or Yahoo with the Autom SE
 
 ### How it works
 <!-- MANUAL: how_it_works -->
-The block sends your query to the Autom endpoint for the chosen `engine` and returns the organic results, each with a title, URL, snippet and, for Google News, a publication date. `country` and `language` localize the results (Bing takes the country only), and `page` fetches later result pages. At most `max_results` results are returned.
+The block sends your query to the Autom endpoint for the chosen `engine` and returns the organic results, each with a title, URL, snippet and, for Google News, a publication date when Autom returns one. `country` and `language` localize the results (Bing takes the country only), and `page` fetches later result pages. At most `max_results` results are returned. `max_results` and `page` must be between 1 and 10; other values are rejected before any request is sent.
 
 Besides the `results` list (also emitted one `result` at a time), the block emits a `context` string: the results formatted as markdown, ready to feed into an LLM block. Autom charges one credit per successful request, whatever the engine; failed requests are free and raise an error with the API's message (for example an invalid key or an exhausted plan).
 <!-- END MANUAL -->
@@ -28,10 +28,10 @@ Besides the `results` list (also emitted one `result` at a time), the block emit
 |-------|-------------|------|----------|
 | query | The search query (search operators such as site: work) | str | Yes |
 | engine | Search engine: Google, Google News, Bing, Brave, DuckDuckGo or Yahoo | "google" \| "google_news" \| "bing" \| "brave" \| "duckduckgo" \| "yahoo" | No |
-| max_results | Maximum number of results to return | int | No |
+| max_results | Maximum number of results to return, from 1 to 10 | int | No |
 | country | Two-letter country code for localized results, e.g. us | str | No |
 | language | Language code for the results, e.g. en (ignored by Bing) | str | No |
-| page | Results page to fetch, starting at 1 | int | No |
+| page | Results page to fetch, from 1 to 10 | int | No |
 
 ### Outputs
 
