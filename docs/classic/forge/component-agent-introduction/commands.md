@@ -1,9 +1,9 @@
 # 🛠️ Commands
 
-Commands are a way for the agent to do anything; e.g. interact with the user or APIs and use tools. They are provided by components that implement the `CommandProvider` [⚙️ Protocol](./protocols.md). Commands are functions that can be called by the agent, they can have parameters and return values that will be seen by the agent.
+Commands are a way for the agent to do anything; e.g. interact with the user or APIs and use tools. They are provided by components that implement the `CommandProvider` [⚙️ Protocol](protocols.md). Commands are functions that can be called by the agent, they can have parameters and return values that will be seen by the agent.
 
 ```py
-class CommandProvider(Protocol):
+class CommandProvider(AgentComponent):
     def get_commands(self) -> Iterator[Command]:
         ...
 ```
@@ -31,7 +31,7 @@ The easiest and recommended way to provide a command is to use `command` decorat
 def multiply(self, a: int, b: int) -> str:
     """
     Multiplies two numbers.
-    
+
     Args:
         a: First number
         b: Second number
@@ -61,8 +61,8 @@ We can provide `names` and `description` in the decorator, the above command is 
             description="The second number",
             required=True,
         )})
-    def multiply_command(self, a: int, b: int) -> str:
-        return str(a * b)
+def multiply_command(self, a: int, b: int) -> str:
+    return str(a * b)
 ```
 
 To provide the `multiply` command to the agent, we need to yield it in `get_commands`:
