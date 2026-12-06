@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from autogpt_local_executor import cli, connect, install
+from autogpt_local_executor import audit, cli, connect, install
 from tests.connect_world import LABEL, UID, World
 
 
@@ -133,24 +133,82 @@ def test_on_a_mac_status_offers_the_step_where_launchd_does_not_answer_for_the_b
     assert "  enable: launchctl load " in out
 
 
-def test_the_removal_steps_name_an_audit_log_that_was_put_elsewhere() -> None:
-    """With `audit_log_path` set, the record is in neither folder the
-    steps name. It is to be copied or removed before its key goes: the
-    key is what it can be checked with."""
+def _the_removal_steps() -> str:
     readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
     removing = readme[readme.index("### Removing it") : readme.index("### Running it")]
-    removing = " ".join(removing.split())
+    return " ".join(removing.split())
+
+
+def test_the_removal_steps_name_an_audit_log_that_was_put_elsewhere() -> None:
+    """With `audit_log_path` set, the record is the file that names. It is
+    to be kept or removed before its key goes: the key is what it can be
+    checked with."""
+    removing = _the_removal_steps()
 
     assert (
-        "If you set `audit_log_path` (in the config file, or as `AUTOGPT_SHIM_AUDIT_LOG_PATH`)"
+        "with `audit_log_path` (in the config file, or as `AUTOGPT_SHIM_AUDIT_LOG_PATH`)"
         in removing
     )
-    assert "an audit log at an `audit_log_path` of your own with them" in removing
-    assert "do either before its key goes" in removing
+    assert "For an audit log at an `audit_log_path` of your own, delete the file" in removing
+    assert "before the key goes" in removing
     from autogpt_local_executor.config import ShimConfig, environment_variable
 
     assert "audit_log_path" in ShimConfig.model_fields
     assert environment_variable("audit_log_path") == "AUTOGPT_SHIM_AUDIT_LOG_PATH"
+
+
+def test_the_removal_steps_say_how_to_keep_the_audit_log_before_anything_is_removed() -> None:
+    """On Windows the lines that remove the install remove the logs with
+    it, and anywhere they remove a log that `audit_log_path` put inside a
+    folder they take. So how to keep the record is said before the first
+    of them, and nothing says that a log at a path of one's own is safe
+    from them whatever the path."""
+    removing = _the_removal_steps()
+
+    keep = removing.index("autogpt-shim audit export")
+    for removes in (
+        "rm -f ~/.local/bin/autogpt-shim",
+        "rm -rf ~/.local/share/autogpt-local-executor",
+        "Remove-Item -Recurse -Force $folder",
+        "pipx uninstall autogpt-local-executor",
+    ):
+        assert keep < removing.index(removes), removes
+    # A custom log stays only where its path is outside what is removed.
+    assert (
+        "a log at a path of your own stays only where that path is outside those folders"
+        in removing[:keep]
+    )
+    assert "nor removed by anything above" not in removing
+    assert "It stayed only if that path is outside the folders removed above" in removing
+    # The command is the program's, with the settings before it as it takes them.
+    parsed = cli._build_parser().parse_args(["--config", "shim.toml", "audit", "export"])
+    assert (parsed.command, parsed.audit_command) == ("audit", "export")
+    assert "`autogpt-shim --config <file> audit export`" in removing
+
+
+def test_the_removal_steps_name_the_rotated_files_and_the_lock_as_the_program_names_them(
+    tmp_path: Path,
+) -> None:
+    """A log at a path of one's own has its rotated files and its lock
+    beside it. Removing the one file would leave records on the disk that
+    nothing can check once the key is gone."""
+    removing = _the_removal_steps()
+    log = tmp_path / "activity.log"
+    rotated = tmp_path / "activity.log.20261205-120000"
+    second = tmp_path / "activity.log.20261205-120000-1"
+    for file in (log, rotated, second):
+        file.write_text("", encoding="utf-8")
+
+    # The names the README gives are names the program gives.
+    assert audit.list_rotated_files(log) == [rotated, second]
+    assert audit._lock_path(log).name == ".activity.log.lock"
+    for name in (f"`{rotated.name}`", "`.activity.log.lock`", "`-1`"):
+        assert name in removing, name
+    # After the service is stopped, and before the key is deleted.
+    rotations = removing.index(f"`{rotated.name}`")
+    assert removing.index("`autogpt-shim uninstall` stops the autostart service") < rotations
+    assert "once nothing of the shim runs" in removing[:rotations]
+    assert rotations < removing.index("Then delete what the keychain holds under that name")
 
 
 def test_the_note_about_logging_out_does_not_promise_a_start_without_a_login() -> None:

@@ -988,8 +988,13 @@ def test_the_readme_gives_the_command_that_connects_and_what_it_says() -> None:
         f"```bash\n{_UNIX_CONNECT} --platform-url '<its backend>' "
         "--platform-oauth-url '<your AutoGPT address>/auth'\n```"
     ) in section
-    # The two lines it ends with, as the program says them.
-    for said in (connect.SAYS_CONNECTED, connect.SAYS_ALREADY_CONNECTED):
+    # The two lines it ends with, as the program says them, and the one for
+    # a computer that somebody connected by hand under another sign-in.
+    for said in (
+        connect.SAYS_CONNECTED,
+        connect.SAYS_ALREADY_CONNECTED,
+        connect.SAYS_UNDER_ANOTHER_SIGN_IN,
+    ):
         assert f"```text\n{said}\n```" in section, said
     # The statuses it ends with.
     assert (connect.CONNECTED, connect.NOT_CONNECTED, connect.SETTING) == (0, 1, 78)

@@ -245,13 +245,26 @@ connected now "by an AutoGPT that was started by hand". It says that only
 of a process the service manager says is not its own: never of the
 service, and never where the service manager could not be asked. No
 sign-in is asked for where that AutoGPT says it uses the sign-in this run
-would use. Where it uses another (one AutoGPT can be signed in to through
-more than one set of pages) or, being of an earlier version, does not say
-which, the keychain is read, and a sign-in is made if this run's is not
-kept: the entry `connect` writes uses it at the next login. Where a step
-fails, how the computer is left is asked again after it: a computer that
-is still connected is said to be connected, with what could not be done,
-and is not told to start what is running.
+would use. Where, being of an earlier version, it does not say which it
+uses, the keychain is read, and a sign-in is made if this run's is not
+kept: the entry `connect` writes uses it at the next login.
+
+Where that AutoGPT says it uses another sign-in (one AutoGPT can be signed
+in to through more than one set of pages), the computer is connected under
+that one, and not under the one this run was asked for. `connect` does not
+take that connection for its own: it reads no keychain, opens no browser,
+writes no entry and starts nothing beside it, says
+
+```text
+This computer is connected to AutoGPT under a different sign-in, by an AutoGPT that was started by hand. Stop that one, then run this again.
+```
+
+and ends with status 1. It says the same where such an AutoGPT is started
+while the run waits, in place of any line that would say "connected".
+
+Where a step fails, how the computer is left is asked again after it: a
+computer that is still connected is said to be connected, with what could
+not be done, and is not told to start what is running.
 
 AutoGPT started at login gets nothing of the terminal `connect` is run
 in. For each `AUTOGPT_SHIM_*` setting that terminal has, `connect` does
@@ -593,13 +606,34 @@ AutoGPT this computer signed in to, with the settings that sign-in was made
 with, which go before the command (`autogpt-shim --platform-url <address>
 revoke`, with the same `--platform-oauth-url` if one was given, or
 `autogpt-shim --config <file> revoke`). Look for `Tokens revoked.` each
-time (the command it names after that, `connect` with the same settings
-or `auth`, is for signing in again, which you are not doing here): where
+time (the command it names after that, `connect` or `auth` with the same
+settings, is for signing in again, which you are not doing here): where
 no sign-in is kept for those settings, it says that nothing was
 revoked, and nothing is left to revoke or to delete for them. Go on when
 each has given one of those two answers. A revoke that failed gives
 neither: it keeps its sign-in to be tried again, and the steps after this
 one take away the command that tries it.
+
+Before anything is removed, decide about the audit log, the record of what
+was done on this computer through AutoGPT. The steps below delete it on
+Windows, where it is inside the folder they remove. They also delete a log
+you put somewhere yourself with `audit_log_path` (in the config file, or as
+`AUTOGPT_SHIM_AUDIT_LOG_PATH`) if that file is inside a folder they remove:
+a log at a path of your own stays only where that path is outside those
+folders. To keep the whole record, export it now, while the shim and the
+log's key are both still here:
+
+```bash
+autogpt-shim audit export
+```
+
+It writes one archive, `audit-export-YYYYMMDD-HHMMSS.zip` in the folder you
+run it from (or the file `--output` names), which holds the log and every
+rotated file beside it, signed with the log's key
+([AUDIT_LOG.md](docs/AUDIT_LOG.md#reading-and-exporting)). Run it with the
+settings the shim runs with, which go before the command
+(`autogpt-shim --config <file> audit export`), so that it reads the log
+those settings name. Keep the archive outside the folders removed below.
 
 `autogpt-shim uninstall` stops the autostart service and removes its entry,
 if you set one up. Stop a shim you started yourself as well. On Windows, if
@@ -631,9 +665,9 @@ $key.Close()
 ```
 
 The first two lines remove the shim, and with it the shim's logs, its
-audit log among them: copy the `logs` folder out first if you want to keep
-it. The other four take the shim's folder off your account's Path, and
-leave the rest of it as it was.
+audit log among them: export the record first, as above, or copy the `logs`
+folder out, if you want to keep it. The other four take the shim's folder
+off your account's Path, and leave the rest of it as it was.
 
 One made with pipx: `pipx uninstall autogpt-local-executor`.
 
@@ -654,19 +688,27 @@ Three things stay after any of these, and a later install uses them again:
   (`audit.log`), the record of what was done on this computer through
   AutoGPT. Nothing above deletes it, so that removing the shim doesn't
   take that record with it. (On Windows the logs are inside the folder
-  the PowerShell lines remove, as said there.) If you set `audit_log_path`
-  (in the config file, or as `AUTOGPT_SHIM_AUDIT_LOG_PATH`), the audit log
-  is the file that names, on any OS, and it is in neither of these
-  folders nor removed by anything above.
+  the PowerShell lines remove, as said there.) If you set `audit_log_path`,
+  the audit log is the file that names, on any OS, with its rotated files
+  and its lock beside it, and not the one in these folders. It stayed only
+  if that path is outside the folders removed above.
 - The audit log's key, in your system's keychain under the name
   `autogpt-local-executor`. The sign-in is kept under the same name, and
   `autogpt-shim revoke` is what removes it: without that step it stays too.
 
-To leave nothing behind, delete those two folders, and an audit log at an
-`audit_log_path` of your own with them. Copy the audit log out first if
-you want to keep the record, and do either before its key goes: without
-the key in the keychain the log can still be read, and no longer be
-checked. Then delete what the keychain
+To leave nothing behind, delete those two folders once nothing of the shim
+runs (the service was stopped above, and so was a shim you started
+yourself). For an audit log at an `audit_log_path` of your own, delete the
+file and what the shim wrote beside it: its rotated files, which have the
+log's name with the time of the rotation after it
+(`activity.log.20261205-120000` beside `activity.log`, with `-1` after that
+for a second rotation in the same second), and its lock, the log's name
+with a dot before it and `.lock` after (`.activity.log.lock`). A rotated
+file is part of the record as much as the log is. If you want to keep the
+record and did not export it above, copy all of those out first. Do one or
+the other before the key goes: without the key in the keychain what is
+left on the disk can still be read, and no longer be checked. Then delete
+what the keychain
 holds under that name with your system's own tool: Keychain Access on macOS,
 Credential Manager on Windows, and on Linux whichever app shows your keyring
 (Passwords and Keys, KWallet Manager). On Windows there can be several

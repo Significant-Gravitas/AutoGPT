@@ -227,7 +227,12 @@ which step failed. The service manager and the daemon are asked again
 after the sign-in, which a person can make take minutes, once more
 before the last line, and after a step that failed; "started by hand" is
 said only of a daemon whose process the service manager says is not its
-own.
+own. Such a daemon that says it uses another sign-in than this run's
+(`signs_in_as` in its `status.json`) connects the computer under that
+one: `connect` takes it for no connection of its own at any of those
+looks, changes nothing, and says so. One that names no sign-in, being of
+an earlier version, is not known to use another, and the keychain is
+asked.
 
 **Yes, no, or could not be asked.** Each of those answers is one of
 three, and the third is never read as either of the others. A command
