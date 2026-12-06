@@ -4,11 +4,12 @@ off, and has a dictionary libFuzzer can read."""
 import re
 from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
 from backend.executor.input_depth import MAX_STORED_JSON_DEPTH
-from fuzz import fuzz_json_util
+from fuzz import fuzz_json_util, fuzz_truncate
 from fuzz.network import offline
 
 ROOT = Path(__file__).parent
@@ -55,8 +56,9 @@ def test_inputs_and_dictionaries_belong_to_harnesses() -> None:
     assert sorted(path.stem for path in (ROOT / "dicts").glob("*.dict")) == HARNESSES
 
 
-def test_json_util_stops_at_the_depth_the_executor_stores() -> None:
-    assert fuzz_json_util.MAX_STORED_JSON_DEPTH == MAX_STORED_JSON_DEPTH
+@pytest.mark.parametrize("harness", [fuzz_json_util, fuzz_truncate])
+def test_harness_depth_matches_the_executor(harness: ModuleType) -> None:
+    assert harness.MAX_STORED_JSON_DEPTH == MAX_STORED_JSON_DEPTH
 
 
 def test_input_names_check_out_on_every_platform() -> None:
