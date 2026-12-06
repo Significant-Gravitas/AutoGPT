@@ -508,11 +508,12 @@ describe("An answer given offline", () => {
       await screen.findByRole("button", { name: /^Send it$|^Approve it$/ }),
     );
 
-    expect(
-      await screen.findByText(
-        "You're offline. Your answer goes when you're back online.",
-      ),
-    ).toBeDefined();
+    // Read out where the buttons are: the pressed one is busy and focus has
+    // left it, and the page's offline toast came and went earlier.
+    const said = await screen.findByText(
+      "You're offline. Your answer goes when you're back online.",
+    );
+    expect(said.closest('[aria-live="polite"]')).not.toBeNull();
     online.mockRestore();
   });
 });

@@ -32,7 +32,7 @@ export function AskActions({
 }: Props) {
   if (!buttons.length && !error) return null;
   return (
-    <div className="mt-auto flex flex-col gap-2 pt-4">
+    <div className="mt-auto flex flex-col pt-4">
       <div className="flex flex-wrap gap-2">
         {buttons.map((button) => (
           <Button
@@ -52,12 +52,22 @@ export function AskActions({
           </Button>
         ))}
       </div>
-      {reason ? (
-        <Text id={reasonId} variant="body-sm" tone="secondary" align="center">
-          {reason}
-        </Text>
-      ) : null}
-      <CardError message={error ?? null} />
+      {/* Always there, so a reason that comes later is read out: the
+          pressed button goes disabled and focus leaves it. */}
+      <div aria-live="polite">
+        {reason ? (
+          <Text
+            id={reasonId}
+            variant="body-sm"
+            tone="secondary"
+            align="center"
+            className="mt-2"
+          >
+            {reason}
+          </Text>
+        ) : null}
+      </div>
+      <CardError message={error ?? null} className="mt-2" />
     </div>
   );
 }
