@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from backend.api.features.experts.roster import RosterError
+from backend.api.features.store.skill_catalog_checkout import catalog_overridden
 from backend.api.features.store.skill_catalog_release import CatalogError
 from backend.copilot.config import ChatConfig
 from backend.copilot.expert_context import (
@@ -39,12 +40,15 @@ from .models import PROMPT_KINDS, PROMPTS_PER_EXPERT
 
 
 def _roster_names() -> tuple[list[str], str]:
-    """The catalog roster's names, read once at collection. The roster lives
-    in the separate skills-catalog repository, so when it cannot be read the
-    per-expert cases are simply not generated and the roster tests skip."""
+    """The catalog roster's names, read once at collection. When another
+    catalog named by the environment cannot be read the per-expert cases are
+    not generated and the roster tests skip; the bundled catalog failing to
+    load is an error."""
     try:
         return [e.name for e in roster_experts()], ""
     except (RosterError, CatalogError, OSError, httpx.HTTPError) as exc:
+        if not catalog_overridden():
+            raise
         return [], f"skills catalog roster unavailable: {exc}"
 
 

@@ -47,9 +47,7 @@ class TestOptimizeDescriptions:
             patch(
                 "backend.copilot.optimize_blocks.get_openai_client", return_value=client
             ),
-            patch(
-                "backend.copilot.optimize_blocks.asyncio.sleep", new_callable=AsyncMock
-            ),
+            patch("backend.copilot.optimize_blocks.sleep", new_callable=AsyncMock),
         ):
             result = await _optimize_descriptions(blocks)
 
@@ -65,9 +63,7 @@ class TestOptimizeDescriptions:
             patch(
                 "backend.copilot.optimize_blocks.get_openai_client", return_value=client
             ),
-            patch(
-                "backend.copilot.optimize_blocks.asyncio.sleep", new_callable=AsyncMock
-            ),
+            patch("backend.copilot.optimize_blocks.sleep", new_callable=AsyncMock),
         ):
             result = await _optimize_descriptions(blocks)
 
@@ -88,7 +84,7 @@ class TestOptimizeDescriptions:
             patch(
                 "backend.copilot.optimize_blocks.get_openai_client", return_value=client
             ),
-            patch("backend.copilot.optimize_blocks.asyncio.sleep", sleep_mock),
+            patch("backend.copilot.optimize_blocks.sleep", sleep_mock),
         ):
             await _optimize_descriptions(blocks)
 
