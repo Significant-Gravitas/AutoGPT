@@ -415,6 +415,7 @@ jobs:
           TRIAL_TEST_DATABASE: "1"
           TEST_LAYOUT: paths
           PYTHONPROFILEIMPORTTIME: "1"
+          PYTEST_ADDOPTS: --capture=sys
           # A run an executor turns away comes back after this long; the
           # 30 s default made the admin requeue tests wait it out.
           GRAPH_RUN_REQUEUE_DELAY_SECONDS: "1"
