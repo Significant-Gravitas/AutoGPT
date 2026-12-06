@@ -807,7 +807,7 @@ Each of these turns one off and leaves the other, and files, as they are:
 |---|---|---|
 | Config file | `enable_shell = false` | `enable_computer_use = false` |
 | Environment | `AUTOGPT_SHIM_ENABLE_SHELL=false` | `AUTOGPT_SHIM_ENABLE_COMPUTER_USE=false` |
-| `start`, and `install` for the service | `--disable-shell` | `--disable-computer-use` |
+| `start`, and `connect` or `install` for the service | `--disable-shell` | `--disable-computer-use` |
 | The Windows app's menu | **Commands** | **Computer use** |
 
 The command line outranks the environment, which outranks the config
@@ -832,6 +832,38 @@ it writes into the service's command.
 With `AUTOGPT_SHIM_ENABLE_SHELL=true` set in either, a config file that
 says `enable_shell = false` does not turn commands off.
 `autogpt-shim status` says which are on.
+
+`autogpt-shim connect` takes the same options, and is the switch on a Mac
+or a Linux computer that the setup card's command set up:
+
+```bash
+autogpt-shim connect --disable-shell
+autogpt-shim connect --disable-computer-use
+```
+
+It writes the option into the start-at-login entry and starts the service
+again with it. (For another AutoGPT than the hosted one, give it the
+addresses the card's command had, before the command as every command
+takes them: `autogpt-shim --platform-url <its backend> --platform-oauth-url
+<your AutoGPT address>/auth connect --disable-shell`.) Here it differs from
+`install`, on purpose: **what is off stays off.** `connect` reads the entry that is in place, and a run that
+names neither option for one of the two leaves it as that entry has it.
+The card's command, pasted again to update, is such a run, and never turns
+commands or computer use back on. Only `--enable-shell` and
+`--enable-computer-use` turn one on again:
+
+```bash
+autogpt-shim connect --enable-shell
+```
+
+A terminal that turns one off (`AUTOGPT_SHIM_ENABLE_SHELL=false`) has that
+written into the entry, as `install` writes it. A terminal that asks for
+one (`=true`) turns on nothing that is off, in the entry or in the config
+file: `connect` says so, with the command above. The config file keeps
+the weight it has for `start`, and `connect` writes nothing over it
+unless it is given the option. Where an entry is in place that `connect`
+can't read (a unit changed by hand, say), it can't tell what was turned
+off in it: it changes nothing, and asks for the options that say.
 
 A service that is already running keeps the options it was started with:
 what `install` writes is read when the service next starts. So run what

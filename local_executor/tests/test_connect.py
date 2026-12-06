@@ -2853,6 +2853,10 @@ def _through_the_command_line(
         command line: it opens its state, says what it was started as, and
         connects."""
         config = cli._build_config(cli._build_parser().parse_args(list(arguments)))
+        # Started again, the one that ran for this AutoGPT has ended first.
+        for earlier in [state for state in _STARTED if state.where == local_state.folder(config)]:
+            _STARTED.remove(earlier)
+            earlier.close("stopped")
         state = local_state.DaemonState.open(config)
         _STARTED.append(state)
         state.started_as(local_state.name_of_a_start(config, list(arguments)))
@@ -3427,6 +3431,454 @@ def test_on_a_computer_it_has_no_start_at_login_for_it_gives_the_two_commands(
         "this computer in, then start it:\n  autogpt-shim auth\n  autogpt-shim start\n"
     )
     assert systemd.calls == []
+
+
+# ── Commands and computer use: what is off stays off ────────────────────────
+
+_OFF = {"shell": "enable_shell", "computer-use": "enable_computer_use"}
+
+
+def _the_entrys_switches(tmp_path: Path, platform: str = "linux") -> list[str]:
+    """What the entry in place gives `start` after the word itself."""
+    arguments = install.autostart_arguments(home=tmp_path / "home", platform_name=platform)
+    assert arguments is not None
+    return arguments[arguments.index("start") + 1 :]
+
+
+def _the_services_daemon() -> local_state.State:
+    """What the daemon the stand-in for systemd started last says of itself."""
+    written = local_state.read(_STARTED[-1].where)
+    assert written is not None
+    return written
+
+
+def _ready_for(
+    tmp_path: Path, *arguments: str, platform: str = "linux"
+) -> tuple[tuple[ShimConfig, connect.Entry, list[str]] | None, list[str]]:
+    """What a run of `connect <arguments>` would go by, with nothing done,
+    and what it was refused with."""
+    refused: list[str] = []
+    args = cli._build_parser().parse_args(
+        ["--config", str(tmp_path / "config.toml"), "connect", *arguments]
+    )
+    return connect._ready(args, platform, refuse=refused.append), refused
+
+
+def test_connect_takes_the_two_switches_that_install_takes_in_the_same_words() -> None:
+    parser = cli._build_parser()
+    (commands,) = (action.choices for action in parser._actions if isinstance(action.choices, dict))
+
+    def switches(command: str) -> dict[str, str | None]:
+        return {
+            option: action.help
+            for action in commands[command]._actions
+            for option in action.option_strings
+            if option.startswith(("--disable-", "--enable-"))
+        }
+
+    assert set(switches("connect")) == {
+        "--disable-shell",
+        "--enable-shell",
+        "--disable-computer-use",
+        "--enable-computer-use",
+    }
+    assert switches("connect") == switches("install")
+    assert switches("connect").items() <= switches("start").items()
+    # And the table of what a terminal's settings come to says so.
+    assert {
+        name for name, made in connect.TERMINAL_SETTINGS.items() if made is connect.Terminal.SWITCH
+    } == {environment_variable(setting) for setting, _name, _what in cli._SWITCHES}
+
+
+@pytest.mark.parametrize("name", ["shell", "computer-use"])
+def test_a_switch_given_to_connect_is_in_the_entry_and_the_service_runs_without_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    """`connect --disable-shell` is the switch on a Mac or a Linux
+    computer: the entry's `start` gets the option, the service is started
+    with it, and `status` says what that service runs without."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+
+    assert _main(tmp_path, "connect", f"--disable-{name}") == connect.CONNECTED
+
+    assert _the_entrys_switches(tmp_path) == [f"--disable-{name}"]
+    assert systemd.did() == _THE_WHOLE_OF_IT
+    daemon = _the_services_daemon()
+    assert daemon.connected
+    assert (daemon.commands, daemon.computer_use) == (name != "shell", name != "computer-use")
+    # The last line is the approved one, as with no switch.
+    assert capsys.readouterr().out.splitlines()[-1] == connect.SAYS_CONNECTED
+
+    monkeypatch.setattr(
+        sys, "argv", ["autogpt-shim", "--config", str(tmp_path / "config.toml"), "status"]
+    )
+    cli.main()
+    said = capsys.readouterr().out
+    assert f"  Commands: {'off' if name == 'shell' else 'on'}\n" in said
+    assert f"  Computer use: {'off' if name == 'computer-use' else 'on'}\n" in said
+
+
+@pytest.mark.parametrize("name", ["shell", "computer-use"])
+def test_a_switch_that_is_off_stays_off_when_connect_is_run_again_without_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    """The card's command pasted again runs `connect` with no switch. It
+    must not turn back on what a person turned off: not where nothing is
+    left to do, and not where the service is written and started again."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    assert _main(tmp_path, "connect", f"--disable-{name}") == connect.CONNECTED
+    capsys.readouterr()
+
+    systemd.calls.clear()
+    assert _main(tmp_path, "connect") == connect.CONNECTED
+
+    assert capsys.readouterr().out == f"{connect.SAYS_ALREADY_CONNECTED}\n"
+    assert systemd.calls == [_ASKED]
+    assert _the_entrys_switches(tmp_path) == [f"--disable-{name}"]
+
+    # After an update, or a setting that changed: all of it again, and
+    # still without it.
+    (tmp_path / "config.toml").write_text('display_name = "The study"\n', encoding="utf-8")
+    systemd.calls.clear()
+    assert _main(tmp_path, "connect") == connect.CONNECTED
+
+    assert systemd.did() == _THE_WHOLE_OF_IT
+    assert _the_entrys_switches(tmp_path) == [f"--disable-{name}"]
+    assert (
+        getattr(_the_services_daemon(), "commands" if name == "shell" else "computer_use") is False
+    )
+
+
+def test_only_the_option_that_asks_for_one_turns_it_on_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    assert (
+        _main(tmp_path, "connect", "--disable-shell", "--disable-computer-use") == connect.CONNECTED
+    )
+    assert _the_entrys_switches(tmp_path) == ["--disable-shell", "--disable-computer-use"]
+
+    systemd.calls.clear()
+    assert _main(tmp_path, "connect", "--enable-shell") == connect.CONNECTED
+
+    # The one that was asked for, and the other as it was.
+    assert _the_entrys_switches(tmp_path) == ["--enable-shell", "--disable-computer-use"]
+    assert systemd.did() == _THE_WHOLE_OF_IT
+    daemon = _the_services_daemon()
+    assert (daemon.commands, daemon.computer_use) == (True, False)
+    # And what was asked for stays asked for: the entry is left as it is.
+    systemd.calls.clear()
+    capsys.readouterr()
+    assert _main(tmp_path, "connect") == connect.CONNECTED
+    assert capsys.readouterr().out == f"{connect.SAYS_ALREADY_CONNECTED}\n"
+    assert _the_entrys_switches(tmp_path) == ["--enable-shell", "--disable-computer-use"]
+    # Off wins where both are given, as it does for `start` and `install`.
+    assert _main(tmp_path, "connect", "--enable-shell", "--disable-shell") == connect.CONNECTED
+    assert _the_entrys_switches(tmp_path) == ["--disable-shell", "--disable-computer-use"]
+
+
+@pytest.mark.parametrize("name", ["shell", "computer-use"])
+def test_a_terminal_that_turns_one_off_has_it_written_into_the_entry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+) -> None:
+    """AutoGPT started at login gets nothing of the terminal. A terminal
+    that turns commands off was told so in a note, and the service ran
+    them: both are on unless something turns them off."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    monkeypatch.setenv(environment_variable(_OFF[name]), "false")
+
+    assert _main(tmp_path, "connect") == connect.CONNECTED
+
+    assert _the_entrys_switches(tmp_path) == [f"--disable-{name}"]
+    assert (
+        getattr(_the_services_daemon(), "commands" if name == "shell" else "computer_use") is False
+    )
+    said = capsys.readouterr().out
+    assert "Note:" not in said and environment_variable(_OFF[name]) not in said
+
+
+@pytest.mark.parametrize(
+    ("given", "turned_off_here", "in_place", "written"),
+    [
+        # Nothing said anywhere: the entry says nothing, and the file decides.
+        ({}, set(), {}, ()),
+        # This run's options, whatever else says otherwise.
+        ({"enable_shell": False}, set(), {"enable_shell": True}, ("--disable-shell",)),
+        ({"enable_shell": True}, {"enable_shell"}, {"enable_shell": False}, ("--enable-shell",)),
+        # The terminal turns one off.
+        ({}, {"enable_computer_use"}, {}, ("--disable-computer-use",)),
+        ({}, {"enable_shell"}, {"enable_shell": True}, ("--disable-shell",)),
+        # The entry in place: off stays off, and asked for stays asked for.
+        ({}, set(), {"enable_shell": False}, ("--disable-shell",)),
+        ({}, set(), {"enable_computer_use": True}, ("--enable-computer-use",)),
+        (
+            {"enable_computer_use": True},
+            set(),
+            {"enable_shell": False, "enable_computer_use": False},
+            ("--disable-shell", "--enable-computer-use"),
+        ),
+    ],
+)
+def test_what_the_entry_gets_for_each_switch(
+    given: dict[str, bool],
+    turned_off_here: set[str],
+    in_place: dict[str, bool],
+    written: tuple[str, ...],
+) -> None:
+    assert connect.switches_for_the_entry(given, turned_off_here, lambda: in_place) == written
+
+
+def test_the_entry_in_place_is_read_only_where_something_is_left_unsaid() -> None:
+    """An entry that can't be read keeps no run from going on that says,
+    for both, what it wants: there is nothing to ask it."""
+
+    def unread() -> dict[str, bool]:
+        raise connect.EntryNotRead("the unit is not one this version wrote")
+
+    said_for_both = connect.switches_for_the_entry(
+        {"enable_shell": True}, {"enable_computer_use"}, unread
+    )
+    assert said_for_both == ("--enable-shell", "--disable-computer-use")
+
+    with pytest.raises(connect.EntryNotRead) as not_read:
+        connect.switches_for_the_entry({"enable_shell": True}, set(), unread)
+    assert not_read.value.unsaid == ("enable_computer_use",)
+    with pytest.raises(connect.EntryNotRead) as not_read:
+        connect.switches_for_the_entry({}, set(), unread)
+    assert not_read.value.unsaid == ("enable_shell", "enable_computer_use")
+
+
+def test_a_terminal_that_asks_for_one_does_not_turn_on_what_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the option turns one on again. A variable that asks for
+    commands is as often left over in a shell's profile as meant: it turns
+    on neither what the entry holds off nor what the config file does, and
+    the run says so, with the command that does."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    settings = tmp_path / "config.toml"
+    assert _main(tmp_path, "connect", "--disable-shell") == connect.CONNECTED
+    settings.write_text("enable_computer_use = false\n", encoding="utf-8")
+    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_SHELL", "true")
+    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_COMPUTER_USE", "true")
+
+    ready, refused = _ready_for(tmp_path)
+
+    assert ready is not None and refused == []
+    _config, entry, notes = ready
+    # Off in the entry stays there, and the file's off is left to the file:
+    # nothing is written that would outrank it.
+    assert entry.start_args == ("--disable-shell",)
+    assert entry.without == ("enable_shell", "enable_computer_use")
+    typed = shlex.join(["autogpt-shim", "--config", str(settings), "connect"])
+    assert notes == [
+        "Note: AUTOGPT_SHIM_ENABLE_SHELL is set in this terminal, but commands are off for "
+        "AutoGPT on this computer, and a setting of this terminal does not turn them on. To "
+        "turn them on, run:",
+        f"  {typed} --enable-shell",
+        "Note: AUTOGPT_SHIM_ENABLE_COMPUTER_USE is set in this terminal, but computer use is "
+        "off for AutoGPT on this computer, and a setting of this terminal does not turn it on. "
+        "To turn it on, run:",
+        f"  {typed} --enable-computer-use",
+    ]
+    _names_no_part([note.replace(str(tmp_path), "<folder>") for note in notes])
+
+    # With the option, it is on, and nothing is left to say of it.
+    ready, refused = _ready_for(tmp_path, "--enable-shell")
+    assert ready is not None and refused == []
+    _config, entry, notes = ready
+    assert entry.start_args == ("--enable-shell",)
+    assert entry.without == ("enable_computer_use",)
+    assert [note for note in notes if "ENABLE_SHELL" in note] == []
+
+
+def test_a_terminal_that_asks_for_what_is_on_changes_nothing_and_is_told_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is written for it: an option in the entry that asks for
+    commands would outrank an `enable_shell = false` a person puts into
+    the config file later."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_SHELL", "true")
+    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_COMPUTER_USE", "1")
+
+    ready, refused = _ready_for(tmp_path)
+
+    assert ready is not None and refused == []
+    _config, entry, notes = ready
+    assert (entry.start_args, entry.without, notes) == ((), (), [])
+
+
+_BY_HAND = "[Service]\nExecStart=/bin/sh -c 'exec autogpt-shim start --disable-shell'\n"
+
+
+def test_an_entry_that_cannot_be_read_is_not_taken_for_one_that_turns_nothing_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A unit somebody changed by hand may turn commands off in a way this
+    program does not read. Taken for an entry with no switch, the run
+    would write one without it and start the service with commands on."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    unit = install.linux_systemd_unit_path(tmp_path / "home")
+    unit.parent.mkdir(parents=True)
+    unit.write_text(_BY_HAND, encoding="utf-8")
+
+    assert _main(tmp_path, "connect") == connect.SETTING
+
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert said.err == (
+        f"AutoGPT's start-at-login entry on this computer can't be read: {unit} is not as "
+        "`autogpt-shim install` writes it: its ExecStart has a word this program does not "
+        "write so: 'exec. So whether commands or computer use were turned off in it is not "
+        "known, and nothing was changed. To set it up again, run this with --disable-shell or "
+        "--enable-shell, and with --disable-computer-use or --enable-computer-use.\n"
+    )
+    # Before anything: nobody was signed in, and nothing was asked or written.
+    assert _OPENED == [] and systemd.calls == []
+    assert unit.read_text(encoding="utf-8") == _BY_HAND
+
+    # Said for one, the other is still not known, and is the one named.
+    assert _main(tmp_path, "connect", "--enable-shell") == connect.SETTING
+    assert capsys.readouterr().err.endswith(
+        "So whether computer use was turned off in it is not known, and nothing was changed. "
+        "To set it up again, run this with --disable-computer-use or --enable-computer-use.\n"
+    )
+    assert unit.read_text(encoding="utf-8") == _BY_HAND
+
+    # Said for both, there is nothing to ask the entry, and it is written anew.
+    assert (
+        _main(tmp_path, "connect", "--disable-shell", "--enable-computer-use") == connect.CONNECTED
+    )
+    assert _the_entrys_switches(tmp_path) == ["--disable-shell", "--enable-computer-use"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "why"),
+    [
+        (["status"], "does not start AutoGPT as this version would"),
+        (["start", "--no-such-option"], "starts AutoGPT with options this version does not know"),
+    ],
+)
+def test_an_entry_whose_command_this_version_does_not_read_is_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], arguments: list[str], why: str
+) -> None:
+    home = tmp_path / "home"
+    context = install.AutostartContext(
+        shim_command=(PROGRAM,),
+        config_path=None,
+        stdout_log=str(tmp_path / "out.log"),
+        stderr_log=str(tmp_path / "err.log"),
+    )
+    unit = install.linux_systemd_unit_path(home)
+    unit.parent.mkdir(parents=True)
+    words = " ".join(install._systemd_word(word) for word in (PROGRAM, *arguments))
+    unit.write_text(
+        install.render_template("systemd.service.template", context).replace(
+            f"ExecStart={install._systemd_word(PROGRAM)} start", f"ExecStart={words}"
+        ),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(connect.EntryNotRead) as not_read:
+        connect.held_by_the_entry("linux", home)
+
+    assert not_read.value.why == f"{unit} {why}"
+    # What the parser says of options it can't read is kept out of the terminal.
+    assert capsys.readouterr().err == ""
+
+
+def test_on_a_mac_the_entry_in_place_is_read_for_what_it_turns_off(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    assert connect.held_by_the_entry("darwin", home) == {}
+
+    def an_entry(*start_args: str) -> connect.Entry:
+        return connect.wanted_entry(
+            "darwin",
+            None,
+            ("--platform-url", BACKEND),
+            start_args=start_args,
+            run=lambda argv, timeout: install.CommandResult(1, ""),
+            home=home,
+            comes_to=lambda arguments: connect.what_a_start_comes_to(
+                ["--config", str(_empty(tmp_path)), *arguments]
+            ),
+        )
+
+    entry = an_entry("--disable-computer-use")
+    assert "        <string>start</string>\n        <string>--disable-computer-use</string>\n" in (
+        entry.text
+    )
+    assert (entry.start_args, entry.without) == (
+        ("--disable-computer-use",),
+        ("enable_computer_use",),
+    )
+    # A daemon started with the switch is another start than one without it.
+    assert entry.started_as != an_entry().started_as
+    entry.path.parent.mkdir(parents=True)
+    entry.path.write_text(entry.text, encoding="utf-8")
+
+    assert connect.held_by_the_entry("darwin", home) == {"enable_computer_use": False}
+    assert connect.switches_for_the_entry(
+        {}, set(), lambda: connect.held_by_the_entry("darwin", home)
+    ) == ("--disable-computer-use",)
+
+    entry.path.write_bytes(b"not a property list")
+    with pytest.raises(connect.EntryNotRead) as not_read:
+        connect.held_by_the_entry("darwin", home)
+    assert not_read.value.why == (
+        f"{entry.path} is not as `autogpt-shim install` writes it: it is not a property list"
+    )
+
+
+def _empty(tmp_path: Path) -> Path:
+    settings = tmp_path / "empty.toml"
+    settings.write_text("", encoding="utf-8")
+    return settings
+
+
+def test_a_command_connect_prints_that_starts_autogpt_carries_the_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Where `connect` can't start AutoGPT it gives the command that does.
+    Started by hand it reads no entry: without the option, the command it
+    was told to run would start AutoGPT with what the person turned off."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    assert _main(tmp_path, "connect", "--disable-computer-use") == connect.CONNECTED
+    _STARTED.pop().close("stopped")
+    systemd.no_manager = "Failed to connect to bus: No medium found"
+    capsys.readouterr()
+
+    # This run names no switch: the entry in place has it.
+    assert _main(tmp_path, "connect") == connect.NOT_CONNECTED
+
+    start = shlex.join(
+        [
+            "autogpt-shim",
+            "--config",
+            str(tmp_path / "config.toml"),
+            "start",
+            "--disable-computer-use",
+        ]
+    )
+    assert capsys.readouterr().out.endswith(f"\n  {start}\n")
+    typed = connect.typed_with(cli._build_parser().parse_args(["connect"]), ("--disable-shell",))
+    # The two that take it, and no other.
+    assert [typed(command).split()[1:] for command in ("connect", "start", "auth", "status")] == [
+        ["connect", "--disable-shell"],
+        ["start", "--disable-shell"],
+        ["auth"],
+        ["status"],
+    ]
 
 
 def test_no_test_opens_a_real_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

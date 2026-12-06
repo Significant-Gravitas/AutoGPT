@@ -179,6 +179,9 @@ def _build_parser() -> argparse.ArgumentParser:
             help=f"As {option} before the command, which is where the setup card's one "
             "command gives it.",
         )
+    # Written into the start-at-login entry, for the service's `start`
+    # (connect.switches_for_the_entry).
+    _add_switches(connect_p)
     start_p = sub.add_parser("start", help="Start the shim daemon")
     start_p.add_argument(
         "--session-id",

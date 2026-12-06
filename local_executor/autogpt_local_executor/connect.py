@@ -51,6 +51,14 @@ AutoGPT started at login gets nothing of the environment of the terminal
 `connect` is run in. TERMINAL_SETTINGS says, for each setting that
 environment can give the program, what `connect` does about that.
 
+A connected computer has commands and computer use on unless a person
+turned one off, so whatever loses an "off" turns it back on. `connect`
+keeps one: `--disable-shell` and `--disable-computer-use` are written into
+the entry, and a later run that names neither leaves each as the entry in
+place has it (switches_for_the_entry). The setup card's command, pasted
+again to update, is such a run. Only `--enable-shell` and
+`--enable-computer-use` turn one on again.
+
 Everything it reaches of the computer is handed to it (Computer, and the
 callables Connect takes), so the tests run it on every OS with stand-ins
 for systemctl and launchctl. Windows has the app, which does all this
@@ -62,7 +70,9 @@ keychain. A command is named only where the person has to type it.
 
 from __future__ import annotations
 
+import contextlib
 import enum
+import io
 import logging
 import os
 import re
@@ -73,7 +83,7 @@ import sys
 import threading
 import time
 import webbrowser
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -273,7 +283,7 @@ def run(args: Any) -> int:
     # of `connect` prints none, cli.main.)
     sys.stdout.flush()
     platform = install._current_platform_for_install()
-    typed = typed_with(args)
+    typed = typed_with(args, _as_options(cli_switches(args)))
     if platform == "windows":
         say(SAYS_WINDOWS)
         return NOT_CONNECTED
@@ -290,6 +300,10 @@ def run(args: Any) -> int:
     if ready is None:
         return SETTING
     config, entry, notes = ready
+    # From here on a command that starts AutoGPT is typed with what the
+    # entry holds for commands and computer use: started by hand it reads
+    # no entry, and a switch that only the entry holds off would be on.
+    typed = typed_with(args, entry.start_args)
     computer = Computer(platform=platform, run=install.run_command, say=say, uid=install._user_id())
     connect = Connect(
         computer,
@@ -346,8 +360,26 @@ def _ready(
     if notes is None:
         return None
     global_args = cli._service_global_args(args, environment)
+    given = cli_switches(args)
+    # What this terminal turns off, with no option of this run to say
+    # otherwise: `config` has each setting as the options, then the
+    # terminal, then the file give it.
+    turned_off_here = {
+        setting
+        for setting, _name, _what in cli._SWITCHES
+        if setting in environment and setting not in given and not getattr(config, setting)
+    }
     try:
-        entry = wanted_entry(platform, args.config, global_args, run=install.run_command)
+        start_args = switches_for_the_entry(
+            given, turned_off_here, lambda: held_by_the_entry(platform)
+        )
+    except EntryNotRead as not_read:
+        refuse(says_entry_not_read(not_read))
+        return None
+    try:
+        entry = wanted_entry(
+            platform, args.config, global_args, start_args=start_args, run=install.run_command
+        )
     except (ValidationError, ConfigFileError) as exc:
         # What the service gets is the config file and the entry's options,
         # and nothing of this terminal: a setting only the terminal has
@@ -375,6 +407,13 @@ def _ready(
             "that can't be written into the start-at-login entry."
         )
         return None
+    for setting, name, _what in cli._SWITCHES:
+        asked_for_here = (
+            setting in environment and setting not in given and setting not in turned_off_here
+        )
+        if asked_for_here and setting in entry.without:
+            # Said, and not done: only the option turns one on again.
+            notes += says_stays_off(setting, typed_with(args, (f"--enable-{name}",))("connect"))
     return config, entry, notes
 
 
@@ -388,11 +427,16 @@ def _quiet_the_request_log() -> None:
             logging.getLogger(name).setLevel(logging.WARNING)
 
 
-def typed_with(args: Any) -> Callable[[str], str]:
+def typed_with(args: Any, switches: Sequence[str] = ()) -> Callable[[str], str]:
     """How a command of this program is typed in this terminal to reach the
     same AutoGPT: the options this run was given, and the program by its
     name where that name runs it here, else by its full path. Straight
-    after a first install the name is on no PATH yet."""
+    after a first install the name is on no PATH yet.
+
+    `switches` are the options for commands and computer use that go with
+    it (`--disable-shell`). They follow the two commands that start
+    AutoGPT, `connect` and `start`, which are the two that take them: a
+    command this prints must not turn on what the run it follows had off."""
     from . import cli
 
     program = install.resolve_shim_command()
@@ -409,6 +453,8 @@ def typed_with(args: Any) -> Callable[[str], str]:
 
     def typed(command: str) -> str:
         words = [*program, *options, command]
+        if command in ("connect", "start"):
+            words += switches
         return subprocess.list2cmdline(words) if windows else shlex.join(words)
 
     return typed
@@ -461,6 +507,10 @@ class Terminal(enum.Enum):
     that environment."""
 
     CARRIED = "the entry is given it, as an option of the program"
+    SWITCH = (
+        "the entry is given it where it turns commands or computer use off; where it asks "
+        "for one that is off, that is said, and only the option turns it on"
+    )
     ONE_CHAT = "refused: it ties the connection to one chat, which `connect` is not for"
     ANOTHER_AUTOGPT = "refused: the service would look for another AutoGPT's sign-in"
     ANOTHER_FOLDER = "refused: the service would keep its state where this run does not look"
@@ -479,8 +529,9 @@ class Terminal(enum.Enum):
 # terminal, the service would connect somewhere else, or say so somewhere
 # this run does not read. Carried is `install`'s own list
 # (cli._SERVICE_OPTIONS), which the same test holds this to. The two
-# switches for commands and computer use are noted until `install` can hand
-# `start` the options that turn them off; they are then carried.
+# switches for commands and computer use (cli._SWITCHES) are carried too,
+# as `install` carries them, where the terminal turns one off. A terminal
+# that asks for one does not turn it on (switches_for_the_entry).
 TERMINAL_SETTINGS: dict[str, Terminal] = {
     "AUTOGPT_SHIM_PLATFORM_URL": Terminal.CARRIED,
     "AUTOGPT_SHIM_PLATFORM_OAUTH_URL": Terminal.CARRIED,
@@ -491,8 +542,8 @@ TERMINAL_SETTINGS: dict[str, Terminal] = {
     "AUTOGPT_SHIM_FALLBACK_DIR": Terminal.ANOTHER_FOLDER,
     "AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE": Terminal.NOTED_NO_FILE,
     "AUTOGPT_SHIM_SUPERVISOR": Terminal.THE_ENTRYS_OWN,
-    "AUTOGPT_SHIM_ENABLE_SHELL": Terminal.NOTED,
-    "AUTOGPT_SHIM_ENABLE_COMPUTER_USE": Terminal.NOTED,
+    "AUTOGPT_SHIM_ENABLE_SHELL": Terminal.SWITCH,
+    "AUTOGPT_SHIM_ENABLE_COMPUTER_USE": Terminal.SWITCH,
     "AUTOGPT_SHIM_ENABLE_LOCAL_LLM": Terminal.NOTED,
     "AUTOGPT_SHIM_ENABLE_HARDWARE": Terminal.NOTED,
     "AUTOGPT_SHIM_ENABLE_CLIPBOARD": Terminal.NOTED,
@@ -611,6 +662,12 @@ class Entry:
     started_as: str
     # The sign-in a daemon started from it uses (local_state.name_of_a_sign_in).
     signs_in_as: str = ""
+    # The options its `start` has for commands and computer use
+    # (`--disable-shell`), and which of the two a daemon started from it
+    # runs without, by the settings' names: what those options turn off,
+    # or the config file it names does.
+    start_args: tuple[str, ...] = ()
+    without: tuple[str, ...] = ()
 
     @property
     def as_wanted(self) -> bool:
@@ -663,14 +720,19 @@ def wanted_entry(
     run: install.CommandRunner,
     home: Path | None = None,
     comes_to: Callable[[Sequence[str]], ShimConfig] = what_a_start_comes_to,
+    start_args: tuple[str, ...] = (),
 ) -> Entry:
     """The entry `install` would write for these options, and the names a
     daemon started from it gives its start and its sign-in. They are made
     from what such a daemon comes to (`comes_to`, handed the entry's own
     arguments): the settings the service will load, and not this run's
-    own, which may hold what only this terminal has set."""
+    own, which may hold what only this terminal has set. `start_args` are
+    the options its `start` gets for commands and computer use
+    (switches_for_the_entry)."""
+    from . import cli
+
     template = "launchd.plist.template" if platform == "darwin" else "systemd.service.template"
-    context = install.build_context(config_path, global_args=global_args)
+    context = install.build_context(config_path, global_args=global_args, start_args=start_args)
     arguments = context.start_argv[len(context.shim_command) :]
     service = comes_to(arguments)
 
@@ -680,6 +742,7 @@ def wanted_entry(
             home=home,
             platform_name=platform,
             global_args=global_args,
+            start_args=start_args,
             run=run,
         )
 
@@ -689,7 +752,171 @@ def wanted_entry(
         write=write,
         started_as=local_state.name_of_a_start(service, arguments),
         signs_in_as=local_state.name_of_a_sign_in(service),
+        start_args=start_args,
+        without=tuple(
+            setting for setting, _name, _what in cli._SWITCHES if not getattr(service, setting)
+        ),
     )
+
+
+# ── Commands and computer use, which stay off once turned off ────────────────
+
+
+class EntryNotRead(Exception):
+    """The start-at-login entry in place can't be read, and this run would
+    go by what it says of commands or computer use. `why` is what could
+    not be read of it, and `unsaid` the settings this run names by no
+    option of its own."""
+
+    def __init__(self, why: str, unsaid: Sequence[str] = ()) -> None:
+        super().__init__(why)
+        self.why = why
+        self.unsaid = tuple(unsaid)
+
+
+def cli_switches(args: Any) -> dict[str, bool]:
+    """What this run's own options say of commands and computer use, by
+    setting (cli._switches_given): nothing for one they don't name."""
+    from . import cli
+
+    return cli._switches_given(args)
+
+
+def _as_options(switches: Mapping[str, bool]) -> tuple[str, ...]:
+    from . import cli
+
+    return tuple(
+        f"--{'enable' if switches[setting] else 'disable'}-{name}"
+        for setting, name, _what in cli._SWITCHES
+        if setting in switches
+    )
+
+
+def held_by_the_entry(platform: str, home: Path | None = None) -> dict[str, bool]:
+    """What the start-at-login entry in place says of commands and
+    computer use, by setting: False for one it turns off, True for one it
+    asks for, nothing for one it doesn't name. {} where there is no entry.
+    It is the command line's own reading of the entry's arguments.
+
+    Raises EntryNotRead where the entry can't be read. That is not an
+    entry that turns nothing off: taken for one, a run would turn back on
+    what a person turned off."""
+    from . import cli
+
+    try:
+        arguments = install.autostart_arguments(home=home, platform_name=platform)
+    except ValueError as exc:
+        raise EntryNotRead(str(exc)) from exc
+    if arguments is None:
+        return {}
+    where = install.target_path_for(platform, home)
+    try:
+        # argparse says why on the other stream, and ends the program.
+        with contextlib.redirect_stderr(io.StringIO()):
+            parsed = cli._build_parser().parse_args(arguments)
+    except SystemExit as exc:
+        raise EntryNotRead(
+            f"{where} starts AutoGPT with options this version does not know"
+        ) from exc
+    if parsed.command != "start":
+        raise EntryNotRead(f"{where} does not start AutoGPT as this version would")
+    return cli._switches_given(parsed)
+
+
+def switches_for_the_entry(
+    given: Mapping[str, bool],
+    turned_off_here: Collection[str],
+    held: Callable[[], Mapping[str, bool]],
+) -> tuple[str, ...]:
+    """The options the entry's `start` gets for commands and computer use.
+
+    For each of the two, the first of these that says anything:
+
+    1. an option of this run: `--disable-…`, or `--enable-…` (`given`);
+    2. this terminal's own setting, where it turns the one off
+       (`turned_off_here`): AutoGPT started at login never sees the
+       terminal, so the entry is given it, as `install` gives it;
+    3. the entry that is in place (`held`): one it turns off stays off,
+       and one it asks for stays asked for.
+
+    With none of them the entry says nothing of it, and the config file
+    decides, as it does for `start`.
+
+    So a switch that is off stays off through any run that does not name
+    it, which the setup card's command, pasted again to update, is. Only
+    `--enable-…` turns one on again. A terminal that asks for one
+    (AUTOGPT_SHIM_ENABLE_SHELL=true) does not: such a variable is as often
+    left over in a shell's profile as meant, and written into the entry it
+    would outrank an "off" the config file holds, now or later. This is
+    where `connect` differs from `install`, which writes the entry from
+    what it is given each time and reads nothing of what was there.
+
+    `held` is asked only where this run and its terminal leave a switch
+    unsaid, and once. It raises EntryNotRead where the entry can't be
+    read, which this passes on with the settings that were left unsaid."""
+    from . import cli
+
+    decided: dict[str, bool] = {}
+    unsaid: list[str] = []
+    for setting, _name, _what in cli._SWITCHES:
+        if setting in given:
+            decided[setting] = given[setting]
+        elif setting in turned_off_here:
+            decided[setting] = False
+        else:
+            unsaid.append(setting)
+    if unsaid:
+        try:
+            in_place = held()
+        except EntryNotRead as not_read:
+            raise EntryNotRead(not_read.why, unsaid) from not_read
+        decided.update({setting: in_place[setting] for setting in unsaid if setting in in_place})
+    return _as_options(decided)
+
+
+def _named(settings: Sequence[str]) -> list[str]:
+    """What a sentence calls each of the settings (what_is_on)."""
+    from . import what_is_on
+
+    names = {"enable_shell": what_is_on.COMMANDS, "enable_computer_use": what_is_on.COMPUTER_USE}
+    return [names[setting] for setting in settings]
+
+
+def says_entry_not_read(not_read: EntryNotRead) -> str:
+    """What `connect` ends with where the entry in place can't be read
+    and the run does not say, for each of commands and computer use,
+    whether it is to be on."""
+    from . import cli
+
+    options = [
+        f"--disable-{name} or --enable-{name}"
+        for setting, name, _what in cli._SWITCHES
+        if setting in not_read.unsaid
+    ]
+    names = _named(not_read.unsaid)
+    was = "was" if len(names) == 1 and names[0].endswith("use") else "were"
+    return (
+        f"AutoGPT's start-at-login entry on this computer can't be read: {not_read.why}. So "
+        f"whether {' or '.join(names)} {was} turned off in it is not known, and nothing was "
+        f"changed. To set it up again, run this with {', and with '.join(options)}."
+    )
+
+
+def says_stays_off(setting: str, command: str) -> list[str]:
+    """The note for a terminal that asks for commands or computer use
+    (AUTOGPT_SHIM_ENABLE_SHELL=true) on a computer that has it off, in the
+    entry or in the config file: it stays off, and `command` is what
+    turns it on."""
+    from .config import environment_variable
+
+    (name,) = _named([setting])
+    is_, it = ("is", "it") if name.endswith("use") else ("are", "them")
+    return [
+        f"Note: {environment_variable(setting)} is set in this terminal, but {name} {is_} off "
+        f"for AutoGPT on this computer, and a setting of this terminal does not turn {it} "
+        f"on. To turn {it} on, run:",
+        f"  {command}",
+    ]
 
 
 # ── The service managers ─────────────────────────────────────────────────────

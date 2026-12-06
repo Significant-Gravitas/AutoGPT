@@ -29,6 +29,7 @@ import csv
 import html
 import os
 import platform as _platform
+import plistlib
 import re
 import shlex
 import shutil
@@ -417,24 +418,121 @@ def autostart_arguments(
     run: CommandRunner | None = None,
 ) -> list[str] | None:
     """What the autostart service starts the shim with, after the program
-    itself: the options `install` was given, then `start`. They say which
-    AutoGPT the service connects this computer to. None where there is no
-    service.
+    itself: the options `install` was given, then `start` and its own. They
+    say which AutoGPT the service connects this computer to, and whether it
+    runs without commands or computer use. None where there is no service.
 
     On Windows this is read from the task that is registered, which is
     what the next login starts, and not from the copy of its XML that
     `install` keeps beside the shim: a task registered for another address
-    whose copy was gone was taken for no service at all.
+    whose copy was gone was taken for no service at all. On macOS and
+    Linux it is read from the entry's file, which is what the next login
+    starts there.
 
     ValueError where the command can't be read: Task Scheduler couldn't be
-    asked, the task is not one `install` wrote, or the OS is one whose
-    entry is not read here yet (only Windows has a program that asks)."""
+    asked, the task or the file is not one `install` wrote, or the file
+    can't be opened. That is never "no service", and never "a service
+    with no options"."""
     plat = platform_name or _current_platform_for_install()
     if plat == "windows":
         return _registered_task_arguments(run or run_command)
-    if not target_path_for(plat, home).is_file():
+    target = target_path_for(plat, home)
+    try:
+        held = target.read_bytes()
+    except FileNotFoundError:
         return None
-    raise ValueError(f"the autostart entry's command is not read on {plat}")
+    except OSError as exc:
+        raise ValueError(f"{target} can't be opened ({exc.strerror or exc})") from exc
+    try:
+        command = _launchagent_command(held) if plat == "darwin" else _systemd_command(held)
+    except ValueError as exc:
+        raise ValueError(f"{target} is not as `autogpt-shim install` writes it: {exc}") from exc
+    return _after_the_program(command)
+
+
+def _after_the_program(command: list[str]) -> list[str]:
+    """The arguments of the shim in `command`, which starts with whatever
+    runs it: the program itself, or a Python and `-m` with the package's
+    name (resolve_shim_command)."""
+    if not command:
+        raise ValueError("it names no command")
+    if command[1:3] == ["-m", "autogpt_local_executor"]:
+        return command[3:]
+    return command[1:]
+
+
+def _launchagent_command(held: bytes) -> list[str]:
+    """The ProgramArguments of a LaunchAgent's file."""
+    try:
+        entry = plistlib.loads(held)
+    except Exception as exc:
+        # plistlib raises its own error, expat's, and a ValueError or two.
+        raise ValueError("it is not a property list") from exc
+    command = entry.get("ProgramArguments") if isinstance(entry, dict) else None
+    if not isinstance(command, list) or not all(isinstance(word, str) for word in command):
+        raise ValueError("it has no ProgramArguments that are a list of words")
+    return list(command)
+
+
+def _systemd_command(held: bytes) -> list[str]:
+    """The words of a unit file's ExecStart, read back by the rules
+    `_systemd_word` writes them with, and by no other: systemd's own
+    syntax is wider (single quotes, more escapes, specifiers, variables,
+    a line that goes on in the next), and a line that uses any of it is
+    not one this program wrote, so it is not guessed at."""
+    try:
+        text = held.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("it is not UTF-8 text") from exc
+    lines = [line for line in text.splitlines() if line.startswith("ExecStart=")]
+    if len(lines) != 1:
+        raise ValueError(f"it has {len(lines)} ExecStart lines, where one is expected")
+    line = lines[0][len("ExecStart=") :]
+    if line.endswith("\\"):
+        raise ValueError("its ExecStart goes on in the next line")
+    words: list[str] = []
+    at, end = 0, len(line)
+    while at < end:
+        if line[at] in " \t":
+            at += 1
+            continue
+        if line[at] != '"':
+            stop = at
+            while stop < end and line[stop] not in " \t":
+                stop += 1
+            if not _SYSTEMD_PLAIN.fullmatch(line[at:stop]):
+                raise ValueError(
+                    f"its ExecStart has a word this program does not write so: {line[at:stop]}"
+                )
+            words.append(line[at:stop])
+            at = stop
+            continue
+        at += 1
+        word: list[str] = []
+        while True:
+            if at >= end:
+                raise ValueError("its ExecStart has a quote that is not closed")
+            character = line[at]
+            if character == '"':
+                at += 1
+                break
+            if character == "\\":
+                if line[at + 1 : at + 2] not in ("\\", '"'):
+                    raise ValueError("its ExecStart has an escape this program does not write")
+                word.append(line[at + 1])
+                at += 2
+                continue
+            if character in "%$":
+                # Written doubled, so that systemd puts nothing in its place.
+                if line[at + 1 : at + 2] != character:
+                    raise ValueError(f"its ExecStart has a {character} that systemd would fill in")
+                at += 1
+            word.append(character)
+            at += 1
+        if at < end and line[at] not in " \t":
+            raise ValueError("its ExecStart has a word that goes on after its quote")
+        words.append("".join(word))
+    return words
 
 
 def _registered_task_arguments(run: CommandRunner) -> list[str] | None:
