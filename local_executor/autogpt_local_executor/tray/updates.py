@@ -1,12 +1,15 @@
-"""The app that Setup installed keeps itself up to date.
+"""The app that an installer put in place keeps itself up to date.
 
 On Windows the app is installed by Velopack's Setup
 (scripts/pack_windows_setup.py), and Velopack is what replaces it with a
 newer version: its package looks at a place that holds a release's files,
 fetches the newer package and checks it against the size and the SHA-256
 the release's feed gives, and its updater (Update.exe, beside the app)
-swaps the app's folder and starts the app again. What is decided here is
-when, and what of a feed is taken at all (unlike_ours):
+swaps the app's folder and starts the app again. On a Mac the app is
+packed by the same tool (scripts/pack_macos_app.py), and the updater is
+inside the app (UpdateMac): it puts the newer app where the one that runs
+is, in one step, and opens it. What is decided here is when, and what of
+a feed is taken at all (unlike_ours):
 
 - The app looks when it starts and about every LOOK_SECONDS after, at the
   newest platform release's files (RELEASES), or at the place the
@@ -33,8 +36,9 @@ when, and what of a feed is taken at all (unlike_ours):
 - Nothing that goes wrong is shown to a person. It is written to the tray
   program's log, and the next look tries again.
 
-Where Setup didn't install the app (the download unpacked by hand, a run
-from source, any other OS) there is none of this: `installed` gives None.
+Where no installer put the app in place (the download unpacked by hand,
+the Mac's app as the build alone makes it, a run from source, Linux)
+there is none of this: `installed` gives None.
 
 `Velopack` is the only part that calls Velopack, and `Updates` is tested
 without it.
@@ -84,12 +88,23 @@ ALONE_SECONDS = 15.0
 # look behind it.
 FETCH_SECONDS = 30 * 60
 
-# What Windows knows the app by, and the feed it reads: the packer's own
-# PACK_ID and CHANNEL (scripts/pack_windows_setup.py, which a build machine
-# runs without this package; tests/test_windows_setup.py holds the two to
-# each other).
+# What Velopack knows the app by, and the feed it reads: the packers' own
+# PACK_ID and CHANNEL (scripts/pack_windows_setup.py and
+# scripts/pack_macos_app.py, which a build machine runs without this
+# package; the tests hold each to this). One name on every OS, and a feed
+# for each OS and processor, so that a release holds all of them side by
+# side: `releases.win-x64.json`, `releases.osx-arm64.json`.
 APP_ID = "AutoGPTLocalPC"
-CHANNEL = "win-x64"
+CHANNELS = {"win32": "win-x64", "darwin": "osx-arm64"}
+CHANNEL = CHANNELS.get(sys.platform, CHANNELS["win32"])
+# What the Mac's updater is told to start the app with, after the app's own
+# options, so that the app knows the updater started it. On Windows the
+# updater says so in the app's environment (hooks.RESTARTED_VARIABLE). A
+# Mac's updater sets the same variable for `open`, which starts the app,
+# and macOS gives an app that is opened none of what the opener had.
+RESTARTED_OPTION = "--after-update"
+# Velopack's updater inside a Mac's app, beside the app's own programs.
+MAC_UPDATER = "UpdateMac"
 _SHA256 = re.compile(r"[0-9A-Fa-f]{64}")
 
 # major.minor.patch, with what follows a `-` (and nothing of what follows a
@@ -504,9 +519,21 @@ class Velopack:
             raise RuntimeError("a look for a newer version is under way")
         try:
             # With no window of the updater's own.
-            self._manager.wait_exit_then_apply_updates(fetched.package, True, True, list(arguments))
+            self._manager.wait_exit_then_apply_updates(
+                fetched.package, True, True, started_again_with(arguments)
+            )
         finally:
             self._one_at_a_time.release()
+
+
+def started_again_with(arguments: Sequence[str], platform: str | None = None) -> list[str]:
+    """What the updater starts the app with once the version is in: the
+    options the app was started with, and on a Mac the word that says the
+    updater started it (RESTARTED_OPTION), once."""
+    again = [argument for argument in arguments if argument != RESTARTED_OPTION]
+    if (platform or sys.platform) == "darwin":
+        again.append(RESTARTED_OPTION)
+    return again
 
 
 def source_of(setting: str | None) -> str | None:
@@ -519,9 +546,14 @@ def source_of(setting: str | None) -> str | None:
 
 
 def installed(setting: str | None = None) -> Updates | None:
-    """The updates of this app, where Setup installed it. None anywhere
-    else: no look is made, and the menu has no entry for an update."""
-    if sys.platform != "win32" or not packaged.is_packaged():
+    """The updates of this app, where an installer put it in place: Setup
+    on Windows, and on a Mac the app as scripts/pack_macos_app.py packed
+    it, with Velopack's updater inside. None anywhere else: no look is
+    made, and the menu has no entry for an update."""
+    if not packaged.is_packaged():
+        return None
+    on_a_mac = sys.platform == "darwin"
+    if sys.platform != "win32" and not (on_a_mac and packaged.in_a_mac_app()):
         return None
     try:
         package = importlib.import_module("velopack")
@@ -535,7 +567,11 @@ def installed(setting: str | None = None) -> Updates | None:
             source = package.HttpSource(where, package.HttpOptions([], FETCH_SECONDS * 1000))
         never_older = package.UpdateOptions(False, -1, None)
         manager = package.UpdateManager(source, never_older)
-        if manager.get_is_portable():
+        # A download unpacked by hand, on Windows. Velopack calls every
+        # Mac's app that: there the sign of an app it packed is that it
+        # finds its updater and its note of the version inside, and it has
+        # refused by now where it did not.
+        if not on_a_mac and manager.get_is_portable():
             return None
     except Exception as exc:
         if _has_setups_updater():
@@ -562,10 +598,14 @@ def installed(setting: str | None = None) -> Updates | None:
         package.App().set_auto_apply_on_startup(False).run()
     except Exception as exc:
         logger.warning("Velopack's own start did not finish: %s", exc)
-    logger.info("Installed by Setup. Looks for a newer version at: %s", where or "nowhere")
+    logger.info(
+        "Put in place by its installer. Looks for a newer version at: %s", where or "nowhere"
+    )
     # The folder Setup installed the app into: besides the build's own
     # folder it holds the updater and the Start menu's starter, and the
-    # updater ends every program that runs from it.
+    # updater ends every program that runs from it. On a Mac, the app
+    # itself: the updater puts another one in its place, and a program
+    # that still ran from it would run on from files that are gone.
     return Updates(
         Velopack(package, manager),
         looks=where is not None,
@@ -574,13 +614,22 @@ def installed(setting: str | None = None) -> Updates | None:
 
 
 def _has_setups_updater() -> bool:
-    """Whether the updater Setup puts beside the app's folder is there: the
-    sign of an install that Velopack should have found."""
+    """Whether the updater an installer puts with the app is there: the
+    sign of an install that Velopack should have found. On Windows it is
+    beside the app's folder, and on a Mac among the app's own programs."""
+    if sys.platform == "darwin":
+        return os.path.isfile(
+            os.path.join(packaged.installed_in(), "Contents", "MacOS", MAC_UPDATER)
+        )
     return os.path.isfile(os.path.join(packaged.installed_in(), "Update.exe"))
 
 
 def _others_in(folder: str) -> Callable[[], Sequence[str]]:
     def others() -> Sequence[str]:
+        if sys.platform == "darwin":
+            from . import macos
+
+            return macos.programs_running_from(folder, but=os.getpid())
         from . import windows
 
         return windows.programs_running_from(folder, but=os.getpid())
@@ -593,10 +642,13 @@ __all__ = [
     "APP_ID",
     "ASK_AGAIN_SECONDS",
     "CHANNEL",
+    "CHANNELS",
     "FIRST_LOOK_SECONDS",
     "LOOK_JITTER_SECONDS",
     "LOOK_SECONDS",
+    "MAC_UPDATER",
     "RELEASES",
+    "RESTARTED_OPTION",
     "TRY_AGAIN_SECONDS",
     "Fetched",
     "Source",
@@ -607,5 +659,6 @@ __all__ = [
     "newer",
     "package_name",
     "source_of",
+    "started_again_with",
     "unlike_ours",
 ]

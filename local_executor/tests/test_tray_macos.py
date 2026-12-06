@@ -2572,7 +2572,10 @@ def test_the_command_line_download_holds_no_app_and_no_second_program() -> None:
     made beside it, from the same description, and nothing of it goes in."""
     made = SPEC[SPEC.index("if MAC_APP_VERSION:\n") : SPEC.index("COLLECT(  # noqa: F821\n")]
 
-    assert 'analysed("tray_entry.py")' in made and "BUNDLE(  # noqa: F821" in made
+    assert 'analysed("tray_entry.py", UPDATER)' in made and "BUNDLE(  # noqa: F821" in made
+    # Nor does what the installed app updates itself with: the folder's
+    # own program is analysed without it.
+    assert 'analysis = analysed("entry.py")\n' in SPEC
     # The app's program is not among the folder's programs.
     assert "programs.append" not in made and "files +=" not in made
     assert "programs, files = [executable], [analysis.binaries, analysis.datas]" in SPEC

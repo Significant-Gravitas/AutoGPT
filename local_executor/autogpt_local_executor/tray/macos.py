@@ -231,6 +231,69 @@ def starts(held: object, command: Sequence[str]) -> bool:
     return held.get("ProgramArguments") == list(command) and held.get("Disabled") is not True
 
 
+def forget_login_entry(program: str, home: Path | None = None) -> bool:
+    """Take away the account's entry that starts the app at login, if the
+    program it starts is `program`, whatever options it gives it. Whether
+    it did. For the app's removal, where the app's own options are not
+    known. An entry that starts another copy of the app (one unpacked
+    elsewhere) is that copy's, and stays."""
+    file = login_agent_file(home)
+    try:
+        held = plistlib.loads(file.read_bytes())
+    except (OSError, ValueError, ExpatError):
+        return False
+    command = held.get("ProgramArguments") if isinstance(held, dict) else None
+    if not isinstance(command, list) or command[:1] != [program]:
+        return False
+    try:
+        file.unlink()
+    except OSError:
+        return False
+    return True
+
+
+# How `ps` is asked for every process and the file its program is: a
+# number, then the file's whole path, one process a line.
+_EVERY_PROGRAM = ("/bin/ps", "-axo", "pid=,comm=")
+
+
+def programs_running_from(
+    folder: str, *, but: int, listed: Callable[[], str] | None = None
+) -> list[str]:
+    """Each program that is running from `folder` or below it, but for
+    process `but`, as `<file> (process <pid>)`. For the app before an
+    update: the updater puts another app where this one is, and a program
+    that still ran from it would run on from files that are gone.
+
+    Where the processes can't be listed that is an error, and never
+    "none"."""
+    listing = (listed or _every_program)()
+    under = os.path.realpath(folder).rstrip("/") + "/"
+    found = []
+    for line in listing.splitlines():
+        number, _blank, program = line.strip().partition(" ")
+        if not number.isdigit() or int(number) == but:
+            continue
+        program = program.strip()
+        if os.path.realpath(program).startswith(under):
+            found.append(f"{program} (process {number})")
+    return found
+
+
+def _every_program() -> str:
+    listed = subprocess.run(
+        list(_EVERY_PROGRAM),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    if listed.returncode != 0:
+        raise OSError(f"ps ended with {listed.returncode}: {listed.stderr.strip()[:200]}")
+    return listed.stdout
+
+
 def why_not_at_login_from(program: str) -> str | None:
     """Why the app, run from the file `program`, could not be set to start
     at login, in words for a person; None when it could."""
@@ -959,11 +1022,13 @@ __all__ = [
     "Row",
     "STOP_GRACE_SECONDS",
     "SYMBOLS",
+    "forget_login_entry",
     "has_appkit",
     "in_applications",
     "login_agent",
     "login_agent_file",
     "menu_rows",
+    "programs_running_from",
     "spoken",
     "starts",
     "why_not_at_login_from",

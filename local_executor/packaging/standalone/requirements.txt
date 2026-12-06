@@ -540,7 +540,7 @@ typing-inspection==0.4.5 \
     # via
     #   pydantic
     #   pydantic-settings
-velopack==1.2.161 ; sys_platform == 'win32' \
+velopack==1.2.161 ; (platform_machine == 'arm64' and sys_platform == 'darwin') or sys_platform == 'win32' \
     --hash=sha256:07d52ce91d04162f0a573c61937ed568c2df688d85e385f697c939131fabfd21 \
     --hash=sha256:214109df03fc516260c8bda891b9c5b21d9afa7415474098ac1f3e1388c3eb97 \
     --hash=sha256:282daa783ed832a6be5924371f705bb5a8e0073b54927010c47c75b5771d93dd \

@@ -634,9 +634,20 @@ def test_pack_signs_as_it_is_told_whatever_the_settings_say(
 # ── vpk itself ───────────────────────────────────────────────────────────────
 
 
+# Where the build holds Velopack's package: on Windows, and on a Mac with
+# Apple silicon, whose build is also made into the app. As requirements.in
+# asks for it, and as uv writes the same into requirements.txt.
+_WHERE_ASKED = (
+    "sys_platform == 'win32' or (sys_platform == 'darwin' and platform_machine == 'arm64')"
+)
+_WHERE_PINNED = (
+    "(platform_machine == 'arm64' and sys_platform == 'darwin') or sys_platform == 'win32'"
+)
+
+
 def _pinned_velopack() -> str:
     (pin,) = re.findall(
-        r"^velopack==([0-9.]+) ; sys_platform == 'win32' \\$",
+        r"^velopack==([0-9.]+) ; " + re.escape(_WHERE_PINNED) + r" \\$",
         (PINS / "requirements.txt").read_text(encoding="utf-8"),
         re.MULTILINE,
     )
@@ -652,23 +663,28 @@ def test_the_packer_and_the_package_the_app_calls_are_one_version(pack: ModuleTy
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
     assert version == _pinned_velopack()
     asked_for = (PINS / "requirements.in").read_text(encoding="utf-8")
-    assert f"\nvelopack=={version}; sys_platform == 'win32'\n" in asked_for
+    assert f"\nvelopack=={version}; {_WHERE_ASKED}\n" in asked_for
     licence = (PINS / "notices" / f"velopack-{version}" / "LICENSE").read_text(encoding="utf-8")
     assert "Velopack Ltd." in licence and "Permission is hereby granted" in licence
 
 
-def test_the_app_holds_velopack_on_windows_alone() -> None:
-    """Windows is where Setup installs it. No other build holds the
-    package, and the app there runs without it."""
+def test_the_app_holds_velopack_only_where_an_installer_puts_it_in_place() -> None:
+    """Windows, where Setup installs it, and the Mac's app, which its
+    installer does. No other build holds the package: not Linux's, and not
+    the Mac's command-line folder, which runs without it."""
     spec = (PINS / "autogpt-shim.spec").read_text(encoding="utf-8")
     windows = spec[spec.index("if ON_WINDOWS:\n    hidden +=") :]
     windows = windows[: windows.index("\n\n")]
 
-    assert '"velopack", "velopack.velopack"' in windows
+    assert 'UPDATER = ["velopack", "velopack.velopack"]\n' in spec
     assert spec.count('"velopack"') == 1
+    # Every program of the Windows build, and of a Mac's the app's alone.
+    assert "    hidden += UPDATER" in windows
+    assert spec.count("UPDATER") == 3 and 'analysed("tray_entry.py", UPDATER)' in spec
+    assert "hiddenimports=[*hidden, *more]," in spec
     locked = (PINS / "requirements.txt").read_text(encoding="utf-8")
     assert re.findall(r"^velopack==.*$", locked, re.MULTILINE) == [
-        f"velopack=={_pinned_velopack()} ; sys_platform == 'win32' \\"
+        f"velopack=={_pinned_velopack()} ; {_WHERE_PINNED} \\"
     ]
 
 

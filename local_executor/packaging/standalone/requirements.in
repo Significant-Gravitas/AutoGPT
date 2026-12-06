@@ -30,11 +30,13 @@ pyobjc-framework-ApplicationServices>=10.0; sys_platform == 'darwin'
 pyobjc-framework-Cocoa>=10.0; sys_platform == 'darwin'
 pyobjc-framework-Quartz>=10.0; sys_platform == 'darwin'
 
-# Windows: Velopack's package (MIT), which the installed app calls to look
-# for a newer version, fetch it and hand it to Velopack's updater
-# (autogpt_local_executor/tray/setup.py). A compiled module with no
-# requirements of its own. vpk.txt pins the packer of the same version.
+# Windows, and a Mac with Apple silicon: Velopack's package (MIT), which the
+# installed app calls to look for a newer version, fetch it and hand it to
+# Velopack's updater (autogpt_local_executor/tray/updates.py). A compiled
+# module with no requirements of its own. vpk.txt pins the packer of the
+# same version. Only where the build is also an app that an installer
+# puts in place: the Mac's is made for Apple silicon alone.
 #
 # Its wheel ships no licence file: the text is in notices/velopack-<version>/,
 # the LICENSE at the top of velopack/velopack at that version's tag.
-velopack==1.2.161; sys_platform == 'win32'
+velopack==1.2.161; sys_platform == 'win32' or (sys_platform == 'darwin' and platform_machine == 'arm64')
