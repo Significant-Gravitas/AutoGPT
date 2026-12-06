@@ -43,6 +43,7 @@ from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.base import BaseTrigger
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.cron.expressions import RangeExpression
 from apscheduler.triggers.date import DateTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.util import ZoneInfo, obj_to_ref
@@ -2966,6 +2967,42 @@ class GraphExecutionJobInfo(GraphExecutionJobArgs):
         )
 
 
+def _stored_expression(expression: object) -> str:
+    """Render one cron expression so that a trigger rebuilt from it fires the same.
+
+    APScheduler prints the range 0-0/5 as 0/5, which reads back as "every 5 from 0".
+    """
+    if (
+        isinstance(expression, RangeExpression)
+        and expression.step
+        and expression.last == expression.first
+    ):
+        return f"{expression.first}-{expression.last}/{expression.step}"
+    return str(expression)
+
+
+class StoredCronTrigger(BaseModel):
+    fields: dict[str, str]
+    start_date: datetime | None
+    end_date: datetime | None
+
+    @classmethod
+    def from_trigger(cls, trigger: CronTrigger) -> "StoredCronTrigger":
+        return cls(
+            fields={
+                field.name: ",".join(map(_stored_expression, field.expressions))
+                for field in trigger.fields
+            },
+            start_date=trigger.start_date,
+            end_date=trigger.end_date,
+        )
+
+
+class GraphScheduleDiagnostics(BaseModel):
+    schedule: GraphExecutionJobInfo
+    trigger: StoredCronTrigger | None
+
+
 class CopilotTurnJobInfo(CopilotTurnJobArgs):
     id: str
     name: str
@@ -4759,6 +4796,34 @@ class Scheduler(AppService):
             if isinstance(info, GraphExecutionJobInfo)
         ]
 
+    @expose
+    def get_graph_schedule_diagnostics(self) -> list[GraphScheduleDiagnostics]:
+        """Return active graph schedules with the cron settings they actually use."""
+        jobs = self._get_schedule_jobs(
+            user_id=None,
+            graph_id=None,
+            session_id=None,
+            kind="graph",
+            organization_id=None,
+        )
+        result = []
+        for job in jobs:
+            info = _job_to_info(job)
+            if not isinstance(info, GraphExecutionJobInfo):
+                continue
+            trigger = job.trigger
+            result.append(
+                GraphScheduleDiagnostics(
+                    schedule=info,
+                    trigger=(
+                        StoredCronTrigger.from_trigger(trigger)
+                        if isinstance(trigger, CronTrigger)
+                        else None
+                    ),
+                )
+            )
+        return result
+
     # Two cached reads of the EXECUTION jobstore (``_read_job_list``):
     # ``_get_jobs_cached`` unpickles every row, paused and fired-once included,
     # for the ``include_paused=True`` lookups; ``_get_active_jobs_cached`` filters
@@ -6041,6 +6106,9 @@ class SchedulerClient(AppServiceClient):
     # Graph-only typed list — for legacy callers that need GraphExecutionJobInfo.
     get_graph_execution_schedules = endpoint_to_async(
         Scheduler.get_graph_execution_schedules
+    )
+    get_graph_schedule_diagnostics = endpoint_to_async(
+        Scheduler.get_graph_schedule_diagnostics
     )
     # Polymorphic list — preferred for new callers; returns both kinds.
     get_execution_schedules = endpoint_to_async(Scheduler.get_execution_schedules)
