@@ -101,7 +101,15 @@ def fallback_standing(
     """What the task waits on when it needs the person, else the step in
     progress (the first one not done); None with neither."""
     if status == ExpertTaskStatus.NEEDS_YOU and waiting_on:
-        return trim_words(f"Waiting on you: {waiting_on}", STANDING_MAX_CHARS)
+        # "Your answer" and "You to connect an account" read on from "Waiting
+        # on"; any other words follow "Waiting on you:".
+        first = waiting_on.split(" ", 1)[0]
+        line = (
+            f"Waiting on {waiting_on[:1].lower()}{waiting_on[1:]}"
+            if first in ("You", "Your")
+            else f"Waiting on you: {waiting_on}"
+        )
+        return trim_words(line, STANDING_MAX_CHARS)
     current = next((s for s in steps if s.state == "doing"), None) or next(
         (s for s in steps if s.state != "done"), None
     )

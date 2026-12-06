@@ -9,6 +9,7 @@ from backend.copilot.tasks.keeper_fixtures import steps
 from backend.copilot.tasks.words import (
     FILE_EXTENSIONS,
     RESULT_MAX_CHARS,
+    SIGN_IN,
     TITLE_MAX_CHARS,
     approvals_line,
     card_line,
@@ -42,8 +43,14 @@ def test_the_fallback_standing_is_the_current_step_or_what_it_waits_on():
     assert fallback_standing(next_up, S.WORKING, None) == "Send"
     assert (
         fallback_standing(current, S.NEEDS_YOU, "Your OK on 1 action")
-        == "Waiting on you: Your OK on 1 action"
+        == "Waiting on your OK on 1 action"
     )
+    assert fallback_standing(current, S.NEEDS_YOU, SIGN_IN) == (
+        "Waiting on you to connect an account"
+    )
+    assert fallback_standing(
+        current, S.NEEDS_YOU, "Can't confirm 1. Please check."
+    ) == ("Waiting on you: Can't confirm 1. Please check.")
     assert fallback_standing([], S.WORKING, None) is None
 
 
