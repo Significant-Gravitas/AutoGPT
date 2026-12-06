@@ -27,7 +27,7 @@ export function TeammateItems({ teammates, onReassign }: Props) {
           <Text as="span" variant="body" tone="primary" className="truncate">
             {person.name}
           </Text>
-          <Text as="span" variant="small" tone="muted" className="truncate">
+          <Text as="span" variant="small" tone="secondary" className="truncate">
             {person.role}
           </Text>
         </span>

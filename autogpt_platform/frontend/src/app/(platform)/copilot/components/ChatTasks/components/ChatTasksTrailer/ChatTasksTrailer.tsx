@@ -1,6 +1,5 @@
 "use client";
 
-import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import { ExpertTaskCardError } from "../../../ExpertTaskCard/components/ExpertTaskCardError/ExpertTaskCardError";
 import { ExpertTaskCardSkeleton } from "../../../ExpertTaskCard/components/ExpertTaskCardSkeleton/ExpertTaskCardSkeleton";
 import { useChatTasks, type ChatTasksValue } from "../../ChatTasksContext";
@@ -21,7 +20,7 @@ interface Props {
 }
 
 function Trailer({ tasks }: Props) {
-  const { placement, awaitedTaskId, isError, error, asksAbove } = tasks;
+  const { placement, awaitedTaskId, isError, asksAbove } = tasks;
   useScrollRelease(tasks.releaseScroll);
 
   return (
@@ -30,8 +29,6 @@ function Trailer({ tasks }: Props) {
       {isError ? (
         <ExpertTaskCardError
           context="this chat's tasks"
-          status={error instanceof ApiError ? error.status : undefined}
-          message={error instanceof Error ? error.message : undefined}
           onRetry={() => tasks.refetch()}
         />
       ) : null}

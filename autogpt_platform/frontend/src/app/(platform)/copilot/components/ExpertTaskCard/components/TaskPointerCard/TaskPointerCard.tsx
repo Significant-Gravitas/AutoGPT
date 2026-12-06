@@ -22,6 +22,8 @@ export interface TaskPointerCardProps {
   status: ExpertTaskStatus;
   /** Where things stand, e.g. "Reading the 8 requests". */
   currentLine?: string | null;
+  /** Once it is done: what came of it, in a line. */
+  resultLine?: string | null;
   stuckReason?: string | null;
   cancelReason?: ExpertTaskCancelReason;
   /** Link to the Expert's chat. */
@@ -43,6 +45,7 @@ export function TaskPointerCard({
   expert,
   status,
   currentLine,
+  resultLine,
   stuckReason,
   cancelReason,
   chatHref,
@@ -66,7 +69,7 @@ export function TaskPointerCard({
       data-testid="task-pointer-card"
       data-status={status}
       className={cn(
-        "flex w-full max-w-lg flex-col gap-3 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus focus-visible:outline-solid",
+        "flex w-full max-w-lg flex-col gap-3 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm focus-visible:outline-none",
         className,
       )}
     >
@@ -86,9 +89,16 @@ export function TaskPointerCard({
         onTrack={onTrack}
         isTracking={isTracking}
       />
+      {status === "done" && resultLine ? (
+        <Text variant="body-md" tone="primary" className="break-words">
+          {resultLine}
+        </Text>
+      ) : null}
       <div className="flex flex-col gap-1.5 border-t border-separator pt-2.5">
-        <Text variant="body" tone="muted">
-          It runs in {name}&apos;s chat.
+        <Text variant="body" tone="secondary">
+          {status === "done"
+            ? `The result is in ${name}'s chat.`
+            : `It runs in ${name}'s chat.`}
         </Text>
         <PointerActions
           expertName={name}

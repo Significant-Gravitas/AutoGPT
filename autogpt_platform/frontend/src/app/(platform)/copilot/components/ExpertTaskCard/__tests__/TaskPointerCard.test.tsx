@@ -102,3 +102,17 @@ describe("TaskPointerCard", () => {
     expect(screen.getByRole("link", { name: "Open Max's chat" })).toBeDefined();
   });
 });
+
+describe("TaskPointerCard once the task is done", () => {
+  test("says where the result is and what came of it", () => {
+    renderPointer({
+      status: "done",
+      resultLine: "Twenty studios, each with a contact",
+    });
+    expect(screen.getByText("The result is in Max's chat.")).toBeDefined();
+    expect(
+      screen.getByText("Twenty studios, each with a contact"),
+    ).toBeDefined();
+    expect(screen.queryByText(/It runs in/)).toBeNull();
+  });
+});

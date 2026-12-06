@@ -37396,6 +37396,12 @@
             "$ref": "#/components/schemas/ExpertTaskStatus",
             "description": "The status with WORKING shown while the task's chat runs a turn."
           },
+          "chat_running": {
+            "type": "boolean",
+            "title": "Chat Running",
+            "description": "The task's chat runs or has queued a turn now: the only time the task is being worked on, whatever its status says.",
+            "default": false
+          },
           "origin": { "$ref": "#/components/schemas/ExpertTaskOrigin" },
           "expert": {
             "anyOf": [
@@ -41479,6 +41485,12 @@
             "$ref": "#/components/schemas/ExpertTaskStatus",
             "description": "The status with WORKING shown while the task's chat runs a turn."
           },
+          "chat_running": {
+            "type": "boolean",
+            "title": "Chat Running",
+            "description": "The task's chat runs or has queued a turn now: the only time the task is being worked on, whatever its status says.",
+            "default": false
+          },
           "origin": { "$ref": "#/components/schemas/ExpertTaskOrigin" },
           "expert": {
             "anyOf": [
@@ -41727,6 +41739,12 @@
           "live_status": {
             "$ref": "#/components/schemas/ExpertTaskStatus",
             "description": "The status with WORKING shown while the task's chat runs a turn."
+          },
+          "chat_running": {
+            "type": "boolean",
+            "title": "Chat Running",
+            "description": "The task's chat runs or has queued a turn now: the only time the task is being worked on, whatever its status says.",
+            "default": false
           },
           "origin": { "$ref": "#/components/schemas/ExpertTaskOrigin" },
           "expert": {

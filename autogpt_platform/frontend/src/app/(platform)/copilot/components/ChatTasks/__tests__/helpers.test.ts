@@ -8,6 +8,7 @@ import {
   resultOf,
   taskChatHref,
 } from "../helpers";
+import { stuckReasonOf } from "../cardFacts";
 import { MAX, taskView } from "./fixtures";
 
 describe("cardStatus", () => {
@@ -92,7 +93,8 @@ describe("card words", () => {
     ];
     expect(currentLine(view, "working", live)).toBe("Reading the 8 requests");
     expect(currentLine(view, "working", null)).toBe("Writing");
-    expect(currentLine(view, "needs_you", null)).toBe("Your approval");
+    // Said by the Expert whose face the card shows.
+    expect(currentLine(view, "needs_you", null)).toBe("I need your approval.");
   });
 
   test("answers come to counts, and no counts is no decision", () => {
@@ -105,9 +107,22 @@ describe("card words", () => {
     expect(decisionOf({ summary: "Done" })).toBeNull();
   });
 
-  test("a result with files and no summary still reads as finished", () => {
+  test("a plain result line is left to the file rows", () => {
+    expect(
+      resultOf(
+        {
+          summary: "Finished: list.csv",
+          files: [{ id: "f", name: "list.csv" }],
+        },
+        true,
+      ),
+    ).toEqual({ summary: "", files: [{ id: "f", name: "list.csv" }] });
+    expect(resultOf({ summary: "Finished" }, true)).toBeNull();
+  });
+
+  test("a result with files and no summary shows its files", () => {
     expect(resultOf({ files: [{ id: "f", name: "list.csv" }] })).toEqual({
-      summary: "Finished",
+      summary: "",
       files: [{ id: "f", name: "list.csv" }],
     });
     expect(resultOf(null)).toBeNull();
@@ -125,5 +140,34 @@ describe("card words", () => {
     expect(taskChatHref(taskView())).toBe(
       "/copilot?sessionId=chat-max#task-task-1",
     );
+  });
+});
+
+describe("what went wrong, for a stuck task", () => {
+  test("names the action that failed, else the step it stopped at, never the title", () => {
+    const failed = taskView({
+      status: "STUCK",
+      title: "Make the ten folders",
+      approvals: [
+        {
+          review_id: "r1",
+          tool_call_id: "c1",
+          headline: "Create library folder “Client 5”",
+          state: "failed",
+          waiting: false,
+        },
+      ],
+    });
+    const stopped = taskView({
+      status: "STUCK",
+      title: "Check the suppliers",
+      standing: "Check the suppliers",
+      steps: [{ name: "Check supplier 181", state: "failed" }],
+    });
+
+    expect(stuckReasonOf(failed)).toBe(
+      "Create library folder “Client 5” didn't work.",
+    );
+    expect(stuckReasonOf(stopped)).toBe("Stuck at: Check supplier 181");
   });
 });

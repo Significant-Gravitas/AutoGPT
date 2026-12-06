@@ -23,6 +23,8 @@ export function ChatTaskCard({ view }: Props) {
         title={view.title}
         expert={card.person}
         status={card.status}
+        isLive={card.isLive}
+        emailOn={card.emailOn}
         steps={card.steps}
         currentLine={card.line}
         ask={card.hasAsk ? <TaskAskSlot view={view} /> : undefined}

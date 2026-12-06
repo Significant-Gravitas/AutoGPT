@@ -160,6 +160,7 @@ export function ApprovalQueue({
                 failed={queue.hasFailed(item.reviewId)}
                 expertName={expertName}
                 verb={verbOf(item)}
+                headingLevel={forTask ? "h4" : "h3"}
                 onApprove={(rule, scope) =>
                   queue.answer([item], true, rule, scope)
                 }

@@ -147,7 +147,9 @@ describe("trying a stuck step again from the chat", () => {
     await tryAgain();
 
     await waitFor(() =>
-      expect(continueBodies).toEqual([{ model: "advanced" }]),
+      expect(continueBodies).toEqual([
+        { reason: "try_again", model: "advanced" },
+      ]),
     );
   });
 

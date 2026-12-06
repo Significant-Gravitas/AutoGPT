@@ -54,11 +54,7 @@ export const LoadError: Story = {
   name: "Error",
   args: { status: "working", steps: [] },
   render: () => (
-    <ExpertTaskCardError
-      status={500}
-      message="The task could not be loaded."
-      onRetry={fn()}
-    />
+    <ExpertTaskCardError context="this chat's tasks" onRetry={fn()} />
   ),
 };
 

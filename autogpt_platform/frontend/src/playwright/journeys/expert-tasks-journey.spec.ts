@@ -1173,7 +1173,7 @@ test.describe("tasks with approvals, flag on", () => {
       );
     });
   });
-  test("J5. ten approvals in one task make one card; two left out read as 8 sent, 2 not sent, and the expert names them", async ({
+  test("J5. ten approvals in one task make one card; two left out read as 8 created, 2 not created, and the expert names them", async ({
     page,
     journeyUser,
   }) => {
@@ -1275,23 +1275,23 @@ test.describe("tasks with approvals, flag on", () => {
       ).toHaveLength(8);
     });
 
-    await test.step("J5.5 Home's result card says 8 sent, 2 not sent", async () => {
+    await test.step("J5.5 Home's result card says 8 created, 2 not created", async () => {
       // Before the chat shows the result, which marks it seen.
       await openTasksHome(page);
       await expect(
         yourTasks(page),
         "Home's result card counts the answers",
-      ).toContainText("8 sent, 2 not sent");
+      ).toContainText("8 created, 2 not created");
     });
 
-    await test.step("J5.6 the chat's card says 8 sent, 2 not sent, and the expert names the two", async () => {
+    await test.step("J5.6 the chat's card says 8 created, 2 not created, and the expert names the two", async () => {
       await openChat(page, chat.sessionID);
       const card = taskCard(page, chat.taskID);
       await expect(card).toHaveAttribute("data-status", "done", {
         timeout: KEEPER_TIMEOUT,
       });
       await expect(card, "the card counts the answers").toContainText(
-        "8 sent, 2 not sent",
+        "8 created, 2 not created",
       );
       await expect(
         page.getByText(approvalsTen.turns[2].text!, { exact: true }),

@@ -16,7 +16,12 @@ export async function continueTask(
   model?: CopilotLlmModel,
 ): Promise<ContinueOutcome> {
   try {
-    await postV2ContinueSession(sessionId, model ? { model } : null);
+    // "Try again" starts from the step that did not work, with its own
+    // note in the chat, not Keep going's checkpoint.
+    await postV2ContinueSession(sessionId, {
+      reason: "try_again",
+      ...(model ? { model } : {}),
+    });
     return { kind: "started" };
   } catch (error) {
     return continueFailure(error);

@@ -28,6 +28,13 @@ export interface ExpertTaskCardProps {
   /** Who has the task; `null` is Otto. */
   expert: ExpertTaskPerson | null;
   status: ExpertTaskStatus;
+  /** A turn works on it right now. A working task between turns waits for
+   *  the person, so it neither pulses nor tells them they can leave.
+   *  Defaults to whether the status is working. */
+  isLive?: boolean;
+  /** An email can reach the person when it is ready (Alerts on, address
+   *  verified); otherwise the card points to Home. */
+  emailOn?: boolean;
   /** The record's steps with the running turn's ticks already merged in. */
   steps: ExpertTaskStep[];
   /** Where things stand, e.g. "Reading the 8 requests". */
@@ -70,6 +77,8 @@ export function ExpertTaskCard({
   title,
   expert,
   status,
+  isLive = status === "working",
+  emailOn = false,
   steps,
   currentLine,
   ask,
@@ -97,6 +106,7 @@ export function ExpertTaskCard({
 }: ExpertTaskCardProps) {
   const card = useExpertTaskCard({
     status,
+    isLive,
     expert,
     stepCount: steps.length,
     currentLine,
@@ -115,7 +125,7 @@ export function ExpertTaskCard({
       data-testid="expert-task-card"
       data-status={status}
       className={cn(
-        "flex w-full max-w-xl flex-col gap-4 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus focus-visible:outline-solid",
+        "flex w-full max-w-xl flex-col gap-4 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm focus-visible:outline-none",
         className,
       )}
     >
@@ -149,6 +159,7 @@ export function ExpertTaskCard({
         <LiveLine
           text={card.liveLine}
           tone={status === "needs_you" ? "waiting" : "working"}
+          still={!card.isRunning}
         />
       ) : null}
       {card.showAsk ? <div data-slot="expert-task-ask">{ask}</div> : null}
@@ -156,7 +167,7 @@ export function ExpertTaskCard({
       {status === "done" && result ? (
         <TaskResult result={result} onOpenFile={onOpenFile} />
       ) : null}
-      {card.showLeaveLine ? <LeaveLine /> : null}
+      {card.showLeaveLine ? <LeaveLine emailOn={emailOn} /> : null}
       {card.showNextStep && nextStep ? (
         <NextStepOffer
           expert={expert}
@@ -169,6 +180,8 @@ export function ExpertTaskCard({
       <StepList
         expert={expert}
         steps={steps}
+        status={status}
+        still={!card.isRunning}
         defaultOpen={card.stepsOpenByDefault}
       />
     </article>

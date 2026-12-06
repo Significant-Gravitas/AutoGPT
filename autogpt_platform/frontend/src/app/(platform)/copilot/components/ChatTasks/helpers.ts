@@ -132,8 +132,20 @@ export function currentLine(
     const active = live.find((item) => item.status === "in_progress");
     if (active) return active.activeForm || active.content;
   }
-  if (status === "needs_you") return view.waiting_on || view.standing || null;
+  if (status === "needs_you") {
+    return view.waiting_on ? needLine(view.waiting_on) : view.standing || null;
+  }
   return view.standing || null;
+}
+
+/** What the task waits on, said by the Expert whose face the card shows:
+ *  "Your answer" is "I need your answer.", "You to connect an account" is
+ *  "I need you to connect an account.". Other words stay as they are. */
+export function needLine(words: string) {
+  const first = words.split(" ", 1)[0];
+  if (first !== "You" && first !== "Your") return words;
+  const said = `${words.charAt(0).toLowerCase()}${words.slice(1)}`;
+  return `I need ${said}${/[.!?]$/.test(said) ? "" : "."}`;
 }
 
 /** "8 sent, 2 not sent": what came of the customer's answers, if any. */
@@ -141,22 +153,27 @@ export function decisionOf(
   result: ApiResult | null | undefined,
 ): ExpertTaskDecision | null {
   if (!result) return null;
-  const decision = {
+  const counts = {
     sent: result.sent ?? 0,
     notSent: result.not_sent ?? 0,
     failed: result.failed ?? 0,
     unconfirmed: result.unconfirmed ?? 0,
   };
-  return Object.values(decision).some((count) => count > 0) ? decision : null;
+  if (!Object.values(counts).some((count) => count > 0)) return null;
+  return { ...counts, verb: result.verb || undefined };
 }
 
+/** The result the card shows. A plain line ("Finished", or "Finished" and
+ *  the file names) says nothing the track and the file rows do not, so it
+ *  is left out and only the files stay. */
 export function resultOf(
   result: ApiResult | null | undefined,
+  plain = false,
 ): ExpertTaskResult | null {
-  const summary = result?.summary?.trim() ?? "";
+  const summary = plain ? "" : (result?.summary?.trim() ?? "");
   const files = result?.files ?? [];
   if (!summary && files.length === 0) return null;
-  return { summary: summary || "Finished", files };
+  return { summary, files };
 }
 
 export function nextStepOf(view: TaskView): ExpertTaskNextStep | null {
