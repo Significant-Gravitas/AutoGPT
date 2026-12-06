@@ -17,6 +17,7 @@ import {
   isTypedTextTooLong,
   newRecordingId,
   SILENCE_NUDGE_SECONDS,
+  uploadFailureCause,
 } from "./helpers";
 import {
   clearRecording,
@@ -242,9 +243,9 @@ export function useBrainDumpStep() {
       fail(null);
       return;
     }
-    const allUploaded = await recorder.flushUploads();
-    if (!allUploaded) {
-      fail(recorder.isOffline ? "network" : "upload_failed");
+    const upload = await recorder.flushUploads();
+    if (!upload.uploaded) {
+      fail(recorder.isOffline ? "network" : uploadFailureCause(upload));
       return;
     }
 

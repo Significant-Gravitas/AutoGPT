@@ -6,12 +6,20 @@
 // user while they are still talking, and a dropped connection just parks
 // the queue until the browser says it is back.
 
-import { uploadBrainDumpPart } from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
+import {
+  discardBrainDump,
+  uploadBrainDumpPart,
+} from "@/app/api/__generated__/endpoints/brain-dump/brain-dump";
 import { DISCARDED_RECORDING_DETAIL } from "@/app/api/mutators/request-failure-log";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
 import * as Sentry from "@sentry/nextjs";
 import { useEffect, useRef, useState } from "react";
-import { markPartUploaded, partId, RecordingPart } from "./recordingStore";
+import {
+  getAbandonedRecordings,
+  markPartUploaded,
+  partId,
+  RecordingPart,
+} from "./recordingStore";
 
 const RETRY_DELAYS_MS = [1000, 3000, 8000];
 const FLUSH_PASSES = 3;
@@ -26,7 +34,16 @@ const RETRYABLE_CLIENT_STATUSES = [408, 429];
 // accepts even after the take was discarded (Back after a skip).
 type QueuedPart = RecordingPart & { resent?: boolean };
 
-export function useUploadQueue() {
+// `refusedWith` is the status the server last refused the head part with,
+// null when no answer came back.
+export type UploadResult =
+  | { uploaded: true }
+  | { uploaded: false; refusedWith: number | null };
+
+const UPLOADED: UploadResult = { uploaded: true };
+const NOT_UPLOADED: UploadResult = { uploaded: false, refusedWith: null };
+
+export function useUploadQueue(userID?: string) {
   const queueRef = useRef<QueuedPart[]>([]);
   const drainRef = useRef<Promise<void> | null>(null);
   // Bumped by `reset()`. A drain sitting on an upload holds a reference to a
@@ -37,6 +54,8 @@ export function useUploadQueue() {
   // The take whose refusal was last reported: once a take is discarded every
   // later part of it is refused too, and one report says it all.
   const reportedTakeRef = useRef<number | null>(null);
+  const freedTakeRef = useRef<number | null>(null);
+  const refusedWithRef = useRef<number | null>(null);
   // Uploads go on after the step unmounts (Back), and the take is then no
   // longer being recorded: the recovery prompt may have thrown it away.
   const isMountedRef = useRef(false);
@@ -86,13 +105,15 @@ export function useUploadQueue() {
   async function drainQueue(take: number) {
     while (takeRef.current === take && queueRef.current.length > 0) {
       const part = queueRef.current[0];
-      const uploaded = await uploadWithRetries(
+      const result = await uploadWithRetries(
         part,
         () => takeRef.current === take,
         () => reportDiscardedWhileRecording(take, part),
+        () => freeAbandonedTakes(take, part),
       );
       if (takeRef.current !== take) return;
-      if (!uploaded) {
+      if (!result.uploaded) {
+        refusedWithRef.current = result.refusedWith;
         // Leave it at the head — reconnecting replays from here so
         // parts still reach the server in order.
         return;
@@ -120,17 +141,18 @@ export function useUploadQueue() {
   // Loops because a part can be enqueued in the gap between the running
   // drain emptying the queue and this check — one extra pass catches the
   // straggler, and the bound stops a pathological ping-pong.
-  async function flush() {
+  async function flush(): Promise<UploadResult> {
     const take = takeRef.current;
     for (let attempt = 0; attempt < FLUSH_PASSES; attempt++) {
       await drain();
       // The take this was flushing has been thrown away. An empty queue now
       // says nothing about it, and answering "all uploaded" would finalize a
       // recording the server has already been told to discard.
-      if (takeRef.current !== take) return false;
-      if (queueRef.current.length === 0) return true;
+      if (takeRef.current !== take) return NOT_UPLOADED;
+      if (queueRef.current.length === 0) return UPLOADED;
     }
-    return queueRef.current.length === 0;
+    if (queueRef.current.length === 0) return UPLOADED;
+    return { uploaded: false, refusedWith: refusedWithRef.current };
   }
 
   function reset() {
@@ -162,7 +184,35 @@ export function useUploadQueue() {
     );
   }
 
+  // Once per take: a slot still held after this belongs to a take this
+  // browser has no record of, and only the server's expiry frees it.
+  async function freeAbandonedTakes(take: number, part: QueuedPart) {
+    if (freedTakeRef.current === take) return;
+    freedTakeRef.current = take;
+    await discardAbandonedTakes(userID, part.recordingId);
+  }
+
   return { enqueue, flush, reset, pendingCount, isOffline };
+}
+
+// The server holds only a few unfinished takes per account, and a take left
+// by a tab closed mid-recording keeps its place for hours.
+async function discardAbandonedTakes(
+  userID: string | undefined,
+  refusedRecordingId: string,
+) {
+  const abandoned = await getAbandonedRecordings(userID, Date.now()).catch(
+    () => [],
+  );
+  await Promise.all(
+    abandoned
+      .filter((meta) => meta.recordingId !== refusedRecordingId)
+      .map((meta) =>
+        discardBrainDump({ recording_id: meta.recordingId }).catch(
+          () => undefined,
+        ),
+      ),
+  );
 }
 
 // Stops retrying once the take is discarded: a part 0 landing after that
@@ -171,9 +221,11 @@ async function uploadWithRetries(
   part: QueuedPart,
   isCurrentTake: () => boolean,
   onDiscardedWhileRecording: () => void,
-) {
+  onTooManyOpen: () => Promise<void>,
+): Promise<UploadResult> {
+  let refusedWith: number | null = null;
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-    if (!isCurrentTake()) return false;
+    if (!isCurrentTake()) return NOT_UPLOADED;
     try {
       await uploadBrainDumpPart({
         file: part.blob,
@@ -181,8 +233,9 @@ async function uploadWithRetries(
         part_index: part.partIndex,
         resent: part.resent,
       });
-      return true;
+      return UPLOADED;
     } catch (error) {
+      refusedWith = error instanceof ApiError ? error.status : null;
       // A part the server will never accept would otherwise be retried
       // for 12s here and then again on every 3-second chunk that follows,
       // holding the whole queue — and its blobs — at the head for the
@@ -193,14 +246,16 @@ async function uploadWithRetries(
         if (isDiscardedRefusal(error) && isCurrentTake()) {
           onDiscardedWhileRecording();
         }
-        return false;
+        return { uploaded: false, refusedWith };
       }
+      // The parts route answers 429 when the account has too many takes open.
+      if (refusedWith === 429) await onTooManyOpen();
       const delay = RETRY_DELAYS_MS[attempt];
-      if (delay === undefined) return false;
+      if (delay === undefined) return { uploaded: false, refusedWith };
       await new Promise((resolve) => setTimeout(resolve, delay));
     }
   }
-  return false;
+  return { uploaded: false, refusedWith };
 }
 
 // The parts route answers 409 only for a part of a discarded take.
