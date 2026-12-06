@@ -296,11 +296,21 @@ below if you are upgrading an install that
   or `ENCRYPTION_KEY is not set`.
 
 An install that stops only with `UNSUBSCRIBE_SECRET_KEY is not set` or
-`UNSUBSCRIBE_SECRET_KEY is set to a value that was published…` needs none of
-these steps, since nothing stored depends on that key. Make sure
-`backend/.env` has the line `UNSUBSCRIBE_SECRET_KEY=` with nothing after the
-`=`, run `make init-env`, then `docker compose up -d`. Unsubscribe links in
-emails sent before then stop working.
+`UNSUBSCRIBE_SECRET_KEY is set to a value that was published…` can skip
+credential re-encryption and keep its current `ENCRYPTION_KEY`. RabbitMQ in
+the Compose stack also reads `backend/.env`, so changing just the unsubscribe
+key can recreate the broker with empty queues.
+
+Before changing the key, drain the queues and verify they are empty with
+only RabbitMQ running. If workers have already stopped and messages remain,
+keep the existing broker running while you restore the consumers needed to
+drain those queues. Follow steps 1–3 of the
+[service-password upgrade](#upgrading-service-passwords-are-generated-per-install).
+
+After the final queue check, make sure `backend/.env` has the line
+`UNSUBSCRIBE_SECRET_KEY=` with nothing after the `=`. From
+`autogpt_platform/`, run `make init-env`, then `docker compose up -d`.
+Unsubscribe links in emails sent before the key change stop working.
 
 Your connected integrations are encrypted with `ENCRYPTION_KEY`, so the steps
 move them to the new key instead of losing them. Run everything from
