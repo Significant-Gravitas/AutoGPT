@@ -68,7 +68,7 @@ services:
       - ./.autogpt:/app/.autogpt
       - ./data:/app/data
       ## allow auto-gpt to write logs to disk
-      - ./logs:/app/logs
+      - ./logs:/app/forge/logs
       ## uncomment following lines if you want to make use of these files
       ## you must have them existing in the same folder as this docker-compose.yml
       ## component configuration file
