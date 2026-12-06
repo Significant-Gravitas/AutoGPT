@@ -1,6 +1,8 @@
 """Agents other accounts still use are handed to the "deleted user" account
 with their listings, in one transaction, instead of deleted; a dry run only
-counts, and an account with none never creates the placeholder."""
+counts, and an account with none never creates the placeholder. Who takes the
+agents that stay in an org is in `account_erasure_db_test.py`, against the
+database's tenancy triggers."""
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -30,7 +32,9 @@ def db(monkeypatch):
 
     listings = MagicMock()
     listings.prisma.return_value.find_many = AsyncMock(
-        return_value=[SimpleNamespace(id="listing-1", slug="weather")]
+        return_value=[
+            SimpleNamespace(id="listing-1", slug="weather", agentGraphId="graph-1")
+        ]
     )
     listings.prisma.return_value.find_first = AsyncMock(return_value=None)
     profiles = MagicMock()
@@ -48,11 +52,12 @@ def db(monkeypatch):
     monkeypatch.setattr(shared_agents, "hand_over_graphs", hand_over)
     monkeypatch.setattr(shared_agents, "ensure_deleted_user", ensure)
     monkeypatch.setattr(shared_agents, "clear_store_caches", clear)
-    monkeypatch.setattr(
-        shared_agents,
-        "query_raw_with_schema",
-        AsyncMock(return_value=[{"n": 2}]),
-    )
+
+    async def query(sql, *_args, **_kwargs):
+        # None of these agents is in an org someone else keeps.
+        return [] if sql is shared_agents._GRAPHS_IN_ORGS else [{"n": 2}]
+
+    monkeypatch.setattr(shared_agents, "query_raw_with_schema", query)
     return SimpleNamespace(
         tx=tx,
         listings=listings,

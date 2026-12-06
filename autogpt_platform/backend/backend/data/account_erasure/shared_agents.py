@@ -1,6 +1,5 @@
-"""Agents other accounts still use, handed to the "deleted user" account
-(`deleted_user.py`) instead of deleted, so the deletion breaks nothing of
-theirs.
+"""Agents other accounts still use, handed over instead of deleted, so the
+deletion breaks nothing of theirs.
 
 An agent is shared when another account has it in its library or presets, has
 run it, lists it, or an expert of theirs (or a roster template) installed its
@@ -13,23 +12,34 @@ alone does not make it shared:
 closing the account took every listing of its own down, so nobody can add it
 any more.
 
+An agent that stays in an org goes to someone there, since an org resource's
+owner must be an active member of its org and team: to the org's owner at the
+org's home; in a team, to someone in that team so it stays there (the org's
+owner if they are in it, else its longest-standing admin, else its
+longest-standing member). In a team nobody else is left in, the org's owner
+takes it and joins the team, so nobody new can open it; an archived team's
+agent goes to the org's home instead. The account's own library entries for
+it go to the same person, so it stays in the org's library. Every other
+shared agent goes to the "deleted user" account (`deleted_user.py`).
+
 Deleting a shared agent would take their library entries, presets and runs
 with it, and the database refuses while one of their rows still points at
 it. Every version of a shared agent goes over, since their library entries
 and runs pin versions; and so does every agent one of those runs as a
 sub-agent, at any depth, because `get_sub_graphs` only loads sub-agents
-owned by the owner of the agent it was asked for, the top one. The listings
-of shared agents go over with them, renamed to a free slug if the placeholder
-already has one, and stay taken down: closing the account took every listing
-of its own down (`close_account`), and nothing here puts one back up. Agents
-nobody else uses are deleted with the account.
+owned by the owner of the agent it was asked for, the top one, in its org and
+team: one person takes every agent of an org and team, so they stay together.
+The listings of shared agents go over with them, to whoever takes the agent,
+renamed to a free slug if they already have one, and stay taken down: closing
+the account took every listing of its own down (`close_account`), and nothing
+here puts one back up. Agents nobody else uses are deleted with the account.
 """
 
 import logging
 from datetime import timedelta
 
 from prisma import Prisma
-from prisma.models import Profile, StoreListing
+from prisma.models import OrgMember, Profile, StoreListing, Team, TeamMember
 from pydantic import BaseModel
 
 from backend.api.features.store.cache import clear_all_caches as clear_store_caches
@@ -119,6 +129,41 @@ _LISTINGS_LEAVE_SOLE_ORGS = """
      WHERE "owningUserId" = $1 AND "id" = ANY($2::text[])
        AND "owningOrgId" = ANY($3::text[])
 """
+# The shared agents still in an org, by org and team: the orgs that stay, once
+# the sole ones are left. $1 = the account, $2 = the graphs that go over.
+_GRAPHS_IN_ORGS = """
+    SELECT DISTINCT "id", "organizationId", "teamId"
+      FROM {schema_prefix}"AgentGraph"
+     WHERE "userId" = $1 AND "id" = ANY($2::text[])
+       AND "organizationId" IS NOT NULL
+     ORDER BY "id"
+"""
+# $1 = who takes them, $2 = the account, $3 = the graphs, $4 = their org,
+# $5 = their team or NULL, $6 = whether they leave that team for the org's
+# home. The account's own library entries for them go along, out of its
+# folders, unless the taker already has one for that version there.
+_GRAPHS_TO_HEIR = """
+    UPDATE {schema_prefix}"AgentGraph"
+       SET "userId" = $1,
+           "teamId" = CASE WHEN $6::boolean THEN NULL ELSE "teamId" END
+     WHERE "userId" = $2 AND "id" = ANY($3::text[])
+       AND "organizationId" = $4 AND "teamId" IS NOT DISTINCT FROM $5::text
+"""
+_LIBRARY_TO_HEIR = """
+    UPDATE {schema_prefix}"LibraryAgent" AS la
+       SET "userId" = $1, "folderId" = NULL,
+           "teamId" = CASE WHEN $6::boolean THEN NULL ELSE la."teamId" END
+     WHERE la."userId" = $2 AND la."agentGraphId" = ANY($3::text[])
+       AND la."organizationId" = $4 AND la."teamId" IS NOT DISTINCT FROM $5::text
+       AND NOT la."isDeleted"
+       AND NOT EXISTS (
+           SELECT 1 FROM {schema_prefix}"LibraryAgent" theirs
+            WHERE theirs."userId" = $1
+              AND theirs."agentGraphId" = la."agentGraphId"
+              AND theirs."agentGraphVersion" = la."agentGraphVersion"
+              AND theirs."scopeKey" = $4 || ':' || COALESCE(
+                  CASE WHEN $6::boolean THEN NULL ELSE la."teamId" END, '__org__'))
+"""
 # A submission still waiting for review would otherwise be published under
 # the placeholder after its author asked to be deleted. REJECTED still counts
 # as submitted, so nobody who has that version in their library loses it.
@@ -199,6 +244,7 @@ async def _transfer(subject: Subject) -> None:
                 subject.sole_org_ids,
                 client=tx,
             )
+        heirs = await _hand_over_in_orgs(tx, subject)
         await hand_over_graphs(
             subject.shared_graph_ids,
             from_user_id=uid,
@@ -209,9 +255,10 @@ async def _transfer(subject: Subject) -> None:
             where={"id": {"in": subject.kept_listing_ids}, "owningUserId": uid}
         )
         for listing in listings:
-            slug = await _free_slug(tx, listing.slug, listing.id)
+            owner = heirs.get(listing.agentGraphId, DELETED_USER_ID)
+            slug = await _free_slug(tx, listing.slug, listing.id, owner)
             await execute_raw_with_schema(
-                _TRANSFER_LISTING, DELETED_USER_ID, slug, listing.id, uid, client=tx
+                _TRANSFER_LISTING, owner, slug, listing.id, uid, client=tx
             )
         if subject.kept_listing_ids:
             await execute_raw_with_schema(
@@ -224,13 +271,117 @@ async def _transfer(subject: Subject) -> None:
             )
 
 
-async def _free_slug(tx: Prisma, slug: str, listing_id: str) -> str:
-    """The listing's slug, or the first `slug-N` the placeholder has free:
-    its listings share one creator, and slugs are unique per creator."""
+class _Heir(BaseModel):
+    """Who takes an org's or team's agents over from the account."""
+
+    user_id: str
+    # The org's owner, joining a team nobody else is left in.
+    joins_team: bool = False
+    # The team is archived, so the agents move to the org's home.
+    leaves_team: bool = False
+
+
+async def _hand_over_in_orgs(tx: Prisma, subject: Subject) -> dict[str, str]:
+    """Give the shared agents that stay in an org to someone there (see the
+    module docstring), with the account's library entries for them. Returns
+    who took each agent."""
+    uid = subject.user_id
+    rows = await query_raw_with_schema(
+        _GRAPHS_IN_ORGS, uid, subject.shared_graph_ids, client=tx
+    )
+    scopes: dict[tuple[str, str | None], list[str]] = {}
+    for row in rows:
+        scopes.setdefault((row["organizationId"], row["teamId"]), []).append(row["id"])
+    heirs: dict[str, str] = {}
+    for (organization_id, team_id), graph_ids in scopes.items():
+        heir = await _heir(tx, uid, organization_id, team_id)
+        if heir.joins_team and team_id is not None:
+            await TeamMember.prisma(tx).upsert(
+                where={"teamId_userId": {"teamId": team_id, "userId": heir.user_id}},
+                data={
+                    "create": {"teamId": team_id, "userId": heir.user_id},
+                    "update": {"status": "ACTIVE"},
+                },
+            )
+        for statement in (_GRAPHS_TO_HEIR, _LIBRARY_TO_HEIR):
+            await execute_raw_with_schema(
+                statement,
+                heir.user_id,
+                uid,
+                graph_ids,
+                organization_id,
+                team_id,
+                heir.leaves_team,
+                client=tx,
+            )
+        heirs.update(dict.fromkeys(graph_ids, heir.user_id))
+    return heirs
+
+
+async def _heir(
+    tx: Prisma, user_id: str, organization_id: str, team_id: str | None
+) -> _Heir:
+    owner = await OrgMember.prisma(tx).find_first(
+        where={
+            "orgId": organization_id,
+            "isOwner": True,
+            "status": "ACTIVE",
+            "userId": {"not": user_id},
+        }
+    )
+    if owner is None:
+        # Preflight refuses to erase the only owner of an org others are in.
+        raise RuntimeError(
+            f"Organization {organization_id} has no other owner to take its agents"
+        )
+    if team_id is None:
+        return _Heir(user_id=owner.userId)
+    team = await Team.prisma(tx).find_unique(where={"id": team_id})
+    if team is None or team.archivedAt is not None:
+        return _Heir(user_id=owner.userId, leaves_team=True)
+    candidates = await _team_members_who_can_own(tx, user_id, organization_id, team_id)
+    if owner.userId in candidates:
+        return _Heir(user_id=owner.userId)
+    admins = [member for member, is_admin in candidates.items() if is_admin]
+    if admins or candidates:
+        return _Heir(user_id=(admins or list(candidates))[0])
+    return _Heir(user_id=owner.userId, joins_team=True)
+
+
+async def _team_members_who_can_own(
+    tx: Prisma, user_id: str, organization_id: str, team_id: str
+) -> dict[str, bool]:
+    """The team's other active members whose roles cover workflows (not only
+    billing), longest-standing first, each with whether they are its admin."""
+    members = await TeamMember.prisma(tx).find_many(
+        where={"teamId": team_id, "status": "ACTIVE", "userId": {"not": user_id}},
+        order=[{"joinedAt": "asc"}, {"userId": "asc"}],
+    )
+    in_org = {
+        member.userId
+        for member in await OrgMember.prisma(tx).find_many(
+            where={
+                "orgId": organization_id,
+                "status": "ACTIVE",
+                "userId": {"in": [m.userId for m in members]},
+            }
+        )
+        if member.isOwner or member.isAdmin or not member.isBillingManager
+    }
+    return {
+        member.userId: member.isAdmin
+        for member in members
+        if member.userId in in_org and (member.isAdmin or not member.isBillingManager)
+    }
+
+
+async def _free_slug(tx: Prisma, slug: str, listing_id: str, owner_id: str) -> str:
+    """The listing's slug, or the first `slug-N` its new owner has free:
+    slugs are unique per creator."""
     candidate, n = slug, 2
     while await StoreListing.prisma(tx).find_first(
         where={
-            "owningUserId": DELETED_USER_ID,
+            "owningUserId": owner_id,
             "slug": candidate,
             "NOT": [{"id": listing_id}],
         }
