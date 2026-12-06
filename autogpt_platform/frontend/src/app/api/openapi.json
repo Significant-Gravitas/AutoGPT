@@ -10873,7 +10873,7 @@
       "delete": {
         "tags": ["v1"],
         "summary": "Disable Execution Sharing",
-        "description": "Disable sharing for a graph execution.",
+        "description": "Disable sharing for a graph execution.\n\nOpen to the run's owner whatever their role, as upstream: it only takes\nexposure away. They must still be a member of the run's org.",
         "operationId": "deleteV1DisableExecutionSharing",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [

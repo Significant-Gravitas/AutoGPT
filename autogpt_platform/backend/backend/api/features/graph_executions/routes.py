@@ -2,7 +2,7 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Annotated
 
-from autogpt_libs.auth import get_user_id, requires_user
+from autogpt_libs.auth import get_request_context, get_user_id, requires_user
 from autogpt_libs.auth.models import RequestContext
 from autogpt_libs.auth.permissions import OrgAction, TeamAction
 from fastapi import APIRouter, Body, HTTPException, Path, Query, Response, Security
@@ -29,7 +29,10 @@ from backend.data.onboarding import (
     get_user_onboarding,
 )
 from backend.data.sharing.tokens import SHARE_TOKEN_PATTERN, generate_share_token
-from backend.data.tenancy import live_resource_permission_barrier
+from backend.data.tenancy import (
+    live_org_context_barrier,
+    live_resource_permission_barrier,
+)
 from backend.executor import utils as execution_utils
 from backend.util.exceptions import NotFoundError
 from backend.util.models import MAX_PAGE
@@ -403,14 +406,12 @@ async def disable_execution_sharing(
     graph_id: Annotated[str, Path],
     graph_exec_id: Annotated[str, Path],
     user_id: Annotated[str, Security(get_user_id)],
-    ctx: Annotated[
-        RequestContext,
-        requires_resource_permission(
-            OrgAction.CREATE_RESOURCES, TeamAction.CREATE_AGENTS
-        ),
-    ],
+    ctx: Annotated[RequestContext, Security(get_request_context)],
 ) -> None:
-    """Disable sharing for a graph execution."""
+    """Disable sharing for a graph execution.
+
+    Open to the run's owner whatever their role, as upstream: it only takes
+    exposure away. They must still be a member of the run's org."""
     candidate = await execution_db.get_graph_execution(
         user_id=user_id,
         execution_id=graph_exec_id,
@@ -419,14 +420,8 @@ async def disable_execution_sharing(
     )
     if not candidate or candidate.graph_id != graph_id:
         raise HTTPException(status_code=404, detail="Execution not found")
-    async with live_resource_permission_barrier(
-        user_id,
-        ctx.org_id,
-        candidate.team_id,
-        OrgAction.CREATE_RESOURCES,
-        TeamAction.CREATE_AGENTS,
-    ) as allowed:
-        if not allowed:
+    async with live_org_context_barrier(user_id, ctx.org_id) as member:
+        if member is None:
             raise HTTPException(status_code=403, detail="Resource scope is inactive")
         execution = await execution_db.get_graph_execution_exact_scope(
             user_id,

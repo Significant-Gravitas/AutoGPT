@@ -61,11 +61,19 @@ def allow_live_scope(mocker: pytest_mock.MockFixture):
     async def allowed(*_args, **_kwargs):
         yield True
 
+    @asynccontextmanager
+    async def a_member(*_args, **_kwargs):
+        yield Mock()
+
     mocker.patch("backend.api.live_auth.live_resource_permission_barrier", allowed)
     mocker.patch(
         "backend.api.features.graph_executions.routes"
         ".live_resource_permission_barrier",
         allowed,
+    )
+    mocker.patch(
+        "backend.api.features.graph_executions.routes.live_org_context_barrier",
+        a_member,
     )
 
 
@@ -645,6 +653,27 @@ def test_withdrawing_a_share_stays_open_to_the_runs_owner(
 
     assert response.status_code == 204
     assert replace.await_args.kwargs["is_shared"] is False
+
+
+def test_withdrawing_a_share_needs_a_member_of_the_runs_org(
+    mocker: pytest_mock.MockFixture,
+) -> None:
+    _own_run(mocker)
+
+    @asynccontextmanager
+    async def not_a_member(*_args, **_kwargs):
+        yield None
+
+    mocker.patch(
+        "backend.api.features.graph_executions.routes.live_org_context_barrier",
+        not_a_member,
+    )
+    replace = mocker.patch.object(execution_db, "replace_execution_share", AsyncMock())
+
+    response = client.delete("/graphs/graph-1/executions/exec-1/share")
+
+    assert response.status_code == 403
+    replace.assert_not_awaited()
 
 
 def test_sharing_a_run_checks_the_role_where_the_run_lives(
