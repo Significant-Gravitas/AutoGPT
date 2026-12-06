@@ -79,16 +79,8 @@ jobs:
         # The targets build_standalone.py knows, each on a machine of its
         # own kind: PyInstaller builds for the machine it runs on.
         include:
-          - target: linux-x86_64
-            runner: ubuntu-24.04
-          - target: linux-aarch64
-            runner: ubuntu-24.04-arm
           - target: macos-arm64
             runner: macos-15
-          - target: macos-x86_64
-            runner: macos-15-intel
-          - target: windows-x86_64
-            runner: windows-2025
     outputs:
       linux-x86_64: ${{ steps.sum.outputs.linux-x86_64 }}
       linux-aarch64: ${{ steps.sum.outputs.linux-aarch64 }}
