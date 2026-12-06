@@ -350,8 +350,8 @@ def test_without_connect_the_build_is_only_asked_what_it_is(computer: Computer) 
     assert run.returncode == 0, run.stdout + run.stderr
     assert _starts(computer) == []
     assert computer.runs_of_a_build() == ["unpacked", "in place"]
-    assert "Looking for the Local PC executor in the newest AutoGPT release...\n" in run.stdout
-    assert "Downloading the Local PC executor for this computer (linux-x86_64)...\n" in run.stdout
+    assert "Looking for AutoGPT in the newest AutoGPT release...\n" in run.stdout
+    assert "Downloading AutoGPT for this computer (linux-x86_64)...\n" in run.stdout
     assert run.stdout.endswith("Next, go back to AutoGPT and run the sign-in command it shows.\n")
 
 
@@ -478,6 +478,42 @@ def test_a_build_that_cannot_be_asked_is_not_taken_for_one_from_before_connect(
     assert "from before" not in run.stderr
 
 
+# What every command of the program but `connect` starts with.
+_WARNING = "WARNING: This is experimental, untested software."
+
+
+@posix
+@pytest.mark.parametrize(
+    ("program", "ends"),
+    [(_HAS_CONNECT, 0), (_BEFORE_CONNECT, 1)],
+    ids=["a build with connect", "a build from before connect"],
+)
+def test_the_command_that_connects_shows_no_warning_of_the_scripts_or_of_its_ask(
+    computer: Computer, program: str, ends: int
+) -> None:
+    """A run of `connect` prints no warning banner, and that holds for the
+    card's command as a whole: the script has none of its own, and what a
+    build says when it is asked whether it has `connect` is never shown,
+    whichever way it answers. (The program's own rule is held where its
+    command line is, in tests/test_connect.py.)"""
+    shebang, rest = program.split("\n", 1)
+    warns = (
+        f'case "$*" in *--help*) echo "{_WARNING}"; echo "{_WARNING}" >&2 ;; esac\n'
+        if program is _HAS_CONNECT
+        else f'case "$*" in *connect*) echo "{_WARNING}"; echo "{_WARNING}" >&2 ;; esac\n'
+    )
+    archive = _archive(computer.folder / "dist", program=f"{shebang}\n{warns}{rest}")
+    computer.released(archive)
+
+    run = computer.install("connect")
+
+    assert run.returncode == ends
+    assert ["connect", "--help"] in _starts(computer)
+    assert "WARNING" not in run.stdout + run.stderr
+    assert "experimental" not in run.stdout + run.stderr
+    assert "WARNING" not in _text(INSTALL_SH) and "experimental" not in _text(INSTALL_SH)
+
+
 def test_a_build_answers_the_scripts_question_as_the_script_reads_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -490,7 +526,7 @@ def test_a_build_answers_the_scripts_question_as_the_script_reads_it(
     assert ended.value.code == 0
     said = capsys.readouterr()
     assert said.out.startswith("usage: autogpt-shim connect ")
-    # Not even the warning every command starts with.
+    # Nor the warning every other command starts with.
     assert "WARNING" not in said.out + said.err
 
     monkeypatch.setattr(sys, "argv", ["autogpt-shim", "connect-as-no-build-has-it", "--help"])
@@ -737,7 +773,7 @@ def test_an_update_the_build_connects_says_nothing_of_a_version_that_goes_on(
     assert run.returncode == 0, run.stdout + run.stderr
     assert _starts(computer)[-1] == ["connect"]
     assert "goes on with the version it had" not in run.stdout + run.stderr
-    assert "If the executor is running" not in run.stdout
+    assert "restart it to use this install" not in run.stdout
 
 
 @posix
@@ -759,7 +795,7 @@ def test_an_update_no_build_connects_says_that_what_runs_goes_on_with_the_versio
     assert run.stderr.startswith(f"\n{NOT_CONNECTED} ")
     assert run.stderr.endswith(_STILL_THE_VERSION_IT_HAD)
     assert _STILL_THE_VERSION_IT_HAD not in run.stdout
-    assert "If the executor is running" not in run.stdout + run.stderr
+    assert "restart it to use this install" not in run.stdout + run.stderr
 
 
 @posix
@@ -924,7 +960,7 @@ def test_a_failed_install_is_not_followed_by_a_connect(computer: Computer) -> No
     """Nothing to hand on to: the newest release has no download."""
     run = computer.install("connect")
 
-    _refused(run, "the newest AutoGPT release has no Local PC executor download yet")
+    _refused(run, "the newest AutoGPT release has no download for this installer yet")
     assert _starts(computer) == []
 
 

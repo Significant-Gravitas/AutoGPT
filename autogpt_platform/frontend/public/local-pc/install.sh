@@ -71,7 +71,7 @@ say() {
 }
 
 fail() {
-    printf '\nAutoGPT Local PC install failed: %s\n' "$*" >&2
+    printf '\nAutoGPT install failed: %s\n' "$*" >&2
     exit 1
 }
 
@@ -162,17 +162,10 @@ read_options() {
     if [ "$connect" = no ] && [ -n "$platform_url$oauth_url" ]; then
         fail "--platform-url and --platform-oauth-url go with \"connect\", which is not there. Run the command again as AutoGPT shows it."
     fi
-    # What the lines of a run that goes well call the download. With
-    # `connect` a person reads them who was shown one command, and no name
-    # for a part of AutoGPT.
-    product='the Local PC executor'
-    if [ "$connect" = yes ]; then
-        product=AutoGPT
-    fi
 }
 
 unsupported() {
-    fail "this installer has no build for ${1:-$(uname -s) on $(uname -m)}. Install the Local PC executor with pipx instead: $MANUAL_INSTALL"
+    fail "this installer has no build for ${1:-$(uname -s) on $(uname -m)}. Install it with pipx instead: $MANUAL_INSTALL"
 }
 
 uses_musl() {
@@ -286,16 +279,16 @@ fetch() {
         fail "could not download $url. Check that this computer can reach github.com, then run the command again."
     fi
     # The server answered, and has no such file.
-    what="no Local PC executor download"
+    what="no download for this installer"
     if [ "$1" != "$SUMS" ]; then
-        what="no Local PC executor download for this computer ($1)"
+        what="no download for this computer ($1)"
     fi
     if [ -n "$release" ]; then
         fail "the release $release has $what, so nothing was installed. Check the tag in AUTOGPT_SHIM_INSTALL_RELEASE, or unset it to install from the newest release, and run the command again."
     fi
     # The second half is for a release from before the executor came with
     # releases, which stays without one however long a person waits.
-    fail "the newest AutoGPT release has $what yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly. If it goes on saying this, that release was made before the executor came with releases: install with pipx instead ($MANUAL_INSTALL)."
+    fail "the newest AutoGPT release has $what yet, so nothing was installed. A release's downloads arrive a few minutes after it is published: run the command again shortly. If it goes on saying this, that release was made before releases came with one: install with pipx instead ($MANUAL_INSTALL)."
 }
 
 sha256_of() {
@@ -471,7 +464,7 @@ fetch_build() {
         say "Installing the build in $local_archive..."
     else
         packed=$work/$archive
-        say "Downloading $product for this computer ($target)..."
+        say "Downloading AutoGPT for this computer ($target)..."
         fetch "$archive"
         actual=$(sha256_of "$packed") || exit 1
         if [ "$actual" != "$sha" ]; then
@@ -490,13 +483,13 @@ fetch_build() {
     fi
     for part in autogpt-shim "$DRIVER"; do
         if [ ! -f "$work/new/autogpt-shim/$part" ]; then
-            fail "$archive does not hold the Local PC executor as this installer knows it (no autogpt-shim/$part inside), so nothing was installed. Tell whoever runs your AutoGPT."
+            fail "$archive does not hold AutoGPT as this installer knows it (no autogpt-shim/$part inside), so nothing was installed. Tell whoever runs your AutoGPT."
         fi
     done
     # Before anything already installed is touched: a C library older than
     # the build needs, say, stops it here.
     if ! said=$("$work/new/autogpt-shim/autogpt-shim" --version 2>&1); then
-        fail "the Local PC executor in $archive does not start on this computer (\"autogpt-shim --version\" said \"$said\"), so nothing was installed and nothing that was here has changed. Install it with pipx instead: $MANUAL_INSTALL"
+        fail "the AutoGPT build in $archive does not start on this computer (\"autogpt-shim --version\" said \"$said\"), so nothing was installed and nothing that was here has changed. Install it with pipx instead: $MANUAL_INSTALL"
     fi
 }
 
@@ -544,7 +537,7 @@ place_build() {
     # Whichever copy is in place now is run from there, once. What it says
     # is what the report gives.
     use_in_place ||
-        fail "the Local PC executor could not be put into $build, or does not start from there (\"autogpt-shim --version\" said \"$in_place\"). Check the folder's permissions and that the disk is not full, then run the command again."
+        fail "AutoGPT could not be put into $build, or does not start from there (\"autogpt-shim --version\" said \"$in_place\"). Check the folder's permissions and that the disk is not full, then run the command again."
 }
 
 named_build() {
@@ -679,7 +672,7 @@ report() {
         return
     fi
     if [ "$had_install" = yes ] && { [ "$placed" = yes ] || [ "$moved" = yes ]; }; then
-        say "If the executor is running, restart it to use this install."
+        say "If AutoGPT is running on this computer, restart it to use this install."
     fi
     say ""
     if [ -z "$found" ]; then
@@ -864,7 +857,7 @@ main() {
     note_builds
 
     if [ -z "$local_archive" ]; then
-        say "Looking for $product in $where..."
+        say "Looking for AutoGPT in $where..."
         listed_sha256
     fi
     name_build

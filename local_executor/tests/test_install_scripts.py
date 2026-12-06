@@ -50,7 +50,7 @@ if not SCRIPTS.is_dir() and not os.environ.get("GITHUB_ACTIONS"):
     pytest.skip("the install scripts are in the AutoGPT repository", allow_module_level=True)
 
 COMPANION = "autogpt-local-executor"
-FAILED = "AutoGPT Local PC install failed:"
+FAILED = "AutoGPT install failed:"
 RELEASES = "https://github.com/Significant-Gravitas/AutoGPT/releases"
 # The newest release's files, and a named one's, as the scripts ask for them.
 NEWEST = f"{RELEASES}/latest/download"
@@ -913,8 +913,8 @@ def test_it_installs_the_newest_releases_build(computer: Computer, shell: str) -
     assert computer.builds() == [build.name]
     assert computer.says() == f"autogpt-shim {VERSION} (one)"
     assert (build / "autogpt-shim" / "_internal" / "cua_driver" / "bin" / "cua-driver").is_file()
-    assert "Looking for the Local PC executor in the newest AutoGPT release...\n" in run.stdout
-    assert "Downloading the Local PC executor for this computer (linux-x86_64)...\n" in run.stdout
+    assert "Looking for AutoGPT in the newest AutoGPT release...\n" in run.stdout
+    assert "Downloading AutoGPT for this computer (linux-x86_64)...\n" in run.stdout
     # What the build said of itself, the release it was made for included.
     assert f"Installed autogpt-shim {VERSION} (one):\n  {computer.link}\n" in run.stdout
     assert "go back to AutoGPT" in run.stdout
@@ -962,7 +962,7 @@ def test_it_downloads_the_build_for_the_computer(
 
     run = computer.install()
 
-    _refused(run, f"has no Local PC executor download for this computer ({wanted})")
+    _refused(run, f"has no download for this computer ({wanted})")
     assert computer.asked_for() == [f"{NEWEST}/{SUMS}", f"{NEWEST}/{wanted}"]
     assert computer.working_folders() == []
     assert not computer.link.exists()
@@ -1021,7 +1021,7 @@ def test_a_newest_release_with_no_downloads_yet_says_they_arrive_shortly(
     has no such file, which is not a network this computer can't reach."""
     run = computer.install()
 
-    _refused(run, "the newest AutoGPT release has no Local PC executor download yet")
+    _refused(run, "the newest AutoGPT release has no download for this installer yet")
     assert "so nothing was installed" in run.stderr
     assert (
         "A release's downloads arrive a few minutes after it is published: "
@@ -1302,7 +1302,7 @@ def test_wget_tells_a_release_with_no_download_from_a_github_out_of_reach(
 
     not_there = computer.install(PATH=path)
 
-    _refused(not_there, "the newest AutoGPT release has no Local PC executor download yet")
+    _refused(not_there, "the newest AutoGPT release has no download for this installer yet")
     # What wget said of it is left out: the script says it in its own words.
     assert _WGETS[which][2] not in not_there.stderr
     assert computer.working_folders() == []
@@ -1341,7 +1341,7 @@ def test_this_computers_own_wget_downloads_and_says_when_a_file_is_not_there(
 
         not_there = computer.install(PATH=path, SCRIPT=str(script))
 
-        _refused(not_there, "the newest AutoGPT release has no Local PC executor download yet")
+        _refused(not_there, "the newest AutoGPT release has no download for this installer yet")
         assert computer.working_folders() == []
 
         computer.released(archive)
@@ -1455,7 +1455,7 @@ def test_a_named_release_is_installed_in_place_of_the_newest(computer: Computer)
 
     assert computer.asked_for() == [f"{named}/{SUMS}", f"{named}/{earlier.name}"]
     assert computer.says() == f"autogpt-shim {VERSION} (earlier)"
-    assert f"Looking for the Local PC executor in the release {_EARLIER_TAG}...\n" in run.stdout
+    assert f"Looking for AutoGPT in the release {_EARLIER_TAG}...\n" in run.stdout
     assert f"Installed autogpt-shim {VERSION} (earlier):" in run.stdout
     assert "AUTOGPT_SHIM_INSTALL_ARCHIVE" not in run.stdout
 
@@ -1488,7 +1488,7 @@ def test_a_named_release_with_no_downloads_is_said_to_have_none(computer: Comput
 
     run = computer.install(AUTOGPT_SHIM_INSTALL_RELEASE=_EARLIER_TAG)
 
-    _refused(run, f"the release {_EARLIER_TAG} has no Local PC executor download")
+    _refused(run, f"the release {_EARLIER_TAG} has no download for this installer")
     assert "Check the tag in AUTOGPT_SHIM_INSTALL_RELEASE" in run.stderr
     assert "a few minutes" not in run.stderr
     assert computer.asked_for() == [f"{RELEASES}/download/{_EARLIER_TAG}/{SUMS}"]
@@ -1547,7 +1547,7 @@ def test_a_release_named_by_what_is_no_tag_is_refused_before_any_download(
 def test_a_plain_tag_is_looked_for(computer: Computer, named: str) -> None:
     run = computer.install(AUTOGPT_SHIM_INSTALL_RELEASE=named)
 
-    _refused(run, f"the release {named} has no Local PC executor download")
+    _refused(run, f"the release {named} has no download for this installer")
     assert computer.asked_for() == [f"{RELEASES}/download/{named}/{SUMS}"]
 
 
@@ -1644,7 +1644,7 @@ def test_an_update_moves_the_command_and_keeps_the_build_it_named(computer: Comp
 
     assert computer.says() == f"autogpt-shim {VERSION} (second)"
     assert computer.builds() == sorted([computer.build(first).name, computer.build(second).name])
-    assert "If the executor is running, restart it to use this install." in run.stdout
+    assert "If AutoGPT is running on this computer, restart it to use this install." in run.stdout
     # The earlier build still runs, from its own folder.
     kept = computer.build(first) / "autogpt-shim" / "autogpt-shim"
     assert subprocess.run([str(kept), "--version"], capture_output=True, text=True).stdout == (
@@ -1674,7 +1674,7 @@ def test_a_weekly_release_updates_the_install(computer: Computer) -> None:
 
     assert computer.says() == f"autogpt-shim {VERSION} (this-week)"
     assert f"Installed autogpt-shim {VERSION} (this-week):" in run.stdout
-    assert "If the executor is running, restart it to use this install." in run.stdout
+    assert "If AutoGPT is running on this computer, restart it to use this install." in run.stdout
     assert computer.builds() == sorted(
         [computer.build(last_week).name, computer.build(this_week).name]
     )
@@ -2430,3 +2430,69 @@ def test_a_home_folder_with_a_space_and_other_alphabets_in_its_name_works(
     assert f"Installed autogpt-shim {VERSION} (second):\n  {computer.link}\n" in run.stdout
     assert (computer.home / ".bashrc").read_text(encoding="utf-8") == f"{PROFILE_LINE}\n"
     assert computer.working_folders() == []
+
+
+def _printed_by_the_script() -> list[str]:
+    """Each line of install.sh that is not a comment, as it is written."""
+    return [
+        line
+        for line in _text(INSTALL_SH).splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
+def test_every_line_the_script_prints_says_autogpt_and_names_no_part_of_it() -> None:
+    """A person was shown one command and one name, AutoGPT. No line the
+    script prints names a part of it ("Local PC executor", "the executor"),
+    on the path that connects or on the one that only installs."""
+    lines = _printed_by_the_script()
+
+    # "executor" is left in two names a computer reads: the folder the
+    # install lives in, and the address of the manual install's steps.
+    assert [line for line in lines if "executor" in line.lower()] == [
+        f"COMPANION='{COMPANION}'",
+        "MANUAL_INSTALL='https://github.com/Significant-Gravitas/AutoGPT/" f"{MANUAL_INSTALL}'",
+    ]
+    # "Local PC" is left in two: the mark a second run finds its own line
+    # in a shell's profile by, which an install made before this one wrote,
+    # and the name of the setup in AutoGPT that a person on Windows is sent to.
+    assert [line.strip() for line in lines if "local pc" in line.lower()] == [
+        f"PROFILE_MARK='{PROFILE_MARK}'",
+        'fail "this is the installer for macOS and Linux. On Windows, run the PowerShell '
+        "command from AutoGPT's Local PC setup instead.\"",
+    ]
+    # What every failure starts with.
+    assert "    printf '\\nAutoGPT install failed: %s\\n' \"$*\" >&2" in lines
+    assert FAILED == "AutoGPT install failed:"
+
+
+@posix
+def test_a_computer_it_has_no_build_for_is_told_so_in_autogpts_name(computer: Computer) -> None:
+    computer.runs_on("Linux", "riscv64")
+    computer.released(_archive(computer.folder / "dist"))
+
+    run = computer.install()
+
+    assert run.returncode == 1
+    assert run.stderr == (
+        f"\n{FAILED} this installer has no build for Linux on riscv64. Install it with pipx "
+        f"instead: https://github.com/Significant-Gravitas/AutoGPT/{MANUAL_INSTALL}\n"
+    )
+    assert run.stdout == ""
+
+
+@posix
+def test_the_runbook_quotes_what_the_script_says_before_the_downloads_arrive(
+    computer: Computer,
+) -> None:
+    """The release runbook gives the line a person is told in the minutes
+    before a release has its downloads, as install.sh says it."""
+    run = computer.install()
+
+    assert run.returncode == 1
+    told = run.stderr.strip("\n")
+    assert told.startswith(
+        f"{FAILED} the newest AutoGPT release has no download for this installer"
+    )
+    runbook = (ROOT / "docs" / "RELEASE_RUNBOOK.md").read_text(encoding="utf-8")
+    assert f"```text\n{told}\n```" in runbook

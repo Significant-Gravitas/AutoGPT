@@ -87,7 +87,17 @@ SCRIPT = "local-pc/install.ps1" if WINDOWS else "local-pc/install.sh"
 COMPANION = "autogpt-local-executor"
 NAME = "autogpt-shim"
 PROGRAM = f"{NAME}.exe" if WINDOWS else NAME
-FAILED = "AutoGPT Local PC install failed:"
+# What each script calls what it installs, in the lines a person reads.
+# install.sh says AutoGPT in every one. install.ps1 names the part still:
+# its lines are as they were, and are held to that here.
+FAILED = "AutoGPT Local PC install failed:" if WINDOWS else "AutoGPT install failed:"
+INSTALLS = "the Local PC executor" if WINDOWS else "AutoGPT"
+NO_DOWNLOAD = "no Local PC executor download" if WINDOWS else "no download for this installer"
+RESTART_IT = (
+    "If the executor is running, restart it"
+    if WINDOWS
+    else "If AutoGPT is running on this computer, restart it"
+)
 ARCHIVE_SETTING = "AUTOGPT_SHIM_INSTALL_ARCHIVE"
 RELEASE_SETTING = "AUTOGPT_SHIM_INSTALL_RELEASE"
 # The file of a release that lists its downloads' checksums.
@@ -1154,9 +1164,7 @@ def prove_updates(
             ).install(address)
             expect(status == 0, "the command succeeds")
             expect(f"Installed {second.says}:" in said, "it says what it installed")
-            expect(
-                "If the executor is running, restart it" in said, "it says to restart the executor"
-            )
+            expect(RESTART_IT in said, "it says to restart what is running")
             install.expect_is(second)
             if not WINDOWS:
                 expect(
@@ -1296,12 +1304,12 @@ def prove_refusals(address: str, install: Install, there: Build, scratch: Path) 
         (
             "An archive without the driver",
             stand_in_build(scratch / "no-driver", there, program=not_a_program, driver=False),
-            "does not hold the Local PC executor as this installer knows it",
+            f"does not hold {INSTALLS} as this installer knows it",
         ),
         (
             "An archive without the program",
             stand_in_build(scratch / "no-program", there, program=None, driver=True),
-            "does not hold the Local PC executor as this installer knows it",
+            f"does not hold {INSTALLS} as this installer knows it",
         ),
     ):
         with stage(f"{title} is refused"):
@@ -1619,8 +1627,8 @@ def prove_downloads(
     install = Install(terminal.at_home(scratch / "Jürgen 山田's home"))
     if WINDOWS:
         give_account_path("REG_SZ")
-    looking = "Looking for the Local PC executor in"
-    downloading = f"Downloading the Local PC executor for this computer ({this_target()})"
+    looking = f"Looking for {INSTALLS} in"
+    downloading = f"Downloading {INSTALLS} for this computer ({this_target()})"
 
     with stage("A release that cannot be reached is refused, and nothing is left behind"):
         with downloads.reaching(None, install.terminal, address) as (reaching, script):
@@ -1649,9 +1657,7 @@ def prove_downloads(
         ):
             with downloads.reaching(empty, install.terminal, address) as (reaching, script):
                 status, said = reaching.install(script, host=host)
-            expect_refused(
-                status, said, "the newest AutoGPT release has no Local PC executor download yet"
-            )
+            expect_refused(status, said, f"the newest AutoGPT release has {NO_DOWNLOAD} yet")
             expect(
                 "arrive a few minutes after it is published" in " ".join(said.split()),
                 "it says the downloads arrive shortly after a release",
@@ -1670,9 +1676,7 @@ def prove_downloads(
             named = install.terminal.having(**{RELEASE_SETTING: "v0.0.0-not-there"})
             with downloads.reaching(empty, named, address) as (reaching, script):
                 status, said = reaching.install(script, host=host)
-            expect_refused(
-                status, said, "the release v0.0.0-not-there has no Local PC executor download"
-            )
+            expect_refused(status, said, f"the release v0.0.0-not-there has {NO_DOWNLOAD}")
             install.expect_nothing()
 
     # Windows PowerShell now and then loses the connection on GitHub's
@@ -1683,9 +1687,7 @@ def prove_downloads(
         with stage(f"A connection that is closed once is tried again ({host})"):
             with downloads.reaching(dropping, install.terminal, address) as (reaching, script):
                 status, said = reaching.install(script, host=host)
-            expect_refused(
-                status, said, "the newest AutoGPT release has no Local PC executor download yet"
-            )
+            expect_refused(status, said, f"the newest AutoGPT release has {NO_DOWNLOAD} yet")
             expect(
                 "can reach github.com" not in " ".join(said.split()),
                 "and does not send the person to check their network",
@@ -1779,7 +1781,7 @@ def prove_release(address: str, terminal: Terminal, tag: str, *, made_for: bool 
         status, said = named.with_path(install.commands, on=False).install(address)
         expect(status == 0, f"the command succeeds ({time.monotonic() - started:.0f} s)")
         expect(
-            f"Looking for the Local PC executor in the release {tag}..." in said,
+            f"Looking for {INSTALLS} in the release {tag}..." in said,
             "it says which release it looks in",
         )
         answer = install.version()
