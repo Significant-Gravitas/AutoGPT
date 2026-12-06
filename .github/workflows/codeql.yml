@@ -25,24 +25,30 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.sha }}
-          path: harness
           persist-credentials: false
           sparse-checkout: .github/scripts
+      - name: Keep the harness outside the analyzed checkout
+        run: 'mkdir -p "$RUNNER_TEMP/codeql-harness"
+
+          cp .github/scripts/benchmark_codeql*.py "$RUNNER_TEMP/codeql-harness/"
+
+          '
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ matrix.source_ref }}
-          path: source
           persist-credentials: false
           filter: blob:none
       - name: Prepare static security positive controls
-        run: python harness/.github/scripts/benchmark_codeql_action_cache.py prepare --source source --mode "$MODE"
+        run:
+          python "$RUNNER_TEMP/codeql-harness/benchmark_codeql_action_cache.py" prepare --source "$GITHUB_WORKSPACE"
+          --mode "$MODE"
       - name: Initialize the native CodeQL action
         id: codeql
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066
         with:
           languages: python
           build-mode: none
-          source-root: ${{ github.workspace }}/source
+          source-root: ${{ github.workspace }}
           db-location: ${{ runner.temp }}/codeql_databases
           tools: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux64.tar.zst
           config: "paths-ignore:\n  - classic/frontend/build/**\n  - autogpt_platform/catalog/provenance/originals/**\n"
@@ -50,14 +56,14 @@ jobs:
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066
         with:
           category: /language:python
-          checkout_path: ${{ github.workspace }}/source
+          checkout_path: ${{ github.workspace }}
           output: ${{ runner.temp }}/codeql-sarif
           upload: never
           upload-database: false
       - name: Require additions, deletions and cross-file positive controls
         run:
-          python harness/.github/scripts/benchmark_codeql_action_cache.py summarize --source source --mode "$MODE"
-          --sarif "$RUNNER_TEMP/codeql-sarif/python.sarif" --output "$RUNNER_TEMP/codeql-result"
+          python "$RUNNER_TEMP/codeql-harness/benchmark_codeql_action_cache.py" summarize --source "$GITHUB_WORKSPACE"
+          --mode "$MODE" --sarif "$RUNNER_TEMP/codeql-sarif/python.sarif" --output "$RUNNER_TEMP/codeql-result"
       - name: Retain result fingerprints
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -97,17 +103,23 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ github.sha }}
-          path: harness
           persist-credentials: false
           sparse-checkout: .github/scripts
+      - name: Keep the harness outside the analyzed checkout
+        run: 'mkdir -p "$RUNNER_TEMP/codeql-harness"
+
+          cp .github/scripts/benchmark_codeql*.py "$RUNNER_TEMP/codeql-harness/"
+
+          '
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: f2ae25990f2f5b03505bd0d68987ecf2b19aaefe
-          path: source
           persist-credentials: false
           filter: blob:none
       - name: Prepare static security positive controls
-        run: python harness/.github/scripts/benchmark_codeql_action_cache.py prepare --source source --mode "$MODE"
+        run:
+          python "$RUNNER_TEMP/codeql-harness/benchmark_codeql_action_cache.py" prepare --source "$GITHUB_WORKSPACE"
+          --mode "$MODE"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: codeql-action-base
@@ -120,7 +132,7 @@ jobs:
         with:
           languages: python
           build-mode: none
-          source-root: ${{ github.workspace }}/source
+          source-root: ${{ github.workspace }}
           db-location: ${{ runner.temp }}/codeql_databases
           tools: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux64.tar.zst
           config: "paths-ignore:\n  - classic/frontend/build/**\n  - autogpt_platform/catalog/provenance/originals/**\n"
@@ -128,14 +140,14 @@ jobs:
         uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066
         with:
           category: /language:python
-          checkout_path: ${{ github.workspace }}/source
+          checkout_path: ${{ github.workspace }}
           output: ${{ runner.temp }}/codeql-sarif
           upload: never
           upload-database: false
       - name: Require additions, deletions and cross-file positive controls
         run:
-          python harness/.github/scripts/benchmark_codeql_action_cache.py summarize --source source --mode "$MODE"
-          --sarif "$RUNNER_TEMP/codeql-sarif/python.sarif" --output "$RUNNER_TEMP/codeql-result"
+          python "$RUNNER_TEMP/codeql-harness/benchmark_codeql_action_cache.py" summarize --source "$GITHUB_WORKSPACE"
+          --mode "$MODE" --sarif "$RUNNER_TEMP/codeql-sarif/python.sarif" --output "$RUNNER_TEMP/codeql-result"
       - name: Retain result fingerprints
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -150,5 +162,5 @@ jobs:
           path: ${{ runner.temp }}/full-result
       - name: Require equivalent complete security results
         run:
-          python harness/.github/scripts/benchmark_codeql_action_cache.py compare --baseline "$RUNNER_TEMP/full-result/summary.json"
+          python "$RUNNER_TEMP/codeql-harness/benchmark_codeql_action_cache.py" compare --baseline "$RUNNER_TEMP/full-result/summary.json"
           --output "$RUNNER_TEMP/codeql-result"
