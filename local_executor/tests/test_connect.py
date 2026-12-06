@@ -3800,8 +3800,8 @@ def test_an_entry_that_cannot_be_read_is_not_taken_for_one_that_turns_nothing_of
     assert said.out == ""
     assert said.err == (
         f"AutoGPT's start-at-login entry on this computer can't be read: {unit} is not as "
-        "`autogpt-shim install` writes it: its ExecStart has a word this program does not "
-        "write so: 'exec. So whether commands or computer use were turned off in it is not "
+        "`autogpt-shim install` writes it: its ExecStart has a word that `install` would not "
+        "write: 'exec. So whether commands or computer use were turned off in it is not "
         "known, and nothing was changed. To set it up again, run this with --disable-shell or "
         "--enable-shell, and with --disable-computer-use or --enable-computer-use.\n"
     )

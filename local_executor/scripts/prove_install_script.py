@@ -6,8 +6,9 @@
 
 The platform's Local PC setup card shows one command per operating system,
 and the scripts those commands run are in the frontend's public/local-pc/
-folder. This serves that folder on 127.0.0.1 and runs the card's own
-command against it: `curl ... | sh` on macOS and Linux, `irm ... | iex` on
+folder. This serves that folder on 127.0.0.1, with install.sh at the root
+as well, as a deployment serves it, and runs the card's own command
+against it: `curl ... | sh` on macOS and Linux, `irm ... | iex` on
 Windows, in a PowerShell under the Restricted execution policy (the default
 on Windows 10 and 11). Every file is served as application/octet-stream,
 the type a deployment gives a .ps1, which says nothing about the file being
@@ -20,10 +21,12 @@ one byte of its licence changed), has the companion write its autostart
 entry, checks that the script refuses what it should, and removes each
 install with the README's commands.
 
-On macOS and Linux it runs the card's command with `connect` after it as
-well, as far as that goes with no AutoGPT to sign in to: the build is
-handed the addresses and refuses one it can't use, and with no keychain it
-signs nothing in and starts nothing.
+On macOS and Linux the command goes on from the install to connect the
+computer, unless the script is handed `install-only`, which is how every
+stage above runs it. It is then run as the card gives it as well, as far
+as that goes with no AutoGPT to sign in to: the build is handed the
+addresses and refuses one it can't use, and with no keychain it signs
+nothing in and starts nothing.
 
 It also has the script download the build, with no network and no release:
 the releases are folders on this computer, laid out as GitHub lays out a
@@ -84,6 +87,15 @@ PUBLIC = REPOSITORY / "autogpt_platform" / "frontend" / "public"
 PACKAGE = REPOSITORY / "local_executor"
 README = PACKAGE / "README.md"
 SCRIPT = "local-pc/install.ps1" if WINDOWS else "local-pc/install.sh"
+# Where the card's command fetches the script from. A deployment serves
+# install.sh at its root as well, the same file, and that is where the
+# command for macOS and Linux asks for it.
+FETCHED = f"/{SCRIPT}" if WINDOWS else "/install.sh"
+# What the script is handed to install and do no more. install.sh goes on
+# to connect the computer unless it is told so; install.ps1 only installs.
+INSTALL_ONLY: tuple[str, ...] = () if WINDOWS else ("install-only",)
+# What each script ends with where it only installed.
+THEN = "go back to AutoGPT" if WINDOWS else 'run the command again without "install-only"'
 COMPANION = "autogpt-local-executor"
 NAME = "autogpt-shim"
 PROGRAM = f"{NAME}.exe" if WINDOWS else NAME
@@ -142,6 +154,12 @@ class _NoTextType(http.server.SimpleHTTPRequestHandler):
 
     def guess_type(self, path):
         return "application/octet-stream"
+
+    def translate_path(self, path):
+        # A deployment serves install.sh at its root too, the same file.
+        if path.split("?", 1)[0] == "/install.sh":
+            path = "/local-pc/install.sh"
+        return super().translate_path(path)
 
     def log_message(self, format, *args):
         pass
@@ -230,15 +248,18 @@ def served_changed(change: Callable[[str], str]) -> Iterator[str]:
 
 
 def card_command(address: str, *options: str, powershell: bool = WINDOWS) -> str:
-    """The setup card's command for this OS (LocalExecutorSetup/helpers.ts),
-    as the card gives it for an address on this computer over plain HTTP,
-    which the one served here is: curl follows no redirect, as irm follows
-    none. For an HTTPS address the card holds curl to HTTPS instead;
-    prove_curl_is_held_to_https checks this computer's curl honours that."""
+    """The one command for this OS, as it is given for an address on this
+    computer over plain HTTP, which the one served here is: curl follows
+    no redirect, as irm follows none. For an HTTPS address the command is
+    `curl -fsSL <address>/install.sh | sh`.
+
+    On macOS and Linux the command with nothing after it goes on to connect
+    the computer; `options` are what follows `sh -s --` (`install-only`,
+    or the two addresses of an AutoGPT that is not the hosted one)."""
     if powershell:
         return f"irm -MaximumRedirection 0 '{address}/local-pc/install.ps1' | iex"
     shell = " ".join(["sh", "-s", "--", *options]) if options else "sh"
-    return f"curl -fsSL --max-redirs 0 '{address}/local-pc/install.sh' | {shell}"
+    return f"curl -fsSL --max-redirs 0 {address}/install.sh | {shell}"
 
 
 def run(
@@ -303,8 +324,12 @@ class Terminal:
         then: str = "",
         path: str = "",
     ) -> tuple[int, str]:
-        """Run the card's command, and `then` after it in the same shell."""
-        line = card_command(address + path, *options) + (f"; {then}" if then else "")
+        """Run the command, and `then` after it in the same shell. With no
+        `options` it installs and does no more (INSTALL_ONLY): connecting
+        is prove_connect's, which hands the script what the card does."""
+        line = card_command(address + path, *(options or INSTALL_ONLY)) + (
+            f"; {then}" if then else ""
+        )
         return self.run_line(line, host=host)
 
     def run_line(self, line: str, *, host: str = POWERSHELLS[0]) -> tuple[int, str]:
@@ -988,10 +1013,10 @@ def ended_process() -> int:
 
 
 def prove_curl_is_held_to_https(address: str, terminal: Terminal) -> None:
-    """On an HTTPS deployment the card's command gives curl these options.
+    """The script gives curl these options for every download it makes.
     This computer's curl has to know them, and to refuse plain HTTP under
     them, which the address served here is."""
-    with stage("This computer's curl refuses plain HTTP when the card's command holds it to HTTPS"):
+    with stage("This computer's curl refuses plain HTTP when the script holds it to HTTPS"):
         terminal.run(["curl", "--version"])
         held = ["curl", "--proto", "=https", "--tlsv1.2", "-fsSL", f"{address}/{SCRIPT}"]
         status, said = terminal.run(held)
@@ -1008,7 +1033,7 @@ def prove_no_redirect_is_followed(
     each to follow none: a deployment serves the script itself. Here the
     address answers with a redirect to the script, which would install if
     it were followed."""
-    script = f"/{SCRIPT}"
+    script = FETCHED
     for host in POWERSHELLS if WINDOWS else ("sh",):
         with stage(f"The card's command follows no redirect ({host})"):
             fresh = Install(terminal.at_home(scratch / f"redirected-{host.split('.')[0]}"))
@@ -1059,10 +1084,10 @@ def prove_first_install(address: str, install: Install, build: Build) -> tuple[s
         )
         expect(build.sha256 in said, "it prints the SHA-256 of the build it was given")
         expect("restart it" not in said, "it does not speak of an executor to restart")
-        expect("go back to AutoGPT" in said, "it sends the person back to AutoGPT")
+        expect(THEN in said, f"it says what comes next ({THEN})")
         if given is not None:
             expect("works in this window now" in said, "it says this window needs no restart")
-            after = said.split("go back to AutoGPT", 1)[1]
+            after = said.split(THEN, 1)[1]
             expect(build.says in after, "the next command in that window found it")
             expect_account_path(
                 (f"{install.commands};{given[0]}", given[1]),
@@ -1334,8 +1359,8 @@ def prove_refusals(address: str, install: Install, there: Build, scratch: Path) 
 
 
 def prove_connect(address: str, install: Install, there: Build, scratch: Path) -> None:
-    """The card's command with `connect` after it (macOS and Linux): the
-    script hands on to the build, with the addresses it was given.
+    """The card's command as it connects the computer (macOS and Linux):
+    the script hands on to the build, with the addresses it was given.
 
     As far as that goes with no AutoGPT to sign in to. The build refuses an
     address it can't connect to, before it signs anything in. And with no
@@ -1348,11 +1373,10 @@ def prove_connect(address: str, install: Install, there: Build, scratch: Path) -
     def asked_for() -> list[str]:
         return asked.read_text(encoding="utf-8").splitlines() if asked.exists() else []
 
-    with stage("With connect, the build is handed the addresses, and refuses one it can't use"):
+    with stage("The command hands the build the addresses, and the build refuses one it can't use"):
         before = asked_for()
         status, said = given.install(
             address,
-            "connect",
             "--platform-url",
             "http://autogpt.example",
             "--platform-oauth-url",
@@ -1365,13 +1389,16 @@ def prove_connect(address: str, install: Install, there: Build, scratch: Path) -
             "the build names the option whose address it refuses",
         )
         expect(status == 78, f"the command ends as the build does for it (78, not {status})")
-        expect("go back to AutoGPT" not in said, "it sends the person to no next step")
+        expect(
+            "go back to AutoGPT" not in said and THEN not in said,
+            "it sends the person to no next step",
+        )
         expect(asked_for() == before, "no service manager was asked anything")
         install.expect_is(there)
         install.expect_tidy()
     if MACOS:
         return
-    with stage("With connect and no keychain, nothing is signed in and nothing is started"):
+    with stage("With no keychain, nothing is signed in and nothing is started"):
         before = asked_for()
         # No keychain, whatever the shell this proof is run from says of
         # one: a PYTHON_KEYRING_BACKEND of its own reaches the build, and
@@ -1379,9 +1406,7 @@ def prove_connect(address: str, install: Install, there: Build, scratch: Path) -
         # answers that no sign-in is kept, which sends the build on to a
         # sign-in nobody is there to make.
         no_keychain = given.having(PYTHON_KEYRING_BACKEND="keyring.backends.fail.Keyring")
-        status, said = no_keychain.install(
-            address, "connect", "--platform-url", "https://autogpt.example"
-        )
+        status, said = no_keychain.install(address, "--platform-url", "https://autogpt.example")
         said = " ".join(said.split())
         expect(
             "No keychain can be reached from this terminal, and one is where AutoGPT keeps its "

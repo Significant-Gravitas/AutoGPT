@@ -45,13 +45,23 @@ The platform-side code (WebSocket route, `LocalPCShim`, `ShimConnectionManager`,
 Run the command for your operating system, on the computer you want AutoGPT
 to use. Nothing has to be installed first: no Python, no pipx, no Git. Your
 deployment serves the script, and its Local PC setup card (in a new chat's
-folder dialog, while no computer is connected) shows both commands with its
-own address in them.
+folder dialog, while no computer is connected) shows the command with its
+own address in it.
 
 macOS or Linux:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh
+curl -fsSL <your AutoGPT address>/install.sh | sh
+```
+
+That installs AutoGPT on the computer and connects it: it signs the
+computer in, sets AutoGPT to start at login, starts it, and says when the
+computer is connected
+([One command that also connects the computer](#one-command-that-also-connects-the-computer)).
+To install and do no more, hand the script the word `install-only`:
+
+```bash
+curl -fsSL <your AutoGPT address>/install.sh | sh -s -- install-only
 ```
 
 Windows, in PowerShell:
@@ -60,20 +70,25 @@ Windows, in PowerShell:
 irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
 ```
 
-The address is the one you open AutoGPT at. `--proto '=https' --tlsv1.2`
-keeps curl from following a redirect to plain HTTP, and
-`-MaximumRedirection 0` keeps `irm` from following any redirect, which
-Windows PowerShell would follow to plain HTTP too. For a deployment you
-open at this computer's own address over HTTP (`http://localhost:3000`,
-say), curl's two options give way to `--max-redirs 0`, as on the card:
-with them curl refuses that address, and without them it would follow a
-redirect anywhere, so it is told to follow none.
+The address is the one you open AutoGPT at: `https://platform.agpt.co`
+for the hosted AutoGPT. A deployment serves the script for macOS and Linux
+at `/install.sh` and at `/local-pc/install.sh`, which is where it was
+before: the same file at both. `-MaximumRedirection 0` keeps `irm` from
+following any redirect, which Windows PowerShell would follow to plain
+HTTP. For a deployment you open at this computer's own address over HTTP
+(`http://localhost:3000`, say), curl is told to follow none either, as on
+the card:
 
 ```bash
-curl -fsSL --max-redirs 0 'http://localhost:3000/local-pc/install.sh' | sh
+curl -fsSL --max-redirs 0 http://localhost:3000/install.sh | sh
 ```
 
-The script does four things:
+An address needs quotes in these commands only where it holds a character
+your shell reads as its own, which an address of the usual kind does not:
+`[` and `]` (an IPv6 address, as in `'http://[::1]:3000/install.sh'`),
+`?`, `&`, `*`, `#`, a space. Put such an address in single quotes.
+
+The script does four things before it connects the computer:
 
 1. It downloads the shim for this computer from the newest AutoGPT
    release on GitHub: a folder that holds `autogpt-shim`, a Python of its
@@ -92,9 +107,11 @@ The script does four things:
 4. It makes `autogpt-shim` a command. Where `~/.local/bin` is not on your
    PATH, it adds one line to your shell's profile (zsh, bash or fish); on
    Windows it adds the shim's folder to your account's Path. It prints the
-   command's full path, and says whether you need a new terminal. Where
-   you do, it also prints that line: run it in the terminal you are in
-   and you can go on there, whatever a new terminal would read.
+   command's full path. Where it installs and does no more (`install-only`,
+   and on Windows) it says whether you need a new terminal for the
+   command, and where you do, it also prints that line: run it in the
+   terminal you are in and you can go on there, whatever a new terminal
+   would read.
 
 It ends by saying what it installed, which is what `autogpt-shim --version`
 prints: the shim's version and, in brackets, the release the build came
@@ -121,21 +138,25 @@ another install, such as one made with pipx.
 
 ### One command that also connects the computer
 
-On macOS and Linux the same command, with `connect` after it, goes on from
-the install and connects the computer:
+On macOS and Linux the command goes on from the install and connects the
+computer, to the hosted AutoGPT unless it is told another:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- connect
+curl -fsSL <your AutoGPT address>/install.sh | sh
 ```
 
 For an AutoGPT that is not the hosted one, its two addresses follow, the
-same two the setup card's commands give (see [Which platform](#which-platform)).
+same two the setup card's command gives (see [Which platform](#which-platform)).
 The script hands each to the shim as one argument, as it came, and it is
 the shim that says whether it can use it:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh -s -- connect --platform-url '<its backend>' --platform-oauth-url '<your AutoGPT address>/auth'
+curl -fsSL <your AutoGPT address>/install.sh | sh -s -- --platform-url <its backend> --platform-oauth-url <your AutoGPT address>/auth
 ```
+
+The word `connect` may come first after `sh -s --`, as the card's command
+had it before: it says what the command does anyway. `install-only` in
+its place installs and does no more, and takes no address.
 
 Once the install is in place the script runs `autogpt-shim connect`, which
 is a command of its own and can be run again by itself. It does three
@@ -528,9 +549,13 @@ changes nothing when that one is already in place and starts. An install
 the command made doesn't update by itself; [the Windows
 app](#the-windows-app) does.
 
-On macOS and Linux a shim that is running keeps the build it was started
-from: restart it to use the new one. The script keeps that build's folder
-and removes the ones before it.
+On macOS and Linux the command connects again as well: `connect` starts
+the service again as the version that was just installed, and leaves
+commands and computer use as they were
+([what is off stays off](#turning-commands-and-computer-use-off)). Run with
+`install-only`, it starts nothing: a shim that is running keeps the build
+it was started from, until you restart it. The script keeps that build's
+folder and removes the ones before it.
 
 On Windows the new build takes the place of the shim's folder in one step,
 which Windows refuses while a program is running from that folder. Stop
@@ -557,7 +582,7 @@ yourself that runs an earlier release, or to go back a release. It is no
 setting of the shim itself.
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_RELEASE=autogpt-platform-beta-v<version> sh
+curl -fsSL <your AutoGPT address>/install.sh | AUTOGPT_SHIM_INSTALL_RELEASE=autogpt-platform-beta-v<version> sh
 ```
 
 ```powershell
@@ -582,8 +607,11 @@ computer and never an address, and it is no setting of the shim itself.
 Where a release is named as well, the file is what is installed.
 
 ```bash
-curl -fsSL --max-redirs 0 'http://localhost:3000/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_ARCHIVE="$PWD/dist/autogpt-shim-<target>.tar.gz" sh
+curl -fsSL --max-redirs 0 http://localhost:3000/install.sh | AUTOGPT_SHIM_INSTALL_ARCHIVE="$PWD/dist/autogpt-shim-<target>.tar.gz" sh -s -- install-only
 ```
+
+Without `install-only` the command goes on to connect the computer with
+that build, to the hosted AutoGPT or to the one whose addresses follow.
 
 ```powershell
 $env:AUTOGPT_SHIM_INSTALL_ARCHIVE = "$PWD\dist\autogpt-shim-windows-x86_64.zip"; irm -MaximumRedirection 0 'http://localhost:3000/local-pc/install.ps1' | iex

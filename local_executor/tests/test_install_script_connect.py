@@ -36,6 +36,7 @@ from tests.test_install_scripts import (
     INSTALL_SH,
     PROFILE_LINE,
     ROOT,
+    TO_CONNECT,
     VERSION,
     Computer,
     _archive,
@@ -104,9 +105,26 @@ SIGN_IN_PAGES = "https://app.example.com/auth"
 NOT_CONNECTED = "AutoGPT is installed on this computer, but it is not signed in and not started:"
 
 
-@pytest.fixture
-def computer(tmp_path: Path) -> Computer:
-    return Computer(tmp_path)
+class _Connecting(Computer):
+    """A computer whose tests say `connect` for the command that connects
+    it. The script connects whether or not it is handed the word, so each
+    test here is run both ways: with the word as the card's command had it
+    once, and with it left out, as the command is given now."""
+
+    by_default: tuple[str, ...] = ()
+    hands_it_the_word = True
+
+    def install(self, *options: str, **settings: str | None) -> subprocess.CompletedProcess[str]:
+        if not self.hands_it_the_word and options[:1] == ("connect",):
+            options = options[1:]
+        return super().install(*options, **settings)
+
+
+@pytest.fixture(params=[False, True], ids=["nothing after it", "connect"])
+def computer(tmp_path: Path, request: pytest.FixtureRequest) -> Computer:
+    computer = _Connecting(tmp_path)
+    computer.hands_it_the_word = request.param
+    return computer
 
 
 def _starts(computer: Computer) -> list[list[str]]:
@@ -341,18 +359,53 @@ def test_the_build_is_given_nothing_to_read(computer: Computer) -> None:
 
 
 @posix
-def test_without_connect_the_build_is_only_asked_what_it_is(computer: Computer) -> None:
-    """With no argument the script installs, and no more, as it did."""
+def test_told_to_install_only_the_build_is_only_asked_what_it_is(computer: Computer) -> None:
+    """`install-only` is the word for what the command did with nothing
+    after it: the script installs, and no more."""
     _connects(computer)
 
-    run = computer.install()
+    run = computer.install("install-only")
 
     assert run.returncode == 0, run.stdout + run.stderr
     assert _starts(computer) == []
     assert computer.runs_of_a_build() == ["unpacked", "in place"]
     assert "Looking for AutoGPT in the newest AutoGPT release...\n" in run.stdout
     assert "Downloading AutoGPT for this computer (linux-x86_64)...\n" in run.stdout
-    assert run.stdout.endswith("Next, go back to AutoGPT and run the sign-in command it shows.\n")
+    assert run.stdout.endswith(f"{TO_CONNECT}\n")
+    assert "go back to AutoGPT" not in run.stdout
+
+
+@posix
+def test_with_nothing_after_it_the_command_connects_this_computer(tmp_path: Path) -> None:
+    """`curl -fsSL <address>/install.sh | sh`, and nothing more: it
+    installs, and hands on to the build to connect the computer to the
+    hosted AutoGPT."""
+    computer = Computer(tmp_path)
+    computer.by_default = ()
+    _connects(computer)
+
+    run = computer.install()
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _starts(computer) == [["connect", "--help"], ["connect"]]
+    assert run.stdout.endswith("\nThis computer is connected to AutoGPT.\n")
+    assert TO_CONNECT not in run.stdout
+
+
+@posix
+def test_the_two_addresses_alone_connect_this_computer_to_that_autogpt(tmp_path: Path) -> None:
+    """For an AutoGPT that is not the hosted one the command is the two
+    addresses after `sh -s --`, and no word."""
+    computer = Computer(tmp_path)
+    _connects(computer)
+
+    run = computer.install("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _starts(computer) == [
+        ["connect", "--help"],
+        [f"--platform-url={BACKEND}", f"--platform-oauth-url={SIGN_IN_PAGES}", "connect"],
+    ]
 
 
 @posix
@@ -726,9 +779,22 @@ def test_the_script_hands_on_an_address_the_program_takes_that_is_close_to_one_i
             "--platform-oauth-url is there twice",
         ),
         (
-            ["--platform-url", BACKEND],
-            '--platform-url and --platform-oauth-url go with "connect", which is not there',
+            ["install-only", "--platform-url", BACKEND],
+            "--platform-url and --platform-oauth-url say which AutoGPT to connect this computer "
+            'to, and "install-only" leaves the connecting out. Run the command again without '
+            "one or the other.",
         ),
+        (
+            [f"--platform-oauth-url={SIGN_IN_PAGES}", "install-only"],
+            '"install-only" leaves the connecting out',
+        ),
+        (
+            ["install-only", "connect"],
+            '"connect" and "install-only" are both there, and only one can be meant: the first '
+            "connects this computer after the install, and the second does not. Run the "
+            "command again with one of them.",
+        ),
+        (["install-only", "install-only", "--connect"], '"--connect" is not an option'),
         (["connect", "--bogus"], '"--bogus" is not an option of this installer'),
         (["connect", "start"], '"start" is not an option of this installer'),
         (["connect", "--platform-ws-url", BACKEND], '"--platform-ws-url" is not an option'),
@@ -743,7 +809,8 @@ def test_a_command_it_cannot_read_is_refused_before_any_download(
     run = computer.install(*given)
 
     _refused(run, why)
-    assert "Run the command again as AutoGPT shows it." in run.stderr
+    # Each says what to run in its place.
+    assert re.search(r"Run the command again (as AutoGPT shows it|with\w* one)", run.stderr)
     assert computer.curl_calls() == []
     assert not computer.base.exists()
 
@@ -968,9 +1035,12 @@ def test_a_failed_install_is_not_followed_by_a_connect(computer: Computer) -> No
 
 _README = ROOT / "README.md"
 _SECTION = "### One command that also connects the computer"
-_UNIX_CONNECT = (
-    "curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' "
-    "| sh -s -- connect"
+# The one command, which connects, and what follows it for an AutoGPT that
+# is not the hosted one.
+_UNIX_CONNECT = "curl -fsSL <your AutoGPT address>/install.sh | sh"
+_FOR_ANOTHER = (
+    f"{_UNIX_CONNECT} -s -- --platform-url <its backend> "
+    "--platform-oauth-url <your AutoGPT address>/auth"
 )
 
 
@@ -982,12 +1052,10 @@ def _the_readmes_section() -> str:
 def test_the_readme_gives_the_command_that_connects_and_what_it_says() -> None:
     section = _the_readmes_section()
 
-    # As the card gives it over HTTPS, for the hosted AutoGPT and for another.
+    # For the hosted AutoGPT and for another, with no word and no quotes.
     assert f"```bash\n{_UNIX_CONNECT}\n```" in section
-    assert (
-        f"```bash\n{_UNIX_CONNECT} --platform-url '<its backend>' "
-        "--platform-oauth-url '<your AutoGPT address>/auth'\n```"
-    ) in section
+    assert f"```bash\n{_FOR_ANOTHER}\n```" in section
+    assert "sh -s -- connect" not in section
     # The two lines it ends with, as the program says them, and the one for
     # a computer that somebody connected by hand under another sign-in.
     for said in (

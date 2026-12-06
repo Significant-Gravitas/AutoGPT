@@ -248,15 +248,18 @@ _DOCUMENTS = [
     "packaging/README.md",
     *sorted(f"docs/{path.name}" for path in (ROOT / "docs").glob("*.md")),
 ]
-_UNIX_COMMAND = (
-    "curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh"
-)
-# For an address on this computer itself over plain HTTP, which curl can't
-# be held to HTTPS for: it follows no redirect.
-_LOOPBACK_COMMAND = "curl -fsSL --max-redirs 0 '<your AutoGPT address>/local-pc/install.sh' | sh"
-# The same commands where they go on to connect the computer.
-_UNIX_CONNECT = f"{_UNIX_COMMAND} -s -- connect"
-_LOOPBACK_CONNECT = f"{_LOOPBACK_COMMAND} -s -- connect"
+# The one command, which installs AutoGPT and connects the computer. The
+# script is at the root of the deployment's address, and an address of the
+# usual kind needs no quotes.
+_UNIX_COMMAND = "curl -fsSL <your AutoGPT address>/install.sh | sh"
+# For an address on this computer itself over plain HTTP: curl follows no
+# redirect.
+_LOOPBACK_COMMAND = "curl -fsSL --max-redirs 0 <your AutoGPT address>/install.sh | sh"
+# The same commands where they install and do no more.
+_UNIX_INSTALL_ONLY = f"{_UNIX_COMMAND} -s -- install-only"
+_LOOPBACK_INSTALL_ONLY = f"{_LOOPBACK_COMMAND} -s -- install-only"
+# What the script ends with where it was told to install and no more.
+TO_CONNECT = 'To connect this computer to AutoGPT, run the command again without "install-only".'
 _WINDOWS_COMMAND = "irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex"
 
 
@@ -304,19 +307,44 @@ def test_the_readme_gives_both_commands_and_the_manual_way() -> None:
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     install = readme[readme.index("## Install") : readme.index("### Which platform")]
 
-    # As the card shows them on HTTPS: curl held to HTTPS, redirects
-    # included, and irm following none.
-    assert _UNIX_COMMAND in install
+    # The one command for macOS and Linux, as it is to be typed: curl's
+    # `-fsSL` and the address, with nothing else to copy wrong. And irm's,
+    # which follows no redirect.
+    assert f"```bash\n{_UNIX_COMMAND}\n```" in install
+    assert f"```bash\n{_UNIX_INSTALL_ONLY}\n```" in install
     assert _WINDOWS_COMMAND in install
-    assert _UNIX_COMMAND in _text(INSTALL_SH)
+    assert f"#     {_UNIX_COMMAND}\n" in _text(INSTALL_SH)
     assert _WINDOWS_COMMAND in _text(INSTALL_PS1)
-    # And as the card shows curl's for an address on this computer over
-    # plain HTTP, with such an address in the README's.
-    assert _LOOPBACK_COMMAND.replace("<your AutoGPT address>", "http://localhost:3000") in install
-    assert _LOOPBACK_COMMAND in _text(INSTALL_SH)
-    assert not re.search(
-        r"curl -fsSL '", readme + _text(INSTALL_SH)
-    ), "a curl command for the script that neither holds curl to HTTPS nor stops it at a redirect"
+    # For an address on this computer over plain HTTP curl follows no
+    # redirect, with such an address in the README's.
+    loopback = _LOOPBACK_COMMAND.replace("<your AutoGPT address>", "http://localhost:3000")
+    assert f"```bash\n{loopback}\n```" in install
+    assert f"#     {_LOOPBACK_COMMAND}\n" in _text(INSTALL_SH)
+    # Nowhere in the form it had: with curl's two options for HTTPS, the
+    # address in quotes, or the script under /local-pc/, which a deployment
+    # still serves and no document sends a person to.
+    for document in (
+        readme,
+        _text(INSTALL_SH),
+        (ROOT / "docs" / "RELEASE_RUNBOOK.md").read_text(encoding="utf-8"),
+    ):
+        assert "--proto '=https'" not in document.replace(
+            "curl -fsSL --proto '=https' --tlsv1.2 \\", ""
+        )
+        assert not re.search(r"curl [^|\n]*local-pc/install\.sh", document)
+        assert not re.search(
+            r"curl [^|\n]*'[^'\n]*install\.sh'",
+            document.replace("'http://[::1]:3000/install.sh'", ""),
+        )
+    # Every command that pipes the script to a shell follows redirects with
+    # `-fsSL`, and over plain HTTP follows none.
+    for command in re.findall(
+        r"^(?:#     )?(curl [^|\n]*install\.sh) \|", readme + _text(INSTALL_SH), re.MULTILINE
+    ):
+        assert command.startswith(("curl -fsSL <", "curl -fsSL --max-redirs 0 ")), command
+        assert ("--max-redirs 0" in command) is (
+            "http://" in command or command.startswith("curl -fsSL --max-redirs 0 <")
+        ), command
     assert _PIPX_SOURCE.search(install)
     # The scripts send a person here when they can't install.
     assert "### With pipx" in install
@@ -342,16 +370,21 @@ def test_the_setup_card_the_proof_and_the_readme_give_one_command() -> None:
     # redirect.
     assert proof.card_command(address, powershell=False) == _LOOPBACK_COMMAND
     assert proof.card_command(address, powershell=True) == _WINDOWS_COMMAND
-    assert proof.card_command(address, "connect", powershell=False) == _LOOPBACK_CONNECT
-    assert "\"curl --proto '=https' --tlsv1.2 -fsSL\"" in card
+    assert proof.card_command(address, "install-only", powershell=False) == _LOOPBACK_INSTALL_ONLY
+    # The card is another pull request's to change. Until it gives the
+    # command in its short form, it gives it as it did, which the script and
+    # a deployment still take: curl held to HTTPS by two options, the
+    # address in quotes, and the script under /local-pc/. Either way, over
+    # plain HTTP curl follows no redirect.
     assert '"curl -fsSL --max-redirs 0"' in card
-    assert '"curl -fsSL"' not in card
-    # What the card pipes the script to: `sh`, which installs and no more,
-    # or `sh -s --` and what it hands the script, which goes on to connect
-    # the computer (_what_the_card_hands_the_script).
-    piped = re.findall(r"`\$\{curl\} \$\{shellArgument\(script\)\} \| (sh[^`]*)`", card)
-    assert piped in (["sh"], ["sh -s -- ${connect}"]), piped
-    assert (piped == ["sh"]) is (_what_the_card_hands_the_script(card) == [])
+    as_it_was = "\"curl --proto '=https' --tlsv1.2 -fsSL\"" in card
+    assert as_it_was is ('"curl -fsSL"' not in card)
+    assert ('"/local-pc/install.sh"' in card) or ('"/install.sh"' in card)
+    # What the card pipes the script to: `sh`, or `sh -s --` and what it
+    # hands the script (_what_the_card_hands_the_script). All of them now
+    # go on to connect the computer.
+    piped = re.findall(r"`\$\{curl\} \$\{[^`|]*\} \| (sh[^`]*)`", card)
+    assert len(piped) == 1 and piped[0].split(" ", 1)[0] == "sh", piped
     # Windows has the app, and a card may show no command for it. One that
     # does shows this one.
     shows = re.findall(r"`(irm [^`]*)`", card)
@@ -374,13 +407,15 @@ def _what_the_card_hands_the_script(card: str) -> list[str]:
 
 
 def test_what_the_setup_card_hands_the_script_is_what_the_script_takes() -> None:
-    """The card's command is `... | sh -s -- connect`, with the two
-    addresses of a deployment that is not the hosted AutoGPT. A word in it
-    the script doesn't take would end every such command with a refusal,
-    for every person who pastes it."""
+    """A card whose command names `connect` gives it as `... | sh -s --
+    connect`, with the two addresses of a deployment that is not the
+    hosted AutoGPT. A word in it the script doesn't take would end every
+    such command with a refusal, for every person who pastes it."""
     handed = _what_the_card_hands_the_script(_card())
-    # The card as it is on a branch from before its command connects hands
-    # the script nothing, and this holds nothing of it.
+    # A card that hands the script no `connect` (the one from before its
+    # command connected, and the one that gives the command in its short
+    # form, where the script connects by itself) has nothing for this to
+    # hold. What the short form hands the script is run for real below.
     assert handed in ([], _THE_CARDS_TWO), handed
     script = _text(INSTALL_SH)
     for command in _THE_CARDS_TWO:
@@ -393,20 +428,36 @@ def test_what_the_setup_card_hands_the_script_is_what_the_script_takes() -> None
         assert "            --platform-url | --platform-oauth-url)\n" in script
 
 
-# The two things a card that connects hands the script.
+# The two things a card hands the script whose command names `connect`.
 _THE_CARDS_TWO = [
     "connect",
     "connect --platform-url ${shellArgument(platformURL)} "
     "--platform-oauth-url ${shellArgument(oauthURL)}",
 ]
+# And the two of the command in its short form, which names no word: nothing
+# for the hosted AutoGPT, and the two addresses, with no quotes, for another.
+_THE_SHORT_FORMS_TWO = [
+    "",
+    "--platform-url https://backend.example.com --platform-oauth-url https://app.example.com/auth",
+]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="install.sh is for macOS and Linux")
-@pytest.mark.parametrize("command", _THE_CARDS_TWO, ids=["the hosted AutoGPT", "another"])
+@pytest.mark.parametrize(
+    "command",
+    _THE_CARDS_TWO + _THE_SHORT_FORMS_TWO,
+    ids=[
+        "the hosted AutoGPT, with the word",
+        "another, with the word",
+        "the hosted AutoGPT",
+        "another",
+    ],
+)
 def test_the_script_takes_what_a_card_that_connects_hands_it(tmp_path: Path, command: str) -> None:
-    """Run for real: the words as that card spells them, with an address
+    """Run for real: the words as the card spells them, with an address
     where it puts one, through a shell as a pasted command goes."""
     computer = Computer(tmp_path)
+    computer.by_default = ()
     computer.released(_archive(computer.folder / "dist", program=_STAND_IN_THAT_CONNECTS))
     spelled = command.replace(
         "${shellArgument(platformURL)}", "'https://backend.example.com'"
@@ -432,6 +483,12 @@ case "$*" in
 esac
 """
 _EXPECTED_BY_THE_BUILD = {
+    _THE_SHORT_FORMS_TWO[0]: ["connect"],
+    _THE_SHORT_FORMS_TWO[1]: [
+        "--platform-url=https://backend.example.com",
+        "--platform-oauth-url=https://app.example.com/auth",
+        "connect",
+    ],
     _THE_CARDS_TWO[0]: ["connect"],
     _THE_CARDS_TWO[1]: [
         "--platform-url=https://backend.example.com",
@@ -749,7 +806,15 @@ class Computer:
         otherwise, with the list of their checksums."""
         proof.attach(self.releases, tag, *archives, **how)
 
+    # What the script is handed where a test hands it nothing. The command
+    # with nothing after it goes on to connect the computer, which is
+    # another file's to test (test_install_script_connect.py, whose
+    # computers hand the script nothing by default): here a run installs,
+    # and no more.
+    by_default: tuple[str, ...] = ("install-only",)
+
     def install(self, *options: str, **settings: str | None) -> subprocess.CompletedProcess[str]:
+        options = options or self.by_default
         env: dict[str, str | None] = {
             "PATH": self.path,
             "HOME": str(self.home),
@@ -786,14 +851,14 @@ class Computer:
         return subprocess.CompletedProcess(process.args, process.returncode, out, err)
 
     def installed(self, archive: Path, **settings: str | None) -> subprocess.CompletedProcess[str]:
-        """Install the build in `archive` from the file itself."""
-        run = self.install(AUTOGPT_SHIM_INSTALL_ARCHIVE=str(archive), **settings)
+        """Install the build in `archive` from the file itself, and no more."""
+        run = self.install("install-only", AUTOGPT_SHIM_INSTALL_ARCHIVE=str(archive), **settings)
         assert run.returncode == 0, run.stdout + run.stderr
         return run
 
     def downloaded(self, **settings: str | None) -> subprocess.CompletedProcess[str]:
-        """Install what the releases in reach give."""
-        run = self.install(**settings)
+        """Install what the releases in reach give, and no more."""
+        run = self.install("install-only", **settings)
         assert run.returncode == 0, run.stdout + run.stderr
         return run
 
@@ -917,7 +982,7 @@ def test_it_installs_the_newest_releases_build(computer: Computer, shell: str) -
     assert "Downloading AutoGPT for this computer (linux-x86_64)...\n" in run.stdout
     # What the build said of itself, the release it was made for included.
     assert f"Installed autogpt-shim {VERSION} (one):\n  {computer.link}\n" in run.stdout
-    assert "go back to AutoGPT" in run.stdout
+    assert run.stdout.endswith(f"{TO_CONNECT}\n")
     # A first install: there is no executor to restart, and nothing was
     # installed from a file.
     assert "restart" not in run.stdout
@@ -1128,19 +1193,21 @@ def test_the_list_of_checksums_is_read_as_sha256sum_writes_it(
 
 @posix
 @pytest.mark.parametrize("option", ["--bogus", "--computer-use", "--no-computer-use", "-h", ""])
-def test_it_takes_no_option_but_connect_and_its_two(computer: Computer, option: str) -> None:
+def test_it_takes_no_option_but_the_two_addresses_and_install_only(
+    computer: Computer, option: str
+) -> None:
     """--computer-use went with the packages it added: every download has
-    the driver. A word the script doesn't know is never passed over.
-    `connect`, and what it takes, are in tests/test_install_script_connect.py."""
+    the driver. A word the script doesn't know is never passed over. What
+    it does take, and does with it, is in tests/test_install_script_connect.py."""
     computer.released(_archive(computer.folder / "dist"))
 
     run = computer.install(option)
 
     _refused(
         run,
-        f'"{option}" is not an option of this installer. It takes "connect", and with it '
-        "--platform-url and --platform-oauth-url, each with an address. Run the command again "
-        "as AutoGPT shows it.",
+        f'"{option}" is not an option of this installer. It takes --platform-url and '
+        '--platform-oauth-url, each with an address, and "install-only" to install AutoGPT '
+        "without connecting this computer. Run the command again as AutoGPT shows it.",
     )
     assert computer.curl_calls() == []
     assert not computer.base.exists()
@@ -1620,7 +1687,7 @@ def test_a_second_run_reads_the_list_and_changes_nothing(computer: Computer) -> 
     assert f"autogpt-shim {VERSION} (one) is already installed:\n  {computer.link}\n" in run.stdout
     assert "Downloading" not in run.stdout
     assert "restart" not in run.stdout
-    assert "go back to AutoGPT" in run.stdout
+    assert run.stdout.endswith(f"{TO_CONNECT}\n")
     # The build was run once, to see that it still starts. What it said
     # then is what the report gives.
     assert computer.runs_of_a_build() == ["in place"]
@@ -2346,7 +2413,7 @@ def test_for_a_shell_it_does_not_know_it_prints_the_line_to_add(
         "Run that line in this terminal as well, and you can go on in it.\n"
     ) in run.stdout
     assert "open a new terminal" in run.stdout
-    assert "go back to AutoGPT" in run.stdout
+    assert run.stdout.endswith(f"{TO_CONNECT}\n")
     assert sorted(path.name for path in computer.home.iterdir()) == [".local"]
 
 

@@ -502,7 +502,7 @@ def _systemd_command(held: bytes) -> list[str]:
                 stop += 1
             if not _SYSTEMD_PLAIN.fullmatch(line[at:stop]):
                 raise ValueError(
-                    f"its ExecStart has a word this program does not write so: {line[at:stop]}"
+                    f"its ExecStart has a word that `install` would not write: {line[at:stop]}"
                 )
             words.append(line[at:stop])
             at = stop
@@ -518,7 +518,7 @@ def _systemd_command(held: bytes) -> list[str]:
                 break
             if character == "\\":
                 if line[at + 1 : at + 2] not in ("\\", '"'):
-                    raise ValueError("its ExecStart has an escape this program does not write")
+                    raise ValueError("its ExecStart has an escape that `install` would not write")
                 word.append(line[at + 1])
                 at += 2
                 continue

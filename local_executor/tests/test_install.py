@@ -350,7 +350,7 @@ def test_the_command_of_a_unit_and_of_a_launchagent_is_read_back_as_it_was_writt
 @pytest.mark.parametrize(
     ("exec_start", "why"),
     [
-        ("ExecStart=/bin/sh -c 'exec autogpt-shim start'", "a word this program does not write"),
+        ("ExecStart=/bin/sh -c 'exec autogpt-shim start'", "a word that `install` would not write"),
         ('ExecStart=/opt/autogpt-shim "--config" "/home/%h/c.toml" start', "a % that systemd"),
         ('ExecStart=/opt/autogpt-shim "$OPTIONS" start', "a $ that systemd"),
         ('ExecStart=/opt/autogpt-shim "--allowed-root" "/a\\tb" start', "an escape"),

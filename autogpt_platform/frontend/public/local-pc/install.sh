@@ -1,13 +1,15 @@
 #!/bin/sh
-# Installs the AutoGPT Local PC executor (`autogpt-shim`) on macOS and Linux:
+# Installs the AutoGPT Local PC executor (`autogpt-shim`) on macOS and Linux,
+# and connects the computer to AutoGPT:
 #
-#     curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | sh
+#     curl -fsSL <your AutoGPT address>/install.sh | sh
 #
-# The setup card shows it with the deployment's address. For an address on
-# this computer itself over plain HTTP, which --proto and --tlsv1.2 would
-# refuse, the card's command follows no redirect instead:
+# The setup card shows it with the deployment's address. A deployment serves
+# this file at /install.sh and at /local-pc/install.sh, the same bytes. For
+# an address on this computer itself over plain HTTP, the card's command
+# follows no redirect:
 #
-#     curl -fsSL --max-redirs 0 '<your AutoGPT address>/local-pc/install.sh' | sh
+#     curl -fsSL --max-redirs 0 <your AutoGPT address>/install.sh | sh
 #
 # Nothing has to be installed first, not even a Python. The script downloads
 # the executor for this computer from the newest AutoGPT release: a folder
@@ -18,18 +20,22 @@
 # ~/.local/bin/autogpt-shim is a link to the one in use. Run the command
 # again to update.
 #
-# With `connect` after it, the command goes on from the install and connects
-# the computer: the build signs it in, sets AutoGPT to start at login and
-# starts it (`autogpt-shim connect`). The setup card gives the command so,
-# and for an AutoGPT that is not the hosted one with its two addresses:
+# The command goes on from the install and connects the computer: the build
+# signs it in, sets AutoGPT to start at login and starts it (`autogpt-shim
+# connect`). That is for the hosted AutoGPT. For any other, the setup card
+# gives the command with that AutoGPT's two addresses:
 #
-#     curl ... | sh -s -- connect
-#     curl ... | sh -s -- connect --platform-url '<backend>' --platform-oauth-url '<address>/auth'
+#     curl ... | sh -s -- --platform-url <backend> --platform-oauth-url <address>/auth
 #
 # The addresses reach the build as arguments of its own, and it is the build
 # that says whether each is one it can use. A build from before `connect` is
 # installed all the same, and the script then prints the commands that build
 # has for the rest and ends with status 1.
+#
+# The word `connect` may come first after `sh -s --`, as the card's command
+# had it once, and says what is done anyway. To install and do no more:
+#
+#     curl ... | sh -s -- install-only
 #
 # AUTOGPT_SHIM_INSTALL_RELEASE installs the download of another release than
 # the newest: that release's tag, as in autogpt-platform-beta-v0.12.2.
@@ -132,16 +138,21 @@ take_address() {
 }
 
 read_options() {
-    # What follows `sh -s --`. Nothing: install, and no more. `connect`: go
-    # on and connect the computer, to the AutoGPT at the two addresses
-    # where they are given, else to the hosted one.
-    connect=no
+    # What follows `sh -s --`. Nothing: install, and go on to connect the
+    # computer to the hosted AutoGPT. The two addresses: to the AutoGPT at
+    # them. `connect` says what is done anyway. `install-only`: install,
+    # and no more.
+    connect=yes
+    said_connect=no
     platform_url=''
     oauth_url=''
     while [ $# -gt 0 ]; do
         case "$1" in
             connect)
-                connect=yes
+                said_connect=yes
+                ;;
+            install-only)
+                connect=no
                 ;;
             --platform-url | --platform-oauth-url)
                 if [ $# -lt 2 ]; then
@@ -154,13 +165,16 @@ read_options() {
                 take_address "${1%%=*}" "${1#*=}"
                 ;;
             *)
-                fail "\"$1\" is not an option of this installer. It takes \"connect\", and with it --platform-url and --platform-oauth-url, each with an address. Run the command again as AutoGPT shows it."
+                fail "\"$1\" is not an option of this installer. It takes --platform-url and --platform-oauth-url, each with an address, and \"install-only\" to install AutoGPT without connecting this computer. Run the command again as AutoGPT shows it."
                 ;;
         esac
         shift
     done
+    if [ "$connect" = no ] && [ "$said_connect" = yes ]; then
+        fail "\"connect\" and \"install-only\" are both there, and only one can be meant: the first connects this computer after the install, and the second does not. Run the command again with one of them."
+    fi
     if [ "$connect" = no ] && [ -n "$platform_url$oauth_url" ]; then
-        fail "--platform-url and --platform-oauth-url go with \"connect\", which is not there. Run the command again as AutoGPT shows it."
+        fail "--platform-url and --platform-oauth-url say which AutoGPT to connect this computer to, and \"install-only\" leaves the connecting out. Run the command again without one or the other."
     fi
 }
 
@@ -699,14 +713,15 @@ report() {
     elif [ "$(real_folder "$(dirname "$found")")" = "$(real_folder "$bin_dir")" ]; then
         say "autogpt-shim is on your PATH, so no new terminal is needed."
     else
-        say "Another autogpt-shim comes first on your PATH: $found. Remove that one, or the commands AutoGPT shows will run it and not this install."
+        say "Another autogpt-shim comes first on your PATH: $found. Remove that one, or the autogpt-shim command will run it and not this install."
     fi
-    say "Next, go back to AutoGPT and run the sign-in command it shows."
+    say "To connect this computer to AutoGPT, run the command again without \"install-only\"."
 }
 
 report_before_connecting() {
     # What `report` says after the install where the command goes on to
-    # connect the computer: there is no next step to send the person to,
+    # connect the computer, which it does unless it was told to install
+    # only: there is no next step to send the person to,
     # and no command for them to type, so only what they may want later.
     # Nothing of an AutoGPT that is running: the build starts it again as
     # this install, where it has `connect` (still_the_version_it_had).

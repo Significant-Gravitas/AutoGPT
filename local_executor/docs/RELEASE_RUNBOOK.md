@@ -193,7 +193,7 @@ While a release is without downloads, a person can install the release
 before it by naming it:
 
 ```bash
-curl --proto '=https' --tlsv1.2 -fsSL '<your AutoGPT address>/local-pc/install.sh' | AUTOGPT_SHIM_INSTALL_RELEASE=autogpt-platform-beta-v<version> sh
+curl -fsSL <your AutoGPT address>/install.sh | AUTOGPT_SHIM_INSTALL_RELEASE=autogpt-platform-beta-v<version> sh
 ```
 
 ```powershell
@@ -209,11 +209,12 @@ the shim with the next release. Whatever the script asks of a build, it
 must be able to meet a build that doesn't have it.
 
 `connect` is the first such thing. On macOS and Linux the setup card's
-command can end in `connect` (`... | sh -s -- connect`, with
-`--platform-url` and `--platform-oauth-url` for a deployment that is not
-the hosted one), and the script then hands on to `autogpt-shim connect`,
-which signs the computer in, sets it to start at login and starts it. A
-release from before that command (0.12.2 and earlier) has no `connect`.
+command goes on from the install to connect the computer (`... | sh`,
+with `--platform-url` and `--platform-oauth-url` after `sh -s --` for a
+deployment that is not the hosted one): the script hands on to
+`autogpt-shim connect`, which signs the computer in, sets it to start at
+login and starts it. A release from before that command (0.12.2 and
+earlier) has no `connect`.
 
 So the script asks first: `autogpt-shim connect --help`, with nothing
 read and nothing printed. A build that has the command ends 0, having
