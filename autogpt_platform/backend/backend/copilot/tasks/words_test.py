@@ -27,9 +27,7 @@ def test_the_fallback_title_is_the_ask_else_the_first_step():
     assert fallback_title(steps(("Book the hotel", "todo")), "Plan my trip") == (
         "Plan my trip"
     )
-    assert fallback_title(steps(("Book the hotel", "todo")), "  ") == (
-        "Book the hotel"
-    )
+    assert fallback_title(steps(("Book the hotel", "todo")), "  ") == ("Book the hotel")
     assert fallback_title([], "Plan my trip to Lisbon in March") == (
         "Plan my trip to Lisbon in March"
     )

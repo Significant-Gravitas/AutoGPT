@@ -1,12 +1,12 @@
 """The words on Home cards: the Expert asks in first person. Pure."""
 
-from backend.copilot.tasks.level1 import PAUSED
-from backend.copilot.turn_pause import TurnPause
-from backend.data.expert_task_models import ExpertTaskStep
-
 from datetime import datetime, timezone
 
 import pytest
+
+from backend.copilot.tasks.level1 import PAUSED
+from backend.copilot.turn_pause import TurnPause
+from backend.data.expert_task_models import ExpertTaskStep
 
 from .card_copy import WHY_NOW, approvals_ask, idea_ask
 from .feed_fixtures import S, compose, task_row

@@ -78,7 +78,10 @@ _ITEMS = f"""
 SELECT 'card:' || r."nodeExecId" || '@' || r."createdAt"::text AS key,
   'card' AS kind,
   coalesce(min(l."createdAt") FILTER (WHERE l."createdAt" >= r."createdAt"),
-    min(l."createdAt")) AS at
+    min(l."createdAt")) AS at,
+  coalesce(nullif(min(l.data->>'headline'), ''),
+    max(r.payload->'headline'->>'ask') || coalesce(' “'
+      || nullif(max(r.payload->'headline'->>'object'), '') || '”', '')) AS headline
 FROM {_S}"ExpertTaskLink" l
 JOIN {_S}"PendingHumanReview" r
   ON r."nodeExecId" = l."refId" AND r."userId" = t."userId"
@@ -91,12 +94,12 @@ UNION ALL
 SELECT asked.item, asked.ask, (
     SELECT min(e."createdAt") FROM {_S}"ExpertTaskEvent" e
     WHERE e."taskId" = t.id AND e.kind = 'needs_you'
-      AND e.data->>'item' = asked.item)
+      AND e.data->>'item' = asked.item), NULL
 WHERE asked.item IS NOT NULL
   AND (asked.ask IS DISTINCT FROM 'question' OR asked.item = {QUESTION_ITEM})
 UNION ALL
 SELECT 'done:' || coalesce(entered.id, t.id), 'done',
-  coalesce(entered.at, t."createdAt")
+  coalesce(entered.at, t."createdAt"), NULL
 WHERE t.status = 'DONE' AND jsonb_typeof(t.result) = 'object'
   AND (t."seenAt" IS NULL OR t."seenAt" < coalesce(entered.at, t."createdAt"))"""
 
@@ -127,9 +130,12 @@ SELECT t.id AS task_id, t."userId" AS user_id, t."sessionId" AS session_id,
   t.title, t.status::text AS status, x.name AS expert_name,
   t."expertId" AS expert_id, t.origin::text AS origin,
   t."waitingOn" AS waiting_on, asked.ask, held.cards, held.new_cards,
+  CASE WHEN held.cards = 1 THEN held.card_headline END AS card_headline,
   EXISTS (SELECT 1 FROM {_S}"ExpertTaskEvent" sent WHERE sent."taskId" = t.id
     AND sent.kind = '{EMAIL_SENT}') AS emailed_before,
   CASE WHEN jsonb_typeof(t.result) = 'object' THEN t.result::text END AS result,
+  CASE WHEN t."nextStep"->>'state' = 'offered'
+    THEN nullif(t."nextStep"->>'title', '') END AS next_step,
   held.untold_at, held.keys::text AS items,
   md5(t.status::text || ':' || coalesce(t."waitingOn", '') || ':'
     || coalesce(t.result->>'summary', '') || ':' || held.keys::text) AS state_key
@@ -142,6 +148,7 @@ CROSS JOIN LATERAL (
   SELECT coalesce(jsonb_agg(i.key ORDER BY i.key), '[]'::jsonb) AS keys,
     count(*) FILTER (WHERE i.kind = 'card') AS cards,
     count(*) FILTER (WHERE i.kind = 'card' AND i.untold) AS new_cards,
+    max(i.headline) FILTER (WHERE i.kind = 'card') AS card_headline,
     max(i.at) FILTER (WHERE i.untold AND i.at > ($1{_AT})) AS untold_at
   FROM (
     SELECT item.*, NOT {_TOLD} AND {_NOT_SKIPPED} AS untold

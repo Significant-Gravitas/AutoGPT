@@ -92,9 +92,15 @@ class TaskEmailDue(BaseModel):
     """How many approval cards of the task still wait."""
     new_cards: int = 0
     """Of those, how many no email or skip has told."""
+    card_headline: str | None = None
+    """What the one card that still waits asks for, as Home words it; None
+    with no card or several."""
     emailed_before: bool = False
     """Whether an earlier email told the person about the task."""
     result: ExpertTaskResult | None
+    next_step: str | None = None
+    """The title of the next step the Expert offers and the person has not
+    answered yet."""
     untold_at: datetime
     """When its newest item no email told appeared."""
     items: list[str] = Field(default_factory=list)
@@ -234,8 +240,10 @@ class _DueRow(BaseModel):
     ask: str | None
     cards: int
     new_cards: int
+    card_headline: str | None
     emailed_before: bool
     result: str | None
+    next_step: str | None
     untold_at: datetime
     items: str
     state_key: str

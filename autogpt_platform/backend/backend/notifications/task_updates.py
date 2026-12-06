@@ -22,7 +22,7 @@ from backend.copilot.tasks.card_link import (
     task_card_path,
     task_email_home_path,
 )
-from backend.copilot.tasks.words import approvals_line, trim_words
+from backend.copilot.tasks.words import approvals_line, fallback_result, trim_words
 from backend.data.expert_task_emails import TaskEmailDue
 from backend.data.expert_task_models import APPROVAL_ASK
 from backend.data.notifications import (
@@ -105,6 +105,9 @@ def _item(
 ) -> TaskUpdateItem:
     files = [file.name for file in task.result.files] if task.result else []
     summary = task.result.summary if task.result else ""
+    if summary == fallback_result(task.result):
+        # "Finished: report.md" says nothing the files line does not.
+        summary = ""
     path = task_card_path(task.session_id, task.task_id, email_id=email_id, link=link)
     return TaskUpdateItem(
         kind=_kind(task),
@@ -114,6 +117,7 @@ def _item(
         summary=_trimmed(summary, SUMMARY_MAX_CHARS),
         files=files[:FILES_NAMED],
         more_files=max(0, len(files) - FILES_NAMED),
+        next_step=_trimmed(task.next_step, TITLE_MAX_CHARS),
         url=f"{base}{path}",
     )
 
@@ -139,6 +143,9 @@ def _cards(task: TaskEmailDue) -> str | None:
     if not task.cards:
         return None
     new = task.new_cards if task.emailed_before else 0
+    if task.cards == 1 and task.card_headline:
+        line = f"Your OK to {_lower_first(task.card_headline)}"
+        return f"{line} (new)" if new else line
     if new == task.cards:
         return approvals_line(task.cards, new=True)
     line = approvals_line(task.cards)
@@ -151,6 +158,15 @@ def _and(words: str, cards: str) -> str:
     if words.endswith((".", "!", "?")):
         return f"{words} Also {cards}."
     return f"{words} and {cards}"
+
+
+def _lower_first(text: str) -> str:
+    """*text* with its first letter lowercased, unless its first word is a
+    name or an acronym ("LinkedIn", "AI")."""
+    first = text.split(" ", 1)[0]
+    if len(first) > 1 and not first[1:].islower():
+        return text
+    return text[:1].lower() + text[1:]
 
 
 def _trimmed(text: str | None, limit: int) -> str | None:

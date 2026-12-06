@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import pytest_asyncio
 from prisma.enums import ExpertTaskStatus
-from prisma.models import ChatSession, ExpertTask
+from prisma.models import ChatSession, ExpertTask, ExpertTaskLink, PendingHumanReview
 
 from backend.data import expert_task_emails, expert_tasks
 from backend.data.expert_task_email_fixtures import (
@@ -21,6 +21,7 @@ from backend.data.expert_task_email_fixtures import (
 )
 from backend.data.expert_task_fixtures import new_chat, new_expert, task_user
 from backend.data.expert_task_models import ExpertTaskChanges, ExpertTaskResult
+from backend.util.json import SafeJson
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -299,3 +300,60 @@ async def test_a_task_back_to_needing_you_is_due_only_for_something_new(user_id)
     assert again.task_id == task_id and set(first.items) < set(again.items)
     assert [r.task_id for r in await _record(user_id, [again])] == [task_id]
     assert await _due(user_id) == []
+
+
+async def test_one_waiting_card_is_read_with_its_headline_several_without(user_id):
+    one = await _task(user_id, S.NEEDS_YOU, entered_minutes_ago=40)
+    named = await _task(
+        user_id, S.NEEDS_YOU, entered_minutes_ago=40, origin_ref="call-2"
+    )
+    two = await _task(user_id, S.NEEDS_YOU, entered_minutes_ago=40, origin_ref="c-3")
+    await park_card(two, user_id)
+    [review] = await PendingHumanReview.prisma().find_many(
+        where={"nodeExecId": {"in": [link.refId for link in await _links(one)]}}
+    )
+    payload = {**review.payload, "headline": {"ask": "Send", "object": "Hi all"}}
+    await PendingHumanReview.prisma().update(
+        where={"nodeExecId": review.nodeExecId}, data={"payload": SafeJson(payload)}
+    )
+    [link] = await _links(named)
+    await ExpertTaskLink.prisma().update(
+        where={"id": link.id},
+        data={"data": SafeJson({"headline": "Create library folder “Notes”"})},
+    )
+
+    due = {d.task_id: d for d in await _due(user_id)}
+
+    assert (due[one].cards, due[one].card_headline) == (1, "Send “Hi all”")
+    assert due[named].card_headline == "Create library folder “Notes”"
+    assert (due[two].cards, due[two].card_headline) == (2, None)
+
+
+async def test_a_result_is_read_with_the_next_step_still_offered(user_id):
+    offered = await _task(
+        user_id, S.DONE, result=ExpertTaskResult(summary="Done"), entered_minutes_ago=40
+    )
+    answered = await _task(
+        user_id,
+        S.DONE,
+        result=ExpertTaskResult(summary="Done"),
+        entered_minutes_ago=40,
+        origin_ref="call-2",
+    )
+    step = {"ask": "Again?", "button": "Yes", "title": "Write it weekly", "prompt": "p"}
+    for task_id, state in ((offered, "offered"), (answered, "accepted")):
+        await ExpertTask.prisma().update(
+            where={"id": task_id},
+            data={"nextStep": SafeJson({**step, "state": state})},
+        )
+
+    due = {d.task_id: d for d in await _due(user_id)}
+
+    assert (due[offered].next_step, due[answered].next_step) == (
+        "Write it weekly",
+        None,
+    )
+
+
+async def _links(task_id: str) -> list[ExpertTaskLink]:
+    return await ExpertTaskLink.prisma().find_many(where={"taskId": task_id})

@@ -18,6 +18,10 @@ The result: {{ first.summary }}
 {% if copy.files_line(first) %}
 {{ copy.files_line(first) }}
 {% endif %}
+{% if copy.next_step_line(first) %}
+
+{{ copy.next_step_line(first) }}
+{% endif %}
 
 {{ copy.action(first) }}: {{ first.url }}
 {% else %}
@@ -27,6 +31,9 @@ Hi {{ first_name | default('there', true) }}, {{ copy.intro_line() }}
 {{ loop.index }}. {{ copy.heading(t) }}
 {% if copy.detail(t) %}
    {{ copy.detail(t) }}
+{% endif %}
+{% if copy.next_step_line(t) %}
+   {{ copy.next_step_line(t) }}
 {% endif %}
    {{ copy.action(t) }}: {{ t.url }}
 
