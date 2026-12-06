@@ -1398,13 +1398,18 @@ def prove_connect(address: str, install: Install, there: Build, scratch: Path) -
         )
         expect(status == 1, f"the command ends with 1 (not {status})")
         looked = asked_for()[len(before) :]
+        # Asked twice, and only asked: when the run begins, and once more
+        # for what it says of the computer after the keychain's answer,
+        # which a keychain can take a minute to give.
         expect(
             looked
             == [
                 "systemctl --user show "
                 "--property=ActiveState,UnitFileState,NeedDaemonReload,MainPID autogpt-shim.service"
-            ],
-            f"the service manager was asked what it has of AutoGPT, and told nothing ({looked})",
+            ]
+            * 2,
+            "the service manager was asked what it has of AutoGPT, at the start and for the "
+            f"last lines, and told nothing ({looked})",
         )
         install.expect_is(there)
         install.expect_tidy()
