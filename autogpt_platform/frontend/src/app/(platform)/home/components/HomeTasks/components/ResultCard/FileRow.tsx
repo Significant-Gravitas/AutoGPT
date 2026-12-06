@@ -14,7 +14,11 @@ export function FileRow({ file, onOpen }: Props) {
     <li className="flex min-w-0 items-center gap-2.5 rounded-xl border border-border-base py-1.5 pr-1.5 pl-3">
       <Icon icon={File01Icon} size={16} tone="subtle" aria-hidden />
       <div className="min-w-0 flex-1">
-        <Text variant="body" tone="primary" className="truncate">
+        <Text
+          variant="body"
+          tone="primary"
+          className="line-clamp-2 break-words"
+        >
           {file.name}
         </Text>
         {file.meta ? (
