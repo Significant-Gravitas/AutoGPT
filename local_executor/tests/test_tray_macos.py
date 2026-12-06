@@ -13,7 +13,9 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import functools
+import hashlib
 import importlib
+import inspect
 import itertools
 import json
 import os
@@ -23,10 +25,10 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
@@ -841,8 +843,89 @@ def test_what_an_ended_daemon_left_is_let_go_and_runs_on() -> None:
 
 
 @not_on_windows
-def test_letting_go_of_a_process_the_app_never_owned_does_nothing() -> None:
-    macos.MacShell().leave_running(999_999)
+def test_letting_go_of_a_process_the_app_never_owned_does_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def never(*_given: Any, **_options: Any) -> None:
+        raise AssertionError("nothing is signalled and nothing is started")
+
+    monkeypatch.setattr(macos.os, "kill", never)
+    monkeypatch.setattr(macos.subprocess, "Popen", never)
+    shell = macos.MacShell()
+
+    shell.leave_running(999_999)
+
+    assert shell._watchers == {}
+
+
+@not_on_windows
+def test_a_process_that_took_the_number_is_not_asked_to_stop(tmp_path: Path) -> None:
+    """A number is given out again once its process is gone. The app takes
+    the watcher away when its process has ended, and an app that died
+    between those two left a watcher that would signal whatever had the
+    number next. The watcher notes when its process began, and signals
+    only a process of that number that began then."""
+    # A `ps` that says the process of any number began at one time, and
+    # at another once the mark is there: the number has another process.
+    # It writes down each time it was asked.
+    mark = tmp_path / "another-process-has-the-number"
+    asked = tmp_path / "asked"
+    ps = tmp_path / "ps"
+    ps.write_text(
+        "#!/bin/sh\n"
+        f'if [ -e "{mark}" ]; then echo "Mon Jan  1 00:00:01 2001"; '
+        'else echo "Mon Jan  1 00:00:00 2001"; fi\n'
+        f'echo asked >> "{asked}"\n',
+        encoding="utf-8",
+    )
+    ps.chmod(0o755)
+
+    def times_asked() -> int:
+        return len(asked.read_text(encoding="utf-8").splitlines()) if asked.exists() else 0
+
+    script = macos._END_WITH_THE_APP.replace("/bin/ps", str(ps))
+    assert script.count(str(ps)) == 3
+    another = subprocess.Popen([sys.executable, "-c", _STOPS_WHEN_ASKED], stdout=subprocess.PIPE)
+    watcher: subprocess.Popen[bytes] | None = None
+    try:
+        assert another.stdout is not None and another.stdout.readline().strip() == b"ready"
+        watcher = subprocess.Popen(
+            ["/bin/sh", "-c", script, "sh", str(another.pid), "1"], stdin=subprocess.PIPE
+        )
+        assert watcher.stdin is not None
+        # Asked twice as it starts: of its process, and of itself.
+        _until(lambda: times_asked() == 2, "the watcher noted when its process began")
+        mark.write_bytes(b"")
+
+        # The app is gone.
+        watcher.stdin.close()
+
+        assert watcher.wait(30) == 0
+        assert another.poll() is None, "what has the number now was left alone"
+        # Asked once more, and nothing after it found another process.
+        assert times_asked() == 3
+    finally:
+        for process in (watcher, another):
+            if process is None:
+                continue
+            if process.poll() is None:
+                process.kill()
+            process.wait(30)
+            for pipe in (process.stdin, process.stdout):
+                if pipe is not None:
+                    pipe.close()
+
+
+def test_where_ps_says_nothing_the_watcher_goes_by_the_number_alone() -> None:
+    """When a process began can't be told there, and a watcher that then
+    stopped nothing would leave a connection with no icon."""
+    script = macos._END_WITH_THE_APP
+    assert 'can_tell=$(/bin/ps -o lstart= -p "$$" 2>/dev/null)' in script
+    assert '[ -z "$can_tell" ] ||' in script
+    # Asked before the process is signalled, and before it is ended.
+    assert script.index('is_it "$1" || exit 0') < script.index("kill -TERM")
+    assert script.index('&& is_it "$1"; do') < script.index("kill -KILL")
+    assert script.index("began=$(") < script.index("read -r _")
 
 
 def test_a_process_has_as_long_to_stop_as_launchd_gives_a_service(
@@ -1142,6 +1225,7 @@ def _starts_of(program: _Desk, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
             remove_service=program._remove_service,
             service_arguments=program._service_arguments,
             service_seen=lambda: program.service_entry,
+            service_beside=lambda: program.service_beside,
             **options,
         )
         return program.tray
@@ -1762,7 +1846,8 @@ def test_an_entry_has_a_name_that_changes_with_what_it_holds(
     # this test's own folder.
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.delenv("LOCALAPPDATA", raising=False)
-    seen = install.autostart_entry_seen
+    monkeypatch.setattr(install, "_user_id", lambda: 501)
+    seen = functools.partial(install.autostart_entry_seen, run=_Launchd())
     entry = install.macos_launchagent_path(tmp_path)
 
     assert seen(home=tmp_path, platform_name="darwin") is None
@@ -1784,33 +1869,97 @@ def test_an_entry_has_a_name_that_changes_with_what_it_holds(
     copy.parent.mkdir(parents=True)
     copy.write_bytes(b"<Task/>")
     assert seen(home=tmp_path, platform_name="windows") is None
-    # Linux's is a file as well.
+    assert seen(home=tmp_path, platform_name="windows", beside=True) is None
+    # Linux's is a file as well: the one entry, whose command is the one read.
     unit = install.linux_systemd_unit_path(tmp_path)
     assert tmp_path in unit.parents
+    assert seen(home=tmp_path, platform_name="linux") is None
     unit.parent.mkdir(parents=True)
     unit.write_bytes(b"[Service]\nExecStart=autogpt-shim start\n")
     assert re.fullmatch(r"[0-9a-f]{64}", seen(home=tmp_path, platform_name="linux") or "")
+    assert seen(home=tmp_path, platform_name="linux", beside=True) is None
+    unit.unlink()
+    unit.mkdir()
+    assert seen(home=tmp_path, platform_name="linux") == ""
 
 
-def test_a_macs_own_entry_that_cant_be_read_is_held_for(desk: _Desk, tmp_path: Path) -> None:
+class _Launchd:
+    """What `launchctl` answers of an account's services: `loaded` are the
+    labels launchd has, in the account's login session (`gui`) or its
+    background one. It keeps what it was asked, and unloads what it is
+    told to."""
+
+    def __init__(self, *loaded: str, session: str = "gui", answers: bool = True) -> None:
+        self.loaded = set(loaded)
+        self.session = session
+        self.answers = answers
+        self.asked: list[list[str]] = []
+
+    def __call__(self, argv: Sequence[str], timeout: float) -> Any:
+        assert timeout > 0 and argv[0] == "launchctl"
+        self.asked.append(list(argv))
+        if not self.answers:
+            return install.CommandResult(None, failure="`launchctl` was not found on PATH")
+        session, _user, label = argv[2].split("/")
+        there = label in self.loaded and session == self.session
+        if argv[1] == "bootout" and there:
+            self.loaded.discard(label)
+        return install.CommandResult(0 if there else 113, "" if there else "Could not find service")
+
+    @property
+    def only_asked(self) -> bool:
+        """Whether launchd was only ever asked what it has: nothing was
+        loaded or unloaded."""
+        return all(argv[:2] == ["launchctl", "print"] for argv in self.asked)
+
+
+EARLIER = install.FORMER_LAUNCHD_LABEL
+
+
+def _earlier_entry(home: Path) -> Path:
+    """The terminal's service's entry under the label it had before."""
+    return home / "Library" / "LaunchAgents" / f"{EARLIER}.plist"
+
+
+def _named(held: bytes) -> str:
+    return hashlib.sha256(held).hexdigest()
+
+
+def _the_real_install(desk: _Desk, home: Path, launchd: _Launchd) -> None:
+    """The program, with the package's own reading of a Mac's service, its
+    own look for the entries and its own removal of them, in `home` and
+    with `launchd` for the service manager."""
+    mac: dict[str, Any] = {"home": home, "platform_name": "darwin"}
+    desk.tray.end()
+    desk.tray = desk.again(
+        service_arguments=functools.partial(install.autostart_arguments, **mac),
+        service_seen=functools.partial(install.autostart_entry_seen, run=launchd, **mac),
+        service_beside=functools.partial(
+            install.autostart_entry_seen, run=launchd, beside=True, **mac
+        ),
+        remove_service=functools.partial(install.uninstall_autostart, run=launchd, **mac),
+    )
+
+
+@pytest.fixture
+def a_mac_account(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """An account's home folder on a Mac, and its number for launchd."""
+    monkeypatch.setattr(install, "_user_id", lambda: 501)
+    home = tmp_path / "home"
+    (home / "Library" / "LaunchAgents").mkdir(parents=True)
+    return home
+
+
+def test_a_macs_own_entry_that_cant_be_read_is_held_for(desk: _Desk, a_mac_account: Path) -> None:
     """With the real reading of a Mac's entry: one in the account's
     LaunchAgents that `install` did not write is there, can't be read, and
     has a name."""
-    home = tmp_path / "home"
-    entry = install.macos_launchagent_path(home)
-    entry.parent.mkdir(parents=True)
+    entry = install.macos_launchagent_path(a_mac_account)
     entry.write_bytes(b"not a property list")
     with pytest.raises(ValueError):
-        install.autostart_arguments(home=home, platform_name="darwin")
-    desk.tray.end()
-    desk.tray = desk.again(
-        service_arguments=functools.partial(
-            install.autostart_arguments, home=home, platform_name="darwin"
-        ),
-        service_seen=functools.partial(
-            install.autostart_entry_seen, home=home, platform_name="darwin"
-        ),
-    )
+        install.autostart_arguments(home=a_mac_account, platform_name="darwin")
+    launchd = _Launchd()
+    _the_real_install(desk, a_mac_account, launchd)
 
     daemon = desk.begin()
     _its_daemon_says(desk)
@@ -1818,6 +1967,302 @@ def test_a_macs_own_entry_that_cant_be_read_is_held_for(desk: _Desk, tmp_path: P
     assert daemon.command[-3:] == WITHOUT_BOTH
     _told(desk, NOT_READ)
     assert entry.read_bytes() == b"not a property list"
+    assert _kept(desk)["service_not_read"] == _named(b"not a property list")
+    assert launchd.only_asked
+
+
+def test_a_service_under_the_earlier_label_is_held_for_and_left_where_it_is(
+    desk: _Desk, a_mac_account: Path
+) -> None:
+    """The terminal's service had another label once, and `uninstall`
+    still removes one left under it. The reading of the service's command
+    looks at this version's label alone: with only the earlier one's file
+    there, the app found no service, removed that file, and started its
+    own connection with commands and computer use on, whatever the service
+    had been set up without."""
+    entry = _earlier_entry(a_mac_account)
+    held = plistlib.dumps(
+        {
+            "Label": EARLIER,
+            "ProgramArguments": [
+                "/usr/local/bin/autogpt-shim",
+                *ARGUMENTS,
+                "start",
+                "--disable-shell",
+            ],
+            "RunAtLoad": True,
+        }
+    )
+    entry.write_bytes(held)
+    # Its service is loaded, as a login loads it.
+    launchd = _Launchd(EARLIER)
+    # By the reading of the service's command there is no service at all.
+    assert install.autostart_arguments(home=a_mac_account, platform_name="darwin") is None
+    _the_real_install(desk, a_mac_account, launchd)
+
+    daemon = desk.begin()
+    _its_daemon_says(desk)
+
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    _told(desk, NOT_READ)
+    # Neither its file nor its service was touched.
+    assert entry.read_bytes() == held
+    assert launchd.only_asked and launchd.loaded == {EARLIER}
+    assert _kept(desk)["service_not_read"] == f"{EARLIER}={_named(held)}"
+
+
+@pytest.mark.parametrize("label", [install.LAUNCHD_LABEL, EARLIER], ids=["this", "earlier"])
+def test_a_service_launchd_has_loaded_whose_file_is_gone_is_held_for_and_not_unloaded(
+    desk: _Desk, a_mac_account: Path, label: str
+) -> None:
+    """A service that was loaded and whose file was then deleted runs
+    until the next logout as it was set up, and nothing is left to read
+    that from. `uninstall` unloads a service by its label, file or none:
+    the app, which found no file, took that for no service and unloaded
+    it."""
+    launchd = _Launchd(label)
+    _the_real_install(desk, a_mac_account, launchd)
+
+    daemon = desk.begin()
+    _its_daemon_says(desk)
+
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    _told(desk, NOT_READ)
+    assert launchd.only_asked and launchd.loaded == {label}
+    assert _kept(desk)["service_not_read"] == f"{label}=loaded"
+
+
+def test_with_no_entry_and_nothing_loaded_a_mac_holds_nothing(
+    desk: _Desk, a_mac_account: Path
+) -> None:
+    """The real functions again, for a Mac that never had the terminal's
+    service: nothing is held off, and launchd is only asked."""
+    launchd = _Launchd()
+    _the_real_install(desk, a_mac_account, launchd)
+
+    daemon = desk.begin()
+    _its_daemon_says(desk)
+
+    assert daemon.command[-1] == "start" and desk.shell.told == []
+    assert _nothing_written(desk) and launchd.only_asked
+
+
+def test_a_macs_entries_are_each_counted_in_what_is_seen(a_mac_account: Path) -> None:
+    home = a_mac_account
+    current, earlier = install.macos_launchagent_path(home), _earlier_entry(home)
+    launchd = _Launchd()
+    seen = functools.partial(
+        install.autostart_entry_seen, home=home, platform_name="darwin", run=launchd
+    )
+
+    assert seen() is None
+    # Asked of each label that has no file, in both of the account's
+    # sessions, and nothing but asked.
+    assert [argv[1:] for argv in launchd.asked] == [
+        ["print", f"gui/501/{install.LAUNCHD_LABEL}"],
+        ["print", f"user/501/{install.LAUNCHD_LABEL}"],
+        ["print", f"gui/501/{EARLIER}"],
+        ["print", f"user/501/{EARLIER}"],
+    ]
+    assert seen(beside=True) is None
+
+    # The entry under the earlier label, alone: none of it is read.
+    earlier.write_bytes(b"<plist>start --disable-shell</plist>")
+    alone = seen()
+    assert alone == f"{EARLIER}={_named(b'<plist>start --disable-shell</plist>')}"
+    assert seen(beside=True) == alone
+    earlier.write_bytes(b"<plist>start</plist>")
+    assert seen() == f"{EARLIER}={_named(b'<plist>start</plist>')}" != alone
+
+    # Beside this version's entry both are counted, and the earlier one
+    # is what the reading of the service's command leaves out.
+    current.write_bytes(b"<plist>start --disable-computer-use</plist>")
+    this = _named(b"<plist>start --disable-computer-use</plist>")
+    assert seen() == f"{install.LAUNCHD_LABEL}={this} {EARLIER}={_named(b'<plist>start</plist>')}"
+    assert seen(beside=True) == f"{EARLIER}={_named(b'<plist>start</plist>')}"
+    # A label whose file is there is not asked about.
+    launchd.asked.clear()
+    seen()
+    assert launchd.asked == []
+
+    # This version's entry alone has the name it had, and nothing is
+    # beside it.
+    earlier.unlink()
+    assert seen() == this and seen(beside=True) is None
+    # One that can't be opened has no name, whichever it is.
+    earlier.mkdir()
+    assert seen() == "" and seen(beside=True) == ""
+    assert launchd.only_asked
+
+
+@pytest.mark.parametrize("session", ["gui", "user"])
+def test_an_entry_launchd_has_loaded_with_no_file_is_an_entry_seen(
+    a_mac_account: Path, session: str
+) -> None:
+    seen = functools.partial(
+        install.autostart_entry_seen, home=a_mac_account, platform_name="darwin"
+    )
+
+    for label in (install.LAUNCHD_LABEL, EARLIER):
+        launchd = _Launchd(label, session=session)
+        assert seen(run=launchd) == f"{label}=loaded"
+        assert seen(run=launchd, beside=True) == f"{label}=loaded"
+        assert launchd.only_asked
+    both = _Launchd(install.LAUNCHD_LABEL, EARLIER, session=session)
+    assert seen(run=both) == f"{install.LAUNCHD_LABEL}=loaded {EARLIER}=loaded"
+    # Where launchd can't be asked, whether one is there can't be told,
+    # which is not "none is".
+    nobody = _Launchd(answers=False)
+    assert seen(run=nobody) == "" and seen(run=nobody, beside=True) == ""
+
+
+def test_the_program_looks_for_a_macs_entries_with_the_packages_own_look() -> None:
+    """What the program is given where nobody gives it anything: the name
+    of all that is there, and of what the reading leaves out."""
+    given = inspect.signature(app.Tray.__init__).parameters
+
+    assert given["service_arguments"].default is install.autostart_arguments
+    assert given["service_seen"].default is install.autostart_entry_seen
+    beside = given["service_beside"].default
+    assert isinstance(beside, functools.partial)
+    assert (beside.func, beside.args, beside.keywords) == (
+        install.autostart_entry_seen,
+        (),
+        {"beside": True},
+    )
+    assert given["remove_service"].default is install.uninstall_autostart
+
+
+def test_an_entry_the_reading_leaves_out_is_held_for_whatever_was_read(desk: _Desk) -> None:
+    """Once a Mac's own entry can be read (#17819), one under the earlier
+    label can be there beside it. What was read is this address's service,
+    which the app would take the place of and remove, and removing it
+    takes the other with it, unread. Both stay, and both switches are
+    off, under the name of all that is there."""
+    desk.service_found = True
+    desk.service_starts_with = [*ARGUMENTS, "start", "--disable-shell"]
+    desk.service_entry = "all that is there"
+    desk.service_beside = "the earlier one"
+    looked = desk.services_removed
+
+    daemon = desk.begin()
+    _its_daemon_says(desk)
+
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    _told(desk, NOT_READ)
+    assert desk.services_removed == looked
+    assert _kept(desk)["service_not_read"] == "all that is there"
+
+
+def test_an_entry_met_where_the_reading_found_no_service_has_its_own_name(desk: _Desk) -> None:
+    desk.service_beside = "the earlier one"
+    looked = desk.services_removed
+
+    daemon = desk.begin()
+    _its_daemon_says(desk)
+
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    _told(desk, NOT_READ)
+    assert desk.services_removed == looked
+    assert _kept(desk)["service_not_read"] == "the earlier one"
+
+
+def test_a_second_look_that_failed_is_an_entry_with_no_name(desk: _Desk) -> None:
+    def cant_look() -> str | None:
+        raise PermissionError(13, "Permission denied")
+
+    desk.tray.end()
+    desk.tray = desk.again(service_beside=cant_look)
+    looked = desk.services_removed
+
+    daemon = desk.begin()
+    _its_daemon_says(desk)
+
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    _told(desk, NOT_READ)
+    assert desk.services_removed == looked and "service_not_read" not in _kept(desk)
+
+
+def test_that_switches_are_off_for_an_entry_is_noted_under_the_lock_it_is_taken_under(
+    desk: _Desk,
+) -> None:
+    """The thread that meets the entry and the tick that says it are two."""
+    _a_service_that_cant_be_read(desk)
+    tray = desk.tray
+    real = tray._saying_of_a_service
+    noted_inside: list[tuple[bool, bool]] = []
+
+    class Watched:
+        def __enter__(self) -> None:
+            real.acquire()
+            self.before = tray._off_for_service_not_read
+
+        def __exit__(self, *_exc: object) -> None:
+            noted_inside.append((self.before, tray._off_for_service_not_read))
+            real.release()
+
+    tray._saying_of_a_service = Watched()  # type: ignore[assignment]
+
+    desk.begin()
+
+    # Went from not noted to noted while the lock was held.
+    assert (False, True) in noted_inside
+
+
+def test_the_login_entry_is_read_again_only_when_its_file_has_changed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is asked at every tick, on the thread that draws: a home folder
+    that is slow to read made the menu stutter once a second."""
+    shell = macos.MacShell(ARGUMENTS, home=tmp_path)
+    file = macos.login_agent_file(tmp_path)
+    real = plistlib.loads
+    read: list[int] = []
+
+    def loads(data: bytes, **options: Any) -> Any:
+        read.append(len(data))
+        return real(data, **options)
+
+    monkeypatch.setattr(macos.plistlib, "loads", loads)
+
+    # No file: nothing to read, however often it is asked.
+    assert shell.start_at_login() is False and shell.start_at_login() is False
+    assert read == []
+    shell.set_start_at_login(True)
+    assert [shell.start_at_login() for _tick in range(5)] == [True] * 5
+    assert len(read) == 1
+    # Changed by another hand: turned off in the file.
+    held = real(file.read_bytes())
+    file.write_bytes(plistlib.dumps({**held, "Disabled": True}))
+    assert [shell.start_at_login() for _tick in range(3)] == [False] * 3
+    assert len(read) == 2
+    # The same size at another time is another file to read.
+    os.utime(file, ns=(1_000_000_000, 1_000_000_000))
+    assert shell.start_at_login() is False and len(read) == 3
+    # Written again by the app, and gone.
+    shell.set_start_at_login(True)
+    assert shell.start_at_login() is True and len(read) == 4
+    shell.set_start_at_login(False)
+    assert shell.start_at_login() is False and len(read) == 4
+
+
+def test_every_kind_of_part_is_one_the_window_draws() -> None:
+    """A kind is a word, and one that was misspelled was drawn as plain
+    text: the kinds are a type, and the window has a branch for each."""
+    kinds = set(get_args(macos.PartKind))
+    windows = [
+        welcome(signed_in=False, starts_at_login=True, manner=Manner.MAC),
+        welcome(signed_in=True, starts_at_login=False, could_not=True, manner=Manner.MAC),
+        Asked("AutoGPT", "A heading", "What it says.", ("OK",)),
+    ]
+
+    given = {kind for asked in windows for kind, _text in macos.window_parts(asked)}
+
+    assert given == kinds
+    drawn = inspect.getsource(macos.MacShell._window)
+    for kind in kinds:
+        assert f'kind == "{kind}"' in drawn
+    assert "assert_never(kind)" in drawn
 
 
 # ── The build's programs, inside the app ─────────────────────────────────────
@@ -2275,7 +2720,7 @@ def test_the_checks_stand_in_connection_is_connected_since_one_time(
 
 
 def test_the_check_puts_its_stand_ins_where_the_app_looks(
-    scripts: dict[str, ModuleType], tmp_path: Path
+    scripts: dict[str, ModuleType], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A path such as macOS makes up for a copy it moved aside, an entry of
     the terminal's service that can't be read, and the account's own
@@ -2295,12 +2740,21 @@ def test_the_check_puts_its_stand_ins_where_the_app_looks(
     assert not macos.in_applications(program_in(tmp_path / "unpacked"), home)
 
     assert home / check.SERVICE_AGENT == install.macos_launchagent_path(home)
+    # The label the service had before, from its one place, and its entry.
+    assert check.earlier_label() == install.FORMER_LAUNCHD_LABEL
+    source = (ROOT / "scripts" / "check_macos_app.py").read_text(encoding="utf-8")
+    assert 'app.home / "Library" / "LaunchAgents" / f"{earlier_label()}.plist"' in source
+    assert _earlier_entry(home) == home / "Library" / "LaunchAgents" / f"{EARLIER}.plist"
     entry = check.a_terminals_entry(home, "as it was first set up")
     with pytest.raises(ValueError):
         install.autostart_arguments(home=home, platform_name="darwin")
-    first = install.autostart_entry_seen(home=home, platform_name="darwin")
+    monkeypatch.setattr(install, "_user_id", lambda: 501)
+    seen = functools.partial(
+        install.autostart_entry_seen, home=home, platform_name="darwin", run=_Launchd()
+    )
+    first = seen()
     check.a_terminals_entry(home, "set up again, with other options")
-    again = install.autostart_entry_seen(home=home, platform_name="darwin")
+    again = seen()
     assert first and again and first != again and entry.is_file()
     # What the app writes down for it, where the check looks for it.
     assert app.SERVICE_SEEN == "service_not_read"

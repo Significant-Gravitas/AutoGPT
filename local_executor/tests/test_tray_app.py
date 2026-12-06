@@ -315,6 +315,9 @@ class _Desk:
         # The name of the service's entry, where the entry is a file that
         # is there: None for none, and on Windows.
         self.service_entry: str | None = None
+        # And the name of what is there besides the entry whose command is
+        # read: None for nothing.
+        self.service_beside: str | None = None
         self.tray = self.again()
 
     def again(self, **more: Any) -> Tray:
@@ -327,6 +330,7 @@ class _Desk:
             "remove_service": self._remove_service,
             "service_arguments": self._service_arguments,
             "service_seen": lambda: self.service_entry,
+            "service_beside": lambda: self.service_beside,
         }
         options.update(more)
         return Tray(self.shell, ARGUMENTS, self.where, **options)
@@ -3528,6 +3532,7 @@ def program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Desk:
             remove_service=desk._remove_service,
             service_arguments=desk._service_arguments,
             service_seen=lambda: desk.service_entry,
+            service_beside=lambda: desk.service_beside,
             **options,
         )
         return desk.tray

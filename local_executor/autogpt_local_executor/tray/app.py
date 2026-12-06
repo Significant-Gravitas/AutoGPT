@@ -18,10 +18,11 @@ Where Setup installed the program (Windows), it also keeps itself up to
 date (updates.py), says so once after the install (Tray._welcome), and is
 started by Setup and the updater for a few things besides (hooks.py).
 
-On a Mac the program is the app in the menu bar (macos.py). No installer
-puts it there yet, so its first start on an account is the one that says
-it is here: the first one whose window a person has answered
-(hooks.started_before, hooks.note_started).
+On a Mac the program is the app in the menu bar (macos.py). It is opened
+from wherever it was put, with no installer's note to say which start is
+the first, so the start that says it is here is the first one on an
+account whose window a person has answered (hooks.started_before,
+hooks.note_started).
 """
 
 from __future__ import annotations
@@ -528,6 +529,9 @@ class Tray:
         remove_service: Callable[[], install.Uninstalled] = install.uninstall_autostart,
         service_arguments: Callable[[], Sequence[str] | None] = install.autostart_arguments,
         service_seen: Callable[[], str | None] = install.autostart_entry_seen,
+        service_beside: Callable[[], str | None] = functools.partial(
+            install.autostart_entry_seen, beside=True
+        ),
         clock: Callable[[], float] = time.time,
         updates: Updates | None = None,
         first_start: bool = False,
@@ -563,6 +567,7 @@ class Tray:
         self._remove_service = remove_service
         self._service_arguments = service_arguments
         self._service_seen = service_seen
+        self._service_beside = service_beside
         # The autostart entry that is there and whose command could not be
         # read or worked out, as the last look found it: its name
         # (install.autostart_entry_seen). None with no such entry, and
@@ -573,7 +578,8 @@ class Tray:
         # first start's window or in a dialog of its own, once it is true
         # of the connection this computer has
         # (_says_what_is_off_for_a_service). Until then they are off for
-        # this run alone.
+        # this run alone. Set and taken under the lock below: the thread
+        # that meets the entry and the tick that says it are two.
         self._off_for_service_not_read = False
         self._saying_of_a_service = threading.Lock()
         # Which of commands and computer use the autostart service for this
@@ -953,6 +959,19 @@ class Tray:
             logger.warning("The autostart service's command could not be read: %s", exc)
             self._service_not_read = self._entry_that_is_there()
             return False
+        beside = self._entry_that_is_there(beside=True)
+        if beside is not None:
+            # An entry the reading above says nothing of: on a Mac, the
+            # terminal's service under its earlier label, or one that
+            # launchd has loaded though its file is gone. It may have been
+            # set up without commands or computer use, and nothing here
+            # can read that. So it is an entry that can't be read, with
+            # whatever else is there: held for, and nothing is removed,
+            # since removing the service takes that one with it.
+            logger.warning("An autostart entry is there whose command is not read")
+            whole = beside if arguments is None else self._entry_that_is_there()
+            self._service_not_read = whole if whole is not None else beside
+            return False
         if arguments is None:
             self._service_was_read = True
             return True
@@ -970,13 +989,15 @@ class Tray:
         self._service_runs_without = read[1]
         return True
 
-    def _entry_that_is_there(self) -> str | None:
-        """The name of the autostart entry, where one is there: asked once
-        its command could not be read or worked out. None where there is
-        none to be seen. Where the look itself failed, an entry with no
-        name: one may be there, and "can't be told" is not "none"."""
+    def _entry_that_is_there(self, *, beside: bool = False) -> str | None:
+        """The name of the autostart entries that are there: asked once a
+        command could not be read or worked out. With `beside`, of those
+        the reading of the service's command does not cover, which is
+        asked at every reading. None where there is none to be seen. Where
+        the look itself failed, an entry with no name: one may be there,
+        and "can't be told" is not "none"."""
         try:
-            return self._service_seen()
+            return self._service_beside() if beside else self._service_seen()
         except OSError as exc:
             logger.warning("Whether an autostart entry is there could not be looked up: %s", exc)
             return ""
@@ -1022,7 +1043,8 @@ class Tray:
                 "An autostart entry is there that this program can't read, so it runs without "
                 "commands and without computer use until one is chosen in the menu"
             )
-            self._off_for_service_not_read = True
+            with self._saying_of_a_service:
+                self._off_for_service_not_read = True
             if self.keeper.keeping:
                 # Met from the menu (Start at login), with a daemon of
                 # this program's own running already: it is started again.
@@ -1764,9 +1786,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     first_start = hooks.take_first_start(own)
     greeted = None
     if shell.manner is model.Manner.MAC:
-        # No installer leaves a note on a Mac yet: a start is the first
-        # for as long as the window that says the app is here was not
-        # answered on this account, which the app notes once it was.
+        # A Mac's app has no installer's note to go by: a start is the
+        # first for as long as the window that says the app is here was
+        # not answered on this account, which the app notes once it was.
         first_start = first_start or not hooks.started_before(own)
         greeted = functools.partial(hooks.note_started, own)
     hooks.remember(own, config)

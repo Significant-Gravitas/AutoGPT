@@ -28,7 +28,8 @@ the app says why once, and what is chosen in the menu afterwards stands.
 Where that service's own connection has the Mac (the check stands in for
 its daemon), the first window lists what that connection has, and the app
 says nothing of switches being off until its own connection is the one
-that runs.
+that runs. And beside an entry under the label that service had before,
+which the app must hold for as well and leave where it is.
 
 Each of those is also a picture, taken with `screencapture` into
 --pictures: nobody is at this Mac, and the pictures are what a person
@@ -54,6 +55,7 @@ import argparse
 import json
 import os
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -157,6 +159,22 @@ FIRST_WINDOW_BESIDE_A_CONNECTION = [
 SIGNED_IN_BUTTONS = ["OK"]
 # The terminal's service's entry in an account (install.macos_launchagent_path).
 SERVICE_AGENT = Path("Library", "LaunchAgents", "co.agpt.shim.plist")
+
+
+def earlier_label() -> str:
+    """The label the terminal's service had before this one, read from the
+    one line that spells it (FORMER_LAUNCHD_LABEL in
+    autogpt_local_executor/install.py): `uninstall` still removes a service
+    left under it, and so the app has to know of one."""
+    source = Path(__file__).resolve().parent.parent / "autogpt_local_executor" / "install.py"
+    found = re.search(
+        r'^FORMER_LAUNCHD_LABEL = "([^"]+)"$', source.read_text(encoding="utf-8"), re.MULTILINE
+    )
+    if found is None:
+        raise SystemExit(f"{source} does not say what the service's earlier label was")
+    return found[1]
+
+
 # The menu for a Mac that isn't signed in, and for one that is connected.
 SIGNED_OUT_MENU = [
     "Not signed in.",
@@ -1244,6 +1262,72 @@ def check_beside_a_terminals_entry(app: App, pictures: Pictures) -> None:
             settings_file.unlink()
 
 
+def check_beside_an_entry_under_the_earlier_label(app: App, pictures: Pictures) -> None:
+    """A Mac whose terminal setup is from before the service's label
+    changed: the one entry there is under the earlier label, set up
+    without commands, and its service is not this version's to read. The
+    reading of the service's command says nothing of it, and `uninstall`,
+    which the app runs to take a service's place, removes one left under
+    that label. The app holds both switches off for it, says so, and
+    leaves the entry as it is."""
+    entry = app.home / "Library" / "LaunchAgents" / f"{earlier_label()}.plist"
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    held = plistlib.dumps(
+        {
+            "Label": earlier_label(),
+            "ProgramArguments": [
+                "/usr/local/bin/autogpt-shim",
+                *app.arguments,
+                "start",
+                "--disable-shell",
+            ],
+            "RunAtLoad": True,
+        }
+    )
+    entry.write_bytes(held)
+    asked = app.scratch / "service-manager-asked"
+    asked_before = len(asked.read_text(encoding="utf-8").splitlines()) if asked.exists() else 0
+    kept = app.own / "state"
+    began = time.time()
+    started = app.start()
+    try:
+        read_alert(
+            app,
+            pictures,
+            NOT_READ_SAID,
+            "18-terminal-settings-not-read-earlier-label",
+            "beside an entry of the terminal's service under its earlier label",
+        )
+        pressed = app.press("OK")
+        expect(
+            pressed.returncode == 0 and until(lambda: app.window() == [], 30),
+            f"OK closes it ({pressed.stderr.strip()!r})",
+        )
+        ran_with = app.connection_ran_with(since=began)
+        expect(
+            ran_with == (False, False) and started.poll() is None,
+            f"beside it, the app's own connection was started without computer use and "
+            f"without commands ({ran_with})",
+        )
+        expect(
+            entry.is_file() and entry.read_bytes() == held,
+            f"the entry under the earlier label is left as it was (there: {entry.is_file()})",
+        )
+        asked_for = (
+            asked.read_text(encoding="utf-8").splitlines()[asked_before:] if asked.exists() else []
+        )
+        expect(
+            bool(asked_for) and all(line.startswith("launchctl print ") for line in asked_for),
+            f"launchd was asked what it has, and told to unload nothing ({asked_for})",
+        )
+        quits(app, "the app")
+    finally:
+        app.end()
+        entry.unlink(missing_ok=True)
+        for settings_file in kept.glob("*/tray.json"):
+            settings_file.unlink()
+
+
 def check_a_first_start_beside_a_terminals_entry(
     app: Path, pictures: Pictures, scratch: Path, at_home: dict[str, str], work: Path
 ) -> None:
@@ -1750,6 +1834,7 @@ def main() -> None:
             check_a_later_start(opened)
             check_with_a_connection(opened, pictures)
             check_beside_a_terminals_entry(opened, pictures)
+            check_beside_an_entry_under_the_earlier_label(opened, pictures)
             check_what_the_app_says(opened, pictures)
             check_a_first_start_beside_a_terminals_entry(kept, pictures, scratch, at_home, work)
             # The app's address has one folder for its state, named after

@@ -38,7 +38,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, assert_never
 from xml.parsers.expat import ExpatError
 
 from .. import install, packaged
@@ -100,17 +100,32 @@ SYMBOLS = {
 # process's service manager would, and ends it if it is still there after
 # the seconds: one that takes no notice of being asked would stay
 # connected with no icon, which is what the watcher is there to prevent.
+#
+# It signals a process by its number, and a number is given out again once
+# its process is gone. So it notes when the process it was given began, as
+# it starts, and signals only a process of that number that began then:
+# the app takes the watcher away once its process has ended (leave_running),
+# and an app that died between those two would have left a watcher to
+# signal whatever has the number next. Where `ps` says nothing even of the
+# watcher itself, when a process began can't be told, and the number alone
+# is gone by, as it was.
 _END_WITH_THE_APP = """
+began=$(/bin/ps -o lstart= -p "$1" 2>/dev/null)
+can_tell=$(/bin/ps -o lstart= -p "$$" 2>/dev/null)
+is_it() {
+    [ -z "$can_tell" ] || [ "$(/bin/ps -o lstart= -p "$1" 2>/dev/null)" = "$began" ]
+}
 read -r _
+is_it "$1" || exit 0
 kill -TERM "$1" 2>/dev/null || exit 0
 left="$2"
-while kill -0 "$1" 2>/dev/null; do
+while kill -0 "$1" 2>/dev/null && is_it "$1"; do
     if [ "$left" -le 0 ]; then
         kill -KILL "$1" 2>/dev/null
         exit 0
     fi
     left=$((left - 1))
-    sleep 1
+    /bin/sleep 1
 done
 """
 
@@ -161,11 +176,16 @@ def spoken(view: View) -> str:
     return ": ".join(part for part in view.tooltip.splitlines() if part)
 
 
-def window_parts(asked: Asked) -> list[tuple[str, str]]:
+# The kinds of thing the first start's window holds: each is drawn in its
+# own way (MacShell._window, which has a branch for every one).
+PartKind = Literal["heading", "text", "lead", "intro", "does", "note"]
+
+
+def window_parts(asked: Asked) -> list[tuple[PartKind, str]]:
     """What the first start's window holds under its logo, from the top,
     each with its kind: how it is drawn, and so what the window says in
     which order."""
-    parts = [("heading", asked.heading)]
+    parts: list[tuple[PartKind, str]] = [("heading", asked.heading)]
     window = asked.window
     if window is None:
         return [*parts, ("text", asked.text)]
@@ -330,6 +350,10 @@ class MacShell:
         # the watcher reads, which the app holds open (own).
         self._watchers: dict[int, tuple[Any, int]] = {}
         self._watching = threading.Lock()
+        # What the account's login entry was like when it was last read
+        # (its file's time, size and number; None for no file), and
+        # whether it starts this app (start_at_login).
+        self._login_entry: tuple[tuple[int, int, int] | None, bool] | None = None
 
     # ── The icon and the menu ────────────────────────────────────────────
 
@@ -679,7 +703,7 @@ class MacShell:
 
         secondary = appkit.NSColor.secondaryLabelColor()
         last: Any = logo
-        before = "logo"
+        before: PartKind | Literal["logo"] = "logo"
         for kind, text in window_parts(asked):
             if kind == "heading":
                 part = self._label(text, inner, size=22.0, bold=True, centred=True)
@@ -691,8 +715,10 @@ class MacShell:
                 part = self._listed(text, inner)
             elif kind == "note":
                 part = self._label(text, inner, size=11.0, colour=secondary)
-            else:
+            elif kind == "text":
                 part = self._label(text, inner)
+            else:
+                assert_never(kind)
             # More room where one kind of thing ends and the next begins.
             if before in ("lead", "does") and kind != before:
                 stack.setCustomSpacing_afterView_(20.0, last)
@@ -868,13 +894,31 @@ class MacShell:
 
     def start_at_login(self) -> bool | None:
         """Whether the account's login starts this copy of the app, with
-        these options."""
+        these options.
+
+        Asked at every tick, on the thread that draws. The entry's file is
+        read and taken apart only when it is another file than the last
+        time, or has changed: otherwise the answer is the one from then."""
+        file = login_agent_file(self._home)
         try:
-            held = plistlib.loads(login_agent_file(self._home).read_bytes())
-        except (OSError, ValueError, ExpatError):
-            # None there, or a file that is no entry: nothing starts.
-            return False
-        return starts(held, self._command())
+            found = file.stat()
+        except OSError:
+            like = None
+        else:
+            like = (found.st_mtime_ns, found.st_size, found.st_ino)
+        kept = self._login_entry
+        if kept is not None and kept[0] == like:
+            return kept[1]
+        starts_it = False
+        if like is not None:
+            try:
+                held = plistlib.loads(file.read_bytes())
+            except (OSError, ValueError, ExpatError):
+                # A file that is no entry: nothing starts.
+                held = None
+            starts_it = starts(held, self._command())
+        self._login_entry = (like, starts_it)
+        return starts_it
 
     def why_not_at_login(self) -> str | None:
         return why_not_at_login_from(self._command()[0])
@@ -910,6 +954,7 @@ __all__ = [
     "LOGIN_LABEL",
     "MOVED_ASIDE",
     "MacShell",
+    "PartKind",
     "Row",
     "STOP_GRACE_SECONDS",
     "SYMBOLS",

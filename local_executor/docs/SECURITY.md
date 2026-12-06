@@ -357,7 +357,15 @@ nothing back. Only choosing the entry in the menu turns it on again.
   entry is a file in the account's `LaunchAgents`, so the app knows that
   one is there even where it can't read what the entry starts. Today that
   is every such entry, since nothing reads a LaunchAgent's command yet;
-  later it is one that `autogpt-shim install` did not write. Such an entry
+  later it is one that `autogpt-shim install` did not write. Every entry
+  a login could start the terminal's service from counts, and not only
+  the one whose command is read: the one under the service's label, the
+  one under the label it had before (`FORMER_LAUNCHD_LABEL` in
+  `install.py`), which no reading covers, and either of them that launchd
+  has loaded though its file is gone, of which nothing is left to read.
+  `autogpt-shim uninstall` stops and removes each of those, and the app
+  runs the same code to take a service's place, so it removes nothing
+  while one of them is unread. Such an entry
   may have been set up without commands or without computer use, so the
   app turns both off and starts its own connection without them, at every
   start, until it has said so. It says so once, in its first window or in
@@ -366,7 +374,9 @@ nothing back. Only choosing the entry in the menu turns it on again.
   the app's address. What a person then chooses in the menu stands for as
   long as the entry holds the same. An entry that is written again has
   another name, and both are off for it again. One that can't be opened
-  has no name to know it by, and both are off for it at every start.
+  has no name to know it by, and both are off for it at every start. The
+  same where launchd can't be asked about a label that has no file:
+  whether a service is there can't be told then, which is not "none is".
 
   The app starts no second connection beside one the service holds: an
   address has one connection, by the lock in its state folder, and the
@@ -405,6 +415,13 @@ An off can still be lost in these ways, which this version does not close:
   it. That is a person's own choice of on, and it stands until the entry
   is written again: the app can't say that it differs from what the
   terminal was told.
+- On a Mac, AutoGPT is kept connected by something that is not the
+  service `install` sets up: a LaunchAgent of a person's own making under
+  another label, or `autogpt-shim start --disable-shell` left running in a
+  terminal. The app knows the terminal's service by the two labels
+  `install` has given it, and by nothing else. While that connection runs
+  it has the Mac, as it was started. Once it ends, the app's own
+  connection runs with the app's own switches.
 - `autogpt-shim install` is run again without the option. It writes the
   service's command from what it is given this time, and does not read
   what the service had: set up with `--disable-shell` and set up again
