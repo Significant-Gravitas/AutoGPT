@@ -62,8 +62,8 @@ release (CI's, or one you make yourself) says its version alone.
 
 The driver is the one the package's `computer-use` extra pins
 (`packaging/standalone/driver.in`), and only its programs: they go in as
-their maker built and signed them. Computer use is still off until a
-person turns it on ([COMPUTER_USE.md](COMPUTER_USE.md)). On Linux the
+their maker built and signed them. Computer use is on for a connected
+computer unless a person turns it off ([COMPUTER_USE.md](COMPUTER_USE.md)). On Linux the
 driver needs more than the shim does: glibc 2.31 or later (Debian 11,
 Ubuntu 20.04, RHEL 9) and the X11 libraries a desktop has. On an older
 system the shim's file and command work runs, without computer use.
@@ -341,7 +341,8 @@ curl -fsSLO https://github.com/Significant-Gravitas/AutoGPT/releases/download/au
 shasum -a 256 autogpt-shim-<target>.tar.gz   # compare with autogpt-shim-SHA256SUMS
 tar -xzf autogpt-shim-<target>.tar.gz
 ./autogpt-shim/autogpt-shim --version   # must end in (autogpt-platform-beta-v<version>)
-# With computer use asked for, or doctor passes over the driver and the permissions.
+# With computer use asked for by name, so that doctor fails (78) where it can't work
+# and doesn't only warn, as it does for a computer that has it on by default.
 AUTOGPT_SHIM_ENABLE_COMPUTER_USE=true ./autogpt-shim/autogpt-shim doctor   # confirms permissions / TCC consent
 ./autogpt-shim/autogpt-shim auth
 ./autogpt-shim/autogpt-shim start       # opens the persistent outbound machine connection
