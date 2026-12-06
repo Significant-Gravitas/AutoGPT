@@ -746,10 +746,22 @@ if sys.argv[2] == "lets-go":
 print(watcher, flush=True)
 time.sleep(120)
 """
-# What the app owns: a process that says once it is ready, and then either
-# ends when it is asked to (the signal's own doing) or says that it was
-# asked and stays.
+# What the app owns: a process that says once it is ready, and then ends
+# when it is asked to (the signal's own doing), takes a moment to stop in
+# order and says so, or says that it was asked and stays.
 _STOPS_WHEN_ASKED = "import time; print('ready', flush=True); time.sleep(120)"
+_STOPS_IN_ORDER = """
+import signal, sys, time
+
+def stop(*_signal):
+    time.sleep(1.5)
+    print("stopped in order", flush=True)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+print("ready", flush=True)
+time.sleep(120)
+"""
 _TAKES_NO_NOTICE = (
     "import signal, time; "
     "signal.signal(signal.SIGTERM, lambda *_: print('asked', flush=True)); "
@@ -769,13 +781,13 @@ def _runs(pid: int) -> bool:
 
 @contextlib.contextmanager
 def _owned_by_an_app_that_is_killed(
-    *, lets_go: bool = False, stays: bool = False, grace: int = 2
+    *, lets_go: bool = False, stays: bool = False, grace: int = 2, does: str | None = None
 ) -> Iterator[tuple[subprocess.Popen[bytes], int]]:
     """A process an app owns, after that app was ended with no chance to
     do anything, and the number of the watcher the app had for it. Both
     processes are ended and waited for afterwards, and their pipes closed."""
     owned = subprocess.Popen(
-        [sys.executable, "-c", _TAKES_NO_NOTICE if stays else _STOPS_WHEN_ASKED],
+        [sys.executable, "-c", does or (_TAKES_NO_NOTICE if stays else _STOPS_WHEN_ASKED)],
         stdout=subprocess.PIPE,
     )
     owner: subprocess.Popen[bytes] | None = None
@@ -829,6 +841,17 @@ def test_what_takes_no_notice_of_being_asked_is_ended_after_a_while() -> None:
         assert owned.stdout is not None
         assert owned.stdout.readline().strip() == b"asked"
         assert owned.wait(30) == -signal.SIGKILL
+
+
+@not_on_windows
+def test_what_stops_in_order_has_the_time_it_was_given_to_do_so() -> None:
+    """A daemon that is asked to stop ends what it has under way first.
+    Ended the moment after it was asked, it could not: it has the seconds
+    its watcher was given."""
+    with _owned_by_an_app_that_is_killed(does=_STOPS_IN_ORDER, grace=20) as (owned, _watcher):
+        assert owned.stdout is not None
+        assert owned.stdout.readline().strip() == b"stopped in order"
+        assert owned.wait(30) == 0
 
 
 @not_on_windows
