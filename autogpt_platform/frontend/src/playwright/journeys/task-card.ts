@@ -24,6 +24,35 @@ export async function doneSteps(card: Locator) {
   return match ? [Number(match[1]), Number(match[2])] : null;
 }
 
+/**
+ * Waits for the mark a card gets when a link lands on it, and returns the
+ * mark's outline colour as drawn while it shows. The card also takes focus
+ * on arrival, so this is the colour a keyboard focus style would hide.
+ */
+export async function jumpMarkColour(card: Locator) {
+  let colour = "";
+  await expect
+    .poll(
+      async () => {
+        colour = await card
+          .evaluate((element) =>
+            element.getAttribute("data-jump-highlight") === "on"
+              ? getComputedStyle(element).outlineColor
+              : "",
+          )
+          .catch(() => "");
+        return colour !== "";
+      },
+      {
+        message: "the card should show the mark of the link that landed on it",
+        intervals: [50, 100, 100, 200],
+        timeout: 30_000,
+      },
+    )
+    .toBe(true);
+  return colour;
+}
+
 export function taskResult(card: Locator) {
   return card.getByTestId("expert-task-result");
 }

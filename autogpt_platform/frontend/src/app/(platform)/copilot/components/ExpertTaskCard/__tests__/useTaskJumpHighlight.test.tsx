@@ -73,6 +73,24 @@ describe("useTaskJumpHighlight", () => {
     expect(start.className).toBe("");
   });
 
+  test("the mark keeps its colour on a card that has keyboard focus", () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Jump" }));
+
+    const card = screen.getByTestId("card");
+    expect(card.classList.contains("focus-visible:outline-brand/40")).toBe(
+      true,
+    );
+
+    act(() => vi.advanceTimersByTime(JUMP_HOLD_MS));
+    expect(card.classList.contains("focus-visible:outline-brand/40")).toBe(
+      false,
+    );
+    expect(card.classList.contains("focus-visible:outline-transparent")).toBe(
+      true,
+    );
+  });
+
   test("with reduced motion it jumps without gliding or fading", () => {
     reducedMotion.value = true;
     render(<Harness />);

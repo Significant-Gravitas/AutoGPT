@@ -87,6 +87,7 @@ import {
 import {
   doneSteps,
   expectDrawnAbove,
+  jumpMarkColour,
   nextStepOffer,
   openChat,
   pointerCards,
@@ -887,6 +888,10 @@ test.describe("tasks, flag on", () => {
       );
       await page.goto(link);
       const card = taskCard(page, chat.taskID);
+      expect(
+        await jumpMarkColour(card),
+        "the card's mark shows while it has focus",
+      ).not.toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
       await expect(card).toHaveAttribute("data-status", "done", {
         timeout: KEEPER_TIMEOUT,
       });
