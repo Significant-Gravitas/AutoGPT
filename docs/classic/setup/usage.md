@@ -131,12 +131,8 @@ To exit the program, press Ctrl+C
 
 ### `serve` &ndash; Agent Protocol mode
 
-With `serve`, the application exposes an Agent Protocol compliant API at
+With `serve`, the application exposes an Agent Protocol compliant API, by default on
 `http://localhost:8000`. You can configure the port it is served on with the `AP_SERVER_PORT` environment variable.
-The server listens on all of your computer's network interfaces, not only localhost, and the API has
-no authentication, so other machines on your network can use it. Run it only on a network you trust,
-or block the port in your firewall. With Docker, publish the port on localhost only, as
-[Set up with Docker](docker.md) shows.
 
 <details>
 
