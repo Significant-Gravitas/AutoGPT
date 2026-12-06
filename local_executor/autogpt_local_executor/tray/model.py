@@ -535,20 +535,28 @@ def service_not_read(allowed: Allowed) -> str | None:
     off because a connection for this computer was set up in a terminal
     and it can't read what that was set up with (app.Tray): that they are
     off, why, and where to turn one on. Of the switches the menu can
-    change, as above."""
-    return _so_they_are_off(SERVICE_NOT_READ, allowed)
+    change, as above, and of those only what is off by now: a person may
+    have turned one on again before this is said."""
+    return _so_they_are_off(SERVICE_NOT_READ, allowed, off_by_now=True)
 
 
-def _so_they_are_off(why: str, allowed: Allowed) -> str | None:
+def _so_they_are_off(why: str, allowed: Allowed, *, off_by_now: bool = False) -> str | None:
     """`why`, that the switches the menu can change are off for it, and
-    where to turn one on. None where the menu can change neither."""
+    where to turn one on. None where the menu can change neither. With
+    `off_by_now`, only of those `allowed` has as off, and None where it
+    has none."""
     switches = [
         (name, entry)
-        for name, entry, in_menu in (
-            (what_is_on.COMPUTER_USE, COMPUTER_USE, allowed.computer_use_in_menu),
-            (what_is_on.COMMANDS, COMMANDS, allowed.commands_in_menu),
+        for name, entry, on, in_menu in (
+            (
+                what_is_on.COMPUTER_USE,
+                COMPUTER_USE,
+                allowed.computer_use,
+                allowed.computer_use_in_menu,
+            ),
+            (what_is_on.COMMANDS, COMMANDS, allowed.commands, allowed.commands_in_menu),
         )
-        if in_menu
+        if in_menu and not (off_by_now and on)
     ]
     if not switches:
         return None

@@ -25,6 +25,10 @@ trust, where it can't be, the window says to move the app, and the first
 start is had again at the next start. And beside an entry of the
 terminal's service that the app can't read: both switches are off then,
 the app says why once, and what is chosen in the menu afterwards stands.
+Where that service's own connection has the Mac (the check stands in for
+its daemon), the first window lists what that connection has, and the app
+says nothing of switches being off until its own connection is the one
+that runs.
 
 Each of those is also a picture, taken with `screencapture` into
 --pictures: nobody is at this Mac, and the pictures are what a person
@@ -140,6 +144,17 @@ FIRST_WINDOW_BESIDE = [
     f"{NOT_READ} To turn Computer use or Commands on, choose AutoGPT's icon in the menu bar.",
     FIRST_WINDOW[-1],
 ]
+# And where the terminal's service's own connection has the Mac, signed in,
+# with computer use and commands on: the window lists what that connection
+# has, says nothing of the switches (the menu can't change them there), and
+# has the one button of a Mac that is signed in.
+FIRST_WINDOW_BESIDE_A_CONNECTION = [
+    FIRST_WINDOW[0],
+    "This Mac is signed in to AutoGPT.",
+    *FIRST_WINDOW[2:6],
+    FIRST_WINDOW[-1],
+]
+SIGNED_IN_BUTTONS = ["OK"]
 # The terminal's service's entry in an account (install.macos_launchagent_path).
 SERVICE_AGENT = Path("Library", "LaunchAgents", "co.agpt.shim.plist")
 # The menu for a Mac that isn't signed in, and for one that is connected.
@@ -826,7 +841,12 @@ def buttons_of(read: list[list[str]]) -> list[str]:
 
 
 def first_window(
-    app: App, pictures: Pictures, expected: list[str], picture: str, shows: str
+    app: App,
+    pictures: Pictures,
+    expected: list[str],
+    picture: str,
+    shows: str,
+    buttons: list[str] = FIRST_BUTTONS,
 ) -> list[list[str]]:
     """A first start's window: that it comes, what it says, and its
     picture. What the window holds, as it was read."""
@@ -836,8 +856,8 @@ def first_window(
     )
     dialog = app.said().get("dialog") or {}
     expect(
-        (dialog.get("heading"), dialog.get("buttons")) == (expected[0], FIRST_BUTTONS),
-        f"{shows}: the window is headed {expected[0]!r} and has {FIRST_BUTTONS} "
+        (dialog.get("heading"), dialog.get("buttons")) == (expected[0], buttons),
+        f"{shows}: the window is headed {expected[0]!r} and has {buttons} "
         f"({dialog.get('heading')!r}, {dialog.get('buttons')!r})",
     )
     read, region = read_window(app, "window")
@@ -1256,6 +1276,132 @@ def check_a_first_start_beside_a_terminals_entry(
         (beside.home / LOGIN_AGENT).unlink(missing_ok=True)
 
 
+def check_beside_a_terminals_connection(
+    app: Path,
+    pictures: Pictures,
+    scratch: Path,
+    at_home: dict[str, str],
+    work: Path,
+    address: str,
+) -> None:
+    """A Mac where the terminal's service runs and has the connection, as
+    one is that was set up in a terminal first. The check stands in for
+    that service's daemon: it holds the lock of the app's address, as a
+    daemon does, and says what a connected daemon says.
+
+    The app's own connection ends at once there. Its first window lists
+    what the connection that has the Mac lets AutoGPT do, its menu shows
+    that connection's switches and can't change them, and it says nothing
+    of switches being off: none is. Once that connection is gone and the
+    app's own is started from the menu, the app says that both are off,
+    and why, and writes it down."""
+    # macOS has it, and the check runs there alone: the tests read this
+    # file on every OS.
+    import fcntl
+
+    beside = App(app, scratch, at_home, work, own=scratch / "own-beside-a-terminals-connection")
+    entry = a_terminals_entry(beside.home, "its daemon runs")
+    where = beside.own / "state" / address
+    # For their owner alone, as the app makes them.
+    for folder in (beside.own, where.parent, where):
+        folder.mkdir(mode=0o700)
+    settings = where / "tray.json"
+    shows = "the first start beside a connection set up in a terminal that has this Mac"
+    try:
+        with open(where / "lock", "a+b") as lock:
+            # As a daemon holds its address's lock (local_state.take_lock).
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with Connection(where, os.getpid()) as theirs:
+                started = beside.start()
+                connected = until(
+                    lambda: str(beside.said().get("tooltip", "")).startswith(
+                        "AutoGPT\nConnected since"
+                    ),
+                    120,
+                )
+                expect(
+                    connected,
+                    f"beside the terminal's connection, the app shows that connection "
+                    f"({beside.said().get('tooltip')!r})",
+                )
+                first_window(
+                    beside,
+                    pictures,
+                    FIRST_WINDOW_BESIDE_A_CONNECTION,
+                    "15-first-window-beside-a-terminals-connection",
+                    shows,
+                    SIGNED_IN_BUTTONS,
+                )
+                pressed = beside.press("OK")
+                expect(
+                    pressed.returncode == 0 and until(lambda: "dialog" not in beside.said(), 30),
+                    f"OK closes the window ({pressed.stderr.strip()!r})",
+                )
+                switches = {label: beside.row_said(label) for label in ("Computer use", "Commands")}
+                expect(
+                    switches == {"Computer use": (True, False), "Commands": (True, False)},
+                    f"the menu shows the switches as that connection has them, ticked, and "
+                    f"neither can be chosen ({switches})",
+                )
+                found = beside.find_icon()
+                if found is not None:
+                    opened = beside.open_menu()
+                    beside.read_menu("menu, beside the terminal's connection")
+                    pictures.take(
+                        "16-menu-beside-a-terminals-connection",
+                        "the menu beside a connection set up in a terminal that has this Mac "
+                        "(a stand-in for that connection)",
+                        around(found, wide=420, high=360),
+                    )
+                    beside.close_menu(opened)
+                # The menu was opened, read and closed since the window
+                # went: the app has had its ticks to say something in.
+                expect(
+                    beside.window() == [] and not settings.exists() and started.poll() is None,
+                    f"while that connection has the Mac, the app says nothing of switches being "
+                    f"off and writes nothing down ({beside.window()}, {settings.name} there: "
+                    f"{settings.exists()})",
+                )
+                # That connection's last word, and its lock let go.
+                theirs.say(phase="stopped", why="stopped")
+        expect(
+            until(lambda: "Connect" in beside.menu_said(), 60),
+            f"once that connection is gone, the menu offers Connect ({beside.menu_said()})",
+        )
+        began = time.time()
+        found = beside.find_icon()
+        if found is not None:
+            chosen = beside.choose_in_the_menu("Connect", beside.open_menu())
+            expect(chosen.returncode == 0, f"Connect is chosen ({chosen.stderr.strip()!r})")
+            read_alert(
+                beside,
+                pictures,
+                NOT_READ_SAID,
+                "17-terminal-settings-not-read-once-the-app-connects",
+                "once the app's own connection is the one that runs, beside a terminal's setup "
+                "it can't read",
+            )
+            pressed = beside.press("OK")
+            expect(
+                pressed.returncode == 0 and until(lambda: beside.window() == [], 30),
+                f"OK closes it ({pressed.stderr.strip()!r})",
+            )
+            ran_with = beside.connection_ran_with(since=began)
+            kept = read_json(settings) if settings.exists() else {}
+            expect(
+                ran_with == (False, False)
+                and (kept.get("computer_use"), kept.get("commands")) == (False, False)
+                and bool(kept.get("service_not_read")),
+                f"the app's own connection was started without computer use and without "
+                f"commands, and both are written down as off ({ran_with}, {kept})",
+            )
+        quits(beside, "the app")
+    finally:
+        beside.end()
+        entry.unlink(missing_ok=True)
+        (beside.home / LOGIN_AGENT).unlink(missing_ok=True)
+
+
 def check_outside_the_applications_folders(
     app: Path, pictures: Pictures, scratch: Path, at_home: dict[str, str], work: Path
 ) -> None:
@@ -1366,16 +1512,21 @@ class Connection:
         self.more: dict[str, Any] = {}
         self._closed = threading.Event()
         self._thread = threading.Thread(target=self._keep, name="stand-in-state", daemon=True)
+        # One write at a time: the check says something new while the
+        # thread writes what was said before, and each puts its file in
+        # the other's place.
+        self._writing = threading.Lock()
 
     def say(self, **more: Any) -> None:
         self.more = more
         self._write()
 
     def _write(self) -> None:
-        held = json.dumps(connection(self.pid, time.time(), **self.more)).encode("utf-8")
-        temp = self.where / "status.json.check"
-        temp.write_bytes(held)
-        os.replace(temp, self.where / "status.json")
+        with self._writing:
+            held = json.dumps(connection(self.pid, time.time(), **self.more)).encode("utf-8")
+            temp = self.where / "status.json.check"
+            temp.write_bytes(held)
+            os.replace(temp, self.where / "status.json")
 
     def _keep(self) -> None:
         while not self._closed.wait(2):
@@ -1596,6 +1747,14 @@ def main() -> None:
             check_beside_a_terminals_entry(opened, pictures)
             check_what_the_app_says(opened, pictures)
             check_a_first_start_beside_a_terminals_entry(kept, pictures, scratch, at_home, work)
+            # The app's address has one folder for its state, named after
+            # the address: another account's is named the same.
+            addresses = [path.name for path in (opened.own / "state").iterdir() if path.is_dir()]
+            expect(len(addresses) == 1, f"the app keeps one address's state ({addresses})")
+            if len(addresses) == 1:
+                check_beside_a_terminals_connection(
+                    kept, pictures, scratch, at_home, work, addresses[0]
+                )
             check_outside_the_applications_folders(app, pictures, scratch, at_home, work)
             check_moved_aside(app, pictures, scratch, at_home, work)
         finally:

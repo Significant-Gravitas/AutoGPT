@@ -315,9 +315,12 @@ What it is today:
   says to move it to the Applications folder and open it from there.
 - **Beside the command's service** (`autogpt-shim install`, or the setup
   card's command), the app can't yet read what that service was set up
-  with. So it turns Computer use and Commands off, says so once, and
-  leaves the service as it is. Turn either on in the app's menu, or remove
-  the service first with `autogpt-shim uninstall`.
+  with. So it turns Computer use and Commands off for its own connection
+  and leaves the service as it is. While the service's connection has the
+  Mac, the app shows that connection and its menu can't change it. Once
+  the app's own connection is the one that runs, it says once that both
+  are off: turn either on in the app's menu. Or remove the service first
+  with `autogpt-shim uninstall`.
 - It is **not signed** with an Apple Developer ID. A copy downloaded with
   a browser is refused by macOS until it is allowed under System Settings,
   Privacy & Security. Each new build is a new program to macOS, which

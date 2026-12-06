@@ -48,6 +48,7 @@ from autogpt_local_executor.tray.model import (
 )
 from tests.test_tray_app import (
     ARGUMENTS,
+    _daemon_says,
     _Desk,
     _first_start,
     _no_sign_in,
@@ -1164,12 +1165,18 @@ def test_on_a_mac_a_start_is_the_first_until_its_window_was_answered(
     program.shell.held.clear()
 
     assert app.main(ARGUMENTS) == 0
+    # The window comes in a thread of its own, which the app's end does
+    # not wait for: it is up by the time it is let go.
+    _until(lambda: len(program.shell.dialogs) == 1, "the window came")
     program.shell.held.set()
     _until(lambda: program.tray._dialogs_up == 0, "the window went with the app")
     assert not (program.own / hooks.STARTED).exists()
 
     def until_answered(tick: Callable[[], None], _chosen: Callable[[Action], None]) -> None:
         tick()
+        # First that it came, then that it went: no window is up before
+        # the start has shown one, either.
+        _until(lambda: len(program.shell.dialogs) == 2, "the window came again")
         _until(lambda: program.tray._dialogs_up == 0, "the window was answered")
 
     monkeypatch.setattr(program.shell, "run", until_answered)
@@ -1230,6 +1237,41 @@ def _a_service_that_cant_be_read(desk: _Desk, entry: str | None = "a" * 64) -> N
     desk.service_entry = entry
 
 
+def _its_daemon_says(desk: _Desk) -> None:
+    """The daemon the program keeps says that it runs, and the program
+    takes a look, as it does every second."""
+    _daemon_says(desk)
+    desk.tray.tick()
+
+
+def _told(desk: _Desk, *said: str) -> None:
+    """Wait until the program has said `said` and nothing else, each in a
+    dialog of its own."""
+    expected = [("AutoGPT", text) for text in said]
+    _until(lambda: desk.shell.told == expected, f"the program said {said}")
+
+
+def _nothing_written(desk: _Desk) -> bool:
+    return not (desk.where / "tray.json").exists()
+
+
+def _the_terminals_connection(desk: _Desk, **runs_with: bool) -> local_state.DaemonState:
+    """The daemon the terminal's service started has this Mac's
+    connection, and says so: this process stands in for it."""
+    theirs = local_state.DaemonState(desk.where, **runs_with)
+    theirs.set(local_state.CONNECTED, signed_in=True)
+    theirs._put(theirs._payload())
+    return theirs
+
+
+def _switched(desk: _Desk, switch: Action) -> Any:
+    """Choose a switch in the menu, to where the daemon that runs was
+    started again with it: that daemon."""
+    before = len(desk.programs.daemons)
+    desk.choose(switch)
+    return desk.programs.daemon(before + 1)
+
+
 def _started_again(desk: _Desk) -> Any:
     """The program, quit and started afresh, to where its daemon runs: the
     daemon it started."""
@@ -1256,20 +1298,32 @@ def _switches(desk: _Desk) -> dict[str, tuple[bool | None, bool]]:
     }
 
 
+WITHOUT_BOTH = ["start", "--disable-computer-use", "--disable-shell"]
+ONLY_COMPUTER_USE_IS_OFF = (
+    "AutoGPT couldn't read the settings it was set up with in a terminal, so computer use is "
+    "off. To turn computer use on, choose its icon, then Computer use."
+)
+
+
 def test_the_sentence_for_a_connection_that_cant_be_read_says_what_is_off_and_why() -> None:
     assert model.service_not_read(BOTH_OFF) == NOT_READ
     # Of the switches the menu can change, as for saved settings.
-    assert model.service_not_read(Allowed(commands=False, commands_in_menu=False)) == (
-        "AutoGPT couldn't read the settings it was set up with in a terminal, so computer "
-        "use is off. To turn computer use on, choose its icon, then Computer use."
+    fixed_off = Allowed(computer_use=False, commands=False, commands_in_menu=False)
+    assert model.service_not_read(fixed_off) == ONLY_COMPUTER_USE_IS_OFF
+    fixed = Allowed(
+        computer_use=False, commands=False, computer_use_in_menu=False, commands_in_menu=False
     )
-    fixed = Allowed(computer_use_in_menu=False, commands_in_menu=False)
     assert model.service_not_read(fixed) is None
-    # The sentence for saved settings is what it was.
-    assert model.settings_not_read(BOTH_OFF) == (
-        "AutoGPT couldn't read its saved settings, so computer use and commands are off. To "
-        "turn computer use or commands on, choose its icon, then Computer use or Commands."
-    )
+    # And of those, only of what is off by the time it is said.
+    assert model.service_not_read(Allowed(computer_use=False)) == ONLY_COMPUTER_USE_IS_OFF
+    assert model.service_not_read(Allowed()) is None
+    # The sentence for saved settings is what it was, whatever is on: both
+    # are off wherever it is said.
+    for allowed in (BOTH_OFF, Allowed()):
+        assert model.settings_not_read(allowed) == (
+            "AutoGPT couldn't read its saved settings, so computer use and commands are off. "
+            "To turn computer use or commands on, choose its icon, then Computer use or Commands."
+        )
 
 
 def test_beside_a_service_that_cant_be_read_both_switches_are_off_and_the_person_is_told(
@@ -1283,19 +1337,180 @@ def test_beside_a_service_that_cant_be_read_both_switches_are_off_and_the_person
 
     daemon = desk.begin()
 
-    assert daemon.command == [
-        *packaged.shim_command(),
-        *ARGUMENTS,
-        "start",
-        "--disable-computer-use",
-        "--disable-shell",
-    ]
-    assert desk.shell.told == [("AutoGPT", NOT_READ)]
-    assert _kept(desk) == {"computer_use": False, "commands": False, "service_not_read": "a" * 64}
+    assert daemon.command == [*packaged.shim_command(), *ARGUMENTS, *WITHOUT_BOTH]
     # Each is unticked, and the person's to turn on.
     assert _switches(desk) == {"Computer use": (False, True), "Commands": (False, True)}
+    # Said, and written down, once the app's own daemon has said
+    # something of itself: its connection is then the one this Mac has.
+    assert desk.shell.told == [] and _nothing_written(desk)
+    _its_daemon_says(desk)
+    _told(desk, NOT_READ)
+    assert _kept(desk) == {"computer_use": False, "commands": False, "service_not_read": "a" * 64}
+    # Once.
+    for _second in range(3):
+        desk.tray.tick()
+    assert desk.shell.told == [("AutoGPT", NOT_READ)]
     # The entry stays: it is not known to be this address's to replace.
     assert desk.services_removed == 0
+
+
+def test_a_daemon_that_stopped_for_having_no_sign_in_has_said_something_too(desk: _Desk) -> None:
+    """A Mac that is not signed in: the app's daemon ends at once, and its
+    last word is its own all the same."""
+    _a_service_that_cant_be_read(desk)
+    daemon = desk.begin()
+    last = local_state.DaemonState(desk.where)
+    last._pid = daemon.pid
+    last.close("signed_out")
+    daemon.exit(77)
+    _until(lambda: not desk.tray.keeper.keeping, "the daemon is no longer kept")
+
+    desk.tray.tick()
+
+    _told(desk, NOT_READ)
+    assert _kept(desk)["service_not_read"] == "a" * 64
+
+
+def test_while_the_terminals_connection_has_the_mac_nothing_is_said_of_switches_being_off(
+    desk: _Desk,
+) -> None:
+    """The service's own daemon runs and has the connection, as on a Mac
+    that was set up in a terminal first. The app's daemon ends at once
+    there, what runs is as the terminal set it up, and the menu shows
+    that, with entries that can't be chosen. "Computer use and commands
+    are off" would be untrue, and "choose Computer use" could not be done.
+    It is said once the app's own connection is the one the Mac has."""
+    _a_service_that_cant_be_read(desk)
+    theirs = _the_terminals_connection(desk)
+
+    own = desk.begin()
+
+    # Off in this run, whichever daemon comes to have the connection.
+    assert own.command[-3:] == WITHOUT_BOTH
+    own.exit(78)
+    _until(lambda: not desk.tray.keeper.keeping, "the app's own daemon found the other there")
+    for _second in range(3):
+        desk.tray.tick()
+    assert desk.shell.told == [] and _nothing_written(desk)
+    assert _switches(desk) == {"Computer use": (True, False), "Commands": (True, False)}
+
+    # That connection ends, and the person connects from the app's menu.
+    theirs.close("stopped")
+    desk.choose(Action.CONNECT)
+    mine = desk.programs.daemon(2)
+    assert mine.command[-3:] == WITHOUT_BOTH
+    desk.tray.tick()
+    # The last word there is the other daemon's, not yet this one's.
+    assert desk.shell.told == [] and _nothing_written(desk)
+    _its_daemon_says(desk)
+    _told(desk, NOT_READ)
+    assert _kept(desk) == {"computer_use": False, "commands": False, "service_not_read": "a" * 64}
+    assert _switches(desk) == {"Computer use": (False, True), "Commands": (False, True)}
+
+
+def test_the_first_window_beside_the_terminals_connection_lists_what_that_connection_has(
+    desk: _Desk,
+) -> None:
+    """What this Mac lets AutoGPT do is what the connection that has it
+    was started with. The app's own switches, off for this run and not
+    yet said to be, are no part of it."""
+    desk.shell.manner = Manner.MAC  # type: ignore[misc]
+    _a_service_that_cant_be_read(desk)
+    desk.tray.end()
+    desk.tray = desk.again(first_start=True)
+    theirs = _the_terminals_connection(desk)
+
+    desk.tray.begin()
+    own = desk.programs.daemon(1)
+    own.exit(78)
+    _until(lambda: desk.shell.dialogs, "the first start's window is up")
+    desk.settled()
+
+    (asked,) = desk.shell.dialogs
+    assert asked == welcome(
+        signed_in=True,
+        starts_at_login=True,
+        allowed=Allowed(computer_use_in_menu=False, commands_in_menu=False),
+        manner=Manner.MAC,
+    )
+    assert asked.window is not None
+    assert asked.window.does == (
+        model.MAC_SEES_AND_CONTROLS,
+        model.MAC_WORKS_WITH_FILES,
+        model.MAC_RUNS_COMMANDS,
+    )
+    assert asked.window.notes == (model.MAC_WELCOME_AT_LOGIN,)
+    _until(lambda: desk.tray._dialogs_up == 0, "the window was answered")
+    for _second in range(3):
+        desk.tray.tick()
+    assert desk.shell.told == [] and _nothing_written(desk)
+
+    # At a later start the app's own connection has the Mac, and says it.
+    theirs.close("stopped")
+    daemon = _started_again(desk)
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    _its_daemon_says(desk)
+    _told(desk, NOT_READ)
+
+
+def test_a_connection_that_runs_without_one_is_listed_without_it(desk: _Desk) -> None:
+    desk.shell.manner = Manner.MAC  # type: ignore[misc]
+    _a_service_that_cant_be_read(desk)
+    desk.tray.end()
+    desk.tray = desk.again(first_start=True)
+    _the_terminals_connection(desk, commands=False)
+
+    desk.tray.begin()
+    desk.programs.daemon(1).exit(78)
+    _until(lambda: desk.shell.dialogs, "the first start's window is up")
+
+    (asked,) = desk.shell.dialogs
+    assert asked.window is not None
+    assert asked.window.does == (model.MAC_SEES_AND_CONTROLS, model.MAC_WORKS_WITH_FILES)
+    assert asked.window.notes == ("Commands are off.", model.MAC_WELCOME_AT_LOGIN)
+
+
+def test_it_is_not_said_over_a_dialog_that_is_up(desk: _Desk) -> None:
+    _a_service_that_cant_be_read(desk)
+    desk.begin()
+    desk.shell.cant_at_login = "Move it."
+    desk.shell.plain_held.clear()
+    desk.tray.choose(Action.START_AT_LOGIN)
+    _until(lambda: desk.shell.told == [("AutoGPT", "Move it.")], "a dialog is up")
+
+    _its_daemon_says(desk)
+
+    assert desk.shell.told == [("AutoGPT", "Move it.")] and _nothing_written(desk)
+    desk.shell.plain_held.set()
+    _until(lambda: desk.tray._dialogs_up == 0, "the dialog was closed")
+    desk.tray.tick()
+    _told(desk, "Move it.", NOT_READ)
+
+
+def test_a_switch_turned_on_again_before_it_is_said_is_not_said_to_be_off(desk: _Desk) -> None:
+    _a_service_that_cant_be_read(desk)
+    desk.begin()
+
+    _switched(desk, Action.COMMANDS)
+    _its_daemon_says(desk)
+
+    _told(desk, ONLY_COMPUTER_USE_IS_OFF)
+    assert _kept(desk) == {"computer_use": False, "commands": True, "service_not_read": "a" * 64}
+
+
+def test_with_both_turned_on_again_before_it_is_said_nothing_is_said(desk: _Desk) -> None:
+    _a_service_that_cant_be_read(desk)
+    desk.begin()
+
+    _switched(desk, Action.COMMANDS)
+    _switched(desk, Action.COMPUTER_USE)
+    _its_daemon_says(desk)
+
+    # The entry is one that was met: what was chosen stands.
+    assert _kept(desk) == {"computer_use": True, "commands": True, "service_not_read": "a" * 64}
+    daemon = _started_again(desk)
+    _its_daemon_says(desk)
+    assert daemon.command[-1] == "start" and desk.shell.told == []
 
 
 def test_what_a_person_then_chose_in_the_menu_stands_at_the_next_start(desk: _Desk) -> None:
@@ -1303,9 +1518,12 @@ def test_what_a_person_then_chose_in_the_menu_stands_at_the_next_start(desk: _De
     keep a switch on while the terminal's service is there."""
     _a_service_that_cant_be_read(desk)
     desk.begin()
+    _its_daemon_says(desk)
+    _told(desk, NOT_READ)
 
-    desk.choose(Action.COMMANDS)
+    _switched(desk, Action.COMMANDS)
     daemon = _started_again(desk)
+    _its_daemon_says(desk)
 
     assert daemon.command[-2:] == ["start", "--disable-computer-use"]
     assert desk.shell.told == []
@@ -1319,15 +1537,18 @@ def test_an_entry_that_was_written_again_is_held_for_again(desk: _Desk) -> None:
     says nothing of it."""
     _a_service_that_cant_be_read(desk)
     desk.begin()
-    desk.choose(Action.COMMANDS)
-    desk.choose(Action.COMPUTER_USE)
+    _its_daemon_says(desk)
+    _told(desk, NOT_READ)
+    _switched(desk, Action.COMMANDS)
+    _switched(desk, Action.COMPUTER_USE)
     assert _kept(desk)["commands"] is True and _kept(desk)["computer_use"] is True
 
     desk.service_entry = "b" * 64
     daemon = _started_again(desk)
+    _its_daemon_says(desk)
 
-    assert daemon.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
-    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    _told(desk, NOT_READ)
     assert _kept(desk)["service_not_read"] == "b" * 64
 
 
@@ -1335,19 +1556,35 @@ def test_an_entry_that_cant_be_opened_is_held_for_at_every_start(desk: _Desk) ->
     """It has no name to know it by, so it is never one met before."""
     _a_service_that_cant_be_read(desk, entry="")
     desk.begin()
+    _its_daemon_says(desk)
+    _told(desk, NOT_READ)
     assert "service_not_read" not in _kept(desk)
 
-    desk.choose(Action.COMMANDS)
+    _switched(desk, Action.COMMANDS)
     daemon = _started_again(desk)
+    _its_daemon_says(desk)
 
-    assert daemon.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
-    assert desk.shell.told == [
-        (
-            "AutoGPT",
-            # Computer use was off already: said of both all the same.
-            NOT_READ,
-        )
-    ]
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    # Computer use was off already: said of both all the same.
+    _told(desk, NOT_READ)
+
+
+def test_a_look_for_the_entry_that_failed_is_an_entry_with_no_name(desk: _Desk) -> None:
+    """Whether one is there can't be told, which is not "none is"."""
+    _a_service_that_cant_be_read(desk)
+
+    def cant_look() -> str | None:
+        raise PermissionError(13, "Permission denied")
+
+    desk.tray.end()
+    desk.tray = desk.again(service_seen=cant_look)
+
+    daemon = desk.begin()
+    _its_daemon_says(desk)
+
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    _told(desk, NOT_READ)
+    assert "service_not_read" not in _kept(desk)
 
 
 def test_a_command_that_cant_be_read_with_no_entry_to_be_seen_holds_nothing(desk: _Desk) -> None:
@@ -1356,9 +1593,10 @@ def test_a_command_that_cant_be_read_with_no_entry_to_be_seen_holds_nothing(desk
     _a_service_that_cant_be_read(desk, entry=None)
 
     daemon = desk.begin()
+    _its_daemon_says(desk)
 
     assert daemon.command[-1] == "start"
-    assert desk.shell.told == [] and not (desk.where / "tray.json").exists()
+    assert desk.shell.told == [] and _nothing_written(desk)
 
 
 @pytest.mark.parametrize(("entry", "held"), [("c" * 64, True), (None, False)])
@@ -1369,9 +1607,11 @@ def test_an_entry_whose_command_cant_be_worked_out_is_one_that_cant_be_read(
     desk.service_entry = entry
 
     daemon = desk.begin()
+    _its_daemon_says(desk)
 
     assert (daemon.command[-1] == "--disable-shell") is held
-    assert bool(desk.shell.told) is held and desk.services_removed == 0
+    _told(desk, *([NOT_READ] if held else []))
+    assert desk.services_removed == 0
 
 
 def test_no_entry_and_an_entry_that_is_read_hold_nothing_for_this(desk: _Desk) -> None:
@@ -1381,6 +1621,7 @@ def test_no_entry_and_an_entry_that_is_read_hold_nothing_for_this(desk: _Desk) -
     desk.service_entry = "d" * 64
 
     daemon = desk.begin()
+    _its_daemon_says(desk)
 
     assert daemon.command[-1] == "start" and desk.shell.told == []
 
@@ -1388,9 +1629,10 @@ def test_no_entry_and_an_entry_that_is_read_hold_nothing_for_this(desk: _Desk) -
     assert app.read_command(desk.service_starts_with) is not None
     looked = desk.services_removed
     daemon = _started_again(desk)
+    _its_daemon_says(desk)
 
     assert daemon.command[-1] == "start" and desk.shell.told == []
-    assert not (desk.where / "tray.json").exists() and desk.services_removed == looked
+    assert _nothing_written(desk) and desk.services_removed == looked
 
 
 def test_the_first_start_says_in_its_window_why_both_are_off(desk: _Desk) -> None:
@@ -1416,12 +1658,12 @@ def test_the_first_start_says_in_its_window_why_both_are_off(desk: _Desk) -> Non
         "use and commands are off. To turn Computer use or Commands on, choose AutoGPT's "
         "icon in the menu bar."
     )
+    assert desk.programs.daemon(1).command[-3:] == WITHOUT_BOTH
+    # Written down as the window says it, and said in no dialog after it.
+    assert _kept(desk) == {"computer_use": False, "commands": False, "service_not_read": "a" * 64}
+    _until(lambda: desk.tray._dialogs_up == 0, "the window was answered")
+    _its_daemon_says(desk)
     assert desk.shell.told == []
-    assert desk.programs.daemon(1).command[-3:] == [
-        "start",
-        "--disable-computer-use",
-        "--disable-shell",
-    ]
 
 
 def test_switches_a_person_had_turned_off_are_not_said_to_be_off_for_the_service(
@@ -1434,6 +1676,7 @@ def test_switches_a_person_had_turned_off_are_not_said_to_be_off_for_the_service
     _a_service_that_cant_be_read(desk)
 
     desk.begin()
+    _its_daemon_says(desk)
 
     assert desk.shell.told == []
     # The entry is one that was met, all the same.
@@ -1452,8 +1695,9 @@ def test_saved_settings_that_cant_be_read_are_not_written_over_for_the_service(
     _a_service_that_cant_be_read(desk)
 
     daemon = desk.begin()
+    _its_daemon_says(desk)
 
-    assert daemon.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
+    assert daemon.command[-3:] == WITHOUT_BOTH
     assert desk.shell.told == [("AutoGPT", model.settings_not_read(BOTH_OFF))]
     assert (desk.where / "tray.json").read_bytes() == b"not what the program wrote"
 
@@ -1462,9 +1706,11 @@ def test_an_entry_met_when_start_at_login_is_chosen_stops_the_connection_that_ru
     desk: _Desk,
 ) -> None:
     """With a daemon of the app's own running already: it is started
-    again without the two, and the person is told."""
+    again without the two, and the person is told once that one says it
+    runs."""
     first = desk.begin()
     assert first.command[-1] == "start"
+    _its_daemon_says(desk)
     _a_service_that_cant_be_read(desk)
     looked = desk.services_removed
 
@@ -1472,8 +1718,12 @@ def test_an_entry_met_when_start_at_login_is_chosen_stops_the_connection_that_ru
 
     second = desk.programs.daemon(2)
     assert first.returncode is not None
-    assert second.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
-    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+    assert second.command[-3:] == WITHOUT_BOTH
+    # What is there to read is the first daemon's word, which ran with both.
+    desk.tray.tick()
+    assert desk.shell.told == [] and _nothing_written(desk)
+    _its_daemon_says(desk)
+    _told(desk, NOT_READ)
     # The entry stays, and the app starts at login beside it.
     assert desk.shell.at_login is True and desk.services_removed == looked
 
@@ -1492,14 +1742,16 @@ def test_switches_that_could_not_be_written_down_are_off_and_held_for_again(
     monkeypatch.setattr(local_state, "write_file", not_the_settings)
 
     daemon = desk.begin()
+    _its_daemon_says(desk)
 
-    assert daemon.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
-    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    _told(desk, NOT_READ)
     monkeypatch.setattr(local_state, "write_file", real)
     desk.tray._unsaved = False
     again = _started_again(desk)
-    assert again.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
-    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+    _its_daemon_says(desk)
+    assert again.command[-3:] == WITHOUT_BOTH
+    _told(desk, NOT_READ)
 
 
 def test_an_entry_has_a_name_that_changes_with_what_it_holds(tmp_path: Path) -> None:
@@ -1552,9 +1804,10 @@ def test_a_macs_own_entry_that_cant_be_read_is_held_for(desk: _Desk, tmp_path: P
     )
 
     daemon = desk.begin()
+    _its_daemon_says(desk)
 
-    assert daemon.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
-    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+    assert daemon.command[-3:] == WITHOUT_BOTH
+    _told(desk, NOT_READ)
     assert entry.read_bytes() == b"not a property list"
 
 
@@ -1949,6 +2202,41 @@ def test_the_check_expects_the_first_window_the_app_shows(scripts: dict[str, Mod
         starts_at_login=True, allowed=BOTH_OFF, service_not_read=True
     )
     assert check.NOT_READ_SAID == model.service_not_read(BOTH_OFF)
+    # Beside the terminal's own connection, which is signed in and has
+    # both on: what it has, and nothing of switches the menu can't change.
+    beside = welcome(
+        signed_in=True,
+        starts_at_login=True,
+        allowed=Allowed(computer_use_in_menu=False, commands_in_menu=False),
+        manner=Manner.MAC,
+    )
+    assert check.FIRST_WINDOW_BESIDE_A_CONNECTION == [
+        text for _kind, text in macos.window_parts(beside)
+    ]
+    assert check.SIGNED_IN_BUTTONS == list(beside.buttons)
+
+
+@not_on_windows
+def test_the_checks_stand_in_for_the_terminals_daemon_holds_the_lock_a_daemon_takes(
+    tmp_path: Path,
+) -> None:
+    """The check stands in for a daemon that has the connection: the app's
+    own daemon must find the address's lock held, as it would."""
+    import fcntl
+
+    source = (ROOT / "scripts" / "check_macos_app.py").read_text(encoding="utf-8")
+    assert 'with open(where / "lock", "a+b") as lock:' in source
+    assert "fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)" in source
+    where = tmp_path / "state" / "an-address"
+    where.mkdir(parents=True)
+
+    with open(where / "lock", "a+b") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert local_state.take_lock(where / "lock") == (None, False)
+
+    held, free = local_state.take_lock(where / "lock")
+    assert held is not None and free
+    held.close()
 
 
 def test_the_check_puts_its_stand_ins_where_the_app_looks(
@@ -1981,6 +2269,7 @@ def test_the_check_puts_its_stand_ins_where_the_app_looks(
     assert app.SERVICE_SEEN == "service_not_read"
     source = (ROOT / "scripts" / "check_macos_app.py").read_text(encoding="utf-8")
     assert f'settings[0].get("{app.SERVICE_SEEN}")' in source
+    assert f'kept.get("{app.SERVICE_SEEN}")' in source
     assert f'"tray" / "{hooks.STARTED}"' in source
 
 

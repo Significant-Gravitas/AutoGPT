@@ -359,16 +359,25 @@ nothing back. Only choosing the entry in the menu turns it on again.
   is every such entry, since nothing reads a LaunchAgent's command yet;
   later it is one that `autogpt-shim install` did not write. Such an entry
   may have been set up without commands or without computer use, so the
-  app turns both off, starts its own connection without them, writes that
-  down in `tray.json` with a name for what the entry holds, and says so
-  once, in its first window or in a dialog. The entry is left as it is: it
-  is not known to be for the app's address. What a person then chooses in
-  the menu stands for as long as the entry holds the same. An entry that
-  is written again has another name, and both are off for it again. One
-  that can't be opened has no name to know it by, and both are off for it
-  at every start. The app starts no second connection beside one the
-  service holds: an address has one connection, by the lock in its state
-  folder, and the app's own daemon ends at once where the service's has it.
+  app turns both off and starts its own connection without them, at every
+  start, until it has said so. It says so once, in its first window or in
+  a dialog, and writes it down then, in `tray.json`, with a name for what
+  the entry holds. The entry is left as it is: it is not known to be for
+  the app's address. What a person then chooses in the menu stands for as
+  long as the entry holds the same. An entry that is written again has
+  another name, and both are off for it again. One that can't be opened
+  has no name to know it by, and both are off for it at every start.
+
+  The app starts no second connection beside one the service holds: an
+  address has one connection, by the lock in its state folder, and the
+  app's own daemon ends at once where the service's has it. While that is
+  so, what runs is what the terminal set up: the menu shows that
+  connection's switches and can't change them, the first window lists
+  what that connection has, and the app says nothing of switches being
+  off, since none is that a person could turn on. It says it once its own
+  daemon has said something of itself, which is when its own connection
+  is the one this Mac has (the service was stopped, or the app's daemon
+  was first at a login).
 - **macOS.** A permission check that finds Accessibility or Screen
   Recording gone takes back the yes an earlier check gave, so computer use
   stops being offered.
@@ -437,8 +446,9 @@ trust is little, and is said here so that it is not looked for:
   read what a LaunchAgent that `autogpt-shim install` wrote starts, so it
   can't tell whether that service was set up without commands or computer
   use, nor which AutoGPT it is for. Where such an entry is in the
-  account's `LaunchAgents`, the app turns both off, says so, and leaves
-  the entry in place
+  account's `LaunchAgents`, the app turns both off for its own
+  connection, says so once that connection is the one the Mac has, and
+  leaves the entry in place
   ([What keeps an off](#what-keeps-an-off-and-where-one-can-still-be-lost)).
   That is true of every Mac that has the terminal's service, also one set
   up with both on and one whose service is for another AutoGPT: a person
