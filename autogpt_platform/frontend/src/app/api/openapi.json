@@ -31800,6 +31800,11 @@
               { "$ref": "#/components/schemas/ConfirmedProfile" },
               { "type": "null" }
             ]
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed",
+            "default": false
           }
         },
         "type": "object",
@@ -44108,6 +44113,11 @@
               { "$ref": "#/components/schemas/ConfirmedProfile" },
               { "type": "null" }
             ]
+          },
+          "confirmed": {
+            "type": "boolean",
+            "title": "Confirmed",
+            "default": false
           }
         },
         "type": "object",

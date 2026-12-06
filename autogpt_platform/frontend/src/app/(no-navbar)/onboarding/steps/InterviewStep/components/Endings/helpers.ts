@@ -140,6 +140,23 @@ export interface ProfileEdits {
   profile: ConfirmedProfile;
 }
 
+// The way on from the profile: "That's me" confirms it, with or without
+// edits; going on from a profile that can be put right no more does not.
+export type ProfileConfirm = (
+  edits: ProfileEdits | null,
+  isConfirmed: boolean,
+) => void;
+
+// What a finish sends: the profile's edits, and that the person confirmed
+// it; nothing for every other way on.
+export function finishBodyOf(edits: ProfileEdits | null, isConfirmed: boolean) {
+  if (!edits && !isConfirmed) return undefined;
+  return {
+    ...(edits && { corrections: edits.corrections, profile: edits.profile }),
+    ...(isConfirmed && { confirmed: true }),
+  };
+}
+
 // The profile's five slots as the person last confirmed them, or as Otto
 // heard them while they have confirmed none.
 export function confirmedSlotsOf(

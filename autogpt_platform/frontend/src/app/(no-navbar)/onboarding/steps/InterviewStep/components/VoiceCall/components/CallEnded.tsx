@@ -8,7 +8,7 @@ import {
   type EndingData,
   InterviewEnding,
 } from "../../Endings/InterviewEnding";
-import type { ProfileEdits } from "../../Endings/helpers";
+import type { ProfileConfirm } from "../../Endings/helpers";
 import { savedBeforeCopy } from "../earlierTake";
 import { type CallEnding, endedCopy } from "../helpers";
 import { CallInsufficient } from "./CallInsufficient";
@@ -27,7 +27,7 @@ interface Props {
   // The step opened on a call already over that can be put right no more:
   // the ending asks nothing again.
   isSettled: boolean;
-  onConfirm: (edits: ProfileEdits | null) => void;
+  onConfirm: ProfileConfirm;
   // The ending's edits could not be saved: the way on without them.
   onLeaveWithoutChanges?: () => void;
   onMeetTeam: () => void;

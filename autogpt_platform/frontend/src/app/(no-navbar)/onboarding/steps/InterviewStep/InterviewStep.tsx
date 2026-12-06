@@ -155,7 +155,9 @@ export function InterviewStep() {
                         confirmed={panel.confirmed}
                         readAt={panel.readAt}
                         isLeaving={interview.isLeaving}
-                        onConfirm={(edits) => void interview.finish(edits)}
+                        onConfirm={(edits, isConfirmed) =>
+                          void interview.finish(edits, { isConfirmed })
+                        }
                         footer={
                           <PanelFailure
                             failure={interview.finishFailure}

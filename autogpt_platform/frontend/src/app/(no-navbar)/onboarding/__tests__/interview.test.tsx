@@ -767,6 +767,8 @@ describe("onboarding interview", () => {
 
     await expectPlanStep();
     expect(finishCalls).toBe(1);
+    // Nothing says the profile was confirmed: only "That's me" does.
+    expect(finishBodies).toEqual([""]);
     expect(sessionStorage.getItem(INTRO_PATH_KEY)).toBe("A");
   });
 
@@ -1266,7 +1268,7 @@ describe("onboarding interview: the ending screens", () => {
     ).toBe(true);
     await userEvent.setup().click(confirm);
     await expectPlanStep();
-    expect(finishBodies).toEqual([""]);
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
   });
 
   const CARD_DETAILS: InterviewDetails = {
@@ -1326,8 +1328,8 @@ describe("onboarding interview: the ending screens", () => {
       tools: "",
     };
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
-      { corrections, profile },
-      { corrections, profile },
+      { corrections, profile, confirmed: true },
+      { corrections, profile, confirmed: true },
     ]);
   });
 
@@ -1341,7 +1343,7 @@ describe("onboarding interview: the ending screens", () => {
       .click(await screen.findByRole("button", { name: "That's me" }));
 
     await expectPlanStep();
-    expect(finishBodies).toEqual([""]);
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
   });
 
   it("shows who the work is for apart from who they work with, in five fixed slots", async () => {
@@ -1433,6 +1435,7 @@ describe("onboarding interview: the ending screens", () => {
     await expectPlanStep();
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
       {
+        confirmed: true,
         corrections:
           "Not right: Your customers: local homeowners\nAlso: Your customers: garden centres",
         profile: {
@@ -2242,6 +2245,7 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
     await expectPlanStep();
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
       {
+        confirmed: true,
         corrections: "Also: Your tools: QuickBooks",
         profile: {
           work: "Juniper Print Shop",
@@ -2321,7 +2325,7 @@ describe("onboarding interview: the panel beside the chat on a wide screen", () 
     expect(screen.getByText("Juniper Print Shop")).toBeDefined();
     await user.click(screen.getByRole("button", { name: "That's me" }));
     await expectPlanStep();
-    expect(finishBodies).toEqual([""]);
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
   });
 
   it("shows a failed finish and the way on without the edits by the panel's button", async () => {
@@ -2611,6 +2615,7 @@ describe("onboarding interview: the ending on a phone", () => {
       await expectPlanStep();
       expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
         {
+          confirmed: true,
           corrections:
             "Not right: Who you work with: two partners\nAlso: Who you work with: just me\nAlso: Your tools: QuickBooks",
           profile: {
@@ -3123,7 +3128,7 @@ describe("onboarding interview: back to a profile already confirmed", () => {
       .click(await screen.findByRole("button", { name: "That's me" }));
 
     await expectPlanStep();
-    expect(finishBodies).toEqual([""]);
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
   });
 
   it("sends a second edit as the whole difference from what Otto heard, with the rows", async () => {
@@ -3143,6 +3148,7 @@ describe("onboarding interview: back to a profile already confirmed", () => {
     await expectPlanStep();
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
       {
+        confirmed: true,
         corrections:
           "Not right: Who you work with: two partners\nAlso: Who you work with: three partners\nAlso: Your tools: QuickBooks",
         profile: { ...CONFIRMED, tools: "QuickBooks" },
@@ -3214,6 +3220,7 @@ describe("onboarding interview: back to a profile already confirmed", () => {
     await expectPlanStep();
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
       {
+        confirmed: true,
         corrections:
           "Not right: Who you work with: two partners\nAlso: Who you work with: three partners and a cousin",
         profile: { ...CONFIRMED, team: "three partners and a cousin" },

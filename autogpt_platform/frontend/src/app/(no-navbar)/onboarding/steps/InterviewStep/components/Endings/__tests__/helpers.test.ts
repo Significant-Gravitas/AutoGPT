@@ -4,6 +4,7 @@ import {
   confirmedSlotsOf,
   coveredCount,
   endsInPanel,
+  finishBodyOf,
   meterCopy,
   panelStateOf,
   profileCorrections,
@@ -172,5 +173,28 @@ describe("what That's me sends for a profile already confirmed", () => {
     expect(profileCorrections(heard, edited)).toBe(
       "Not right: Who you work with: two\nAlso: Who you work with: four",
     );
+  });
+});
+
+describe("what a finish sends", () => {
+  const edits = {
+    corrections: "Also: Your tools: Square",
+    profile: { work: "", customers: "", team: "", time: "", tools: "Square" },
+  };
+
+  it("sends nothing for a way on that neither edits nor confirms", () => {
+    expect(finishBodyOf(null, false)).toBeUndefined();
+  });
+
+  it("says the profile was confirmed when nothing on it changed", () => {
+    expect(finishBodyOf(null, true)).toEqual({ confirmed: true });
+  });
+
+  it("sends the edits with the confirmation", () => {
+    expect(finishBodyOf(edits, true)).toEqual({ ...edits, confirmed: true });
+  });
+
+  it("sends edits alone when they come without a confirmation", () => {
+    expect(finishBodyOf(edits, false)).toEqual(edits);
   });
 });

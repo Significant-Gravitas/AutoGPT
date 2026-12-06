@@ -5,7 +5,7 @@ import type { InterviewDetails } from "@/app/api/__generated__/models/interviewD
 import { Button } from "@/components/atoms/Button/Button";
 import type { ReactNode } from "react";
 import { SidePanel } from "./components/SidePanel";
-import { panelStateOf, type ProfileEdits } from "./helpers";
+import { panelStateOf, type ProfileConfirm } from "./helpers";
 
 export interface EndingData {
   details?: InterviewDetails | null;
@@ -19,7 +19,7 @@ interface Props {
   // The step opened on an interview already over that can be put right no
   // more: the profile card shows read-only, and asks nothing again.
   isSettled?: boolean;
-  onConfirm: (edits: ProfileEdits | null) => void;
+  onConfirm: ProfileConfirm;
   // The edits could not be saved: the way on without them.
   onLeaveWithoutChanges?: () => void;
   // The plain way on, when nothing was heard to show.

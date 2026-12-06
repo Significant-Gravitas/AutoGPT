@@ -42,6 +42,7 @@ import {
   type EndingArm,
   endsInPanel,
   panelStateOf,
+  finishBodyOf,
   type ProfileEdits,
   screenEndingOf,
   typedStartBody,
@@ -490,7 +491,10 @@ export function useInterviewStep() {
   // profile card's edits when there are any. A correction the server cannot
   // take yet (409: the take is still being built) is waited out and asked
   // again, for a while.
-  async function finish(edits: ProfileEdits | null = null) {
+  async function finish(
+    edits: ProfileEdits | null = null,
+    { isConfirmed = false }: { isConfirmed?: boolean } = {},
+  ) {
     if (isLeavingRef.current) return;
     isLeavingRef.current = true;
     setIsLeaving(true);
@@ -504,9 +508,7 @@ export function useInterviewStep() {
     for (;;) {
       try {
         const response = await finishOnboardingInterview(
-          edits
-            ? { corrections: edits.corrections, profile: edits.profile }
-            : undefined,
+          finishBodyOf(edits, isConfirmed),
         );
         path = response.status === 200 ? finishPathOf(response.data) : null;
         break;

@@ -107,7 +107,11 @@ import {
   isUnheardCall,
   rememberUnheardCall,
 } from "./unheardCall";
-import { callStartBody, type ProfileEdits } from "../Endings/helpers";
+import {
+  callStartBody,
+  finishBodyOf,
+  type ProfileEdits,
+} from "../Endings/helpers";
 
 type EndingAction =
   | "confirm"
@@ -214,6 +218,8 @@ export function useVoiceCall(args: Args) {
   const [detailsReadAt, setDetailsReadAt] = useState<number | null>(null);
   // What the person changed on the ending screen, kept for a retry.
   const editsRef = useRef<ProfileEdits | null>(null);
+  // Whether the person's word on the ending was "That's me".
+  const confirmedRef = useRef(false);
   // For a call whose take was handed off before: the rows the person
   // confirmed, and how many more times they may put it right.
   const [confirmedProfile, setConfirmedProfile] =
@@ -1190,15 +1196,24 @@ export function useVoiceCall(args: Args) {
   // The ending's button. A take already handed off leads on at once; the
   // profile card's edits go to the server first, as a correction of it,
   // with the card kept up while they wait.
-  async function meetTeam(edits: ProfileEdits | null = null) {
+  async function meetTeam(
+    edits: ProfileEdits | null = null,
+    { isConfirmed = false }: { isConfirmed?: boolean } = {},
+  ) {
     const conn = connRef.current;
     if (conn.isLeaving || !ending) return;
     editsRef.current = edits;
+    confirmedRef.current = isConfirmed;
     setHasEdits(!!edits);
     trackEndingAction("confirm");
     if (ending.kind === "team" && ending.path && !edits) {
       conn.isLeaving = true;
       setIsLeaving(true);
+      if (isConfirmed && conn.shownCallId) {
+        void finishOnboardingVoiceCall(conn.shownCallId, {
+          confirmed: true,
+        }).catch(() => undefined);
+      }
       await argsRef.current.onLeave(ending.path);
       return;
     }
@@ -1213,6 +1228,7 @@ export function useVoiceCall(args: Args) {
     if (conn.isLeaving || !ending) return;
     trackEndingAction("without_changes");
     editsRef.current = null;
+    confirmedRef.current = false;
     setHasEdits(false);
     if (ending.kind === "team" && ending.path) {
       conn.isLeaving = true;
@@ -1253,12 +1269,9 @@ export function useVoiceCall(args: Args) {
     let outcome: ReturnType<typeof voiceFinishOutcome> = null;
     for (;;) {
       try {
-        const edits = editsRef.current;
         const response = await finishOnboardingVoiceCall(
           callId,
-          edits
-            ? { corrections: edits.corrections, profile: edits.profile }
-            : undefined,
+          finishBodyOf(editsRef.current, confirmedRef.current),
         );
         outcome =
           response.status === 200 ? voiceFinishOutcome(response.data) : null;
@@ -1557,6 +1570,7 @@ export function useVoiceCall(args: Args) {
     setConfirmedProfile(null);
     setCorrectionsLeft(0);
     editsRef.current = null;
+    confirmedRef.current = false;
     setHasEdits(false);
     setIsFreshEnding(false);
     setFinishFailure(null);

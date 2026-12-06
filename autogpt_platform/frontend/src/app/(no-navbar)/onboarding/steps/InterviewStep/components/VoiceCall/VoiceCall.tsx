@@ -166,7 +166,9 @@ export function VoiceCall({ call, progress }: Props) {
               call.isFreshEnding,
               call.correctionsLeft,
             )}
-            onConfirm={(edits) => void call.meetTeam(edits)}
+            onConfirm={(edits, isConfirmed) =>
+              void call.meetTeam(edits, { isConfirmed })
+            }
             onLeaveWithoutChanges={leaveWithoutChanges}
             onMeetTeam={() => void call.meetTeam()}
             onRetry={() => void call.retryFinish()}
@@ -253,7 +255,9 @@ export function VoiceCall({ call, progress }: Props) {
               }
               readAt={call.detailsReadAt}
               isLeaving={call.isLeaving}
-              onConfirm={(edits) => void call.meetTeam(edits)}
+              onConfirm={(edits, isConfirmed) =>
+                void call.meetTeam(edits, { isConfirmed })
+              }
               footer={
                 <PanelFailure
                   failure={call.finishFailure}

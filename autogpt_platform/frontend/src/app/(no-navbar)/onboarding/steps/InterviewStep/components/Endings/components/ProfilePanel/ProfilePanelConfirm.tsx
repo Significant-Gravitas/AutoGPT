@@ -3,7 +3,7 @@
 import { Button } from "@/components/atoms/Button/Button";
 import type { ReactNode } from "react";
 import {
-  type ProfileEdits,
+  type ProfileConfirm,
   type ProfileRow,
   profileEditsOf,
   rowActionId,
@@ -20,7 +20,7 @@ interface Props {
   // since.
   heard?: ProfileRow[];
   isLeaving: boolean;
-  onConfirm: (edits: ProfileEdits | null) => void;
+  onConfirm: ProfileConfirm;
   // A failed finish, and the way on without the edits, by the button.
   footer?: ReactNode;
 }
@@ -58,7 +58,7 @@ export function ProfilePanelConfirm({
             loading={isLeaving}
             disabled={isLeaving}
             onClick={() =>
-              onConfirm(profileEditsOf({ heard, shown: slots, edited }))
+              onConfirm(profileEditsOf({ heard, shown: slots, edited }), true)
             }
           >
             That&apos;s me

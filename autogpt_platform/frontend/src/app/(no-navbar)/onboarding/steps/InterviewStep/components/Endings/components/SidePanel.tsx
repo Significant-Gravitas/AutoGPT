@@ -7,7 +7,7 @@ import {
   confirmedRowsOf,
   confirmedSlotsOf,
   type PanelState,
-  type ProfileEdits,
+  type ProfileConfirm,
   profileSlotsOf,
   settledViewOf,
 } from "../helpers";
@@ -23,7 +23,7 @@ interface Props {
   confirmed?: ConfirmedProfile | null;
   readAt: number | null;
   isLeaving: boolean;
-  onConfirm: (edits: ProfileEdits | null) => void;
+  onConfirm: ProfileConfirm;
   // By the panel's button: a failed finish and the way on without the
   // edits.
   footer?: ReactNode;
@@ -64,7 +64,7 @@ export function SidePanel({
         <SettledEnding
           view={settled}
           isLeaving={isLeaving}
-          onContinue={() => onConfirm(null)}
+          onContinue={() => onConfirm(null, false)}
         />
         {footer}
       </div>

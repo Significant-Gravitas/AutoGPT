@@ -3787,13 +3787,14 @@ describe("onboarding interview by voice: the ending screens", () => {
 
     await expectPlanStep();
     expect(JSON.parse(finishBodies[0])).toEqual({
+      confirmed: true,
       corrections:
         "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
       profile: expect.objectContaining({ team: "just me" }),
     });
   });
 
-  it("keeps a live-closed card editable while its plan builds, and leads on at once when nothing changed", async () => {
+  it("keeps a live-closed card editable while its plan builds, and leads on at once when nothing changed, saying only that the profile was confirmed", async () => {
     callStates[CALL_ID] = [
       callRecord({
         ending: "02-profile-card",
@@ -3816,8 +3817,10 @@ describe("onboarding interview by voice: the ending screens", () => {
     await userEvent.setup().click(confirm);
 
     await expectPlanStep();
-    // Handed off as it closed: nothing more to send.
-    expect(finishes).toEqual([]);
+    // Handed off as it closed: it leads on at once, telling the server
+    // only that the profile was confirmed.
+    await waitFor(() => expect(finishes).toEqual([CALL_ID]));
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
   });
 
   it("sends a live-closed card's edits as a correction, keeping the card up while the build is not ready", async () => {
@@ -3863,9 +3866,9 @@ describe("onboarding interview by voice: the ending screens", () => {
       "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me";
     const profile = expect.objectContaining({ team: "just me" });
     expect(finishBodies.map((body) => JSON.parse(body))).toEqual([
-      { corrections, profile },
-      { corrections, profile },
-      { corrections, profile },
+      { corrections, profile, confirmed: true },
+      { corrections, profile, confirmed: true },
+      { corrections, profile, confirmed: true },
     ]);
   });
 
@@ -3983,6 +3986,7 @@ describe("onboarding interview by voice: the ending screens", () => {
 
     await expectPlanStep();
     expect(JSON.parse(finishBodies[0])).toEqual({
+      confirmed: true,
       corrections:
         "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
       profile: expect.objectContaining({ team: "just me" }),
@@ -4011,7 +4015,7 @@ describe("onboarding interview by voice: the ending screens", () => {
     await user.click(screen.getByRole("button", { name: "That's me" }));
 
     await expectPlanStep();
-    expect(finishBodies).toEqual([""]);
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
   });
 
   it.each([
@@ -4562,6 +4566,7 @@ describe("onboarding interview by voice: the call's progress", () => {
       await expectPlanStep();
       expect(finishes).toEqual([CALL_ID]);
       expect(JSON.parse(finishBodies[0])).toEqual({
+        confirmed: true,
         corrections:
           "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me",
         profile: expect.objectContaining({ team: "just me" }),
@@ -4757,6 +4762,7 @@ describe("onboarding interview by voice: the call's progress", () => {
       await expectPlanStep();
       expect(finishes).toEqual([CALL_ID]);
       expect(JSON.parse(finishBodies[0])).toEqual({
+        confirmed: true,
         corrections: "Also: Your customers: local homeowners",
         profile: {
           work: "Fernbrook Gardens, owner",
@@ -5292,7 +5298,7 @@ describe("onboarding interview by voice: back to a profile already confirmed", (
     ).toBeDefined();
   });
 
-  it("leads on from That's me with no finish when nothing changed", async () => {
+  it("leads on from That's me at once when nothing changed, saying only that the profile was confirmed", async () => {
     setScreenWidth(DESKTOP_WIDTH);
     returnsConfirmed(2);
     render(<OnboardingPage />);
@@ -5302,7 +5308,8 @@ describe("onboarding interview by voice: back to a profile already confirmed", (
       .click(await screen.findByRole("button", { name: "That's me" }));
 
     await expectPlanStep();
-    expect(finishes).toEqual([]);
+    await waitFor(() => expect(finishes).toEqual([CALL_ID]));
+    expect(finishBodies).toEqual(['{"confirmed":true}']);
   });
 
   it("shows the confirmed rows on the card on a phone, and sends a further edit from what Otto heard", async () => {
@@ -5322,6 +5329,7 @@ describe("onboarding interview by voice: back to a profile already confirmed", (
     await expectPlanStep();
     expect(finishes).toEqual([CALL_ID]);
     expect(JSON.parse(finishBodies[0])).toEqual({
+      confirmed: true,
       corrections:
         "Not right: Who you work with: a crew of six\nAlso: Who you work with: just me\nNot right: Your tools: QuickBooks\nAlso: Your tools: QuickBooks, Square",
       profile: { ...CONFIRMED, tools: "QuickBooks, Square" },
