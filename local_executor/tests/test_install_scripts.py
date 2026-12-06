@@ -455,6 +455,10 @@ def test_every_link_to_a_section_people_are_sent_to_names_a_heading_it_has(
         assert set(named) == {section}, (carrier.name, named)
         whole = re.findall(rf"https://[^\s\"'`<>)]*{name}#[\w-]+", joined)
         assert set(whole) <= {address}, (carrier.name, whole)
+        # A page's link is opened as it is written: one that began at the
+        # site's root would open the deployment's own page of that path.
+        if FRONTEND in carrier.parents:
+            assert len(whole) == len(named), (carrier.name, named, whole)
 
     # The package's own documents link to that document's sections by a
     # path from where they are.
