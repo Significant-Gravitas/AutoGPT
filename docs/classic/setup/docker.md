@@ -129,8 +129,12 @@ This does not mean your agents will be lost: their state is stored in `/app/.aut
 isn't mounted. To keep them, set a mounted folder as the workspace, e.g. `run --workspace /app/data`
 with the Basic Setup. Agent state is then stored in `/app/data/.autogpt`, so resume each agent
 with the workspace it was saved in. AutoGPT also looks for `azure.yaml` in the workspace. If you
-use Azure, put it in `data` and set `AZURE_CONFIG_FILE=/app/data/azure.yaml` in `.env`, which
-works with or without `--workspace`.
+use Azure, set `AZURE_CONFIG_FILE` in `.env` to the file's path inside the container, which works
+with or without `--workspace`:
+
+* Basic Setup: put `azure.yaml` in `data` and set `AZURE_CONFIG_FILE=/app/data/azure.yaml`.
+* Developer Setup: put it in `classic/original_autogpt`, which `docker-compose.yml` mounts at
+  `/app/classic/original_autogpt`, and set `AZURE_CONFIG_FILE=/app/classic/original_autogpt/azure.yaml`.
 
 Subcommands and arguments work the same as described in the [user guide](usage.md#command-line-interface):
 
