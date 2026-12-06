@@ -60,10 +60,10 @@ export function reviewActionBody(request: Request) {
   return request.postDataJSON() as ReviewAction;
 }
 
-/** A teammate's dot in Home's team row, named "<name>: <what they do>". */
+/** A teammate's dot in Home's team row, named "<name>, <what they do>". */
 export function teamMember(page: Page, name: string) {
   return yourTasks(page).getByRole("button", {
-    name: new RegExp(`^${escapeRegExp(name)}: `),
+    name: new RegExp(`^${escapeRegExp(name)}, `),
   });
 }
 
@@ -78,7 +78,7 @@ export async function teamMemberLine(page: Page, name: string) {
     .first()
     .getAttribute("aria-label", { timeout: 1_000 })
     .catch(() => null);
-  return label?.slice(`${name}: `.length) ?? null;
+  return label?.slice(`${name}, `.length) ?? null;
 }
 
 function escapeRegExp(text: string) {

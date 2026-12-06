@@ -1110,9 +1110,10 @@ test.describe("tasks with approvals, flag on", () => {
 
     await test.step("J4.4 Home shows the approval on the task's card, and the person approves it there", async () => {
       const region = await openTasksHome(page);
-      await expect(region, "Home should name the task").toContainText(
-        chat.title,
-      );
+      await expect(
+        region,
+        "Home should ask about the folder the task makes",
+      ).toContainText(`OK to create library folder “${folder}”?`);
       const button = approveButton(region);
       await expect(button, "the card should offer to approve it").toBeVisible();
       const [request] = await Promise.all([
