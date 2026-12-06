@@ -1,8 +1,10 @@
 """Once the keeper gives a turn's approval cards to the chat's task, the
 chat's awaiting-review alert, raised when the cards were parked, is brought in
 line at once rather than at the alert engine's next pass: resolved when an
-open task holds every card. Against the real Postgres. A run that parks no
-card leaves the alert alone, and a failure there never fails the run."""
+open task holds every card. A later run that parks nothing settles it too
+while a card waits, since the run may have moved the card's task to need
+the person. Against the real Postgres. A run with no card parked or waiting
+leaves the alert alone, and a failure there never fails the run."""
 
 import logging
 from collections.abc import AsyncIterator
@@ -23,8 +25,10 @@ from backend.copilot.tasks.keeper_db_test import _turn
 from backend.data import expert_tasks
 from backend.data.expert_task_email_fixtures import LOOKBACK, QUIET
 from backend.data.expert_task_fixtures import new_chat, new_task, task_draft, task_user
+from backend.data.expert_task_models import ExpertTaskLinkDraft
 from backend.notifications import review_alerts
 from backend.notifications.review_alert_hold import KEEPER_LINK_HOLD
+from backend.notifications.review_push_fixtures import pushes_settled, stub_phone
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -82,7 +86,9 @@ async def test_the_alert_resolves_once_the_keeper_gives_the_card_to_a_task(user_
     assert await _alert_status(user_id, chat_id) == AlertConditionStatus.RESOLVED
 
 
-async def test_a_run_that_parks_no_card_leaves_the_alert_alone(user_id, alerts):
+async def test_a_run_with_no_card_parked_or_waiting_leaves_the_alert_alone(
+    user_id, alerts
+):
     chat_id = await new_chat(user_id)
     await save_rows(
         chat_id,
@@ -182,3 +188,40 @@ async def test_a_new_card_of_a_task_that_has_long_needed_the_person_is_told(
     assert await due_at(user_id, datetime.now(UTC) + QUIET + timedelta(minutes=1)) == [
         task_id
     ]
+
+
+async def test_a_later_run_that_asks_for_a_told_card_settles_the_alert(user_id, mocker):
+    """A task holds a card without asking for it, so the chat's alert told
+    the card. A later run that parks nothing moves the task to need the
+    person: the sent alert drops the card at once rather than keep counting
+    it, so the next card parked counts from zero and rings the phone."""
+    phone = stub_phone(mocker)
+    chat_id = await new_chat(user_id)
+    parked = await _park(user_id, chat_id, 1, "Invoice 1")
+    await save_rows(chat_id, [user_row(0, "Send the invoice"), *parked])
+    task_id = await new_task(task_draft(user_id, chat_id, last_sequence=2))
+    assert await expert_tasks.link_task(
+        task_id,
+        user_id,
+        ExpertTaskLinkDraft(
+            kind="approval",
+            ref_id="review-Invoice 1",
+            tool_call_id="call-Invoice 1",
+            state="waiting",
+        ),
+    )
+    await review_alerts.sync_awaiting_review(user_id, chat_session_id=chat_id)
+    await AlertCondition.prisma().update_many(
+        where={"userId": user_id}, data={"status": AlertConditionStatus.SENT}
+    )
+    await save_rows(chat_id, [user_row(3, "Any news?")])
+
+    await keep_tasks_after_turn(_turn(user_id, chat_id, turn_id="turn-2"))
+
+    [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
+    assert task.status == ExpertTaskStatus.NEEDS_YOU
+    assert await _alert_status(user_id, chat_id) == AlertConditionStatus.RESOLVED
+    await save_rows(chat_id, await _park(user_id, chat_id, 4, "Invoice 2"))
+    await review_alerts.sync_awaiting_review(user_id, chat_session_id=chat_id)
+    await pushes_settled()
+    assert phone.await_count == 2

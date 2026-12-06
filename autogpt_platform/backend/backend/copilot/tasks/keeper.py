@@ -221,7 +221,9 @@ async def _keep(turn: TurnEnd, levels_deadline: float) -> None:
             )
         except Exception:
             logger.exception(f"Task {task.id[:8]}: keeping it failed; it stays")
-    await settle_review_alert(turn.user_id, turn.session_id, parks)
+    await settle_review_alert(
+        turn.user_id, turn.session_id, parks, cards_waiting=bool(cards)
+    )
 
 
 async def _decide(

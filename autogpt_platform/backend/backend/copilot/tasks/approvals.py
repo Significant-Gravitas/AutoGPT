@@ -102,14 +102,22 @@ async def park_context(
 
 
 async def settle_review_alert(
-    user_id: str, session_id: str, parks: ParkContext | None
+    user_id: str,
+    session_id: str,
+    parks: ParkContext | None,
+    *,
+    cards_waiting: bool,
 ) -> None:
-    """After a run tied the cards it parked to a task, bring the chat's
-    awaiting-review alert in line now, not at the alert engine's next pass:
-    resolved when an open task holds every waiting card, its count refreshed
-    otherwise, never raised anew. Nothing when the run parked no card. Never
-    raises: the alert engine settles it on its next pass anyway."""
-    if parks is None or not parks.review_ids:
+    """After a run, bring the chat's awaiting-review alert in line now, not
+    at the alert engine's next pass: resolved when tasks that need the person
+    hold every waiting card, its count refreshed otherwise, never raised
+    anew. For a run that tied the cards it parked to a task, and for any run
+    while a card waits: the run may have moved the card's task to need the
+    person, and an alert already sent, which the engine no longer re-derives,
+    would go on counting that card, so the next card parked would not look
+    new and would not ring the phone. Nothing when the run parked no card and
+    none waits. Never raises: a failure is only logged."""
+    if not cards_waiting and (parks is None or not parks.review_ids):
         return
     try:
         await review_alerts_db().sync_chat_review_alert(user_id, session_id)
