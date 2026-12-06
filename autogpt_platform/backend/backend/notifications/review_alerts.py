@@ -18,6 +18,11 @@ one of its approvals: a card parked lately, in a row the keeper has not read
 yet, that no task has (in a chat whose keeper gives cards to tasks) or that a
 task holds without asking for it yet (``review_alert_hold.py``). A card
 whose task's write was lost is told by the alert once that hold is over.
+
+The phone push follows the same count: it rings when that count grows, for
+the newest approval in it, at once. The hold keeps back the alert's email
+only, so with tasks on a card rings when it is parked, before the keeper
+can give it to a task.
 """
 
 import asyncio
@@ -59,15 +64,21 @@ async def sync_awaiting_review(
         if chat_session_id:
             where = _chat_reviews(chat_session_id)
             cause_key = _chat_cause_key(chat_session_id)
-            # The alert an older deploy raised for this chat, keyed as an agent.
-            await alerts_db.resolve_alert_condition(
-                user_id, f"awaiting_review:{COPILOT_SESSION_PREFIX}{chat_session_id}"
-            )
         elif graph_id:
             where = {"graphId": graph_id}
             cause_key = f"awaiting_review:{graph_id}"
         else:
             return
+        # Read before the queue: a chat's alert is also re-derived from the
+        # queue elsewhere (``sync_chat_review_alert``), and once that counts
+        # a card parked just now, the count read here could no longer tell
+        # that the card is new, and the phone would not ring for it.
+        previous_count = await _previous_count(user_id, cause_key)
+        if chat_session_id:
+            # The alert an older deploy raised for this chat, keyed as an agent.
+            await alerts_db.resolve_alert_condition(
+                user_id, f"awaiting_review:{COPILOT_SESSION_PREFIX}{chat_session_id}"
+            )
         waiting = await _waiting(user_id, where)
         if chat_session_id:
             waiting = await _without_task_approvals(user_id, waiting)
@@ -86,7 +97,6 @@ async def sync_awaiting_review(
                 count=len(waiting),
                 since_label=_since_label(waiting),
             )
-        previous_count = await _previous_count(user_id, cause_key)
         await alerts_db.raise_alert_condition(
             user_id=user_id,
             cause=AlertCause.AWAITING_REVIEW,
