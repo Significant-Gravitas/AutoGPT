@@ -346,8 +346,16 @@ from ._test_data import make_session
 #     merged tree without them                    85,337 (93 tools)
 #     + four checkout tools          +3,626       88,963 (97 tools)
 #     + headroom                       +300       89,263
+# Raised for browser_raise_link_payment (a total that rose after approval,
+# approved again by the user) and the request tool's ``execution`` argument
+# for Stripe checkouts paid with a Link Pay Token; their descriptions were
+# trimmed first. Measured on #15093 merged with #14927 on dev 0751c2873b
+# (2026-12-06):
+#     #14927 merged tree                          88,963 (97 tools)
+#     + raise tool and execution       +893       89,856 (98 tools)
+#     + headroom                       +300       90,156
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 89_263
+_CHAR_BUDGET = 90_156
 
 
 @pytest.fixture(scope="module")
@@ -605,8 +613,13 @@ def test_total_schema_char_budget() -> None:
 #     merged tree without them                    77,159
 #     + four checkout tools          +3,222       80,381
 #     + headroom                       +300       80,681
+# The raise tool and ``execution``, as for ``_CHAR_BUDGET`` above. Measured on
+# #15093 merged with #14927 on dev 0751c2873b (2026-12-06):
+#     #14927 merged tree                          80,381
+#     + raise tool and execution       +811       81,192
+#     + headroom                       +300       81,492
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 80_681
+_SESSION_WIRE_BUDGET = 81_492
 
 
 def test_largest_declared_session_wire_budget() -> None:
