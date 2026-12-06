@@ -347,6 +347,70 @@ def test_the_command_of_a_unit_and_of_a_launchagent_is_read_back_as_it_was_writt
     ]
 
 
+# Characters Python's str.splitlines() ends a line at that are no line end
+# to systemd, to launchd, or to `install`, which refuses only what is below
+# a space, and DEL (render_template): a next-line, a line separator and a
+# paragraph separator. A folder may have one in its name.
+_NO_LINE_END_TO_THE_WRITER = {"U+0085": "\x85", "U+2028": "\u2028", "U+2029": "\u2029"}
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2", "darwin"])
+@pytest.mark.parametrize(
+    "character", list(_NO_LINE_END_TO_THE_WRITER.values()), ids=list(_NO_LINE_END_TO_THE_WRITER)
+)
+def test_a_path_that_holds_what_only_python_takes_for_a_line_end_is_read_back_whole(
+    tmp_path: Path, platform: str, character: str
+) -> None:
+    """Written and read. `install` writes such a path into the entry, in
+    quotes, on the one line the command has. Read back with a line ended
+    wherever Python ends one, the command was cut in two inside the path,
+    and `connect` could not read the entry it had written itself."""
+    config = f"/home/alex/my{character}folder/config.toml"
+    root = f"/home/alex/my{character}folder"
+    context = install_mod.AutostartContext(
+        shim_command=("/opt/autogpt-shim",),
+        config_path=config,
+        stdout_log=str(tmp_path / "out.log"),
+        stderr_log=str(tmp_path / "err.log"),
+        global_args=("--allowed-root", root),
+        start_args=("--disable-shell",),
+    )
+    target = install_mod.target_path_for(platform, tmp_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    write = (
+        install_mod.write_macos_launchagent
+        if platform == "darwin"
+        else install_mod.write_linux_systemd_unit
+    )
+    write(context, target)
+    # The character is in the file as it was given, on the command's line.
+    assert character.encode("utf-8") in target.read_bytes()
+
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name=platform) == [
+        "--config",
+        config,
+        "--allowed-root",
+        root,
+        "start",
+        "--disable-shell",
+    ]
+
+
+def test_a_unit_saved_with_an_editors_line_ends_is_read_as_systemd_reads_it(
+    tmp_path: Path,
+) -> None:
+    """A carriage return before a line's end is no part of the command to
+    systemd, which drops it with the rest of a line's trailing space."""
+    unit = _an_entry_with(tmp_path, "linux", "--disable-shell")
+    unit.write_bytes(unit.read_bytes().replace(b"\n", b"\r\n"))
+
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name="linux") == [
+        *_AWKWARD_OPTIONS,
+        "start",
+        "--disable-shell",
+    ]
+
+
 @pytest.mark.parametrize(
     ("exec_start", "why"),
     [

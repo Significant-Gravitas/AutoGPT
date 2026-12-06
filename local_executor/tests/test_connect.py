@@ -3956,6 +3956,42 @@ def test_a_switch_that_is_off_stays_off_when_connect_is_run_again_without_it(
     )
 
 
+def test_connect_reads_the_entry_it_wrote_for_a_folder_with_a_line_separator_in_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A folder's name may hold U+2028, which Python's splitlines() takes
+    for a line's end and nothing that writes or runs the entry does. The
+    first run wrote the config file's path into the unit, and the next
+    could not read its own entry: it ended 78, and said that whether
+    commands were turned off in it was not known."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    folder = tmp_path / "my\u2028folder"
+    try:
+        folder.mkdir()
+    except OSError as refused:
+        pytest.skip(f"this computer's files take no such name ({refused})")
+    settings = folder / "config.toml"
+    settings.write_text("", encoding="utf-8")
+    command = ["--config", str(settings), "connect"]
+    assert _main(tmp_path, *command, "--disable-shell", config=False) == connect.CONNECTED
+    # The character is in the unit as it was given, on the command's line.
+    unit = install.linux_systemd_unit_path(tmp_path / "home").read_text(encoding="utf-8")
+    (command_line,) = (line for line in unit.split("\n") if line.startswith("ExecStart="))
+    assert "my\u2028folder" in command_line
+    capsys.readouterr()
+
+    # Pasted again with no switch: the entry in place is read for what it
+    # turns off, and says so.
+    systemd.calls.clear()
+    assert _main(tmp_path, *command, config=False) == connect.CONNECTED
+
+    said = capsys.readouterr()
+    assert said.err == ""
+    assert said.out == f"{connect.SAYS_ALREADY_CONNECTED}\n"
+    assert systemd.calls == [_ASKED]
+    assert _the_entrys_switches(tmp_path) == ["--disable-shell"]
+
+
 def test_only_the_option_that_asks_for_one_turns_it_on_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

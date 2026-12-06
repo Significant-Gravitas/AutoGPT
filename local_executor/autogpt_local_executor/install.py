@@ -485,7 +485,16 @@ def _systemd_command(held: bytes) -> list[str]:
         text = held.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError("it is not UTF-8 text") from exc
-    lines = [line for line in text.splitlines() if line.startswith("ExecStart=")]
+    # A line ends where `install` ends one, at a line feed, and nowhere
+    # else. str.splitlines() ends one at more: a form feed, U+0085, U+2028,
+    # U+2029. A folder's name may hold the last three and the template
+    # takes them (render_template refuses only what is below a space, and
+    # DEL), so a command written for such a path was cut in two inside it.
+    # A carriage return before the line feed is an editor's line end, and
+    # no part of the command to systemd, which drops it with the rest of a
+    # line's trailing space.
+    lines = [line.removesuffix("\r") for line in text.split("\n")]
+    lines = [line for line in lines if line.startswith("ExecStart=")]
     if len(lines) != 1:
         raise ValueError(f"it has {len(lines)} ExecStart lines, where one is expected")
     line = lines[0][len("ExecStart=") :]

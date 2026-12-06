@@ -274,7 +274,9 @@ class Systemd:
         if self.read is None:
             self.read = self._on_disk()
         assert self.read is not None, "systemd was told to start a unit that is not there"
-        line = next(line for line in self.read.splitlines() if line.startswith("ExecStart="))
+        # As systemd reads a unit: a line ends at a line feed, and at nothing
+        # else a path may hold (splitlines() ends one at U+2028 as well).
+        line = next(line for line in self.read.split("\n") if line.startswith("ExecStart="))
         self.runs = self.world.start(shlex.split(line.removeprefix("ExecStart="))[1:])
 
     def did(self) -> list[str]:
