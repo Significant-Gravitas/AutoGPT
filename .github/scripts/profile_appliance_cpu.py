@@ -18,6 +18,8 @@ def main() -> int:
     )
     profiles = []
     seen = set()
+    observed = {}
+    (output / "summary.json").write_text("[]\n")
     samplers = []
     logs = []
     smoke = subprocess.Popen(
@@ -50,11 +52,35 @@ def main() -> int:
                 )
                 if state.returncode:
                     continue
-                pid = json.loads(state.stdout)["Pid"]
-                if pid <= 0 or pid in seen:
+                root_pid = json.loads(state.stdout)["Pid"]
+                if root_pid <= 0:
                     continue
-                process_name = Path(f"/proc/{pid}/comm").read_text().strip()
-                if process_name not in {"supervisord", "python3", "python3.13"}:
+                try:
+                    children = (
+                        Path(f"/proc/{root_pid}/task/{root_pid}/children")
+                        .read_text()
+                        .split()
+                    )
+                    candidates = [root_pid, *(int(child) for child in children)]
+                    processes = {
+                        pid: Path(f"/proc/{pid}/comm").read_text().strip()
+                        for pid in candidates
+                    }
+                except FileNotFoundError:
+                    continue
+                observed[root_pid] = processes
+                (output / "observed-processes.json").write_text(
+                    json.dumps(observed, indent=2)
+                )
+                supervisors = [
+                    pid for pid, name in processes.items() if name == "supervisord"
+                ]
+                if not supervisors:
+                    continue
+                if len(supervisors) != 1:
+                    raise RuntimeError("Container has more than one supervisor")
+                pid = supervisors[0]
+                if pid in seen:
                     continue
                 seen.add(pid)
                 label = f"boot-{len(seen)}"
