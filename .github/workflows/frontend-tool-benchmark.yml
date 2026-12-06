@@ -85,7 +85,7 @@ jobs:
         scripted_model: [false]
         store_agents: [false]
         known_failures: [false]
-        shard_index: [1]
+        shard_index: [0]
         shard_total: [1]
     permissions:
       contents: read
