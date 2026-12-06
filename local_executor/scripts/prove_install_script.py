@@ -1402,8 +1402,9 @@ def prove_refusals(address: str, install: Install, there: Build, scratch: Path) 
 
 def prove_connect(address: str, install: Install, there: Build, scratch: Path) -> None:
     """The card's command as it connects the computer (macOS and Linux):
-    the installer hands on to the build, with the addresses it was given,
-    and is given none it was not told.
+    the installer hands on to the build, with the addresses it was given.
+    An address after the command goes in the deployment's place, and the
+    one of the two that was left out stays the deployment's.
 
     As far as that goes with no AutoGPT to sign in to. The build refuses an
     address it can't connect to, before it signs anything in. And with no
@@ -1479,9 +1480,13 @@ def prove_connect(address: str, install: Install, there: Build, scratch: Path) -
             "Whether it is signed in can't be read until the keychain can be" in said,
             "and what is true of the computer",
         )
+        # The address this run gave, and for the one it did not give the
+        # deployment's own: never one the program would choose by itself.
         expect(
-            "--platform-url https://autogpt.example connect" in said,
-            "and the command that goes on from there, for the same AutoGPT",
+            f"--platform-url https://autogpt.example --platform-oauth-url {address}/auth connect"
+            in said,
+            "and the command that goes on from there: for the address it was given, with the "
+            "deployment's own sign-in pages",
         )
         expect(status == 1, f"the command ends with 1 (not {status})")
         looked = asked_for()[len(before) :]
