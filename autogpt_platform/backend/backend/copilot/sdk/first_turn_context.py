@@ -40,7 +40,8 @@ logger = logging.getLogger(__name__)
 AFTER_COMPACTION_LEAD = (
     "The conversation was just compacted, and the summary does not carry the "
     "server-injected blocks from the start of its first user message. Here "
-    "they are again, rebuilt now; treat them exactly as that message's blocks:"
+    "they are again, rebuilt now, so they show the current state; treat "
+    "them as that message's blocks:"
     "\n\n"
 )
 

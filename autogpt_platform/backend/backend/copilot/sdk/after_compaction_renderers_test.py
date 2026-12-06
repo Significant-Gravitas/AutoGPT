@@ -14,12 +14,16 @@ from backend.api.features.experts.models import (
 )
 from backend.copilot.context_blocks import ContextBlock
 from backend.copilot.expert_context import (
+    OWNED_BLOCK_TAGS,
     _routines_block,
     render_expert_workflows_block,
     render_team_context,
 )
+from backend.copilot.tools import TOOL_REGISTRY
 
 from .after_compaction import (
+    _ITEM_LISTS,
+    _PRIORITY,
     AFTER_COMPACTION_PART_BUDGET,
     fit_after_compaction,
     shorten_block,
@@ -146,3 +150,14 @@ class TestRenderedBlocksShorten:
         assert lines[closing - 1].startswith("with a second line (id: routine-")
         if source == "TEMPLATE":
             assert "Routines marked (proposal) are offers" in "\n".join(lines)
+
+
+def test_the_fitter_names_real_block_tags_and_listing_tools():
+    """A renamed block would drop to the lowest priority, and a renamed listing
+    tool would leave the model a pointer to a tool that does not exist."""
+    # ``<expert_identity>`` is in the system prompt, not the first message.
+    message_tags = set(OWNED_BLOCK_TAGS) - {"expert_identity"}
+
+    assert message_tags <= set(_PRIORITY)
+    assert set(_ITEM_LISTS) <= set(_PRIORITY)
+    assert {item.tool for item in _ITEM_LISTS.values()} <= set(TOOL_REGISTRY)

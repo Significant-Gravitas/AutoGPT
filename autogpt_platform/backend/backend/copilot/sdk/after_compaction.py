@@ -39,6 +39,8 @@ from backend.copilot.service import (
 AFTER_COMPACTION_PART_BUDGET = 9_500
 # One SessionStart callback per part.  Four parts hold well over what a first
 # turn's blocks normally come to; past that, the lowest-priority blocks go.
+# The lead takes a part of its own when the first block does not fit beside
+# it, which leaves three for the blocks.
 AFTER_COMPACTION_MAX_PARTS = 4
 
 # Most important first; blocks are dropped from the end of this list.  A tag

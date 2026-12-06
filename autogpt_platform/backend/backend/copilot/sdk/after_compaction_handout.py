@@ -26,8 +26,9 @@ from .after_compaction import AFTER_COMPACTION_MAX_PARTS
 logger = logging.getLogger(__name__)
 
 # How long a part waits for the part before it to answer.  They all wake on
-# the same rebuild, so this only runs out when the CLI never called that
-# callback; the part then goes out of order rather than not at all.
+# the same rebuild, so this runs out only when the CLI never called that
+# callback or the event loop stalls for that long; the part then goes out
+# of order rather than not at all.
 _ORDER_WAIT_S = 2.0
 # The CLI waits on these callbacks before it carries on after the summary, so
 # they are bounded; a timeout only costs the re-sent context, never the turn.

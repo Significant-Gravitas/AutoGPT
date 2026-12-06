@@ -26,6 +26,7 @@ from pydantic import BaseModel
 
 from backend.copilot.context_blocks import ContextBlock, render_context_blocks
 
+from . import after_compaction_handout
 from .after_compaction import fit_after_compaction, utf16_len
 from .cli_openrouter_compat_test import _resolve_cli_path
 from .compaction import CompactionTracker
@@ -68,6 +69,9 @@ async def test_over_cap_context_reaches_the_model_whole(
     # A run inside Claude Code inherits its CLAUDE_* flags.
     for key in [k for k in os.environ if k.startswith("CLAUDE")]:
         monkeypatch.delenv(key)
+    # The order checked below is the handout's, not the 2-second fallback's,
+    # which a stalled runner could outlast.
+    monkeypatch.setattr(after_compaction_handout, "_ORDER_WAIT_S", 60.0)
     blocks = _first_turn_blocks()
     assert utf16_len(_LEAD + render_context_blocks(blocks)) > 2 * _CLI_HOOK_CAP
     fitted = fit_after_compaction(_LEAD, blocks)

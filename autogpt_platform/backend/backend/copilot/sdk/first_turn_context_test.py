@@ -331,6 +331,9 @@ async def test_a_compaction_gets_the_first_message_blocks_back() -> None:
 
     assert stored.endswith("hi")
     assert parts == [AFTER_COMPACTION_LEAD + stored.removesuffix("hi")]
+    # The turn's hidden tools bound what a shortened block may point at.
+    resend = kwargs["context_after_compaction"]
+    assert "get_agent_building_guide" in resend.keywords["hidden_tools"]
     for tag in (
         "available_skills",
         "team_context",
