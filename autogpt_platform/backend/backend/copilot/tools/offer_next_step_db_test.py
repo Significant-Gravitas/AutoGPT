@@ -61,7 +61,7 @@ async def test_the_step_is_stored_on_the_chats_open_task(user_id):
     stored = await expert_tasks.get_expert_task(task.id, user_id)
     assert stored is not None and stored.next_step is not None
     assert stored.next_step.model_dump() == STEP | {
-        "button": "Yes, every Monday at 9:00",
+        "button": "Yes, every Monday at 9:00 AM",
         "state": "offered",
     }
     events = await expert_tasks.list_task_events(task.id, user_id)
@@ -70,7 +70,7 @@ async def test_the_step_is_stored_on_the_chats_open_task(user_id):
 
 @pytest.mark.parametrize(
     "cron, button",
-    [("0 9 * * 1", "Yes, every Monday at 9:00"), (None, "Yes, just this once")],
+    [("0 9 * * 1", "Yes, every Monday at 9:00 AM"), (None, "Yes, just this once")],
 )
 async def test_a_repeat_s_button_says_when_it_repeats_whatever_the_model_wrote(
     user_id, cron, button
