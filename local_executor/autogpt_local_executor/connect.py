@@ -162,6 +162,13 @@ SAYS_AN_EARLIER_VERSION_WAS_LEFT = (
     "starts where you are logged in at the Mac's screen, and nobody is logged in there as you, "
     "so it could not take the earlier one's place. Log in at the screen, then run this again:"
 )
+# Of a daemon somebody started by hand that says it uses another sign-in
+# than this run's: connected, and not as this run was asked to connect
+# the computer. The run ends NOT_CONNECTED on it, having changed nothing.
+SAYS_UNDER_ANOTHER_SIGN_IN = (
+    "This computer is connected to AutoGPT under a different sign-in, by an AutoGPT that was "
+    "started by hand. Stop that one, then run this again."
+)
 SAYS_SIGNED_IN = "Signed in."
 SAYS_WAITING_FOR_SIGN_IN = "Waiting for you to sign in there, for up to 5 minutes..."
 SAYS_WAITING_FOR_KEYCHAIN = (
@@ -795,6 +802,12 @@ class Systemd:
             loaded=True,
         )
 
+    def not_answered(self, seen: Service) -> str | None:
+        """What the service manager did not answer that a start can't go
+        on without (Launchd), or None. Nothing, here: systemd's one
+        answer is had or the service is out of reach."""
+        return None
+
     def would_stop_what_runs(self) -> str | None:
         """Why writing the entry would stop an AutoGPT that runs with
         nothing to take its place (Launchd), or None. Never, here:
@@ -897,6 +910,24 @@ class Launchd:
         home = self._home or Path.home()
         return home / "Library" / "LaunchAgents" / f"{self.former_label}.plist"
 
+    def not_answered(self, seen: Service) -> str | None:
+        """Why a start can't go on, in words for a person, where launchd
+        gave no answer for the job in the background session; or None.
+        Whether a second one is loaded there is then not known. Letting
+        go of the one at the screen and loading it again would leave
+        that unknown, and the stop of both (install._stop_launchd) gives
+        up half way where launchd does not answer.
+
+        Asked before the entry is written as well as before anything is
+        loaded: the write takes an earlier version's agent away, and a
+        start that stopped here after it left the Mac with neither."""
+        if seen.elsewhere is not None:
+            return None
+        return (
+            "launchd could not be asked whether it has it loaded in the background session "
+            f"as well ({seen.said})."
+        )
+
     def would_stop_what_runs(self) -> str | None:
         """Why writing the entry now would stop an AutoGPT that runs with
         nothing to take its place, in words for a person, or None.
@@ -951,16 +982,13 @@ class Launchd:
             return f"launchd could not be asked for the login session ({session.failure})."
         if not session.succeeded:
             return NO_LOGIN_AT_THE_SCREEN
-        if seen.elsewhere is None:
-            # Whether a second one is loaded in the background session
-            # was asked and not answered. Letting go of the one at the
-            # screen and loading it again would leave that unknown, and
-            # the stop of both (install._stop_launchd) gives up half way
-            # where launchd does not answer: nothing is let go of.
-            return (
-                "launchd could not be asked whether it has it loaded in the background session "
-                f"as well ({seen.said})."
-            )
+        # Nothing is let go of where the background session was not
+        # answered for. Asked before the entry is written too (_start):
+        # this is for an entry that needed no write, and for an answer
+        # that was lost since.
+        not_answered = self.not_answered(seen)
+        if not_answered is not None:
+            return not_answered
         if not self._former_entry().is_file():
             # With no entry of the earlier label in place, what takes one
             # away below (install._forget_former_launchagent) reads no
@@ -1103,6 +1131,11 @@ class Connect:
         if self._as_this_run_would_have_it(seen, state) and state is not None and state.connected:
             say(SAYS_ALREADY_CONNECTED)
             return CONNECTED
+        if self._by_hand_under_another_sign_in(seen, state):
+            # Before the keychain, the browser and the entry: none of it
+            # would make that daemon's connection this run's.
+            say(SAYS_UNDER_ANOTHER_SIGN_IN)
+            return NOT_CONNECTED
         signed_in_now = False
         # A computer that is connected with the sign-in this run would use
         # is signed in: its keychain is not asked, which may ask the
@@ -1207,6 +1240,31 @@ class Connect:
         this run's is kept."""
         return state is not None and state.connected and state.signs_in_as == self.entry.signs_in_as
 
+    def _by_hand_under_another_sign_in(
+        self, seen: Service, state: local_state.State | None
+    ) -> bool:
+        """Whether what connects the computer is not this run's
+        connection: a daemon somebody started by hand, which says it uses
+        another sign-in than the one this run's entry would. Its state is
+        kept for the address it connects to, so it says "connected" where
+        this run reads, and the computer is then connected under that
+        sign-in and not the one this run was asked for.
+
+        Asked wherever a daemon started by hand would be taken for this
+        run's connection: before anything is done, before the entry is
+        written or the service started beside it, and before each line
+        that says "connected".
+
+        A daemon that names no sign-in (a version from before it said
+        one) is not known to use another, and is not said to: the
+        keychain is asked whether this run's is kept (run)."""
+        return (
+            self._by_hand(seen, state)
+            and state is not None
+            and state.signs_in_as is not None
+            and state.signs_in_as != self.entry.signs_in_as
+        )
+
     @staticmethod
     def _by_hand(seen: Service, state: local_state.State | None) -> bool:
         """Whether what connects the computer was started by hand: a
@@ -1262,6 +1320,10 @@ class Connect:
         linux = self.computer.platform != "darwin"
         keeps = "it is where AutoGPT keeps its sign-in"
         wrote = did != "read"
+        # What is said of the computer below is asked now: the keychain
+        # may have taken a minute to say this, and the sign-in before a
+        # write that failed five.
+        self._look()
         then = says_how_to_unlock(
             self.computer.platform,
             connects_by_itself=self._at_login is True and not wrote and not self._connected,
@@ -1360,6 +1422,9 @@ class Connect:
         else:
             say(SAYS_SIGNED_IN)
             return True
+        # Asked now, and not as it was when the browser opened, up to
+        # five minutes ago.
+        self._look()
         say(self._says_how_it_is_left(signed_in=False))
         say("To try again:")
         say(f"  {self._typed('connect')}")
@@ -1408,6 +1473,11 @@ class Connect:
         service manager read it, turn it on and start it: all of it, each
         time. Returns when the start was asked for, or None once it has
         said why it could not be."""
+        if self._by_hand_under_another_sign_in(seen, state):
+            # It was started while the keychain or the person was waited
+            # for: nothing is written or started beside it.
+            self.computer.say(SAYS_UNDER_ANOTHER_SIGN_IN)
+            return None
         if not seen.reachable:
             # Before the entry is written: with nothing to hand it to, it
             # would be a file that starts nothing.
@@ -1422,6 +1492,13 @@ class Connect:
             "start at login and started"
         )
         if not self.entry.as_wanted:
+            # Before the write, which takes an earlier version's agent
+            # away (macOS): what the start below would stop at, with that
+            # agent already gone and this one not loaded.
+            not_answered = self._service.not_answered(seen)
+            if not_answered is not None:
+                self._not_started(could_not_start, not_answered)
+                return None
             left_running = self._service.would_stop_what_runs()
             if left_running is not None:
                 self.computer.say(left_running)
@@ -1510,6 +1587,9 @@ class Connect:
         say with nobody logged in."""
         say = self.computer.say
         seen, state = self._look()
+        if self._by_hand_under_another_sign_in(seen, state):
+            say(SAYS_UNDER_ANOTHER_SIGN_IN)
+            return
         if seen.at_login is True:
             next_login = SAYS_AT_THE_NEXT_LOGIN_THERE
         elif seen.at_login is None:
@@ -1546,6 +1626,9 @@ class Connect:
         say that it starts at login."""
         say = self.computer.say
         seen, state = self._look()
+        if self._by_hand_under_another_sign_in(seen, state):
+            say(SAYS_UNDER_ANOTHER_SIGN_IN)
+            return
         if state is not None and state.connected:
             if self._at_login is None:
                 self._connected_and_not_checked(seen)
@@ -1656,6 +1739,10 @@ class Connect:
         and whether the daemon is its own. Where it could not be asked,
         neither is said."""
         say = self.computer.say
+        if self._by_hand_under_another_sign_in(seen, state):
+            # Connected, and not as this run was asked to connect it.
+            say(SAYS_UNDER_ANOTHER_SIGN_IN)
+            return NOT_CONNECTED
         if self._at_login is None:
             self._connected_and_not_checked(seen)
             return NOT_CONNECTED

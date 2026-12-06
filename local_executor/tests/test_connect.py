@@ -2189,23 +2189,55 @@ def test_a_daemon_that_ended_before_the_last_line_is_not_said_to_be_connected(
     assert linux.said[2:] == [f"  {linux.log}"]
 
 
-@pytest.mark.parametrize(
-    ("says", "kept", "signs_in"),
-    [("another", False, 1), ("another", True, 0), (None, True, 0), (None, False, 1)],
-    ids=["another, none kept", "another, one kept", "none said, one kept", "none said, none kept"],
+_UNDER_ANOTHER_SIGN_IN = (
+    "This computer is connected to AutoGPT under a different sign-in, by an AutoGPT that was "
+    "started by hand. Stop that one, then run this again."
 )
-def test_a_daemon_started_by_hand_with_another_sign_in_does_not_stand_for_this_runs(
-    linux: World, says: str | None, kept: bool, signs_in: int
+
+
+def _another_sign_in() -> str:
+    """The name of a sign-in for the same AutoGPT through other pages."""
+    other = ShimConfig(platform_url=BACKEND, platform_oauth_url="https://other.example.com/auth")
+    return local_state.name_of_a_sign_in(other)
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["none kept", "one kept"])
+def test_a_daemon_started_by_hand_under_another_sign_in_is_not_this_runs_connection(
+    linux: World, kept: bool
 ) -> None:
     """One AutoGPT can be signed in to through more than one set of
     pages, and a daemon's state is kept for the address it connects to.
     So a daemon somebody started with another set of pages says
-    "connected" where this run reads. The entry this run writes uses its
-    own sign-in at the next login: whether that one is kept is the
-    keychain's to say, and it was not asked."""
+    "connected" where this run reads. That is not this computer connected
+    as this run was asked to connect it: it is said, with what to do, and
+    nothing is signed in, written or started for it. It was taken for
+    this run's connection, and the run ended 0."""
     linux.options = ("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
-    other = ShimConfig(platform_url=BACKEND, platform_oauth_url="https://other.example.com/auth")
-    linux.daemon.by_hand(local_state.name_of_a_sign_in(other) if says else None)
+    linux.daemon.by_hand(_another_sign_in())
+    linux.kept = kept
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [_UNDER_ANOTHER_SIGN_IN]
+    assert connect.SAYS_UNDER_ANOTHER_SIGN_IN == _UNDER_ANOTHER_SIGN_IN
+    assert linux.keychain_read == 0 and linux.sign_in.times == 0
+    assert linux.systemd.did() == [] and not linux.systemd.file.exists()
+    assert linux.daemon.pid == BY_HAND and linux.daemon.runs
+
+
+@pytest.mark.parametrize(
+    ("kept", "signs_in"), [(True, 0), (False, 1)], ids=["one kept", "none kept"]
+)
+def test_a_daemon_started_by_hand_that_names_no_sign_in_has_the_keychain_asked(
+    linux: World, kept: bool, signs_in: int
+) -> None:
+    """A daemon of a version from before it said which sign-in it uses:
+    every released one. That it uses another is not known, and is not
+    said. The entry this run writes uses this run's own sign-in at the
+    next login, so the keychain is asked whether that one is kept, and it
+    is made where it is not."""
+    linux.options = ("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+    linux.daemon.by_hand(None)
     linux.kept = kept
 
     assert linux.connect() == connect.CONNECTED, linux.said
@@ -2213,7 +2245,205 @@ def test_a_daemon_started_by_hand_with_another_sign_in_does_not_stand_for_this_r
     assert linux.keychain_read == 1
     assert linux.sign_in.times == signs_in
     assert linux.said[-1] == connect.SAYS_BY_HAND_AND_AT_LOGIN
+    assert _UNDER_ANOTHER_SIGN_IN not in linux.said
     assert linux.daemon.pid == BY_HAND and linux.daemon.runs
+
+
+def test_one_started_by_hand_under_another_sign_in_while_the_person_signs_in_is_said_too(
+    linux: World,
+) -> None:
+    """It was not there at the run's first look, and is at the one made
+    after the sign-in: nothing is written or started beside it."""
+    linux.options = ("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+    linux.sign_in.meanwhile = lambda: linux.daemon.by_hand(_another_sign_in())
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.sign_in.times == 1
+    assert linux.said[-2:] == [connect.SAYS_SIGNED_IN, _UNDER_ANOTHER_SIGN_IN]
+    assert linux.systemd.did() == [] and not linux.systemd.file.exists()
+
+
+def test_one_started_by_hand_under_another_sign_in_during_the_wait_is_not_reported_connected(
+    linux: World,
+) -> None:
+    """The service this run started says nothing, and while it is waited
+    for somebody starts AutoGPT in a terminal, with another set of
+    sign-in pages. The last lines are of that one: connected, and not as
+    this run was asked."""
+    linux.options = ("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+    linux.kept = True
+    linux.daemon.comes_to = [[(0.0, local_state.STARTING, None)]]
+
+    def meanwhile(reads_before: int) -> None:
+        # Some way into the wait: what systemd started has ended by then.
+        if reads_before == 6:
+            linux.daemon.stop("crashed")
+            linux.daemon.by_hand(_another_sign_in())
+
+    linux.after_a_read = meanwhile
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [connect.SAYS_WAITING_TO_CONNECT, _UNDER_ANOTHER_SIGN_IN]
+    assert connect.SAYS_BY_HAND_AND_AT_LOGIN not in linux.said
+
+
+def test_one_started_by_hand_under_another_sign_in_is_said_after_a_step_that_failed(
+    linux: World,
+) -> None:
+    """systemd does not turn the service on, and by the look made after
+    that a daemon somebody started under another sign-in is connected:
+    "connected now, by an AutoGPT that was started by hand, but ..." would
+    be said of a connection that is not this run's."""
+    linux.options = ("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+    linux.kept = True
+    linux.systemd.refuses["enable"] = "Failed to enable unit: Access denied"
+
+    def meanwhile(looks_before: int) -> None:
+        # The first look, the one after the keychain, and the one made
+        # after the step that failed.
+        if looks_before == 2:
+            linux.daemon.by_hand(_another_sign_in())
+
+    linux.systemd.meanwhile = meanwhile
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [_UNDER_ANOTHER_SIGN_IN]
+
+
+def test_on_a_mac_nobody_is_at_one_started_by_hand_under_another_sign_in_is_said(
+    mac: World,
+) -> None:
+    mac.options = ("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+    mac.kept = True
+    mac.launchd.login = False
+
+    def meanwhile(reads_before: int) -> None:
+        # After the look that follows the keychain: it is there by the
+        # one made for the lines of a Mac nobody is logged in at.
+        if reads_before == 1:
+            mac.daemon.by_hand(_another_sign_in())
+
+    mac.after_a_read = meanwhile
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert mac.said == [_UNDER_ANOTHER_SIGN_IN]
+
+
+# ── A look for each line: the answer changes while a person is waited for ────
+
+
+def test_what_systemd_says_after_the_sign_in_wait_is_what_is_said_of_the_login(
+    linux: World,
+) -> None:
+    """The sign-in can take five minutes. The unit was turned on when the
+    browser opened and was turned off by the time nobody had signed in:
+    the line said "set to start at login", from the look made before."""
+    linux.connected_before()
+    linux.daemon.stop("signed_out")
+    linux.kept = False
+    linux.forget()
+
+    def meanwhile() -> None:
+        linux.clock.sleep(300)
+        linux.systemd.enabled = False
+
+    linux.sign_in.meanwhile = meanwhile
+    linux.sign_in.ends_with = auth.SignInTimedOut("OAuth callback timed out")
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said[-4:] == [
+        "Nobody signed in within 5 minutes.",
+        connect.SAYS_NOT_SIGNED_IN,
+        "To try again:",
+        "  autogpt-shim connect",
+    ]
+
+
+def test_a_systemd_out_of_reach_after_the_sign_in_wait_is_said_as_not_checked(
+    linux: World,
+) -> None:
+    linux.connected_before()
+    linux.daemon.stop("signed_out")
+    linux.kept = False
+    linux.forget()
+
+    def meanwhile() -> None:
+        linux.systemd.no_manager = _NO_BUS
+
+    linux.sign_in.meanwhile = meanwhile
+    linux.sign_in.ends_with = auth.SignInTimedOut("OAuth callback timed out")
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said[-3] == (
+        "AutoGPT is installed on this computer, but it is not signed in. Whether it is set to "
+        "start at login could not be checked from this terminal."
+    )
+
+
+def test_what_systemd_says_after_the_keychain_wait_is_what_is_said_of_the_login(
+    linux: World,
+) -> None:
+    """The keychain can take a minute to say that it is locked. The unit
+    was turned off in that minute: the lines said "set to start at
+    login", and that a login at the desktop is all it takes, from the
+    look made before."""
+    linux.connected_before()
+    linux.daemon.stop("waiting")
+    linux.kept = keyring.errors.KeyringLocked("Failed to unlock the collection!")
+    linux.forget()
+    answers = linux._kept
+
+    def slow() -> bool:
+        linux.clock.sleep(50)
+        linux.systemd.enabled = False
+        return answers()
+
+    linux._kept = slow  # type: ignore[method-assign]
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [
+        "This computer's keychain is locked, and it is where AutoGPT keeps its sign-in.",
+        _NOT_SET_UP_AND_NOT_READ,
+        "Unlock the keychain by logging in at this computer's own desktop, then run this again:",
+        "  autogpt-shim connect",
+    ]
+
+
+def test_on_a_mac_an_earlier_version_is_not_taken_away_where_the_background_was_not_answered(
+    mac: World,
+) -> None:
+    """An earlier version's agent is loaded at the screen and connects
+    this Mac, and launchd gives no answer for this version's job in the
+    background session. Writing this version's entry takes the earlier
+    one away (`install`), and what loads this one then stops at that
+    unanswered ask: the Mac was left with neither until the next login."""
+    mac.kept = True
+    launchd = mac.launchd
+    launchd.former = {f"gui/{UID}"}
+    launchd.former_file.parent.mkdir(parents=True)
+    launchd.former_file.write_text("<plist/>", encoding="utf-8")
+    launchd.background_cannot_be_asked = True
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    # Nothing was told to launchd, and nothing written or removed.
+    assert launchd.did() == []
+    assert launchd.former == {f"gui/{UID}"}
+    assert launchd.former_file.read_text(encoding="utf-8") == "<plist/>"
+    assert not launchd.file.exists()
+    assert mac.said[0] == (
+        "AutoGPT is installed and signed in on this computer, but could not be set to start at "
+        "login and started: launchd could not be asked whether it has it loaded in the "
+        f"background session as well (`launchctl print user/{UID}/{LABEL}` did not finish "
+        "within 10 s)."
+    )
 
 
 def test_a_setting_changed_inside_the_config_file_starts_the_service_again(
