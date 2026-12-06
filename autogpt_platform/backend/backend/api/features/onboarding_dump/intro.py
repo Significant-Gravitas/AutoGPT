@@ -19,6 +19,10 @@ from openai.types.chat import ChatCompletion
 from backend.api.features.onboarding_dump.greeting_race import Attempt, IntroReply, race
 from backend.api.features.onboarding_dump.models import MAX_WHY_CHARS, SuggestedPrompt
 from backend.api.features.onboarding_dump.parsing import parse_response_json
+from backend.api.features.onboarding_dump.plan_context import (
+    PlanContext,
+    prompt_block,
+)
 from backend.api.features.onboarding_dump.providers import (
     known_providers,
     provider_lines,
@@ -172,9 +176,30 @@ personal details that are not in the transcript.
 Transcript:
 """
 
+# Follows the interview's block (``plan_context.prompt_block``) when the
+# interview closed on a first task the person agreed to.
+FIRST_TASK_INSTRUCTIONS = """The person agreed that first task with you, so \
+the plan leads with it. Make the FIRST prompt that task: its title worded as \
+your other titles are, in the language the person used, and its prompt \
+carrying the details they gave for it. The greeting and the other prompts fit \
+around it rather than replacing it, and none of them repeats it.
+"""
 
-async def generate_intro(transcript: str) -> tuple[str, list[SuggestedPrompt]]:
-    """Return ``(greeting, prompts)`` for ``transcript``.
+
+def interview_block(context: PlanContext | None) -> str:
+    """What follows the transcript for an interview's take: ``""`` with no
+    *context*, so a brain dump's message is what it always was."""
+    block = prompt_block(context)
+    if context is not None and context.first_task:
+        block += f"\n{FIRST_TASK_INSTRUCTIONS}"
+    return block
+
+
+async def generate_intro(
+    transcript: str, *, context: PlanContext | None = None
+) -> tuple[str, list[SuggestedPrompt]]:
+    """Return ``(greeting, prompts)`` for ``transcript``, and for an
+    interview's take its *context*, sent after the transcript.
 
     Never raises: a failed or malformed generation degrades to the
     template below rather than costing the user their greeting.
@@ -198,7 +223,7 @@ async def generate_intro(transcript: str) -> tuple[str, list[SuggestedPrompt]]:
         return fallback_intro(text)
 
     instructions = await _fetch_langfuse_prompt() or _LOCAL_PROMPT
-    content = f"{_integrations_block()}{instructions}{text}"
+    content = f"{_integrations_block()}{instructions}{text}{interview_block(context)}"
     primary, backup = _attempts()
     reply = await race(
         primary,
