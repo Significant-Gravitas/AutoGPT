@@ -1,3 +1,9 @@
+---
+description: Generate text with AI/ML API's Llama 3.3 70B model in a locally running AutoGPT, and reach AI/ML API's hosted MCP server through the MCP Tool block.
+layout:
+  description:
+    visible: false
+---
 
 # 🧠 Running AI/ML API with AutoGPT
 

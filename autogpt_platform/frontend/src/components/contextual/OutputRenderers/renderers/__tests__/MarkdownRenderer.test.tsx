@@ -131,3 +131,14 @@ describe("MarkdownRenderer elements", () => {
     expect(container.querySelector("del")?.textContent).toBe("gone");
   });
 });
+
+describe("MarkdownRenderer detection", () => {
+  it("reads a long run of blank lines as plain text", () => {
+    const before = process.cpuUsage();
+    const detected = markdownRenderer.canRender(`${"\n".repeat(180_000)}x`);
+    const { user, system } = process.cpuUsage(before);
+
+    expect(detected).toBe(false);
+    expect((user + system) / 1000).toBeLessThan(1000);
+  });
+});

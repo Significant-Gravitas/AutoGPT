@@ -300,6 +300,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     ZAI_GLM_5V_TURBO = "z-ai/glm-5v-turbo"
     ZAI_GLM_5_3 = "z-ai/glm-5.3"
     ZAI_GLM_5_4 = "z-ai/glm-5.4"
+    MINIMAX_M4 = "minimax/minimax-m4"
     # Sakana AI models
     SAKANA_FUGU_ULTRA_V2 = "sakana/fugu-ultra-v2"
     # Inception Labs models
@@ -365,6 +366,16 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
         """The largest prompt the blocks send, when it is below the window
         (the provider's long-context price step); None means the window."""
         return MAX_INPUT_TOKENS.get(self)
+
+    @property
+    def supports_image_input(self) -> bool:
+        """Whether the blocks may send this model images with a prompt."""
+        return self in IMAGE_INPUT_MODELS
+
+    @property
+    def supports_pdf_input(self) -> bool:
+        """Whether the blocks may send this model PDF files with a prompt."""
+        return self in PDF_INPUT_MODELS
 
 
 # OpenRouter exposes Anthropic models under canonical ``anthropic/<model>``
@@ -435,6 +446,16 @@ MAX_INPUT_TOKENS: dict[LLMModel, int] = {
     for m in get_catalog().models
     if m.max_input_tokens is not None and m.slug in LLMModel._value2member_map_
 }
+IMAGE_INPUT_MODELS: frozenset[LLMModel] = frozenset(
+    LLMModel(m.slug)
+    for m in get_catalog().models
+    if m.supports_image_input and m.slug in LLMModel._value2member_map_
+)
+PDF_INPUT_MODELS: frozenset[LLMModel] = frozenset(
+    LLMModel(m.slug)
+    for m in get_catalog().models
+    if m.supports_pdf_input and m.slug in LLMModel._value2member_map_
+)
 
 
 def _picker_hidden_slugs(payload: "CatalogPayload") -> frozenset[str]:

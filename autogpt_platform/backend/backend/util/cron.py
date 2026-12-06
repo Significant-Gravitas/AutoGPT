@@ -1,6 +1,7 @@
 """Limits every user-supplied cron meets before it reaches APScheduler, and the
 day-of-week renumbering it needs to fire on the days Unix cron means."""
 
+import logging
 import re
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone, tzinfo
@@ -8,6 +9,8 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+
+logger = logging.getLogger(__name__)
 
 MAX_CRON_LENGTH = 200
 MINUTE_INTERVAL_ANCHOR = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -57,6 +60,16 @@ def validate_cron(cron: str, timezone: str | tzinfo) -> CronTrigger:
     )
     check_cron_fires(trigger, cron)
     return trigger
+
+
+def normalize_recommended_schedule(cron: str | None) -> str | None:
+    if cron:
+        try:
+            validate_cron(cron, "UTC")
+        except ValueError as error:
+            logger.warning("Ignoring invalid recommended schedule: %s", error)
+            return None
+    return cron
 
 
 def check_cron_length(cron: str) -> None:

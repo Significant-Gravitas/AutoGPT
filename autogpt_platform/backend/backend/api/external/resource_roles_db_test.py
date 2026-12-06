@@ -25,6 +25,7 @@ from backend.api.external.v2.mcp_server import (
     ExternalAPITokenVerifier,
     TenantedAccessToken,
 )
+from backend.blocks.time_blocks import GetCurrentDateBlock
 from backend.data import execution as execution_db
 from backend.data import graph as graph_db
 from backend.data.auth import api_key
@@ -295,6 +296,11 @@ async def test_v1_refuses_a_billing_managers_key_its_workflow_and_run_routes(
     identity = await v1.get("/v1/me", headers=org_billing)
     refused = [
         await v1.post("/v1/graphs", headers=org_billing, json=GRAPH),
+        await v1.post(
+            f"/v1/blocks/{GetCurrentDateBlock().id}/execute",
+            headers=org_billing,
+            json={},
+        ),
         await v1.post(
             f"/v1/graphs/{world.owner_graph}/execute/1",
             headers=org_billing,

@@ -17,6 +17,10 @@ import { SCOPE_DESCRIPTIONS } from "@/lib/api-key-scopes";
 import { CheckmarkBadge01Icon, Image01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { ApiError } from "@/lib/autogpt-server-api/helpers";
+import { ClientIdentity } from "./components/ClientIdentity";
+import { LocalAppNotice } from "./components/LocalAppNotice";
+import { UnreviewedAppNotice } from "./components/UnreviewedAppNotice";
+import { appInfoErrorTitle, staysOnThisDevice } from "./helpers";
 
 export default function AuthorizePage() {
   const searchParams = useSearchParams();
@@ -50,6 +54,9 @@ export default function AuthorizePage() {
         refetchOnMount: false,
         refetchOnWindowFocus: false,
         refetchOnReconnect: false,
+        // Each attempt can count against the user's new-client limit, and a
+        // 429 or 503 already says to try again shortly.
+        retry: false,
       },
     },
   );
@@ -163,12 +170,10 @@ export default function AuthorizePage() {
 
   // Unknown app or unregistered redirect_uri: never send the user to it
   if (error || !appInfo) {
-    const redirectRejected = error instanceof ApiError && error.status === 400;
+    const status = error instanceof ApiError ? error.status : undefined;
     return (
       <div className="flex h-full min-h-[85vh] flex-col items-center justify-center py-10">
-        <AuthCard
-          title={redirectRejected ? "Invalid Request" : "Application Not Found"}
-        >
+        <AuthCard title={appInfoErrorTitle(status)}>
           <ErrorCard
             context="application"
             responseError={
@@ -244,12 +249,25 @@ export default function AuthorizePage() {
             <Text variant="h4" className="mb-2">
               {appInfo.name}
             </Text>
+            {appInfo.client_host && (
+              <ClientIdentity
+                host={appInfo.client_host}
+                verified={!!appInfo.verified}
+              />
+            )}
             {appInfo.description && (
               <Text variant="body" tone="secondary">
                 {appInfo.description}
               </Text>
             )}
           </div>
+
+          {appInfo.self_registered && !appInfo.verified && (
+            <UnreviewedAppNotice redirectURI={redirectURI!} />
+          )}
+          {appInfo.verified && staysOnThisDevice(redirectURI!) && (
+            <LocalAppNotice appName={appInfo.name} redirectURI={redirectURI!} />
+          )}
 
           {/* Permissions */}
           <div>

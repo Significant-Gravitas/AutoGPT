@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ArtifactRef } from "../../../store";
 import type { ArtifactClassification } from "../helpers";
+import { decodeArtifactText } from "./decodeArtifactText";
 import { validatePDFBlob } from "./validatePDFBlob";
 
 // Cap on cached text artifacts. Long sessions with many large artifacts
@@ -116,6 +117,13 @@ async function fetchArtifactResponse(url: string): Promise<Response> {
   }
 
   throw new Error("Failed to fetch artifact");
+}
+
+export async function readArtifactText(response: Response): Promise<string> {
+  if (typeof response.arrayBuffer === "function") {
+    return decodeArtifactText(await response.arrayBuffer());
+  }
+  return response.text();
 }
 
 export function getCachedArtifactContent(id: string): string | undefined {
@@ -245,7 +253,7 @@ export function useArtifactContent(
       };
     }
     fetchArtifactResponse(artifact.sourceUrl)
-      .then((res) => res.text())
+      .then((res) => readArtifactText(res))
       .then((text) => {
         if (!cancelled) {
           if (cache.size >= CONTENT_CACHE_MAX) {

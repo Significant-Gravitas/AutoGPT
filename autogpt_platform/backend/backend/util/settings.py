@@ -150,6 +150,14 @@ class UpdateTrackingModel(BaseModel, Generic[T]):
         return self._updated_fields
 
 
+def _is_ip_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
 class Config(UpdateTrackingModel["Config"], BaseSettings):
     """Config for the server."""
 
@@ -707,6 +715,46 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Give the Claude Code block's E2B sandbox the user's Anthropic "
         "key instead of sending its model calls through this server's relay. Use it "
         "only when E2B's cloud cannot reach this server at platform_base_url.",
+    )
+
+    oauth_dynamic_client_registration: bool = Field(
+        default=True,
+        description="Let OAuth clients register themselves (RFC 7591), as MCP "
+        "clients do to sign in without a client ID. Registered clients are public, "
+        "must use PKCE, may send users to an https site, the loopback interface or "
+        "a desktop app, and get only the MCP server's permissions; the consent page "
+        "tells users the app is unreviewed and where it sends them. Turned off, no "
+        "client can register, and those that did can't sign in.",
+    )
+
+    oauth_client_id_metadata_documents: bool = Field(
+        default=True,
+        description="Let OAuth clients identify themselves with a Client ID "
+        "Metadata Document: an https URL as the client ID, serving the client's "
+        "name and redirect URIs, which Claude, ChatGPT and Claude Code use when a "
+        "server offers it. Such clients are public, must use PKCE and get only "
+        "the MCP server's permissions; the consent page shows the URL's host. "
+        "Turned off, no client ID is read as a document, and those clients "
+        "can't sign in.",
+    )
+
+    oauth_verified_client_hosts: List[str] = Field(
+        default=["claude.ai", "chatgpt.com"],
+        description="Hosts whose Client ID Metadata Documents the consent page "
+        "marks as verified, as a JSON list. Listing a host vouches for every "
+        "subdomain of it too, and its clients get no unreviewed-app warning. Any "
+        "other client is marked as one AutoGPT hasn't reviewed. A new client on "
+        "a listed host counts only against the signed-in user's limit on new "
+        "clients, not the shared one.",
+    )
+
+    oauth_blocked_client_hosts: List[str] = Field(
+        default=[],
+        description="Hosts an OAuth client may not send users to, each with its "
+        "subdomains, and desktop apps' link schemes (com.example.app), as a JSON "
+        "list. A registration that redirects to one is refused, and an app that "
+        "does can't start a sign-in or get a token, which cuts off an abusive "
+        "client quickly.",
     )
 
     # Documented in docs/platform/client-ip.md: update it with any change here.
@@ -1510,6 +1558,26 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         with parse_trusted_proxies."""
         return v if parse_trusted_proxies(v) else ""
 
+    @field_validator("oauth_blocked_client_hosts")
+    @classmethod
+    def validate_oauth_blocked_client_hosts(cls, v: List[str]) -> List[str]:
+        """Refuse an entry written as a URL or with a port at startup: it would
+        never match a host or a link scheme, so the block would silently do
+        nothing. An IP address keeps its colons, and is kept as a browser
+        writes it, which is the only way a redirect's host can be written."""
+        entries = []
+        for raw_entry in v:
+            entry = raw_entry.strip()
+            if "/" in entry or (":" in entry and not _is_ip_address(entry)):
+                raise ValueError(
+                    "OAUTH_BLOCKED_CLIENT_HOSTS takes hosts (evil.example) and "
+                    f"desktop apps' link schemes (com.evil.app), not {raw_entry!r}"
+                )
+            if _is_ip_address(entry):
+                entry = str(ipaddress.ip_address(entry))
+            entries.append(entry)
+        return entries
+
     @field_validator("trusted_frontend_origins")
     @classmethod
     def validate_trusted_frontend_origins(cls, v: List[str]) -> List[str]:
@@ -1662,6 +1730,11 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     )
     vapid_claim_email: str = Field(
         default="mailto:push@agpt.co", description="VAPID contact email"
+    )
+    expo_push_access_token: str = Field(
+        default="",
+        description="Access token for Expo's push service; blank sends no "
+        "mobile push",
     )
 
     # OAuth server credentials for integrations

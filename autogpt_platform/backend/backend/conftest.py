@@ -176,6 +176,15 @@ async def no_leaked_db_transaction(request: pytest.FixtureRequest):
 
 
 @pytest.fixture(autouse=True)
+def fresh_block_definitions() -> None:
+    """Give each test new shared block instances: a constructor can read
+    settings a test patches, and the instance keeps what it read."""
+    # Unit-only runs never load the blocks, so there is nothing to clear.
+    if blocks := sys.modules.get("backend.blocks"):
+        blocks._block_definitions.clear()
+
+
+@pytest.fixture(autouse=True)
 def patient_shared_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     """In production the shared cache waits ``REDIS_OP_TIMEOUT_S`` (1 s) for
     each Redis command, each connect and each close of a loop's client, then
@@ -516,3 +525,17 @@ async def _delete_test_graphs(
     remaining = await AgentGraph.prisma().find_many(where={"id": {"in": graph_ids}})
     leftover = sorted({graph.id for graph in remaining})
     assert not leftover, f"Test graphs were not deleted: {leftover}"
+
+
+@pytest.fixture(
+    params=[
+        "!!timestamp x",
+        "!!bool maybe",
+        "!!int ''",
+        "!!float ''",
+        "!!int '-'",
+        r'"\UFFFFFFFF"',
+    ]
+)
+def malformed_yaml_scalar(request: pytest.FixtureRequest) -> str:
+    return request.param
