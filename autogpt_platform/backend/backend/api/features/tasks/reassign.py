@@ -89,17 +89,22 @@ async def reassign_task(
 
 
 def handover_message(task: ExpertTask, owner: str) -> str:
-    lines = [f"Please take over this task from {owner}: {task.title}"]
-    if task.standing:
-        lines.append(f"Where it stands: {task.standing}")
+    """The message to the new Expert, in paragraphs: blank lines between
+    them and around the list of steps, so it does not run together."""
+    paragraphs = [f"Please take over this task from {owner}: {task.title}"]
+    said = {task.title, *(step.name for step in task.steps)}
+    if task.standing and task.standing not in said:
+        paragraphs.append(f"Where it stands: {task.standing}")
     if task.steps:
-        lines.append("Steps so far:")
-        lines += [
-            f"- {step.name}{' (done)' if step.state == 'done' else ''}"
-            for step in task.steps
-        ]
-    lines.append("Carry on from where it stands, and tell me when it is done.")
-    return "\n".join(lines)
+        paragraphs.append("Steps so far:")
+        paragraphs.append(
+            "\n".join(
+                f"- {step.name}{' (done)' if step.state == 'done' else ''}"
+                for step in task.steps
+            )
+        )
+    paragraphs.append("Carry on from where it stands, and tell me when it is done.")
+    return "\n\n".join(paragraphs)
 
 
 async def _target(user_id: str, expert_id: str, task: ExpertTask) -> Expert:
