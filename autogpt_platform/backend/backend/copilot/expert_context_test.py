@@ -39,10 +39,10 @@ _EC = "backend.copilot.expert_context"
 
 # SHA-256 of _CACHEABLE_SYSTEM_PROMPT. The prompt cache contract requires this
 # constant to stay byte-identical; re-pin it only for a deliberate prompt edit.
-# Last re-pinned for the seen-capabilities rule allowing an expand=true
-# describe of a listed id (SECRT-2682).
+# Last re-pinned for the builder lines naming the ``workflow`` tool group's
+# actions (SECRT-3818).
 _PRE_CHANGE_PROMPT_SHA256 = (
-    "c1d92ddf6c428f1557a927d23eb2f17fca3a00dc5dd25b84fb07269e657d213e"
+    "83579f50a6e68f8101b4a2250dee6bb03e4779ee568b112999f61bbe73af67a0"
 )
 
 
@@ -487,7 +487,7 @@ class TestBuildExpertContextExpertSession:
         assert "Audits a site for SEO issues" in result
         assert "la-1" in result
         assert "graph-1" in result
-        assert "run_agent" in result
+        assert "`workflow.run`" in result
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("workflows", [[_workflow()], []])

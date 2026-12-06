@@ -220,7 +220,7 @@ async def _search_library(
     message = (
         "Found workflows in the user's library. You can provide a link to view "
         "a workflow at: /library/agents/{agent_id}. Use tool:view_agent_output to get "
-        "execution results, or run_agent to execute. Let the user know we can "
+        "execution results, or tool:run_agent to execute. Let the user know we can "
         "create a custom workflow for them based on their needs."
     )
     if any(a.trigger_info for a in agents):
@@ -402,7 +402,7 @@ async def search_library_for_creation(
             message=(
                 "No `goal_summary` was provided, so no similarity check "
                 "ran. If the user is asking for a new workflow, retry "
-                "find_library_agent with for_creation=true and a "
+                "tool:find_library_agent with for_creation=true and a "
                 "goal_summary describing what they want. If the user has "
                 "since clarified they want a new workflow regardless, "
                 "proceed with tool:create_agent and pass "
@@ -502,7 +502,7 @@ async def search_library_for_creation(
             "user's goal. Present them with their `match_score` (a float in "
             "[0, 1]; format as `[N% match]` for the user) and ask whether "
             "they want to reuse one of these instead of creating a new "
-            "workflow. Use run_agent to execute a chosen existing workflow. ONLY "
+            "workflow. Use tool:run_agent to execute a chosen existing workflow. ONLY "
             "call `tool:create_agent` with `library_check_ack=true` if the user "
             "explicitly chooses to build a new one anyway."
         ),
@@ -583,11 +583,11 @@ async def lookup_library_agent_by_id(
         return NoResultsResponse(
             message=(
                 f"No library workflow found with id '{agent_id}'. It may have been "
-                "deleted or you may not have access. Retry find_library_agent "
+                "deleted or you may not have access. Retry tool:find_library_agent "
                 "with a name query, or create a custom workflow."
             ),
             suggestions=[
-                "Retry find_library_agent with a name/description query",
+                "Retry tool:find_library_agent with a name/description query",
                 "Check your library at /library",
             ],
             session_id=session_id,
@@ -600,7 +600,7 @@ async def lookup_library_agent_by_id(
     message = (
         "Found the requested library workflow. Link to it at "
         "/library/agents/{agent_id}. Use tool:view_agent_output for execution "
-        "results, or run_agent to execute it."
+        "results, or tool:run_agent to execute it."
     )
     if truncation_notice:
         message = f"{message}\n\nNote: {truncation_notice}"

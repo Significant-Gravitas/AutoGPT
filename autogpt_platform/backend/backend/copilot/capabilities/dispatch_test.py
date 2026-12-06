@@ -18,6 +18,7 @@ from backend.copilot.baseline.service import (
 )
 from backend.copilot.capabilities.dispatch import resolve_tool_dispatch
 from backend.copilot.capabilities.models import SKILL_TOOL
+from backend.copilot.capabilities.sources import TOOL_SETS
 from backend.copilot.model import ChatSession
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.copilot.response_model import (
@@ -33,7 +34,7 @@ from backend.copilot.sdk.tool_adapter import (
     reset_tool_failure_counters,
     set_execution_context,
 )
-from backend.copilot.tools import execute_tool
+from backend.copilot.tools import TOOL_REGISTRY, execute_tool
 from backend.copilot.tools.base import BaseTool
 from backend.copilot.tools.models import ErrorResponse
 from backend.util.tool_call_loop import LLMToolCall
@@ -151,18 +152,21 @@ def test_resolver_runs_on_defaults_when_input_is_empty_or_absent(args):
 
 
 @pytest.mark.asyncio
-async def test_baseline_dispatch_is_recorded_as_the_inner_call():
+@pytest.mark.parametrize(
+    "inner, name, call",
+    [
+        (INNER, "run_capability", {"id": f"tool:{INNER}", "input": ARGS}),
+        ("list_presets", "workflow", {"action": "preset.list", "input": ARGS}),
+    ],
+)
+async def test_baseline_dispatch_is_recorded_as_the_inner_call(inner, name, call):
     session = ChatSession.new(USER, dry_run=False)
     state = _BaselineStreamState()
-    tool = _StubTool(INNER)
+    tool = _StubTool(inner)
 
     with _dispatch_of(tool):
         await _baseline_tool_executor(
-            LLMToolCall(
-                id="call-1",
-                name="run_capability",
-                arguments=json.dumps({"id": f"tool:{INNER}", "input": ARGS}),
-            ),
+            LLMToolCall(id="call-1", name=name, arguments=json.dumps(call)),
             tools=[],
             state=state,
             user_id=USER,
@@ -173,16 +177,16 @@ async def test_baseline_dispatch_is_recorded_as_the_inner_call():
 
     assert tool.seen == ARGS
     # The announce a same-turn gate reads.
-    assert session.has_tool_been_called(INNER) is True
-    assert session.get_inflight_tool_call_args(INNER) == [ARGS]
+    assert session.has_tool_been_called(inner) is True
+    assert session.get_inflight_tool_call_args(inner) == [ARGS]
     # The row that lands in history, and the result event the frontend keys on.
     recorded = list(state.tool_persistence.results.values())
-    assert [r.tool_name for r in recorded] == [INNER]
+    assert [r.tool_name for r in recorded] == [inner]
     events = state.emitted_events
     inputs = [e for e in events if isinstance(e, StreamToolInputAvailable)]
-    assert [(e.toolName, e.input) for e in inputs] == [(INNER, ARGS)]
+    assert [(e.toolName, e.input) for e in inputs] == [(inner, ARGS)]
     outputs = [e for e in events if isinstance(e, StreamToolOutputAvailable)]
-    assert [e.toolName for e in outputs] == [INNER]
+    assert [e.toolName for e in outputs] == [inner]
 
 
 @pytest.mark.asyncio
@@ -323,25 +327,67 @@ async def test_sdk_history_row_names_the_inner_call():
 
 
 @pytest.mark.asyncio
-async def test_a_whitelist_grants_the_dispatcher_but_not_every_tool(_sdk_context):
-    """Allowing a deferred tool implies ``run_capability``, so the dispatcher is
-    reachable whenever any deferred tool is allowed. Denial then rests entirely
-    on gating the RESOLVED tool: without that, one whitelisted tool would open
-    every other one through the same dispatcher."""
+@pytest.mark.parametrize(
+    "allowed, dispatcher, denied_name, call",
+    [
+        (INNER, "run_capability", "hire_expert", {"id": "tool:hire_expert"}),
+        ("list_presets", "workflow", "delete_preset", {"action": "preset.delete"}),
+    ],
+)
+async def test_a_whitelist_grants_the_dispatcher_but_not_every_tool(
+    _sdk_context, allowed, dispatcher, denied_name, call
+):
+    """Allowing a deferred tool implies the tools that reach it, its group and
+    ``run_capability``. Denial then rests entirely on gating the RESOLVED tool:
+    without that, one whitelisted tool would open every other one through the
+    same dispatcher."""
     session = _sdk_context
-    permissions = CopilotPermissions(tools=[INNER], tools_exclude=False)
+    permissions = CopilotPermissions(tools=[allowed], tools_exclude=False)
     set_execution_context(USER, session, permissions=permissions)
-    assert "run_capability" in permissions.effective_allowed_tools(ALL_TOOL_NAMES)
+    assert dispatcher in permissions.effective_allowed_tools(ALL_TOOL_NAMES)
 
-    denied = _StubTool("hire_expert")
-    wrapper = _make_truncating_wrapper(_never, "run_capability", required_args=["id"])
+    denied = _StubTool(denied_name)
+    wrapper = _make_truncating_wrapper(_never, dispatcher)
     with _dispatch_of(denied):
-        result = await wrapper({"id": "tool:hire_expert", "input": {}})
+        result = await wrapper({**call, "input": {}})
 
     assert result.get("isError") is True
     assert "tool_disabled" in _text_from_mcp_result(result)
     assert denied.seen is None
-    assert session.has_tool_been_called("hire_expert") is False
+    assert session.has_tool_been_called(denied_name) is False
+
+
+def test_every_group_action_resolves_to_its_registered_tool():
+    """An action naming no tool would drop a capability without an error."""
+    for group, actions in TOOL_SETS.items():
+        for action, tool_name in actions.items():
+            assert tool_name in TOOL_REGISTRY, (group, action)
+            call = resolve_tool_dispatch(group, {"action": action, "input": ARGS})
+            assert call is not None and (call.name, call.args) == (tool_name, ARGS)
+
+
+def test_run_capability_runs_a_group_action_by_the_id_describe_takes():
+    call = resolve_tool_dispatch(
+        "run_capability", {"id": "workflow.folder.create", "input": ARGS}
+    )
+    assert call is not None and (call.name, call.args) == ("create_folder", ARGS)
+
+
+def test_a_group_reads_an_input_sent_as_json_text():
+    """Models often send a free-form object as JSON text; the intent is plain."""
+    call = resolve_tool_dispatch(
+        "workflow", {"action": "preset.list", "input": json.dumps(ARGS)}
+    )
+    assert call is not None and (call.name, call.args) == ("list_presets", ARGS)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [{}, {"action": "nope"}, {"action": "run", "input": "Lead scraper"}],
+)
+def test_a_group_call_that_names_no_member_with_an_object_is_not_dispatched(args):
+    """It reaches the group itself: a catalogue, or the group's own refusal."""
+    assert resolve_tool_dispatch("workflow", args) is None
 
 
 @pytest.mark.asyncio

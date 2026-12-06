@@ -6,6 +6,8 @@ message boundary — interrupting mid-tool-call would strand ``tool_use``
 blocks without results and leave the CLI session file unresumable.
 """
 
+from collections.abc import Callable
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -20,6 +22,7 @@ from backend.copilot.expert_context import (
 from backend.copilot.model import ChatSession, LocalExecutionTargetMetadata
 from backend.copilot.prompting import get_local_pc_sdk_supplement
 from backend.copilot.sdk.env import DISABLE_SLASH_COMMANDS_FLAG
+from backend.copilot.tools.helpers import hidden_build_tools
 
 from .service import (
     _apply_building_mode_restart,
@@ -97,6 +100,7 @@ class TestApplyBuildingModeRestart:
         use_e2b: bool = False,
         expert_id: str | None = None,
         sdk_options: ClaudeAgentOptions | MagicMock | None = None,
+        tool_server: Callable[[ChatSession], Any] | None = None,
     ):
         from backend.copilot.sdk.service import (
             _BUILDING_MODE_CONTINUATION,
@@ -134,6 +138,7 @@ class TestApplyBuildingModeRestart:
             session_id="sess-1",
             message_id="msg-1",
             log_prefix="[test]",
+            tool_server=(lambda: tool_server(session)) if tool_server else None,
         )
         return session, state, status, _BUILDING_MODE_CONTINUATION
 
@@ -149,6 +154,25 @@ class TestApplyBuildingModeRestart:
         assert state.resume_file == "sess-1"
         assert state.query_message == continuation
         assert "building mode" in status.message.lower()
+
+    @pytest.mark.asyncio
+    async def test_the_relaunch_offers_the_build_tools(self, mocker):
+        """The tool server is rebuilt once the guide is in, so it offers the
+        build tools the turn hid; retries copy ``sdk_options`` and keep them."""
+        sdk_options = ClaudeAgentOptions()
+        _, state, _, _ = await self._run(
+            mocker, sdk_options=sdk_options, tool_server=hidden_build_tools
+        )
+        assert state.options.mcp_servers == {"copilot": frozenset()}
+        assert sdk_options.mcp_servers == {"copilot": frozenset()}
+
+    @pytest.mark.asyncio
+    async def test_no_new_tool_server_without_the_guide(self, mocker):
+        sdk_options = ClaudeAgentOptions()
+        built = mocker.Mock()
+        await self._run(mocker, suffix="", sdk_options=sdk_options, tool_server=built)
+        built.assert_not_called()
+        assert sdk_options.mcp_servers == {}
 
     @pytest.mark.asyncio
     async def test_the_continuation_gets_no_warm_context_block(self, mocker):

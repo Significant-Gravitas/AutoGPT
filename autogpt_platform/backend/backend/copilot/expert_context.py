@@ -336,7 +336,7 @@ def render_expert_workflows_block(expert: Expert) -> str:
 
     # The skip comes after the kickoff message's ask, so the rule lives in
     # session context, which every later turn sees, not in that message.
-    return f"<expert_workflows>\nWorkflows installed on this expert. Only these can be run, edited or scheduled (`run_agent` with the ids below). To use another workflow, install it with `tool:install_expert_workflow` from the marketplace or the owner's library (`find_library_agent` lists the library); workflows you build here are installed for you:\n{workflow_lines}\nIf the user skips or declines a connection a workflow needs, do what public data allows (research, drafts), save it as a workspace file with its sources, and say what stays blocked and which one connection would unlock it. If public data does not support useful work, say so. Never report a workflow as run, or a step as completed, when it was blocked or failed.\n</expert_workflows>\n\n"
+    return f"<expert_workflows>\nWorkflows installed on this expert. Only these can be run, edited or scheduled (`workflow.run` with the ids below). To use another workflow, install it with `tool:install_expert_workflow` from the marketplace or the owner's library (`workflow.find` lists the library); workflows you build here are installed for you:\n{workflow_lines}\nIf the user skips or declines a connection a workflow needs, do what public data allows (research, drafts), save it as a workspace file with its sources, and say what stays blocked and which one connection would unlock it. If public data does not support useful work, say so. Never report a workflow as run, or a step as completed, when it was blocked or failed.\n</expert_workflows>\n\n"
 
 
 def render_expert_computer_block() -> str:

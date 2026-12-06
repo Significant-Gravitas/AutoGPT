@@ -60,6 +60,13 @@ export const AGENT_TOOL_CATALOG: Record<string, ToolMeta> = {
     done: "Found workflows for",
     subject: (input) => quoted(input, "query"),
   },
+  // Otto's workflow tool group: a call that names an action streams as that
+  // action's own tool, so this row is the group's catalogue read.
+  workflow: {
+    category: "agent",
+    running: "Looking up workflow actions",
+    done: "Looked up workflow actions",
+  },
   find_library_agent: {
     category: "agent",
     running: "Searching your library for",

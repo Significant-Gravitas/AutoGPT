@@ -17,6 +17,7 @@ from backend.blocks._base import AnyBlockSchema
 from backend.blocks.helpers.review import ReviewReadError
 from backend.copilot.capabilities import block_meta
 from backend.copilot.capabilities.block_meta import get_block_provider
+from backend.copilot.capabilities.sources import TOOL_SET_OF, group_call
 from backend.copilot.constants import (
     COPILOT_NODE_EXEC_ID_SEPARATOR,
     COPILOT_NODE_PREFIX,
@@ -690,7 +691,7 @@ async def execute_block(
                         f"Block '{block.name}' exceeded the "
                         f"{MAX_TOOL_WAIT_SECONDS}s single-tool wait cap and "
                         "was cancelled. Long-running work should go through "
-                        "run_agent (graph executions) or run_sub_session "
+                        "tool:run_agent (graph executions) or run_sub_session "
                         "(child sessions) — those use async start+poll "
                         "so nothing blocks the chat stream."
                     ),
@@ -1669,7 +1670,7 @@ def block_run_refusal(
                 "MCP server discovery, authentication, and execution."
             )
         elif block.block_type == BlockType.AGENT:
-            hint = " Use the `run_agent` tool instead."
+            hint = " Use `tool:run_agent` instead."
         else:
             hint = " This block is designed for use within workflows only."
         return ErrorResponse(
@@ -2086,23 +2087,42 @@ def require_guide_read(session: ChatSession, tool_name: str):
             message=(
                 "The engine switch is pending — building continues "
                 "automatically on the next turn with the guide loaded. End "
-                f"your turn now with a brief note; do not retry tool:{tool_name} "
+                f"your turn now with a brief note; do not retry {_call_name(tool_name)} "
                 "in this turn."
             ),
             session_id=session.session_id,
         )
     return ErrorResponse(
         message=(
-            f"Call enter_agent_building_mode first, then retry tool:{tool_name}. "
-            "It loads the agent-building guide into your system prompt where "
-            "it survives context compaction. (tool:get_agent_building_guide or "
-            'tool:read_skill with name="agent_building_guide" also satisfy this gate.) '
+            'Call workflow(action="start_building") first, then retry '
+            f"{_call_name(tool_name)}. It loads the agent-building guide into your "
+            "system prompt where it survives context compaction. "
+            '(tool:read_skill with name="agent_building_guide" also satisfies this gate.) '
             "The guide documents required block ids, input/output schemas, "
             "link semantics, and AgentExecutorBlock / MCPToolBlock usage — "
             "generating agent JSON without it produces schema mismatches."
         ),
         session_id=session.session_id,
     )
+
+
+# The four tools ``require_guide_read`` refuses until building mode is on.
+BUILD_TOOLS: frozenset[str] = frozenset(
+    {"create_agent", "edit_agent", "validate_agent_graph", "fix_agent_graph"}
+)
+
+
+def hidden_build_tools(session: ChatSession) -> frozenset[str]:
+    """The build tools while ``require_guide_read`` would refuse them: hidden
+    from the turn's offer then, rather than offered and refused."""
+    if require_guide_read(session, "create_agent") is None:
+        return frozenset()
+    return BUILD_TOOLS
+
+
+def _call_name(tool_name: str) -> str:
+    """How the model calls *tool_name*: its group action, else its capability id."""
+    return group_call(tool_name) if tool_name in TOOL_SET_OF else f"tool:{tool_name}"
 
 
 _LIBRARY_CHECK_TOOL_NAME = "find_library_agent"
@@ -2145,14 +2165,14 @@ def require_library_check(session: ChatSession, tool_name: str):
         return None
     return ErrorResponse(
         message=(
-            f"Before tool:{tool_name} can run, search the user's library for a "
+            f"Before {_call_name(tool_name)} can run, search the user's library for a "
             "workflow that already does what they want. Call "
-            "`find_library_agent` with `for_creation=true` and "
+            "`workflow.find` with `for_creation=true` and "
             "`goal_summary=<one-sentence description of the user's goal>` "
             "(default-mode substring search does NOT satisfy this gate). "
             "If any workflows are returned, present them to the user and ask "
             "whether they want to reuse one. Only retry "
-            f"tool:{tool_name} with `library_check_ack=true` if the user "
+            f"{_call_name(tool_name)} with `library_check_ack=true` if the user "
             "explicitly chooses to build a new workflow anyway."
         ),
         session_id=session.session_id,

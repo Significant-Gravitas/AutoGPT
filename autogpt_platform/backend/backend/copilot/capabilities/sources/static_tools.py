@@ -5,6 +5,7 @@ imports the registry tools, which import this package, so the tools package
 hands its registry over at call time instead of at import time.
 """
 
+import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,63 @@ from backend.copilot.capabilities.text import tokenize
 if TYPE_CHECKING:
     from backend.copilot.tools.base import BaseTool
 
+# Tool groups: one eager tool per group whose ``action`` names a member tool,
+# run as that tool's own call. Dotted actions group a sub-noun's verbs.
+TOOL_SETS: dict[str, dict[str, str]] = {
+    "workflow": {
+        "find": "find_library_agent",
+        "plan": "decompose_goal",
+        "customize": "customize_agent",
+        "start_building": "enter_agent_building_mode",
+        "run": "run_agent",
+        "view_run": "view_agent_output",
+        "create": "create_agent",
+        "edit": "edit_agent",
+        "validate": "validate_agent_graph",
+        "fix": "fix_agent_graph",
+        "trigger.set_up": "setup_agent_webhook_trigger",
+        "trigger.list": "list_agent_triggers",
+        "preset.list": "list_presets",
+        "preset.update": "update_preset",
+        "preset.delete": "delete_preset",
+        "folder.list": "list_folders",
+        "folder.create": "create_folder",
+        "folder.update": "update_folder",
+        "folder.move": "move_folder",
+        "folder.delete": "delete_folder",
+        "folder.add_workflows": "move_agents_to_folder",
+    },
+}
+TOOL_SET_OF: dict[str, tuple[str, str]] = {
+    tool: (set_name, action)
+    for set_name, actions in TOOL_SETS.items()
+    for action, tool in actions.items()
+}
+
+
+def group_call(name: str) -> str:
+    """How Otto calls *name*: its group action (``workflow.run``), else its name."""
+    return ".".join(TOOL_SET_OF[name]) if name in TOOL_SET_OF else name
+
+
+def as_group_calls(text: str) -> str:
+    """*text* with each ``tool:<member>`` written as its group action, for Otto:
+    text shared with external clients names the member tools themselves."""
+    return _TOOL_ID.sub(
+        lambda m: group_call(m[1]) if m[1] in TOOL_SET_OF else m[0], text
+    )
+
+
+_TOOL_ID = re.compile(r"\btool:([a-z_]+)")
+
+
+def set_action_member(capability_id: str) -> tuple[str, str, str] | None:
+    """``(group, action, member tool)`` for an id like ``workflow.folder.create``."""
+    group, _, action = capability_id.strip().partition(".")
+    member = TOOL_SETS.get(group, {}).get(action)
+    return (group, action, member) if member else None
+
+
 # Tools that stay in the model's tool list.  Everything else in the registry
 # is reached through find/describe/run_capability.  The registry tools are
 # listed so the eager set is complete once they exist.
@@ -29,8 +87,6 @@ EAGER_CORE: frozenset[str] = frozenset(
         "run_capability",
         "resume_capability",
         "bash_exec",
-        "run_agent",
-        "find_library_agent",
         "ask_question",
         # A presentation tool: Otto would never go searching for one.
         "render_ui",
@@ -55,10 +111,6 @@ EAGER_CORE: frozenset[str] = frozenset(
         # The computer note names it next to ``start_desktop``, for the same
         # reason.
         "desktop_browser",
-        # The refusal the building gate prints tells the model to call
-        # ``enter_agent_building_mode``, which a deferred tool named directly
-        # refuses — the same bind ``start_desktop`` was in.
-        "enter_agent_building_mode",
         # The memory supplement orders a search before answering anything a
         # past conversation could hold, and a deferred tool named directly is
         # refused, so that order can only be followed eager.
@@ -72,6 +124,7 @@ EAGER_CORE: frozenset[str] = frozenset(
         # tool row instead of its card.
         "request_work_check",
         "flag_mistake",
+        *TOOL_SETS,
     }
 )
 
@@ -89,7 +142,7 @@ def tool_entries(
     return [
         _tool_entry(name, tool, groups.get(name))
         for name, tool in tools.items()
-        if name not in RETIRED_TOOLS and tool.is_available
+        if name not in RETIRED_TOOLS and name not in TOOL_SETS and tool.is_available
     ]
 
 

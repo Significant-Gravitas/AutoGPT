@@ -97,6 +97,9 @@ _READ = frozenset(
         "web_search",
         "browser_navigate",
         "browser_screenshot",
+        # Reaches the gate only when dispatch could not resolve an action, to
+        # answer its catalogue or a refusal; a resolved action is gated as itself.
+        "workflow",
     }
 )
 

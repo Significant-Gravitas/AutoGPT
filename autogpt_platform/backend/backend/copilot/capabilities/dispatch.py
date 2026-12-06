@@ -7,13 +7,20 @@ its normal path, so the announce, the history row, the permission gate, the
 circuit breaker and the frontend events all name the tool that ran.
 """
 
+import json
 import logging
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from backend.copilot.capabilities.registry import configured_tool, get_registry
 from backend.copilot.capabilities.resolve import resolve_entry
-from backend.copilot.capabilities.sources import SKILL_TOOL, expert_dispatch, skill_name
+from backend.copilot.capabilities.sources import (
+    SKILL_TOOL,
+    TOOL_SETS,
+    expert_dispatch,
+    set_action_member,
+    skill_name,
+)
 
 if TYPE_CHECKING:
     from backend.copilot.tools.base import BaseTool
@@ -32,9 +39,9 @@ class DispatchedToolCall(NamedTuple):
 def resolve_tool_dispatch(
     tool_name: str, args: Mapping[str, Any] | None
 ) -> DispatchedToolCall | None:
-    """The platform tool a ``run_capability`` call runs, or None when the call
-    is not one — another tool, a block or MCP id, ``validate_only``, or a
-    ``connect`` call.
+    """The platform tool a ``run_capability`` or tool-set call runs, or None
+    when the call is not one — another tool, a block or MCP id,
+    ``validate_only``, a ``connect`` call, or a set asked for its catalogue.
 
     A ``skill:<name>`` id is the ``read_skill`` call that loads the skill,
     with the name taken from the id, so a skill found by search is loaded
@@ -45,7 +52,11 @@ def resolve_tool_dispatch(
     Never raises: it runs on the streaming path, where a bad id must degrade to
     the dispatcher's own "unknown capability" answer rather than break the turn.
     """
-    if tool_name != DISPATCHER_TOOL_NAME or not isinstance(args, Mapping):
+    if not isinstance(args, Mapping):
+        return None
+    if tool_name in TOOL_SETS:
+        return _resolve_set_action(tool_name, args)
+    if tool_name != DISPATCHER_TOOL_NAME:
         return None
     if args.get("validate_only"):
         return None
@@ -53,7 +64,11 @@ def resolve_tool_dispatch(
         capability_id = str(args.get("id") or "")
         skill = skill_name(capability_id)
         expert = expert_dispatch(capability_id)
-        if skill is not None:
+        # The id ``describe_capability`` takes for a group's action runs it too.
+        group_action = set_action_member(capability_id)
+        if group_action is not None:
+            name, bound = group_action[2], {}
+        elif skill is not None:
             name, bound = SKILL_TOOL, {"name": skill}
         elif expert is not None:
             name, bound = expert
@@ -77,3 +92,30 @@ def resolve_tool_dispatch(
         # A tool has nothing to connect; the dispatcher describes it instead.
         return None
     return DispatchedToolCall(tool, name, {**dict(payload or {}), **bound})
+
+
+def _resolve_set_action(
+    set_name: str, args: Mapping[str, Any]
+) -> DispatchedToolCall | None:
+    """A set's action is its member tool's call. Inputs the model put beside
+    ``input`` rather than in it are taken too; ``input`` wins a clash."""
+    name = TOOL_SETS[set_name].get(str(args.get("action") or ""))
+    tool = configured_tool(name) if name else None
+    payload = args.get("input")
+    if isinstance(payload, str):
+        payload = _json_object(payload)
+    if tool is None or name is None:
+        return None
+    if payload is not None and not isinstance(payload, Mapping):
+        return None
+    loose = {k: v for k, v in args.items() if k not in ("action", "input")}
+    return DispatchedToolCall(tool, name, {**loose, **dict(payload or {})})
+
+
+def _json_object(text: str) -> Mapping[str, Any] | str:
+    """*text* decoded when it is a JSON object, else *text* as it came."""
+    try:
+        decoded = json.loads(text)
+    except ValueError:
+        return text
+    return decoded if isinstance(decoded, Mapping) else text
