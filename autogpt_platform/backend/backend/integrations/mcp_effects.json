@@ -985,5 +985,54 @@
       "ramp_unlock_fraud_locked_card",
       "ramp_withdraw_x402_wallet"
     ]
+  },
+  "mcp_logbrew": {
+    "source": "https://github.com/LogBrewCo/mcp#operation-reference",
+    "read": [
+      "actions_investigate",
+      "actions_list",
+      "analytics_funnel",
+      "analytics_lifecycle",
+      "analytics_overview",
+      "analytics_paths",
+      "analytics_properties",
+      "analytics_retention",
+      "analytics_segments_compare",
+      "issues_activity",
+      "issues_investigate",
+      "issues_list",
+      "issues_owners",
+      "issues_ownership",
+      "issues_similar_events",
+      "logs_investigate",
+      "logs_list",
+      "metrics_investigate",
+      "metrics_list",
+      "metrics_series",
+      "projects_list",
+      "projects_sample_data",
+      "releases_investigate",
+      "releases_list",
+      "spans_investigate",
+      "summary_volume",
+      "traces_investigate",
+      "traces_list"
+    ],
+    "external": [
+      "issues_archive",
+      "issues_assign",
+      "issues_reopen",
+      "issues_resolve",
+      "issues_set_priority",
+      "issues_unassign",
+      "projects_create",
+      "projects_keys_create",
+      "projects_sample_data_load",
+      "projects_test_event_send"
+    ],
+    "irreversible": [
+      "projects_keys_revoke",
+      "projects_sample_data_remove"
+    ]
   }
 }

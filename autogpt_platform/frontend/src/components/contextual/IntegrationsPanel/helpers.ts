@@ -76,6 +76,7 @@ const MCP_DISPLAY_NAMES = new Map([
   ["mcp_gojiberry_ai", "Gojiberry AI"],
   ["mcp_intercom", "Intercom (US)"],
   ["mcp_intercom_eu", "Intercom (EU)"],
+  ["mcp_logbrew", "LogBrew"],
   ["mcp_monday", "monday.com"],
   ["mcp_openseo", "OpenSEO"],
   ["mcp_parallel", "Parallel Search"],
