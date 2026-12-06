@@ -28,6 +28,7 @@ interface Args {
   sendMessage: SendMessageFn;
   createSession: (options?: {
     expertKickoff?: boolean;
+    routeMessage?: string;
   }) => Promise<string | undefined>;
   isUserStoppingRef: React.MutableRefObject<boolean>;
 }
@@ -140,6 +141,11 @@ export function useSendMessage({
       const store = useCopilotStreamStore.getState();
       store.setPendingFileParts([...store.pendingFileParts, ...workspaceParts]);
     }
+    // Only a text-only message may be routed to an expert: files attached
+    // here belong to the chat they were picked in.
+    const isTextOnly =
+      !hasAttachments(outgoing) &&
+      useCopilotStreamStore.getState().pendingFileParts.length === 0;
     useCopilotStreamStore.getState().setPendingFirstSend({
       text: trimmed,
       files: files ?? [],
@@ -148,14 +154,18 @@ export function useSendMessage({
     });
     return await createFirstSendSession(
       metadata?.kind === "expert_kickoff",
+      isTextOnly ? trimmed : undefined,
     ).finally(() => {
       isCreatingSessionRef.current = false;
     });
   }
 
-  async function createFirstSendSession(expertKickoff: boolean) {
+  async function createFirstSendSession(
+    expertKickoff: boolean,
+    routeMessage: string | undefined,
+  ) {
     try {
-      return await createSession({ expertKickoff });
+      return await createSession({ expertKickoff, routeMessage });
     } catch (err) {
       const {
         pendingFirstSendSessionId,

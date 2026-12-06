@@ -37,7 +37,7 @@ from backend.api.features.experts import experts_db
 from backend.api.features.experts.models import Expert
 from backend.api.features.local_executor.gating import is_local_executor_enabled
 from backend.blocks.desktop._api import DesktopStream
-from backend.copilot import active_turns
+from backend.copilot import active_turns, auto_routing
 from backend.copilot import service as chat_service
 from backend.copilot import stream_registry, turn_queue
 from backend.copilot.active_turns import (
@@ -625,6 +625,11 @@ class CreateSessionRequest(BaseModel):
     execution_target: ExecutionTargetRequest = Field(
         default_factory=CloudExecutionTargetRequest
     )
+    # The first message of a new chat with Otto, sent so automatic routing
+    # (``Flag.COPILOT_AUTO_ROUTING``) can open the chat with the expert it
+    # belongs to instead. Ignored while the flag is off and for any chat that
+    # is not a plain cloud chat with Otto.
+    route_message: str | None = Field(default=None, max_length=4000)
 
     @model_validator(mode="after")
     def builder_sessions_use_cloud_execution(self) -> "CreateSessionRequest":
@@ -1256,6 +1261,55 @@ async def set_default_chat_transport(
     return ChatTransportsResponse(transports=transports)
 
 
+def _may_auto_route(request: CreateSessionRequest) -> bool:
+    """Only a plain cloud chat with Otto, opened by its first message."""
+    return bool(
+        request.route_message
+        and request.route_message.strip()
+        and request.expert_id is None
+        and not request.expert_kickoff
+        and request.builder_graph_id is None
+        and not request.dry_run
+        and request.execution_target.kind == "cloud"
+    )
+
+
+async def _auto_routed_expert_id(
+    user_id: str, message: str, client_session_id: str | None
+) -> str | None:
+    """The expert automatic routing opens this chat with, or None for Otto."""
+    if not await is_feature_enabled(Flag.COPILOT_AUTO_ROUTING, user_id):
+        return None
+    if client_session_id is not None:
+        # A retry after a lost response adopts what the first attempt made;
+        # a second pick could disagree and conflict with it.
+        existing = await get_chat_session_metadata(client_session_id, user_id)
+        if existing is not None:
+            return existing.expert_id if existing.metadata.auto_routed else None
+    expert = await auto_routing.pick_expert(user_id, message)
+    return expert.id if expert is not None else None
+
+
+async def _adoptable_routed_session(
+    user_id: str, client_session_id: str | None
+) -> tuple[str | None, bool] | None:
+    """The recipient a racing attempt of this same routed create already
+    chose, as ``(expert_id, auto_routed)``, or None when there is none.
+
+    A retry sent while the first attempt still waited on Jev picks on its
+    own; when the two picks differ, the slower insert conflicts. Both asked
+    for this chat, so the one that landed wins.
+    """
+    if client_session_id is None:
+        return None
+    existing = await get_chat_session_metadata(client_session_id, user_id)
+    if existing is None:
+        return None
+    if existing.expert_id is not None and not existing.metadata.auto_routed:
+        return None
+    return existing.expert_id, existing.metadata.auto_routed
+
+
 async def _new_session_expert(user_id: str, expert_id: str | None) -> Expert | None:
     if expert_id is None:
         return None
@@ -1348,7 +1402,7 @@ async def create_session(
 ) -> CreateSessionResponse:
     """Create (or get-or-create) a chat session.
 
-    Four modes, selected by the request body:
+    Five modes, selected by the request body:
 
     - Default: create a fresh session for the user. ``dry_run=True`` forces
       run_capability and run_agent calls to use dry-run simulation.
@@ -1365,6 +1419,10 @@ async def create_session(
     - Client-named: when ``session_id`` is set, a plain or expert create
       adopts the session that id already names, so a retry after a lost
       response never leaves an empty session behind.
+    - Automatic routing: with ``Flag.COPILOT_AUTO_ROUTING`` on, a plain
+      chat with Otto that carries its first message in ``route_message``
+      is opened with the expert Jev picks for it instead (see
+      ``copilot/auto_routing.py``), and says so in ``metadata.auto_routed``.
 
     Args:
         user_id: The authenticated user ID parsed from the JWT (required).
@@ -1424,6 +1482,18 @@ async def create_session(
 
     if llm_auth_provider == "platform":
         await enforce_payment_paywall(user_id)
+
+    # After the paywall and the connection checks, so a refused create never
+    # pays for a pick. The pick comes from the user's own active roster, and
+    # the create below checks the expert's ownership again.
+    auto_routed = False
+    may_auto_route = _may_auto_route(request)
+    if may_auto_route:
+        routed_expert_id = await _auto_routed_expert_id(
+            user_id, request.route_message or "", client_session_id
+        )
+        if routed_expert_id is not None:
+            expert_id, auto_routed = routed_expert_id, True
 
     logger.info(
         f"Creating session with user_id: "
@@ -1485,9 +1555,12 @@ async def create_session(
             autopilot_mode=autopilot_mode,
         )
     else:
-        try:
+
+        async def create_cloud_session(
+            scoped_expert_id: str | None, routed: bool
+        ) -> ChatSession:
             if client_session_id:
-                session = await get_or_create_client_chat_session(
+                return await get_or_create_client_chat_session(
                     user_id,
                     client_session_id,
                     dry_run=dry_run,
@@ -1495,20 +1568,44 @@ async def create_session(
                     team_id=ctx.team_id,
                     llm_auth_provider=llm_auth_provider,
                     llm_credential_id=llm_credential_id,
-                    expert_id=expert_id,
+                    expert_id=scoped_expert_id,
                     autopilot_mode=autopilot_mode,
+                    auto_routed=routed,
                 )
-            else:
-                session = await create_chat_session(
-                    user_id,
-                    dry_run=dry_run,
-                    organization_id=ctx.org_id,
-                    team_id=ctx.team_id,
-                    llm_auth_provider=llm_auth_provider,
-                    llm_credential_id=llm_credential_id,
-                    expert_id=expert_id,
-                    autopilot_mode=autopilot_mode,
+            return await create_chat_session(
+                user_id,
+                dry_run=dry_run,
+                organization_id=ctx.org_id,
+                team_id=ctx.team_id,
+                llm_auth_provider=llm_auth_provider,
+                llm_credential_id=llm_credential_id,
+                expert_id=scoped_expert_id,
+                autopilot_mode=autopilot_mode,
+                auto_routed=routed,
+            )
+
+        try:
+            try:
+                session = await create_cloud_session(expert_id, auto_routed)
+            except (
+                experts_db.ExpertNotFoundError,
+                experts_db.ExpertPrivateTenancyNotFoundError,
+            ):
+                if not auto_routed:
+                    raise
+                # The user wrote to Otto: an expert who can't take the chat
+                # right now leaves it with him instead of failing the send.
+                logger.warning("Auto routing: picked expert unavailable; kept")
+                session = await create_cloud_session(None, False)
+            except SessionIdConflictError:
+                adopted = (
+                    await _adoptable_routed_session(user_id, client_session_id)
+                    if may_auto_route
+                    else None
                 )
+                if adopted is None:
+                    raise
+                session = await create_cloud_session(*adopted)
         except SessionIdConflictError as e:
             raise HTTPException(
                 status_code=409, detail="Session id already in use"
