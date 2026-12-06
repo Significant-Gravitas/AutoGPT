@@ -6,22 +6,28 @@ way the DatabaseManager writes them.
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
+from prisma import Prisma
 from prisma.actions import ScheduledChatStreakActions
-from prisma.enums import AlertCause, AlertConditionStatus
+from prisma.enums import AlertCause, AlertConditionStatus, ExpertRoutineSource
 from prisma.errors import UniqueViolationError
 from prisma.models import (
     AlertCondition,
     ChatMessage,
+    Expert,
     ExpertRoutine,
     ScheduledChatStreak,
     User,
 )
 
-from backend.api.features.experts import routines
+from backend.api.features.experts import routine_jobs, routines
 from backend.copilot import db as copilot_db
 from backend.copilot.scheduled_chats import forget, reconnect, service
 from backend.copilot.scheduled_chats.outcomes import RunFailure, RunOutcome
@@ -32,6 +38,7 @@ from backend.copilot.scheduled_chats.service import (
     record_scheduled_run,
     resume_scheduled_chat,
 )
+from backend.data import db
 from backend.util.exceptions import NotFoundError
 from backend.util.test import SpinTestServer
 
@@ -334,6 +341,37 @@ async def _routine(user_id: str) -> ExpertRoutine:
     )
 
 
+async def _expert_routine(user_id: str) -> ExpertRoutine:
+    """The same routine set up in the chat of one of the account's experts,
+    as the expert's tool sets one up: it names the expert, and the account
+    only through it."""
+    expert = await Expert.prisma().create(
+        data={
+            "ownerUserId": user_id,
+            "name": "Scout",
+            "role": "Research",
+            "identity": "Finds things out.",
+        }
+    )
+    return await ExpertRoutine.prisma().create(
+        data={
+            "expertId": expert.id,
+            "source": ExpertRoutineSource.OWNER,
+            "title": "Morning and noon sweep",
+            "prompt": "Check the inbox.",
+            "crons": ["30 8 * * *", "0 13 * * *"],
+            "asks": [],
+            "scheduleIds": ["job-a", "job-b"],
+        }
+    )
+
+
+# A routine the account set up itself, and one set up in its expert's chat.
+_EITHER_OWNER = pytest.mark.parametrize(
+    "set_up", [_routine, _expert_routine], ids=["own", "expert"]
+)
+
+
 def _routine_run(user_id: str, session_id: str, routine: ExpertRoutine, job: str):
     return _run(
         user_id,
@@ -623,6 +661,78 @@ async def test_resume_restarts_the_jobs_clears_the_streak_and_says_so(
         assert await ScheduledChatStreak.prisma().count(where={"userId": user_id}) == 0
         headlines = [n.metadata["headline"] for n in await _notes(session_id)]
         assert headlines[-1] == "Resumed “Discord monitor”"
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("ending", ["resume", "switch-on"])
+async def test_the_thread_is_told_before_the_pause_is_gone(
+    server: SpinTestServer, scheduler: MagicMock, mocker, ending: str
+):
+    """Whoever finds the pause over finds the thread told. After a reconnect
+    the card resumes as the connect route does, and switching a routine on
+    ends its pause too; the one that finds nothing left refreshes the thread
+    at once, and must find the note."""
+    user_id, session_id = await _owner()
+    told_when_cleared: list[str] = []
+    delete_many = ScheduledChatStreakActions.delete_many
+
+    async def clearing(self, *args, **kwargs):
+        told_when_cleared.extend(
+            n.metadata["headline"] for n in await _notes(session_id)
+        )
+        return await delete_many(self, *args, **kwargs)
+
+    try:
+        routine = await _routine(user_id)
+        for job in ("job-a", "job-b", "job-a"):
+            await record_scheduled_run(_routine_run(user_id, session_id, routine, job))
+        _new_jobs(scheduler, mocker, "job-c", "job-d")
+
+        with patch.object(ScheduledChatStreakActions, "delete_many", clearing):
+            if ending == "resume":
+                assert await resume_scheduled_chat(user_id, routine.id) is True
+            else:
+                await routines.enable_routine(user_id, None, routine.id)
+
+        assert told_when_cleared[-1] == "Resumed “Morning and noon sweep”"
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_resumes_at_once_both_succeed_and_tell_the_thread_once(
+    server: SpinTestServer, scheduler: MagicMock, mocker
+):
+    """The card's Resume after a reconnect races the connect route's. Both
+    find the chat paused before either clears it, and both answer that it
+    runs again, with one note in its thread between them."""
+    user_id, session_id = await _owner()
+    both_read = asyncio.Barrier(2)
+    resume_jobs = service.resume_jobs
+
+    async def resumed_together(*args, **kwargs):
+        await asyncio.wait_for(both_read.wait(), timeout=30)
+        return await resume_jobs(*args, **kwargs)
+
+    mocker.patch.object(service, "resume_jobs", resumed_together)
+    try:
+        failed = RunOutcome(failure=_DISCORD, whole_run=True)
+        for _ in range(3):
+            await record_scheduled_run(_run(user_id, session_id, failed))
+
+        resumed = await asyncio.gather(
+            resume_scheduled_chat(user_id, "sched-1"),
+            resume_scheduled_chat(user_id, "sched-1"),
+        )
+
+        assert resumed == [True, True]
+        headlines = [n.metadata["headline"] for n in await _notes(session_id)]
+        assert headlines.count("Resumed “Discord monitor”") == 1
+        assert await ScheduledChatStreak.prisma().count(where={"userId": user_id}) == 0
+        alert = await _alert(user_id)
+        assert alert is not None and alert.status == AlertConditionStatus.RESOLVED
     finally:
         await _cleanup(user_id)
 
@@ -994,6 +1104,378 @@ async def test_forgetting_a_routines_id_leaves_its_pause_alone(
         assert [p.schedule_key for p in paused] == [routine.id]
     finally:
         await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@_EITHER_OWNER
+async def test_deleting_a_routines_jobs_takes_them_off_it_and_the_last_switches_it_off(
+    server: SpinTestServer, scheduler: MagicMock, set_up
+):
+    """The Scheduled page deletes a routine's jobs one at a time. Each delete
+    takes its job off the routine, and the one that takes the last switches
+    the routine off and forgets its streak and alert, so it reads as off to
+    its owner and its expert alike."""
+    user_id, session_id = await _owner()
+    try:
+        routine = await _switched_on(await set_up(user_id))
+        for job in ("job-a", "job-b", "job-a"):
+            await record_scheduled_run(_routine_run(user_id, session_id, routine, job))
+
+        await forget.forget_scheduled_chat(user_id, "job-a")
+        # A delete that finds its job gone already changes nothing.
+        await forget.forget_scheduled_chat(user_id, "job-a")
+
+        kept = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
+        assert kept is not None
+        assert kept.scheduleIds == ["job-b"]
+        assert kept.enabledAt is not None
+        # One fire time is left, so its streak stands: still paused.
+        paused = await list_paused_scheduled_chats(user_id)
+        assert [p.schedule_key for p in paused] == [routine.id]
+
+        await forget.forget_scheduled_chat(user_id, "job-b")
+
+        off = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
+        assert off is not None
+        assert off.scheduleIds == []
+        assert off.enabledAt is None
+        assert await list_paused_scheduled_chats(user_id) == []
+        alert = await AlertCondition.prisma().find_first(
+            where={"userId": user_id, "causeKey": f"scheduled_chat:{routine.id}"}
+        )
+        assert alert is not None and alert.status == AlertConditionStatus.RESOLVED
+    finally:
+        await _cleanup(user_id)
+
+
+def _new_jobs(scheduler: MagicMock, mocker, *ids: str) -> None:
+    """The scheduler as ``enable_routine`` reaches it, making jobs *ids*."""
+    scheduler.add_copilot_turn_schedule = AsyncMock(
+        side_effect=[MagicMock(id=job_id) for job_id in ids]
+    )
+    scheduler.delete_schedule = AsyncMock()
+    mocker.patch(
+        "backend.api.features.experts.routine_jobs.get_scheduler_client",
+        return_value=scheduler,
+    )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_switching_a_paused_routine_on_again_ends_its_pause(
+    server: SpinTestServer, scheduler: MagicMock, mocker
+):
+    """Its owner fixes a paused routine in chat, and its expert switches it on
+    again, on new jobs that fire, so its pause is over: it leaves the paused
+    list and Needs you, its alert is withdrawn, and its thread says it runs
+    again, as Resume says it."""
+    user_id, session_id = await _owner()
+    try:
+        routine = await _routine(user_id)
+        for job in ("job-a", "job-b", "job-a"):
+            await record_scheduled_run(_routine_run(user_id, session_id, routine, job))
+        paused = await list_paused_scheduled_chats(user_id)
+        assert [p.schedule_key for p in paused] == [routine.id]
+        _new_jobs(scheduler, mocker, "job-c", "job-d")
+
+        await routines.enable_routine(
+            user_id, None, routine.id, prompt="Check the other inbox."
+        )
+
+        assert await list_paused_scheduled_chats(user_id) == []
+        assert await ScheduledChatStreak.prisma().count(where={"userId": user_id}) == 0
+        alert = await AlertCondition.prisma().find_first(
+            where={"userId": user_id, "causeKey": f"scheduled_chat:{routine.id}"}
+        )
+        assert alert is not None and alert.status == AlertConditionStatus.RESOLVED
+        headlines = [n.metadata["headline"] for n in await _notes(session_id)]
+        assert headlines[-1] == "Resumed “Morning and noon sweep”"
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_switched_on_is_unpaused_even_when_its_thread_cannot_be_told(
+    server: SpinTestServer, scheduler: MagicMock, mocker, caplog
+):
+    """The note is best effort: the pause is over, and its alert withdrawn,
+    whether or not the thread hears of it."""
+    mocker.patch.object(
+        forget, "post_notice", AsyncMock(side_effect=RuntimeError("db blip"))
+    )
+    user_id, session_id = await _owner()
+    try:
+        routine = await _routine(user_id)
+        for job in ("job-a", "job-b", "job-a"):
+            await record_scheduled_run(_routine_run(user_id, session_id, routine, job))
+        _new_jobs(scheduler, mocker, "job-c", "job-d")
+
+        with caplog.at_level(logging.WARNING, logger=forget.logger.name):
+            switched_on = await routines.enable_routine(user_id, None, routine.id)
+
+        assert switched_on.enabled is True
+        assert await list_paused_scheduled_chats(user_id) == []
+        alert = await AlertCondition.prisma().find_first(
+            where={"userId": user_id, "causeKey": f"scheduled_chat:{routine.id}"}
+        )
+        assert alert is not None and alert.status == AlertConditionStatus.RESOLVED
+        assert "Could not post the resumed note" in caplog.text
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_switching_a_routine_on_keeps_a_streak_it_only_told_of(
+    server: SpinTestServer, scheduler: MagicMock, mocker
+):
+    """Only a pause ends: a routine that kept running with one step failing
+    is still decided by its next run."""
+    user_id, session_id = await _owner()
+    try:
+        routine = await _routine(user_id)
+        step_failed = RunOutcome(failure=_DISCORD)
+        for job in ("job-a", "job-b", "job-a"):
+            await record_scheduled_run(
+                _run(
+                    user_id,
+                    session_id,
+                    step_failed,
+                    schedule_key=routine.id,
+                    schedule_id=job,
+                    routine_id=routine.id,
+                )
+            )
+        _new_jobs(scheduler, mocker, "job-c", "job-d")
+
+        await routines.enable_routine(user_id, None, routine.id)
+
+        streak = await ScheduledChatStreak.prisma().find_first(
+            where={"userId": user_id, "scheduleKey": routine.id}
+        )
+        assert streak is not None
+        assert streak.notifiedAt is not None and streak.pausedAt is None
+        # Nothing was paused, so nothing says it runs again.
+        assert all(n.metadata["reason"] != "resumed" for n in await _notes(session_id))
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@_EITHER_OWNER
+async def test_deleting_a_job_leaves_another_accounts_routine_alone(
+    server: SpinTestServer, scheduler: MagicMock, set_up
+):
+    """Only the owner's routines, their experts' included, lose a job: another
+    account's routine that names the same id keeps it, and stays on."""
+    user_id, _ = await _owner()
+    other_id, _ = await _owner()
+    try:
+        foreign = await _switched_on(await set_up(other_id))
+
+        await forget.forget_scheduled_chat(user_id, "job-a")
+
+        kept = await ExpertRoutine.prisma().find_unique(where={"id": foreign.id})
+        assert kept is not None
+        assert kept.scheduleIds == ["job-a", "job-b"]
+        assert kept.enabledAt is not None
+    finally:
+        await _cleanup(user_id)
+        await _cleanup(other_id)
+
+
+# Taking a job off a routine races other writes to its row: the owner's
+# expert can delete two jobs in parallel tool calls, or delete one while the
+# owner switches the routine on again. Each test below forces the bad order
+# (``_raced``): a write on a connection of its own holds the routine's row
+# until the database reports every racing statement waiting behind it, so
+# each has already looked at the row it is about to write.
+_RACE_SECONDS = 30
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_two_deletes_of_a_routines_jobs_both_land(
+    server: SpinTestServer, scheduler: MagicMock
+):
+    """Two deletes of a routine's jobs both land, however they interleave: the
+    routine ends with no job, switched off."""
+    user_id, _ = await _owner()
+    try:
+        routine = await _switched_on(await _routine(user_id))
+        await _raced(
+            routine.id,
+            lambda: forget.forget_scheduled_chat(user_id, "job-a"),
+            lambda: forget.forget_scheduled_chat(user_id, "job-b"),
+        )
+
+        row = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
+        assert row is not None
+        assert row.scheduleIds == []
+        assert row.enabledAt is None
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_job_the_scheduler_drops_and_one_the_owner_deletes_both_land(
+    server: SpinTestServer, scheduler: MagicMock
+):
+    """The scheduler's own removal (``mark_routine_unscheduled``) takes the
+    same path, so it can't undo the owner's delete either."""
+    user_id, _ = await _owner()
+    try:
+        routine = await _switched_on(await _routine(user_id))
+        await _raced(
+            routine.id,
+            lambda: routine_jobs.mark_routine_unscheduled(routine.id, "job-a"),
+            lambda: forget.forget_scheduled_chat(user_id, "job-b"),
+        )
+
+        row = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
+        assert row is not None
+        assert row.scheduleIds == []
+        assert row.enabledAt is None
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_delete_waiting_behind_a_switch_on_leaves_its_new_jobs(
+    server: SpinTestServer, scheduler: MagicMock, mocker
+):
+    """A delete of the old job that waits behind ``enable_routine`` finds the
+    job gone once the routine's new jobs are written, and leaves the routine
+    on, on its new jobs."""
+    _new_jobs(scheduler, mocker, "job-c")
+    user_id, _ = await _owner()
+    try:
+        routine = await ExpertRoutine.prisma().update(
+            where={"id": (await _routine(user_id)).id},
+            data={"crons": ["30 8 * * *"], "scheduleIds": ["job-a"]},
+        )
+        assert routine is not None
+        routine = await _switched_on(routine)
+        await _raced(
+            routine.id,
+            lambda: routines.enable_routine(user_id, None, routine.id),
+            lambda: forget.forget_scheduled_chat(user_id, "job-a"),
+        )
+
+        row = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
+        assert row is not None
+        assert row.scheduleIds == ["job-c"]
+        assert row.enabledAt is not None
+    finally:
+        await _cleanup(user_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_routine_is_switched_on_even_when_its_pause_cannot_be_ended(
+    server: SpinTestServer, scheduler: MagicMock, mocker, caplog
+):
+    """Its new jobs fire either way, so a 500 would say the switch failed;
+    the paused row then ends on its next run."""
+    _new_jobs(scheduler, mocker, "job-c", "job-d")
+    mocker.patch.object(
+        routines, "end_routine_pause", AsyncMock(side_effect=RuntimeError("db blip"))
+    )
+    user_id, _ = await _owner()
+    try:
+        routine = await _routine(user_id)
+
+        with caplog.at_level(logging.WARNING, logger=routines.logger.name):
+            switched_on = await routines.enable_routine(user_id, None, routine.id)
+
+        assert switched_on.enabled is True
+        row = await ExpertRoutine.prisma().find_unique(where={"id": routine.id})
+        assert row is not None and row.scheduleIds == ["job-c", "job-d"]
+        assert "Could not end the pause of switched-on routine" in caplog.text
+    finally:
+        await _cleanup(user_id)
+
+
+async def _switched_on(routine: ExpertRoutine) -> ExpertRoutine:
+    switched_on = await ExpertRoutine.prisma().update(
+        where={"id": routine.id}, data={"enabledAt": datetime.now(timezone.utc)}
+    )
+    assert switched_on is not None
+    return switched_on
+
+
+async def _raced(
+    routine_id: str, *writes: Callable[[], Coroutine[Any, Any, object]]
+) -> None:
+    """Start each write once those before it wait behind the routine's held
+    row, then let the row go and wait for them all to land, in that order."""
+    started: list[asyncio.Task] = []
+    try:
+        async with _row_held(routine_id) as holder:
+            for write in writes:
+                started.append(asyncio.create_task(write()))
+                await _until_waiting(holder, len(started))
+    finally:
+        # Awaited even when no race was forced, so none runs on into the
+        # tests after this one.
+        landed = await asyncio.wait_for(
+            asyncio.gather(*started, return_exceptions=True), timeout=_RACE_SECONDS
+        )
+    assert [error for error in landed if isinstance(error, BaseException)] == []
+
+
+@asynccontextmanager
+async def _row_held(routine_id: str) -> AsyncIterator[Prisma]:
+    """Hold the routine's row behind an uncommitted write, on a client of its
+    own (its own engine and connection, as another pod's would be), until the
+    block ends and the write commits."""
+    holder = Prisma(auto_register=False, datasource={"url": db.DATABASE_URL})
+    await holder.connect()
+    try:
+        # Longer than the waits inside it, so a test that fails says no race
+        # was forced rather than that this transaction expired.
+        async with holder.tx(timeout=timedelta(seconds=_RACE_SECONDS * 2)) as tx:
+            await ExpertRoutine.prisma(tx).update_many(
+                where={"id": routine_id}, data={"pausedByExpertArchive": False}
+            )
+            yield tx
+    finally:
+        await holder.disconnect()
+
+
+async def _until_waiting(holder: Prisma, count: int) -> None:
+    """Until *count* statements wait behind the holder's transaction, not just
+    on some lock. Only the first waits on the holder itself: the next waits on
+    the lock the first took on the row, so a statement counts when what it
+    waits on leads back to the holder."""
+
+    async def waiting() -> None:
+        while True:
+            # Inside a transaction, pg_stat_activity is frozen at first access
+            # until the snapshot is cleared, so clear it before every look.
+            await holder.execute_raw("SELECT pg_stat_clear_snapshot()")
+            rows = await holder.query_raw(_WAITING_BEHIND_ME)
+            if rows and rows[0]["waiting"] >= count:
+                return
+            await asyncio.sleep(0.05)
+
+    try:
+        await asyncio.wait_for(waiting(), timeout=_RACE_SECONDS)
+    except TimeoutError:
+        pytest.fail(
+            f"{count} statement(s) never waited behind the held row within "
+            f"{_RACE_SECONDS} s, so no race was forced"
+        )
+
+
+_WAITING_BEHIND_ME = """
+    WITH RECURSIVE behind(pid) AS (
+        SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+        UNION
+        SELECT waiting.pid FROM pg_stat_activity AS waiting
+        JOIN behind ON behind.pid = ANY(pg_blocking_pids(waiting.pid))
+        WHERE waiting.datname = current_database()
+    )
+    SELECT count(*)::int AS waiting FROM behind
+"""
 
 
 @pytest.mark.asyncio(loop_scope="session")

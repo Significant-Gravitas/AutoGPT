@@ -1,0 +1,54 @@
+{
+  "description": "Told how to fix its routine, an expert lists its routines and rewrites the owner's one with the new instructions, reading its id from the list. routines-journey.spec.ts follows it.",
+  "title": "Fix a routine",
+  "turns": [
+    {
+      "text": "Let me find that routine.",
+      "tool_calls": [
+        {
+          "name": "run_capability",
+          "input": { "id": "tool:list_routines", "input": {} }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3400,
+        "output_tokens": 30,
+        "cache_read_input_tokens": 22000
+      }
+    },
+    {
+      "expect_tool_results": [
+        { "tool": "run_capability", "contains": "OWNER" }
+      ],
+      "text": "Found it. Changing its instructions.",
+      "tool_calls": [
+        {
+          "name": "run_capability",
+          "input": {
+            "id": "tool:schedule_routine",
+            "input": {
+              "routine_id": {
+                "$from_tool_result": {
+                  "tool": "run_capability",
+                  "pattern": "\\bid\\W+([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\W+expert_id\\W+[0-9a-f-]{36}\\W+(?:key\\W+null\\W+)?title\\b"
+                }
+              },
+              "prompt": {
+                "$from_user_text": { "pattern": "instructions: <<<(.+?)>>>" }
+              },
+              "enabled": true
+            }
+          }
+        }
+      ],
+      "usage": { "input_tokens": 3700, "output_tokens": 60 }
+    },
+    {
+      "expect_tool_results": [
+        { "tool": "run_capability", "contains": "is on" }
+      ],
+      "text": "Done. Its next run uses the new address.",
+      "usage": { "input_tokens": 3900, "output_tokens": 12 }
+    }
+  ]
+}
