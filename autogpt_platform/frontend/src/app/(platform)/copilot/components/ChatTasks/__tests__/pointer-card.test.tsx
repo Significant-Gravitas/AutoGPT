@@ -108,6 +108,36 @@ describe("the pointer card in the chat that handed the work over", () => {
     ).toBe("/copilot?sessionId=chat-max#task-task-max");
     expect(screen.queryByTestId("expert-task-card")).toBeNull();
   });
+  test("its dot is still while the other chat runs no turn", async () => {
+    serveChat({ tasks: chatTasks([], [pointer({ chat_running: false })]) });
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    const line = within(await findPointer()).getByTestId("expert-task-line");
+    expect(line.querySelector(".motion-safe\\:animate-pulse")).toBeNull();
+  });
+  test("its dot pulses while the other chat runs a turn", async () => {
+    serveChat({ tasks: chatTasks([], [pointer({ chat_running: true })]) });
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    const line = within(await findPointer()).getByTestId("expert-task-line");
+    expect(line.querySelector(".motion-safe\\:animate-pulse")).not.toBeNull();
+  });
+  test("its dot never pulses while the task waits for the person", async () => {
+    serveChat({
+      tasks: chatTasks(
+        [],
+        [
+          pointer({
+            status: "NEEDS_YOU",
+            live_status: "NEEDS_YOU",
+            chat_running: true,
+            waiting_on: "Your answer",
+          }),
+        ],
+      ),
+    });
+    renderChat(ROWS, { sessionID: OTTO_SESSION });
+    const line = within(await findPointer()).getByTestId("expert-task-line");
+    expect(line.querySelector(".motion-safe\\:animate-pulse")).toBeNull();
+  });
   test("a task that repeats on a schedule is not offered to anyone else", async () => {
     serveChat({
       tasks: chatTasks(

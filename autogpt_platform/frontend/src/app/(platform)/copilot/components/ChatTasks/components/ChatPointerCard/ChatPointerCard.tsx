@@ -65,6 +65,7 @@ export function ChatPointerCard({ view }: Props) {
       stuckReason={stuckReasonOf(view)}
       cancelReason={cancel.reason}
       chatHref={taskChatHref(view)}
+      isLive={Boolean(view.chat_running)}
       teammates={teammatesFor(tasks?.team ?? [], view)}
       onReassign={handleReassign}
       onStopTracking={() => void handleStopTracking()}

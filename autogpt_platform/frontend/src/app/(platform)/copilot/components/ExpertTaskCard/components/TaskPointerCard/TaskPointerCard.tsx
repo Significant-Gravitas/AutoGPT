@@ -28,6 +28,8 @@ export interface TaskPointerCardProps {
   cancelReason?: ExpertTaskCancelReason;
   /** Link to the Expert's chat. */
   chatHref: string;
+  /** The Expert's chat runs a turn now, so a working task's dot pulses. */
+  isLive?: boolean;
   teammates?: ExpertTaskPerson[];
   onReassign?: (expertId: string) => void;
   onStopTracking?: () => void;
@@ -49,6 +51,7 @@ export function TaskPointerCard({
   stuckReason,
   cancelReason,
   chatHref,
+  isLive = false,
   teammates = [],
   onReassign,
   onStopTracking,
@@ -78,6 +81,7 @@ export function TaskPointerCard({
         <LiveLine
           text={currentLine}
           tone={status === "needs_you" ? "waiting" : "working"}
+          still={!(isLive && status === "working")}
         />
       ) : null}
       <TaskStatus
