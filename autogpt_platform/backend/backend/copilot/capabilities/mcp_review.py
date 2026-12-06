@@ -66,10 +66,13 @@ def needs_review(
         return looks_like_write(tool_name)
     # Catalog servers skip the verb heuristic, but a tool their effect map
     # marks irreversible (payments, approvals, deletes) still asks first. On a
-    # server with a map, a tool the map does not name is judged by its name.
+    # server with a map, a tool the map does not name is judged by its name; a
+    # map that names no tools yet counts as no map.
     entry = get_mcp_catalog_entry_for_url(server_url) if server_url else None
     effects = get_mcp_effect_maps().get(entry.name) if entry else None
-    if effects is None:
+    if effects is None or not (
+        effects.read or effects.external or effects.irreversible
+    ):
         return False
     effect = effects.effect_of(tool_name)
     if effect is None:

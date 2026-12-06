@@ -835,6 +835,53 @@ async def test_run_mcp_catalog_write_runs_without_review():
     assert run.await_args.kwargs["tool_arguments"] == {"a": 1}
 
 
+async def _run_ramp_payment(*, unattended: bool):
+    out = MCPToolOutputResponse(
+        message="done", server_url="u", tool_name="ramp_pay_with_x402"
+    )
+    with (
+        patch(
+            "backend.copilot.tools.run_capability.RunMCPToolTool._execute",
+            AsyncMock(return_value=out),
+        ) as run,
+        patch(
+            "backend.copilot.tools.run_capability.open_mcp_review",
+            AsyncMock(return_value="copilot-mcp-x:1"),
+        ),
+        patch(
+            "backend.copilot.tools.run_capability.is_unattended_turn",
+            return_value=unattended,
+        ),
+        patch(
+            "backend.copilot.tools.run_capability.gate_active",
+            AsyncMock(return_value=False),
+        ),
+        patch(
+            "backend.copilot.tools.run_capability.answered_from_chat_of_origin",
+            AsyncMock(return_value=True),
+        ),
+    ):
+        result = await RunCapabilityTool()._execute(
+            USER,
+            make_session(USER),
+            id="mcp:mcp.ramp.com",
+            input={"tool": "ramp_pay_with_x402", "arguments": {}},
+        )
+    return result, run
+
+
+async def test_run_mcp_catalog_irreversible_tool_pauses_when_attended_with_gate_off():
+    result, run = await _run_ramp_payment(unattended=False)
+    assert isinstance(result, ReviewRequiredResponse)
+    run.assert_not_awaited()
+
+
+async def test_run_mcp_catalog_irreversible_tool_runs_in_an_unattended_turn():
+    result, run = await _run_ramp_payment(unattended=True)
+    assert not isinstance(result, ReviewRequiredResponse)
+    run.assert_awaited()
+
+
 async def test_run_mcp_open_world_write_pauses_for_review():
     with (
         patch(

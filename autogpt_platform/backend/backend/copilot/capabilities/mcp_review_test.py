@@ -82,3 +82,9 @@ def test_a_ramp_tool_the_map_leaves_out_is_judged_by_its_name():
 
     assert needs_review("ramp_policy", catalog_server=True, server_url=ramp)
     assert not needs_review("ramp_get", catalog_server=True, server_url=ramp)
+
+
+def test_a_catalog_server_with_an_empty_effect_map_never_asks():
+    linear = "https://mcp.linear.app/mcp"
+
+    assert not needs_review("create_issue", catalog_server=True, server_url=linear)
