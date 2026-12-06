@@ -18,6 +18,8 @@ on:
       - ".github/scripts/check_frontend_server_errors.py"
       - ".github/scripts/test_check_frontend_server_errors.py"
       - ".github/scripts/test_e2e_seed_cache_contract.py"
+      - ".github/scripts/complete_ci_migration.py"
+      - ".github/scripts/test_complete_ci_migration.py"
       - ".github/scripts/test_frontend_build_context.py"
       - ".github/scripts/hosted_journeys_env.py"
       - ".github/scripts/test_hosted_journeys_env.py"
@@ -123,6 +125,7 @@ jobs:
             ../../.github/scripts/test_validate_cobertura.py \
             ../../.github/scripts/test_check_frontend_server_errors.py \
             ../../.github/scripts/test_e2e_seed_cache_contract.py \
+            ../../.github/scripts/test_complete_ci_migration.py \
             ../../.github/scripts/test_frontend_build_context.py \
             ../../.github/scripts/test_hosted_journeys_env.py \
             ../../.github/scripts/test_frontend_typecheck.py \
@@ -585,7 +588,8 @@ jobs:
           # --no-deps: `run` resolves migrate's full dependency closure, so
           # without it this starts rabbitmq too (db's own dependency, even
           # though db is already healthy from the step above) during the build.
-          docker compose -f ../docker-compose.resolved.yml run --rm --no-deps migrate
+          python ../../.github/scripts/complete_ci_migration.py \
+            --source ../docker-compose.resolved.yml --output ../docker-compose.runtime.yml
           echo "✅ Migrations completed"
         env:
           NEXT_PUBLIC_PW_TEST: true
@@ -635,20 +639,20 @@ jobs:
       - name: Set up Platform - Start (all other services)
         run: |
           # Everything but the frontend, which starts once the seed is in
-          docker compose -f ../docker-compose.resolved.yml up -d --no-build \
-            $(docker compose -f ../docker-compose.resolved.yml config --services | grep -vx frontend)
+          docker compose -f ../docker-compose.runtime.yml up -d --no-build \
+            $(docker compose -f ../docker-compose.runtime.yml config --services | grep -vx frontend)
           echo "Waiting for rest_server to be ready..."
           timeout 180 sh -c 'until curl -f http://localhost:8006/health 2>/dev/null; do sleep 2; done' || {
             echo "❌ rest_server did not become healthy in 180s"
-            docker compose -f ../docker-compose.resolved.yml logs --tail=100 rest_server
+            docker compose -f ../docker-compose.runtime.yml logs --tail=100 rest_server
             exit 1
           }
           echo "Waiting for scheduler_server to be ready..."
           # Its port is internal (not published to the host), so ask from
           # inside its own container; the image has Python but no curl.
-          timeout 180 sh -c 'until docker compose -f ../docker-compose.resolved.yml exec -T scheduler_server python -c "import urllib.request; urllib.request.urlopen(\"http://localhost:8003/health_check\", timeout=5)" >/dev/null 2>&1; do sleep 2; done' || {
+          timeout 180 sh -c 'until docker compose -f ../docker-compose.runtime.yml exec -T scheduler_server python -c "import urllib.request; urllib.request.urlopen(\"http://localhost:8003/health_check\", timeout=5)" >/dev/null 2>&1; do sleep 2; done' || {
             echo "scheduler_server did not become healthy in 180s"
-            docker compose -f ../docker-compose.resolved.yml logs --tail=100 scheduler_server
+            docker compose -f ../docker-compose.runtime.yml logs --tail=100 scheduler_server
             exit 1
           }
         env:
