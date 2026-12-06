@@ -26,7 +26,7 @@ from backend.util.exceptions import (
 from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
-from . import db
+from . import _get_many, db
 from . import model as library_model
 from ._add_to_library import restore_existing_library_agent
 from .exceptions import LibraryAgentInAnotherOrganizationError
@@ -991,6 +991,80 @@ async def test_get_library_agent_loads_the_graphs_store_listing(mocker):
         include={"ActiveVersion": True, "CreatorProfile": True},
     )
     assert mock_from_db.call_args.kwargs["store_listing"] is listing
+
+
+@pytest.mark.asyncio
+async def test_list_favorite_library_agents_filters_by_organization_id(mocker):
+    mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
+    mock_library_agent.return_value.find_many = mocker.AsyncMock(return_value=[])
+    mock_library_agent.return_value.count = mocker.AsyncMock(return_value=0)
+    mocker.patch(
+        "backend.api.features.library.db._fetch_execution_counts",
+        new=mocker.AsyncMock(return_value={}),
+    )
+
+    await db.list_favorite_library_agents("test-user", organization_id="org-1")
+
+    where = mock_library_agent.return_value.find_many.call_args.kwargs["where"]
+    assert where["userId"] == "test-user"
+    assert where["isFavorite"] is True
+    assert where["AND"] == [
+        {"OR": [{"organizationId": "org-1"}, {"organizationId": None}]}
+    ]
+
+
+@pytest.mark.parametrize("organization_id", [None, "org-1"])
+@pytest.mark.asyncio
+async def test_get_library_agent_organization_scope(mocker, organization_id):
+    library_agent = MagicMock(id="library-id", AgentGraph=MagicMock(id="graph-1"))
+    mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
+    mock_library_agent.return_value.find_first = mocker.AsyncMock(
+        return_value=library_agent
+    )
+    mocker.patch.object(db, "_fetch_store_listing", mocker.AsyncMock(return_value=None))
+    mocker.patch.object(db, "_fetch_schedule_info", mocker.AsyncMock(return_value={}))
+    mocker.patch.object(
+        db.graph_db, "get_sub_graphs", mocker.AsyncMock(return_value=[])
+    )
+    mocker.patch.object(library_model.LibraryAgent, "from_db")
+
+    await db.get_library_agent(
+        "library-id", "test-user", organization_id=organization_id
+    )
+
+    where = mock_library_agent.return_value.find_first.await_args.kwargs["where"]
+    assert where["id"] == "library-id"
+    assert where["userId"] == "test-user"
+    assert where["isDeleted"] is False
+    if organization_id is None:
+        assert "AND" not in where
+    else:
+        assert where["AND"] == [
+            {"OR": [{"organizationId": "org-1"}, {"organizationId": None}]}
+        ]
+
+
+@pytest.mark.parametrize("organization_id", [None, "org-1"])
+@pytest.mark.asyncio
+async def test_get_library_agents_by_ids_organization_scope(mocker, organization_id):
+    mock_library_agent = mocker.patch("prisma.models.LibraryAgent.prisma")
+    mock_library_agent.return_value.find_many = mocker.AsyncMock(return_value=[])
+
+    result = await _get_many.get_library_agents_by_ids(
+        ["library-id"], "test-user", organization_id=organization_id
+    )
+
+    assert result == []
+    where = mock_library_agent.return_value.find_many.await_args.kwargs["where"]
+    assert where["id"] == {"in": ["library-id"]}
+    assert where["userId"] == "test-user"
+    assert where["isDeleted"] is False
+    if organization_id is None:
+        assert "AND" not in where
+    else:
+        assert where["AND"] == [
+            {"OR": [{"organizationId": "org-1"}, {"organizationId": None}]}
+        ]
 
 
 @pytest.mark.asyncio

@@ -19,6 +19,12 @@ router = APIRouter(
 )
 
 
+_VIEW_AGENTS_PERMISSION = autogpt_auth_lib.requires_resource_permission(
+    autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
+    autogpt_auth_lib.TeamAction.VIEW_AGENTS,
+)
+
+
 @router.get(
     "",
     summary="List Library Agents",
@@ -26,12 +32,7 @@ router = APIRouter(
 )
 async def list_library_agents(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
-    ctx: autogpt_auth_lib.RequestContext = Security(
-        autogpt_auth_lib.requires_resource_permission(
-            autogpt_auth_lib.OrgAction.VIEW_RESOURCES,
-            autogpt_auth_lib.TeamAction.VIEW_AGENTS,
-        )
-    ),
+    ctx: autogpt_auth_lib.RequestContext = Security(_VIEW_AGENTS_PERMISSION),
     search_term: Optional[str] = Query(
         None, description="Search term to filter agents"
     ),
@@ -89,6 +90,7 @@ async def list_library_agents(
 )
 async def list_favorite_library_agents(
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(_VIEW_AGENTS_PERMISSION),
     search_term: Optional[str] = Query(
         None, description="Search term to filter favorite agents"
     ),
@@ -113,6 +115,7 @@ async def list_favorite_library_agents(
         search_term=search_term,
         page=page,
         page_size=page_size,
+        organization_id=getattr(ctx, "org_id", None),
     )
 
 
@@ -125,19 +128,29 @@ async def get_library_agents_by_ids(
         description="Library agent IDs; unknown or inaccessible ones are omitted",
     ),
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(_VIEW_AGENTS_PERMISSION),
 ) -> list[library_model.LibraryAgent]:
     """
     Get several library agents at once, as `GET /agents/{id}` would return each.
     """
-    return await get_many.get_library_agents_by_ids(ids=ids, user_id=user_id)
+    return await get_many.get_library_agents_by_ids(
+        ids=ids,
+        user_id=user_id,
+        organization_id=getattr(ctx, "org_id", None),
+    )
 
 
 @router.get("/{library_agent_id}", summary="Get Library Agent")
 async def get_library_agent(
     library_agent_id: str,
     user_id: str = Security(autogpt_auth_lib.get_user_id),
+    ctx: autogpt_auth_lib.RequestContext = Security(_VIEW_AGENTS_PERMISSION),
 ) -> library_model.LibraryAgent:
-    return await library_db.get_library_agent(id=library_agent_id, user_id=user_id)
+    return await library_db.get_library_agent(
+        id=library_agent_id,
+        user_id=user_id,
+        organization_id=getattr(ctx, "org_id", None),
+    )
 
 
 @router.get("/by-graph/{graph_id}")
