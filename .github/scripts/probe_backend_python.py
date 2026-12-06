@@ -1,0 +1,129 @@
+import argparse
+import hashlib
+import importlib.metadata
+import json
+import os
+import platform
+import subprocess
+import sys
+from pathlib import Path
+
+import httpx
+from openai import OpenAI
+
+MODULES = (
+    "prisma",
+    "backend.batch_executor",
+    "backend.scheduler",
+    "backend.cli.publish_skills_catalog",
+)
+IMPORT_PROBE = """
+import importlib, json, sys, time
+wall = time.perf_counter()
+cpu = time.process_time()
+module = importlib.import_module(sys.argv[1])
+print("IMPORT_RESULT=" + json.dumps({
+    "module": sys.argv[1],
+    "wall_seconds": time.perf_counter() - wall,
+    "cpu_seconds": time.process_time() - cpu,
+    "source": module.__file__,
+}))
+"""
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    report = {
+        "python": platform.python_version(),
+        "cpu_count": os.cpu_count(),
+        "cpu_info": Path("/proc/cpuinfo").read_text(),
+        "source_sha": subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], text=True
+        ).strip(),
+        "lock_sha256": hashlib.sha256(Path("poetry.lock").read_bytes()).hexdigest(),
+        "packages": {
+            name: importlib.metadata.version(name)
+            for name in (
+                "openai",
+                "youtube-transcript-api",
+                "prisma",
+                "pydantic",
+                "protobuf",
+                "grpcio-status",
+            )
+        },
+        "sdk_streaming": "pending",
+        "imports": [],
+    }
+    destination = args.output / "results.json"
+    destination.write_text(json.dumps(report, indent=2))
+    check_streaming_decoder()
+    report["sdk_streaming"] = "passed"
+    destination.write_text(json.dumps(report, indent=2))
+    for module in MODULES:
+        for repeat in range(3):
+            timing = measure_import(module, repeat, args.output)
+            report["imports"].append(timing)
+            destination.write_text(json.dumps(report, indent=2))
+            print(json.dumps(timing), flush=True)
+
+
+def check_streaming_decoder() -> None:
+    event = {
+        "type": "response.output_text.delta",
+        "item_id": "item_probe",
+        "output_index": 0,
+        "content_index": 0,
+        "sequence_number": 1,
+        "delta": "decoded",
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        assert request.method == "POST" and request.url.path == "/v1/responses"
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=f"data: {json.dumps(event)}\n\ndata: [DONE]\n\n".encode(),
+        )
+
+    with OpenAI(
+        api_key="ci-synthetic-key",
+        http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+    ) as client:
+        with client.responses.create(
+            model="gpt-4.1-mini", input="probe", stream=True
+        ) as stream:
+            events = list(stream)
+    assert len(events) == 1 and events[0].type == "response.output_text.delta"
+    assert events[0].delta == "decoded"
+
+
+def measure_import(module: str, repeat: int, output: Path) -> dict:
+    result = subprocess.run(
+        [sys.executable, "-c", IMPORT_PROBE, module],
+        capture_output=True,
+        text=True,
+        timeout=180,
+        check=False,
+    )
+    (output / f"{module}-{repeat}.stdout.txt").write_text(result.stdout)
+    (output / f"{module}-{repeat}.stderr.txt").write_text(result.stderr)
+    if result.returncode:
+        raise RuntimeError(f"{module} failed with exit code {result.returncode}")
+    lines = [
+        line for line in result.stdout.splitlines() if line.startswith("IMPORT_RESULT=")
+    ]
+    if len(lines) != 1:
+        raise RuntimeError(f"{module} did not report a successful import")
+    return {
+        **json.loads(lines[0].removeprefix("IMPORT_RESULT=")),
+        "repeat": repeat,
+        "warmup": repeat == 0,
+    }
+
+
+if __name__ == "__main__":
+    main()

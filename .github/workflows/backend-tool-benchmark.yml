@@ -6,67 +6,115 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: backend-tool-benchmark-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  benchmark:
-    name: Benchmark tooling (${{ matrix.python-version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.12", "3.13"]
+  resolve:
+    name: Resolve a Python 3.13-3.15 compatibility lock
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: autogpt_platform/backend
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-
+          filter: blob:none
+          sparse-checkout: |
+            .github
+            autogpt_platform/backend
+            autogpt_platform/autogpt_libs
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
-          python-version: ${{ matrix.python-version }}
-
+          python-version: "3.13"
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           version: "0.13.6"
           enable-cache: false
-
-      - name: Test benchmark report validation
-        run: python -m unittest discover -s .github/scripts -p test_backend_tool_benchmark.py
-
-      - name: Lint benchmark scripts
-        run: |
-          version=$(python .github/workflows/scripts/get_package_version_from_lockfile.py ruff autogpt_platform/backend/poetry.lock)
-          uv tool run --from "ruff==$version" ruff check --select E4,E7,E9,F,I \
-            .github/scripts/benchmark_backend_tools.py \
-            .github/scripts/test_backend_tool_benchmark.py
-
-      - name: Install Poetry
-        working-directory: autogpt_platform/backend
+      - name: Resolve dependencies and preserve the diff
+        env:
+          UV_TOOL_DIR: ${{ runner.temp }}/resolve-tools
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}/resolve-bin
+          UV_CACHE_DIR: ${{ runner.temp }}/resolve-cache
         run: |
           version=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
-          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$version"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Measure tools and retain compatibility diagnostics
-        run: python .github/scripts/benchmark_backend_tools.py run --output "$RUNNER_TEMP/tool-benchmark"
-        env:
-          CI: "true"
-          PLAIN_OUTPUT: "true"
-          POETRY_VIRTUALENVS_IN_PROJECT: "true"
-          POETRY_CACHE_DIR: ${{ runner.temp }}/poetry-benchmark-cache
-          UV_CACHE_DIR: ${{ runner.temp }}/uv-benchmark-cache
-          UV_TOOL_DIR: ${{ runner.temp }}/uv-benchmark-tools
-          BLACK_CACHE_DIR: ${{ runner.temp }}/black-benchmark-cache
-          NODE_OPTIONS: --max-old-space-size=8192
-
-      - name: Upload timings, inventories, and diagnostics
+          uv tool install --from "poetry==$version" poetry
+          "$UV_TOOL_BIN_DIR/poetry" lock --no-interaction 2>&1 | tee "$RUNNER_TEMP/python-runtime-resolution.log"
+          "$UV_TOOL_BIN_DIR/poetry" check --lock
+          git diff -- poetry.lock > "$RUNNER_TEMP/python-runtime-lock.diff"
+      - name: Upload the resolved lock and diagnostics
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: backend-tool-benchmark-${{ matrix.python-version }}
-          path: ${{ runner.temp }}/tool-benchmark
+          name: python-runtime-lock
+          path: |
+            autogpt_platform/backend/poetry.lock
+            ${{ runner.temp }}/python-runtime-resolution.log
+            ${{ runner.temp }}/python-runtime-lock.diff
+          if-no-files-found: error
+
+  compatibility:
+    name: Runtime probe (${{ matrix.python-version }})
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.14", "3.15"]
+    defaults:
+      run:
+        working-directory: autogpt_platform/backend
+    env:
+      APP_ENV: local
+      SENTRY_DSN: ""
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout: |
+            .github
+            autogpt_platform/backend
+            autogpt_platform/autogpt_libs
+            autogpt_platform/catalog
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-runtime-lock
+          path: ${{ runner.temp }}/resolved-lock
+      - name: Select the identical resolved lock
+        run: |
+          mapfile -t locks < <(find "$RUNNER_TEMP/resolved-lock" -type f -name poetry.lock)
+          [[ ${#locks[@]} == 1 ]]
+          cp "${locks[0]}" poetry.lock
+          cp .env.default .env
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.6"
+          enable-cache: false
+      - name: Install locked dependencies
+        env:
+          UV_TOOL_DIR: ${{ runner.temp }}/backend-uv-tools
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}/backend-uv-bin
+          UV_CACHE_DIR: ${{ runner.temp }}/backend-uv-cache
+        run: |
+          export POETRY_VERSION=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
+          git add poetry.lock
+          bash ../../.github/scripts/install_backend_ci.sh
+      - name: Generate Prisma Client
+        uses: ./.github/actions/generate-prisma-client
+      - name: Check streaming decoding and measure module imports
+        run: >-
+          poetry run python ../../.github/scripts/probe_backend_python.py
+          --output "$RUNNER_TEMP/python-runtime-probe"
+      - name: Upload runtime probe evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-runtime-probe-${{ matrix.python-version }}
+          path: ${{ runner.temp }}/python-runtime-probe
           if-no-files-found: error
