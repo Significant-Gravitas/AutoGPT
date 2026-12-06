@@ -338,3 +338,13 @@ def test_is_port_free_true_when_only_time_wait_connections_remain():
         client.close()
 
     assert is_port_free(port)
+
+
+def test_is_port_free_drops_ipv6_brackets_like_hypercorn():
+    # hypercorn accepts AP_SERVER_HOST=[::1] and binds ::1, so the probe must too
+    with patch("autogpt.app.utils.socket.socket") as socket_class:
+        assert is_port_free(8000, "[::1]")
+
+    socket_class.assert_called_once_with(socket.AF_INET6, socket.SOCK_STREAM)
+    probe = socket_class.return_value.__enter__.return_value
+    probe.bind.assert_called_once_with(("::1", 8000))
