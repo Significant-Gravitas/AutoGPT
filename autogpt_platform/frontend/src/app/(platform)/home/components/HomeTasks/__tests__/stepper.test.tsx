@@ -1,9 +1,15 @@
 import { screen, waitFor, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { fiftyCards } from "../__fixtures__/edges";
 import { busyDay, lotsWaiting } from "../__fixtures__/moments";
 import { renderHomeTasks } from "./renderHomeTasks";
+
+const originalScrollIntoView = Element.prototype.scrollIntoView;
+
+afterEach(() => {
+  Element.prototype.scrollIntoView = originalScrollIntoView;
+});
 
 function stepper() {
   return screen.getByRole("group", { name: "Cards" });
@@ -106,6 +112,35 @@ describe("The card stepper", () => {
     expect(cardHeading().textContent).toBe(
       "OK to refund Brightline Studio $240?",
     );
+  });
+
+  test("Tab round the list of every card brings the focused row into view", async () => {
+    // Focus wraps from the last row to the first without scrolling the list,
+    // which would leave the focused row, and its ring, out of sight.
+    const reveal = vi.fn();
+    Element.prototype.scrollIntoView = reveal;
+    const user = userEvent.setup();
+    renderHomeTasks(fiftyCards);
+    await user.click(
+      screen.getByRole("button", { name: "47 more cards. See all" }),
+    );
+    const rows = within(await screen.findByRole("dialog")).getAllByRole(
+      "button",
+    );
+    const first = rows[0];
+    const last = rows[rows.length - 1];
+
+    last.focus();
+    reveal.mockClear();
+    await user.tab();
+    expect(document.activeElement).toBe(first);
+    expect(reveal.mock.contexts).toEqual([first]);
+    expect(reveal).toHaveBeenLastCalledWith({ block: "nearest" });
+
+    reveal.mockClear();
+    await user.tab({ shift: true });
+    expect(document.activeElement).toBe(last);
+    expect(reveal.mock.contexts).toEqual([last]);
   });
 
   test("50 cards keep three steps and put 47 in the list", () => {

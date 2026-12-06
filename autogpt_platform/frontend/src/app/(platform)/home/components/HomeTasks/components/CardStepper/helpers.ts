@@ -1,4 +1,4 @@
-import type { KeyboardEvent } from "react";
+import type { FocusEvent, KeyboardEvent } from "react";
 import { isKey } from "@/lib/keyboard";
 import type { HomeTaskCardView } from "../../types";
 import { needsAnswer, VISIBLE_STEPS } from "../../helpers";
@@ -72,4 +72,10 @@ export function moveFocusBetweenSteps(event: KeyboardEvent<HTMLElement>) {
       ? buttons.length - 1
       : (index + (forward ? 1 : -1) + buttons.length) % buttons.length;
   buttons[next]?.focus();
+}
+
+/** Tab wraps round the list without scrolling it, so a row that takes focus
+ *  out of view is brought into view, with its ring. */
+export function revealRow(event: FocusEvent<HTMLElement>) {
+  event.currentTarget.scrollIntoView({ block: "nearest" });
 }

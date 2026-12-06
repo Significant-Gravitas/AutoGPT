@@ -8,7 +8,7 @@ import { useId, useRef, useState, type ReactElement } from "react";
 import type { HomeTaskCardView } from "../../types";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertFace } from "../ExpertByline/ExpertByline";
-import { getListName, getListTitle, getStepNumber } from "./helpers";
+import { getListName, getListTitle, getStepNumber, revealRow } from "./helpers";
 
 interface Props {
   trigger: ReactElement;
@@ -81,6 +81,7 @@ export function CardList({
                   <button
                     type="button"
                     onClick={() => pick(card.id)}
+                    onFocus={revealRow}
                     aria-current={card.id === currentId ? "step" : undefined}
                     aria-label={getListName(number, total, card)}
                     className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none focus-visible:ring-inset aria-[current=step]:bg-surface-muted"
