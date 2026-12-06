@@ -47,6 +47,25 @@ class BackendPytestTests(unittest.TestCase):
         result = self.invoke("--failed-test")
         self.assertEqual(result.returncode, 7, result.stderr)
 
+    def test_test_created_cycles_are_collected_while_dependencies_are_frozen(self):
+        (self.root / "pytest.py").write_text(
+            "import gc, weakref\n"
+            "def main(args):\n"
+            "    assert gc.isenabled()\n"
+            "    assert gc.get_freeze_count() > 0\n"
+            "    class Cycle: pass\n"
+            "    instance = Cycle()\n"
+            "    instance.self = instance\n"
+            "    reference = weakref.ref(instance)\n"
+            "    del instance\n"
+            "    gc.collect()\n"
+            "    assert reference() is None\n"
+            "    return 0\n",
+            encoding="utf-8",
+        )
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_application_import_during_preload_fails_before_tests_run(self):
         (self.root / "backend.py").write_text("application = True\n", encoding="utf-8")
         (self.root / "prisma.py").write_text("import backend\n", encoding="utf-8")
