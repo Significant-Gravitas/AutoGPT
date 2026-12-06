@@ -29,6 +29,8 @@ from backend.notifications import review_alerts
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 ONE = "Your OK on 1 action"
+# The email names one waiting card by its headline, as Home asks it.
+ONE_TOLD = "Your OK to post an update “We launch on Monday”"
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -50,7 +52,7 @@ async def test_parked_again_beside_another_card_it_joins_that_card(user_id):
     chat_id = await new_chat(user_id)
     first = await propose(user_id, chat_id, 1, "call-1")
     await turn_ends(user_id, chat_id, 1, [user_row(0, "Post the launch"), *first])
-    assert await emailed(user_id) == [ONE]
+    assert await emailed(user_id) == [ONE_TOLD]
     ran = await approve_and_run(user_id, chat_id, 3)
     await turn_ends(user_id, chat_id, 2, [ran, assistant_row(4, "Posted it.")])
 
@@ -80,7 +82,7 @@ async def test_proposed_again_once_a_newer_task_is_open_it_stays_one_card(user_i
     chat_id = await new_chat(user_id)
     first = await propose(user_id, chat_id, 1, "call-1")
     await turn_ends(user_id, chat_id, 1, [user_row(0, "Post the launch"), *first])
-    assert await emailed(user_id) == [ONE]
+    assert await emailed(user_id) == [ONE_TOLD]
     await new_task(task_draft(user_id, chat_id, origin_ref="todo-2"))
 
     again = await propose(user_id, chat_id, 4, "call-2")
@@ -115,7 +117,7 @@ async def test_the_chat_alert_waits_for_the_task_and_leaves_the_card_to_it(user_
     assert await review_alerts.sync_chat_review_alert(user_id, chat_id) is True
 
     await turn_ends(user_id, chat_id, 1, [])
-    assert await emailed(user_id) == [ONE]
+    assert await emailed(user_id) == [ONE_TOLD]
     await review_alerts.sync_awaiting_review(user_id, chat_session_id=chat_id)
 
     assert await _alert(user_id, chat_id) == AlertConditionStatus.RESOLVED
