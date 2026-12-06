@@ -80,6 +80,12 @@ class ExpertTaskFile(BaseModel):
 class ExpertTaskResult(BaseModel):
     summary: str = ""
     files: list[ExpertTaskFile] = Field(default_factory=list)
+    verb: str = Field(
+        default="",
+        description="The past form of what the answered actions did ('sent', "
+        "'created'); 'done' when they did different things or nothing names "
+        "it. Empty on results kept before it was recorded, which read as sent.",
+    )
     sent: int = 0
     not_sent: int = 0
     failed: int = 0

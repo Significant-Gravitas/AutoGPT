@@ -13,6 +13,7 @@ from backend.copilot.tasks.approvals import (
     ParkContext,
     approval_group_key,
     card_of,
+    past_verb,
     result_line,
 )
 from backend.copilot.tasks.facts import HeldAnswer, RowFacts, TaskFacts
@@ -179,6 +180,11 @@ def test_each_answer_leaves_its_approval_link_in_its_state():
             ExpertTaskResult(sent=7, not_sent=1, failed=1, unconfirmed=1),
             "7 sent, 1 not sent, 1 failed, can't confirm 1",
         ),
+        (
+            ExpertTaskResult(verb="created", sent=7, not_sent=2, failed=1),
+            "7 created, 2 not created, 1 failed",
+        ),
+        (ExpertTaskResult(verb="done", sent=1), "1 done"),
     ],
 )
 def test_the_card_line_says_what_the_answers_came_to(result, line):
@@ -312,3 +318,34 @@ def test_a_gate_cards_payload_gives_its_subject_and_headline():
 
     assert card_of("review-1", payload) == CARD
     assert card_of("review-2", {"not": "a gate card"}) is None
+
+
+@pytest.mark.parametrize(
+    "tool, verb",
+    [
+        ("create_folder", "created"),
+        ("delete_workspace_file", "deleted"),
+        ("post_to_chat_platform", "posted"),
+        ("gmail_send", "sent"),
+        ("GMAIL_SEND_EMAIL", "sent"),
+        ("send_email", "sent"),
+        ("confirm_expert_change", "done"),
+        ("", "done"),
+    ],
+)
+def test_a_held_call_is_counted_in_the_past_form_of_what_it_does(tool, verb):
+    assert past_verb(tool) == verb
+
+
+def test_answers_keep_the_verb_they_share_and_say_done_when_they_differ():
+    folders = [
+        answer.model_copy(update={"tool_name": "create_folder"})
+        for answer in _answers(sent=2, declined=1)
+    ]
+    mixed = [*folders, *_answers(sent=1)]
+
+    made = derive(_facts(rows={"held": folders, "latest_todo": ALL_DONE}))
+    both = derive(_facts(rows={"held": mixed, "latest_todo": ALL_DONE}))
+
+    assert made is not None and result_line(made.result) == "2 created, 1 not created"
+    assert both is not None and result_line(both.result) == "3 done, 1 not done"

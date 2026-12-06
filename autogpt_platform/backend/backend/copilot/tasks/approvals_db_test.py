@@ -42,7 +42,7 @@ async def test_ten_answers_in_one_request_start_one_turn_and_add_up(
     setup_test_user, test_user_id, gate_on
 ):
     """Send all ten with two unticked: one turn runs the eight, tells the
-    Expert not to retry the two, and the card reads "8 sent, 2 not sent"."""
+    Expert not to retry the two, and the card reads "8 posted, 2 not posted"."""
     session = await _new_session(test_user_id)
     cards = [await _hold(session, test_user_id, f"invoice {n}") for n in range(10)]
     dispatch = AsyncMock()
@@ -65,7 +65,7 @@ async def test_ten_answers_in_one_request_start_one_turn_and_add_up(
     declined = [r for r in delivered if _outcome(r) == "rejected"]
     assert len(declined) == 2
     assert all("Do not retry it" in row.content for row in declined)
-    assert result_line(_decided(delivered).result) == "8 sent, 2 not sent"
+    assert result_line(_decided(delivered).result) == "8 posted, 2 not posted"
 
 
 async def test_the_same_answer_from_chat_and_home_runs_the_action_once(
