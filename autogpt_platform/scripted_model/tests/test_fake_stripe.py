@@ -12,16 +12,19 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 import pytest
 import stripe
+from jsonschema import ValidationError
 from scripted_model.fake_stripe.events import API_VERSION, Events
 from scripted_model.fake_stripe.fake import FakeStripe
+from scripted_model.fake_stripe.responses import Response
 from scripted_model.server import ScriptedModelServer
+from stripe_contract import spec, validate_event, validate_response
 
 KEY = "sk_test_scripted_model"  # pragma: allowlist secret
 SECRET = "whsec_scripted_model_tests"  # pragma: allowlist secret
@@ -114,6 +117,20 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Stack]:
     url = "http://127.0.0.1:%d" % server.server_address[1]
     host, port = receiver.server_address[:2]
     server.stripe = FakeStripe(url, f"http://{host!s}:{port}/webhook", SECRET)
+    responses: list[tuple[str, str, int, bytes]] = []
+    handle = server.stripe.handle
+
+    def record_response(
+        method: str, path: str, query: str, body: bytes, headers: Mapping[str, str]
+    ) -> Response:
+        response = handle(method, path, query, body, headers)
+        if path.startswith("/stripe/v1/"):
+            responses.append(
+                (method, path.removeprefix("/stripe"), response.status, response.body)
+            )
+        return response
+
+    monkeypatch.setattr(server.stripe, "handle", record_response)
     threads = [
         threading.Thread(target=s.serve_forever, daemon=True)
         for s in (server, receiver)
@@ -135,6 +152,19 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Stack]:
         for s in (server, receiver):
             s.shutdown()
             s.server_close()
+        for method, path, status, body in responses:
+            try:
+                validate_response(method, path, status, json.loads(body))
+            except ValidationError as error:
+                pytest.fail(
+                    f"{method} {path} ({status}) at {error.json_path}: {error.message}"
+                )
+        for record in server.stripe.events.find():
+            event = record["event"]
+            try:
+                validate_event(event)
+            except ValidationError as error:
+                pytest.fail(f"{event['type']} at {error.json_path}: {error.message}")
 
 
 def test_the_sdk_buys_credits_on_the_fake_checkout(stack: Stack) -> None:
@@ -259,6 +289,30 @@ def test_the_fake_models_the_api_version_the_platform_s_sdk_pins() -> None:
     This fails on that bump until the fake is checked against the new version's
     changelog and brought up to date."""
     assert API_VERSION == stripe.api_version
+    assert spec()["info"]["version"] == API_VERSION
+
+
+def test_contract_rejects_an_invalid_customer_balance() -> None:
+    customer = {"id": "cus_test", "object": "customer", "created": 1, "livemode": False}
+    validate_response("POST", "/v1/customers", 200, {**customer, "balance": 100})
+    with pytest.raises(ValidationError, match="integer"):
+        validate_response("POST", "/v1/customers", 200, {**customer, "balance": "100"})
+
+
+def test_event_contract_checks_the_resource_inside_the_envelope() -> None:
+    customer = {"id": "cus_test", "object": "customer", "created": 1, "livemode": False}
+    event = {
+        "id": "evt_test",
+        "object": "event",
+        "type": "customer.updated",
+        "created": 1,
+        "livemode": False,
+        "pending_webhooks": 1,
+        "data": {"object": customer},
+    }
+    validate_event(event)
+    with pytest.raises(ValidationError, match="created"):
+        validate_event({**event, "data": {"object": {**customer, "created": None}}})
 
 
 def test_the_fake_refuses_what_stripe_would(stack: Stack) -> None:
