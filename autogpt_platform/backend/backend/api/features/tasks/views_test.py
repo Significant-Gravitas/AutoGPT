@@ -7,7 +7,7 @@ import pytest
 from backend.copilot.tasks.keeper_fixtures import steps
 from backend.data.expert_task_models import ExpertTaskFile, ExpertTaskResult
 
-from .feed_fixtures import NOW, S, compose, task_row
+from .feed_fixtures import NOW, S, chat_row, compose, task_row
 from .views import ViewInputs, task_view
 
 _TRIP = steps(("Find flights", "done"), ("Book the hotel", "doing"), ("Pack", "todo"))
@@ -24,7 +24,7 @@ def _view(**fields):
         (S.WORKING, None, "Book the hotel"),
         (S.SCHEDULED, None, "Book the hotel"),
         (S.STUCK, None, "Book the hotel"),
-        (S.NEEDS_YOU, "Your OK on 1 action", "Waiting on you: Your OK on 1 action"),
+        (S.NEEDS_YOU, "Your OK on 1 action", "Waiting on your OK on 1 action"),
     ],
 )
 def test_an_open_task_with_no_standing_line_shows_the_plain_one(
@@ -59,6 +59,7 @@ def test_a_finished_task_with_no_result_line_shows_the_plain_one(result, summary
 
     assert view.result is not None
     assert view.result.summary == (summary or "Booked the hotel in Lisbon")
+    assert view.plain_result == (summary is not None)
     assert view.result.sent == (result.sent if result else 0)
     assert view.result.files == (result.files if result else [])
 
@@ -69,6 +70,7 @@ def test_an_unfinished_task_gets_no_result_line(status):
 
     assert view.result == ExpertTaskResult(sent=1)
     assert _view(status=status).result is None
+    assert view.plain_result is False
 
 
 def test_a_result_card_with_only_the_plain_line_still_asks_in_first_person():
@@ -83,3 +85,13 @@ def test_a_result_card_with_only_the_plain_line_still_asks_in_first_person():
     assert cards["plain"].task.result is not None
     assert cards["plain"].task.result.summary == "Finished"
     assert cards["told"].ask == "All set"
+
+
+@pytest.mark.parametrize("chat_status, running", [("running", True), ("idle", False)])
+def test_a_working_task_is_worked_on_only_while_its_chat_runs(chat_status, running):
+    task = task_row("t", S.WORKING, steps=_TRIP)
+    chat = chat_row(task.session_id, chat_status)
+
+    view = task_view(task, ViewInputs(chats={task.session_id: chat}))
+
+    assert (view.live_status, view.chat_running) == (S.WORKING, running)

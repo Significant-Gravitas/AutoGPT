@@ -90,6 +90,7 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
         title=task.title,
         status=task.status,
         live_status=live,
+        chat_running=chat is not None and chat.chat_status in _BUSY,
         origin=task.origin,
         expert=expert_of(task.expert_id, inputs.experts),
         session_id=task.session_id,
@@ -102,6 +103,7 @@ def task_view(task: ExpertTask, inputs: ViewInputs) -> TaskView:
         standing=shown_standing(task),
         waiting_on=task.waiting_on,
         result=shown_result(task),
+        plain_result=_plain_result(task),
         next_step=task.next_step,
         approvals=[
             _approval_view(link, waiting) for link in links if link.kind == "approval"
@@ -158,6 +160,14 @@ def shown_result(task: ExpertTask) -> ExpertTaskResult | None:
         return task.result
     result = task.result or ExpertTaskResult()
     return result.model_copy(update={"summary": fallback_result(task.result)})
+
+
+def _plain_result(task: ExpertTask) -> bool:
+    """Whether a finished task shows only the plain result line."""
+    result = shown_result(task)
+    if task.status != ExpertTaskStatus.DONE or result is None:
+        return False
+    return result.summary == fallback_result(task.result)
 
 
 def live_status(task: ExpertTask, chat: TaskChat | None) -> ExpertTaskStatus:
