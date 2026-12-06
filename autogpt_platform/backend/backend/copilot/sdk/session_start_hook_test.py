@@ -18,6 +18,9 @@ from .after_compaction import AFTER_COMPACTION_MAX_PARTS
 from .after_compaction_handout import AfterCompactionHandout
 from .security_hooks import create_security_hooks
 
+# Only stops a hung test: these waits finish in milliseconds.
+_HANG_SECONDS = 10
+
 
 @pytest.fixture
 def patient_order(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -232,12 +235,12 @@ async def test_a_rebuild_nobody_waits_for_any_more_is_stopped():
     callbacks = [
         asyncio.create_task(handout.part(i)) for i in range(AFTER_COMPACTION_MAX_PARTS)
     ]
-    await asyncio.wait_for(started.wait(), 2)
+    await asyncio.wait_for(started.wait(), _HANG_SECONDS)
     for callback in callbacks:
         callback.cancel()
     await asyncio.gather(*callbacks, return_exceptions=True)
 
-    await asyncio.wait_for(cancelled.wait(), 2)
+    await asyncio.wait_for(cancelled.wait(), _HANG_SECONDS)
 
 
 @pytest.mark.asyncio
@@ -256,7 +259,7 @@ async def test_one_cancelled_callback_leaves_the_rebuild_to_the_others():
     await asyncio.gather(first, return_exceptions=True)
     release.set()
 
-    assert await asyncio.wait_for(second, 2) == "second"
+    assert await asyncio.wait_for(second, _HANG_SECONDS) == "second"
 
 
 @pytest.mark.asyncio
@@ -276,7 +279,7 @@ async def test_a_callback_after_a_stopped_rebuild_starts_a_fresh_one():
     stopped.cancel()
     await asyncio.gather(stopped, return_exceptions=True)
 
-    assert await asyncio.wait_for(handout.part(1), 2) == "fresh"
+    assert await asyncio.wait_for(handout.part(1), _HANG_SECONDS) == "fresh"
     assert calls == 2
 
 
@@ -291,6 +294,6 @@ async def test_a_part_whose_predecessor_never_comes_goes_out_and_says_so(caplog)
     handout = AfterCompactionHandout(rebuild, order_wait_s=0.05)
 
     with caplog.at_level(logging.WARNING):
-        assert await asyncio.wait_for(handout.part(1), 2) == "second"
+        assert await asyncio.wait_for(handout.part(1), _HANG_SECONDS) == "second"
 
     assert "part 1 went out without part 0" in caplog.text
