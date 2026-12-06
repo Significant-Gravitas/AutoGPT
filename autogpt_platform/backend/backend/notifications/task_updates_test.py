@@ -335,4 +335,18 @@ def test_a_next_step_offered_is_named_with_the_result():
 
     [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
 
-    assert task.next_step == "Write this report every week"
+    # Cased for the middle of Otto's sentence, as Home's asks are.
+    assert task.next_step == "write this report every week"
+
+
+@pytest.mark.parametrize(
+    "title", ["LinkedIn post every Monday", "YouTube recap weekly"]
+)
+def test_a_next_step_named_by_a_name_keeps_its_capitals(title):
+    due = _due("a", ExpertTaskStatus.DONE, 0, result=ExpertTaskResult()).model_copy(
+        update={"next_step": title}
+    )
+
+    [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
+
+    assert task.next_step == title

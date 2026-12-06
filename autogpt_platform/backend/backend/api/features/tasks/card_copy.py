@@ -7,7 +7,7 @@ from backend.api.features.graph_executions.review.model import PendingHumanRevie
 from backend.copilot.gate.headline import group_ask
 from backend.copilot.tasks.approvals import result_line
 from backend.copilot.tasks.level1 import PAUSED, QUESTION
-from backend.copilot.tasks.words import fallback_result
+from backend.copilot.tasks.words import fallback_result, lower_first
 from backend.copilot.turn_pause import PauseReason, TurnPause
 from backend.data.expert_task_models import ExpertTask
 from backend.data.expert_task_reads import AskingText
@@ -141,15 +141,6 @@ def idea_ask(title: str) -> str:
     if first.isalpha() and first[1:].islower() and first.lower() not in _NOT_VERBS:
         return f"Want me to {lower_first(text)}?"
     return f"Want me to start “{text}”?"
-
-
-def lower_first(text: str) -> str:
-    """*text* with its first letter lowercased, unless its first word is a name
-    or an acronym ("LinkedIn", "AI")."""
-    first = text.split(" ", 1)[0]
-    if len(first) > 1 and not first[1:].islower():
-        return text
-    return text[:1].lower() + text[1:]
 
 
 def without_held_bytes(review: PendingHumanReviewModel) -> PendingHumanReviewModel:

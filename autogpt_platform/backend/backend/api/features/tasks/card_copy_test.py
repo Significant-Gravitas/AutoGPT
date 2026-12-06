@@ -8,10 +8,11 @@ import pytest
 from backend.copilot.gate.headline import gated_tools, headline_for
 from backend.copilot.gate.reads import read_headline
 from backend.copilot.tasks.level1 import PAUSED
+from backend.copilot.tasks.words import lower_first
 from backend.copilot.turn_pause import TurnPause
 from backend.data.expert_task_models import ExpertTaskStep
 
-from .card_copy import WHY_NOW, approvals_ask, idea_ask, lower_first
+from .card_copy import WHY_NOW, approvals_ask, idea_ask
 from .feed_fixtures import S, compose, task_row
 from .models import ApprovalPart
 

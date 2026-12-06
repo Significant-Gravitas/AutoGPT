@@ -40,11 +40,11 @@
 {%- endif -%}
 {%- endmacro -%}
 
-{#- The next step the Expert offers with a result, and where to say yes. -#}
+{#- The next step the Expert offers with a result, and where to say yes. The
+    payload cases it for the middle of this sentence. -#}
 {%- macro next_step_line(t) -%}
 {%- if t.kind == 'ready' and t.next_step -%}
-{%- set step = t.next_step if t.next_step[1:2].isupper() else (t.next_step[:1] | lower) ~ t.next_step[1:] -%}
-{{ (t.expert ~ ' offers a next step') if t.expert else 'I can do a next step' }}: {{ step }}. Say yes on Home or in the chat.
+{{ (t.expert ~ ' offers a next step') if t.expert else 'I can do a next step' }}: {{ t.next_step }}. Say yes on Home or in the chat.
 {%- endif -%}
 {%- endmacro -%}
 

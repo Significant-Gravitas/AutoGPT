@@ -17,6 +17,7 @@ from backend.copilot.tasks.words import (
     fallback_result,
     fallback_standing,
     fallback_title,
+    lower_first,
     unconfirmed_line,
 )
 from backend.data.expert_task_models import ExpertTaskFile, ExpertTaskResult
@@ -229,3 +230,19 @@ def test_a_counted_waiting_line_reads_back_its_count(count):
 )
 def test_any_other_line_has_no_count(line, write):
     assert count_in(line, write) is None
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Write this report every week", "write this report every week"),
+        ("LinkedIn post every Monday", "LinkedIn post every Monday"),
+        ("YouTube recap weekly", "YouTube recap weekly"),
+        ("AI notes for the team", "AI notes for the team"),
+        ("Plan next week too", "plan next week too"),
+    ],
+)
+def test_lower_first_keeps_a_name_or_an_acronym_as_it_is(text, expected):
+    """One rule for the middle of a sentence, used by Home's asks and the
+    email: a first word with a capital after its first letter is a name."""
+    assert lower_first(text) == expected

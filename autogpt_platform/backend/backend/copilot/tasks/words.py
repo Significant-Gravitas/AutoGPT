@@ -177,6 +177,15 @@ def trim_words(text: str, limit: int) -> str:
     return f"{cut.rstrip(',.;:')}…"
 
 
+def lower_first(text: str) -> str:
+    """*text* for the middle of a sentence: its first letter lowercased,
+    unless its first word is a name or an acronym ("LinkedIn", "AI")."""
+    first = text.split(" ", 1)[0]
+    if len(first) > 1 and not first[1:].islower():
+        return text
+    return text[:1].lower() + text[1:]
+
+
 def _off_rules(line: str) -> bool:
     """Whether *line* is off the copy rules, marked up or holds an address."""
     plain = _plain(line)
