@@ -10,6 +10,7 @@ import {
 import { ToolAccordion } from "../../components/ToolAccordion/ToolAccordion";
 import { ToolErrorCard } from "../../components/ToolErrorCard/ToolErrorCard";
 import { StepItem } from "./components/StepItem";
+import { formatCount } from "@/lib/pluralize";
 import {
   AccordionIcon,
   getAnimationText,
@@ -65,7 +66,7 @@ export function DecomposeGoalTool({ part }: Props) {
       {output && isDecompositionOutput(output) && (
         <ToolAccordion
           icon={<AccordionIcon />}
-          title={`Build Plan — ${output.step_count} steps`}
+          title={`Build Plan — ${formatCount(output.step_count ?? output.steps.length, "step")}`}
           description={output.goal}
           defaultExpanded
         >
