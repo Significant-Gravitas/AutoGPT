@@ -59,6 +59,13 @@ place has it (switches_for_the_entry). The setup card's command, pasted
 again to update, is such a run. Only `--enable-shell` and
 `--enable-computer-use` turn one on again.
 
+The same holds for everything else the entry in place holds. A run takes
+from it whatever it did not say itself, before anything is decided: the
+config file it names first of all, which is where a person may have turned
+commands off. ENTRY_OPTIONS says, for each option an entry's command can
+hold, what a run does about it, and where that is not sound the run ends
+before anything is done. Nothing an entry holds is dropped without a word.
+
 Everything it reaches of the computer is handed to it (Computer, and the
 callables Connect takes), so the tests run it on every OS with stand-ins
 for systemctl and launchctl. Windows has the app, which does all this
@@ -71,6 +78,7 @@ keychain. A command is named only where the person has to type it.
 from __future__ import annotations
 
 import contextlib
+import copy
 import enum
 import io
 import logging
@@ -310,11 +318,13 @@ def run(args: Any) -> int:
     ready = _ready(args, platform, refuse=lambda line: print(line, file=sys.stderr))
     if ready is None:
         return SETTING
-    config, entry, notes = ready
-    # From here on a command that starts AutoGPT is typed with what the
-    # entry holds for commands and computer use: started by hand it reads
-    # no entry, and a switch that only the entry holds off would be on.
-    typed = typed_with(args, entry.start_args)
+    config, entry, notes = ready.config, ready.entry, ready.notes
+    # From here on a command is typed with the options the run goes by,
+    # which are its own and what it took from the entry in place (the
+    # config file that entry names), and one that starts AutoGPT with what
+    # the entry holds for commands and computer use: started by hand it
+    # reads no entry, and a switch that only the entry holds off would be on.
+    typed = typed_with(ready.args, entry.start_args)
     computer = Computer(platform=platform, run=install.run_command, say=say, uid=install._user_id())
     connect = Connect(
         computer,
@@ -352,25 +362,62 @@ def takes(args: Any) -> bool:
     return _ready(args, platform, refuse=lambda _line: None) is not None
 
 
-def _ready(
-    args: Any, platform: str, *, refuse: Callable[[str], None]
-) -> tuple[ShimConfig, Entry, list[str]] | None:
-    """What a run goes by: its settings, the start-at-login entry it
-    wants, and the notes to give of settings the service won't get. None
-    once `refuse` was handed why it can't go by them, a line at a time.
-    Nothing is signed in, written or started here."""
+@dataclass(frozen=True)
+class Ready:
+    """What a run goes by (_ready): its settings, the start-at-login entry
+    it wants, and the notes to give of settings the service won't get."""
+
+    config: ShimConfig
+    entry: Entry
+    notes: list[str]
+    # Its options: its own, and with them whatever the entry in place
+    # holds that it did not give (taking_what_it_holds). A command the run
+    # prints is typed with these.
+    args: Any
+
+
+def _ready(args: Any, platform: str, *, refuse: Callable[[str], None]) -> Ready | None:
+    """What a run goes by, or None once `refuse` was handed why it can't
+    go on, a line at a time. Nothing is signed in, written or started
+    here.
+
+    The entry that is in place is read first. What its command holds and
+    this run did not give is taken as this run's own before anything is
+    made of the options (ENTRY_OPTIONS): the settings, the sign-in, the
+    name of the start, the entry and every command the run prints go by
+    them. So a run that says nothing new wants the entry it finds."""
     from . import cli
     from .config import ConfigFileError, environment_settings
 
+    try:
+        environment = environment_settings()
+    except ConfigFileError:
+        # `_config` says why, below, in the order it reads things in.
+        environment = {}
+    in_place: InPlace | None = None
+    not_read: EntryNotRead | None = None
+    try:
+        in_place = entry_in_place(platform)
+        if in_place is not None:
+            args = taking_what_it_holds(args, in_place, environment)
+    except EntryNotRead as exc:
+        # Not the end of the run by itself: one that says what it wants
+        # for commands and for computer use sets the computer up again, as
+        # the sentence for it says (switches_for_the_entry).
+        in_place, not_read = None, exc
+    except NotTakenOver as not_taken:
+        for line in not_taken.lines:
+            refuse(line)
+        return None
     config = _config(args, refuse)
     if config is None:
         return None
-    environment = environment_settings()
     config_file = args.config if args.config is not None else install.default_config_path()
     notes = _what_the_service_will_not_get(args, config, environment, config_file, refuse)
     if notes is None:
         return None
-    global_args = cli._service_global_args(args, environment)
+    kept_before_start, kept_after_start = kept_as_they_stand(in_place)
+    global_args = (*cli._service_global_args(args, environment), *kept_before_start)
     given = cli_switches(args)
     # What this terminal turns off: `config` has each setting as the
     # options, then the terminal, then the file give it. (Where an option
@@ -381,35 +428,53 @@ def _ready(
         for setting, _name, _what in cli._SWITCHES
         if setting in environment and not getattr(config, setting)
     }
-    try:
-        start_args = switches_for_the_entry(
-            given, turned_off_here, lambda: held_by_the_entry(platform)
+
+    def held() -> dict[str, bool]:
+        if not_read is not None:
+            raise not_read
+        return {} if in_place is None else cli._switches_given(in_place.options)
+
+    def wanted(start_args: tuple[str, ...]) -> Entry:
+        return wanted_entry(
+            platform,
+            args.config,
+            global_args,
+            start_args=start_args,
+            kept=kept_after_start,
+            run=install.run_command,
         )
-    except EntryNotRead as not_read:
-        refuse(says_entry_not_read(not_read))
+
+    try:
+        entry = wanted(switches_for_the_entry(given, turned_off_here, held))
+        # Off stays off where the off was a line in a config file that the
+        # new entry no longer names, as where it is a word in the entry.
+        left_behind = off_by_a_file_left_behind(
+            in_place,
+            entry,
+            [
+                setting
+                for setting, _name, _what in cli._SWITCHES
+                if setting not in given and setting not in turned_off_here
+            ],
+        )
+        if left_behind:
+            entry = wanted(
+                switches_for_the_entry(
+                    given, turned_off_here, lambda: {**held(), **dict.fromkeys(left_behind, False)}
+                )
+            )
+    except EntryNotRead as exc:
+        refuse(says_entry_not_read(exc))
         return None
-    try:
-        entry = wanted_entry(
-            platform, args.config, global_args, start_args=start_args, run=install.run_command
-        )
     except (ValidationError, ConfigFileError) as exc:
         # What the service gets is the config file and the entry's options,
         # and nothing of this terminal: a setting only the terminal has
         # made this run's own settings load.
-        problem = (
-            "; ".join(
-                f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
-                for error in exc.errors(
-                    include_input=False, include_context=False, include_url=False
-                )
-            )
-            if isinstance(exc, ValidationError)
-            else str(exc)
-        )
         refuse(
             "Configuration error: AutoGPT started at login gets the config file and the "
             "options of this command, and nothing this terminal has set. With those alone "
-            f"its settings can't be used ({problem}). Set what is missing in {config_file}."
+            f"its settings can't be used ({_what_is_wrong_with(exc)}). Set what is missing in "
+            f"{config_file}."
         )
         return None
     except ValueError:
@@ -426,7 +491,18 @@ def _ready(
             # option of this run that turns it off is in `turned_off_here`,
             # and one that asks for it leaves nothing off to say this of.)
             notes += says_stays_off(setting, typed_with(args, (f"--enable-{name}",))("connect"))
-    return config, entry, notes
+    return Ready(config, entry, notes, args)
+
+
+def _what_is_wrong_with(exc: ValidationError | ValueError) -> str:
+    """Why a set of settings can't be used, without the values: an address
+    can hold a password."""
+    if not isinstance(exc, ValidationError):
+        return str(exc)
+    return "; ".join(
+        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
+        for error in exc.errors(include_input=False, include_context=False, include_url=False)
+    )
 
 
 def _quiet_the_request_log() -> None:
@@ -451,10 +527,7 @@ def typed_with(args: Any, switches: Sequence[str] = ()) -> Callable[[str], str]:
     command this prints must not turn on what the run it follows had off."""
     from . import cli
 
-    program = install.resolve_shim_command()
-    found = shutil.which("autogpt-shim")
-    if found and len(program) == 1 and _same_file(found, program[0]):
-        program = ("autogpt-shim",)
+    program = _the_program_here()
     options: list[str] = []
     if args.config is not None:
         options += ["--config", str(args.config)]
@@ -472,6 +545,16 @@ def typed_with(args: Any, switches: Sequence[str] = ()) -> Callable[[str], str]:
         return powershell_line(words) if windows else shlex.join(words)
 
     return typed
+
+
+def _the_program_here() -> tuple[str, ...]:
+    """The program as this terminal runs it: by its name where that name
+    runs it here, else by its full path."""
+    program = install.resolve_shim_command()
+    found = shutil.which("autogpt-shim")
+    if found and len(program) == 1 and _same_file(found, program[0]):
+        return ("autogpt-shim",)
+    return program
 
 
 # What a word may hold for PowerShell to take it as it is, with no quotes:
@@ -768,6 +851,7 @@ def wanted_entry(
     home: Path | None = None,
     comes_to: Callable[[Sequence[str]], ShimConfig] = what_a_start_comes_to,
     start_args: tuple[str, ...] = (),
+    kept: tuple[str, ...] = (),
 ) -> Entry:
     """The entry `install` would write for these options, and the names a
     daemon started from it gives its start and its sign-in. They are made
@@ -775,11 +859,14 @@ def wanted_entry(
     arguments): the settings the service will load, and not this run's
     own, which may hold what only this terminal has set. `start_args` are
     the options its `start` gets for commands and computer use
-    (switches_for_the_entry)."""
+    (switches_for_the_entry), and `kept` the ones after them that the
+    entry in place held and no option of `connect` sets
+    (kept_as_they_stand)."""
     from . import cli
 
     template = "launchd.plist.template" if platform == "darwin" else "systemd.service.template"
-    context = install.build_context(config_path, global_args=global_args, start_args=start_args)
+    after_start = (*start_args, *kept)
+    context = install.build_context(config_path, global_args=global_args, start_args=after_start)
     arguments = context.start_argv[len(context.shim_command) :]
     service = comes_to(arguments)
 
@@ -789,7 +876,7 @@ def wanted_entry(
             home=home,
             platform_name=platform,
             global_args=global_args,
-            start_args=start_args,
+            start_args=after_start,
             run=run,
         )
 
@@ -804,6 +891,259 @@ def wanted_entry(
             setting for setting, _name, _what in cli._SWITCHES if not getattr(service, setting)
         ),
     )
+
+
+# ── What the entry in place holds, which a run takes over ────────────────────
+
+
+class Held(enum.Enum):
+    """What `connect` does about an option that the start-at-login entry
+    in place holds and this run did not give."""
+
+    TAKEN = "taken as this run's own, for everything the run then does"
+    ADDRESS = (
+        "taken as this run's own, the two together, where this run and its terminal give "
+        "neither. A run that gives one gets nothing of the entry's: that is how a computer "
+        "is moved to another AutoGPT on purpose"
+    )
+    SWITCH = (
+        "one that is off stays off, and one that was asked for stays asked for, through any "
+        "run that does not name it (switches_for_the_entry)"
+    )
+    KEPT = (
+        "written into the new entry as the entry in place has it: `connect` has no option "
+        "that sets it for the service"
+    )
+    ONE_CHAT = "refused: the entry is for one chat, which `connect` is not for"
+
+
+# One decision for each option an entry's command can hold: every option
+# the program takes before its command, and every one `start` takes after
+# it, by the name the command line reads it under. `install` writes only
+# some of them (cli._SERVICE_OPTIONS, and the switches), and a person can
+# write any of them into the entry by hand. tests/test_connect.py walks
+# the command line's own options, so that one added later is decided here
+# before a run can drop it without a word.
+ENTRY_OPTIONS: dict[str, Held] = {
+    "config": Held.TAKEN,
+    "allowed_root": Held.TAKEN,
+    "platform_url": Held.ADDRESS,
+    "platform_oauth_url": Held.ADDRESS,
+    "session_id": Held.ONE_CHAT,
+    "log_level": Held.KEPT,
+    "disable_shell": Held.SWITCH,
+    "enable_shell": Held.SWITCH,
+    "disable_computer_use": Held.SWITCH,
+    "enable_computer_use": Held.SWITCH,
+    "enable_clipboard": Held.KEPT,
+    "enable_clipboard_read_foreign": Held.KEPT,
+    "enable_recording": Held.KEPT,
+    "supervise": Held.KEPT,
+}
+# The kept ones, as the word an entry holds each in: before `start` with
+# what it is set to, and after it by itself.
+_KEPT_BEFORE_START = {"log_level": "--log-level"}
+_KEPT_AFTER_START = {
+    "enable_clipboard": "--enable-clipboard",
+    "enable_clipboard_read_foreign": "--enable-clipboard-read-foreign",
+    "enable_recording": "--enable-recording",
+    "supervise": "--supervise",
+}
+
+
+@dataclass(frozen=True)
+class InPlace:
+    """The start-at-login entry that is in place: its file, what its
+    command gives the program, and that as the command line reads it."""
+
+    where: Path
+    arguments: tuple[str, ...]
+    options: Any
+
+
+class NotTakenOver(Exception):
+    """What the entry in place holds can't be taken as this run's own, and
+    can't be left out either. `lines` is what the run ends with."""
+
+    def __init__(self, lines: Sequence[str]) -> None:
+        super().__init__(lines[0])
+        self.lines = tuple(lines)
+
+
+def entry_in_place(platform: str, home: Path | None = None) -> InPlace | None:
+    """The start-at-login entry that is in place, or None where there is
+    none. On a Mac that has none under this version's name it is an
+    earlier version's, if one is there: this version's takes its place,
+    and what it holds is taken over as this version's own would be
+    (install.autostart_command).
+
+    Raises EntryNotRead where the entry can't be read. That is not an
+    entry that holds nothing: taken for one, a run would turn back on
+    what a person turned off."""
+    from . import cli
+
+    try:
+        found = install.autostart_command(home=home, platform_name=platform)
+    except ValueError as exc:
+        raise EntryNotRead(str(exc)) from exc
+    if found is None:
+        return None
+    where, arguments = found
+    try:
+        # argparse says why on the other stream, and ends the program; for
+        # `--help` it prints the whole of its help on this one first.
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            options = cli._build_parser().parse_args(arguments)
+    except SystemExit as exc:
+        raise EntryNotRead(
+            f"{where} starts AutoGPT with options this version does not know"
+        ) from exc
+    if options.command != "start":
+        raise EntryNotRead(f"{where} does not start AutoGPT as this version would")
+    return InPlace(where=where, arguments=tuple(arguments), options=options)
+
+
+def taking_what_it_holds(args: Any, in_place: InPlace, in_terminal: Collection[str]) -> Any:
+    """This run's options, with each one that the entry in place holds and
+    the run did not give (Held.TAKEN, Held.ADDRESS). `args` is left as it
+    is. `in_terminal` are the settings this terminal gives the program,
+    which the entry is given as options where `install` gives them
+    (Terminal.CARRIED), so they are the run's own as well.
+
+    The config file comes first. A run that names none, as the setup
+    card's command does, would otherwise write an entry without the file
+    the one in place names, and whatever that file turned off would be on
+    at the next start.
+
+    Raises NotTakenOver where taking it over is not sound: the entry is
+    for one chat, or the config file it names is not there or can't be
+    opened. Raises EntryNotRead for a path that is not a whole one, which
+    `install` never writes: the service takes it from the folder it
+    starts in, and this run would take it from another."""
+    held = in_place.options
+    one_chat = getattr(held, "session_id", None)
+    if one_chat and one_chat.strip():
+        raise NotTakenOver(says_entry_is_for_one_chat())
+    taken = copy.copy(args)
+    for option, setting in (("--config", "config"), ("--allowed-root", "allowed_root")):
+        named = getattr(held, setting)
+        if named is not None and not named.is_absolute():
+            raise EntryNotRead(
+                f"{in_place.where} is not as `autogpt-shim install` writes it: its {option} "
+                "is not a whole path"
+            )
+    if args.config is None and held.config is not None:
+        problem = _why_not_opened(held.config)
+        if problem is not None:
+            raise NotTakenOver(says_entrys_file_not_used(problem))
+        # The file at the default place is the one a run reads anyway, and
+        # the entry it writes names it (install.build_context): it is left
+        # unsaid, so the commands this run prints are as short as they were.
+        if held.config != install.default_config_path():
+            taken.config = held.config
+    if (
+        args.allowed_root is None
+        and "allowed_root" not in in_terminal
+        and held.allowed_root is not None
+    ):
+        taken.allowed_root = held.allowed_root
+    if all(
+        getattr(args, address) is None and address not in in_terminal for address in ADDRESS_OPTIONS
+    ):
+        for address in ADDRESS_OPTIONS:
+            setattr(taken, address, getattr(held, address))
+    return taken
+
+
+def _why_not_opened(file: Path) -> str | None:
+    """Why a config file can't be used as it stands on the disk, for the
+    sentence that says so (says_entrys_file_not_used), or None. What is
+    wrong inside a file that opens is said as it is for any config file."""
+    try:
+        with open(file, "rb"):
+            return None
+    except FileNotFoundError:
+        return f"is not there ({file})"
+    except OSError as exc:
+        return f"can't be opened ({file}: {exc.strerror or exc})"
+
+
+def kept_as_they_stand(in_place: InPlace | None) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """The words of the entry in place that the new entry holds as that
+    one did (Held.KEPT): the ones before `start`, and the ones after it.
+    No command this prints has them: each sets how the service runs, or
+    turns something on, so a start by hand without one turns on nothing
+    that the entry holds off."""
+    if in_place is None:
+        return (), ()
+    from . import cli
+
+    held = in_place.options
+    parser = cli._build_parser()
+    before: list[str] = []
+    for setting, option in _KEPT_BEFORE_START.items():
+        value = getattr(held, setting)
+        if value != parser.get_default(setting):
+            before += [option, str(value)]
+    after = [option for setting, option in _KEPT_AFTER_START.items() if getattr(held, setting)]
+    return tuple(before), tuple(after)
+
+
+def off_by_a_file_left_behind(
+    in_place: InPlace | None, entry: Entry, unsaid: Sequence[str]
+) -> list[str]:
+    """Of commands and computer use, the ones that a daemon started from
+    the entry in place runs without and one started from `entry` would
+    run with, among those this run and its terminal leave `unsaid`.
+
+    A word of the entry in place that turns one off is in `entry` by now
+    (switches_for_the_entry). This is for a line in a config file: the
+    entry in place names one file, or none and so the one at the default
+    place, and `entry` names another, which this run gave. What the first
+    file turned off is to stay off, as a word does.
+
+    Raises EntryNotRead where what the entry in place comes to can't be
+    worked out (the file it names has gone) and one of them would come on."""
+    would_be_on = [setting for setting in unsaid if setting not in entry.without]
+    if in_place is None or not would_be_on:
+        return []
+    try:
+        before = what_a_start_comes_to(in_place.arguments)
+    except (ValidationError, ValueError) as exc:
+        # config.ConfigFileError is a ValueError.
+        raise EntryNotRead(
+            f"{in_place.where} starts AutoGPT with settings that can't be used "
+            f"({_what_is_wrong_with(exc)})",
+            would_be_on,
+        ) from exc
+    return [setting for setting in would_be_on if not getattr(before, setting)]
+
+
+def says_entry_is_for_one_chat() -> list[str]:
+    """What `connect` ends with where the entry in place is for one chat."""
+    return [
+        "AutoGPT's start-at-login entry on this computer is for one chat (it has a "
+        '--session-id), and "connect" is for this computer\'s own connection to AutoGPT. '
+        'Nothing was changed. Take the entry away with this, then run "connect" again:',
+        f"  {_typed_alone('uninstall')}",
+    ]
+
+
+def says_entrys_file_not_used(problem: str) -> list[str]:
+    """What `connect` ends with where the entry in place names a config
+    file that is not there or can't be opened, and the run names none."""
+    return [
+        f"AutoGPT's start-at-login entry on this computer names a config file that {problem}. "
+        "So what that file turned off is not known, and nothing was changed. Put that right, "
+        'or take the entry away with this, then run "connect" again:',
+        f"  {_typed_alone('uninstall')}",
+    ]
+
+
+def _typed_alone(command: str) -> str:
+    """How a command of this program that takes no option of the run is
+    typed in this terminal (`uninstall`)."""
+    return shlex.join([*_the_program_here(), command])
 
 
 # ── Commands and computer use, which stay off once turned off ────────────────
@@ -837,37 +1177,6 @@ def _as_options(switches: Mapping[str, bool]) -> tuple[str, ...]:
         for setting, name, _what in cli._SWITCHES
         if setting in switches
     )
-
-
-def held_by_the_entry(platform: str, home: Path | None = None) -> dict[str, bool]:
-    """What the start-at-login entry in place says of commands and
-    computer use, by setting: False for one it turns off, True for one it
-    asks for, nothing for one it doesn't name. {} where there is no entry.
-    It is the command line's own reading of the entry's arguments.
-
-    Raises EntryNotRead where the entry can't be read. That is not an
-    entry that turns nothing off: taken for one, a run would turn back on
-    what a person turned off."""
-    from . import cli
-
-    try:
-        arguments = install.autostart_arguments(home=home, platform_name=platform)
-    except ValueError as exc:
-        raise EntryNotRead(str(exc)) from exc
-    if arguments is None:
-        return {}
-    where = install.target_path_for(platform, home)
-    try:
-        # argparse says why on the other stream, and ends the program.
-        with contextlib.redirect_stderr(io.StringIO()):
-            parsed = cli._build_parser().parse_args(arguments)
-    except SystemExit as exc:
-        raise EntryNotRead(
-            f"{where} starts AutoGPT with options this version does not know"
-        ) from exc
-    if parsed.command != "start":
-        raise EntryNotRead(f"{where} does not start AutoGPT as this version would")
-    return cli._switches_given(parsed)
 
 
 def switches_for_the_entry(

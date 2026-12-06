@@ -379,7 +379,10 @@ computer stand. So on macOS `install` and `uninstall` also ask launchd for a
 service under the earlier label (`FORMER_LAUNCHD_LABEL` in `install.py`),
 unload it and remove its file, and say so; with none they say nothing.
 `install` does it once the new entry is written, so a write that fails
-leaves the earlier service as it was. If the earlier service can't be
+leaves the earlier service as it was. `connect` reads what the earlier
+entry's command holds before it writes this version's (the config file it
+names, and what it turns off), so the entry that takes its place holds as
+much; one it can't read is left where it is. If the earlier service can't be
 unloaded, launchd can't be asked about it, or its file can't be removed,
 `install` says so before the new one is loaded, and `uninstall` exits 1,
 with the command that stops it. That code goes once no Mac has such a

@@ -436,7 +436,39 @@ def autostart_arguments(
     plat = platform_name or _current_platform_for_install()
     if plat == "windows":
         return _registered_task_arguments(run or run_command)
-    target = target_path_for(plat, home)
+    return _entrys_arguments(target_path_for(plat, home), plat)
+
+
+def autostart_command(
+    *, home: Path | None = None, platform_name: str | None = None
+) -> tuple[Path, list[str]] | None:
+    """On a Mac or a Linux computer, the file of the entry a login starts
+    the shim from, and what it starts it with, read as autostart_arguments
+    reads it. None where there is none, and ValueError as there.
+
+    On a Mac that has no entry under this version's label, it is the
+    earlier label's, if one is there (_former_launchagent_entry). That one
+    is what the next login starts until this version's entry takes its
+    place, and `connect`, which writes this version's, is not to lose what
+    it holds. autostart_arguments answers for this version's entry alone,
+    as it did: what else goes by it is not changed here."""
+    plat = platform_name or _current_platform_for_install()
+    if plat == "windows":
+        raise ValueError("on Windows the entry is a registered task, and no file")
+    targets = [target_path_for(plat, home)]
+    if plat == "darwin":
+        targets.append(_former_launchagent_entry(home))
+    for target in targets:
+        arguments = _entrys_arguments(target, plat)
+        if arguments is not None:
+            return target, arguments
+    return None
+
+
+def _entrys_arguments(target: Path, plat: str) -> list[str] | None:
+    """What the entry in the file `target` starts the shim with, or None
+    where there is no such file. ValueError where it can't be opened, or
+    is not as `install` writes it."""
     try:
         held = target.read_bytes()
     except FileNotFoundError:
@@ -1165,14 +1197,21 @@ def _forget_systemd_unit(
 
 
 # ── The LaunchAgent's earlier label ──────────────────────────────────────────
-# REMOVE this section, the lines that call it in install_autostart and
-# uninstall_autostart, and the tests of it in tests/test_launchd_label.py,
-# once no Mac has a service under the earlier label.
+# REMOVE this section, the lines that call it in install_autostart,
+# uninstall_autostart and autostart_command, and the tests of it in
+# tests/test_launchd_label.py and tests/test_connect.py (the two named for
+# an earlier version's entry), once no Mac has a service under the earlier
+# label.
 
 # The label the LaunchAgent had before it was named for a domain the project
 # owns. This line is the one place the package spells it
 # (tests/test_packaging.py).
 FORMER_LAUNCHD_LABEL = "net.autogpt.shim"
+
+
+def _former_launchagent_entry(home: Path | None, label: str = FORMER_LAUNCHD_LABEL) -> Path:
+    """The file of a LaunchAgent under the earlier label."""
+    return (home or Path.home()) / "Library" / "LaunchAgents" / f"{label}.plist"
 
 
 @dataclass(frozen=True)
@@ -1206,7 +1245,7 @@ def _forget_former_launchagent(
     `label` and `uid` are the earlier label and this account, but for a
     test that asks the real launchd: it gives a label of its own, so that
     an earlier version on the computer it runs on is never what is stopped."""
-    plist = (home or Path.home()) / "Library" / "LaunchAgents" / f"{label}.plist"
+    plist = _former_launchagent_entry(home, label)
     entry_installed = plist.is_file()
     service = _stop_launchd(run, label=label, uid=_user_id() if uid is None else uid)
     notes: list[str] = []

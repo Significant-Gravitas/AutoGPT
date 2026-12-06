@@ -939,6 +939,24 @@ unless it is given the option. Where an entry is in place that `connect`
 can't read (a unit changed by hand, say), it can't tell what was turned
 off in it: it changes nothing, and asks for the options that say.
 
+The same goes for the rest of what that entry holds. A run takes from it
+whatever it does not say itself: the config file the entry names
+(`--config`), the folder chats are kept to (`--allowed-root`) and, where
+the run and its terminal give neither address, the AutoGPT the computer
+is connected to. So a computer set up with `autogpt-shim --config <file>
+install` keeps its file through the card's command, which names none, and
+what that file turns off stays off. What the run does give wins: an
+address, to move the computer to another AutoGPT, or another config file.
+A run that names another config file leaves the first one's lines behind,
+so each off among them is written into the entry as `--disable-shell` or
+`--disable-computer-use`, unless the run says `--enable-...` for it.
+
+Where `connect` can't take the entry over, it changes nothing and says
+why: the config file the entry names is gone or can't be opened, or the
+entry is for one chat (`install --session-id`). Put the file back, or
+take the entry away with `autogpt-shim uninstall` and run `connect`
+again, which sets the computer up from what that run is given.
+
 A service that is already running keeps the options it was started with:
 what `install` writes is read when the service next starts. So run what
 `install` prints after it has written the entry. On Linux that restarts

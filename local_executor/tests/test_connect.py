@@ -3846,6 +3846,13 @@ def _the_entrys_switches(tmp_path: Path, platform: str = "linux") -> list[str]:
     return arguments[arguments.index("start") + 1 :]
 
 
+def _held_by_the_entry(platform: str, home: Path) -> dict[str, bool]:
+    """What the entry in place says of commands and computer use, by
+    setting, as `connect` reads it: {} where there is no entry."""
+    in_place = connect.entry_in_place(platform, home)
+    return {} if in_place is None else cli._switches_given(in_place.options)
+
+
 def _the_services_daemon() -> local_state.State:
     """What the daemon the stand-in for systemd started last says of itself."""
     written = local_state.read(_STARTED[-1].where)
@@ -3854,15 +3861,16 @@ def _the_services_daemon() -> local_state.State:
 
 
 def _ready_for(
-    tmp_path: Path, *arguments: str, platform: str = "linux"
+    tmp_path: Path, *arguments: str, platform: str = "linux", config: bool = True
 ) -> tuple[tuple[ShimConfig, connect.Entry, list[str]] | None, list[str]]:
     """What a run of `connect <arguments>` would go by, with nothing done,
-    and what it was refused with."""
+    and what it was refused with. As `_main`, it names the test's config
+    file unless told not to."""
     refused: list[str] = []
-    args = cli._build_parser().parse_args(
-        ["--config", str(tmp_path / "config.toml"), "connect", *arguments]
-    )
-    return connect._ready(args, platform, refuse=refused.append), refused
+    named = ["--config", str(tmp_path / "config.toml")] if config else []
+    args = cli._build_parser().parse_args([*named, "connect", *arguments])
+    ready = connect._ready(args, platform, refuse=refused.append)
+    return (None if ready is None else (ready.config, ready.entry, ready.notes)), refused
 
 
 def test_connect_takes_the_two_switches_that_install_takes_in_the_same_words() -> None:
@@ -4259,7 +4267,7 @@ def test_an_entry_whose_command_this_version_does_not_read_is_not_read(
     )
 
     with pytest.raises(connect.EntryNotRead) as not_read:
-        connect.held_by_the_entry("linux", home)
+        _held_by_the_entry("linux", home)
 
     assert not_read.value.why == f"{unit} {why}"
     # What the parser says of options it can't read is kept out of the terminal.
@@ -4268,7 +4276,7 @@ def test_an_entry_whose_command_this_version_does_not_read_is_not_read(
 
 def test_on_a_mac_the_entry_in_place_is_read_for_what_it_turns_off(tmp_path: Path) -> None:
     home = tmp_path / "home"
-    assert connect.held_by_the_entry("darwin", home) == {}
+    assert _held_by_the_entry("darwin", home) == {}
 
     def an_entry(*start_args: str) -> connect.Entry:
         return connect.wanted_entry(
@@ -4296,14 +4304,14 @@ def test_on_a_mac_the_entry_in_place_is_read_for_what_it_turns_off(tmp_path: Pat
     entry.path.parent.mkdir(parents=True)
     entry.path.write_text(entry.text, encoding="utf-8")
 
-    assert connect.held_by_the_entry("darwin", home) == {"enable_computer_use": False}
+    assert _held_by_the_entry("darwin", home) == {"enable_computer_use": False}
     assert connect.switches_for_the_entry(
-        {}, set(), lambda: connect.held_by_the_entry("darwin", home)
+        {}, set(), lambda: _held_by_the_entry("darwin", home)
     ) == ("--disable-computer-use",)
 
     entry.path.write_bytes(b"not a property list")
     with pytest.raises(connect.EntryNotRead) as not_read:
-        connect.held_by_the_entry("darwin", home)
+        _held_by_the_entry("darwin", home)
     assert not_read.value.why == (
         f"{entry.path} is not as `autogpt-shim install` writes it: it is not a property list"
     )
@@ -4348,6 +4356,580 @@ def test_a_command_connect_prints_that_starts_autogpt_carries_the_switch(
         ["auth"],
         ["status"],
     ]
+
+
+# ── What the entry in place holds is taken over ─────────────────────────────
+
+_BOTH_OFF = "enable_shell = false\nenable_computer_use = false\n"
+# The setup card's command, as what its deployment serves runs it: the two
+# addresses, and no config file.
+_THE_CARDS = ("connect", "--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+
+
+def _the_command(*arguments: str) -> int:
+    """`autogpt-shim <arguments>` as its command line runs it, for a
+    command that may end without exiting (`install`)."""
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(sys, "argv", ["autogpt-shim", *arguments])
+        try:
+            cli.main()
+        except SystemExit as ended:
+            return ended.code if isinstance(ended.code, int) else 1
+    return 0
+
+
+def _the_entrys_command(tmp_path: Path, platform: str = "linux") -> list[str]:
+    """What the entry in place gives the program: on a Mac this version's,
+    or an earlier version's where this one's is not there."""
+    found = install.autostart_command(home=tmp_path / "home", platform_name=platform)
+    assert found is not None
+    return found[1]
+
+
+def _an_entry_in_place(
+    tmp_path: Path,
+    *,
+    config: Path | None = None,
+    before: Sequence[str] = (),
+    after: Sequence[str] = (),
+    platform: str = "linux",
+    label: str = LABEL,
+) -> Path:
+    """Put a start-at-login entry in place, written as `install` writes
+    one, whose command has `before` ahead of `start` and `after` behind
+    it. Returns its file. On a Mac `label` is the name it goes by."""
+    context = install.build_context(config, global_args=tuple(before), start_args=tuple(after))
+    home = tmp_path / "home"
+    if platform == "darwin":
+        entry = install.render_template("launchd.plist.template", context).replace(LABEL, label)
+        where = home / "Library" / "LaunchAgents" / f"{label}.plist"
+    else:
+        entry = install.render_template("systemd.service.template", context)
+        where = install.linux_systemd_unit_path(home)
+    where.parent.mkdir(parents=True, exist_ok=True)
+    where.write_text(entry, encoding="utf-8")
+    return where
+
+
+def test_the_cards_command_keeps_the_config_file_the_entry_in_place_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A computer set up with `install --config <file>`, where the file
+    turns commands and computer use off, and then the setup card's
+    command, which names no config file. Written from the run's own
+    options alone, the entry would name no file, and both would be on at
+    the restart with nothing said."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    mine = tmp_path / "mine.toml"
+    mine.write_text(_BOTH_OFF, encoding="utf-8")
+    assert _the_command("--config", str(mine), "install") == 0
+    unit = install.linux_systemd_unit_path(tmp_path / "home")
+    assert _the_entrys_command(tmp_path) == ["--config", str(mine), "start"]
+    capsys.readouterr()
+
+    assert _main(tmp_path, *_THE_CARDS, config=False) == connect.CONNECTED
+
+    # The entry still names the file, and the service was started with it.
+    assert _the_entrys_command(tmp_path) == ["--config", str(mine), *_THE_CARDS[1:], "start"]
+    assert systemd.did() == _THE_WHOLE_OF_IT
+    daemon = _the_services_daemon()
+    assert (daemon.commands, daemon.computer_use) == (False, False)
+    said = capsys.readouterr()
+    assert said.err == "" and said.out.splitlines()[-1] == connect.SAYS_CONNECTED
+
+    # Pasted again it says nothing new, and changes nothing.
+    held = unit.read_bytes()
+    systemd.calls.clear()
+    assert _main(tmp_path, *_THE_CARDS, config=False) == connect.CONNECTED
+    assert capsys.readouterr().out == f"{connect.SAYS_ALREADY_CONNECTED}\n"
+    assert systemd.calls == [_ASKED] and unit.read_bytes() == held
+
+    # Nor does a run with no option at all: the addresses are the entry's.
+    assert _main(tmp_path, "connect", config=False) == connect.CONNECTED
+    assert capsys.readouterr().out == f"{connect.SAYS_ALREADY_CONNECTED}\n"
+    assert unit.read_bytes() == held
+
+
+def test_a_command_connect_prints_names_the_config_file_it_took_from_the_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Typed without it, the command `connect` hands a person would start
+    AutoGPT on the settings of another file, or of none."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    mine = tmp_path / "mine.toml"
+    mine.write_text(_BOTH_OFF, encoding="utf-8")
+    _an_entry_in_place(tmp_path, config=mine)
+    systemd.no_manager = "Failed to connect to bus: No medium found"
+
+    assert _main(tmp_path, *_THE_CARDS, config=False) == connect.NOT_CONNECTED
+
+    start = shlex.join(["autogpt-shim", "--config", str(mine), *_THE_CARDS[1:], "start"])
+    assert capsys.readouterr().out.endswith(f"\n  {start}\n")
+
+
+def _options_an_entry_can_hold() -> dict[str, tuple[bool, argparse.Action]]:
+    """Every option the program takes before its command and every one
+    `start` takes after it, by the name the command line reads it under,
+    with whether it goes before `start`."""
+    parser = cli._build_parser()
+    (commands,) = (action.choices for action in parser._actions if isinstance(action.choices, dict))
+    held: dict[str, tuple[bool, argparse.Action]] = {}
+    for takes in (commands["start"], parser):
+        for action in takes._actions:
+            ends_the_program = isinstance(action, argparse._HelpAction | argparse._VersionAction)
+            if action.option_strings and not ends_the_program:
+                held[action.dest] = (takes is parser, action)
+    return held
+
+
+def test_every_option_an_entry_can_hold_has_a_decision() -> None:
+    """An option the command line gains later is one an entry can hold. It
+    is decided in connect.ENTRY_OPTIONS before this passes, so that no run
+    of `connect` can drop it without a word."""
+    held = _options_an_entry_can_hold()
+
+    assert set(connect.ENTRY_OPTIONS) == set(held)
+    kept = {
+        setting
+        for setting, decision in connect.ENTRY_OPTIONS.items()
+        if decision is connect.Held.KEPT
+    }
+    assert set(connect._KEPT_BEFORE_START) | set(connect._KEPT_AFTER_START) == kept
+    # Each kept word is the command line's own, on the side of `start` it
+    # is taken on. One after `start` is a word by itself.
+    for setting in kept:
+        before_start, action = held[setting]
+        words = connect._KEPT_BEFORE_START if before_start else connect._KEPT_AFTER_START
+        assert words[setting] == action.option_strings[0]
+        assert before_start or action.nargs == 0
+    # The switches are the two the program has, and the addresses the two
+    # `connect` is given.
+    assert {
+        setting
+        for setting, decision in connect.ENTRY_OPTIONS.items()
+        if decision is connect.Held.SWITCH
+    } == {f"{word}_{name.replace('-', '_')}" for word in ("disable", "enable") for name in _OFF}
+    assert {
+        setting
+        for setting, decision in connect.ENTRY_OPTIONS.items()
+        if decision is connect.Held.ADDRESS
+    } == set(connect.ADDRESS_OPTIONS)
+    # What `install` itself writes into an entry is among them.
+    assert {setting for _option, setting in cli._SERVICE_OPTIONS} < set(connect.ENTRY_OPTIONS)
+
+
+def _held_as(tmp_path: Path, setting: str) -> tuple[Path | None, list[str], list[str]]:
+    """An entry's command that holds the option: its config file, and its
+    words before `start` and after it."""
+    mine = tmp_path / "mine.toml"
+    before = {
+        "allowed_root": ["--allowed-root", str(tmp_path / "only-here")],
+        "platform_url": ["--platform-url", BACKEND],
+        "platform_oauth_url": ["--platform-oauth-url", SIGN_IN_PAGES],
+        "session_id": ["--session-id", "one-chat"],
+        "log_level": ["--log-level", "DEBUG"],
+    }
+    after = {
+        "disable_shell": ["--disable-shell"],
+        "enable_shell": ["--enable-shell"],
+        "disable_computer_use": ["--disable-computer-use"],
+        "enable_computer_use": ["--enable-computer-use"],
+        # The second is of use only with the first.
+        "enable_clipboard": ["--enable-clipboard"],
+        "enable_clipboard_read_foreign": ["--enable-clipboard", "--enable-clipboard-read-foreign"],
+        "enable_recording": ["--enable-recording"],
+        "supervise": ["--supervise"],
+    }
+    assert {"config", *before, *after} == set(connect.ENTRY_OPTIONS)
+    if setting == "config":
+        mine.write_text("", encoding="utf-8")
+        return mine, [], []
+    return None, before.get(setting, []), after.get(setting, [])
+
+
+@pytest.mark.parametrize("setting", sorted(connect.ENTRY_OPTIONS))
+def test_a_run_that_says_nothing_wants_the_entry_it_finds_whatever_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """One entry for each option an entry's command can hold, and then
+    `connect` with no option at all. The entry it wants is the one in
+    place, word for word, so nothing the entry held is lost. The one it
+    can't take over, an entry for one chat, it refuses."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    config, before, after = _held_as(tmp_path, setting)
+    unit = _an_entry_in_place(tmp_path, config=config, before=before, after=after)
+    held = unit.read_text(encoding="utf-8")
+    words = [*(["--config", str(config)] if config else []), *before, "start", *after]
+    assert _the_entrys_command(tmp_path) == words
+
+    ready, refused = _ready_for(tmp_path, config=False)
+
+    if connect.ENTRY_OPTIONS[setting] is connect.Held.ONE_CHAT:
+        assert ready is None and refused == connect.says_entry_is_for_one_chat()
+    else:
+        assert ready is not None and refused == []
+        entry = ready[1]
+        assert entry.text == held and entry.as_wanted
+    assert unit.read_text(encoding="utf-8") == held
+
+
+def test_what_the_run_gives_wins_over_what_the_entry_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An option of the run, and a setting of its terminal that the entry
+    is given as an option, are the run's own. Given one address, a run
+    takes neither of the entry's: that is how a computer is moved to
+    another AutoGPT on purpose, and an address of the entry's beside the
+    run's own would be another AutoGPT's."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    there = "https://autogpt.other.example"
+    _an_entry_in_place(
+        tmp_path,
+        before=[
+            "--platform-url",
+            BACKEND,
+            "--platform-oauth-url",
+            SIGN_IN_PAGES,
+            "--allowed-root",
+            str(tmp_path / "only-here"),
+        ],
+    )
+
+    def wanted(*options: str) -> list[str]:
+        """What the entry this run wants gives the program."""
+        args = cli._build_parser().parse_args([*options, "connect"])
+        ready = connect._ready(args, "linux", refuse=pytest.fail)
+        assert ready is not None
+        return install._after_the_program(install._systemd_command(ready.entry.text.encode()))
+
+    assert wanted() == [
+        "--platform-url",
+        BACKEND,
+        "--platform-oauth-url",
+        SIGN_IN_PAGES,
+        "--allowed-root",
+        str(tmp_path / "only-here"),
+        "start",
+    ]
+    assert wanted("--allowed-root", str(tmp_path / "wider")) == [
+        "--platform-url",
+        BACKEND,
+        "--platform-oauth-url",
+        SIGN_IN_PAGES,
+        "--allowed-root",
+        str(tmp_path / "wider"),
+        "start",
+    ]
+    assert wanted("--platform-url", there) == [
+        "--platform-url",
+        there,
+        "--allowed-root",
+        str(tmp_path / "only-here"),
+        "start",
+    ]
+    monkeypatch.setenv("AUTOGPT_SHIM_PLATFORM_OAUTH_URL", f"{there}/auth")
+    monkeypatch.setenv("AUTOGPT_SHIM_ALLOWED_ROOT", str(tmp_path / "the-terminals"))
+    assert wanted() == [
+        "--platform-oauth-url",
+        f"{there}/auth",
+        "--allowed-root",
+        str(tmp_path / "the-terminals"),
+        "start",
+    ]
+
+
+def test_the_config_file_at_the_default_place_is_taken_over_unsaid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry names the file at the default place where one is there,
+    and so does the entry a run with no `--config` writes. The run reads
+    that file anyway, so the commands it prints stay without it."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    default = install.default_config_path()
+    default.write_text("", encoding="utf-8")
+    monkeypatch.setattr("autogpt_local_executor.config._default_config_path", lambda: default)
+    unit = _an_entry_in_place(tmp_path)
+    assert _the_entrys_command(tmp_path) == ["--config", str(default), "start"]
+    args = cli._build_parser().parse_args(["connect"])
+
+    ready = connect._ready(args, "linux", refuse=pytest.fail)
+
+    assert ready is not None and ready.entry.text == unit.read_text(encoding="utf-8")
+    assert ready.args.config is None
+    assert connect.typed_with(ready.args)("connect") == "autogpt-shim connect"
+
+    # Gone, it is as any file an entry names that is gone: not left out.
+    default.unlink()
+    refused: list[str] = []
+    assert connect._ready(args, "linux", refuse=refused.append) is None
+    assert refused == connect.says_entrys_file_not_used(f"is not there ({default})")
+
+
+def test_an_entry_for_one_chat_is_not_made_into_this_computers_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`install --session-id` set the service up for one chat. Written
+    from the run's own options, the entry would lose the session and the
+    service become the computer's own connection with nothing said; taken
+    over, the session would end the run as if the person had typed it."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    assert _the_command("--session-id", "one-chat", "install") == 0
+    unit = install.linux_systemd_unit_path(tmp_path / "home")
+    held = unit.read_bytes()
+    capsys.readouterr()
+
+    assert _main(tmp_path, *_THE_CARDS, config=False) == connect.SETTING
+
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert said.err == (
+        "AutoGPT's start-at-login entry on this computer is for one chat (it has a "
+        '--session-id), and "connect" is for this computer\'s own connection to AutoGPT. '
+        'Nothing was changed. Take the entry away with this, then run "connect" again:\n'
+        "  autogpt-shim uninstall\n"
+    )
+    _names_no_part(said.err.splitlines())
+    # Before anything: nobody was signed in, and nothing was asked or written.
+    assert _OPENED == [] and systemd.calls == [] and unit.read_bytes() == held
+
+    # As `start` itself takes it, after the word.
+    _an_entry_in_place(tmp_path, after=["--session-id", "one-chat"])
+    assert _main(tmp_path, "connect", config=False) == connect.SETTING
+    assert capsys.readouterr().err.startswith(
+        "AutoGPT's start-at-login entry on this computer is for one chat"
+    )
+
+
+def _cant_be_opened(file: Path) -> str:
+    """What this OS says of opening `file`."""
+    try:
+        with open(file, "rb"):
+            raise AssertionError(f"{file} was opened")
+    except OSError as exc:
+        return str(exc.strerror)
+
+
+@pytest.mark.parametrize("gone", [True, False])
+def test_an_entry_whose_config_file_cannot_be_used_is_not_written_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], gone: bool
+) -> None:
+    """The file the entry names is where commands may have been turned
+    off. With it gone, or not to be opened, that is not known: an entry
+    written without it would start AutoGPT with both on."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    mine = tmp_path / "mine.toml"
+    mine.write_text(_BOTH_OFF, encoding="utf-8")
+    assert _the_command("--config", str(mine), "install") == 0
+    unit = install.linux_systemd_unit_path(tmp_path / "home")
+    held = unit.read_bytes()
+    mine.unlink()
+    if gone:
+        problem = f"is not there ({mine})"
+    else:
+        # A folder is there in its place: a file that opens for nobody,
+        # on every OS and for every account.
+        mine.mkdir()
+        problem = f"can't be opened ({mine}: {_cant_be_opened(mine)})"
+    capsys.readouterr()
+
+    assert _main(tmp_path, *_THE_CARDS, config=False) == connect.SETTING
+
+    said = capsys.readouterr()
+    assert said.out == ""
+    assert said.err == (
+        f"AutoGPT's start-at-login entry on this computer names a config file that {problem}. "
+        "So what that file turned off is not known, and nothing was changed. Put that right, "
+        'or take the entry away with this, then run "connect" again:\n'
+        "  autogpt-shim uninstall\n"
+    )
+    _names_no_part(said.err.replace(str(tmp_path), "<folder>").splitlines())
+    assert _OPENED == [] and systemd.calls == [] and unit.read_bytes() == held
+
+    # A run that names a file of its own does not take the entry's. What
+    # the entry's file turned off is still not known, and the run says for
+    # which of the two it has to be told.
+    assert _main(tmp_path, *_THE_CARDS) == connect.SETTING
+    said = capsys.readouterr()
+    assert said.err.startswith(
+        f"AutoGPT's start-at-login entry on this computer can't be read: {unit} starts "
+        f"AutoGPT with settings that can't be used ({mine}: "
+    )
+    assert said.err.endswith(
+        "So whether commands or computer use were turned off in it is not known, and nothing "
+        "was changed. To set it up again, run this with --disable-shell or --enable-shell, "
+        "and with --disable-computer-use or --enable-computer-use.\n"
+    )
+    assert systemd.calls == [] and unit.read_bytes() == held
+
+    # Told for both, it sets the computer up again with its own file.
+    assert (
+        _main(tmp_path, *_THE_CARDS, "--disable-shell", "--enable-computer-use")
+        == connect.CONNECTED
+    )
+    assert _the_entrys_command(tmp_path) == [
+        "--config",
+        str(tmp_path / "config.toml"),
+        *_THE_CARDS[1:],
+        "start",
+        "--disable-shell",
+        "--enable-computer-use",
+    ]
+
+
+@pytest.mark.parametrize("option", ["--config", "--allowed-root"])
+def test_an_entry_that_names_a_path_from_the_folder_it_starts_in_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str
+) -> None:
+    """`install` writes whole paths. One written by hand that is not whole
+    is taken by the service from the folder it starts in, and this run
+    would take it from the terminal's: another file, or another folder
+    for a chat to work in."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    unit = _an_entry_in_place(tmp_path, before=[option, "mine"])
+    held = unit.read_bytes()
+
+    ready, refused = _ready_for(tmp_path, config=False)
+
+    assert ready is None
+    assert refused == [
+        f"AutoGPT's start-at-login entry on this computer can't be read: {unit} is not as "
+        f"`autogpt-shim install` writes it: its {option} is not a whole path. So whether "
+        "commands or computer use were turned off in it is not known, and nothing was changed. "
+        "To set it up again, run this with --disable-shell or --enable-shell, and with "
+        "--disable-computer-use or --enable-computer-use."
+    ]
+    assert unit.read_bytes() == held
+    # Told for both, the run sets the computer up again, from its own options.
+    ready, refused = _ready_for(tmp_path, "--enable-shell", "--enable-computer-use", config=False)
+    assert ready is not None and refused == []
+    assert "mine" not in ready[1].text
+
+
+def test_what_a_config_file_turned_off_stays_off_under_another_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off stays off whether the off is a word in the entry or a line in
+    the file the entry names. A run that names another file leaves the
+    first one's lines behind, so each "off" among them becomes a word of
+    the new entry, as far as the run does not say otherwise and the new
+    file does not turn it off itself."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    mine = tmp_path / "mine.toml"
+    mine.write_text(_BOTH_OFF, encoding="utf-8")
+    _an_entry_in_place(tmp_path, config=mine)
+    another = tmp_path / "config.toml"
+
+    ready, refused = _ready_for(tmp_path)
+    assert ready is not None and refused == []
+    assert ready[1].start_args == ("--disable-shell", "--disable-computer-use")
+    assert ready[1].without == ("enable_shell", "enable_computer_use")
+
+    # Only the option turns one on again.
+    ready, refused = _ready_for(tmp_path, "--enable-shell")
+    assert ready is not None and refused == []
+    assert ready[1].start_args == ("--enable-shell", "--disable-computer-use")
+
+    # What the new file turns off itself is left to that file, as ever.
+    another.write_text("enable_shell = false\n", encoding="utf-8")
+    ready, refused = _ready_for(tmp_path)
+    assert ready is not None and refused == []
+    assert ready[1].start_args == ("--disable-computer-use",)
+    assert ready[1].without == ("enable_shell", "enable_computer_use")
+
+    # And the service is started so.
+    assert _main(tmp_path, "connect") == connect.CONNECTED
+    assert _the_entrys_command(tmp_path) == [
+        "--config",
+        str(another),
+        "start",
+        "--disable-computer-use",
+    ]
+    assert systemd.did() == _THE_WHOLE_OF_IT
+    daemon = _the_services_daemon()
+    assert (daemon.commands, daemon.computer_use) == (False, False)
+
+
+def test_on_a_mac_what_an_earlier_versions_entry_holds_is_taken_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The LaunchAgent had another name before. This version writes its
+    own and takes the earlier one away, and it must not put an entry that
+    has less in its place: the config file the earlier one names, and
+    what it turns off, are this one's."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch, platform="darwin")
+    launchd = systemd.world.launchd
+    monkeypatch.setattr(install, "run_command", launchd)
+    mine = tmp_path / "mine.toml"
+    mine.write_text("enable_shell = false\n", encoding="utf-8")
+    former = _an_entry_in_place(
+        tmp_path,
+        config=mine,
+        before=["--allowed-root", str(tmp_path / "only-here")],
+        after=["--disable-computer-use"],
+        platform="darwin",
+        label=FORMER_LABEL,
+    )
+    assert former == launchd.former_file and not launchd.file.exists()
+    held = ["--config", str(mine), "--allowed-root", str(tmp_path / "only-here")]
+    assert _the_entrys_command(tmp_path, "darwin") == [*held, "start", "--disable-computer-use"]
+
+    ready, refused = _ready_for(tmp_path, *_THE_CARDS[1:], platform="darwin", config=False)
+
+    assert ready is not None and refused == []
+    entry = ready[1]
+    assert entry.path == launchd.file
+    assert plistlib.loads(entry.text.encode())["ProgramArguments"] == [
+        PROGRAM,
+        "--config",
+        str(mine),
+        *_THE_CARDS[1:],
+        "--allowed-root",
+        str(tmp_path / "only-here"),
+        "start",
+        "--disable-computer-use",
+    ]
+    assert entry.without == ("enable_shell", "enable_computer_use")
+
+    # Written, it is in the earlier one's place, with all that one held.
+    entry.write()
+    assert not former.exists()
+    assert _the_entrys_command(tmp_path, "darwin") == [
+        "--config",
+        str(mine),
+        *_THE_CARDS[1:],
+        "--allowed-root",
+        str(tmp_path / "only-here"),
+        "start",
+        "--disable-computer-use",
+    ]
+
+
+def test_on_a_mac_an_earlier_versions_entry_that_cannot_be_read_is_not_replaced(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _through_the_command_line(tmp_path, monkeypatch, platform="darwin")
+    former = tmp_path / "home" / "Library" / "LaunchAgents" / f"{FORMER_LABEL}.plist"
+    former.parent.mkdir(parents=True)
+    former.write_text("<plist/>", encoding="utf-8")
+
+    ready, refused = _ready_for(tmp_path, *_THE_CARDS[1:], platform="darwin", config=False)
+
+    assert ready is None
+    assert refused == [
+        f"AutoGPT's start-at-login entry on this computer can't be read: {former} is not as "
+        "`autogpt-shim install` writes it: it has no ProgramArguments that are a list of "
+        "words. So whether commands or computer use were turned off in it is not known, and "
+        "nothing was changed. To set it up again, run this with --disable-shell or "
+        "--enable-shell, and with --disable-computer-use or --enable-computer-use."
+    ]
+    assert former.read_text(encoding="utf-8") == "<plist/>"
+
+    # Where this version's own entry is in place, that one is the entry:
+    # the earlier one is what is left of a run that could not remove it.
+    _an_entry_in_place(tmp_path, after=["--disable-shell"], platform="darwin")
+    ready, refused = _ready_for(tmp_path, *_THE_CARDS[1:], platform="darwin", config=False)
+    assert ready is not None and refused == []
+    assert ready[1].start_args == ("--disable-shell",)
 
 
 def test_no_test_opens_a_real_browser(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

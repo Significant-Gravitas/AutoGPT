@@ -360,7 +360,17 @@ nothing back. Only choosing the entry in the menu turns it on again.
   `--disable-computer-use` into the start-at-login entry, where it is
   given one or the terminal turns one off, and it reads the entry that is
   in place before it writes: a run that names neither option for a switch
-  leaves it as that entry has it. So the card's command, pasted again to
+  leaves it as that entry has it. It takes the rest of that entry's
+  command as its own too, wherever the run does not say otherwise, and
+  first of all the config file the entry names (`--config`). The card's
+  command names no config file, and an entry written without the one that
+  was there would start AutoGPT with whatever that file turned off. Where
+  it can't take the entry over (the file is gone or can't be opened, or
+  the entry is for one chat) it changes nothing and says why. A run that
+  names another config file leaves the first one's lines behind, so each
+  off among them is written into the new entry as an option. On a Mac all
+  of this holds for an earlier version's LaunchAgent as well, which this
+  version's entry replaces. So the card's command, pasted again to
   update, keeps an off, where `install` run again would not. Only
   `--enable-shell` and `--enable-computer-use` turn one on again. A
   variable that asks for one (`AUTOGPT_SHIM_ENABLE_SHELL=true`) in the
@@ -409,7 +419,9 @@ An off can still be lost in these ways, which this version does not close:
 - `autogpt-shim uninstall` removes the start-at-login entry, and with it
   an off that only the entry held (`connect --disable-shell`). The card's
   command run after that finds no entry, and sets the computer up with
-  both on. The config file's off is kept across it.
+  both on. An off in the config file at the default place is kept across
+  it. One in a file that only the entry named (`--config`) goes with the
+  entry, unless the next command names that file again.
 - A program that runs as the same account writes `tray.json`, the config
   file or the start-at-login entry, as above.
 - An install from before 2026-12 had both off unless asked for, and
