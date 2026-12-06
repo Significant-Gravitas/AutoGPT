@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { placeToSave, readProgress, resumeStep } from "../progress";
+import { readProgress, resumeStep } from "../progress";
 import { buildStepLayout } from "../store";
 import { makeProgress } from "./progress-fixture";
 
@@ -118,37 +118,25 @@ describe("semantic progress", () => {
     expect(resumeStep({ progress, steps })).toBe(steps.interview);
   });
 
-  it("saves a place on the brain dump as the interview's on a layout that left the interview out", () => {
+  it("resumes a draft saved on the brain dump on either reply step its layout holds", () => {
+    const onBrainDump = readProgress(
+      makeProgress({
+        currentStep: "painPoints",
+        completedSteps: ["team", "autopilot", "role"],
+      }),
+    );
     const withoutInterview = buildStepLayout({ hasPaywall: true });
-    const onBrainDump = makeProgress({
-      currentStep: "painPoints",
-      completedSteps: ["team", "autopilot", "role"],
-    });
-
-    expect(placeToSave(onBrainDump, withoutInterview)).toEqual({
-      ...onBrainDump,
-      currentStep: "interview",
-    });
-    // Saved so, the next load lays out either step on that place.
-    const saved = placeToSave(onBrainDump, withoutInterview);
     const withInterview = buildStepLayout({
       hasPaywall: true,
       hasInterview: true,
     });
-    expect(resumeStep({ progress: saved, steps: withInterview })).toBe(
+
+    expect(resumeStep({ progress: onBrainDump, steps: withInterview })).toBe(
       withInterview.interview,
     );
-    expect(resumeStep({ progress: saved, steps: withoutInterview })).toBe(
+    expect(resumeStep({ progress: onBrainDump, steps: withoutInterview })).toBe(
       withoutInterview.painPoints,
     );
-  });
-
-  it("saves every other place as it is", () => {
-    const steps = buildStepLayout({ hasPaywall: true });
-    for (const currentStep of ["role", "subscription"] as const) {
-      const progress = makeProgress({ currentStep });
-      expect(placeToSave(progress, steps)).toBe(progress);
-    }
   });
 
   it("honors a previous-step URL without allowing an incomplete step to be skipped", () => {

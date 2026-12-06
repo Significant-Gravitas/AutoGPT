@@ -15,6 +15,8 @@ import {
 } from "@/app/api/__generated__/endpoints/chat/chat.msw";
 import type { InterviewDetails } from "@/app/api/__generated__/models/interviewDetails";
 import type { SessionDetailResponse } from "@/app/api/__generated__/models/sessionDetailResponse";
+import { getGetExperimentsGetExperimentAssignmentMockHandler } from "@/app/api/__generated__/endpoints/experiments/experiments.msw";
+import { Experiment } from "@/app/api/__generated__/models/experiment";
 import { FrontendFlag } from "@/app/api/__generated__/models/frontendFlag";
 import { useAuthStore } from "@/lib/auth/hooks/useAuthStore";
 import { server } from "@/mocks/mock-server";
@@ -1065,6 +1067,64 @@ describe("onboarding interview", () => {
   });
 });
 
+describe("onboarding interview, by the person's arm of its experiment", () => {
+  function servesArm(variant: string | null) {
+    const reads = { count: 0 };
+    server.use(
+      getGetExperimentsGetExperimentAssignmentMockHandler(() => {
+        reads.count += 1;
+        return variant === null
+          ? null
+          : {
+              experiment_key: Experiment.ONBOARDING_INTERVIEW,
+              variant,
+              source: "backend",
+              assigned_at: new Date("2026-12-01T00:00:00Z"),
+            };
+      }),
+    );
+    return reads;
+  }
+
+  it("keeps the brain dump for a person on the control arm, starting no interview", async () => {
+    const reads = servesArm("control");
+    let starts = 0;
+    server.use(
+      http.post("/api/proxy/api/onboarding/brain-dump/interview", () => {
+        starts += 1;
+        return HttpResponse.json({});
+      }),
+    );
+
+    render(<OnboardingPage />);
+
+    expect(await screen.findByText("Talk to me about your work")).toBeDefined();
+    expect(screen.queryByText("Tell Otto about your work")).toBeNull();
+    expect(starts).toBe(0);
+    expect(reads.count).toBe(1);
+  });
+
+  it("opens the interview for a person on the interview arm", async () => {
+    servesArm("interview");
+    startsWith({ session_id: SESSION_ID, turn_id: null, stage: null });
+    server.use(...interviewHandlers());
+
+    render(<OnboardingPage />);
+
+    expect(await screen.findByText("Tell Otto about your work")).toBeDefined();
+  });
+
+  it("reads no arm while the interview flag is off", async () => {
+    flags = {};
+    const reads = servesArm("interview");
+
+    render(<OnboardingPage />);
+
+    expect(await screen.findByText("Talk to me about your work")).toBeDefined();
+    expect(reads.count).toBe(0);
+  });
+});
+
 describe("onboarding interview, with a slow flag service", () => {
   // The flag service answers the interview flag on, once the test lets it.
   function holdFlagService() {
@@ -1121,7 +1181,7 @@ describe("onboarding interview, with a slow flag service", () => {
     },
   );
 
-  it("goes on without the interview for this visit once the flag has not answered in time, saving none of the brain dump's place", async () => {
+  it("goes on with the brain dump for this visit once the flag has not answered in time, and saves the step it showed", async () => {
     const answer = holdFlagService();
     render(<OnboardingPage />);
 
@@ -1129,10 +1189,12 @@ describe("onboarding interview, with a slow flag service", () => {
 
     expect(await screen.findByText("Talk to me about your work")).toBeDefined();
     await act(() => vi.advanceTimersByTimeAsync(1_000));
-    expect(savedSteps).not.toContain("painPoints");
-    expect(readLocalProgress(USER_ID)?.progress.currentStep).not.toBe(
-      "painPoints",
-    );
+    // The server records which reply step a person was shown from the step
+    // the wizard saves, so a visit on the brain dump never saves the
+    // interview's name; the next load still resumes on either step.
+    expect(savedSteps).toContain("painPoints");
+    expect(savedSteps).not.toContain("interview");
+    expect(readLocalProgress(USER_ID)?.progress.currentStep).toBe("painPoints");
     act(() => answer());
   });
 });

@@ -12,6 +12,18 @@ const source = vi.hoisted(() => ({
   paid: false,
   signIn: { provider: null as string | null, isReady: true },
   connection: { isReady: true, isConnected: false },
+  arm: { variant: null as string | null, isResolved: true, isError: false },
+  // Whether each render asked for the person's arm of the interview
+  // experiment.
+  armReads: [] as boolean[],
+}));
+vi.mock("@/services/experiments/useExperiment", () => ({
+  useExperiment: (_experiment: string, { enabled = true } = {}) => {
+    source.armReads.push(enabled);
+    return enabled
+      ? source.arm
+      : { variant: null, isResolved: false, isError: false };
+  },
 }));
 vi.mock("@/hooks/usePlatformPayment", () => ({
   usePlatformPayment: () => source.payment,
@@ -62,6 +74,8 @@ beforeEach(() => {
   source.paid = false;
   source.signIn = { provider: null, isReady: true };
   source.connection = { isReady: true, isConnected: false };
+  source.arm = { variant: null, isResolved: true, isError: false };
+  source.armReads = [];
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -133,6 +147,95 @@ describe("onboarding layout", () => {
     // An answer after the wait does not reorder the wizard under the person.
     source.flags[Flag.ONBOARDING_INTERVIEW] = INTERVIEW;
     rerender(initialProps);
+    expect(result.current.steps.interview).toBeUndefined();
+    expect(result.current.isLayoutAnswered).toBe(false);
+  });
+
+  it.each([
+    [null, true],
+    ["interview", true],
+    ["control", false],
+    ["a-later-arm", false],
+  ])(
+    "with the interview flag on and the arm %s, lays out the interview: %s",
+    (variant, hasInterview) => {
+      source.flags[Flag.ONBOARDING_INTERVIEW] = INTERVIEW;
+      source.arm = { variant, isResolved: true, isError: false };
+
+      const { result } = renderHook(useOnboardingLayout, { initialProps });
+
+      expect(result.current.isReady).toBe(true);
+      expect(result.current.isLayoutAnswered).toBe(true);
+      expect(result.current.steps.interview !== undefined).toBe(hasInterview);
+      expect(result.current.steps.painPoints !== undefined).toBe(!hasInterview);
+    },
+  );
+
+  it("never reads the arm while the interview flag is off", () => {
+    source.arm = { variant: "interview", isResolved: true, isError: false };
+
+    const { result } = renderHook(useOnboardingLayout, { initialProps });
+
+    expect(result.current.steps.painPoints).toBe(4);
+    expect(result.current.isLayoutAnswered).toBe(true);
+    expect(source.armReads).not.toContain(true);
+  });
+
+  it("never reads the arm while the interview flag has not answered", () => {
+    delete source.flags[Flag.ONBOARDING_INTERVIEW];
+
+    const { result } = renderHook(useOnboardingLayout, { initialProps });
+
+    expect(result.current.isReady).toBe(false);
+    expect(source.armReads).not.toContain(true);
+  });
+
+  it("waits for the arm once the flag is on, and lays out the arm it gives", () => {
+    source.flags[Flag.ONBOARDING_INTERVIEW] = INTERVIEW;
+    source.arm = { variant: null, isResolved: false, isError: false };
+    const { result, rerender } = renderHook(useOnboardingLayout, {
+      initialProps,
+    });
+    expect(result.current.isReady).toBe(false);
+
+    source.arm = { variant: "control", isResolved: true, isError: false };
+    rerender(initialProps);
+
+    expect(result.current.isReady).toBe(true);
+    expect(result.current.steps.painPoints).toBe(4);
+    expect(result.current.isLayoutAnswered).toBe(true);
+  });
+
+  it("lays the wizard out without the interview for this visit once the arm has not answered in time", () => {
+    vi.useFakeTimers();
+    source.flags[Flag.ONBOARDING_INTERVIEW] = INTERVIEW;
+    source.arm = { variant: null, isResolved: false, isError: false };
+    const { result, rerender } = renderHook(useOnboardingLayout, {
+      initialProps,
+    });
+    act(() => vi.advanceTimersByTime(INTERVIEW_FLAG_WAIT_MS - 1));
+    expect(result.current.isReady).toBe(false);
+
+    act(() => vi.advanceTimersByTime(1));
+
+    expect(result.current.steps.painPoints).toBe(4);
+    expect(result.current.steps.interview).toBeUndefined();
+    expect(result.current.isLayoutAnswered).toBe(false);
+    // An arm that arrives after the wait does not reorder the wizard.
+    source.arm = { variant: "interview", isResolved: true, isError: false };
+    rerender(initialProps);
+    expect(result.current.steps.interview).toBeUndefined();
+    expect(result.current.isLayoutAnswered).toBe(false);
+  });
+
+  it("lays the wizard out without the interview for this visit when the arm cannot be read", () => {
+    source.flags[Flag.ONBOARDING_INTERVIEW] = INTERVIEW;
+    source.arm = { variant: null, isResolved: true, isError: true };
+
+    const { result } = renderHook(useOnboardingLayout, { initialProps });
+
+    expect(result.current.isReady).toBe(true);
+    expect(result.current.steps.painPoints).toBe(4);
     expect(result.current.steps.interview).toBeUndefined();
     expect(result.current.isLayoutAnswered).toBe(false);
   });
