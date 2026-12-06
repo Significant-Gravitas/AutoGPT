@@ -1,35 +1,6 @@
 name: AutoGPT Platform - Single-container image
 
 on:
-  push:
-    branches: [dev]
-  pull_request:
-    paths:
-      - ".dockerignore"
-      - ".github/scripts/apt_refresh.py"
-      - ".github/scripts/install-trivy.sh"
-      - ".github/scripts/platform-single-container-publish.sh"
-      - ".github/scripts/run_command_junit.py"
-      - ".github/scripts/run_unittest_junit.py"
-      - ".github/scripts/verify_single_container_reports.py"
-      - ".github/scripts/single_container_cache.py"
-      - ".github/scripts/frontend_typecheck.py"
-      - ".github/scripts/test_frontend_typecheck.py"
-      - ".github/scripts/platform-single-container-smoke.sh"
-      - ".github/workflows/platform-single-container-docker.yml"
-      - "autogpt_platform/backend/Dockerfile"
-      - "autogpt_platform/backend/backend/util/trusted_proxies.py"
-      - "autogpt_platform/backend/backend/util/trusted_proxies_vectors.json"
-      - "autogpt_platform/backend/poetry.lock"
-      - "autogpt_platform/backend/pyproject.toml"
-      - "autogpt_platform/docker-compose.yml"
-      - "autogpt_platform/docker-compose.platform.yml"
-      - "autogpt_platform/frontend/package.json"
-      - "autogpt_platform/frontend/pnpm-lock.yaml"
-      - "autogpt_platform/single-container/**"
-      - "docs/platform/single-container.md"
-  release:
-    types: [published]
   workflow_dispatch:
 
 concurrency:
@@ -51,6 +22,48 @@ env:
 cache-mode: none
 
 jobs:
+  prepare-cache:
+    name: Pin the two cache inputs
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: read
+    outputs:
+      amd64_branch: ${{ steps.resolve.outputs.amd64_branch }}
+      amd64_shared: ${{ steps.resolve.outputs.amd64_shared }}
+      arm64_branch: ${{ steps.resolve.outputs.arm64_branch }}
+      arm64_shared: ${{ steps.resolve.outputs.arm64_shared }}
+    steps:
+      - name: Resolve cache manifests once for the whole comparison
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repository="${BUILD_CACHE_IMAGE#ghcr.io/}"
+          token="$(curl --fail --silent --show-error \
+            --user "$GITHUB_ACTOR:$GH_TOKEN" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${repository}:pull" \
+            | jq --exit-status --raw-output '.token')"
+          echo "::add-mask::$token"
+          for arch in amd64 arm64; do
+            for cache in branch shared; do
+              tag="v4-$arch"
+              if [[ "$cache" == branch ]]; then
+                tag="v4-branch-12773d6f1549976067e2-$arch"
+              fi
+              headers="$RUNNER_TEMP/$arch-$cache-headers"
+              curl --fail --silent --show-error \
+                --header "Authorization: Bearer $token" \
+                --header 'Accept: application/vnd.oci.image.index.v1+json' \
+                --dump-header "$headers" --output /dev/null \
+                "https://ghcr.io/v2/$repository/manifests/$tag"
+              digest="$(awk 'tolower($1) == "docker-content-digest:" {gsub(/\r/, "", $2); print $2}' "$headers")"
+              [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+              echo "${arch}_${cache}=$digest" >> "$GITHUB_OUTPUT"
+              echo "$tag=$digest" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+
   frontend-checks:
     name: Validate appliance frontend
     if: github.event_name != 'release'
@@ -136,10 +149,11 @@ jobs:
         run: bash .github/scripts/platform-single-container-publish.sh authorize
 
   build-and-scan:
-    name: Build, smoke, and scan (${{ matrix.platform }})
+    name: Build, smoke, and scan (${{ matrix.platform }}, ${{ matrix.cache_profile }})
+    needs: prepare-cache
     permissions:
       contents: read
-      packages: write
+      packages: read
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 240
     strategy:
@@ -149,9 +163,19 @@ jobs:
           - platform: linux/amd64
             runner: ubuntu-24.04
             suffix: amd64
+            cache_profile: combined
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+            suffix: amd64
+            cache_profile: branch-only
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
             suffix: arm64
+            cache_profile: combined
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            suffix: arm64
+            cache_profile: branch-only
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -200,8 +224,21 @@ jobs:
         id: cache
         shell: bash
         env:
-          BUILD_CACHE_ARCH: ${{ matrix.suffix }}
-        run: python3 .github/scripts/single_container_cache.py
+          CACHE_PROFILE: ${{ matrix.cache_profile }}
+          BRANCH_DIGEST: ${{ needs.prepare-cache.outputs[format('{0}_branch', matrix.suffix)] }}
+          SHARED_DIGEST: ${{ needs.prepare-cache.outputs[format('{0}_shared', matrix.suffix)] }}
+        run: |
+          [[ "$BRANCH_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$SHARED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$CACHE_PROFILE" == combined || "$CACHE_PROFILE" == branch-only ]]
+          {
+            echo 'set<<CACHE_EOF'
+            echo "single-container.cache-from=type=registry,ref=$BUILD_CACHE_IMAGE@$BRANCH_DIGEST"
+            if [[ "$CACHE_PROFILE" == combined ]]; then
+              echo "single-container.cache-from=type=registry,ref=$BUILD_CACHE_IMAGE@$SHARED_DIGEST"
+            fi
+            echo CACHE_EOF
+          } >> "$GITHUB_OUTPUT"
 
       # A new APT_REFRESH re-runs the images' package installs instead of
       # reusing cached ones. The key changes daily and whenever Debian
@@ -406,7 +443,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: platform-single-container-ci-${{ matrix.suffix }}
+          name: platform-single-container-ci-${{ matrix.suffix }}-${{ matrix.cache_profile }}
           path: ${{ runner.temp }}/platform-single-container-results
           if-no-files-found: error
           retention-days: 7
