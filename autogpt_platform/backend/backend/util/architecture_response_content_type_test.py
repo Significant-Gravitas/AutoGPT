@@ -34,9 +34,6 @@ _DATA_TYPED_RESPONSE_SITES = {
     "api/features/orgs/routes.py get_org_avatar": (
         "type of a filename in _AVATAR_ALLOWED_EXTENSIONS, a raster image allowlist"
     ),
-    "api/features/store/routes.py _local_submission_media_response": (
-        "type from store media's raster image and video allowlist"
-    ),
 }
 
 
