@@ -330,26 +330,32 @@ from ._test_data import make_session
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 83,410
 #     + headroom                       +300       83,710
+# Raised for desktop_browser (SECRT-2652): Otto drives the desktop's Chrome
+# through a fixed action set. It must be eager, since the computer note names
+# it next to start_desktop. Measured on this branch, dev 40072102bf plus the tool:
+#     dev 40072102bf                              83,394 (92 tools)
+#     + desktop_browser                +1,653     85,047 (93 tools)
+#     + headroom                         +300     85,347
 # Raised for the four Link checkout tools (browser_request_link_payment,
 # browser_complete_link_payment, browser_link_payment_status,
 # browser_reset_after_payment). Their descriptions were cut first, and the
 # payment fields are flat strings rather than nested objects, so what remains
 # is the tools themselves. They only reach a session when an operator turns
-# the private checkout on. Measured on #14927 merged with dev d318f72d25
-# (2026-11-13):
-#     merged tree without them                    83,440 (92 tools)
-#     + four checkout tools          +3,626       87,066 (96 tools)
-#     + headroom                       +300       87,366
+# the private checkout on. Measured on #14927 merged with dev 0751c2873b
+# (2026-12-06), desktop_browser included:
+#     merged tree without them                    85,337 (93 tools)
+#     + four checkout tools          +3,626       88,963 (97 tools)
+#     + headroom                       +300       89,263
 # Raised for browser_raise_link_payment (a total that rose after approval,
 # approved again by the user) and the request tool's ``execution`` argument
 # for Stripe checkouts paid with a Link Pay Token; their descriptions were
-# trimmed first. Measured on #15093 merged with #14927 on dev d318f72d25
-# (2026-11-13):
-#     #14927 merged tree                          87,066 (96 tools)
-#     + raise tool and execution       +893       87,959 (97 tools)
-#     + headroom                       +300       88,259
+# trimmed first. Measured on #15093 merged with #14927 on dev 0751c2873b
+# (2026-12-06):
+#     #14927 merged tree                          88,963 (97 tools)
+#     + raise tool and execution       +893       89,856 (98 tools)
+#     + headroom                       +300       90,156
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 88_259
+_CHAR_BUDGET = 90_156
 
 
 @pytest.fixture(scope="module")
@@ -596,19 +602,24 @@ def test_total_schema_char_budget() -> None:
 # Measured on PR #16677 merged with latest dev:
 #     merged tree                                 75,382
 #     + headroom                       +300       75,682
+# desktop_browser, the same tool as ``_CHAR_BUDGET`` above, is in the largest
+# session (an Otto chat on E2B). Measured on this branch, dev 40072102bf:
+#     dev 40072102bf                              75,370
+#     + desktop_browser                +1,509     76,879
+#     + headroom                         +300     77,179
 # The same four Link checkout tools as ``_CHAR_BUDGET`` above; no group hides
 # them from an Otto chat, so their whole wire share lands here. Measured on
-# #14927 merged with dev d318f72d25 (2026-11-13):
-#     merged tree without them                    75,411
-#     + four checkout tools          +3,222       78,633
-#     + headroom                       +300       78,933
+# #14927 merged with dev 0751c2873b (2026-12-06), desktop_browser included:
+#     merged tree without them                    77,159
+#     + four checkout tools          +3,222       80,381
+#     + headroom                       +300       80,681
 # The raise tool and ``execution``, as for ``_CHAR_BUDGET`` above. Measured on
-# #15093 merged with #14927 on dev d318f72d25 (2026-11-13):
-#     #14927 merged tree                          78,633
-#     + raise tool and execution       +811       79,444
-#     + headroom                       +300       79,744
+# #15093 merged with #14927 on dev 0751c2873b (2026-12-06):
+#     #14927 merged tree                          80,381
+#     + raise tool and execution       +811       81,192
+#     + headroom                       +300       81,492
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 79_744
+_SESSION_WIRE_BUDGET = 81_492
 
 
 def test_largest_declared_session_wire_budget() -> None:

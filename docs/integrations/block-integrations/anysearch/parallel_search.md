@@ -1,7 +1,16 @@
+---
+description: Run up to five AnySearch web searches in one block, anonymously or with an AnySearch API key.
+layout:
+  description:
+    visible: false
+---
+
 # AnySearch Parallel Search
 <!-- MANUAL: file_description -->
 Runs multiple AnySearch queries in a single block (client-side concurrency, max 5 queries). Runs anonymously or with an `ANYSEARCH_API_KEY` credential - see the AnySearch Search page for setup.
 <!-- END MANUAL -->
+
+[AnySearch on AutoGPT](https://agpt.co/integrations/anysearch/)
 
 ## AnySearch Parallel Search
 
