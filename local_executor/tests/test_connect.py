@@ -3762,6 +3762,14 @@ def test_a_terminal_that_asks_for_one_does_not_turn_on_what_is_off(
     assert entry.without == ("enable_computer_use",)
     assert [note for note in notes if "ENABLE_SHELL" in note] == []
 
+    # Nor where this run itself turns it off: the note is for a terminal's
+    # word that was passed over, and here the run's own option decided.
+    ready, refused = _ready_for(tmp_path, "--disable-shell")
+    assert ready is not None and refused == []
+    _config, entry, notes = ready
+    assert entry.start_args == ("--disable-shell",)
+    assert [note for note in notes if "ENABLE_SHELL" in note] == []
+
 
 def test_a_terminal_that_asks_for_what_is_on_changes_nothing_and_is_told_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -3778,6 +3786,30 @@ def test_a_terminal_that_asks_for_what_is_on_changes_nothing_and_is_told_nothing
     assert ready is not None and refused == []
     _config, entry, notes = ready
     assert (entry.start_args, entry.without, notes) == ((), (), [])
+
+
+def test_an_off_in_the_config_file_is_left_to_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The settings file keeps the weight it has for `start`: the service
+    reads it at every start, so nothing is written into the entry for what
+    it turns off. Written there, the option would go on turning commands
+    off after the person had taken the line out of the file."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    (tmp_path / "config.toml").write_text("enable_shell = false\n", encoding="utf-8")
+
+    ready, refused = _ready_for(tmp_path)
+
+    assert ready is not None and refused == []
+    _config, entry, notes = ready
+    assert (entry.start_args, entry.without, notes) == ((), ("enable_shell",), [])
+
+    # And the service runs without commands all the same, by the file.
+    assert _main(tmp_path, "connect") == connect.CONNECTED
+    assert _the_entrys_switches(tmp_path) == []
+    assert systemd.did() == _THE_WHOLE_OF_IT
+    daemon = _the_services_daemon()
+    assert (daemon.commands, daemon.computer_use) == (False, True)
 
 
 _BY_HAND = "[Service]\nExecStart=/bin/sh -c 'exec autogpt-shim start --disable-shell'\n"

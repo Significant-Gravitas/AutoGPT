@@ -366,13 +366,14 @@ def _ready(
         return None
     global_args = cli._service_global_args(args, environment)
     given = cli_switches(args)
-    # What this terminal turns off, with no option of this run to say
-    # otherwise: `config` has each setting as the options, then the
-    # terminal, then the file give it.
+    # What this terminal turns off: `config` has each setting as the
+    # options, then the terminal, then the file give it. (Where an option
+    # of this run names the setting, that is what `config` has, and the
+    # option goes first in any case.)
     turned_off_here = {
         setting
         for setting, _name, _what in cli._SWITCHES
-        if setting in environment and setting not in given and not getattr(config, setting)
+        if setting in environment and not getattr(config, setting)
     }
     try:
         start_args = switches_for_the_entry(
@@ -413,11 +414,11 @@ def _ready(
         )
         return None
     for setting, name, _what in cli._SWITCHES:
-        asked_for_here = (
-            setting in environment and setting not in given and setting not in turned_off_here
-        )
+        asked_for_here = setting in environment and setting not in turned_off_here
         if asked_for_here and setting in entry.without:
-            # Said, and not done: only the option turns one on again.
+            # Said, and not done: only the option turns one on again. (An
+            # option of this run that turns it off is in `turned_off_here`,
+            # and one that asks for it leaves nothing off to say this of.)
             notes += says_stays_off(setting, typed_with(args, (f"--enable-{name}",))("connect"))
     return config, entry, notes
 
