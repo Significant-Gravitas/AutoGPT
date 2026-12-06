@@ -131,7 +131,7 @@ async def test_counts_are_set_as_they_stand_only_while_the_take_runs(
     )
 
     table.update_many.assert_awaited_once_with(
-        where={"takeId": TAKE_ID, "endedAt": None},
+        where={"takeId": TAKE_ID, "userId": USER_ID, "endedAt": None},
         data={"answers": 2, "words": 7, "answerWords": {"set": [3, 4]}},
     )
 
@@ -152,7 +152,7 @@ async def test_the_first_end_recorded_wins(table: MagicMock):
     )
 
     table.update_many.assert_awaited_once_with(
-        where={"takeId": TAKE_ID, "endedAt": None},
+        where={"takeId": TAKE_ID, "userId": USER_ID, "endedAt": None},
         data={
             "answers": 2,
             "words": 7,
@@ -180,7 +180,7 @@ async def test_a_calls_transcript_sets_its_counts_and_only_a_missing_end_reason(
 
     first = table.update_many.await_args_list[0]
     assert first.kwargs == {
-        "where": {"takeId": TAKE_ID},
+        "where": {"takeId": TAKE_ID, "userId": USER_ID},
         "data": {
             "answers": 2,
             "words": 7,
@@ -192,7 +192,7 @@ async def test_a_calls_transcript_sets_its_counts_and_only_a_missing_end_reason(
         assert table.update_many.await_count == 1
     else:
         assert table.update_many.await_args_list[1].kwargs == {
-            "where": {"takeId": TAKE_ID, "endReason": None},
+            "where": {"takeId": TAKE_ID, "userId": USER_ID, "endReason": None},
             "data": {"endReason": end_reason},
         }
     assert table.upsert.await_args.kwargs["data"]["create"]["mode"] == "voice"
@@ -207,10 +207,11 @@ async def test_an_edited_profile_is_edited_whatever_it_was(table: MagicMock):
     confirmed_at, profile = table.update_many.await_args_list
     assert confirmed_at.kwargs["where"] == {
         "takeId": TAKE_ID,
+        "userId": USER_ID,
         "profileConfirmedAt": None,
     }
     assert profile.kwargs == {
-        "where": {"takeId": TAKE_ID},
+        "where": {"takeId": TAKE_ID, "userId": USER_ID},
         "data": {"profile": "edited"},
     }
 
@@ -223,7 +224,7 @@ async def test_an_unchanged_profile_never_replaces_an_edited_one(table: MagicMoc
 
     _, profile = table.update_many.await_args_list
     assert profile.kwargs == {
-        "where": {"takeId": TAKE_ID, "profile": None},
+        "where": {"takeId": TAKE_ID, "userId": USER_ID, "profile": None},
         "data": {"profile": "unchanged"},
     }
 

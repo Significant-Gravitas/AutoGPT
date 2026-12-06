@@ -11,7 +11,8 @@ Every write here is best-effort: bounded by :data:`TAKE_WRITE_TIMEOUT_S`,
 logged with the take's id cut short and the error's type, and never raised,
 so it cannot fail or change an interview, a call or a finish. Each is keyed
 on ``takeId`` and creates the row when it is missing, so a write that lands
-before the row exists still lands.
+before the row exists still lands. Every change to a row names its owner
+too, so a take is only ever changed for the person it belongs to.
 
 Writers: the typed interview (``onboarding_dump.interview``), the voice relay
 as a call ends and once its transcript of record is made
@@ -30,6 +31,7 @@ from prisma.errors import UniqueViolationError
 from prisma.types import (
     OnboardingInterviewTakeCreateInput,
     OnboardingInterviewTakeUpdateManyMutationInput,
+    OnboardingInterviewTakeWhereInput,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -146,7 +148,7 @@ async def set_take_counts(
     async def write() -> None:
         await _ensure(user_id, take_id, mode=mode, started_at=started_at)
         await _table().update_many(
-            where={"takeId": take_id, "endedAt": None}, data=_counts(counts)
+            where={**_theirs(user_id, take_id), "endedAt": None}, data=_counts(counts)
         )
 
     await _best_effort("counts", take_id, write())
@@ -176,7 +178,7 @@ async def end_take(
     async def write() -> None:
         await _ensure(user_id, take_id, mode=mode, started_at=started_at)
         await _table().update_many(
-            where={"takeId": take_id, "endedAt": None}, data=ending
+            where={**_theirs(user_id, take_id), "endedAt": None}, data=ending
         )
 
     await _best_effort("ending", take_id, write())
@@ -198,12 +200,12 @@ async def settle_call_take(
     async def write() -> None:
         await _ensure(user_id, take_id, mode="voice", started_at=started_at)
         await _table().update_many(
-            where={"takeId": take_id},
+            where=_theirs(user_id, take_id),
             data={**_counts(counts), "firstTaskAgreed": first_task_agreed},
         )
         if end_reason is not None:
             await _table().update_many(
-                where={"takeId": take_id, "endReason": None},
+                where={**_theirs(user_id, take_id), "endReason": None},
                 data={"endReason": end_reason},
             )
 
@@ -226,16 +228,16 @@ async def confirm_take_profile(
     async def write() -> None:
         await _ensure(user_id, take_id, mode=mode, started_at=started_at)
         await _table().update_many(
-            where={"takeId": take_id, "profileConfirmedAt": None},
+            where={**_theirs(user_id, take_id), "profileConfirmedAt": None},
             data={"profileConfirmedAt": datetime.now(UTC)},
         )
         if edited:
             await _table().update_many(
-                where={"takeId": take_id}, data={"profile": PROFILE_EDITED}
+                where=_theirs(user_id, take_id), data={"profile": PROFILE_EDITED}
             )
         else:
             await _table().update_many(
-                where={"takeId": take_id, "profile": None},
+                where={**_theirs(user_id, take_id), "profile": None},
                 data={"profile": PROFILE_UNCHANGED},
             )
 
@@ -244,6 +246,11 @@ async def confirm_take_profile(
 
 def _table():
     return prisma.models.OnboardingInterviewTake.prisma()
+
+
+def _theirs(user_id: str, take_id: str) -> OnboardingInterviewTakeWhereInput:
+    """The take *take_id* while it is *user_id*'s."""
+    return {"takeId": take_id, "userId": user_id}
 
 
 async def _ensure(
