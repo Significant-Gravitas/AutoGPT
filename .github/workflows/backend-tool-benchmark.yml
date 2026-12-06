@@ -40,7 +40,7 @@ jobs:
           - python-version: "3.13"
             test-shard: memory-experts
             partition: 2
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     steps:
       - name: Warn before the time limit
         id: time-limit-warning

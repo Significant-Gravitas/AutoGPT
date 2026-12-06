@@ -80,7 +80,7 @@ jobs:
   check-api-types:
     if: inputs.e2e_suite != 'journeys'
     name: check API types
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
 
     steps:
       - name: Checkout repository
@@ -883,7 +883,7 @@ jobs:
     name: Validate complete smoke shards
     if: ${{ always() && !cancelled() && inputs.e2e_suite != 'journeys' }}
     needs: e2e_test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     defaults:
       run:
