@@ -66,8 +66,8 @@ MUTATIONS: list[tuple[str, str, str, str]] = [
     (
         "the Mac's window does not say what is off",
         MODEL,
-        "    said = []\n    if turned_off:\n",
-        "    said = []\n    if False:\n",
+        "    if turned_off:\n        off = what_is_on.off(turned_off)\n",
+        "    if False:\n        off = what_is_on.off(turned_off)\n",
     ),
     (
         "the Mac's window names an entry the menu can't change",
@@ -605,42 +605,6 @@ ROUND_2: list[tuple[str, str, str, str]] = [
         "        if False:\n            # Both are off already, and said to be.",
     ),
     (
-        "the switches are not turned off for an entry",
-        APP,
-        "        for action in newly:\n            self._on[action] = False\n        logger.warning(\n            \"An autostart entry",
-        "        logger.warning(\n            \"An autostart entry",
-    ),
-    (
-        "the entry's name is not kept",
-        APP,
-        "        self._service_held_for = seen or None\n",
-        "",
-    ),
-    (
-        "that the switches are off for an entry is said though none was turned off",
-        APP,
-        "        self._off_for_service_not_read = bool(newly)\n",
-        "        self._off_for_service_not_read = True\n",
-    ),
-    (
-        "that the switches are off for an entry is never said",
-        APP,
-        "        self._off_for_service_not_read = bool(newly)\n",
-        "        self._off_for_service_not_read = False\n",
-    ),
-    (
-        "the switches turned off for an entry are not written down",
-        APP,
-        "        kept = self._keep() is None\n        if newly and self.keeper.keeping:\n",
-        "        kept = True\n        if newly and self.keeper.keeping:\n",
-    ),
-    (
-        "a daemon that runs already keeps what was just turned off",
-        APP,
-        "        if newly and self.keeper.keeping:\n",
-        "        if False:\n",
-    ),
-    (
         "the entry's name is not written with the switches",
         APP,
         "        if self._service_held_for is not None:\n            kept[SERVICE_SEEN] = self._service_held_for\n",
@@ -653,40 +617,10 @@ ROUND_2: list[tuple[str, str, str, str]] = [
         "        seen = None\n",
     ),
     (
-        "a later start says nothing of an entry that can't be read",
-        APP,
-        "                self._tell(model.settings_not_read(self._allowed()))\n            self._tell_of_a_service_not_read()\n",
-        "                self._tell(model.settings_not_read(self._allowed()))\n",
-    ),
-    (
-        "Start at login says nothing of an entry that can't be read",
-        APP,
-        "            self._tell(self._take_the_services_place(at_login=True))\n            self._tell_of_a_service_not_read()\n",
-        "            self._tell(self._take_the_services_place(at_login=True))\n",
-    ),
-    (
-        "an entry that can't be read is said again and again",
-        APP,
-        "        if self._off_for_service_not_read:\n            self._off_for_service_not_read = False\n",
-        "        if self._off_for_service_not_read:\n",
-    ),
-    (
         "the first window is not told the switches are off for an entry",
         APP,
         "                service_not_read=off_for_service,\n",
         "",
-    ),
-    (
-        "the first window says it, and an alert says it again",
-        APP,
-        "            off_for_service, self._off_for_service_not_read = self._off_for_service_not_read, False\n",
-        "            off_for_service = self._off_for_service_not_read\n",
-    ),
-    (
-        "a look for the entry that failed ends the start",
-        APP,
-        "        except OSError as exc:\n            logger.warning(\"Whether an autostart entry is there",
-        "        except ZeroDivisionError as exc:\n            logger.warning(\"Whether an autostart entry is there",
     ),
     (
         "Windows' kept copy of its task is an entry seen",
@@ -909,6 +843,184 @@ ROUND_2: list[tuple[str, str, str, str]] = [
     ),
 ]
 
+# Round 2, second part: when it is said, and beside a connection that runs.
+ROUND_2B: list[tuple[str, str, str, str]] = [
+    (
+        "the switches are not turned off for an entry",
+        APP,
+        "        for action in newly:\n            self._on[action] = False\n        if newly:\n",
+        "        if newly:\n",
+    ),
+    (
+        "that switches are off for an entry is never to be said",
+        APP,
+        "            self._off_for_service_not_read = True\n            if self.keeper.keeping:\n",
+        "            if self.keeper.keeping:\n",
+    ),
+    (
+        "a daemon that runs already keeps what was just turned off",
+        APP,
+        "            if self.keeper.keeping:\n                # Met from the menu",
+        "            if False:\n                # Met from the menu",
+    ),
+    (
+        "an entry met with both off already is not noted",
+        APP,
+        "        self._service_held_for = seen or None\n        return self._keep() is None\n",
+        "        return self._keep() is None\n",
+    ),
+    (
+        "an entry met with both off already is not written down",
+        APP,
+        "        self._service_held_for = seen or None\n        return self._keep() is None\n",
+        "        self._service_held_for = seen or None\n        return True\n",
+    ),
+    (
+        "switches turned off at an earlier look are taken for a person's own",
+        APP,
+        "        if self._off_for_service_not_read:\n            # Turned off for it at an earlier look in this run, and still\n            # to be said.\n            return True\n",
+        "",
+    ),
+    (
+        "the entry's name is not kept when it is said",
+        APP,
+        "        self._service_held_for = self._service_not_read or None\n",
+        "",
+    ),
+    (
+        "it is not written down when it is said",
+        APP,
+        "        self._service_held_for = self._service_not_read or None\n        self._keep()\n",
+        "        self._service_held_for = self._service_not_read or None\n",
+    ),
+    (
+        "an entry that can't be read is said again and again",
+        APP,
+        "            if not self._off_for_service_not_read:\n                return False\n            self._off_for_service_not_read = False\n",
+        "            if not self._off_for_service_not_read:\n                return False\n",
+    ),
+    (
+        "the first window says it, and an alert says it again",
+        APP,
+        "            off_for_service = not another and self._says_what_is_off_for_a_service()\n",
+        "            off_for_service = not another and self._off_for_service_not_read\n",
+    ),
+    (
+        "no tick says what is off for an entry",
+        APP,
+        "        self._tell_what_is_off_for_a_service(facts.state)\n",
+        "",
+    ),
+    (
+        "it is said whichever daemon's word is there",
+        APP,
+        "        if state is None or not self.keeper.is_its_daemon(state.pid):\n            return\n",
+        "        if state is None:\n            return\n",
+    ),
+    (
+        "it is said before any daemon has said anything",
+        APP,
+        "        if state is None or not self.keeper.is_its_daemon(state.pid):\n            return\n",
+        "        if state is not None and not self.keeper.is_its_daemon(state.pid):\n            return\n",
+    ),
+    (
+        "it is said over a dialog that is up",
+        APP,
+        "        if not self._off_for_service_not_read or self._dialogs_up > 0:\n            return\n",
+        "        if not self._off_for_service_not_read:\n            return\n",
+    ),
+    (
+        "the first window says it though another daemon has the connection",
+        APP,
+        "            another = self._off_for_service_not_read and self._another_has_the_connection()\n",
+        "            another = False\n",
+    ),
+    (
+        "the first window lists the app's own switches beside another's connection",
+        APP,
+        "                allowed=self._allowed_as_the_connection_has_it() if another else self._allowed(),\n",
+        "                allowed=self._allowed(),\n",
+    ),
+    (
+        "the first window names entries the menu can't change beside another's connection",
+        APP,
+        "            commands=state.commands,\n            computer_use_in_menu=False,\n            commands_in_menu=False,\n",
+        "            commands=state.commands,\n            computer_use_in_menu=True,\n            commands_in_menu=True,\n",
+    ),
+    (
+        "the first window lists both whatever the other connection runs with",
+        APP,
+        "            computer_use=state.computer_use,\n            commands=state.commands,\n",
+        "            computer_use=True,\n            commands=True,\n",
+    ),
+    (
+        "the keeper knows no daemon as its own",
+        APP,
+        "            self._started = process.pid\n",
+        "",
+    ),
+    (
+        "every process is the keeper's own daemon",
+        APP,
+        "        return self._started is not None and pid == self._started\n",
+        "        return True\n",
+    ),
+    (
+        "a daemon's last word counts as a connection another has",
+        APP,
+        "        return state is not None and state.live and not self.keeper.is_its_daemon(state.pid)\n",
+        "        return state is not None and not self.keeper.is_its_daemon(state.pid)\n",
+    ),
+    (
+        "a look for the entry that failed ends the start",
+        APP,
+        "        except OSError as exc:\n            logger.warning(\"Whether an autostart entry is there",
+        "        except ZeroDivisionError as exc:\n            logger.warning(\"Whether an autostart entry is there",
+    ),
+    (
+        "a look for the entry that failed is no entry",
+        APP,
+        "could not be looked up: %s\", exc)\n            return \"\"\n",
+        "could not be looked up: %s\", exc)\n            return None\n",
+    ),
+    (
+        "the sentence names a switch that was turned on again",
+        MODEL,
+        "        if in_menu and not (off_by_now and on)\n",
+        "        if in_menu\n",
+    ),
+    (
+        "the saved settings' sentence leaves out what the settings say is on",
+        MODEL,
+        "    return _so_they_are_off(SETTINGS_NOT_READ, allowed)\n",
+        "    return _so_they_are_off(SETTINGS_NOT_READ, allowed, off_by_now=True)\n",
+    ),
+    (
+        "the check expects the menu's note beside the terminal's connection",
+        CHECK,
+        "    *FIRST_WINDOW[2:6],\n    FIRST_WINDOW[-1],\n]\nSIGNED_IN_BUTTONS",
+        "    *FIRST_WINDOW[2:7],\n    FIRST_WINDOW[-1],\n]\nSIGNED_IN_BUTTONS",
+    ),
+    (
+        "the check expects two buttons beside the terminal's connection",
+        CHECK,
+        "SIGNED_IN_BUTTONS = [\"OK\"]\n",
+        "SIGNED_IN_BUTTONS = FIRST_BUTTONS\n",
+    ),
+    (
+        "the check's stand-in holds another file than a daemon's lock",
+        CHECK,
+        "with open(where / \"lock\", \"a+b\") as lock:",
+        "with open(where / \"locked\", \"a+b\") as lock:",
+    ),
+    (
+        "the check's stand-in takes a lock a daemon does not see",
+        CHECK,
+        "fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)",
+        "fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)",
+    ),
+]
+
 # What only a Mac's tests see: they call into AppKit.
 APPKIT: list[tuple[str, str, str, str]] = [
     (
@@ -1111,7 +1223,7 @@ def moved_after(text: str) -> str:
 
 def main() -> None:
     survived, failed_to_apply = [], []
-    mutations = APPKIT if APPKIT_ONLY else [*MUTATIONS, *ROUND_2]
+    mutations = APPKIT if APPKIT_ONLY else [*MUTATIONS, *ROUND_2, *ROUND_2B]
     names = [name for name, *_rest in mutations]
     assert len(set(names)) == len(names), "two changes have one name"
     for name, file, old, new in mutations:
