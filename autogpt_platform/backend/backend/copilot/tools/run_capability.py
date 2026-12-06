@@ -41,7 +41,7 @@ from backend.data.activity_event import ActivityEventDraft
 from .ayrshare_managed import connect_for_block as ayrshare_connect_for_block
 from .ayrshare_managed import is_ayrshare
 from .base import ARGS_BOUND, GATE_APPROVED, GATE_DECIDED, BaseTool
-from .capability_gates import gate_denied, gate_denied_error
+from .capability_gates import gate_denied, gate_denied_error, local_pc_answer
 from .describe_capability import (
     MCP_RUN_PARAMETERS,
     UNKNOWN_ID_HINT,
@@ -228,6 +228,9 @@ class RunCapabilityTool(BaseTool):
                 message="input must be an object", session_id=session_id
             ).from_outside()
         payload: dict[str, Any] = dict(input or {})
+        on_the_computer = local_pc_answer(id, session_id, describing=validate_only)
+        if on_the_computer is not None:
+            return on_the_computer
         entry = await resolve_session_entry(user_id, session, id)
         if entry is None and id.strip().lower().startswith("https://"):
             # Open world: a server URL the catalog does not know.  The MCP

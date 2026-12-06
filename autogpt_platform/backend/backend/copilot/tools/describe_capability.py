@@ -17,7 +17,7 @@ from backend.copilot.model import ChatSession
 from backend.copilot.permissions import BLOCK_GATE, MCP_GATE
 
 from .base import BaseTool
-from .capability_gates import gate_denied, gate_denied_error
+from .capability_gates import gate_denied, gate_denied_error, local_pc_answer
 from .models import (
     BlockDetailsResponse,
     CapabilityDetailsResponse,
@@ -107,6 +107,9 @@ class DescribeCapabilityTool(BaseTool):
             return ErrorResponse(
                 message="Authentication required", session_id=session_id
             )
+        on_the_computer = local_pc_answer(id, session_id, describing=True)
+        if on_the_computer is not None:
+            return on_the_computer
         entry = await resolve_session_entry(user_id, session, id)
         if entry is None and id.strip().lower().startswith("https://"):
             entry = custom_mcp_entry(id.strip())

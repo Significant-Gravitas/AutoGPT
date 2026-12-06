@@ -44,10 +44,11 @@ from claude_agent_sdk import (
 from claude_agent_sdk.types import SystemPromptPreset
 from pydantic import BaseModel
 
-from backend.api.features.local_executor.consent import is_computer_use_approved
+from backend.api.features.local_executor.consent import get_computer_use_consent
 from backend.api.features.local_executor.gating import is_computer_use_enabled
 from backend.copilot.local_executor import build_local_pc_env_context
-from backend.copilot.sdk.computer_use_policy import guard_scope, local_pc_tool_names
+from backend.copilot.local_pc_access import LocalPCAccess, OffReason
+from backend.copilot.sdk.computer_use_policy import guard_scope
 from backend.blocks.desktop._common import workspace_volume_mounts
 from backend.copilot.graphiti import context_refresh
 from backend.copilot.model_router import (
@@ -1133,18 +1134,6 @@ def _hidden_short_names_for_permissions(
     list entirely so it never reaches for the blocked name.
     """
     return denied_tool_names(permissions)
-
-
-def _hidden_short_names_for_local_pc(shim: LocalPCShim) -> frozenset[str]:
-    # start_desktop would start a cloud box, which is not the user's computer
-    # that every other tool in a Local PC chat works on; desktop_browser
-    # drives that box's browser.
-    hidden: set[str] = {"start_desktop", "desktop_browser"}
-    if "shell" not in shim.capability_set:
-        hidden.update({"bash_exec", "grep"})
-    elif shim.platform.lower() == "windows":
-        hidden.add("grep")
-    return frozenset(hidden)
 
 
 def _strip_synthetic_reprompt_from_cli_jsonl(content: bytes) -> bytes:
@@ -5076,30 +5065,49 @@ async def _detach_turn_local_executor_unshielded(
         await shim.kill()
 
 
-async def _is_local_pc_computer_approved(
-    sandbox: Any | None,
-    session_id: str,
-    user_id: str | None,
-) -> bool:
-    if not (
-        user_id
-        and isinstance(sandbox, LocalPCShim)
-        and "computer_use" in sandbox.capability_set
-        and await is_computer_use_enabled(user_id)
-    ):
-        return False
-    guard = sandbox.capture_connection_guard()
-    scope = guard_scope(guard, sandbox.capability_set)
+async def _local_pc_access(
+    shim: LocalPCShim, session_id: str, user_id: str | None
+) -> LocalPCAccess:
+    """The turn's view of its connected computer, read once when the turn
+    begins: it decides the tools the turn has (``LocalPCAccess.hidden_tools``
+    and ``screen_tools``). Whether a call then runs is checked when the call
+    is made, by the tool."""
+    return LocalPCAccess(
+        name=shim.display_name,
+        platform=shim.platform,
+        commands="shell" in shim.capability_set,
+        screen_off=await _local_pc_screen_off(shim, session_id, user_id),
+    )
+
+
+async def _local_pc_screen_off(
+    shim: LocalPCShim, session_id: str, user_id: str | None
+) -> OffReason | None:
+    """Why this turn begins without computer use, or None when it has it.
+
+    The rollout flag comes first: while it is off the feature does not exist
+    for the account, whatever the computer offers. Then what the computer
+    offers, then this chat's own approval, which covers the machine, its
+    driver release and the tools it listed.
+    """
+    if not user_id or not await is_computer_use_enabled(user_id):
+        return "not_rolled_out"
+    guard = shim.capture_connection_guard()
+    scope = guard_scope(guard, shim.capability_set)
     if scope is None:
-        return False
-    approved = await is_computer_use_approved(
+        return "not_offered"
+    consent = await get_computer_use_consent(
         session_id,
         user_id,
         machine_id=scope.machine_id,
         driver=scope.driver,
         tools=scope.tools,
     )
-    return approved and sandbox.connection_guard_matches(guard)
+    if consent == "denied":
+        return "declined"
+    if consent != "approved" or not shim.connection_guard_matches(guard):
+        return "not_approved"
+    return None
 
 
 async def _maybe_prepend_skills_update(
@@ -5859,26 +5867,29 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 "Claude Code CLI subscription (requires `claude login`)."
             )
 
-        # Compute the computer-use gate once — reused for both the MCP-tool
-        # registration (below) and the CLI beta env var (further down).
-        # Conditions: the computer-use flag + per-session allow + the active
-        # executor is a LocalPCShim that advertised the ``computer_use``
-        # capability in HELLO. If any check fails, the LLM still sees no local_pc_*
-        # tools registered, and the CLI subprocess gets the OpenRouter-safe
-        # default env (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1).
-        use_local_pc_computer = await _is_local_pc_computer_approved(
-            e2b_sandbox,
-            session_id,
-            user_id,
+        # The turn's view of its computer, read once. The computer use
+        # tools are registered wherever the feature is rolled out to the
+        # account, whether or not the computer offers it or this chat was
+        # approved: the model finds what a connected computer can do in its
+        # tool list, and a call to one that is off says why and what the user
+        # does (``computer_use_tools._require_computer_use``, which checks
+        # every call as strictly as before). Registering grants nothing.
+        local_pc_access = (
+            await _local_pc_access(e2b_sandbox, session_id, user_id)
+            if isinstance(e2b_sandbox, LocalPCShim)
+            else None
         )
-        local_pc_computer_tool_names: frozenset[str] | None = None
-        if use_local_pc_computer and isinstance(e2b_sandbox, LocalPCShim):
-            local_pc_computer_tool_names = local_pc_tool_names(
-                guard_scope(
-                    e2b_sandbox.capture_connection_guard(),
-                    e2b_sandbox.capability_set,
-                )
-            )
+        use_local_pc_computer = (
+            local_pc_access is not None and local_pc_access.screen_tools
+        )
+        # The CLI subprocess's beta header still follows the whole gate, as it
+        # did: the flag, a computer that offers computer use and this chat's
+        # approval, all at the start of the turn. A turn that begins without
+        # one of them gets the OpenRouter-safe default env
+        # (CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1), exactly as before.
+        computer_use_beta = (
+            local_pc_access is not None and local_pc_access.screen_off is None
+        )
 
         # Workflow-recording gate — same shape as the computer-use gate, but
         # behind the WORKFLOW_RECORDING flag (default off, per-user rollout).
@@ -5937,8 +5948,8 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             | kickoff_hidden
             | origin_disabled_tools(session.metadata.origin)
             | (
-                _hidden_short_names_for_local_pc(e2b_sandbox)
-                if isinstance(e2b_sandbox, LocalPCShim)
+                local_pc_access.hidden_tools()
+                if local_pc_access is not None
                 else frozenset()
             )
             | await render_ui_disabled_tools(session)
@@ -5953,12 +5964,12 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             permissions=permissions,
             envelope=envelope,
             hidden_tools=hidden_tools,
+            local_pc_access=local_pc_access,
         )
         mcp_server = create_copilot_mcp_server(
             use_e2b=use_e2b,
             hidden_tool_names=hidden_tools,
             use_local_pc_computer=use_local_pc_computer,
-            local_pc_computer_tool_names=local_pc_computer_tool_names,
             use_recording=use_recording,
             tool_display_bridge=tool_display_bridge,
         )
@@ -5993,7 +6004,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
         # OpenRouter-compatibility guard internally — OpenRouter rejects
         # Anthropic beta headers, so OpenRouter mode keeps the strip flag
         # regardless of what we pass here.
-        if use_local_pc_computer:
+        if computer_use_beta:
             logger.info(
                 "[LocalPC] [%s] computer-use beta enabled for CLI subprocess",
                 session_id[:12],
@@ -6005,7 +6016,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             user_id=user_id,
             sdk_cwd=sdk_cwd,
             model=_resolve_env_model(sdk_model, fallback_model),
-            enable_computer_use_beta=use_local_pc_computer,
+            enable_computer_use_beta=computer_use_beta,
             codex_gateway_url=(codex_gateway.base_url if codex_gateway else None),
             codex_gateway_token=(codex_gateway.auth_token if codex_gateway else None),
             stand_in_model_url=stand_in_model_url,
@@ -6043,7 +6054,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 disabled_groups=disabled_tool_groups,
                 hidden_tool_names=hidden_tools,
                 use_local_pc_computer=use_local_pc_computer,
-                local_pc_computer_tool_names=local_pc_computer_tool_names,
                 use_recording=use_recording,
             )
         else:
@@ -6052,7 +6062,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                 disabled_groups=disabled_tool_groups,
                 hidden_tool_names=hidden_tools,
                 use_local_pc_computer=use_local_pc_computer,
-                local_pc_computer_tool_names=local_pc_computer_tool_names,
                 use_recording=use_recording,
             )
             disallowed = get_sdk_disallowed_tools()
@@ -6255,7 +6264,6 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             mcp_handlers=held_call_handlers(
                 use_local_pc_computer=use_local_pc_computer,
                 use_recording=use_recording,
-                local_pc_computer_tool_names=local_pc_computer_tool_names,
                 hidden_tool_names=hidden_tools,
             ),
         ):
