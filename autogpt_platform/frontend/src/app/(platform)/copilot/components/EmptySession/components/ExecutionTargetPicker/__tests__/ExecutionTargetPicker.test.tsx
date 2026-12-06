@@ -5,11 +5,14 @@ import { environment } from "@/services/environment";
 import { Key, storage } from "@/services/storage/local-storage";
 import {
   act,
+  fireEvent,
   render,
   screen,
   waitFor,
   within,
 } from "@/tests/integrations/test-utils";
+import { Copy01Icon, Tick02Icon } from "@hugeicons/core-free-icons";
+import type { IconSvgElement } from "@hugeicons/react";
 import { notifyManager, QueryClient } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -33,7 +36,8 @@ const WHAT_THE_COMMAND_DOES =
 
 const WINDOWS_PC =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-const INSTALL_FROM_A_TERMINAL = "Install from a terminal";
+const IN_FROM_A_TERMINAL = "Install from a terminal";
+const COPY_COMMAND = "Copy command";
 const MAC =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Safari/605.1.15";
 
@@ -390,16 +394,16 @@ describe("ExecutionTargetPicker", () => {
     expect(screen.getByText("Paste this into a terminal:")).toBeDefined();
     expect(
       screen.getByText(
-        "curl -fsSL --max-redirs 0 'http://localhost:3000/local-pc/install.sh' | sh -s -- connect --platform-url 'http://localhost:8006' --platform-oauth-url 'http://localhost:3000/auth'",
+        "curl -fsSL --max-redirs 0 http://localhost:3000/install.sh | sh -s -- --platform-url http://localhost:8006 --platform-oauth-url http://localhost:3000/auth",
       ),
     ).toBeDefined();
     expect(screen.getByText(WHAT_THE_COMMAND_DOES)).toBeDefined();
     expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
     // On Linux the command is there at once, with nothing to open first.
     expect(
-      screen.queryByRole("button", { name: INSTALL_FROM_A_TERMINAL }),
+      screen.queryByRole("button", { name: IN_FROM_A_TERMINAL }),
     ).toBeNull();
-    expect(screen.getByRole("button", { name: "Copy" })).toBeDefined();
+    expect(screen.getByRole("button", { name: COPY_COMMAND })).toBeDefined();
     // Nothing has to be installed first, so the card names nothing to install.
     expect(card.textContent).not.toMatch(/Python|Git required|pipx/);
     expect(
@@ -430,7 +434,7 @@ describe("ExecutionTargetPicker", () => {
 
       expect(
         screen.getByText(
-          "curl --proto '=https' --tlsv1.2 -fsSL 'https://autogpt.example.com/local-pc/install.sh' | sh -s -- connect --platform-url 'https://api.example.com' --platform-oauth-url 'https://autogpt.example.com/auth'",
+          "curl -fsSL https://autogpt.example.com/install.sh | sh -s -- --platform-url https://api.example.com --platform-oauth-url https://autogpt.example.com/auth",
         ),
       ).toBeDefined();
       expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
@@ -451,9 +455,7 @@ describe("ExecutionTargetPicker", () => {
       await showTheCommandFor(user, system);
 
       expect(
-        screen.getByText(
-          "curl --proto '=https' --tlsv1.2 -fsSL 'https://platform.agpt.co/local-pc/install.sh' | sh -s -- connect",
-        ),
+        screen.getByText("curl -fsSL https://platform.agpt.co/install.sh | sh"),
       ).toBeDefined();
       expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
     }
@@ -485,7 +487,7 @@ describe("ExecutionTargetPicker", () => {
       // written to point one at this deployment.
       expect(actionsOnTheTab()).toEqual({ commands: 0, links: [] });
       expect(card.textContent).not.toMatch(
-        /local-pc\/install|Paste this|Set-Content|Point the app|Open the file|Mac app is coming/,
+        /install\.sh|Paste this|Set-Content|Point the app|Open the file|Mac app is coming/,
       );
       // Nothing to open, and nothing to copy.
       expect(
@@ -760,7 +762,7 @@ describe("ExecutionTargetPicker", () => {
       url: RELEASED_WINDOWS_APP,
     });
     const command =
-      "curl --proto '=https' --tlsv1.2 -fsSL 'https://app.example.com/local-pc/install.sh' | sh -s -- connect --platform-url 'https://api.example.com' --platform-oauth-url 'https://app.example.com/auth'";
+      "curl -fsSL https://app.example.com/install.sh | sh -s -- --platform-url https://api.example.com --platform-oauth-url https://app.example.com/auth";
 
     render(<ExecutionTargetPicker />);
     await openTheSetupSteps(user);
@@ -769,14 +771,14 @@ describe("ExecutionTargetPicker", () => {
     expect(chosenSystem()).toBe("macOS");
     expect(screen.getByText(MAC_APP_IS_COMING)).toBeDefined();
     const terminal = screen.getByRole("button", {
-      name: INSTALL_FROM_A_TERMINAL,
+      name: IN_FROM_A_TERMINAL,
     });
     expect(terminal.getAttribute("aria-expanded")).toBe("false");
     // No command anywhere on the card until a person asks for it.
     expect(actionsOnTheTab()).toEqual({ commands: 0, links: [] });
     expect(card.querySelector("code")).toBeNull();
     expect(card.textContent).not.toMatch(/curl|install\.sh|Paste this/);
-    expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+    expect(screen.queryByRole("button", { name: COPY_COMMAND })).toBeNull();
     // Nothing asks about the Windows app until its tab is shown.
     expect(asked).not.toHaveBeenCalled();
 
@@ -788,7 +790,7 @@ describe("ExecutionTargetPicker", () => {
     expect(opened).toEqual({
       label: "Paste this into a terminal:",
       command,
-      copy: "Copy",
+      copy: COPY_COMMAND,
       does: WHAT_THE_COMMAND_DOES,
     });
     expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
@@ -803,7 +805,7 @@ describe("ExecutionTargetPicker", () => {
     await user.click(screen.getByRole("tab", { name: "Linux" }));
     expect(chosenSystem()).toBe("Linux");
     expect(
-      screen.queryByRole("button", { name: INSTALL_FROM_A_TERMINAL }),
+      screen.queryByRole("button", { name: IN_FROM_A_TERMINAL }),
     ).toBeNull();
     expect(screen.queryByText(MAC_APP_IS_COMING)).toBeNull();
     expect(whatTheCommandLineShows()).toEqual(opened);
@@ -824,7 +826,7 @@ describe("ExecutionTargetPicker", () => {
     await user.click(screen.getByRole("tab", { name: "macOS" }));
     expect(
       screen
-        .getByRole("button", { name: INSTALL_FROM_A_TERMINAL })
+        .getByRole("button", { name: IN_FROM_A_TERMINAL })
         .getAttribute("aria-expanded"),
     ).toBe("false");
     expect(card.querySelector("code")).toBeNull();
@@ -839,7 +841,7 @@ describe("ExecutionTargetPicker", () => {
     await openTheSetupSteps(user);
 
     const terminal = screen.getByRole("button", {
-      name: INSTALL_FROM_A_TERMINAL,
+      name: IN_FROM_A_TERMINAL,
     });
     terminal.focus();
     await user.keyboard("{Enter}");
@@ -851,8 +853,48 @@ describe("ExecutionTargetPicker", () => {
     expect(screen.queryByText("Paste this into a terminal:")).toBeNull();
   });
 
+  it.each(["Linux", "macOS", "Windows"])(
+    "holds the copy button inside the command's box on the %s tab, with nothing beside the box",
+    async (system) => {
+      const user = userEvent.setup();
+      mockMachines([]);
+      // Not the hosted AutoGPT, so the Windows tab has a command too.
+      servedAt("https://app.example.com", "https://api.example.com/api");
+      mockWindowsApp({ state: "available", url: RELEASED_WINDOWS_APP });
+
+      render(<ExecutionTargetPicker />);
+      await openTheSetupSteps(user);
+      await showTheCommandFor(user, system);
+
+      const tab = screen.getByRole("tabpanel");
+      const copy = await within(tab).findByRole("button", {
+        name: COPY_COMMAND,
+      });
+      expect(shows(copy, Copy01Icon)).toBe(true);
+      expect(copy.textContent).toBe("");
+      // The dark box holds the command and, at its end, the button.
+      const box = copy.closest(".bg-surface-inverse-hover");
+      expect(Array.from(box?.children ?? [])).toEqual([
+        tab.querySelector("pre"),
+        copy,
+      ]);
+      // Beside the box there is only what a screen reader is told.
+      const said = whatIsSaidOfTheCopy();
+      expect(Array.from(box?.parentElement?.children ?? [])).toEqual([
+        box,
+        said,
+      ]);
+      expect(said.classList.contains("sr-only")).toBe(true);
+      expect(
+        within(tab)
+          .getAllByRole("button")
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual(system === "macOS" ? [null, COPY_COMMAND] : [COPY_COMMAND]);
+    },
+  );
+
   it.each(["Linux", "macOS"])(
-    "copies the whole command on the %s tab, and says so",
+    "copies the whole command on the %s tab, shows a tick, and says so",
     async (system) => {
       const user = userEvent.setup();
       mockMachines([]);
@@ -864,16 +906,16 @@ describe("ExecutionTargetPicker", () => {
 
       const said = whatIsSaidOfTheCopy();
       expect(said.textContent).toBe("");
-      await user.click(screen.getByRole("button", { name: "Copy" }));
+      const copy = screen.getByRole("button", { name: COPY_COMMAND });
+      await user.click(copy);
 
       // Its end is off the edge of its box, and comes along all the same.
       expect(await navigator.clipboard.readText()).toBe(
-        "curl --proto '=https' --tlsv1.2 -fsSL 'https://app.example.com/local-pc/install.sh' | sh -s -- connect --platform-url 'https://api.example.com' --platform-oauth-url 'https://app.example.com/auth'",
+        "curl -fsSL https://app.example.com/install.sh | sh -s -- --platform-url https://api.example.com --platform-oauth-url https://app.example.com/auth",
       );
-      expect(
-        await screen.findByRole("button", { name: "Copied" }),
-      ).toBeDefined();
-      expect(screen.queryByRole("button", { name: "Copy" })).toBeNull();
+      await waitFor(() => expect(shows(copy, Tick02Icon)).toBe(true));
+      // The button is the one that was pressed, under the name it had.
+      expect(screen.getByRole("button", { name: COPY_COMMAND })).toBe(copy);
       // The same element as before the click, so a screen reader hears it.
       expect(said.isConnected).toBe(true);
       expect(said.textContent).toBe("Command copied.");
@@ -889,15 +931,16 @@ describe("ExecutionTargetPicker", () => {
 
     render(<ExecutionTargetPicker />);
     await openTheSetupSteps(user);
-    await user.click(await screen.findByRole("button", { name: "Copy" }));
+    const copy = await screen.findByRole("button", { name: COPY_COMMAND });
+    await user.click(copy);
 
     expect(await navigator.clipboard.readText()).toBe(
       String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://api.example.com"', 'platform_oauth_url = "https://app.example.com/auth"'`,
     );
-    expect(await screen.findByRole("button", { name: "Copied" })).toBeDefined();
+    await waitFor(() => expect(shows(copy, Tick02Icon)).toBe(true));
   });
 
-  it("offers Copy again two seconds after a copy", async () => {
+  it("shows the tick for two seconds after a copy, then the copy icon again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     mockMachines([]);
@@ -906,22 +949,26 @@ describe("ExecutionTargetPicker", () => {
       render(<ExecutionTargetPicker />);
       await openTheSetupSteps(user);
       const said = whatIsSaidOfTheCopy();
-      await user.click(screen.getByRole("button", { name: "Copy" }));
-      await screen.findByRole("button", { name: "Copied" });
+      const copy = screen.getByRole("button", { name: COPY_COMMAND });
 
-      // Only the test moves the clock across the two seconds.
+      // From the press on, only the test moves the clock: the two seconds
+      // are counted from the copy, however long the card takes to show it.
+      // A press through user-event would wait on a timer that never comes.
       vi.setTimerTickMode("manual");
-      await act(() => vi.advanceTimersByTimeAsync(1_900));
-      expect(screen.getByRole("button", { name: "Copied" })).toBeDefined();
-      await act(() => vi.advanceTimersByTimeAsync(100));
-      vi.setTimerTickMode("interval");
+      fireEvent.click(copy);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(shows(copy, Tick02Icon)).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(1_999));
+      expect(shows(copy, Tick02Icon)).toBe(true);
+      await act(() => vi.advanceTimersByTimeAsync(1));
 
-      expect(screen.getByRole("button", { name: "Copy" })).toBeDefined();
+      expect(shows(copy, Copy01Icon)).toBe(true);
       expect(said.textContent).toBe("");
 
       // A second copy is said again.
-      await user.click(screen.getByRole("button", { name: "Copy" }));
-      await screen.findByRole("button", { name: "Copied" });
+      fireEvent.click(copy);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(shows(copy, Tick02Icon)).toBe(true);
       expect(said.textContent).toBe("Command copied.");
     } finally {
       vi.useRealTimers();
@@ -939,7 +986,8 @@ describe("ExecutionTargetPicker", () => {
     vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(
       new DOMException("Write permission denied.", "NotAllowedError"),
     );
-    await user.click(screen.getByRole("button", { name: "Copy" }));
+    const copy = screen.getByRole("button", { name: COPY_COMMAND });
+    await user.click(copy);
 
     await waitFor(() =>
       expect(said.textContent).toBe(
@@ -947,9 +995,8 @@ describe("ExecutionTargetPicker", () => {
       ),
     );
     expect(said.classList.contains("sr-only")).toBe(false);
-    // Nothing claims a copy that did not happen.
-    expect(screen.getByRole("button", { name: "Copy" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Copied" })).toBeNull();
+    // No tick claims a copy that did not happen.
+    expect(shows(copy, Copy01Icon)).toBe(true);
   });
 
   it("moves between the kinds of computer with the keyboard", async () => {
@@ -1013,6 +1060,13 @@ describe("ExecutionTargetPicker", () => {
         );
         expect(wordsOfTheCard()).not.toMatch(/config\.toml/);
         expect(card.querySelector("details")).toBeNull();
+        // The script connects by itself and is served at the address's
+        // root, so no command names a word for it or the folder it was in.
+        for (const command of Array.from(card.querySelectorAll("code"))) {
+          expect(command.textContent).not.toMatch(
+            /\bconnect\b|--proto|--tlsv1|local-pc/,
+          );
+        }
       }
     },
   );
@@ -1375,8 +1429,17 @@ async function showTheCommandFor(
 ) {
   await user.click(screen.getByRole("tab", { name: system }));
   if (system !== "macOS") return;
-  await user.click(
-    screen.getByRole("button", { name: INSTALL_FROM_A_TERMINAL }),
+  await user.click(screen.getByRole("button", { name: IN_FROM_A_TERMINAL }));
+}
+
+// Whether a button shows this icon, by the strokes the icon is drawn with.
+function shows(button: HTMLElement, icon: IconSvgElement) {
+  const strokes = Array.from(button.querySelectorAll("svg path")).map(
+    (stroke) => stroke.getAttribute("d"),
+  );
+  return (
+    strokes.length > 0 &&
+    strokes.join(" ") === icon.map(([, drawn]) => drawn.d).join(" ")
   );
 }
 
@@ -1394,7 +1457,9 @@ function whatTheCommandLineShows() {
   return {
     label: block?.previousElementSibling?.textContent,
     command: command?.textContent,
-    copy: block ? within(block).getByRole("button").textContent : undefined,
+    copy: block
+      ? within(block).getByRole("button").getAttribute("aria-label")
+      : undefined,
     does: block?.nextElementSibling?.textContent,
   };
 }
