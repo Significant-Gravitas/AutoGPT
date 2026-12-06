@@ -7,7 +7,8 @@ user's approval releases exactly those bytes; a rejection leaves them out.
 Both seams hand this module the result AS CAPPED for the model, so the judge
 reads what the model would read and the stored bytes are what it would have got.
 A result whose producer declared its outside parts is judged on what of those
-parts the model reads; an undeclared one is judged whole.
+parts the model reads; an undeclared one is judged whole. What the chat itself
+already wrote, and a read only hands back, is not judged again.
 """
 
 import asyncio
@@ -16,7 +17,7 @@ import json
 import logging
 import posixpath
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
 from datetime import UTC, date, datetime, time
 from decimal import Decimal
@@ -31,6 +32,7 @@ from pydantic import BaseModel, ConfigDict
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_NODE_PREFIX
 from backend.copilot.context import get_current_envelope
+from backend.copilot.legacy_first_turn_memory import without_stored_first_turn_memory
 from backend.copilot.model import ChatSession
 from backend.copilot.tool_image import parse_held_image
 from backend.copilot.tools.models import ApprovalRequiredResponse, ResponseType
@@ -41,7 +43,7 @@ from backend.util.feature_flag import Flag, get_flag_variant
 
 from . import answered_from_chat_of_origin, held, resolve_mode
 from . import review as review_store
-from . import shadow
+from . import shadow, typed_words
 from .content import ContentVerdict, Image, judge_content
 from .headline import Headline, named
 from .policy import DEFAULT_MODE
@@ -273,13 +275,17 @@ async def screen_read(
     tool_call_id: str = "",
     outside: tuple[Any, ...] | None = None,
     full: str = "",
+    as_written: dict[str, Any] | None = None,
 ) -> str | None:
     """A stub to hand the model in place of ``output``, or None to hand it over.
 
     ``output`` is what the model would receive; ``text`` and ``images`` are
     what of it can be read. ``outside`` is what the producer declared came from
     outside AutoGPT, placed in ``full``, the result before any cap; None judges
-    ``text`` whole. Any failure in here withholds the read.
+    ``text`` whole. ``as_written`` is ``args`` as the model wrote them, where
+    the platform resolved them since (an empty dict: none of them are the
+    chat's words); None says ``args`` are what it wrote. Any failure in here
+    withholds the read.
     """
     if tool_name not in JUDGED_READS or trusted_read(tool_name, args, output):
         return None
@@ -289,6 +295,14 @@ async def screen_read(
         if screening == "off" or resolve_mode(session) == "unsupervised":
             return None
         assert user_id is not None
+        try:
+            # On the loop: the budget bounds it, and a thread would run
+            # ``typed_words``'s lazy ``copilot.service`` import in a worker.
+            own = own_words(session, args if as_written is None else as_written)
+        except Exception:
+            # A stored call this cannot read costs the exclusion, not the read.
+            logger.warning(f"Own words unread for {tool_name}", exc_info=True)
+            own = ()
         if screening == "shadow":
             shadow.judge_later(
                 user_id,
@@ -297,11 +311,18 @@ async def screen_read(
                 tool_call_id=tool_call_id,
                 source_kind=_source_kind(tool_name, args),
                 judge=partial(
-                    _shadow_finding, tool_name, args, text, images, outside, full
+                    _shadow_finding,
+                    tool_name,
+                    args,
+                    text,
+                    images,
+                    outside,
+                    full,
+                    own,
                 ),
             )
             return None
-        judged = await _judge(tool_name, args, text, images, outside, full)
+        judged = await _judge(tool_name, args, text, images, outside, full, own)
         if judged is None or not judged[0].held:
             return None
         verdict, text = judged
@@ -348,11 +369,13 @@ async def _judge(
     images: tuple[Image, ...],
     outside: tuple[Any, ...] | None,
     full: str,
+    own: tuple[str, ...] = (),
 ) -> tuple[ContentVerdict, str] | None:
     """The verdict and the text it was reached on; None when nothing is readable."""
     if outside is not None:
         # AutoGPT writes no images, so a declaration narrows only the text.
         text = await asyncio.to_thread(outside_view, outside, full, text, tool_name)
+    text = await asyncio.to_thread(without_own_words, text, own)
     # Bytes nobody can read are not instructions until something decodes
     # them, and that later read is judged.
     if not text.strip() and not images:
@@ -370,9 +393,115 @@ async def _shadow_finding(
     images: tuple[Image, ...],
     outside: tuple[Any, ...] | None,
     full: str,
+    own: tuple[str, ...] = (),
 ) -> shadow.Finding | None:
-    judged = await _judge(tool_name, args, text, images, outside, full)
+    judged = await _judge(tool_name, args, text, images, outside, full, own)
     return shadow.read_finding(judged[0]) if judged else None
+
+
+def own_words(session: ChatSession, args: dict[str, Any]) -> tuple[str, ...]:
+    """What this chat already wrote, each string once and newest first, up to
+    ``_MAX_OWN_CHARS``. ``args`` are this call's as the model wrote them, so
+    file content the platform inlined is not among them."""
+    kept: dict[str, None] = {}
+    budget = _MAX_OWN_CHARS
+    for words in _chat_words(session, args, lambda: budget):
+        if len(words) > budget:
+            if budget < _MIN_OWN_STRETCH:
+                break
+            continue
+        if words in kept:
+            continue
+        budget -= len(words)
+        kept[words] = None
+    return tuple(kept)
+
+
+def _chat_words(
+    session: ChatSession, args: dict[str, Any], budget_left: Callable[[], int]
+) -> Iterator[str]:
+    """This call's arguments, this turn's other calls', then each earlier row's
+    calls and what the user typed in it, newest first."""
+    yield from _strings(args)
+    for earlier in session.all_inflight_tool_call_args_as_written():
+        yield from _strings(earlier)
+    for message in reversed(without_stored_first_turn_memory(session.messages)):
+        if typed := typed_words(message):
+            yield typed
+        # A row's own calls newest first too, so an older one does not take the
+        # budget from a newer one.
+        for call in reversed(message.tool_calls or ()):
+            # A row of another shape costs one call, as ``_call_name_and_args``
+            # has it, never the scan.
+            function = call.get("function") if isinstance(call, Mapping) else None
+            arguments = (
+                function.get("arguments") if isinstance(function, Mapping) else None
+            )
+            # Too long for what is left of the budget: kept as one string,
+            # undecoded, so the scan never decodes more than the budget.
+            if isinstance(arguments, str) and len(arguments) <= budget_left():
+                try:
+                    arguments = json.loads(arguments)
+                except ValueError:
+                    pass
+            yield from _strings(arguments)
+
+
+def without_own_words(text: str, own: tuple[str, ...]) -> str:
+    """``text`` less every stretch the chat itself wrote, whole or line by line:
+    a prompt it passed to a workflow, a file it wrote and reads back. The model
+    wrote or was given those words already, so they are not an outside read."""
+    stretches: dict[str, None] = {}
+    for words in own:
+        for stretch in (words, *words.splitlines()):
+            if len(stretch.strip()) >= _MIN_OWN_STRETCH:
+                stretches[stretch.strip()] = None
+    # A stretch whose opening window is not in the read is not in it either.
+    # Indexed before the replacements, so a stretch spanning an earlier
+    # replacement's join is missed: the exclusion weakens, never widens.
+    windows = _windows(text) if len(stretches) > _INDEX_FROM else None
+    # Longest first, so a whole passage goes before its own lines split it.
+    for stretch in sorted(stretches, key=len, reverse=True):
+        if len(stretch) > len(text):
+            continue
+        for encoded in _escaped(stretch):
+            if (windows is None or encoded[:_MIN_OWN_STRETCH] in windows) and (
+                encoded in text
+            ):
+                text = text.replace(encoded, "\n")
+    return text
+
+
+def _windows(text: str) -> frozenset[str]:
+    width = _MIN_OWN_STRETCH
+    return frozenset(text[i : i + width] for i in range(len(text) - width + 1))
+
+
+def _escaped(stretch: str) -> dict[str, None]:
+    """``stretch`` as it is and escaped once or twice, each form once."""
+    once = dict.fromkeys(_encodings(stretch))
+    if len(once) == 1:
+        return once
+    return dict.fromkeys(twice for each in once for twice in _encodings(each))
+
+
+# A shorter stretch is a word or a path: too common to say who wrote it.
+_MIN_OWN_STRETCH = 20
+# The newest of the chat's own words, as far back as this many characters.
+_MAX_OWN_CHARS = 400_000
+# Past this many stretches, indexing the read once costs less than a scan each.
+_INDEX_FROM = 256
+
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for child in value.values():
+            yield from _strings(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _strings(child)
 
 
 def _source_kind(tool_name: str, args: dict[str, Any]) -> str:
