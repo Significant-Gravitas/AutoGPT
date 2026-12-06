@@ -7,6 +7,7 @@ person to `auth`, which is one part of what `connect` does.
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,37 @@ def test_status_does_not_offer_the_step_that_turns_it_on_where_it_is_done(
             assert f"  note: {note}\n" in out
     if platform == "linux":
         assert "loginctl enable-linger" in out
+
+
+def test_a_note_that_gives_the_step_goes_with_the_step_however_it_is_worded(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The rule goes by what a note gives, and not by its words. `install`
+    has no note that gives the command now, and may have one again: such a
+    note is left out where the step is done, and shown where it is not."""
+    world = World(home, "linux")
+    world.connected_before()
+    as_it_is = install.status_for
+
+    def with_a_note_that_gives_it(platform: str, home: Path | None = None) -> Any:
+        status = as_it_is(platform, home)
+        gives_it = f"To have it start at each login, run `{status.enable_command}`."
+        return dataclasses.replace(status, notes=(*status.notes, gives_it, "Another note."))
+
+    monkeypatch.setattr(install, "status_for", with_a_note_that_gives_it)
+
+    done = _status(world, monkeypatch, capsys)
+
+    assert "  note: Another note.\n" in done
+    assert "To have it start at each login" not in done and "  enable: " not in done
+
+    world.systemd.enabled = False
+    not_done = _status(world, monkeypatch, capsys)
+
+    assert (
+        f"  note: To have it start at each login, run `{install.SYSTEMD_ACTIVATE}`.\n" in not_done
+    )
+    assert f"  enable: {install.SYSTEMD_ACTIVATE}\n" in not_done
 
 
 @pytest.mark.parametrize("left", ["not turned on", "stopped", "cannot be asked"])
