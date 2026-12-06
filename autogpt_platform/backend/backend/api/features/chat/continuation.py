@@ -26,7 +26,7 @@ from backend.copilot.config import CopilotLLMModel
 from backend.copilot.continuation import KEEP_GOING_NOTE
 from backend.copilot.executor.utils import schedule_chat_turn
 from backend.copilot.limit_tracking import track_turn_cap
-from backend.copilot.model import ChatSessionInfo
+from backend.copilot.model import ChatSessionInfo, resolve_session_tenancy
 from backend.copilot.pending_message_helpers import (
     StreamRegistryUnavailable,
     is_turn_in_flight,
@@ -79,6 +79,9 @@ async def continue_session(
     await enforce_model_entitlement(model, session, user_id)
     await _admit(session, user_id)
     await _refuse_if_busy(session_id)
+    turn_org_id, turn_team_id = await resolve_session_tenancy(
+        session, ctx.org_id, ctx.team_id
+    )
     try:
         # Every note is the same text, so the trailing-text dedupe would refuse
         # a Keep going after a continuation that wrote only assistant rows, or
@@ -93,8 +96,8 @@ async def continue_session(
             expert_id=session.expert_id,
             session_origin=session.metadata.origin,
             session_source_platform=session.metadata.source_platform,
-            organization_id=session.organization_id or ctx.org_id,
-            team_id=session.team_id if session.organization_id else ctx.team_id,
+            organization_id=turn_org_id,
+            team_id=turn_team_id,
             model=model,
             llm_auth_provider=session.metadata.llm_auth_provider,
             llm_credential_id=session.metadata.llm_credential_id,

@@ -95,6 +95,7 @@ from backend.copilot.model import (
     get_or_create_expert_kickoff_session,
     get_user_session_groups,
     get_user_sessions,
+    resolve_session_tenancy,
     update_session_autopilot_mode,
     update_session_llm_route,
     update_session_pinned,
@@ -2591,12 +2592,11 @@ async def stream_chat_post(
         # The kickoff owns a server-derived id and its own replay handling.
         client_message_id = None if request.expert_kickoff else message_id
 
-        # Session-anchored tenancy: the ChatSession row is the authoritative
-        # org/team for every turn in it — a user whose active header org
-        # differs still charges/attributes turns to the session's org.
-        # Untagged legacy sessions fall back to the request context.
-        turn_org_id = session.organization_id or ctx.org_id
-        turn_team_id = session.team_id if session.organization_id else ctx.team_id
+        # Session-anchored: the row decides the turn's org, not the caller's
+        # active one, while its owner still belongs to it.
+        turn_org_id, turn_team_id = await resolve_session_tenancy(
+            session, ctx.org_id, ctx.team_id
+        )
 
         try:
             if request.is_user_message and await pending_message_was_received(
