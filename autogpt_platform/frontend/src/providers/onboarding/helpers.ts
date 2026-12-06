@@ -70,6 +70,10 @@ const ONBOARDING_EXEMPT_PREFIXES = [
   "/link/",
   // Signing out from the wizard must not bounce the user back into it.
   "/logout",
+  // An app's approval page, opened by the app with its OAuth request. The app
+  // waits on the answer (a program on a computer, for five minutes), and the
+  // wizard never returns here.
+  "/auth/authorize",
 ];
 
 export function getOnboardingRoute(pathname: string) {
