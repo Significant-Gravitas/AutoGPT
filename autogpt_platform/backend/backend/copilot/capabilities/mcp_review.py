@@ -3,7 +3,8 @@
 With the auto-mode gate off, MCP tool annotations are untrusted and mostly
 absent, so a call without a shared catalog endpoint pauses for review when
 the tool looks like a write; shared catalog endpoints run without a pause
-unless their effect map marks the tool irreversible.
+unless their effect map marks the tool irreversible (or leaves it out and it
+looks like a write).
 With the gate on, none of this runs: the server's effect map decides, or the
 tool asks on first use (``gate/subject.py``).
 
@@ -23,7 +24,10 @@ from backend.copilot.constants import (
     COPILOT_SYNTHETIC_ID_PREFIX,
 )
 from backend.data.db_accessors import review_db
-from backend.integrations.mcp_catalog import mcp_tool_effect
+from backend.integrations.mcp_catalog import (
+    get_mcp_catalog_entry_for_url,
+    get_mcp_effect_maps,
+)
 from backend.util.json import same_json
 
 COPILOT_MCP_NODE_PREFIX = f"{COPILOT_SYNTHETIC_ID_PREFIX}mcp-"
@@ -61,10 +65,16 @@ def needs_review(
     if not catalog_server:
         return looks_like_write(tool_name)
     # Catalog servers skip the verb heuristic, but a tool their effect map
-    # marks irreversible (payments, approvals, deletes) still asks first.
-    if not server_url:
+    # marks irreversible (payments, approvals, deletes) still asks first. On a
+    # server with a map, a tool the map does not name is judged by its name.
+    entry = get_mcp_catalog_entry_for_url(server_url) if server_url else None
+    effects = get_mcp_effect_maps().get(entry.name) if entry else None
+    if effects is None:
         return False
-    return mcp_tool_effect(server_url, tool_name) == "irreversible"
+    effect = effects.effect_of(tool_name)
+    if effect is None:
+        return looks_like_write(tool_name)
+    return effect == "irreversible"
 
 
 def is_mcp_review_id(review_id: str) -> bool:
