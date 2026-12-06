@@ -1102,17 +1102,20 @@ async def list_webhook_payloads(
         headers={"Authorization": credentials.auth_header()},
     )
     try:
-        logger.info(f"Response: {response.json()}")
-        return ListWebhookPayloadsResponse(
-            payloads=response.json().get("payloads", []),
-            cursor=response.json().get("cursor"),
-            might_have_more=response.json().get("might_have_more") == "True",
-            payloadFormat=response.json().get("payloadFormat", "v0"),
+        data = response.json()
+        result = ListWebhookPayloadsResponse(
+            payloads=data.get("payloads", []),
+            cursor=data.get("cursor"),
+            might_have_more=data.get("might_have_more") == "True",
+            payloadFormat=data.get("payloadFormat", "v0"),
         )
-    except Exception as e:
-        raise ValueError(
-            f"Failed to validate webhook payloads response: {e}\nResponse: {response.json()}"
-        )
+    except Exception:
+        raise ValueError("Invalid Airtable webhook payload response") from None
+
+    logger.debug(
+        "Retrieved Airtable webhook payloads (payload_count=%d)", len(result.payloads)
+    )
+    return result
 
 
 class OAuthAuthorizeRequest(BaseModel):
