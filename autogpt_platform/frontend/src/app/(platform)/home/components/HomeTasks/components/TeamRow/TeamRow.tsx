@@ -42,7 +42,7 @@ export function TeamRow({ team, onOpenMember }: Props) {
           {getTeamSummary(team)}
         </Text>
       </div>
-      <div className="relative -mx-2 mt-1">
+      <div className="group/team relative -mx-2 mt-1">
         <ul
           ref={listRef}
           className="flex snap-x gap-0.5 overflow-x-auto pb-1 @min-[580px]:flex-wrap @min-[580px]:overflow-visible"
@@ -80,11 +80,14 @@ export function TeamRow({ team, onOpenMember }: Props) {
             </li>
           ) : null}
         </ul>
+        {/* The fade says there is more to swipe to. While a cell has
+            keyboard focus it goes, so it never covers the cell's ring: the
+            row snaps to whole cells, so a focused cell can end under it. */}
         {hasMore ? (
           <div
             aria-hidden
             data-testid="team-more"
-            className="pointer-events-none absolute inset-y-0 right-0 w-14 bg-gradient-to-l from-canvas to-transparent @min-[580px]:hidden"
+            className="pointer-events-none absolute inset-y-0 right-0 w-14 bg-gradient-to-l from-canvas to-transparent group-has-[:focus-visible]/team:hidden @min-[580px]:hidden"
           />
         ) : null}
       </div>
