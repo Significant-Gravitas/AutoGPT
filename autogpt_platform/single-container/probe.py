@@ -63,16 +63,20 @@ def probe_tcp(host: str, port: int, timeout: float) -> None:
         pass
 
 
-def probe_http(url: str, timeout: float) -> None:
+def probe_http(
+    url: str, timeout: float, opener: urllib.request.OpenerDirector | None = None
+) -> None:
     request = urllib.request.Request(url, headers={"User-Agent": "autogpt-healthcheck"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    open_request = opener.open if opener is not None else urllib.request.urlopen
+    with open_request(request, timeout=timeout) as response:
         if not 200 <= response.status < 300:
             raise RuntimeError(f"HTTP {response.status} from {url}")
 
 
 def probe_http_many(urls: list[str], timeout: float) -> None:
+    opener = urllib.request.build_opener()
     with ThreadPoolExecutor(max_workers=len(urls)) as executor:
-        futures = [executor.submit(probe_http, url, timeout) for url in urls]
+        futures = [executor.submit(probe_http, url, timeout, opener) for url in urls]
         for future in futures:
             future.result()
 

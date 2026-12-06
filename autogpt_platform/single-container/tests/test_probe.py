@@ -3,8 +3,11 @@ from __future__ import annotations
 import importlib.util
 import io
 import sys
+import threading
 import types
 import unittest
+import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -107,10 +110,14 @@ class ServiceProbeTest(unittest.TestCase):
 
     def test_http_many_checks_every_url(self) -> None:
         urls = ["http://127.0.0.1/one", "http://127.0.0.1/two"]
-        with mock.patch.object(probe, "probe_http") as probe_http:
+        with (
+            mock.patch.object(probe, "probe_http") as probe_http,
+            mock.patch.object(probe.urllib.request, "build_opener") as build_opener,
+        ):
             probe.probe_http_many(urls, 1)
         probe_http.assert_has_calls(
-            [mock.call(urls[0], 1), mock.call(urls[1], 1)], any_order=True
+            [mock.call(url, 1, build_opener.return_value) for url in urls],
+            any_order=True,
         )
 
     def test_amqp_connects_with_runtime_credentials(self) -> None:
@@ -169,6 +176,52 @@ class ServiceProbeTest(unittest.TestCase):
             probe.socket, "create_connection", return_value=connection
         ):
             probe.probe_redis("127.0.0.1", 17000, 1, "", True)
+
+
+class HttpBatchTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.requests: list[tuple[str, str | None]] = []
+        requests = self.requests
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                requests.append((self.path, self.headers.get("User-Agent")))
+                if self.path == "/redirect":
+                    self.send_response(302)
+                    self.send_header("Location", "/healthy")
+                else:
+                    self.send_response(503 if self.path == "/unhealthy" else 200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *_args: object) -> None:
+                pass
+
+        class Server(ThreadingHTTPServer):
+            request_queue_size = 32
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.addCleanup(self.server.server_close)
+        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(self.server.shutdown)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+
+    def test_parallel_checks_follow_redirects_and_reach_every_service(self) -> None:
+        paths = [f"/service/{index}" for index in range(12)] + ["/redirect"]
+        probe.probe_http_many([self.url + path for path in paths], 5)
+        self.assertCountEqual(
+            self.requests,
+            [(path, "autogpt-healthcheck") for path in [*paths, "/healthy"]],
+        )
+
+    def test_one_unhealthy_service_fails_the_batch(self) -> None:
+        paths = ["/one", "/unhealthy", "/two"]
+        with self.assertRaises(urllib.error.HTTPError) as raised:
+            probe.probe_http_many([self.url + path for path in paths], 5)
+        self.assertEqual(raised.exception.code, 503)
+        self.assertCountEqual([path for path, _ in self.requests], paths)
 
 
 if __name__ == "__main__":
