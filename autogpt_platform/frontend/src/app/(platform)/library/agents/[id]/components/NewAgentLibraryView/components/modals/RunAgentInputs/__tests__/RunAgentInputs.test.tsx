@@ -83,3 +83,30 @@ describe("RunAgentInputs integer input", () => {
     );
   });
 });
+
+const dateSchema = {
+  title: "Date",
+  type: "string",
+  format: "date",
+  default: "2026-03-15",
+} as BlockIOSubSchema;
+
+describe("RunAgentInputs date input", () => {
+  it("sends an emptied date field as empty text so forms do not snap back to a default", () => {
+    const onChange = vi.fn();
+    render(
+      <RunAgentInputs
+        schema={dateSchema}
+        value="2026-03-15"
+        onChange={onChange}
+        data-testid="date-field"
+      />,
+    );
+
+    fireEvent.change(screen.getByTestId("date-field"), {
+      target: { value: "" },
+    });
+
+    expect(onChange).toHaveBeenLastCalledWith("");
+  });
+});

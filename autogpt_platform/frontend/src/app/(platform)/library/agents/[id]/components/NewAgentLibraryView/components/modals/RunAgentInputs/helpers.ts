@@ -79,12 +79,13 @@ export function withCalendarDates(
 
 /**
  * A form's values as they are sent: each Date input's as the day it shows
- * (`withCalendarDates`) and each number field's text read as its number
- * (`withNumbersRead`). Every path that sends a form's values reads them
- * through this, so none sends a number field's raw text.
+ * (`withCalendarDates`), each emptied Date resolved to its default / null /
+ * omitted, and each number field's text read as the number it stands for.
+ * Every path that sends a form's values reads them through this, so none
+ * sends a number field's raw text or an empty string for a cleared Date.
  *
  * `mergedOver` is what the sent values are merged over, as a template's stored
- * inputs are when a task starts from it: a number left empty that it holds is
+ * inputs are when a task starts from it: a field left empty that it holds is
  * sent as null, since one left out would come back.
  */
 export function readFormValues(
@@ -92,21 +93,17 @@ export function readFormValues(
   values: Record<string, unknown>,
   mergedOver: Record<string, unknown> = {},
 ): Record<string, unknown> {
-  return withNumbersRead(schema, withCalendarDates(schema, values), mergedOver);
+  return withFieldsRead(schema, withCalendarDates(schema, values), mergedOver);
 }
 
 /**
- * A number field keeps its text as typed, so an emptied one stays empty and a
- * lone minus stays a minus; only here is the text read as the number it stands
- * for (`parseNumberInput`, which keeps the exact digits of an integer a
- * JavaScript number can't hold). One left empty sends its default. Without a
- * default it sends null where its schema takes null, or where `mergedOver`
- * holds it, and is left out otherwise: the backend checks each value against
- * its block's schema and refuses a null that schema doesn't take. The form
- * refuses a required number left empty first (`emptyRequiredNumbers`). Other
- * values, a number a template stores among them, are sent as they are.
+ * Resolves edited number and emptied date field strings to send-time values
+ * (`parseNumberInput` for numbers, calendar day default / null / omitted when
+ * empty). Required empty checks run beforehand (`emptyRequiredNumbers` /
+ * `emptyRequiredInputs`). Other values, including pre-seeded numbers, digit
+ * strings, and nulls, are sent as they are.
  */
-function withNumbersRead(
+function withFieldsRead(
   schema: ObjectSchema | null | undefined,
   values: Record<string, unknown>,
   mergedOver: Record<string, unknown>,
@@ -114,18 +111,41 @@ function withNumbersRead(
   const fields = schema?.properties ?? {};
   return Object.fromEntries(
     Object.entries(values).flatMap(([key, value]): [string, unknown][] => {
-      if (typeof value !== "string" || !isFieldOf(DataType.NUMBER, fields, key))
-        return [[key, value]];
-      const number = parseNumberInput(value);
-      if (number !== undefined) return [[key, number]];
-      const fallback = defaultOf(fields[key]);
-      if (fallback !== undefined && fallback !== null) return [[key, fallback]];
-      if (takesNull(fields[key]) || Object.hasOwn(mergedOver, key)) {
-        return [[key, null]];
+      if (typeof value !== "string") return [[key, value]];
+      if (isFieldOf(DataType.NUMBER, fields, key)) {
+        const number = parseNumberInput(value);
+        return number !== undefined
+          ? [[key, number]]
+          : emptyFieldEntries(key, fields[key], mergedOver);
       }
-      return [];
+      if (isFieldOf(DataType.DATE, fields, key) && value === "") {
+        return emptyFieldEntries(
+          key,
+          fields[key],
+          mergedOver,
+          (fallback) => toCalendarDate(fallback) || undefined,
+        );
+      }
+      return [[key, value]];
     }),
   );
+}
+
+function emptyFieldEntries(
+  key: string,
+  fieldSchema: BlockIOSubSchema,
+  mergedOver: Record<string, unknown>,
+  resolveDefault: (fallback: unknown) => unknown = (fallback) => fallback,
+): [string, unknown][] {
+  const fallback = defaultOf(fieldSchema);
+  if (fallback !== undefined && fallback !== null) {
+    const resolved = resolveDefault(fallback);
+    if (resolved !== undefined) return [[key, resolved]];
+  }
+  if (takesNull(fieldSchema) || Object.hasOwn(mergedOver, key)) {
+    return [[key, null]];
+  }
+  return [];
 }
 
 /** A number field's placeholder: the default it sends once emptied, if it has
@@ -162,6 +182,26 @@ export function emptyRequiredNumbers(
   schema: ObjectSchema | null | undefined,
   values: Record<string, unknown>,
 ): string[] {
+  return emptyRequiredOf(schema, values, new Set([DataType.NUMBER]));
+}
+
+/** The required number or date fields whose text reads as no value. */
+export function emptyRequiredInputs(
+  schema: ObjectSchema | null | undefined,
+  values: Record<string, unknown>,
+): string[] {
+  return emptyRequiredOf(
+    schema,
+    values,
+    new Set([DataType.NUMBER, DataType.DATE]),
+  );
+}
+
+function emptyRequiredOf(
+  schema: ObjectSchema | null | undefined,
+  values: Record<string, unknown>,
+  types: Set<DataType>,
+): string[] {
   const fields = schema?.properties ?? {};
   const required: unknown[] = Array.isArray(schema?.required)
     ? schema.required
@@ -169,11 +209,14 @@ export function emptyRequiredNumbers(
   return required.filter((key): key is string => {
     if (typeof key !== "string") return false;
     const value = values[key];
-    return (
-      typeof value === "string" &&
-      isFieldOf(DataType.NUMBER, fields, key) &&
-      parseNumberInput(value) === undefined
-    );
+    if (typeof value !== "string") return false;
+    if (types.has(DataType.NUMBER) && isFieldOf(DataType.NUMBER, fields, key)) {
+      return parseNumberInput(value) === undefined;
+    }
+    if (types.has(DataType.DATE) && isFieldOf(DataType.DATE, fields, key)) {
+      return toCalendarDate(value) === "";
+    }
+    return false;
   });
 }
 
