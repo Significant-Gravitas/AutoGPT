@@ -21,7 +21,7 @@ import struct
 import sys
 import time
 from collections import defaultdict
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import pydantic
 import sentry_sdk
@@ -56,6 +56,7 @@ REQUEST, OUTPUTS, FAILED = b"R", b"O", b"E"
 RUN_ORDER = struct.Struct("!d")
 
 _OUTPUTS = pydantic.TypeAdapter(CompletedBlockOutput)
+_OUTPUT = pydantic.TypeAdapter(Any)
 
 # Each live run: when the run parent next signals it, and with which signal.
 _Runs = dict[int, tuple[float, signal.Signals]]
@@ -205,12 +206,7 @@ async def _answer(request: bytes, out_of_memory: bytes) -> bytes:
             # The error's traceback still holds what the block allocated.
             return out_of_memory
     if len(body) > DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE:
-        limit = DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE // 2**20
-        return _failure(
-            f"The block's output is larger than {limit} MB, "
-            "the most a block run on its own can return.",
-            value_error=True,
-        )
+        return _failure(str(_OutputTooLargeError()), value_error=True)
     return FRAME_HEADER.pack(OUTPUTS, len(body)) + body
 
 
@@ -245,9 +241,23 @@ def encode_outputs(outputs: CompletedBlockOutput) -> bytes:
 
 async def _collect(outputs: BlockOutput) -> CompletedBlockOutput:
     collected: CompletedBlockOutput = defaultdict(list)
+    size = 0
     async for name, data in outputs:
+        # Counted as they arrive, so a block is stopped once it passes the limit.
+        size += len(_OUTPUT.dump_json(data, by_alias=True))
+        if size > DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE:
+            raise _OutputTooLargeError()
         collected[name].append(data)
     return collected
+
+
+class _OutputTooLargeError(ValueError):
+    def __init__(self) -> None:
+        limit = DIRECT_BLOCK_EXECUTION_MAX_OUTPUT_SIZE // 2**20
+        super().__init__(
+            f"The block's output is larger than {limit} MB, "
+            "the most a block run on its own can return."
+        )
 
 
 def _limit_memory() -> None:
