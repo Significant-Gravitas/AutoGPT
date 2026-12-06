@@ -83,8 +83,8 @@ export function useSelectedTemplateView({
     setCredentials(preset.credentials || {});
   }
 
-  const applySaved = useSeedPresetForm({
-    presetID: templateId,
+  const { applySaved, seededPreset } = useSeedPresetForm({
+    presetId: templateId,
     preset: query.data,
     seed: seedForm,
   });
@@ -171,21 +171,24 @@ export function useSelectedTemplateView({
     const storedInputs = readInputs();
     if (!storedInputs) return;
 
+    // Compared with what the form was filled from, so a field changed
+    // elsewhere since is not sent back with its old value.
+    const base = seededPreset() ?? query.data;
+
     const updateData: LibraryAgentPresetUpdatable = {};
-    if (name !== (query.data.name || "")) {
+    if (name !== (base.name || "")) {
       updateData.name = name;
     }
 
-    if (description !== (query.data.description || "")) {
+    if (description !== (base.description || "")) {
       updateData.description = description;
     }
 
     const inputsChanged =
-      JSON.stringify(storedInputs) !== JSON.stringify(query.data.inputs || {});
+      JSON.stringify(storedInputs) !== JSON.stringify(base.inputs || {});
 
     const credentialsChanged =
-      JSON.stringify(credentials) !==
-      JSON.stringify(query.data.credentials || {});
+      JSON.stringify(credentials) !== JSON.stringify(base.credentials || {});
 
     if (inputsChanged || credentialsChanged) {
       updateData.inputs = storedInputs;
