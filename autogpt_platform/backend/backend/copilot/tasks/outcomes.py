@@ -10,6 +10,7 @@ one, else the plain one, so Otto's task email tells every finish.
 
 from prisma.enums import ExpertTaskStatus
 
+from backend.copilot.tasks.approvals import past_verb
 from backend.copilot.tasks.facts import HeldAnswer, RowFacts
 from backend.copilot.tasks.words import fallback_result
 from backend.data.expert_task_models import ExpertTaskResult
@@ -29,6 +30,8 @@ def result_after(
         result.to_check = 0
     for answer in rows.held:
         state = link_state(answer)
+        if state in ("approved", "failed", "rejected", "unknown"):
+            result.verb = _verb_with(result, past_verb(answer.tool_name))
         if state == "approved":
             result.sent += 1
         elif state == "failed":
@@ -53,6 +56,15 @@ def finished_result(
         return result
     plain = result or ExpertTaskResult()
     return plain.model_copy(update={"summary": fallback_result(result)})
+
+
+def _verb_with(result: ExpertTaskResult, verb: str) -> str:
+    """The verb the counts read in once one more answer that did *verb* is
+    counted: its own for the first, "done" once two differ."""
+    counted = result.sent + result.not_sent + result.failed + result.unconfirmed
+    if not counted or result.verb == verb:
+        return verb
+    return "done"
 
 
 def link_state(answer: HeldAnswer) -> str:

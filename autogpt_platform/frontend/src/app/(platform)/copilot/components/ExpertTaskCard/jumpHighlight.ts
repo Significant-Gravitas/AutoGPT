@@ -12,10 +12,15 @@ export interface ActiveHighlight {
 
 // An outline, not a ring: the card's own soft shadow is a box-shadow, which
 // a ring would have to win over. The outline keeps its width while fading,
-// so only its colour moves.
+// so only its colour moves. The card takes focus on arrival, and its
+// focus-visible style draws a transparent outline, so the mark names its
+// colour under focus-visible too.
 const MARK_CLASSES = ["outline-solid", "outline-2", "outline-offset-2"];
-const ON_CLASSES = ["outline-brand/40"];
-const OFF_CLASSES = ["outline-transparent"];
+const ON_CLASSES = ["outline-brand/40", "focus-visible:outline-brand/40"];
+const OFF_CLASSES = [
+  "outline-transparent",
+  "focus-visible:outline-transparent",
+];
 const FADE_CLASSES = ["transition-colors", "duration-slow", "ease-out"];
 
 export function markTargets(targets: Element[], reduceMotion: boolean) {

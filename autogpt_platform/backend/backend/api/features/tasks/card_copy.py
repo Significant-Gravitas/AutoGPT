@@ -4,9 +4,10 @@
 from pydantic import BaseModel
 
 from backend.api.features.graph_executions.review.model import PendingHumanReviewModel
+from backend.copilot.gate.headline import group_ask
 from backend.copilot.tasks.approvals import result_line
 from backend.copilot.tasks.level1 import PAUSED, QUESTION
-from backend.copilot.tasks.words import fallback_result
+from backend.copilot.tasks.words import fallback_result, lower_first
 from backend.copilot.turn_pause import PauseReason, TurnPause
 from backend.data.expert_task_models import ExpertTask
 from backend.data.expert_task_reads import AskingText
@@ -93,9 +94,18 @@ def review_headline(review: PendingHumanReviewModel) -> CardHeadline:
 
 
 def approvals_ask(ask: str, parts: list[ApprovalPart]) -> str:
+    """One approval asks its own headline. Several name what they are ("OK
+    to create these 10 library folders?") when the gate's table says how;
+    else they ask for the one thing they share, or the ask itself, counted
+    ("OK to run “Gmail Send”, all 3?")."""
     if len(parts) == 1:
         return f"OK to {lower_first(parts[0].headline or ask)}?"
-    return f"OK to {lower_first(ask)}, all {len(parts)}?"
+    group = group_ask(ask, len(parts))
+    if group:
+        return f"OK to {group}?"
+    headlines = {part.headline for part in parts}
+    shared = headlines.pop() if len(headlines) == 1 else None
+    return f"OK to {lower_first(shared or ask)}, all {len(parts)}?"
 
 
 def result_ask(view: TaskView) -> str:
@@ -131,15 +141,6 @@ def idea_ask(title: str) -> str:
     if first.isalpha() and first[1:].islower() and first.lower() not in _NOT_VERBS:
         return f"Want me to {lower_first(text)}?"
     return f"Want me to start “{text}”?"
-
-
-def lower_first(text: str) -> str:
-    """*text* with its first letter lowercased, unless its first word is a name
-    or an acronym ("LinkedIn", "AI")."""
-    first = text.split(" ", 1)[0]
-    if len(first) > 1 and not first[1:].islower():
-        return text
-    return text[:1].lower() + text[1:]
 
 
 def without_held_bytes(review: PendingHumanReviewModel) -> PendingHumanReviewModel:

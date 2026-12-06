@@ -41,11 +41,10 @@ export function useTaskAskSlot(view: TaskView) {
     if (turnFollows) chat?.onBackendTurn?.();
   }
 
-  const waiting = (view.approvals ?? []).find((approval) => approval.waiting);
+  const waiting = (view.approvals ?? []).filter((approval) => approval.waiting);
   return {
     name: view.expert?.name || AUTOPILOT_NAME,
-    // The keeper's words for what it waits on, else the first card's.
-    askLine: view.waiting_on || waiting?.headline || null,
+    askLine: askLine(view, waiting),
     items: reviews.map(toApprovalItem),
     reviews,
     answered: (answered ?? []).filter((review) => isOnTaskCard(own, review)),
@@ -63,4 +62,20 @@ export function useTaskAskSlot(view: TaskView) {
     onAnswered: handleAnswered,
     onContinued: () => chat?.onBackendTurn?.(),
   };
+}
+
+/** One approval asks its own question, as Home asks it ("OK to create
+ *  library folder “Client notes”?"); several keep the keeper's count. */
+function askLine(view: TaskView, waiting: { headline?: string }[]) {
+  const [only] = waiting;
+  if (waiting.length === 1 && only.headline) {
+    const headline = only.headline;
+    const second = headline.split(" ", 1)[0].slice(1);
+    const lowered =
+      second && second !== second.toLowerCase()
+        ? headline
+        : `${headline.charAt(0).toLowerCase()}${headline.slice(1)}`;
+    return `OK to ${lowered}?`;
+  }
+  return view.waiting_on || waiting[0]?.headline || null;
 }

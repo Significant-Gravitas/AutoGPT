@@ -26,7 +26,7 @@ export function NextStepOffer({
         </Text>
         <div className="flex flex-wrap gap-2">
           <Button
-            className="min-w-0 flex-1 basis-32"
+            className="flex-auto"
             loading={busyKey === "accept"}
             disabled={busyKey === "decline"}
             onClick={() => onAnswer(true)}
@@ -35,7 +35,7 @@ export function NextStepOffer({
           </Button>
           <Button
             variant="secondary"
-            className="min-w-0 flex-1 basis-32"
+            className="flex-auto"
             loading={busyKey === "decline"}
             disabled={busyKey === "accept"}
             onClick={() => onAnswer(false)}

@@ -1,7 +1,7 @@
 import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { ease } from "@/components/styles/motion";
-import { AlertCircleIcon } from "@hugeicons/core-free-icons";
+import { AlertCircleIcon, CircleIcon } from "@hugeicons/core-free-icons";
 import { AnimatePresence, motion } from "framer-motion";
 import { ICON_ENTER, ICON_EXIT } from "../../../TaskProgressBar/animations";
 import { StatusIcon } from "../../../TaskProgressBar/components/StatusIcon/StatusIcon";
@@ -9,6 +9,8 @@ import type { ExpertTaskStep } from "../../helpers";
 
 interface Props {
   step: ExpertTaskStep;
+  /** No turn runs: a step in progress waits, so it does not spin. */
+  still?: boolean;
   reduceMotion: boolean;
 }
 
@@ -25,16 +27,25 @@ const PROGRESS_STATUS = {
   todo: "pending",
 } as const;
 
-function StepIcon({ state }: { state: ExpertTaskStep["state"] }) {
+function StepIcon({
+  state,
+  still,
+}: {
+  state: ExpertTaskStep["state"];
+  still: boolean;
+}) {
   if (state === "failed") {
     return <Icon icon={AlertCircleIcon} size={14} tone="error" />;
+  }
+  if (state === "doing" && still) {
+    return <Icon icon={CircleIcon} size={14} tone="brand" />;
   }
   return <StatusIcon status={PROGRESS_STATUS[state]} />;
 }
 
 /** One to-do. A tick swaps its icon through a short blur; with reduced
  *  motion it just changes. */
-export function StepRow({ step, reduceMotion }: Props) {
+export function StepRow({ step, still = false, reduceMotion }: Props) {
   return (
     <li
       data-state={step.state}
@@ -62,7 +73,7 @@ export function StepRow({ step, reduceMotion }: Props) {
               ease: ease.out,
             }}
           >
-            <StepIcon state={step.state} />
+            <StepIcon state={step.state} still={still} />
           </motion.span>
         </AnimatePresence>
       </span>
@@ -72,7 +83,7 @@ export function StepRow({ step, reduceMotion }: Props) {
         weight={step.state === "doing" ? "medium" : "normal"}
         tone={
           step.state === "todo"
-            ? "muted"
+            ? "secondary"
             : step.state === "doing"
               ? "primary"
               : "body"

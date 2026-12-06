@@ -40,7 +40,11 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Working: Story = {
-  args: { status: "working", currentLine: "Reading the 8 requests" },
+  args: {
+    status: "working",
+    currentLine: "Reading the 8 requests",
+    isLive: true,
+  },
 };
 
 export const NeedsYou: Story = {

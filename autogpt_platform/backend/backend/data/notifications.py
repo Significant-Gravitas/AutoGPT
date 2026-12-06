@@ -281,6 +281,9 @@ class TaskUpdateItem(BaseModel):
     summary: str | None = None
     files: list[str] = Field(default_factory=list)
     more_files: int = 0
+    next_step: str | None = Field(
+        default=None, description="The next step the Expert offers, by its title."
+    )
     url: str = Field(description="The task's chat, opened at the task's card.")
 
 

@@ -1,8 +1,8 @@
 """The words on a task when no model writes them.
 
-A task needs a title the moment it starts: the first to-do item, else what
-the customer asked, trimmed. An open task keeps it; only a task closed on its
-first turn may be named by the small-model level. What a task waits on is
+A task needs a title the moment it starts: what the customer asked, else
+the first to-do item, trimmed. The small-model level may name it better on
+its first turn. What a task waits on is
 one line per kind of ask (the approvals counted, a question, a sign-in, a
 pause). The standing line is the step in progress (or what the task waits
 on), and the result line "Finished" and the files it saved. These read the
@@ -84,9 +84,11 @@ def count_in(line: str | None, write: Callable[[int], str]) -> int | None:
 
 
 def fallback_title(steps: Sequence[ExpertTaskStep], ask: str) -> str:
-    """The first step's name, else the ask, trimmed to a title."""
-    for source in [*(step.name for step in steps), ask]:
-        title = trim_words(source, TITLE_MAX_CHARS)
+    """What the person asked, else the first step's name, trimmed to a
+    title."""
+    for source in [ask, *(step.name for step in steps)]:
+        # A title has no full stop of its own, as level 3 writes them.
+        title = trim_words(source, TITLE_MAX_CHARS).rstrip(".").rstrip()
         if title:
             return title
     return UNTITLED
@@ -100,7 +102,15 @@ def fallback_standing(
     """What the task waits on when it needs the person, else the step in
     progress (the first one not done); None with neither."""
     if status == ExpertTaskStatus.NEEDS_YOU and waiting_on:
-        return trim_words(f"Waiting on you: {waiting_on}", STANDING_MAX_CHARS)
+        # "Your answer" and "You to connect an account" read on from "Waiting
+        # on"; any other words follow "Waiting on you:".
+        first = waiting_on.split(" ", 1)[0]
+        line = (
+            f"Waiting on {waiting_on[:1].lower()}{waiting_on[1:]}"
+            if first in ("You", "Your")
+            else f"Waiting on you: {waiting_on}"
+        )
+        return trim_words(line, STANDING_MAX_CHARS)
     current = next((s for s in steps if s.state == "doing"), None) or next(
         (s for s in steps if s.state != "done"), None
     )
@@ -165,6 +175,15 @@ def trim_words(text: str, limit: int) -> str:
     if space > limit // 2:
         cut = cut[:space].rstrip()
     return f"{cut.rstrip(',.;:')}…"
+
+
+def lower_first(text: str) -> str:
+    """*text* for the middle of a sentence: its first letter lowercased,
+    unless its first word is a name or an acronym ("LinkedIn", "AI")."""
+    first = text.split(" ", 1)[0]
+    if len(first) > 1 and not first[1:].islower():
+        return text
+    return text[:1].lower() + text[1:]
 
 
 def _off_rules(line: str) -> bool:

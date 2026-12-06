@@ -9,6 +9,11 @@ export function plural(count: number, one: string, many: string) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/** "Maximiliana" for "Maximiliana Alexandrova-Featherstonehaugh". */
+export function firstName(name: string) {
+  return name.trim().split(/\s+/)[0] || name;
+}
+
 export function expertKey(expert: HomeTaskExpertView) {
   return expert.id ?? "otto";
 }
@@ -62,12 +67,6 @@ export function getHeading(
       line: `Nothing needs you. ${ready} ready when you want ${them}.`,
     };
   }
-  if (view.idea) {
-    return {
-      title: "You're clear",
-      line: "Nothing needs you and nothing is new. One idea while it's quiet.",
-    };
-  }
   const working = view.team.filter((member) => member.state === "working");
   if (working.length > 0) {
     const names = listNames(working.map((member) => member.expert.name));
@@ -75,6 +74,12 @@ export function getHeading(
     return {
       title: "You're clear",
       line: `${names} ${verb} working. You'll get a message when something needs you.`,
+    };
+  }
+  if (view.idea) {
+    return {
+      title: "You're clear",
+      line: "Nothing needs you and nothing is new. One idea while it's quiet.",
     };
   }
   if (view.scheduled.length > 0) {

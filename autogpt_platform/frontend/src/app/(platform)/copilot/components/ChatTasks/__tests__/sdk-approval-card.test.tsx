@@ -97,7 +97,8 @@ test("an approval the SDK engine parked sits in its task's card, not in the chat
     name: "Follow up on 10 open quotes",
   });
   const ask = await within(card).findByRole("region", { name: CARD_QUEUE });
-  expect(within(card).getByText("Your OK on 1 action")).toBeDefined();
+  // One approval asks its own question, as Home asks it.
+  expect(within(card).getByText(/^OK to .+\?$/)).toBeDefined();
   expect(within(ask).getByText("Ship it")).toBeDefined();
   const queue = await waitFor(
     () =>

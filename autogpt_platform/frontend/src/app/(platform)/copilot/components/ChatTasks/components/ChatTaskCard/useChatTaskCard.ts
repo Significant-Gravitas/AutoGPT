@@ -7,6 +7,7 @@ import { canTrackAgain, cardFacts } from "../../cardFacts";
 import { cardStatus, personOf, teammatesFor } from "../../helpers";
 import { cancelInfo } from "../../cancelInfo";
 import { useTaskActions } from "../../useTaskActions";
+import { useTaskEmailOn } from "../../useTaskEmailOn";
 import { useTaskResultActions } from "../../useTaskResultActions";
 
 /** The card's props, from the task record and what is true right now: the
@@ -16,6 +17,7 @@ export function useChatTaskCard(view: TaskView) {
   const actions = useTaskActions();
   const results = useTaskResultActions();
   const openArtifact = useCopilotUIStore((state) => state.openArtifact);
+  const emailOn = useTaskEmailOn();
   // Said until the list is read again; the list has the last word.
   const [stoppedHere, setStoppedHere] = useState(false);
   const chatRunning = tasks?.chatRunning ?? false;
@@ -49,6 +51,9 @@ export function useChatTaskCard(view: TaskView) {
     ...cardFacts(view, status, live),
     person: personOf(view.expert, roster),
     status,
+    // Worked on only while a turn runs: this chat's, or one the server sees.
+    isLive: chatRunning || Boolean(view.chat_running),
+    emailOn,
     cancelReason: cancel.reason,
     movedTo: cancel.movedTo,
     teammates: teammatesFor(tasks?.team ?? [], view),

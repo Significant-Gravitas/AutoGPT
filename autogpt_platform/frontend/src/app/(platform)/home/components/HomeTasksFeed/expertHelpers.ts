@@ -19,7 +19,8 @@ export function toExpertView(
   return {
     id: expert.id,
     name: expert.name || "Your Expert",
-    role: getExpertRoleLabel(expert.role),
+    // The same title the sidebar, the chat and the team page show.
+    role: expert.job_title || getExpertRoleLabel(expert.role),
     avatarUrl: expert.avatar_url ?? null,
   };
 }

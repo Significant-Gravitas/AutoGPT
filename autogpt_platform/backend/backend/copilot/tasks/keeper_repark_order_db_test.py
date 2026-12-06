@@ -21,6 +21,8 @@ from backend.data.expert_task_fixtures import new_chat, new_task, task_draft, ta
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 ONE = "Your OK on 1 action"
+# The email names one waiting card by its headline, as Home asks it.
+ONE_TOLD = "Your OK to post an update “We launch on Monday”"
 # The task view of a card answered once and parked again: the call that ran
 # is answered, the call proposed again is the one waiting.
 ANSWERED_THEN_PARKED = [("call-1", "approved", False), ("call-2", "waiting", True)]
@@ -62,7 +64,7 @@ async def test_answered_and_parked_again_in_one_keeper_run(user_id):
 
     await turn_ends(user_id, chat_id, 1, rows)
 
-    assert await emailed(user_id) == [ONE]
+    assert await emailed(user_id) == [ONE_TOLD]
     assert await _card_and_view(user_id, chat_id) == (
         [["call-2"]],
         ANSWERED_THEN_PARKED,
@@ -83,7 +85,7 @@ async def test_the_keeper_keeps_the_first_turn_after_the_answer(user_id):
     await turn_ends(user_id, chat_id, 1, first)
     await turn_ends(user_id, chat_id, 2, second)
 
-    assert await emailed(user_id) == [ONE]
+    assert await emailed(user_id) == [ONE_TOLD]
     assert await _card_and_view(user_id, chat_id) == (
         [["call-2"]],
         ANSWERED_THEN_PARKED,

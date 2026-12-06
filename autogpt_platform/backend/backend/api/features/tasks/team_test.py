@@ -89,3 +89,33 @@ def test_a_task_working_only_because_its_chat_runs_with_no_steps_has_no_line():
     [max_row] = [row for row in feed.team if row.expert and row.expert.id == "max"]
 
     assert max_row.state == "working" and max_row.line is None
+
+
+def test_a_new_result_ranks_above_working_so_the_row_agrees_with_the_cards():
+    feed = compose(
+        [task_row("w", S.WORKING, standing="Found 9 of 15")],
+        finished=[task_row("d", S.DONE, finished_at=NOW)],
+    )
+    rows = {row.expert.id if row.expert else "otto": row for row in feed.team}
+
+    assert rows["max"].state == "new_result"
+    assert (rows["max"].new_results, rows["max"].working) == (1, 1)
+    assert feed.team[0].expert is not None and feed.team[0].expert.id == "max"
+
+
+def test_each_working_task_is_listed_newest_first_with_what_it_is_doing():
+    feed = compose(
+        [
+            task_row(
+                "old", S.WORKING, title="Weekly report", standing="Reading", age_hours=5
+            ),
+            task_row("new", S.WORKING, title="Find agencies", standing="Found 9"),
+            task_row("plan", S.SCHEDULED, title="Every Monday"),
+        ]
+    )
+    [max_row] = [row for row in feed.team if row.expert and row.expert.id == "max"]
+
+    assert [(t.id, t.title, t.line) for t in max_row.working_tasks] == [
+        ("new", "Find agencies", "Found 9"),
+        ("old", "Weekly report", "Reading"),
+    ]

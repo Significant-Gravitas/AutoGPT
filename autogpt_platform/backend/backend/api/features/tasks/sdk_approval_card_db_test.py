@@ -149,7 +149,7 @@ async def test_an_sdk_card_is_its_tasks_ask_everywhere(user_id, client_for):
     assert not [
         item for item in feed["attention"] if review.node_exec_id in json.dumps(item)
     ]
-    assert await emailed(user_id) == ["Your OK on 1 action"]
+    assert await emailed(user_id) == ["Your OK to post a message"]
     _matches_the_fixture(review.model_dump(mode="json"), view)
 
 

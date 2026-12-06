@@ -1,6 +1,6 @@
 import { screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { longWords } from "../__fixtures__/edges";
 import {
   busyDay,
@@ -11,6 +11,12 @@ import {
 } from "../__fixtures__/moments";
 import type { HomeTasksView } from "../types";
 import { renderHomeTasks } from "./renderHomeTasks";
+
+const originalScrollIntoView = Element.prototype.scrollIntoView;
+
+afterEach(() => {
+  Element.prototype.scrollIntoView = originalScrollIntoView;
+});
 
 function teamRow() {
   return screen.getByRole("region", { name: "Your team" });
@@ -40,12 +46,12 @@ describe("Your team", () => {
     renderHomeTasks(busyDay);
 
     expect(memberNames()).toEqual([
-      "Frankie: Needs you, 2 things",
-      "Remy: Needs you",
-      "Otto: New result",
-      "Max: New result",
-      "Maria: New result",
-      "Jules: Ready",
+      "Frankie, Needs you, 2 things",
+      "Remy, Needs you",
+      "Otto, New result",
+      "Max, New result",
+      "Maria, New result",
+      "Jules, Ready",
     ]);
     const dots = within(teamRow()).getAllByTestId("team-dot");
     expect(dots.map((dot) => dot.getAttribute("data-state"))).toEqual([
@@ -60,8 +66,8 @@ describe("Your team", () => {
   test("shows the next run of a scheduled teammate", () => {
     renderHomeTasks(quietDay);
 
-    expect(memberNames()).toContain("Frankie: Next tomorrow 9:00 AM");
-    expect(memberNames()).toContain("Remy: Next Friday 10:00 AM");
+    expect(memberNames()).toContain("Frankie, Next tomorrow 9:00 AM");
+    expect(memberNames()).toContain("Remy, Next Friday 10:00 AM");
     expect(within(teamRow()).queryByText("Add an Expert")).toBeNull();
   });
 
@@ -72,13 +78,40 @@ describe("Your team", () => {
     expect(add.getAttribute("href")).toBe("/team");
   });
 
+  test("a teammate reached by Tab is brought whole into view", async () => {
+    // Below 580 px the row scrolls sideways; a cell just past its edge would
+    // take focus with its ring hidden under the fade.
+    const reveal = vi.fn();
+    Element.prototype.scrollIntoView = reveal;
+    const user = userEvent.setup();
+    renderHomeTasks(firstVisit);
+    const [first] = within(teamRow()).getAllByRole("button");
+    first.focus();
+
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    await user.tab();
+
+    const add = within(teamRow()).getByRole("link", { name: /Add an Expert/ });
+    expect(document.activeElement).toBe(add);
+    const revealed = reveal.mock.contexts;
+    expect(revealed).toEqual([
+      ...within(teamRow()).getAllByRole("button"),
+      add,
+    ]);
+    for (const [options] of reveal.mock.calls) {
+      expect(options).toEqual({ block: "nearest", inline: "nearest" });
+    }
+  });
+
   test("picking a teammate opens their tasks", async () => {
     const user = userEvent.setup();
     const { callbacks } = renderHomeTasks(busyDay);
 
     await user.click(
       within(teamRow()).getByRole("button", {
-        name: "Frankie: Needs you, 2 things",
+        name: "Frankie, Needs you, 2 things",
       }),
     );
 
@@ -110,7 +143,7 @@ describe("Your team", () => {
 
     await user.click(
       within(teamRow()).getByRole("button", {
-        name: "Frankie: Needs you, 2 things",
+        name: "Frankie, Needs you, 2 things",
       }),
     );
     const sheet = await screen.findByRole("dialog", { name: /Frankie/ });

@@ -183,7 +183,7 @@ async def test_with_both_levels_on_a_task_is_kept_and_finished(
     await _save(chat_id, _emails_sent()[:3])
     await keep_tasks_after_turn(_turn(user_id, chat_id))
     task, _ = await _only_task(chat_id, user_id)
-    assert (task.title, task.standing) == ("Draft", "Send")
+    assert (task.title, task.standing) == ("Email the three venues", "Send")
     small_model.assert_not_called()
 
     jev.answers["check"] = {
@@ -198,7 +198,7 @@ async def test_with_both_levels_on_a_task_is_kept_and_finished(
     assert task.status == S.DONE
     assert task.result is not None
     assert task.result.summary == "Emailed all three venues"
-    assert (task.title, task.standing) == ("Draft", None)
+    assert (task.title, task.standing) == ("Email the three venues", None)
     assert {e.level for e in events if e.kind == "keeper_decision"} == {2}
 
 

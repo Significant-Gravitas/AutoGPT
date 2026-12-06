@@ -35,6 +35,7 @@ import {
   waitForEmails,
 } from "./fake-postmark";
 import { expect, test as journeyTest } from "./fixtures";
+import type { ExpectedResponse } from "./guard";
 import {
   type JourneyUser,
   provisionNewJourneyUser,
@@ -87,6 +88,7 @@ import {
 import {
   doneSteps,
   expectDrawnAbove,
+  jumpMarkColour,
   nextStepOffer,
   openChat,
   pointerCards,
@@ -113,15 +115,25 @@ const JOURNEY_TIMEOUT = 180_000;
 // The keeper writes after the turn has left the executor.
 const KEEPER_TIMEOUT = 30_000;
 
+// A chat opened just after its turn finished (a pointer's link, Home, an
+// email) resumes the stream, finds its cursor trimmed, and seeds from the
+// checkpoint this 409 carries, as the reconnect journey declares.
+const RESUMED_AFTER_FINISH: ExpectedResponse = {
+  status: 409,
+  method: "GET",
+  url: /\/api\/chat\/sessions\/[^/]+\/stream\?turn=/,
+};
 const TASKS_ON = {
   accountFlags: ["expert-tasks"],
   flagOverrides: { "expert-tasks": true },
+  expectedResponses: [RESUMED_AFTER_FINISH],
 };
 // Approval cards park only with copilot-auto-mode on; its chats are made in
 // Ask first, where platform tools always ask.
 const APPROVALS_ON = {
   accountFlags: ["expert-tasks", "copilot-auto-mode"],
   flagOverrides: { "expert-tasks": true, "copilot-auto-mode": true },
+  expectedResponses: [RESUMED_AFTER_FINISH],
 };
 
 /** A journey's held replies: `hold` before sending the message whose reply
@@ -286,6 +298,10 @@ test.describe("tasks, flag on", () => {
       expect(seen, "the done count should only go up").toEqual(
         [...seen].sort((a, b) => a - b),
       );
+      expect(
+        seen,
+        "a step should tick before the last, not jump from none to all",
+      ).toContain(1);
       expect(seen.at(-1), "every step should end done").toBe(3);
       expect(await doneSteps(card)).toEqual([3, 3]);
       await expect(taskCards(page), "still one card").toHaveCount(1);
@@ -358,6 +374,12 @@ test.describe("tasks, flag on", () => {
 
     await test.step("J3.3 the task finishes and offers a repeat", async () => {
       await sendMessage(page, `Go on and finish it. ${finish.marker}`);
+      await expect(
+        taskCard(page, chat.taskID),
+        "the card should say Done once the turn ends",
+      ).toHaveAttribute("data-status", "done", {
+        timeout: MODEL_TURN_TIMEOUT,
+      });
       await expectChatSettled(page, chat.sessionID);
       await waitForTask(
         page,
@@ -877,6 +899,10 @@ test.describe("tasks, flag on", () => {
       );
       await page.goto(link);
       const card = taskCard(page, chat.taskID);
+      expect(
+        await jumpMarkColour(card),
+        "the card's mark shows while it has focus",
+      ).not.toMatch(/^(transparent|rgba\(0, 0, 0, 0\))$/);
       await expect(card).toHaveAttribute("data-status", "done", {
         timeout: KEEPER_TIMEOUT,
       });
@@ -1100,9 +1126,10 @@ test.describe("tasks with approvals, flag on", () => {
 
     await test.step("J4.4 Home shows the approval on the task's card, and the person approves it there", async () => {
       const region = await openTasksHome(page);
-      await expect(region, "Home should name the task").toContainText(
-        chat.title,
-      );
+      await expect(
+        region,
+        "Home should ask about the folder the task makes",
+      ).toContainText(`OK to create library folder “${folder}”?`);
       const button = approveButton(region);
       await expect(button, "the card should offer to approve it").toBeVisible();
       const [request] = await Promise.all([
@@ -1163,7 +1190,7 @@ test.describe("tasks with approvals, flag on", () => {
       );
     });
   });
-  test("J5. ten approvals in one task make one card; two left out read as 8 sent, 2 not sent, and the expert names them", async ({
+  test("J5. ten approvals in one task make one card; two left out read as 8 created, 2 not created, and the expert names them", async ({
     page,
     journeyUser,
   }) => {
@@ -1265,23 +1292,23 @@ test.describe("tasks with approvals, flag on", () => {
       ).toHaveLength(8);
     });
 
-    await test.step("J5.5 Home's result card says 8 sent, 2 not sent", async () => {
+    await test.step("J5.5 Home's result card says 8 created, 2 not created", async () => {
       // Before the chat shows the result, which marks it seen.
       await openTasksHome(page);
       await expect(
         yourTasks(page),
         "Home's result card counts the answers",
-      ).toContainText("8 sent, 2 not sent");
+      ).toContainText("8 created, 2 not created");
     });
 
-    await test.step("J5.6 the chat's card says 8 sent, 2 not sent, and the expert names the two", async () => {
+    await test.step("J5.6 the chat's card says 8 created, 2 not created, and the expert names the two", async () => {
       await openChat(page, chat.sessionID);
       const card = taskCard(page, chat.taskID);
       await expect(card).toHaveAttribute("data-status", "done", {
         timeout: KEEPER_TIMEOUT,
       });
       await expect(card, "the card counts the answers").toContainText(
-        "8 sent, 2 not sent",
+        "8 created, 2 not created",
       );
       await expect(
         page.getByText(approvalsTen.turns[2].text!, { exact: true }),
@@ -1360,6 +1387,10 @@ test.describe("tasks with approvals, flag on", () => {
       await expect(card).toHaveAttribute("data-status", "stuck", {
         timeout: KEEPER_TIMEOUT,
       });
+      await expect(
+        card,
+        "the card tells the person the action failed",
+      ).toContainText("1 failed");
       await expect(
         stuckNotice(card).getByRole("button", {
           name: `Ask ${chat.expert.name} to try again`,

@@ -11,6 +11,7 @@ import type {
   HomeTaskResult,
   HomeTaskWork,
 } from "../HomeTasks/types";
+import { firstName } from "../HomeTasks/helpers";
 import { toApprovalsView } from "./approvalCard";
 import { toExpertView } from "./expertHelpers";
 import { waitingSince } from "./timeHelpers";
@@ -24,7 +25,8 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
   const base: HomeTaskCardView = {
     id: card.id,
     kind: card.kind,
-    label: task.title,
+    label: shortLabel(card.kind, expert.name),
+    title: task.title,
     expert,
     ask: card.ask,
     whyNow: card.kind === "result" ? null : whyNow(card, now),
@@ -39,11 +41,14 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
       return {
         ...base,
         // A short step label, as the prototype's "10 emails".
-        label: parts > 1 ? `${parts} ${view.group.noun.many}` : base.label,
+        label:
+          parts > 1
+            ? `${parts} ${view.group.noun.many}`
+            : `${ownerOf(expert.name)} ${view.group.noun.one}`,
         approvals: view.group,
         facts: [...view.facts, ...(base.facts ?? [])],
         note: view.note,
-        work: view.work ?? stepsWork(task, `Where ${expert.name} is`),
+        work: view.work ?? stepsWork(task, `Where ${expert.name} is`, card.ask),
       };
     }
     case "result":
@@ -51,7 +56,7 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
         ...base,
         facts: undefined,
         result: toResult(card, task),
-        work: stepsWork(task, `What ${expert.name} did`),
+        work: stepsWork(task, `What ${expert.name} did`, card.ask),
       };
     default: {
       const choices = choicesOf(card);
@@ -61,9 +66,12 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
         // A pick answers it here; the chat stays one quiet link away.
         actions: choices ? [] : askActions(card),
         choices,
+        // A generic ask ("Can you connect the account I need?") says which
+        // task it is for; a pick shows what it decides on instead.
+        facts: choices ? base.facts : [forFact(task), ...(base.facts ?? [])],
         work: context
           ? contextWork(context, expert)
-          : stepsWork(task, stepsTitle(card, expert)),
+          : stepsWork(task, stepsTitle(card, expert), card.ask),
       };
     }
   }
@@ -149,7 +157,11 @@ function toResult(card: HomeTaskCard, task: TaskView): HomeTaskResult {
   };
 }
 
-function stepsWork(task: TaskView, title: string): HomeTaskWork | null {
+function stepsWork(
+  task: TaskView,
+  title: string,
+  ask: string,
+): HomeTaskWork | null {
   if (!task.steps?.length) return null;
   return {
     kind: "steps",
@@ -158,16 +170,52 @@ function stepsWork(task: TaskView, title: string): HomeTaskWork | null {
       name: step.name,
       state: step.state ?? "todo",
     })),
-    note: task.standing ?? undefined,
+    note: paneNote(task, ask),
   };
 }
 
-/** What the answers so far came to, as the card says it: "9 sent, 1 failed". */
+/** Where the task stands, unless that only repeats a step or the ask. */
+function paneNote(task: TaskView, ask: string) {
+  const note = task.standing?.trim();
+  if (!note || note === ask) return undefined;
+  if (task.steps?.some((step) => step.name.trim() === note)) return undefined;
+  return note;
+}
+
+/** The fact that names the task a card is for. */
+export const FOR_LABEL = "For";
+
+function forFact(task: TaskView): HomeTaskFact {
+  return { label: FOR_LABEL, value: task.title, names: true };
+}
+
+const KIND_WORDS: Record<HomeTaskCardView["kind"], string> = {
+  approvals: "OK",
+  question: "question",
+  setup: "sign-in",
+  stuck: "stuck task",
+  result: "result",
+};
+
+/** The stepper's short tag: whose card and what kind ("Frankie's sign-in"),
+ *  as the prototype's "Refund"; the task's title stays in its name. */
+function shortLabel(kind: HomeTaskCardView["kind"], name: string) {
+  return `${ownerOf(name)} ${KIND_WORDS[kind]}`;
+}
+
+/** Whose a tag is, by first name, so a long name leaves room for the kind. */
+export function ownerOf(name: string) {
+  return `${firstName(name)}'s`;
+}
+
+/** What the answers so far came to, as the card says it, in the past form
+ *  of what they did: "9 sent, 1 failed", "8 created, 2 not created". */
 export function resultLine(result: ExpertTaskResult | null | undefined) {
   if (!result) return "";
+  const verb = result.verb || "sent";
   const parts = [
-    [result.sent, `${result.sent} sent`],
-    [result.not_sent, `${result.not_sent} not sent`],
+    [result.sent, `${result.sent} ${verb}`],
+    [result.not_sent, `${result.not_sent} not ${verb}`],
     [result.failed, `${result.failed} failed`],
     [result.unconfirmed, `can't confirm ${result.unconfirmed}`],
   ]

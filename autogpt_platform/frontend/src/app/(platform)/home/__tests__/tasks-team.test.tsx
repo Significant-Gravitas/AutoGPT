@@ -97,15 +97,15 @@ describe("Your team", () => {
       ),
     ).toBeDefined();
     expect(memberNames()).toEqual([
-      "Max: Needs you",
-      "Remy: New result",
-      "Frankie: Working",
-      "Jules: Next tomorrow 9:00 AM",
-      "Otto: Ready",
+      "Max, Needs you",
+      "Remy, New result",
+      "Frankie, Working",
+      "Jules, Next tomorrow 9:00 AM",
+      "Otto, Ready",
     ]);
   });
 
-  test("a working teammate says what they are doing, on one line", async () => {
+  test("a working teammate says what they are doing, in at most two lines", async () => {
     serveFeeds(
       homeFeed({
         team: [
@@ -119,12 +119,12 @@ describe("Your team", () => {
 
     const row = await screen.findByRole("region", { name: "Your team" });
     const frankieCell = within(row).getByRole("button", {
-      name: "Frankie: Found 9 of 15",
+      name: "Frankie, Found 9 of 15",
     });
     expect(within(frankieCell).getByText("Found 9 of 15").className).toContain(
-      "truncate",
+      "line-clamp-2",
     );
-    expect(memberNames()).toContain("Remy: Working on 2 tasks");
+    expect(memberNames()).toContain("Remy, Working on 2 tasks");
   });
 
   test.each([
@@ -145,7 +145,7 @@ describe("Your team", () => {
 
       const row = await screen.findByRole("region", { name: "Your team" });
       await userEvent.click(
-        within(row).getByRole("button", { name: /^Frankie: / }),
+        within(row).getByRole("button", { name: /^Frankie, / }),
       );
 
       const sheet = await screen.findByRole("dialog");
@@ -167,8 +167,8 @@ describe("Your team", () => {
 
     await user.click(await screen.findByRole("button", { name: "Send it" }));
 
-    await waitFor(() => expect(memberNames()[0]).toBe("Remy: New result"));
-    expect(memberNames()).toContain("Max: Ready");
+    await waitFor(() => expect(memberNames()[0]).toBe("Remy, New result"));
+    expect(memberNames()).toContain("Max, Ready");
   });
 
   test("picking an Expert opens their tasks, and Message asks the composer", async () => {
@@ -178,7 +178,7 @@ describe("Your team", () => {
 
     await screen.findByRole("region", { name: "Your team" });
     await user.click(
-      within(teamRow()).getByRole("button", { name: /^Jules: Next tomorrow/ }),
+      within(teamRow()).getByRole("button", { name: /^Jules, Next tomorrow/ }),
     );
     const sheet = await screen.findByRole("dialog", { name: /Jules/ });
     expect(within(sheet).getByText("Holiday posts")).toBeDefined();
@@ -200,7 +200,7 @@ describe("Your team", () => {
 
     await screen.findByRole("region", { name: "Your team" });
     const jules = within(teamRow()).getByRole("button", {
-      name: /^Jules: Next tomorrow/,
+      name: /^Jules, Next tomorrow/,
     });
     jules.focus();
     await user.keyboard("{Enter}");

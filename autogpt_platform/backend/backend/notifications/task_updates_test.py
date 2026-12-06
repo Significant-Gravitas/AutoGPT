@@ -281,3 +281,72 @@ def test_the_email_records_who_has_each_task_it_tells_and_how_it_started():
             "kind": "ready",
         },
     ]
+
+
+@pytest.mark.parametrize(
+    "new, emailed_before, told",
+    [
+        (1, False, "Your OK to create library folder “Client notes”"),
+        (1, True, "Your OK to create library folder “Client notes” (new)"),
+        (0, True, "Your OK to create library folder “Client notes”"),
+    ],
+)
+def test_one_card_that_waits_is_named_by_its_headline(new, emailed_before, told):
+    """As Home and the chat ask it; several cards are counted."""
+    due = _due("a", ExpertTaskStatus.NEEDS_YOU, 0, waiting_on="Your OK on 1 action")
+    due = due.model_copy(
+        update={
+            "ask": "approval",
+            "cards": 1,
+            "new_cards": new,
+            "emailed_before": emailed_before,
+            "card_headline": "Create library folder “Client notes”",
+        }
+    )
+
+    [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
+
+    assert task.waiting_on == told
+
+
+def test_a_plain_result_line_is_left_to_the_files_line():
+    """ "Finished: report.md" says nothing the files line does not."""
+    files = [ExpertTaskFile(id="f1", name="report.md")]
+    plain = ExpertTaskResult(summary="Finished: report.md", files=files)
+    written = ExpertTaskResult(summary="The weekly report is ready", files=files)
+
+    [quiet, said] = task_updates.build_task_update(
+        [
+            _due("a", ExpertTaskStatus.DONE, 0, result=plain),
+            _due("b", ExpertTaskStatus.DONE, 1, result=written),
+        ],
+        base_url=_BASE,
+        max_tasks=5,
+    ).tasks
+
+    assert (quiet.summary, quiet.files) == (None, ["report.md"])
+    assert said.summary == "The weekly report is ready"
+
+
+def test_a_next_step_offered_is_named_with_the_result():
+    due = _due("a", ExpertTaskStatus.DONE, 0, result=ExpertTaskResult()).model_copy(
+        update={"next_step": "Write this report every week"}
+    )
+
+    [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
+
+    # Cased for the middle of Otto's sentence, as Home's asks are.
+    assert task.next_step == "write this report every week"
+
+
+@pytest.mark.parametrize(
+    "title", ["LinkedIn post every Monday", "YouTube recap weekly"]
+)
+def test_a_next_step_named_by_a_name_keeps_its_capitals(title):
+    due = _due("a", ExpertTaskStatus.DONE, 0, result=ExpertTaskResult()).model_copy(
+        update={"next_step": title}
+    )
+
+    [task] = task_updates.build_task_update([due], base_url=_BASE, max_tasks=5).tasks
+
+    assert task.next_step == title

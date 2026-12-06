@@ -51,6 +51,7 @@ export function TaskListSheet<T extends Row>({
     <Sheet open={isOpen} onOpenChange={onOpenChange}>
       <SheetContent
         side={sheet.side}
+        motion="still"
         onCloseAutoFocus={onCloseAutoFocus}
         className={
           sheet.isPhone
@@ -64,7 +65,9 @@ export function TaskListSheet<T extends Row>({
             {note ?? description}
           </SheetDescription>
         </div>
-        <div className="-mx-2 flex min-h-0 flex-1 flex-col divide-y divide-separator overflow-y-auto px-1">
+        {/* Rows reach 10 px past the sheet's edge, so their words line up
+            with the title. */}
+        <div className="-mx-3 flex min-h-0 flex-1 flex-col divide-y divide-separator overflow-y-auto px-0.5">
           {rows.length ? (
             rows.map((row) => (
               <SheetRow
@@ -74,10 +77,11 @@ export function TaskListSheet<T extends Row>({
                 line={row.line}
                 end={row.when}
                 onOpen={onOpenRow ? () => onOpenRow(row) : undefined}
+                namesExpert
               />
             ))
           ) : (
-            <Text variant="body-md" tone="secondary" className="mx-1 my-2">
+            <Text variant="body-md" tone="secondary" className="mx-2.5 my-2">
               {empty}
             </Text>
           )}

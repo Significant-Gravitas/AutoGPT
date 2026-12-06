@@ -41,7 +41,9 @@ export function getActionConfirmation(
   const group = card.approvals;
   if (action.kind === "approve") {
     if (action.confirmation) return action.confirmation;
-    return group ? approveConfirmation(group, ticked) : "Approved.";
+    return group
+      ? approveConfirmation(group, ticked, card.expert.name)
+      : "Approved.";
   }
   if (action.kind === "decline") {
     if (action.confirmation) return action.confirmation;

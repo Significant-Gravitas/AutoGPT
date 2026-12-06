@@ -112,7 +112,7 @@ async def test_a_task_moves_through_its_states_turn_by_turn(
     assert (task.status, task.origin, task.title) == (
         S.WORKING,
         ExpertTaskOrigin.TODO_LIST,
-        "Draft",
+        "Email the three venues",
     )
 
     await save_rows(
@@ -336,7 +336,7 @@ async def test_a_chat_with_no_task_reads_only_back_to_the_turns_start(user_id, m
     await keep_tasks_after_turn(_turn(user_id, chat_id, started_at=at(60)))
 
     task = await _task(chat_id, user_id)
-    assert (task.title, task.start_sequence) == ("Book a room", 60)
+    assert (task.title, task.start_sequence) == ("Plan the offsite", 60)
     assert task.last_sequence == 109
     limits = [call.kwargs["limit"] for call in reads.call_args_list]
     assert limits and max(limits) <= keeper._TAIL_ROWS

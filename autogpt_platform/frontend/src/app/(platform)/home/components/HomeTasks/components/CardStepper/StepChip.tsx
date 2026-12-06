@@ -29,7 +29,7 @@ export function StepChip({
       aria-label={name}
       aria-current={isCurrent ? "step" : undefined}
       className={cn(
-        "inline-flex h-9 max-w-44 shrink-0 items-center gap-2 rounded-pill border bg-surface pr-3.5 pl-1.5 transition-colors duration-fast focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none motion-reduce:transition-none",
+        "inline-flex h-9 max-w-52 shrink-0 items-center gap-2 rounded-pill border bg-surface pr-3.5 pl-1.5 transition-colors duration-fast focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none motion-reduce:transition-none",
         isCurrent
           ? "border-action"
           : "border-border-base hover:border-border-strong",

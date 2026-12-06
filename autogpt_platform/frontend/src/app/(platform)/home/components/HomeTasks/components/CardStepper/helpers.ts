@@ -1,7 +1,7 @@
-import type { KeyboardEvent } from "react";
+import type { FocusEvent, KeyboardEvent } from "react";
 import { isKey } from "@/lib/keyboard";
 import type { HomeTaskCardView } from "../../types";
-import { VISIBLE_STEPS } from "../../helpers";
+import { needsAnswer, VISIBLE_STEPS } from "../../helpers";
 
 /** Three steps show; the current one always among them. */
 export function getVisibleSteps(open: HomeTaskCardView[], currentId: string) {
@@ -18,8 +18,37 @@ export function getStepNumber(
   return doneCount + open.indexOf(card) + 1;
 }
 
-export function getStepName(number: number, total: number, label: string) {
-  return `Card ${number} of ${total}: ${label}`;
+/** A step's name: its visible label first, then the task it is for and its
+ *  place, so a screen reader hears the words on screen first. */
+export function getStepName(
+  number: number,
+  total: number,
+  label: string,
+  title?: string,
+) {
+  const what = title && title !== label ? `${label}: ${title}` : label;
+  return `${what}, card ${number} of ${total}`;
+}
+
+/** A row of the list of every card: its visible first line, then its place. */
+export function getListName(
+  number: number,
+  total: number,
+  card: HomeTaskCardView,
+) {
+  return `${card.title || card.label}, card ${number} of ${total}`;
+}
+
+/** The list's title says what it holds, counted as the heading counts:
+ *  asks need you, results are new to look at. */
+export function getListTitle(open: HomeTaskCardView[]) {
+  const needs = open.filter(needsAnswer).length;
+  const results = open.length - needs;
+  const parts = [
+    needs > 0 ? `Needs you: ${needs}` : null,
+    results > 0 ? `New results: ${results}` : null,
+  ].filter(Boolean);
+  return parts.join(". ");
 }
 
 /** Left and right arrows move between the steps, Home and End to the ends. */
@@ -43,4 +72,10 @@ export function moveFocusBetweenSteps(event: KeyboardEvent<HTMLElement>) {
       ? buttons.length - 1
       : (index + (forward ? 1 : -1) + buttons.length) % buttons.length;
   buttons[next]?.focus();
+}
+
+/** Tab wraps round the list without scrolling it, so a row that takes focus
+ *  out of view is brought into view, with its ring. */
+export function revealRow(event: FocusEvent<HTMLElement>) {
+  event.currentTarget.scrollIntoView({ block: "nearest" });
 }

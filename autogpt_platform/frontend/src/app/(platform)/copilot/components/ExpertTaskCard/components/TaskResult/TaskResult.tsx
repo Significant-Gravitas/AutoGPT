@@ -17,14 +17,16 @@ export function TaskResult({ result, onOpenFile }: Props) {
       data-testid="expert-task-result"
       className="flex flex-col gap-2.5"
     >
-      <div>
-        <Text variant="body-sm" weight="medium" tone="muted">
-          Result
-        </Text>
-        <Text variant="body-md" tone="primary" className="mt-1 break-words">
-          {result.summary}
-        </Text>
-      </div>
+      {result.summary ? (
+        <div>
+          <Text variant="body-sm" weight="medium" tone="secondary">
+            Result
+          </Text>
+          <Text variant="body-md" tone="primary" className="mt-1 break-words">
+            {result.summary}
+          </Text>
+        </div>
+      ) : null}
       {files.map((file) => (
         <FileRow key={file.id} file={file} onOpen={onOpenFile} />
       ))}
@@ -50,7 +52,7 @@ function FileRow({ file, onOpen }: FileRowProps) {
         >
           {file.name}
         </Text>
-        <Text variant="small" tone="muted">
+        <Text variant="small" tone="secondary">
           Saved to Files
         </Text>
       </div>

@@ -1,4 +1,9 @@
-import { type HomeTasksHeading, listNames, plural } from "../../helpers";
+import {
+  firstName,
+  type HomeTasksHeading,
+  listNames,
+  plural,
+} from "../../helpers";
 import type { HomeTaskFact, HomeTrialReceiptView } from "../../types";
 
 // The receipt's words, as the prototype's "Trial ends" moment has them.
@@ -157,3 +162,25 @@ export const ALWAYS_ON_NOUN: [string, string] = [
   "always-on task",
   "always-on tasks",
 ];
+
+/** "Give Max this task" for the receipt's starter. */
+export function giveTaskButton(name: string) {
+  return namedButton(name, (who) => `Give ${who} this task`);
+}
+
+/** "Tell Otto what to work on" when there is no starter to offer. */
+export function tellWhatToWorkOnButton(name: string) {
+  return namedButton(name, (who) => `Tell ${who} what to work on`);
+}
+
+/** A button's words name the Expert by first name, so a long name still
+ *  leaves room for what happens; its accessible name starts with those
+ *  words and then says the name whole. */
+function namedButton(name: string, words: (who: string) => string) {
+  const whole = name.trim().replace(/\s+/g, " ");
+  const label = words(firstName(whole));
+  return {
+    label,
+    ariaLabel: whole === firstName(whole) ? undefined : `${label}, ${whole}`,
+  };
+}

@@ -76,7 +76,7 @@ function sent(event: string) {
     .map(([, properties]) => properties as Record<string, unknown>);
 }
 
-function stepTo(name: string) {
+function stepTo(name: string | RegExp) {
   const steps = screen.getByRole("group", { name: "Cards" });
   return userEvent.click(within(steps).getByRole("button", { name }));
 }
@@ -101,11 +101,11 @@ describe("Home's task card events", () => {
       "$feature/expert-tasks-test": "on",
     });
 
-    await stepTo("Card 2 of 3: Refund for Brightline");
+    await stepTo(/Refund for Brightline, card 2 of 3$/);
     await screen.findByRole("article", {
       name: "Should the refund go back to the card?",
     });
-    await stepTo("Card 1 of 3: Quote follow-ups");
+    await stepTo(/Quote follow-ups, card 1 of 3$/);
     await screen.findByRole("article", { name: "OK to send this email?" });
 
     const shown = sent("home_task_card_shown");

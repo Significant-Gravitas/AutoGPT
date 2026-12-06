@@ -2,8 +2,15 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import { Text } from "@/components/atoms/Text/Text";
 import { Mail01Icon } from "@hugeicons/core-free-icons";
 
-/** The Expert, in its own words, telling the customer they can go. */
-export function LeaveLine() {
+interface Props {
+  /** The finished task's email can reach them (Alerts on, address
+   *  verified); otherwise the result waits on Home. */
+  emailOn: boolean;
+}
+
+/** Telling the customer they can go, and where the result will be. The
+ *  email comes from Otto, so it is not the Expert's promise. */
+export function LeaveLine({ emailOn }: Props) {
   return (
     <div className="flex items-start gap-2.5 rounded-xl bg-surface-muted px-3.5 py-3">
       <Icon
@@ -14,7 +21,9 @@ export function LeaveLine() {
         className="mt-0.5 shrink-0"
       />
       <Text variant="body" tone="body">
-        You can leave. I&apos;ll email you when it&apos;s ready.
+        {emailOn
+          ? "You can leave. You'll get an email when it's ready."
+          : "You can leave. It'll be on Home when it's ready."}
       </Text>
     </div>
   );

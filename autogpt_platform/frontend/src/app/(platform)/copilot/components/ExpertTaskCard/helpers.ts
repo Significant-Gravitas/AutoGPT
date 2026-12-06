@@ -30,6 +30,8 @@ export interface ExpertTaskFile {
 }
 
 export interface ExpertTaskResult {
+  /** The result line; empty when it would only say "Finished" and name the
+   *  files the rows below already show. */
   summary: string;
   files?: ExpertTaskFile[];
 }
@@ -37,6 +39,8 @@ export interface ExpertTaskResult {
 /** What came of the customer's answer: a ready line or the counts. */
 export interface ExpertTaskDecision {
   summary?: string | null;
+  /** The past form of what the answered actions did: "sent", "created". */
+  verb?: string;
   sent?: number;
   notSent?: number;
   failed?: number;
@@ -130,8 +134,14 @@ export function stepsSummary(
   person: ExpertTaskPerson | null,
   steps: ExpertTaskStep[],
 ) {
-  return `${personName(person)}'s to-do list: ${countDone(steps)} of ${steps.length} done`;
+  const name = personName(person);
+  // A long name would push the list's chevron onto a line of its own.
+  const whose =
+    name.length > LONG_NAME_CHARS ? "To-do list" : `${name}'s to-do list`;
+  return `${whose}: ${countDone(steps)} of ${steps.length} done`;
 }
+
+const LONG_NAME_CHARS = 20;
 
 export function isLongStepList(stepCount: number) {
   return stepCount > LONG_STEP_LIST;
@@ -172,9 +182,10 @@ export function stepWindow(steps: ExpertTaskStep[], showAll: boolean) {
 }
 
 function countLine(decision: ExpertTaskDecision) {
+  const verb = decision.verb || "sent";
   const parts: string[] = [];
-  if (decision.sent) parts.push(`${decision.sent} sent`);
-  if (decision.notSent) parts.push(`${decision.notSent} not sent`);
+  if (decision.sent) parts.push(`${decision.sent} ${verb}`);
+  if (decision.notSent) parts.push(`${decision.notSent} not ${verb}`);
   if (decision.failed) parts.push(`${decision.failed} failed`);
   return parts.length ? `${parts.join(", ")}.` : "";
 }

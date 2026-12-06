@@ -145,6 +145,7 @@ async def _people(user_id: str) -> _People:
             id=identity.id,
             name=identity.name,
             role=identity.role,
+            job_title=identity.job_title,
             avatar_url=identity.avatar_url,
         )
         for identity in identities

@@ -165,3 +165,42 @@ def test_a_longer_emails_home_button_says_it_came_from_the_email():
 
     assert f'href="{home.replace("&", "&amp;")}"' in email.html
     assert f"Open Home: {home}" in email.text
+
+
+def test_a_result_with_a_next_step_says_where_to_say_yes():
+    email = _render(
+        TaskUpdateData(
+            tasks=[_task(kind="ready", next_step="write this report every week")]
+        )
+    )
+
+    for body in (email.html, email.text):
+        assert (
+            "Max offers a next step: write this report every week. "
+            "Say yes on Home or in the chat." in body
+        )
+
+
+def test_ottos_own_next_step_is_in_the_first_person():
+    email = _render(
+        TaskUpdateData(
+            tasks=[_task(kind="ready", expert=None, next_step="plan next week too")]
+        )
+    )
+
+    for body in (email.html, email.text):
+        assert "I can do a next step: plan next week too." in body
+
+
+def test_a_next_step_is_printed_as_the_payload_cased_it():
+    """The payload cases the next step for the middle of the sentence (a
+    name such as "LinkedIn" keeps its capitals), so the email prints it as
+    it comes, the way Home and the chat say it."""
+    email = _render(
+        TaskUpdateData(
+            tasks=[_task(kind="ready", next_step="LinkedIn post every Monday")]
+        )
+    )
+
+    for body in (email.html, email.text):
+        assert "Max offers a next step: LinkedIn post every Monday." in body

@@ -42,6 +42,8 @@ export function AskCard({
   const ask = useAskCard(card, handlers);
   const { headingId, reasonId, ticks, buttons, reason, error, isBusy } = ask;
   const isHero = variant === "hero";
+  const namesId = `${headingId}-for`;
+  const named = card.facts?.some((fact) => fact.names) ? namesId : undefined;
   useFocusOnMount(headingId, autoFocus);
 
   const main = (
@@ -72,7 +74,7 @@ export function AskCard({
         {card.ask}
       </Text>
       {card.whyNow ? <WhyNowPill>{card.whyNow}</WhyNowPill> : null}
-      {card.facts ? <FactTable facts={card.facts} /> : null}
+      {card.facts ? <FactTable facts={card.facts} namesId={namesId} /> : null}
       {card.note ? (
         <Text variant="body-sm" tone="secondary" className="mt-2.5 text-pretty">
           {card.note}
@@ -98,6 +100,7 @@ export function AskCard({
         buttons={buttons}
         reason={reason}
         reasonId={reasonId}
+        namedBy={named}
         error={error}
       />
       <QuietLinks

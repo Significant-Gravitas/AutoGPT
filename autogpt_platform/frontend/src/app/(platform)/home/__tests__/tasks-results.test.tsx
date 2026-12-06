@@ -99,7 +99,7 @@ describe("A finished task's result on Home", () => {
     expect(screen.queryByText("Answered elsewhere")).toBeNull();
     const team = screen.getByRole("region", { name: "Your team" });
     expect(
-      within(team).getByRole("button", { name: "Max: New result" }),
+      within(team).getByRole("button", { name: "Max, New result" }),
     ).toBeDefined();
   });
 
@@ -171,7 +171,7 @@ describe("What the answers came to", () => {
     expect(within(stuck).getByText("9 sent, 1 failed")).toBeDefined();
 
     await user.click(
-      screen.getByRole("button", { name: "Card 2 of 3: Order updates" }),
+      screen.getByRole("button", { name: /Order updates, card 2 of 3$/ }),
     );
     const question = await screen.findByRole("article", {
       name: "I can't confirm 1. Please check.",
@@ -179,7 +179,7 @@ describe("What the answers came to", () => {
     expect(within(question).getByText("4 sent, can't confirm 1")).toBeDefined();
 
     await user.click(
-      screen.getByRole("button", { name: "Card 3 of 3: Quote follow-ups" }),
+      screen.getByRole("button", { name: /Quote follow-ups, card 3 of 3$/ }),
     );
     const result = await screen.findByRole("article", {
       name: "I finished “Quote follow-ups”.",

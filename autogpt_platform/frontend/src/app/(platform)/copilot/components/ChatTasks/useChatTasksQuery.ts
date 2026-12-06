@@ -9,7 +9,10 @@ import { isClosedTask } from "./helpers";
 // it for a little longer than that, then stop asking.
 export const KEEPER_FOLLOW_MS = 25_000;
 const KEEPER_POLL_MS = 2_000;
-// A task handed to another chat moves there without a stream here.
+// A task handed to another chat moves there without a stream here. While
+// that chat runs a turn, its pointer's dot pulses, so it is read more often
+// and the dot stops within seconds of the turn ending.
+const LIVE_POINTER_POLL_MS = 5_000;
 const POINTER_POLL_MS = 30_000;
 const NO_TASKS: TaskView[] = [];
 
@@ -35,12 +38,11 @@ export function useChatTasksQuery({ sessionId, enabled, chatRunning }: Args) {
       // A chat whose tasks are off for this person answers 404: no tasks.
       // Asked once more, as the server's check can time out.
       retry: 1,
-      refetchInterval: (current) => {
-        if (Date.now() < followUntil.current) return KEEPER_POLL_MS;
-        const data = okData(current.state.data);
-        const openPointer = data?.pointers.some((view) => !isClosedTask(view));
-        return openPointer ? POINTER_POLL_MS : false;
-      },
+      refetchInterval: (current) =>
+        tasksPollInterval(
+          okData(current.state.data)?.pointers,
+          Date.now() < followUntil.current,
+        ),
     },
   });
 
@@ -63,6 +65,19 @@ export function useChatTasksQuery({ sessionId, enabled, chatRunning }: Args) {
     error: notFound ? null : query.error,
     refetch,
   };
+}
+
+/** How often to read the chat's tasks again, or false to stop: after a turn
+ *  here while the keeper may still write, then while a handed-out task is
+ *  open, more often while its own chat runs a turn. */
+export function tasksPollInterval(
+  pointers: TaskView[] | undefined,
+  isFollowingKeeper: boolean,
+): number | false {
+  if (isFollowingKeeper) return KEEPER_POLL_MS;
+  const open = (pointers ?? []).filter((view) => !isClosedTask(view));
+  if (open.some((view) => view.chat_running)) return LIVE_POINTER_POLL_MS;
+  return open.length ? POINTER_POLL_MS : false;
 }
 
 function isNotFound(error: unknown) {

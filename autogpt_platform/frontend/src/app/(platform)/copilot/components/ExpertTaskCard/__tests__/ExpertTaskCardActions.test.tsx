@@ -43,9 +43,7 @@ describe("ExpertTaskCard when it needs the customer", () => {
       ask: <button type="button">Send all 10</button>,
     });
     expect(screen.getByRole("button", { name: "Send all 10" })).toBeDefined();
-    expect(
-      screen.queryByText("You can leave. I'll email you when it's ready."),
-    ).toBeNull();
+    expect(screen.queryByText(/^You can leave/)).toBeNull();
   });
 
   test.each([
@@ -130,9 +128,7 @@ describe("ExpertTaskCard menu", () => {
     await userEvent.click(
       screen.getByRole("button", { name: "More for this task" }),
     );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Give it to someone else" }),
-    );
+    expect(await screen.findByText("Give it to")).toBeDefined();
     await userEvent.click(
       await screen.findByRole("menuitem", {
         name: "Give it to Remy, Email Marketing Manager",
@@ -157,10 +153,16 @@ describe("ExpertTaskCard loading and error", () => {
     ).toBeDefined();
   });
 
-  test("an error offers to try again", async () => {
+  test("an error says what did not load, in one line, and offers to try again", async () => {
     const onRetry = vi.fn();
-    render(<ExpertTaskCardError status={500} onRetry={onRetry} />);
-    await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    render(
+      <ExpertTaskCardError context="this chat's tasks" onRetry={onRetry} />,
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Couldn't load this chat's tasks.Try again",
+    );
+    expect(screen.queryByRole("button", { name: /Report|Help/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });

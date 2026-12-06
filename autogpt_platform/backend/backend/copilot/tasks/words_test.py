@@ -9,6 +9,7 @@ from backend.copilot.tasks.keeper_fixtures import steps
 from backend.copilot.tasks.words import (
     FILE_EXTENSIONS,
     RESULT_MAX_CHARS,
+    SIGN_IN,
     TITLE_MAX_CHARS,
     approvals_line,
     card_line,
@@ -16,6 +17,7 @@ from backend.copilot.tasks.words import (
     fallback_result,
     fallback_standing,
     fallback_title,
+    lower_first,
     unconfirmed_line,
 )
 from backend.data.expert_task_models import ExpertTaskFile, ExpertTaskResult
@@ -23,10 +25,13 @@ from backend.data.expert_task_models import ExpertTaskFile, ExpertTaskResult
 S = ExpertTaskStatus
 
 
-def test_the_fallback_title_is_the_first_step_else_the_ask():
+def test_the_fallback_title_is_the_ask_else_the_first_step():
     assert fallback_title(steps(("Book the hotel", "todo")), "Plan my trip") == (
-        "Book the hotel"
+        "Plan my trip"
     )
+    assert fallback_title(steps(("Book the hotel", "todo")), "  ") == "Book the hotel"
+    assert fallback_title([], "Write this week's report.") == "Write this week's report"
+    assert fallback_title([], "Can you find 20 studios?") == "Can you find 20 studios?"
     assert fallback_title([], "Plan my trip to Lisbon in March") == (
         "Plan my trip to Lisbon in March"
     )
@@ -41,8 +46,14 @@ def test_the_fallback_standing_is_the_current_step_or_what_it_waits_on():
     assert fallback_standing(next_up, S.WORKING, None) == "Send"
     assert (
         fallback_standing(current, S.NEEDS_YOU, "Your OK on 1 action")
-        == "Waiting on you: Your OK on 1 action"
+        == "Waiting on your OK on 1 action"
     )
+    assert fallback_standing(current, S.NEEDS_YOU, SIGN_IN) == (
+        "Waiting on you to connect an account"
+    )
+    assert fallback_standing(
+        current, S.NEEDS_YOU, "Can't confirm 1. Please check."
+    ) == ("Waiting on you: Can't confirm 1. Please check.")
     assert fallback_standing([], S.WORKING, None) is None
 
 
@@ -219,3 +230,19 @@ def test_a_counted_waiting_line_reads_back_its_count(count):
 )
 def test_any_other_line_has_no_count(line, write):
     assert count_in(line, write) is None
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("Write this report every week", "write this report every week"),
+        ("LinkedIn post every Monday", "LinkedIn post every Monday"),
+        ("YouTube recap weekly", "YouTube recap weekly"),
+        ("AI notes for the team", "AI notes for the team"),
+        ("Plan next week too", "plan next week too"),
+    ],
+)
+def test_lower_first_keeps_a_name_or_an_acronym_as_it_is(text, expected):
+    """One rule for the middle of a sentence, used by Home's asks and the
+    email: a first word with a capital after its first letter is a name."""
+    assert lower_first(text) == expected

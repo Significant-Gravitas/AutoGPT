@@ -22,7 +22,12 @@ from backend.copilot.tasks.card_link import (
     task_card_path,
     task_email_home_path,
 )
-from backend.copilot.tasks.words import approvals_line, trim_words
+from backend.copilot.tasks.words import (
+    approvals_line,
+    fallback_result,
+    lower_first,
+    trim_words,
+)
 from backend.data.expert_task_emails import TaskEmailDue
 from backend.data.expert_task_models import APPROVAL_ASK
 from backend.data.notifications import (
@@ -105,6 +110,9 @@ def _item(
 ) -> TaskUpdateItem:
     files = [file.name for file in task.result.files] if task.result else []
     summary = task.result.summary if task.result else ""
+    if summary == fallback_result(task.result):
+        # "Finished: report.md" says nothing the files line does not.
+        summary = ""
     path = task_card_path(task.session_id, task.task_id, email_id=email_id, link=link)
     return TaskUpdateItem(
         kind=_kind(task),
@@ -114,6 +122,8 @@ def _item(
         summary=_trimmed(summary, SUMMARY_MAX_CHARS),
         files=files[:FILES_NAMED],
         more_files=max(0, len(files) - FILES_NAMED),
+        # Said in the middle of Otto's sentence, cased as Home's asks are.
+        next_step=_trimmed(lower_first(task.next_step or ""), TITLE_MAX_CHARS),
         url=f"{base}{path}",
     )
 
@@ -139,6 +149,9 @@ def _cards(task: TaskEmailDue) -> str | None:
     if not task.cards:
         return None
     new = task.new_cards if task.emailed_before else 0
+    if task.cards == 1 and task.card_headline:
+        line = f"Your OK to {lower_first(task.card_headline)}"
+        return f"{line} (new)" if new else line
     if new == task.cards:
         return approvals_line(task.cards, new=True)
     line = approvals_line(task.cards)

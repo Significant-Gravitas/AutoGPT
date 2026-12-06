@@ -17,7 +17,7 @@ export function DecidedSummary({ decision }: Props) {
       data-testid="expert-task-decided"
       className="flex flex-col gap-1"
     >
-      <Text variant="body-sm" weight="medium" tone="muted">
+      <Text variant="body-sm" weight="medium" tone="secondary">
         Decided
       </Text>
       {lines.main ? (

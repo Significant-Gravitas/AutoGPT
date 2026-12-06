@@ -1,11 +1,20 @@
 """The words on Home cards: the Expert asks in first person. Pure."""
 
+import re
+from datetime import datetime, timezone
+
+import pytest
+
+from backend.copilot.gate.headline import gated_tools, headline_for
+from backend.copilot.gate.reads import read_headline
 from backend.copilot.tasks.level1 import PAUSED
+from backend.copilot.tasks.words import lower_first
 from backend.copilot.turn_pause import TurnPause
 from backend.data.expert_task_models import ExpertTaskStep
 
-from .card_copy import WHY_NOW, idea_ask
+from .card_copy import WHY_NOW, approvals_ask, idea_ask
 from .feed_fixtures import S, compose, task_row
+from .models import ApprovalPart
 
 
 def test_idea_asks_in_first_person():
@@ -51,3 +60,76 @@ def test_a_task_paused_for_budget_asks_to_carry_on():
     for card in cards.values():
         assert card.why_now != WHY_NOW["question"]
         assert card.why_now.startswith("Nothing more runs")
+
+
+def _parts(count: int) -> list[ApprovalPart]:
+    at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    return [
+        ApprovalPart(review_id=f"r{n}", tool_call_id=f"c{n}", created_at=at)
+        for n in range(count)
+    ]
+
+
+@pytest.mark.parametrize(
+    "ask, count, line",
+    [
+        ("Create library folder", 10, "OK to create these 10 library folders?"),
+        ("Post a message", 2, "OK to post these 2 messages?"),
+        ("Delete a schedule", 3, "OK to delete these 3 schedules?"),
+        ("Set up the trigger", 2, "OK to set up these 2 triggers?"),
+        ("Give a teammate a workflow", 3, "OK to give a teammate a workflow, all 3?"),
+        ("Forget memories", 3, "OK to forget memories, all 3?"),
+        ("Let Max read", 3, "OK to let Max read, all 3?"),
+        ("Reply to inquiry", 4, "OK to reply to inquiry, all 4?"),
+        ("Approve", 5, "OK to approve, all 5?"),
+    ],
+)
+def test_a_grouped_ask_names_what_the_approvals_are(ask, count, line):
+    assert approvals_ask(ask, _parts(count)) == line
+
+
+def test_a_group_of_one_thing_asks_for_it_by_name():
+    parts = _parts(3)
+    for part in parts:
+        part.headline = "Run “Gmail Send”"
+
+    assert approvals_ask("Run", parts) == "OK to run “Gmail Send”, all 3?"
+
+
+_ARTICLE_AFTER_COUNT = re.compile(
+    r"these \d+ (a|an|the|another|this|these|your|my|our|up)\b"
+)
+
+
+def _grouped_lines() -> list[tuple[str, str]]:
+    asks = [headline_for(tool, {}).ask for tool in sorted(gated_tools())]
+    reads = [
+        read_headline(tool, args, "Max").ask
+        for tool in ("web_fetch", "read_workspace_file", "unknown_tool")
+        for args in ({}, {"url": "https://example.com/a"})
+    ]
+    return [(ask, approvals_ask(ask, _parts(3))) for ask in asks + reads]
+
+
+@pytest.mark.parametrize("ask, line", _grouped_lines())
+def test_every_gated_ask_reads_right_as_a_group(ask, line):
+    """Every ask the gate can make, grouped: either it names the things
+    ("these 3 schedules") or it keeps its own words and counts them."""
+    assert line.startswith("OK to ") and line.endswith("?")
+    assert not _ARTICLE_AFTER_COUNT.search(line), line
+    assert not re.search(r"these \d+ .*\b(a|an|another)\b", line), line
+    for word in ask.split():
+        if word.endswith("s"):
+            assert f"{word}es" not in line, line
+    assert not re.search(r"\b\w+eds\b", line), line
+    if "these 3" not in line:
+        assert line == f"OK to {lower_first(ask)}, all 3?", line
+
+
+def test_one_approval_asks_its_own_headline():
+    [part] = _parts(1)
+    part.headline = "Create library folder “Client notes”"
+
+    assert approvals_ask("Create library folder", [part]) == (
+        "OK to create library folder “Client notes”?"
+    )

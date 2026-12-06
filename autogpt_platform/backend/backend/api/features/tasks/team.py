@@ -17,15 +17,16 @@ from .models import (
     TaskView,
     TeamMemberState,
     TeamMemberStateName,
+    TeamWorkingTask,
 )
 
 S = ExpertTaskStatus
-# Needs you, then working, then a new result; scheduled and ready keep the
-# roster's order.
+# Needs you, then a new result, then working, as the cards come; scheduled
+# and ready keep the roster's order.
 _RANK: dict[TeamMemberStateName, int] = {
     "needs_you": 0,
-    "working": 1,
-    "new_result": 2,
+    "new_result": 1,
+    "working": 2,
     "scheduled": 3,
     "ready": 3,
 }
@@ -41,6 +42,7 @@ class _Counts(BaseModel):
     line: str | None = None
     """What the most recently updated working task is doing."""
     line_at: datetime | None = None
+    working_tasks: list[tuple[datetime, TeamWorkingTask]] = []
 
 
 def compose_team(
@@ -88,8 +90,13 @@ def _count_view(
     member = counts[key]
     if view.live_status == S.WORKING:
         member.working += 1
+        line = _working_line(view)
         if member.line_at is None or view.updated_at > member.line_at:
-            member.line, member.line_at = _working_line(view), view.updated_at
+            member.line, member.line_at = line, view.updated_at
+        working = TeamWorkingTask(
+            id=view.id, title=view.title, session_id=view.session_id, line=line
+        )
+        member.working_tasks.append((view.updated_at, working))
         return
     member.scheduled += 1
     if view.next_run_at is not None and (
@@ -119,16 +126,22 @@ def _row(expert: TaskExpert | None, counts: _Counts) -> TeamMemberState:
         scheduled=counts.scheduled,
         next_run_at=counts.next_run_at,
         line=counts.line,
+        working_tasks=[
+            task
+            for _, task in sorted(
+                counts.working_tasks, key=lambda pair: pair[0], reverse=True
+            )
+        ],
     )
 
 
 def _state(counts: _Counts) -> TeamMemberStateName:
     if counts.needs_you:
         return "needs_you"
-    if counts.working:
-        return "working"
     if counts.new_results:
         return "new_result"
+    if counts.working:
+        return "working"
     if counts.scheduled:
         return "scheduled"
     return "ready"

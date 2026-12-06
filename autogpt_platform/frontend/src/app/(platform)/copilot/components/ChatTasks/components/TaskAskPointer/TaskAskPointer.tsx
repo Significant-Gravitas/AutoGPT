@@ -5,6 +5,7 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
 import { AUTOPILOT_NAME } from "@/components/molecules/AutopilotAvatar/helpers";
 import { ArrowUp02Icon } from "@hugeicons/core-free-icons";
+import { offersNextStep } from "../../asks";
 
 interface Props {
   view: TaskView;
@@ -21,7 +22,9 @@ export function TaskAskPointer({ view, onJump }: Props) {
       className="flex flex-col gap-2 rounded-xl border border-border-base bg-surface px-4 py-3 sm:flex-row sm:items-center sm:gap-3"
     >
       <Text variant="body" tone="secondary" className="min-w-0 flex-1">
-        {name} needs your OK on{" "}
+        {offersNextStep(view)
+          ? `${name} offers a next step for `
+          : `${name} needs your OK on `}
         <Text as="span" variant="body" weight="medium" tone="primary">
           {view.title}
         </Text>

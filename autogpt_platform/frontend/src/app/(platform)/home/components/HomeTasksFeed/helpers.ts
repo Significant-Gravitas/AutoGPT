@@ -12,6 +12,7 @@ import type {
   HomeTeamMemberView,
 } from "../HomeTasks/types";
 import { toCardView } from "./cardHelpers";
+import { withDistinctLabels } from "./chipLabels";
 import { toExpertView } from "./expertHelpers";
 import { toReceiptView } from "./receiptHelpers";
 import {
@@ -20,7 +21,7 @@ import {
   toScheduledView,
   toStarterView,
 } from "./rowHelpers";
-import { nextRunText, toDate } from "./timeHelpers";
+import { finishedThisWeek, nextRunText, toDate } from "./timeHelpers";
 import type { FeedCard } from "./useStickyCards";
 
 interface ViewOptions {
@@ -42,22 +43,33 @@ export function toHomeTasksView(
   const ideas = feedIdeas(feed).map(toIdeaView);
   const firstVisit = isFirstVisit(feed) && ideas.length > 0;
   const skippedSibling = skippedSiblings(cards, skippedHere);
-  const views = cards.map(({ card, answeredElsewhere }) => ({
-    ...toCardView(card, now),
-    id: viewIdOf(card),
-    skipped: Boolean(card.skipped) && !skippedSibling.has(viewIdOf(card)),
-    answered: answeredElsewhere ? ANSWERED_ELSEWHERE : null,
-  }));
+  const views = withDistinctLabels(
+    cards.map(({ card, answeredElsewhere }) => ({
+      ...toCardView(card, now),
+      id: viewIdOf(card),
+      skipped: Boolean(card.skipped) && !skippedSibling.has(viewIdOf(card)),
+      answered: answeredElsewhere ? ANSWERED_ELSEWHERE : null,
+    })),
+  );
   return {
     cards: views,
     team: withCardOwners(
       (feed.team ?? []).map((member) => toTeamView(member, now)),
       views,
     ),
-    idea: firstVisit || !ideas.length ? null : ideas[ideaIndex % ideas.length],
+    // No idea while someone works: Home says who works, and ideas come
+    // back once the work is done.
+    idea:
+      firstVisit || !ideas.length || (feed.summary?.working ?? 0) > 0
+        ? null
+        : ideas[ideaIndex % ideas.length],
     hasAnotherIdea: ideas.length > 1,
     finishedThisWeek: feed.finished_this_week ?? 0,
-    finished: (feed.finished ?? []).map((task) => toFinishedView(task, now)),
+    // The feed sends the newest finished of any age; the lists under
+    // "Finished this week" hold only this week's, as their count does.
+    finished: (feed.finished ?? [])
+      .filter((task) => finishedThisWeek(task.finished_at, now))
+      .map((task) => toFinishedView(task, now)),
     scheduled: (feed.scheduled ?? []).map((task) => toScheduledView(task, now)),
     starter: firstVisit
       ? {
@@ -93,7 +105,7 @@ function skippedSiblings(cards: FeedCard[], skippedHere: string[]) {
 
 /** The task's chat, opened at the task's card (the chat reads
  *  `#task-<id>`, as its own task links do). */
-export function taskChatHref(task: TaskView) {
+export function taskChatHref(task: Pick<TaskView, "id" | "session_id">) {
   return `${getChatHref(task.session_id)}#task-${task.id}`;
 }
 
@@ -157,6 +169,12 @@ function toTeamView(member: TeamMemberState, now: Date): HomeTeamMemberView {
       member.line || (working > 1 ? `Working on ${working} tasks` : undefined),
     nextRun: nextRunText(member.next_run_at, now),
     counts: { working, scheduled: member.scheduled ?? 0 },
+    working: (member.working_tasks ?? []).map((task) => ({
+      id: task.id,
+      title: task.title,
+      line: task.line ?? null,
+      sessionId: task.session_id,
+    })),
   };
 }
 

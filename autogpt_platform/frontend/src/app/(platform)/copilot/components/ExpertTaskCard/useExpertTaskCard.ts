@@ -12,6 +12,7 @@ import {
 
 interface Args {
   status: ExpertTaskStatus;
+  isLive: boolean;
   expert: ExpertTaskPerson | null;
   stepCount: number;
   currentLine?: string | null;
@@ -26,16 +27,18 @@ interface Args {
 export function useExpertTaskCard(args: Args) {
   const titleId = useId();
   const { status, currentLine } = args;
-  const isRunning = status === "working";
+  const isRunning = status === "working" && args.isLive;
 
   return {
     titleId,
+    isRunning,
     expertName: personName(args.expert),
     showMenu:
       isOpenStatus(status) &&
       hasTaskActions(args.teammates, args.onReassign, args.onStopTracking),
     liveLine:
-      currentLine && (isRunning || (status === "needs_you" && !args.hasAsk))
+      currentLine &&
+      (status === "working" || (status === "needs_you" && !args.hasAsk))
         ? currentLine
         : null,
     showLeaveLine: isRunning,

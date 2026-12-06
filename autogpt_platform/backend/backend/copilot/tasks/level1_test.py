@@ -414,7 +414,7 @@ def test_only_what_may_have_run_since_the_customer_last_wrote_waits_on_them(
             },
             "Book the hotel",
         ),
-        ({"waiting_approvals": 1}, "Waiting on you: Your OK on 1 action"),
+        ({"waiting_approvals": 1}, "Waiting on your OK on 1 action"),
         ({"outcome": "failed"}, "Find flights"),
     ],
 )

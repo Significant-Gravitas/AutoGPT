@@ -45,9 +45,7 @@ describe("TaskPointerCard", () => {
     expect(screen.getByText("Reading the 8 requests")).toBeDefined();
     expect(screen.getByText("Status: Working, step 2 of 4")).toBeDefined();
     expect(screen.getByText("It runs in Max's chat.")).toBeDefined();
-    expect(
-      screen.queryByText("You can leave. I'll email you when it's ready."),
-    ).toBeNull();
+    expect(screen.queryByText(/^You can leave/)).toBeNull();
   });
 
   test("links to the Expert's chat", () => {
@@ -100,5 +98,19 @@ describe("TaskPointerCard", () => {
       screen.getByText("It stays in Max's chat, and nothing shows on Home."),
     ).toBeDefined();
     expect(screen.getByRole("link", { name: "Open Max's chat" })).toBeDefined();
+  });
+});
+
+describe("TaskPointerCard once the task is done", () => {
+  test("says where the result is and what came of it", () => {
+    renderPointer({
+      status: "done",
+      resultLine: "Twenty studios, each with a contact",
+    });
+    expect(screen.getByText("The result is in Max's chat.")).toBeDefined();
+    expect(
+      screen.getByText("Twenty studios, each with a contact"),
+    ).toBeDefined();
+    expect(screen.queryByText(/It runs in/)).toBeNull();
   });
 });

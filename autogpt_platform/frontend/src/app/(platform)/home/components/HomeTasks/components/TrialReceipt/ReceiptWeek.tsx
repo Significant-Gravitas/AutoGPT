@@ -52,7 +52,7 @@ export function ReceiptWeek({
         <>
           <ReceiptHeader receipt={receipt} headingId={headingId} />
           <FactTable facts={getReceiptFacts(receipt)} />
-          <div className="mt-auto pt-5">
+          <div className="pt-5">
             <Button className="w-full" onClick={onKeep}>
               Keep my team
             </Button>

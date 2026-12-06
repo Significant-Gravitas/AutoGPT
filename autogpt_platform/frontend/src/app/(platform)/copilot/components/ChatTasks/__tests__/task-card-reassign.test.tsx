@@ -108,9 +108,8 @@ describe("giving the task to someone else from its own chat", () => {
     await userEvent.click(
       within(card).getByRole("button", { name: "More for this task" }),
     );
-    await userEvent.click(
-      await screen.findByRole("menuitem", { name: "Give it to someone else" }),
-    );
+    // One list, no submenu: it opens whole over the card on a phone.
+    expect(await screen.findByText("Give it to")).toBeDefined();
     await userEvent.click(
       await screen.findByRole("menuitem", { name: /^Give it to Sam,/ }),
     );
@@ -138,9 +137,7 @@ describe("giving the task to someone else from its own chat", () => {
     expect(
       await screen.findByRole("menuitem", { name: "Stop tracking" }),
     ).toBeDefined();
-    expect(
-      screen.queryByRole("menuitem", { name: "Give it to someone else" }),
-    ).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /^Give it to / })).toBeNull();
   });
 
   test("a task handed out from another chat says who has it now", async () => {

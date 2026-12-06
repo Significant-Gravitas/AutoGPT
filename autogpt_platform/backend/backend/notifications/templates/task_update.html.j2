@@ -24,6 +24,7 @@
 {{ ui.note_card('The result', first.summary) }}
 {% endif %}
 {% if copy.files_line(first) %}{% call ui.para() %}{{ copy.files_line(first) }}{% endcall %}{% endif %}
+{% if copy.next_step_line(first) %}{% call ui.para() %}{{ copy.next_step_line(first) }}{% endcall %}{% endif %}
 {{ ui.cta(copy.action(first), first.url) }}
 {% else %}
 {% call ui.para() %}Hi {{ first_name | default('there', true) }}, {{ copy.intro_line() }}{% endcall %}
@@ -35,6 +36,7 @@
               <td valign="top" style="font-size:14px; line-height:22px; color:#2D2A3E; padding-bottom:{{ '0' if loop.last else '16px' }}; overflow-wrap:anywhere;">
                 <strong style="color:#171925;">{{ copy.heading(t) }}</strong>
                 {%- if copy.detail(t) %}<div>{{ copy.detail(t) }}</div>{% endif %}
+                {%- if copy.next_step_line(t) %}<div>{{ copy.next_step_line(t) }}</div>{% endif %}
                 <div><a href="{{ t.url }}" style="color:#6144DF; font-weight:600; text-decoration:underline;">{{ copy.action(t) }}</a></div>
               </td>
             </tr>

@@ -31,7 +31,7 @@ export function TaskHeader({ titleId, title, expert, actions }: Props) {
         >
           {title}
         </Text>
-        <Text variant="body-sm" tone="muted" className="break-words">
+        <Text variant="body-sm" tone="secondary" className="break-words">
           {ownerLine(expert)}
         </Text>
       </div>

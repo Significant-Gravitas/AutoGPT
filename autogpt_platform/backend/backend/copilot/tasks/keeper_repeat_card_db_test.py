@@ -24,7 +24,10 @@ from backend.data.expert_task_fixtures import new_chat, task_user
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 ONE = "Your OK on 1 action"
+# The email names one waiting card by its headline, as Home asks it.
+ONE_TOLD = "Your OK to post an update “We launch on Monday”"
 ONE_NEW = "Your OK on 1 new action"
+ONE_NEW_TOLD = "Your OK to post an update “We launch on Monday” (new)"
 
 
 @pytest_asyncio.fixture(loop_scope="session")
@@ -54,7 +57,7 @@ async def test_proposed_again_in_later_turns_the_card_is_told_once(user_id):
     chat_id = await new_chat(user_id)
     first = await propose(user_id, chat_id, 1, "call-1")
     await turn_ends(user_id, chat_id, 1, [user_row(0, "Post the launch"), *first])
-    assert await emailed(user_id) == [ONE]
+    assert await emailed(user_id) == [ONE_TOLD]
 
     again = await propose(user_id, chat_id, 4, "call-2")
     await turn_ends(user_id, chat_id, 2, [user_row(3, "Any news?"), *again])
@@ -74,7 +77,7 @@ async def test_proposed_twice_in_one_turn_the_card_is_one_action(user_id):
         user_id, chat_id, 1, [user_row(0, "Post the launch"), *first, *again]
     )
 
-    assert await emailed(user_id) == [ONE]
+    assert await emailed(user_id) == [ONE_TOLD]
     await asked_once(user_id, chat_id)
 
 
@@ -84,7 +87,7 @@ async def test_parked_again_after_its_answer_the_card_is_told_again(user_id):
     chat_id = await new_chat(user_id)
     first = await propose(user_id, chat_id, 1, "call-1")
     await turn_ends(user_id, chat_id, 1, [user_row(0, "Post the launch"), *first])
-    assert await emailed(user_id) == [ONE]
+    assert await emailed(user_id) == [ONE_TOLD]
     await skip(user_id, chat_id)
     ran = await approve_and_run(user_id, chat_id, 3)
     await turn_ends(user_id, chat_id, 2, [ran, assistant_row(4, "Posted it.")])
@@ -93,5 +96,5 @@ async def test_parked_again_after_its_answer_the_card_is_told_again(user_id):
     again = await propose(user_id, chat_id, 6, "call-2")
     await turn_ends(user_id, chat_id, 3, [user_row(5, "Post it again"), *again])
 
-    assert await emailed(user_id) == [ONE_NEW]
+    assert await emailed(user_id) == [ONE_NEW_TOLD]
     await asked_once(user_id, chat_id)

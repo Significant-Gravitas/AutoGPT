@@ -112,7 +112,7 @@ describe("A feed read never moves what the person is on", () => {
       within(steps)
         .getByRole("button", { current: "step" })
         .getAttribute("aria-label"),
-    ).toBe("Card 2 of 2: 3 emails");
+    ).toMatch(/^3 emails: .*, card 2 of 2$/);
     const still = screen.getByRole("article", {
       name: "OK to send these 3 emails?",
     });
@@ -195,9 +195,9 @@ describe("Skipping one card of a task", () => {
           .getAllByRole("button")
           .map((step) => step.getAttribute("aria-label")),
       ).toEqual([
-        "Card 1 of 3: Quote follow-ups",
-        "Card 2 of 3: Intro",
-        "Card 3 of 3: Quote follow-ups",
+        expect.stringMatching(/Quote follow-ups, card 1 of 3$/),
+        expect.stringMatching(/Intro, card 2 of 3$/),
+        expect.stringMatching(/Quote follow-ups, card 3 of 3$/),
       ]),
     );
     expect(

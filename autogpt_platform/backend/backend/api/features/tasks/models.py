@@ -28,6 +28,10 @@ class TaskExpert(BaseModel):
     id: str
     name: str
     role: str
+    job_title: str | None = Field(
+        default=None,
+        description="The title the rest of the product shows for this Expert.",
+    )
     avatar_url: str | None = None
 
 
@@ -61,6 +65,11 @@ class TaskView(BaseModel):
     live_status: ExpertTaskStatus = Field(
         description="The status with WORKING shown while the task's chat runs a turn."
     )
+    chat_running: bool = Field(
+        default=False,
+        description="The task's chat runs or has queued a turn now: the only "
+        "time the task is being worked on, whatever its status says.",
+    )
     origin: ExpertTaskOrigin
     expert: TaskExpert | None = Field(description="Who does it; null is Otto.")
     session_id: str
@@ -73,6 +82,11 @@ class TaskView(BaseModel):
     standing: str | None = None
     waiting_on: str | None = None
     result: ExpertTaskResult | None = None
+    plain_result: bool = Field(
+        default=False,
+        description="The result line is the plain one ('Finished' and the "
+        "files), which says nothing the file rows and counts do not.",
+    )
     next_step: ExpertTaskNextStep | None = None
     approvals: list[ApprovalLinkView] = Field(default_factory=list)
     skipped: bool = Field(default=False, description="Skipped on Home, still waiting.")
@@ -160,6 +174,17 @@ class HomeTaskCard(BaseModel):
     )
 
 
+class TeamWorkingTask(BaseModel):
+    """One task a member is working on now, for their sheet."""
+
+    id: str
+    title: str
+    session_id: str
+    line: str | None = Field(
+        default=None, description="What it is doing now; null when nothing says."
+    )
+
+
 class TeamMemberState(BaseModel):
     expert: TaskExpert | None = Field(description="null is Otto.")
     state: TeamMemberStateName
@@ -172,6 +197,10 @@ class TeamMemberState(BaseModel):
         default=None,
         description="What a working member is doing: the standing line of "
         "their most recently updated working task; null when none.",
+    )
+    working_tasks: list[TeamWorkingTask] = Field(
+        default_factory=list,
+        description="The tasks they work on now, most recently updated first.",
     )
 
 

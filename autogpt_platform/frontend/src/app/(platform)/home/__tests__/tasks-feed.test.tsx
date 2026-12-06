@@ -98,12 +98,12 @@ describe("Home's tasks, one card at a time", () => {
     const steps = screen.getByRole("group", { name: "Cards" });
     expect(
       within(steps).getByRole("button", {
-        name: "Card 1 of 3: Quote follow-ups",
+        name: /Quote follow-ups, card 1 of 3$/,
       }),
     ).toBeDefined();
     await user.click(
       within(steps).getByRole("button", {
-        name: "Card 2 of 3: Refund for Brightline",
+        name: /Refund for Brightline, card 2 of 3$/,
       }),
     );
     expect(await card("Should the refund go back to the card?")).toBeDefined();
@@ -126,7 +126,7 @@ describe("Home's tasks, one card at a time", () => {
     expect(posts.urls[0]).toMatch(/\/api\/tasks\/t-emails\/skip$/);
 
     await user.click(
-      screen.getByRole("button", { name: "Card 3 of 3: Quote follow-ups" }),
+      screen.getByRole("button", { name: /Quote follow-ups, card 3 of 3$/ }),
     );
     const skipped = await card("OK to send this email?");
     expect(within(skipped).getByText("Skipped")).toBeDefined();
@@ -205,7 +205,7 @@ describe("Home's tasks, one card at a time", () => {
     ).toBeNull();
 
     await user.click(
-      screen.getByRole("button", { name: "Card 2 of 2: Connect the books" }),
+      screen.getByRole("button", { name: /Connect the books, card 2 of 2$/ }),
     );
     const setup = await card("Can you connect the account I need?");
     expect(

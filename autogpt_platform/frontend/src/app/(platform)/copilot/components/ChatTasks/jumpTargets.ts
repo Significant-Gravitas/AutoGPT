@@ -111,6 +111,8 @@ export function focusQuietly(element: Element | null) {
 export function refocusCard(taskId: string) {
   let tries = 0;
   function look() {
+    // The page can go before the next try (a closed tab, a finished test).
+    if (typeof document === "undefined") return;
     const active = document.activeElement;
     const lost = !active || active === document.body || !active.isConnected;
     const card = document.getElementById(taskCardId(taskId));

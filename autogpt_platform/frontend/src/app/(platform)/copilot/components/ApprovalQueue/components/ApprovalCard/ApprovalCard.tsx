@@ -37,6 +37,8 @@ interface Props {
   hideActions?: boolean;
   // The action its buttons name; null says Approve and Reject.
   verb?: string | null;
+  // Inside a task card, whose title is an h3, the headline is an h4.
+  headingLevel?: "h3" | "h4";
 }
 
 export function ApprovalCard({
@@ -49,6 +51,7 @@ export function ApprovalCard({
   note = null,
   hideActions = false,
   verb = null,
+  headingLevel = "h3",
 }: Props) {
   const fields = useApprovalFields(item);
   const reason = reasonLine(item) ?? note;
@@ -74,7 +77,7 @@ export function ApprovalCard({
         className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-3"
       >
         <div className="min-w-0 flex-1">
-          <ApprovalHeadline item={item} />
+          <ApprovalHeadline item={item} headingLevel={headingLevel} />
         </div>
         {actions}
       </article>
@@ -83,7 +86,7 @@ export function ApprovalCard({
 
   return (
     <article aria-busy={busy} className="flex flex-col gap-2 px-4 py-3">
-      <ApprovalHeadline item={item} />
+      <ApprovalHeadline item={item} headingLevel={headingLevel} />
       <div
         // oxlint-disable-next-line design-system/no-arbitrary-values -- aligns the body with the headline text after its 38px icon column
         className="flex flex-col gap-3 sm:pl-[38px]"

@@ -3,13 +3,14 @@ import { Icon } from "@/components/atoms/Icon/Icon";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { MoreHorizontalIcon } from "@hugeicons/core-free-icons";
+import { useId } from "react";
 import type { ExpertTaskPerson } from "../../helpers";
 import { TeammateItems } from "../TeammateItems/TeammateItems";
 
@@ -19,8 +20,11 @@ interface Props {
   onStopTracking?: () => void;
 }
 
-/** The quiet menu: hand the task to someone else, or stop tracking it. */
+/** The quiet menu: hand the task to someone else, or stop tracking it. One
+ *  list, no submenu, so it opens whole over the card on a phone. */
 export function TaskMenu({ teammates, onReassign, onStopTracking }: Props) {
+  const labelId = useId();
+  const canGive = Boolean(onReassign) && teammates.length > 0;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -34,10 +38,18 @@ export function TaskMenu({ teammates, onReassign, onStopTracking }: Props) {
           <Icon icon={MoreHorizontalIcon} size={18} />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="min-w-56">
-        {onReassign && teammates.length > 0 ? (
-          <TeammateSubmenu teammates={teammates} onReassign={onReassign} />
+      <DropdownMenuContent
+        align="end"
+        collisionPadding={8}
+        className="max-h-[min(24rem,70vh)] max-w-[calc(100vw-1rem)] min-w-60 overflow-y-auto"
+      >
+        {canGive && onReassign ? (
+          <DropdownMenuGroup aria-labelledby={labelId}>
+            <DropdownMenuLabel id={labelId}>Give it to</DropdownMenuLabel>
+            <TeammateItems teammates={teammates} onReassign={onReassign} />
+          </DropdownMenuGroup>
         ) : null}
+        {canGive && onStopTracking ? <DropdownMenuSeparator /> : null}
         {onStopTracking ? (
           <DropdownMenuItem onSelect={onStopTracking}>
             Stop tracking
@@ -45,21 +57,5 @@ export function TaskMenu({ teammates, onReassign, onStopTracking }: Props) {
         ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
-  );
-}
-
-interface SubmenuProps {
-  teammates: ExpertTaskPerson[];
-  onReassign: (expertId: string) => void;
-}
-
-function TeammateSubmenu({ teammates, onReassign }: SubmenuProps) {
-  return (
-    <DropdownMenuSub>
-      <DropdownMenuSubTrigger>Give it to someone else</DropdownMenuSubTrigger>
-      <DropdownMenuSubContent className="min-w-60">
-        <TeammateItems teammates={teammates} onReassign={onReassign} />
-      </DropdownMenuSubContent>
-    </DropdownMenuSub>
   );
 }

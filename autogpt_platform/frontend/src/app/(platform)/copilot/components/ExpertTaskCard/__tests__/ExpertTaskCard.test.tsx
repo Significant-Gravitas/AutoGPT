@@ -88,12 +88,36 @@ describe("ExpertTaskCard status", () => {
     ).toBeNull();
   });
 
-  test("while working, the Expert says the customer can leave", () => {
+  test("while a turn works on it, the card says the customer can leave", () => {
     renderCard({ status: "working", currentLine: "Checking each one" });
     expect(
-      screen.getByText("You can leave. I'll email you when it's ready."),
+      screen.getByText("You can leave. It'll be on Home when it's ready."),
     ).toBeDefined();
     expect(screen.getByText("Checking each one")).toBeDefined();
+  });
+
+  test("an email is promised only when one can reach the customer", () => {
+    renderCard({ status: "working", emailOn: true });
+    expect(
+      screen.getByText("You can leave. You'll get an email when it's ready."),
+    ).toBeDefined();
+  });
+
+  test("between turns a working task neither pulses nor says they can leave", () => {
+    renderCard({
+      status: "working",
+      isLive: false,
+      currentLine: "Checking each one",
+      steps: [
+        { name: "Check each one", state: "doing" },
+        { name: "Send the list", state: "todo" },
+      ],
+      defaultStepsOpen: true,
+    });
+    expect(screen.queryByText(/^You can leave/)).toBeNull();
+    const line = screen.getByTestId("expert-task-line");
+    expect(line.querySelector(".motion-safe\\:animate-pulse")).toBeNull();
+    expect(screen.queryByLabelText("in progress")).toBeNull();
   });
 
   test("the card is named by its title and shows who has it", () => {
@@ -184,5 +208,39 @@ describe("ExpertTaskCard steps", () => {
   test("with no steps yet it says so", () => {
     renderCard({ steps: [] });
     expect(screen.getByText("No to-do list yet.")).toBeDefined();
+  });
+});
+
+describe("ExpertTaskCard design pass", () => {
+  test("a scheduled repeat with no steps lists no to-do line", () => {
+    renderCard({ status: "scheduled", steps: [], nextRun: "Dec 8, 9:00 AM" });
+    expect(screen.queryByText("No to-do list yet.")).toBeNull();
+  });
+
+  test("a long name gives the list a short summary, so its chevron stays on the line", () => {
+    renderCard({
+      expert: { ...MAX, name: "Maximiliana Alexandrova-Featherstonehaugh" },
+      steps: steps(1),
+    });
+    expect(screen.getByText(/^To-do list: \d+ of \d+ done$/)).toBeDefined();
+  });
+
+  test("a plain result shows its files and no line that only says Finished", () => {
+    renderCard({
+      status: "done",
+      result: { summary: "", files: [{ id: "f1", name: "report.md" }] },
+    });
+    expect(screen.getByText("report.md")).toBeDefined();
+    expect(screen.queryByText(/^Finished/)).toBeNull();
+  });
+
+  test("the answers are counted in the past form of what they did", () => {
+    renderCard({
+      status: "done",
+      decided: { verb: "created", sent: 7, notSent: 2, failed: 1 },
+    });
+    expect(
+      screen.getByText("7 created, 2 not created, 1 failed."),
+    ).toBeDefined();
   });
 });

@@ -96,11 +96,11 @@ describe("Several approvals from one task, one card", () => {
     ).toBeDefined();
     const team = screen.getByRole("region", { name: "Your team" });
     expect(
-      within(team).getByRole("button", { name: "Max: Needs you, 2 things" }),
+      within(team).getByRole("button", { name: "Max, Needs you, 2 things" }),
     ).toBeDefined();
     expect(
       within(team).getByRole("button", {
-        name: "Frankie: Needs you, 2 things",
+        name: "Frankie, Needs you, 2 things",
       }),
     ).toBeDefined();
     const list = screen.getByRole("list", { name: "10 emails to send" });
@@ -141,13 +141,15 @@ describe("Several approvals from one task, one card", () => {
       { node_exec_id: tenEmails.approvals![1].review_id, approved: false },
       { node_exec_id: tenEmails.approvals![2].review_id, approved: false },
     ]);
-    expect(await screen.findByText("8 emails sent.")).toBeDefined();
+    expect(
+      await screen.findByText(/^8 emails approved\. \w+ is on it\.$/),
+    ).toBeDefined();
     const next = await screen.findByRole("heading", {
       name: "OK to send the intro email?",
     });
     await waitFor(() => expect(document.activeElement).toBe(next));
     expect(screen.getByRole("status", { name: "" }).textContent).toContain(
-      "8 emails sent.",
+      "8 emails approved.",
     );
   });
 

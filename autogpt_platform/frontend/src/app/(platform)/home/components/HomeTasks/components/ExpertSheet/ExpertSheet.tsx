@@ -8,9 +8,11 @@ import {
   SheetTitle,
 } from "@/components/molecules/Sheet/Sheet";
 import type {
+  HomeFinishedTaskView,
   HomeScheduledTaskView,
   HomeTaskCardView,
   HomeTeamMemberView,
+  HomeWorkingTaskView,
 } from "../../types";
 import type { HomeTaskCardHandlers } from "../../handlerTypes";
 import { useSheetSide } from "../../useSheetSide";
@@ -22,7 +24,14 @@ interface Props {
   member: HomeTeamMemberView | null;
   cards: HomeTaskCardView[];
   scheduled: HomeScheduledTaskView[];
+  /** What they finished this week. */
+  finished?: HomeFinishedTaskView[];
   handlers: HomeTaskCardHandlers;
+  /** Each listed task opens its chat; a row with nothing to open (a
+   *  working line whose task is not known) stays plain. */
+  onOpenWorking?: (task: HomeWorkingTaskView) => void;
+  onOpenScheduled?: (task: HomeScheduledTaskView) => void;
+  onOpenFinished?: (task: HomeFinishedTaskView) => void;
   onClose: () => void;
   onMessage: () => void;
   /** Where focus goes once the sheet has closed. */
@@ -34,7 +43,11 @@ export function ExpertSheet({
   member,
   cards,
   scheduled,
+  finished = [],
   handlers,
+  onOpenWorking,
+  onOpenScheduled,
+  onOpenFinished,
   onClose,
   onMessage,
   onCloseAutoFocus,
@@ -42,15 +55,20 @@ export function ExpertSheet({
   const expert = member?.expert;
   const asks = cards.filter((card) => card.kind !== "result");
   const results = cards.filter((card) => card.kind === "result");
-  const working = workingLine(member);
+  const working = workingRows(member);
   const isFree =
-    !asks.length && !results.length && !scheduled.length && !working;
+    !asks.length &&
+    !results.length &&
+    !scheduled.length &&
+    !working.length &&
+    !finished.length;
   const sheet = useSheetSide();
 
   return (
     <Sheet open={Boolean(member)} onOpenChange={(open) => !open && onClose()}>
       <SheetContent
         side={sheet.side}
+        motion="still"
         onCloseAutoFocus={onCloseAutoFocus}
         className={
           sheet.isPhone
@@ -67,11 +85,13 @@ export function ExpertSheet({
                 <SheetDescription>{expert.role}</SheetDescription>
               </div>
             </div>
-            <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-1">
+            {/* Rows reach 10 px past the sheet's edge, so their words line
+                up with the title; the asks and headings sit in as far. */}
+            <div className="-mx-3 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-0.5">
               {asks.map((card) => (
                 <div
                   key={card.id}
-                  className="border-b border-separator pb-5 last:border-b-0"
+                  className="mx-2.5 border-b border-separator pb-5 last:border-b-0"
                 >
                   <AskCard card={card} handlers={handlers} variant="compact" />
                 </div>
@@ -89,9 +109,21 @@ export function ExpertSheet({
                   ))}
                 </SheetSection>
               ) : null}
-              {working ? (
+              {working.length ? (
                 <SheetSection title="Working now">
-                  <SheetRow expert={expert} title={working} line={WORKING} />
+                  {working.map((task) => (
+                    <SheetRow
+                      key={task.id}
+                      expert={expert}
+                      title={task.title}
+                      line={task.line ?? WORKING}
+                      onOpen={
+                        onOpenWorking && task.sessionId
+                          ? () => onOpenWorking(task)
+                          : undefined
+                      }
+                    />
+                  ))}
                 </SheetSection>
               ) : null}
               {scheduled.length ? (
@@ -103,12 +135,33 @@ export function ExpertSheet({
                       title={task.title}
                       line={task.line}
                       end={task.when}
+                      onOpen={
+                        onOpenScheduled
+                          ? () => onOpenScheduled(task)
+                          : undefined
+                      }
+                    />
+                  ))}
+                </SheetSection>
+              ) : null}
+              {finished.length ? (
+                <SheetSection title="Finished this week">
+                  {finished.map((task) => (
+                    <SheetRow
+                      key={task.id}
+                      expert={task.expert}
+                      title={task.title}
+                      line={task.line}
+                      end={task.when}
+                      onOpen={
+                        onOpenFinished ? () => onOpenFinished(task) : undefined
+                      }
                     />
                   ))}
                 </SheetSection>
               ) : null}
               {isFree ? (
-                <Text variant="body-md" tone="secondary">
+                <Text variant="body-md" tone="secondary" className="mx-2.5">
                   {`${expert.name} is free. Hand over a task below.`}
                 </Text>
               ) : null}
@@ -117,9 +170,10 @@ export function ExpertSheet({
               <Button
                 className="w-full"
                 leadingIcon={BubbleChatIcon}
+                aria-label={`Message ${expert.name}`}
                 onClick={onMessage}
               >
-                {`Message ${expert.name}`}
+                <span className="min-w-0 truncate">{`Message ${expert.name}`}</span>
               </Button>
             </div>
           </>
@@ -131,10 +185,14 @@ export function ExpertSheet({
 
 const WORKING = "Working on it now";
 
-/** What a working teammate is doing: their line, else how much they have. */
-function workingLine(member: HomeTeamMemberView | null) {
+/** What a working teammate works on: each task with what it is doing;
+ *  where the tasks are not known, their line, else how much they have. */
+function workingRows(member: HomeTeamMemberView | null): HomeWorkingTaskView[] {
+  if (member?.working?.length) return member.working;
   const count = member?.counts?.working ?? 0;
-  if (member?.state !== "working" && count === 0) return null;
-  if (member?.line) return member.line;
-  return count > 1 ? `Working on ${count} tasks` : "Working on a task";
+  if (member?.state !== "working" && count === 0) return [];
+  const title =
+    member?.line ||
+    (count > 1 ? `Working on ${count} tasks` : "Working on a task");
+  return [{ id: "working", title, line: null }];
 }

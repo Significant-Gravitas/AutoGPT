@@ -37,6 +37,18 @@ export function waitingSince(value: Date | string, now: Date) {
   return `Waiting since ${dayText(since, now)}`;
 }
 
+const WEEK_MS = 7 * 24 * 3_600_000;
+
+/** Whether a task finished in the seven days before *now*, as the server
+ *  counts "finished this week". */
+export function finishedThisWeek(
+  finishedAt: Date | string | null | undefined,
+  now: Date,
+) {
+  const at = toDate(finishedAt);
+  return at !== null && now.getTime() - at.getTime() <= WEEK_MS;
+}
+
 /** A finished task's day in a list: "Today", "Yesterday", "Mon". */
 export function finishedWhen(
   value: Date | string | null | undefined,

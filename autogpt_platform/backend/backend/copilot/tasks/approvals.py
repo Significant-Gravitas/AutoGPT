@@ -14,6 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field, ValidationError
 
+from backend.copilot.gate.headline import gated_tools, headline_for
 from backend.copilot.gate.review import HELD_GENERATION, GateReviewPayload
 from backend.copilot.model import ChatMessage
 from backend.copilot.tasks.rows import tool_calls
@@ -22,6 +23,31 @@ from backend.data.db_accessors import review_alerts_db, review_db
 from backend.data.expert_task_models import ExpertTaskLink, ExpertTaskResult
 
 logger = logging.getLogger(__name__)
+
+# What a held call did, in the past form a card counts it in; the same words
+# the page answers a group of approvals in (``approvalWords.ts``).
+_PAST: dict[str, str] = {
+    "send": "sent",
+    "post": "posted",
+    "publish": "published",
+    "reply": "sent",
+    "refund": "refunded",
+    "delete": "deleted",
+    "create": "created",
+    "edit": "edited",
+    "update": "updated",
+    "schedule": "scheduled",
+    "move": "moved",
+    "share": "shared",
+    "invite": "invited",
+    "upload": "uploaded",
+    "book": "booked",
+    "cancel": "cancelled",
+    "run": "run",
+    "start": "started",
+    "pause": "paused",
+    "resume": "resumed",
+}
 
 
 class ApprovalCard(BaseModel):
@@ -155,16 +181,18 @@ def approval_group_key(task_id: str, link: ExpertTaskLink) -> str:
 
 
 def result_line(result: ExpertTaskResult | None) -> str:
-    """What the answers came to, as a card says it: "10 sent", "8 sent, 2 not
-    sent", "9 sent, 1 failed", "9 sent, can't confirm 1". Empty when no
-    approved action ran or was declined."""
+    """What the answers came to, as a card says it, in the past form of what
+    they did: "10 sent", "8 created, 2 not created", "9 sent, 1 failed",
+    "9 sent, can't confirm 1". Empty when no approved action ran or was
+    declined."""
     if result is None:
         return ""
+    verb = result.verb or "sent"
     parts = [
         text
         for count, text in (
-            (result.sent, f"{result.sent} sent"),
-            (result.not_sent, f"{result.not_sent} not sent"),
+            (result.sent, f"{result.sent} {verb}"),
+            (result.not_sent, f"{result.not_sent} not {verb}"),
             (result.failed, f"{result.failed} failed"),
             (result.unconfirmed, f"can't confirm {result.unconfirmed}"),
         )
@@ -172,6 +200,20 @@ def result_line(result: ExpertTaskResult | None) -> str:
     ]
     line = ", ".join(parts)
     return line[:1].upper() + line[1:]
+
+
+def past_verb(tool_name: str) -> str:
+    """The past form of what a held call does, from the words its card names
+    it with ("created" for ``create_folder``, "sent" for ``gmail_send``);
+    "done" when they name no action this knows."""
+    if tool_name in gated_tools():
+        words = headline_for(tool_name, {}).ask.split()
+    else:
+        words = tool_name.replace("-", "_").split("_")
+    for word in words:
+        if word.lower() in _PAST:
+            return _PAST[word.lower()]
+    return "done"
 
 
 def _text(value: Any) -> str:

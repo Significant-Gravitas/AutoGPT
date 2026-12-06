@@ -149,6 +149,7 @@ export function ApprovalQueue({
                 bare={isBare(item)}
                 status={queue.statusOf(item.reviewId)}
                 verb={verbOf(item)}
+                stacked={Boolean(forTask)}
                 onOpen={() => queue.setOpenId(item.reviewId)}
                 onApprove={() => queue.answer([item], true)}
                 onReject={() => queue.answer([item], false)}
@@ -160,6 +161,7 @@ export function ApprovalQueue({
                 failed={queue.hasFailed(item.reviewId)}
                 expertName={expertName}
                 verb={verbOf(item)}
+                headingLevel={forTask ? "h4" : "h3"}
                 onApprove={(rule, scope) =>
                   queue.answer([item], true, rule, scope)
                 }

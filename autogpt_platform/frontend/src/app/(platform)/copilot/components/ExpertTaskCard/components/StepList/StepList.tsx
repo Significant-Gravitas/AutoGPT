@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 import {
   stepsSummary,
   type ExpertTaskPerson,
+  type ExpertTaskStatus,
   type ExpertTaskStep,
 } from "../../helpers";
 import { StepRow } from "./StepRow";
@@ -13,17 +14,28 @@ import { useStepList } from "./useStepList";
 interface Props {
   expert: ExpertTaskPerson | null;
   steps: ExpertTaskStep[];
+  status?: ExpertTaskStatus;
+  /** No turn runs: the step in progress is drawn still. */
+  still?: boolean;
   defaultOpen: boolean;
 }
 
 /** "Max's to-do list: 3 of 4 done", opening to the list itself. */
-export function StepList({ expert, steps, defaultOpen }: Props) {
-  const list = useStepList({ steps, defaultOpen });
+export function StepList({
+  expert,
+  steps,
+  status,
+  still = false,
+  defaultOpen,
+}: Props) {
+  const list = useStepList({ steps, status, defaultOpen });
 
   if (steps.length === 0) {
+    // A repeat waits for its next run; it has nothing to list until then.
+    if (status === "scheduled") return null;
     return (
       <div className="border-t border-separator pt-3">
-        <Text variant="body" tone="muted">
+        <Text variant="body" tone="secondary">
           No to-do list yet.
         </Text>
       </div>
@@ -44,7 +56,7 @@ export function StepList({ expert, steps, defaultOpen }: Props) {
         }
       >
         {hiddenBefore > 0 ? (
-          <Text variant="small" tone="muted" className="mb-2">
+          <Text variant="small" tone="secondary" className="mb-2">
             {hiddenBefore} earlier {hiddenBefore === 1 ? "step" : "steps"}
           </Text>
         ) : null}
@@ -60,6 +72,7 @@ export function StepList({ expert, steps, defaultOpen }: Props) {
             <StepRow
               key={`${index}-${step.name}`}
               step={step}
+              still={still}
               reduceMotion={list.reduceMotion}
             />
           ))}
@@ -67,7 +80,7 @@ export function StepList({ expert, steps, defaultOpen }: Props) {
         {hiddenBefore > 0 || hiddenAfter > 0 ? (
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
             {hiddenAfter > 0 ? (
-              <Text as="span" variant="small" tone="muted">
+              <Text as="span" variant="small" tone="secondary">
                 {hiddenAfter} more {hiddenAfter === 1 ? "step" : "steps"}
               </Text>
             ) : null}

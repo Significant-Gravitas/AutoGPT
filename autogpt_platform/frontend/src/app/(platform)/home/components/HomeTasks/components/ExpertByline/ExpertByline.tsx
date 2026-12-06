@@ -34,11 +34,11 @@ export function ExpertByline({ expert, size = 44, end }: Props) {
           variant="body-md"
           weight="medium"
           tone="primary"
-          className="truncate"
+          className="break-words"
         >
           {expert.name}
         </Text>
-        <Text variant="body-sm" tone="secondary" className="truncate">
+        <Text variant="body-sm" tone="secondary" className="break-words">
           {expert.role}
         </Text>
       </div>

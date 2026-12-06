@@ -58,7 +58,7 @@ export function StepsPane({ title, steps, note, plan = false }: Props) {
     <div className="flex flex-col">
       <PaneTitle>{title}</PaneTitle>
       {steps.length === 0 ? (
-        <Text variant="body-md" tone="muted" className="mt-2">
+        <Text variant="body-md" tone="secondary" className="mt-2">
           No to-do list for this task yet.
         </Text>
       ) : (
@@ -106,7 +106,7 @@ function StepRow({ step, plan }: { step: HomeTaskStep; plan: boolean }) {
 function StepCount({ children }: { children: string }) {
   return (
     <li className="pl-6">
-      <Text as="span" variant="body-sm" tone="muted">
+      <Text as="span" variant="body-sm" tone="secondary">
         {children}
       </Text>
     </li>

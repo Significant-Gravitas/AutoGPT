@@ -9,11 +9,13 @@ import {
   cardStatus,
   currentLine,
   personOf,
+  resultOf,
   taskCardId,
   taskChatHref,
   teammatesFor,
 } from "../../helpers";
 import { cancelInfo } from "../../cancelInfo";
+import { stuckReasonOf } from "../../cardFacts";
 import { useTaskActions } from "../../useTaskActions";
 
 interface Props {
@@ -56,10 +58,14 @@ export function ChatPointerCard({ view }: Props) {
       title={view.title}
       expert={expert}
       status={status}
-      currentLine={currentLine(view, status, null)}
-      stuckReason={view.waiting_on || view.standing || null}
+      currentLine={currentLine(view, status, null, "fact")}
+      resultLine={
+        resultOf(view.result, Boolean(view.plain_result))?.summary || null
+      }
+      stuckReason={stuckReasonOf(view)}
       cancelReason={cancel.reason}
       chatHref={taskChatHref(view)}
+      isLive={Boolean(view.chat_running)}
       teammates={teammatesFor(tasks?.team ?? [], view)}
       onReassign={handleReassign}
       onStopTracking={() => void handleStopTracking()}

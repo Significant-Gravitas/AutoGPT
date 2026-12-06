@@ -44,14 +44,28 @@ interface Where {
 }
 
 /** Asking cards with the chat's later conversation below them: the end of
- *  the chat points up to them, so the ask is not lost above. */
+ *  the chat points up to them, so the ask is not lost above. A finished
+ *  task's next step still waiting for a yes or no asks too. */
 export function asksAboveEnd(
   tasks: TaskView[],
   chatRunning: boolean,
   where: Where,
 ) {
-  return asking(tasks, where.placement, chatRunning).filter(
+  const offering = tasks.filter(
+    (view) => where.placement.shown.has(view.id) && offersNextStep(view),
+  );
+  return [...asking(tasks, where.placement, chatRunning), ...offering].filter(
     (view) => !isAtEnd(view, where),
+  );
+}
+
+/** A finished task whose next step is offered and not answered yet. */
+export function offersNextStep(view: TaskView) {
+  const step = view.next_step;
+  return (
+    view.status === "DONE" &&
+    Boolean(step) &&
+    (step?.state ?? "offered") === "offered"
   );
 }
 
