@@ -14,7 +14,7 @@ from collections.abc import Awaitable
 import pytest
 from prisma.models import Organization, OrgMember, Team, TeamMember, User
 
-from backend.api.features.orgs import team_db
+from backend.api.features.orgs import member_removal, team_db
 from backend.util.exceptions import ConflictError, NotFoundError
 from backend.util.test import SpinTestServer
 
@@ -131,7 +131,7 @@ async def test_two_admins_leaving_together_keep_one_admin(
     _, team = await _team(a1, a2, members=(member,))
 
     outcomes = await _race(
-        mocker, team_db.leave_team(team, a1), team_db.leave_team(team, a2)
+        mocker, member_removal.leave_team(team, a1), member_removal.leave_team(team, a2)
     )
 
     assert len(_refused(outcomes)) == 1, outcomes
@@ -146,7 +146,9 @@ async def test_leaving_while_the_other_admin_is_removed_keeps_one_admin(
     _, team = await _team(a1, a2)
 
     outcomes = await _race(
-        mocker, team_db.leave_team(team, a1), team_db.remove_team_member(team, a2)
+        mocker,
+        member_removal.leave_team(team, a1),
+        member_removal.remove_team_member(team, a2),
     )
 
     assert len(_refused(outcomes)) == 1, outcomes
@@ -159,15 +161,15 @@ async def test_the_sole_admin_cannot_leave_or_be_demoted(server: SpinTestServer)
     _, team = await _team(admin, members=(member,))
 
     with pytest.raises(ValueError, match="last workspace admin"):
-        await team_db.leave_team(team, admin)
+        await member_removal.leave_team(team, admin)
     with pytest.raises(ValueError, match="last workspace admin"):
         await team_db.update_team_member(team, admin, False, None)
     with pytest.raises(ValueError, match="last workspace admin"):
-        await team_db.remove_team_member(team, admin)
+        await member_removal.remove_team_member(team, admin)
 
     promoted = await team_db.update_team_member(team, member, True, None)
     assert promoted.is_admin is True
-    await team_db.leave_team(team, admin)
+    await member_removal.leave_team(team, admin)
     assert await _admins(team) == {member}
 
 

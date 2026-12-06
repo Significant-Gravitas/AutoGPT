@@ -27,11 +27,7 @@ from backend.data.tenancy import (
 from backend.util.exceptions import ConflictError, NotAuthorizedError, NotFoundError
 from backend.util.text_limits import MAX_NAME_LENGTH
 
-from .db import (
-    assert_no_owned_resources,
-    assert_no_owned_schedules,
-    lock_org_membership,
-)
+from .db import assert_no_owned_resources, lock_org_membership
 from .team_model import TeamMemberResponse, TeamResponse
 
 logger = logging.getLogger(__name__)
@@ -378,7 +374,7 @@ async def _lock_team(client: Prisma, ws_id: str) -> None:
     )
 
 
-async def _start_team_member_removal(
+async def start_team_member_removal(
     ws_id: str,
     user_id: str,
     org_id: str | None,
@@ -387,6 +383,9 @@ async def _start_team_member_removal(
     require_manage_permission: bool,
     last_admin_message: str,
 ) -> str:
+    """Check the member may leave the team, and suspend their membership of
+    it, so nothing new of theirs is made there while their part of it is
+    cleared (`member_removal.py`). Returns the team's organization."""
     team = await prisma.team.find_unique(where={"id": ws_id})
     if team is None or team.archivedAt is not None:
         raise NotFoundError(f"Workspace {ws_id} not found")
@@ -434,13 +433,15 @@ async def _start_team_member_removal(
     return team.orgId
 
 
-async def _finalize_team_member_removal(
+async def finalize_team_member_removal(
     ws_id: str,
     user_id: str,
     org_id: str,
     requesting_user_id: str,
     require_manage_permission: bool,
 ) -> None:
+    """End the suspended membership once nothing of theirs is left in the
+    team: their invitations are revoked, and their keys for the team go."""
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
         if require_manage_permission:
             await _lock_team_manager(
@@ -485,69 +486,23 @@ async def _finalize_team_member_removal(
         await revoke_api_keys(tx, {"userId": user_id, "teamIdRestriction": ws_id})
 
 
-async def _remove_team_membership(
-    ws_id: str,
-    user_id: str,
-    org_id: str | None,
-    reject_default: bool,
-    requesting_user_id: str,
-    require_manage_permission: bool,
-    last_admin_message: str,
+async def restore_team_member(
+    ws_id: str, org_id: str, user_id: str, requesting_user_id: str
 ) -> None:
-    resolved_org_id = await _start_team_member_removal(
-        ws_id,
-        user_id,
-        org_id,
-        reject_default,
-        requesting_user_id,
-        require_manage_permission,
-        last_admin_message,
-    )
-    try:
-        await assert_no_owned_resources(prisma, resolved_org_id, user_id, ws_id)
-        await assert_no_owned_schedules(
-            resolved_org_id, user_id, [ws_id], team_id=ws_id
-        )
-        await _finalize_team_member_removal(
-            ws_id,
-            user_id,
-            resolved_org_id,
-            requesting_user_id,
-            require_manage_permission,
-        )
-    except Exception:
-        async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
-            await lock_live_org_membership_scopes(
-                tx, resolved_org_id, [requesting_user_id, user_id]
+    """Give back a team membership whose removal failed part-way, unless the
+    organization went meanwhile."""
+    async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
+        await lock_live_org_membership_scopes(tx, org_id, [requesting_user_id, user_id])
+        org = await tx.organization.find_first(where={"id": org_id, "deletedAt": None})
+        if org is not None:
+            await tx.teammember.update_many(
+                where={
+                    "teamId": ws_id,
+                    "userId": user_id,
+                    "status": OrgMemberStatus.SUSPENDED,
+                },
+                data={"status": OrgMemberStatus.ACTIVE},
             )
-            org = await tx.organization.find_first(
-                where={"id": resolved_org_id, "deletedAt": None}
-            )
-            if org is not None:
-                await tx.teammember.update_many(
-                    where={
-                        "teamId": ws_id,
-                        "userId": user_id,
-                        "status": OrgMemberStatus.SUSPENDED,
-                    },
-                    data={"status": OrgMemberStatus.ACTIVE},
-                )
-        raise
-
-
-async def leave_team(ws_id: str, user_id: str, org_id: str | None = None) -> None:
-    await _remove_team_membership(
-        ws_id,
-        user_id,
-        org_id,
-        reject_default=True,
-        requesting_user_id=user_id,
-        require_manage_permission=False,
-        last_admin_message=(
-            "The last workspace admin cannot leave. "
-            "Promote another member to admin first."
-        ),
-    )
 
 
 async def list_team_members(ws_id: str) -> list[TeamMemberResponse]:
@@ -698,31 +653,6 @@ async def update_team_member(
             member = updated
 
     return TeamMemberResponse.from_db(member)
-
-
-async def remove_team_member(
-    ws_id: str,
-    user_id: str,
-    *,
-    org_id: str | None = None,
-    requesting_user_id: str | None = None,
-) -> None:
-    """Remove a member from a workspace.
-
-    Guards against removing the last admin — workspace would become unmanageable.
-    """
-    await _remove_team_membership(
-        ws_id,
-        user_id,
-        org_id,
-        reject_default=False,
-        requesting_user_id=requesting_user_id or user_id,
-        require_manage_permission=requesting_user_id is not None,
-        last_admin_message=(
-            "Cannot remove the last workspace admin. "
-            "Promote another member to admin first."
-        ),
-    )
 
 
 async def _count_active_admins(tx: Prisma, ws_id: str) -> int:

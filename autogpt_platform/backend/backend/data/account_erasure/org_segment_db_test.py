@@ -1,18 +1,26 @@
-"""Removing a member from an organization, against the real schema.
+"""Removing a member from an organization, or from one of its teams, against
+the real schema.
 
 In an organization shared with its owner and a teammate, the member has
 workflows at its home and in a team with the teammate, which the owner and
 the teammate can open; one granted to another team from a team only they are
 in; one nobody else can open, listed in the marketplace; and library entries,
 a preset and a run of the first, a folder, a chat and a place in the owner's
-chat, an expert, a workspace file and a stored credential of their own.
-Removing them gives the first three to the owner and the teammate, with their
-listing and the member's library entry for them, deletes everything else they
-had there, and leaves what they have in their personal organization and what
-the others have.
+chat, an expert, a workspace file, a stored credential, memory, a learned
+skill, a routine, a skill listing and two OAuth apps of their own, the owner
+holding a live grant to one. Removing them gives the first three workflows to
+the owner and the teammate, with their listing and the member's library entry
+for them, and the app in use to the owner; deletes everything else they had
+there; and leaves what they have in their personal organization and what the
+others have.
+
+Leaving a team does the same for what they had in that team, and leaves what
+is theirs across the organization.
 """
 
 import uuid
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import prisma.enums
 import prisma.models
@@ -21,14 +29,20 @@ import pytest
 
 from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import member_removal
+from backend.copilot.graphiti.scope import MemoryScope
+from backend.data.account_erasure import org_segment
+from backend.data.memory_scope import register_memory_scope
 from backend.data.user import get_or_create_user
 from backend.util.test import SpinTestServer
 
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_removing_a_member_hands_over_what_others_use_and_deletes_the_rest(
-    server: SpinTestServer,
+    server: SpinTestServer, mocker
 ):
+    graphs_deleted = mocker.patch.object(
+        org_segment, "delete_memory_graphs", AsyncMock(return_value=1)
+    )
     owner, member, teammate = await _user(), await _user(), await _user()
     org = await orgs_db.create_org("Removal test org", f"removal-{_hex()}", owner)
     for user_id in (member, teammate):
@@ -56,6 +70,9 @@ async def test_removing_a_member_hands_over_what_others_use_and_deletes_the_rest
     own_entry = await _library_entry(member, org.id, org_home, created=True)
     entry_for_owners = await _library_entry(member, org.id, owners_graph)
     theirs = await _everything_else(member, owner, org.id, org_home)
+    org_level, app_in_use = await _org_level(member, owner, org.id)
+    memory = await _memory(member, org.id)
+    owners_memory = await _memory(owner, org.id)
     personal_org, personal_team = await orgs_db.get_user_default_team(member)
     assert personal_org and personal_team
     personal_graph = await _graph(member, personal_org, personal_team)
@@ -69,6 +86,11 @@ async def test_removing_a_member_hands_over_what_others_use_and_deletes_the_rest
 
     await member_removal.remove_org_member(org.id, member, requesting_user_id=owner)
 
+    graphs_deleted.assert_awaited_once_with({memory.group_id})
+    app = await prisma.models.OAuthApplication.prisma().find_unique_or_raise(
+        where={"id": app_in_use}
+    )
+    assert app.ownerId == owner
     for graph, heir, team_id in (
         (org_home, owner, None),
         (team_graph, teammate, shared_team),
@@ -103,9 +125,12 @@ async def test_removing_a_member_hands_over_what_others_use_and_deletes_the_rest
         "its listing": (prisma.models.StoreListing, private_listing.id),
         "library entry": (prisma.models.LibraryAgent, entry_for_owners.id),
         **theirs,
+        **org_level,
     }
     for what, (model, row_id) in gone.items():
         assert not await model.prisma().count(where={"id": row_id}), what
+    assert not await _memory_rows(memory)
+    assert await _memory_rows(owners_memory)
     assert not await prisma.models.ChatSessionParticipant.prisma().count(
         where={"userId": member, "Session": {"is": {"organizationId": org.id}}}
     )
@@ -122,6 +147,153 @@ async def test_removing_a_member_hands_over_what_others_use_and_deletes_the_rest
         (prisma.models.AgentGraph, owners_graph.id),
     ):
         assert await model.prisma().count(where={"id": row_id})
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_leaving_a_team_hands_over_what_others_there_use_and_deletes_the_rest(
+    server: SpinTestServer, mocker
+):
+    graphs_deleted = mocker.patch.object(
+        org_segment, "delete_memory_graphs", AsyncMock(return_value=1)
+    )
+    owner, member, teammate = await _user(), await _user(), await _user()
+    org = await orgs_db.create_org("Team leave test org", f"leave-{_hex()}", owner)
+    for user_id in (member, teammate):
+        await orgs_db.add_org_member(org.id, user_id)
+    team = await _team(org.id, member, teammate)
+    team_graph = await _graph(member, org.id, team)
+    org_home = await _graph(member, org.id)
+    team_chat = await prisma.models.ChatSession.prisma().create(
+        data={"userId": member, "organizationId": org.id, "teamId": team}
+    )
+    org_chat = await prisma.models.ChatSession.prisma().create(
+        data={"userId": member, "organizationId": org.id}
+    )
+    expert = await prisma.models.Expert.prisma().create(
+        data={
+            "name": "Team expert",
+            "role": "Tester",
+            "identity": "Tests team removals",
+            "ownerUserId": member,
+            "organizationId": org.id,
+            "teamId": team,
+        }
+    )
+    otto_memory = await _memory(member, org.id)
+    expert_memory = await _memory(member, org.id, expert.id)
+    otto_skill = await _skill(member, org.id)
+    expert_skill = await _skill(member, org.id, expert.id)
+
+    await member_removal.leave_team(team, member, org.id)
+
+    kept = await prisma.models.AgentGraph.prisma().find_first_or_raise(
+        where={"id": team_graph.id}
+    )
+    assert (kept.userId, kept.teamId) == (teammate, team)
+    graphs_deleted.assert_awaited_once_with({expert_memory.group_id})
+    assert not await _memory_rows(expert_memory)
+    for model, row_id in (
+        (prisma.models.ChatSession, team_chat.id),
+        (prisma.models.Expert, expert.id),
+        (prisma.models.SkillHead, expert_skill.id),
+    ):
+        assert not await model.prisma().count(where={"id": row_id})
+    # What is theirs across the organization stays, and so do they.
+    assert await _memory_rows(otto_memory)
+    for model, row_id in (
+        (prisma.models.AgentGraph, org_home.id),
+        (prisma.models.ChatSession, org_chat.id),
+        (prisma.models.SkillHead, otto_skill.id),
+    ):
+        assert await model.prisma().count(where={"id": row_id})
+    assert await prisma.models.OrgMember.prisma().count(
+        where={"orgId": org.id, "userId": member, "status": "ACTIVE"}
+    )
+    assert not await prisma.models.TeamMember.prisma().count(
+        where={"teamId": team, "userId": member}
+    )
+
+
+async def _org_level(
+    member: str, owner: str, organization_id: str
+) -> tuple[dict[str, tuple[type, str]], str]:
+    """The member's things across the organization: a learned skill, a
+    routine, a skill listing and two OAuth apps, the owner holding a live
+    grant to one. Returns those that should go, by what they are, and the app
+    that should stay."""
+    skill = await _skill(member, organization_id)
+    routine = await prisma.models.ExpertRoutine.prisma().create(
+        data={
+            "userId": member,
+            "organizationId": organization_id,
+            "title": "Morning digest",
+            "prompt": "Summarize the day",
+        }
+    )
+    listing = await prisma.models.SkillListing.prisma().create(
+        data={
+            "slug": f"removal-{_hex()}",
+            "owningUserId": member,
+            "owningOrgId": organization_id,
+        }
+    )
+    used, unused = [
+        await prisma.models.OAuthApplication.prisma().create(
+            data={
+                "name": f"Removal app {_hex()}",
+                "clientId": f"client-{_hex()}",
+                "clientSecret": "not-a-secret",
+                "clientSecretSalt": "not-a-salt",
+                "ownerId": member,
+                "organizationId": organization_id,
+            }
+        )
+        for _ in range(2)
+    ]
+    await prisma.models.OAuthAccessToken.prisma().create(
+        data={
+            "token": f"token-{_hex()}",
+            "expiresAt": datetime.now(UTC) + timedelta(hours=1),
+            "applicationId": used.id,
+            "userId": owner,
+        }
+    )
+    gone = {
+        "learned skill": (prisma.models.SkillHead, skill.id),
+        "routine": (prisma.models.ExpertRoutine, routine.id),
+        "skill listing": (prisma.models.SkillListing, listing.id),
+        "app nobody else uses": (prisma.models.OAuthApplication, unused.id),
+    }
+    return gone, used.id
+
+
+async def _memory(
+    user_id: str, organization_id: str, expert_id: str | None = None
+) -> MemoryScope:
+    """A memory scope there, registered as a first turn registers it."""
+    scope = MemoryScope.build(user_id, expert_id, organization_id)
+    await register_memory_scope(scope)
+    return scope
+
+
+async def _memory_rows(scope: MemoryScope) -> int:
+    return await prisma.models.MemoryScopeRegistry.prisma().count(
+        where={"scopeKey": scope.scope_key}
+    )
+
+
+async def _skill(
+    user_id: str, organization_id: str, expert_id: str | None = None
+) -> prisma.models.SkillHead:
+    data: prisma.types.SkillHeadCreateInput = {
+        "userId": user_id,
+        "organizationId": organization_id,
+        "ownerKey": expert_id or user_id,
+        "skillName": f"skill-{_hex()}",
+    }
+    if expert_id is not None:
+        data["expertId"] = expert_id
+    return await prisma.models.SkillHead.prisma().create(data=data)
 
 
 async def _everything_else(

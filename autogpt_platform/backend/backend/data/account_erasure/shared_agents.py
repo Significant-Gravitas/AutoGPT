@@ -34,10 +34,11 @@ renamed to a free slug if they already have one, and stay taken down: closing
 the account took every listing of its own down (`close_account`), and nothing
 here puts one back up. Agents nobody else uses are deleted with the account.
 
-Removing a member from an org hands over the same way, in that org only
-(`hand_over_in_org`): what others there use goes to someone there, with the
-member's library entries and listings for it, which stay up or down as they
-were. The removal deletes the rest of what they had there (`org_segment.py`).
+Removing a member from an org, or from one of its teams, hands over the same
+way, there only (`hand_over_in_org`): what others there use goes to someone
+there, with the member's library entries and listings for it, which stay up
+or down as they were. The removal deletes the rest of what they had there
+(`org_segment.py`).
 """
 
 import logging
@@ -60,13 +61,15 @@ from backend.data.graph import hand_over_graphs, hand_over_graphs_in_org
 logger = logging.getLogger(__name__)
 
 # $1 = the account, $2 = the sub-agent block's ID, $3 = the one org to look
-# in, or NULL for all of the account's agents.
+# in, or NULL for all of the account's agents, $4 = the one team in it, or
+# NULL for all of the org's.
 _SHARED_GRAPHS = """
     WITH RECURSIVE shared("id") AS (
         SELECT g."id"
           FROM {schema_prefix}"AgentGraph" g
          WHERE g."userId" = $1
            AND ($3::text IS NULL OR g."organizationId" = $3)
+           AND ($4::text IS NULL OR g."teamId" = $4)
            AND (
              EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
                       WHERE la."agentGraphId" = g."id" AND la."userId" <> $1)
@@ -116,6 +119,7 @@ _SHARED_GRAPHS = """
           JOIN {schema_prefix}"AgentGraph" sub
             ON sub."id" = n."constantInput"->>'graph_id' AND sub."userId" = $1
            AND ($3::text IS NULL OR sub."organizationId" = $3)
+           AND ($4::text IS NULL OR sub."teamId" = $4)
     )
     SELECT DISTINCT "id" FROM shared ORDER BY "id"
 """
@@ -196,12 +200,12 @@ class TransferPlan(BaseModel):
 
 
 async def plan_transfer(
-    user_id: str, organization_id: str | None = None
+    user_id: str, organization_id: str | None = None, team_id: str | None = None
 ) -> TransferPlan:
     """Read-only: which of the account's agents and listings go over (only
-    those in *organization_id*, when given)."""
+    those in *organization_id*, and in *team_id* there, when given)."""
     rows = await query_raw_with_schema(
-        _SHARED_GRAPHS, user_id, AgentExecutorBlock().id, organization_id
+        _SHARED_GRAPHS, user_id, AgentExecutorBlock().id, organization_id, team_id
     )
     graph_ids = [row["id"] for row in rows]
     if not graph_ids:
@@ -273,10 +277,13 @@ async def _transfer(subject: Subject) -> None:
             )
 
 
-async def hand_over_in_org(user_id: str, organization_id: str) -> TransferPlan:
+async def hand_over_in_org(
+    user_id: str, organization_id: str, team_id: str | None = None
+) -> TransferPlan:
     """Give the agents others in the org use to someone there, as a member
-    is removed from it (see the module docstring). Returns what went over."""
-    plan = await plan_transfer(user_id, organization_id)
+    is removed from it, or from *team_id* there (see the module docstring).
+    Returns what went over."""
+    plan = await plan_transfer(user_id, organization_id, team_id)
     if not plan.graph_ids:
         return plan
     async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:

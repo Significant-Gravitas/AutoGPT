@@ -15,6 +15,7 @@ from backend.data.tenancy import live_org_context_barrier
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from . import db as org_db
+from . import member_removal
 from . import team_db as team_db
 from .rollout import org_collaboration_enabled, require_org_collaboration
 from .team_model import (
@@ -266,7 +267,7 @@ async def leave_team(
 ) -> None:
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
-    await team_db.leave_team(ws_id, ctx.user_id, org_id)
+    await member_removal.leave_team(ws_id, ctx.user_id, org_id)
 
 
 # --- Members ---
@@ -373,7 +374,7 @@ async def remove_member(
         raise HTTPException(400, detail="Use the workspace leave action")
     if ctx.org_id != org_id:
         raise HTTPException(403, detail="Not a member of this organization")
-    await team_db.remove_team_member(
+    await member_removal.remove_team_member(
         ws_id,
         uid,
         org_id=org_id,

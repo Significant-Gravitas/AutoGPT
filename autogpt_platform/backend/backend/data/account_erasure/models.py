@@ -5,6 +5,8 @@ from enum import Enum
 from prisma.enums import AccountDeletionSource
 from pydantic import BaseModel
 
+from backend.copilot.graphiti.scope import MemoryScope
+
 # Account IDs are UUIDs. Anything else is refused before a step runs
 # (`preflight.invalid_id`) and never turned into a storage prefix
 # (`storage.py`), so a malformed ID can never widen a sweep.
@@ -81,6 +83,9 @@ class Subject(BaseModel):
     stripe_customer_ids: list[str] = []
     # Experts it owns, each with its own memory graph.
     expert_ids: list[str] = []
+    # Its memory in each organization, and its experts' there: a graph and
+    # crons per scope, named by registry rows that go with the account.
+    memory_scopes: list[MemoryScope] = []
     # The `source` of its `AccountDeletionRequest` (None without one): the
     # account is closed, and the erasure may run. Without one it is refused
     # (`preflight.find_blockers`). The confirmation email words its reason by

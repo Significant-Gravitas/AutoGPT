@@ -26,7 +26,6 @@ from prisma.models import (
     TeamMember,
     User,
 )
-from prisma.types import AgentGraphWhereInput, LibraryAgentWhereInput
 from pydantic import BaseModel
 
 from backend.api.external import middleware
@@ -230,9 +229,12 @@ async def test_a_team_key_ends_with_the_team_membership(
     assert graph is not None
     assert (graph.organizationId, graph.teamId) == (tenants.shared, tenants.squad)
 
-    await _drop_what_they_made(tenants.member, tenants.shared, tenants.squad)
-    await team_db.remove_team_member(tenants.squad, tenants.member)
+    await member_removal.remove_team_member(tenants.squad, tenants.member)
 
+    # The squad's admin, the owner, took the workflow the member made there.
+    kept = await AgentGraph.prisma().find_first(where={"id": graph.id})
+    assert kept is not None
+    assert (kept.userId, kept.teamId) == (tenants.owner, tenants.squad)
     assert await _status(team_key) == APIKeyStatus.REVOKED
     assert (await _create(client, team_key)).status_code == 401
     # Still a member of the organization, so its key is kept.
@@ -247,7 +249,7 @@ async def test_leaving_or_deleting_a_team_revokes_the_keys_restricted_to_it(
     owners_team_key = await _key(tenants.owner, tenants.shared, tenants.squad)
     owners_org_key = await _key(tenants.owner, tenants.shared)
 
-    await team_db.leave_team(tenants.squad, tenants.member)
+    await member_removal.leave_team(tenants.squad, tenants.member)
 
     assert await _status(members_team_key) == APIKeyStatus.REVOKED
     assert await _status(owners_team_key) == APIKeyStatus.ACTIVE
@@ -336,27 +338,6 @@ async def _row(key: Key) -> APIKey:
 
 async def _status(key: Key) -> APIKeyStatus:
     return (await _row(key)).status
-
-
-async def _drop_what_they_made(
-    user_id: str, organization_id: str, team_id: str | None = None
-) -> None:
-    """This fork refuses to remove a member from a team while they own
-    workflows there, as an org resource's owner must be a member where it
-    is; upstream keeps them. So the member's go first."""
-    graphs: AgentGraphWhereInput = {
-        "userId": user_id,
-        "organizationId": organization_id,
-    }
-    entries: LibraryAgentWhereInput = {
-        "userId": user_id,
-        "organizationId": organization_id,
-    }
-    if team_id is not None:
-        graphs["teamId"] = team_id
-        entries["teamId"] = team_id
-    await LibraryAgent.prisma().delete_many(where=entries)
-    await AgentGraph.prisma().delete_many(where=graphs)
 
 
 async def _graphs(user_id: str, organization_id: str) -> int:

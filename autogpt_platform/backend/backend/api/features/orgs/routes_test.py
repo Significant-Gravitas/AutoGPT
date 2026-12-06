@@ -19,6 +19,7 @@ from autogpt_libs.auth.models import RequestContext
 from prisma.enums import APIKeyStatus
 from pydantic import ValidationError
 
+from backend.api.features.orgs import member_removal
 from backend.api.features.orgs.invitation_routes import create_invitation
 from backend.api.features.orgs.model import CreateInvitationRequest
 from backend.util.exceptions import (
@@ -107,8 +108,12 @@ def _configure_member_removal_mocks(mocker, prisma):
     scheduler = MagicMock()
     scheduler.get_execution_schedules = AsyncMock(return_value=[])
     mocker.patch("backend.util.clients.get_scheduler_client", return_value=scheduler)
-    # Clearing the member's part of the org runs on a real database; its
-    # tests are in account_erasure/org_segment_db_test.py.
+    _patch_clearing_their_part(mocker)
+
+
+def _patch_clearing_their_part(mocker):
+    """Clearing a member's part of an org or team runs on a real database;
+    its tests are in account_erasure/org_segment_db_test.py."""
     for step in (
         "stop_member_work_in_org",
         "stop_member_runs",
@@ -160,6 +165,7 @@ def _configure_team_removal_mocks(mocker, prisma):
     scheduler = MagicMock()
     scheduler.get_execution_schedules = AsyncMock(return_value=[])
     mocker.patch("backend.util.clients.get_scheduler_client", return_value=scheduler)
+    _patch_clearing_their_part(mocker)
 
 
 def _make_org(
@@ -1497,7 +1503,7 @@ class TestWorkspaceDbJoinLeave:
 
     @pytest.mark.asyncio
     async def test_leave_default_workspace_raises(self):
-        from backend.api.features.orgs.team_db import leave_team
+        from backend.api.features.orgs.member_removal import leave_team
 
         default_ws = _make_workspace(isDefault=True)
         self.prisma.team.find_unique = AsyncMock(return_value=default_ws)
@@ -1507,7 +1513,7 @@ class TestWorkspaceDbJoinLeave:
 
     @pytest.mark.asyncio
     async def test_leave_non_default_workspace_success(self):
-        from backend.api.features.orgs.team_db import leave_team
+        from backend.api.features.orgs.member_removal import leave_team
 
         ws = _make_workspace(isDefault=False)
         self.prisma.team.find_unique = AsyncMock(return_value=ws)
@@ -1585,7 +1591,10 @@ class TestWorkspaceDbDelete:
             (lambda db: db.get_team(WS_ID, expected_org_id=ORG_ID), NotFoundError),
             (lambda db: db.delete_team(WS_ID), NotFoundError),
             (lambda db: db.join_team(WS_ID, OTHER_USER_ID, ORG_ID), NotFoundError),
-            (lambda db: db.leave_team(WS_ID, OTHER_USER_ID), NotFoundError),
+            (
+                lambda db: member_removal.leave_team(WS_ID, OTHER_USER_ID),
+                NotFoundError,
+            ),
             (lambda db: db.add_team_member(WS_ID, OTHER_USER_ID, ORG_ID), ValueError),
         ],
     )
@@ -3437,7 +3446,7 @@ class TestLastAdminGuard:
 
     @pytest.mark.asyncio
     async def test_remove_last_workspace_admin_blocked(self):
-        from backend.api.features.orgs.team_db import remove_team_member
+        from backend.api.features.orgs.member_removal import remove_team_member
 
         admin = _make_ws_member(isAdmin=True, userId="admin-1")
         self.prisma.teammember.find_unique = AsyncMock(return_value=admin)
@@ -3449,7 +3458,7 @@ class TestLastAdminGuard:
 
     @pytest.mark.asyncio
     async def test_remove_workspace_admin_when_others_exist_allowed(self):
-        from backend.api.features.orgs.team_db import remove_team_member
+        from backend.api.features.orgs.member_removal import remove_team_member
 
         admin = _make_ws_member(isAdmin=True, userId="admin-1")
         suspended = _make_ws_member(isAdmin=True, userId="admin-1", status="SUSPENDED")
@@ -3463,7 +3472,7 @@ class TestLastAdminGuard:
 
     @pytest.mark.asyncio
     async def test_remove_non_admin_workspace_member_always_allowed(self):
-        from backend.api.features.orgs.team_db import remove_team_member
+        from backend.api.features.orgs.member_removal import remove_team_member
 
         member = _make_ws_member(isAdmin=False, userId="regular-1")
         suspended = _make_ws_member(
@@ -3485,15 +3494,21 @@ class TestLastAdminGuard:
 
     @pytest.mark.parametrize("resource", ["userworkspacefile", "userworkspacefolder"])
     @pytest.mark.asyncio
-    async def test_remove_member_with_workspace_storage_is_blocked_and_restored(
+    async def test_remove_member_with_workspace_storage_left_is_blocked_and_restored(
         self, resource
     ):
-        from backend.api.features.orgs.team_db import remove_team_member
+        """What the removal clears is patched out here, so the member still
+        has storage in the team, as one who made it meanwhile would: the last
+        step refuses, and the membership comes back."""
+        from backend.api.features.orgs.member_removal import remove_team_member
 
         team = _make_workspace()
         member = _make_ws_member(isAdmin=False, userId="regular-1")
+        suspended = _make_ws_member(
+            isAdmin=False, userId="regular-1", status="SUSPENDED"
+        )
         self.prisma.team.find_unique = AsyncMock(return_value=team)
-        self.prisma.teammember.find_unique = AsyncMock(return_value=member)
+        self.prisma.teammember.find_unique = AsyncMock(side_effect=[member, suspended])
         self.prisma.organization.find_first = AsyncMock(return_value=_make_org())
         getattr(self.prisma, resource).count = AsyncMock(return_value=1)
 

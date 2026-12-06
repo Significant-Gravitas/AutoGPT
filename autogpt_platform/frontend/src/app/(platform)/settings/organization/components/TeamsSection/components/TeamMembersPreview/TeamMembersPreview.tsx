@@ -172,7 +172,9 @@ export function TeamMembersPreview({
         <Dialog.Content>
           <Text variant="body">
             Remove {memberToRemove?.name || memberToRemove?.email} from{" "}
-            {team.name}?
+            {team.name}? Workflows others in the team use go to someone in it.
+            Everything else they have in this team, including their chats,
+            files, runs and experts, is deleted. This can&apos;t be undone.
           </Text>
           <div className="flex justify-end gap-2 pt-4">
             <Button
@@ -205,7 +207,9 @@ export function TeamMembersPreview({
       >
         <Dialog.Content>
           <Text variant="body">
-            Leave {team.name}? You will lose access to its resources.
+            Leave {team.name}? Workflows others in the team use go to someone in
+            it. Everything else you have in this team, including your chats,
+            files, runs and experts, is deleted. This can&apos;t be undone.
           </Text>
           <div className="flex justify-end gap-2 pt-4">
             <Button

@@ -19,8 +19,11 @@ UNFINISHED_STATUSES = [
 ]
 
 
-async def stop_member_runs(org_id: str, user_id: str) -> None:
-    """Stop the runs ``user_id`` started in ``org_id`` that haven't finished.
+async def stop_member_runs(
+    org_id: str, user_id: str, team_id: str | None = None
+) -> None:
+    """Stop the runs ``user_id`` started in ``org_id`` (in ``team_id`` there,
+    when given) that haven't finished.
 
     Called as they are removed from the org, before their runs there are
     deleted: a run they started while they were a member is stopped rather
@@ -30,8 +33,8 @@ async def stop_member_runs(org_id: str, user_id: str) -> None:
     the other lookup found are still stopped.
     """
     visible, deleted = await asyncio.gather(
-        _unfinished_runs(org_id, user_id, deleted=False),
-        _unfinished_runs(org_id, user_id, deleted=True),
+        _unfinished_runs(org_id, user_id, team_id, deleted=False),
+        _unfinished_runs(org_id, user_id, team_id, deleted=True),
     )
     await asyncio.gather(
         *[_stop(org_id, user_id, run.id) for run in visible],
@@ -43,12 +46,13 @@ async def stop_member_runs(org_id: str, user_id: str) -> None:
 
 
 async def _unfinished_runs(
-    org_id: str, user_id: str, deleted: bool
+    org_id: str, user_id: str, team_id: str | None, deleted: bool
 ) -> list[GraphExecutionMeta]:
     try:
         return await execution_db.get_graph_executions(
             user_id=user_id,
             organization_id=org_id,
+            team_id=team_id,
             statuses=UNFINISHED_STATUSES,
             deleted=deleted,
         )

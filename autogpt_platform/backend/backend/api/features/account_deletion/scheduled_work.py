@@ -4,6 +4,7 @@ import asyncio
 import logging
 
 from prisma.models import AgentNode, AgentPreset, ChatSession
+from prisma.types import ChatSessionWhereInput
 
 from backend.api.features.account_deletion.autopilot_work import (
     cancel_autopilot_turns,
@@ -74,11 +75,13 @@ async def stop_user_work(user_id: str) -> None:
     await _stop_unfinished_runs(user_id)
 
 
-async def stop_member_work_in_org(user_id: str, organization_id: str) -> None:
-    """Remove the schedules of a member leaving one organization, and stop
-    the Otto turns of their chats there. Their work in other organizations
-    goes on; their runs there are stopped by the removal
-    (`orgs.member_runs`).
+async def stop_member_work_in_org(
+    user_id: str, organization_id: str, team_id: str | None = None
+) -> None:
+    """Remove the schedules of a member leaving one organization, or one of
+    its teams (*team_id*), and stop the Otto turns of their chats there.
+    Their work elsewhere goes on; their runs there are stopped by the
+    removal (`orgs.member_runs`).
 
     Their webhook triggers and chat links need nothing: with the membership
     suspended, no run or turn of theirs can start in the organization. Best
@@ -90,13 +93,17 @@ async def stop_member_work_in_org(user_id: str, organization_id: str) -> None:
     except Exception as e:
         log_step_failure("reach the scheduler", user_id, e)
     else:
-        await _remove_listed_schedules(scheduler, user_id, organization_id)
+        await _remove_listed_schedules(scheduler, user_id, organization_id, team_id)
+    where: ChatSessionWhereInput = {
+        "userId": user_id,
+        "organizationId": organization_id,
+    }
+    if team_id is not None:
+        where["teamId"] = team_id
     chats = await attempt_step(
         "list chats in the organization",
         user_id,
-        ChatSession.prisma().find_many(
-            where={"userId": user_id, "organizationId": organization_id}
-        ),
+        ChatSession.prisma().find_many(where=where),
     )
     await cancel_autopilot_turns(user_id, {chat.id for chat in chats or []})
 
@@ -122,10 +129,14 @@ async def _remove_schedules(user_id: str) -> None:
 
 
 async def _remove_listed_schedules(
-    scheduler: SchedulerClient, user_id: str, organization_id: str | None = None
+    scheduler: SchedulerClient,
+    user_id: str,
+    organization_id: str | None = None,
+    team_id: str | None = None,
 ) -> None:
     """Graph and copilot-turn schedules, paused ones (a fired expert's)
-    included; with *organization_id*, only those of that organization."""
+    included; with *organization_id*, only those of that organization (and
+    of *team_id* there, when given)."""
     schedules = await attempt_step(
         "list schedules",
         user_id,
@@ -136,6 +147,7 @@ async def _remove_listed_schedules(
             schedule
             for schedule in schedules or []
             if (schedule.organization_id or None) == organization_id
+            and (team_id is None or schedule.team_id == team_id)
         ]
     # By job id, not schedule_id: a legacy job has no schedule_id in its args.
     await asyncio.gather(

@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from prisma.errors import UniqueViolationError
 
-from backend.api.features.orgs import team_db
+from backend.api.features.orgs import member_removal, team_db
 from backend.util.exceptions import ConflictError, NotFoundError
 
 WS = "ws-1"
@@ -162,11 +162,17 @@ def store():
     with (
         patch.object(team_db, "prisma", fake),
         patch.multiple(team_db, **locks),
+        patch.object(team_db, "assert_no_owned_resources", AsyncMock()),
+        # Clearing the member's part of the team runs on a real database; its
+        # tests are in account_erasure/org_segment_db_test.py.
         patch.multiple(
-            team_db,
-            assert_no_owned_resources=AsyncMock(),
-            assert_no_owned_schedules=AsyncMock(),
+            member_removal,
+            stop_member_work_in_org=AsyncMock(),
+            stop_member_runs=AsyncMock(),
+            hand_over_in_org=AsyncMock(),
+            delete_org_segment=AsyncMock(),
         ),
+        patch.object(member_removal.org_db, "assert_no_owned_schedules", AsyncMock()),
     ):
         yield fake
 
@@ -180,7 +186,7 @@ async def test_sole_admin_cannot_leave(store):
     store.teammember.add("member")
 
     with pytest.raises(ValueError, match="last workspace admin"):
-        await team_db.leave_team(WS, "admin", ORG)
+        await member_removal.leave_team(WS, "admin", ORG)
     assert (WS, "admin") in store.teammember.rows
 
 
@@ -202,7 +208,7 @@ async def test_one_of_two_admins_can_leave_or_be_demoted(store):
     assert updated.is_admin is False
 
     store.teammember.rows[(WS, "a1")].isAdmin = True
-    await team_db.leave_team(WS, "a2", ORG)
+    await member_removal.leave_team(WS, "a2", ORG)
     assert (WS, "a2") not in store.teammember.rows
 
 
@@ -211,7 +217,7 @@ async def test_non_admin_can_leave(store):
     store.teammember.add("admin", is_admin=True)
     store.teammember.add("member")
 
-    await team_db.leave_team(WS, "member", ORG)
+    await member_removal.leave_team(WS, "member", ORG)
     assert (WS, "member") not in store.teammember.rows
     assert [w["teamIdRestriction"] for w in store.revoked_keys] == [WS]
     assert [w["userId"] for w in store.revoked_keys] == ["member"]
@@ -222,7 +228,7 @@ async def test_remove_still_guards_last_admin(store):
     store.teammember.add("admin", is_admin=True)
 
     with pytest.raises(ValueError, match="Cannot remove the last workspace admin"):
-        await team_db.remove_team_member(WS, "admin")
+        await member_removal.remove_team_member(WS, "admin")
 
 
 @pytest.mark.asyncio
@@ -240,9 +246,9 @@ async def test_admin_count_checks_run_under_the_live_membership_lock(store):
         assert "lock" in store.events[: store.events.index("count")]
 
     await counts_after_locking(team_db.update_team_member(WS, "a1", False, None))
-    await counts_after_locking(team_db.remove_team_member(WS, "a2"))
+    await counts_after_locking(member_removal.remove_team_member(WS, "a2"))
     store.teammember.rows[(WS, "a1")].isAdmin = True
-    await counts_after_locking(team_db.leave_team(WS, "a3", ORG))
+    await counts_after_locking(member_removal.leave_team(WS, "a3", ORG))
 
 
 @pytest.mark.asyncio
@@ -253,9 +259,9 @@ async def test_a_suspended_admin_does_not_count_and_is_already_being_removed(sto
     store.teammember.add("gone", is_admin=True, status="SUSPENDED")
 
     with pytest.raises(ValueError, match="last workspace admin"):
-        await team_db.leave_team(WS, "admin", ORG)
+        await member_removal.leave_team(WS, "admin", ORG)
     with pytest.raises(NotFoundError):
-        await team_db.remove_team_member(WS, "gone")
+        await member_removal.remove_team_member(WS, "gone")
     assert (WS, "admin") in store.teammember.rows
 
 
