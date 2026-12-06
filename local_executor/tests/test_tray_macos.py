@@ -1473,6 +1473,70 @@ def test_a_sentence_in_the_menu_is_drawn_in_lines_and_read_whole() -> None:
         out()
 
 
+def test_the_app_finishes_launching_once_before_it_says_anything() -> None:
+    """What the app says before its loop runs (a setting that keeps it from
+    starting) was on the screen and was no window of the app's to what
+    reads the screen. The app finishes launching first, as its loop would
+    have it do, and only where the loop has not."""
+
+    class App:
+        def __init__(self, running: bool) -> None:
+            self.running, self.finished = running, 0
+
+        def isRunning(self) -> bool:  # noqa: N802
+            return self.running
+
+        def finishLaunching(self) -> None:  # noqa: N802
+            self.finished += 1
+
+    shell, before_its_loop = macos.MacShell(), App(running=False)
+    shell._launch(before_its_loop)
+    shell._launch(before_its_loop)
+    assert before_its_loop.finished == 1
+
+    in_its_loop = App(running=True)
+    macos.MacShell()._launch(in_its_loop)
+    assert in_its_loop.finished == 0
+
+
+@on_a_mac
+def test_an_alert_is_shown_once_the_app_has_launched_and_answers_with_its_button(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    appkit = pytest.importorskip("AppKit")
+    shell = macos.MacShell(ARGUMENTS)
+    order: list[str] = []
+    shown: list[tuple[str, str, list[str]]] = []
+    first = int(appkit.NSAlertFirstButtonReturn)
+    answers = iter([first + 1, first, first, int(appkit.NSModalResponseAbort), first])
+
+    def modal(alert: Any) -> int:
+        order.append("shown")
+        titles = [str(button.title()) for button in alert.buttons()]
+        shown.append((str(alert.messageText()), str(alert.informativeText()), titles))
+        return next(answers)
+
+    monkeypatch.setattr(shell, "_launch", lambda _app: order.append("launched"))
+    monkeypatch.setattr(shell, "_modal", modal)
+
+    # A question: No is the first button, which a stray Return presses.
+    assert shell.confirm("Install the update now?", "A chat is using this Mac.") is True
+    assert shell.confirm("Install the update now?", "A chat is using this Mac.") is False
+    assert order[:2] == ["launched", "shown"]
+    assert shown[0] == ("Install the update now?", "A chat is using this Mac.", ["No", "Yes"])
+    # A question with buttons of its own and no parts is an alert too.
+    plain = Asked("AutoGPT", "A heading", "What it says.", ("Sign in", "Not now"))
+    assert shell.ask(plain) == "Sign in"
+    assert shown[2] == ("AutoGPT", "A heading\n\nWhat it says.", ["Sign in", "Not now"])
+    # One that the app's end took away is no button chosen.
+    assert shell.confirm("Install the update now?", "A chat is using this Mac.") is False
+    shell.tell("AutoGPT", "Said while the app runs.")
+    # And nothing is shown once the app has quit.
+    shell._ended = True
+    shell.tell("AutoGPT", "Never shown.")
+    assert [said[1] for said in shown][-1] == "Said while the app runs." and len(shown) == 5
+
+
 def _all_views(view_: Any) -> list[Any]:
     """A view and every view in it, but for what a button is made of: its
     title is drawn by a label of AppKit's own, which is the button's."""

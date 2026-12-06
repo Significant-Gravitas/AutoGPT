@@ -310,6 +310,13 @@ _PRESS = (
     + _PROCESS
     + ' to click (first button of window 1 whose name is "{button}")'
 )
+# What a process has of windows and other things, where one that was
+# looked for is not found.
+_HAS = (
+    'tell application "System Events" to tell '
+    + _PROCESS
+    + " to return {{count of windows, role of UI elements, subrole of UI elements, frontmost}}"
+)
 # How a menu that is open is closed with nothing chosen: by the menu's own
 # way out, and, where that did nothing, by the Escape key.
 _CANCEL = (
@@ -934,10 +941,12 @@ def check_what_the_app_says(app: App, pictures: Pictures) -> None:
     )
     app.running = started
     try:
-        expect(
-            until(lambda: bool(app.window()), 60),
-            "with a config file that is not there, the app says so in an alert",
-        )
+        up = until(lambda: bool(app.window()), 60)
+        expect(up, "with a config file that is not there, the app says so in an alert")
+        if not up:
+            # What the app does have, for whoever reads this log.
+            has = osascript(_HAS.format(pid=app.pid()))
+            print(f"note  the app has: {has.stdout.strip()!r} {has.stderr.strip()!r}", flush=True)
         time.sleep(2)
         read = app.window()
         for line in read:

@@ -287,6 +287,9 @@ class MacShell:
         self._chosen: Callable[[Action], None] = lambda _action: None
         self._ended = False
         self._set_up = False
+        # Whether the app has finished launching: its loop has it do so,
+        # and so does what it says before its loop runs (_launch).
+        self._launched = False
         self._questions: list[_Question] = []
         # Each process the app owns: its watcher, and the end of the pipe
         # the watcher reads, which the app holds open (own).
@@ -427,6 +430,8 @@ class MacShell:
         self._safely(self._on_tick)
         try:
             if not self._ended:
+                # The loop has the app finish launching before anything else.
+                self._launched = True
                 app.run()
         finally:
             timer.invalidate()
@@ -514,6 +519,7 @@ class MacShell:
         app = self._app()
         if self._ended:
             return None
+        self._launch(app)
         alert = appkit.NSAlert.alloc().init()
         alert.setMessageText_(title)
         alert.setInformativeText_(text)
@@ -524,11 +530,27 @@ class MacShell:
         # nobody.
         alert.window().setLevel_(appkit.NSFloatingWindowLevel)
         app.activateIgnoringOtherApps_(True)
-        chosen = int(alert.runModal()) - int(appkit.NSAlertFirstButtonReturn)
+        chosen = self._modal(alert) - int(appkit.NSAlertFirstButtonReturn)
         if self._ended:
             # The app's own loop is still to end: this alert's was in the way.
             self._call_on_main(self._stop)
         return buttons[chosen] if 0 <= chosen < len(buttons) else None
+
+    def _launch(self, app: Any) -> None:
+        """Have the app finish launching, where its loop has not run yet,
+        as the loop does before anything else. What the app says before
+        then (a setting that keeps it from starting) was on the screen,
+        and was no window of the app's to what reads the screen: VoiceOver
+        had nothing of it. Once: the only starts that say something first
+        end with that, and never run the loop."""
+        if not self._launched and not app.isRunning():
+            app.finishLaunching()
+        self._launched = True
+
+    @staticmethod
+    def _modal(alert: Any) -> int:
+        """Show the alert and wait for its button: what AppKit answers."""
+        return int(alert.runModal())
 
     def ask(self, asked: Asked) -> str | None:
         """Show `asked` and wait for its answer: the button chosen, or
@@ -560,6 +582,7 @@ class MacShell:
             return False
         appkit = _appkit()
         app = self._app()
+        self._launch(app)
         question.window = self._window(question.asked)
         self._questions.append(question)
         question.window.center()
