@@ -1,26 +1,13 @@
-name: Frontend tool benchmark
+name: Compare full-stack backend cache ownership
 
 on:
   workflow_dispatch:
-    inputs:
-      benchmark:
-        description: Comparison to run
-        type: choice
-        options: [tools-and-tests, builds]
-        default: tools-and-tests
-  push:
-    branches: [dev, master]
-    paths:
-      - ".github/workflows/frontend-tool-benchmark.yml"
-      - "autogpt_platform/frontend/package.json"
-      - "autogpt_platform/frontend/pnpm-lock.yaml"
 
 permissions:
   contents: read
 
-concurrency:
-  group: frontend-tool-benchmark-${{ github.ref }}
-  cancel-in-progress: true
+env:
+  BUILD_CACHE_IMAGE: ghcr.io/significant-gravitas/autogpt-platform-e2e-buildcache
 
 defaults:
   run:
@@ -28,198 +15,765 @@ defaults:
     working-directory: autogpt_platform/frontend
 
 jobs:
-  tooling:
-    if: github.event_name != 'push' && inputs.benchmark != 'builds'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-        with:
-          package_json_file: autogpt_platform/frontend/package.json
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "24.22.1"
-          cache: pnpm
-          cache-dependency-path: autogpt_platform/frontend/pnpm-lock.yaml
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: "1.4.4"
-      - name: Install baseline dependencies
-        run: pnpm install --frozen-lockfile --prefer-offline
-      - name: Test benchmark safeguards
-        run: |
-          python3 -m unittest discover -s ../../.github/scripts -p test_frontend_benchmark.py
-          python3 -m unittest discover -s ../../.github/scripts -p test_frontend_typecheck.py
-      - name: Lint benchmark helpers
-        run: |
-          version=$(python3 ../../.github/workflows/scripts/get_package_version_from_lockfile.py ruff ../backend/poetry.lock)
-          pipx run --spec "ruff==$version" ruff check --select E4,E7,E9,F,I \
-            ../../.github/scripts/benchmark_frontend.py ../../.github/scripts/test_frontend_benchmark.py \
-            ../../.github/scripts/frontend_typecheck.py ../../.github/scripts/test_frontend_typecheck.py
-      - name: Compare tools and inject known lint and type errors
-        run: python3 ../../.github/scripts/benchmark_frontend.py tools --output "$RUNNER_TEMP/frontend-tools-report"
-        env:
-          CI: "true"
-          NEXT_TELEMETRY_DISABLED: "1"
-          NODE_OPTIONS: --max-old-space-size=8192
-      - name: Upload timings and compatibility diagnostics
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: frontend-tool-benchmark
-          path: ${{ runner.temp }}/frontend-tools-report
-          if-no-files-found: error
-
-  test-workers:
-    if: github.event_name != 'push' && inputs.benchmark != 'builds'
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-        with:
-          package_json_file: autogpt_platform/frontend/package.json
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "24.22.1"
-          cache: pnpm
-          cache-dependency-path: autogpt_platform/frontend/pnpm-lock.yaml
-      - name: Install and generate API client
-        run: |
-          pnpm install --frozen-lockfile --prefer-offline
-          pnpm generate:api
-      - name: Compare isolated and shared workers on the same machine
-        run: >-
-          python3 ../../.github/scripts/benchmark_frontend.py tests
-          --shard ${{ matrix.shard }}
-          --output "$RUNNER_TEMP/frontend-worker-report"
-        env:
-          CI: "true"
-      - name: Upload both test inventories, coverage and timings
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: frontend-worker-benchmark-${{ matrix.shard }}
-          path: ${{ runner.temp }}/frontend-worker-report
-          if-no-files-found: error
-
-  dependency-cache:
-    if: github.event_name == 'push' || inputs.benchmark != 'builds'
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-        with:
-          package_json_file: autogpt_platform/frontend/package.json
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "24.22.1"
-          cache: pnpm
-          cache-dependency-path: autogpt_platform/frontend/pnpm-lock.yaml
-      - name: Measure installation from the existing pnpm store cache
-        run: |
-          mkdir -p "$RUNNER_TEMP/frontend-cache-report"
-          /usr/bin/time -f '%e' -o "$RUNNER_TEMP/frontend-cache-report/install-seconds.txt" \
-            pnpm install --frozen-lockfile --prefer-offline
-          git rev-parse HEAD > "$RUNNER_TEMP/frontend-cache-report/source-sha.txt"
-      - name: Save installed dependencies (also seeds dev and master after merge)
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: autogpt_platform/frontend/node_modules
-          key: frontend-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-node24.22.1-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml', 'autogpt_platform/frontend/package.json', 'autogpt_platform/frontend/.npmrc', 'autogpt_platform/frontend/pnpm-workspace.yaml', 'autogpt_platform/frontend/.pnpmfile.cjs', 'autogpt_platform/frontend/patches/**') }}
-      - name: Retain the installation and start cache restore timer
-        run: |
-          mv node_modules "$RUNNER_TEMP/frontend-installed-modules"
-          date +%s.%N > "$RUNNER_TEMP/frontend-cache-report/restore-start.txt"
-      - name: Restore installed dependencies
-        id: modules
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: autogpt_platform/frontend/node_modules
-          key: frontend-modules-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-node24.22.1-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml', 'autogpt_platform/frontend/package.json', 'autogpt_platform/frontend/.npmrc', 'autogpt_platform/frontend/pnpm-workspace.yaml', 'autogpt_platform/frontend/.pnpmfile.cjs', 'autogpt_platform/frontend/patches/**') }}
-          fail-on-cache-miss: true
-      - name: Validate restored executables and report cache timing
-        run: |
-          date +%s.%N > "$RUNNER_TEMP/frontend-cache-report/restore-end.txt"
-          pnpm exec tsc --version
-          pnpm exec vitest --version
-          printf '%s\n' "$CACHE_HIT" > "$RUNNER_TEMP/frontend-cache-report/cache-hit.txt"
-        env:
-          CACHE_HIT: ${{ steps.modules.outputs.cache-hit }}
-      - name: Upload cache measurements
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: frontend-cache-benchmark
-          path: ${{ runner.temp }}/frontend-cache-report
-          if-no-files-found: error
-
-  builds:
-    if: github.event_name == 'workflow_dispatch' && inputs.benchmark == 'builds'
+  prepare-cache:
+    name: Pin full-stack cache inputs
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      server: ${{ steps.resolve.outputs.server }}
+      migrate: ${{ steps.resolve.outputs.migrate }}
+      frontend: ${{ steps.resolve.outputs.frontend }}
+      apt_refresh: ${{ steps.refresh.outputs.value }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Resolve cache manifests once for the whole comparison
+        id: resolve
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          repository="${BUILD_CACHE_IMAGE#ghcr.io/}"
+          token="$(curl --fail --silent --show-error \
+            --user "$GITHUB_ACTOR:$GH_TOKEN" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:${repository}:pull" \
+            | jq --exit-status --raw-output '.token')"
+          echo "::add-mask::$token"
+          for target in server migrate frontend; do
+            tag="backend-$target"
+            [[ "$target" != frontend ]] || tag="frontend-prod"
+            headers="$RUNNER_TEMP/$target-headers"
+            curl --fail --silent --show-error --max-time 30 \
+              --header "Authorization: Bearer $token" \
+              --header 'Accept: application/vnd.oci.image.index.v1+json' \
+              --dump-header "$headers" --output /dev/null \
+              "https://ghcr.io/v2/$repository/manifests/$tag"
+            digest="$(awk 'tolower($1) == "docker-content-digest:" {gsub(/\r/, "", $2); print $2}' "$headers")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            echo "$target=$digest" >> "$GITHUB_OUTPUT"
+            echo "$tag=$digest" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Pin the package refresh key
+        id: refresh
+        run: echo "value=$(python3 .github/scripts/apt_refresh.py)" >> "$GITHUB_OUTPUT"
+
+  e2e_test:
+    # A sharded leg adds its shard: "end-to-end tests (journeys 1/3)".
+    name: Complete smoke with ${{ matrix.cache_profile }} cache imports
+    needs: prepare-cache
+    continue-on-error: ${{ matrix.suite == 'journeys' }}
+    # Pinned: Playwright has no Chromium build for ubuntu-latest's 26.04 image.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        first: [webpack, turbopack]
+        cache_profile: [baseline, server-owner]
+        suite: [smoke]
+        config: [playwright.config.ts]
+        playwright_args: [""]
+        min_tests: [37]
+        embeddings: [true]
+        seed: [true]
+        hosted: [false]
+        scripted_model: [false]
+        store_agents: [false]
+        known_failures: [false]
+        shard_index: [1]
+        shard_total: [1]
+    permissions:
+      contents: read
+      # Only dev pushes and the merge queue write the GHCR build cache. Every
+      # other run just reads it, and fork PRs get a read-only token anyway.
+      packages: read
+    env:
+      CACHE_PROFILE: ${{ matrix.cache_profile }}
+      SERVER_DIGEST: ${{ needs.prepare-cache.outputs.server }}
+      MIGRATE_DIGEST: ${{ needs.prepare-cache.outputs.migrate }}
+      FRONTEND_DIGEST: ${{ needs.prepare-cache.outputs.frontend }}
+      APT_REFRESH: ${{ needs.prepare-cache.outputs.apt_refresh }}
+      BUILD_CACHE_IMAGE: ghcr.io/significant-gravitas/autogpt-platform-e2e-buildcache
+      E2E_SEED_IMAGE: ghcr.io/significant-gravitas/autogpt-platform-e2e-seed
+      # Every leg builds the same images; only the first smoke shard writes them.
+      WRITE_BUILD_CACHE: "false"
+      BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.32.0@sha256:1f8167fcb0eca5b7126353d35299386945cbb8949cc516c592a49f80cfce4fa2
+      # Names the leg's artifacts and coverage upload: smoke, journeys-1 to journeys-3.
+      E2E_LEG: smoke-${{ matrix.cache_profile }}
+
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ github.sha }}
+          submodules: recursive
           persist-credentials: false
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/docs/platform/.gitbook/assets/*.png
+            !/docs/platform/.gitbook/assets/*.gif
+
+      # The seed dump is an image in GHCR, not an Actions cache entry.
+      # The key hashes only what changes the dump's content: the seed script
+      # and the graph it loads, the tables it fills, the backend modules the
+      # seed calls to write rows, and the step that dumps them. Other backend
+      # edits keep the key; a dump that no longer loads falls back to seeding.
+      # A dump that still loads is reused even when code outside these paths
+      # changes what the seed writes: if E2E sees old seeded data after such a
+      # change, bump v4 to force a fresh seed.
+      - name: Set up tests - Compute E2E test data cache key
+        id: e2e-seed-key
+        if: matrix.seed
+        working-directory: .
+        env:
+          EMBEDDINGS: ${{ matrix.embeddings && 'emb' || 'noemb' }}
+        run: |
+          inputs_hash=$(
+            {
+              git ls-files -s -- \
+                autogpt_platform/backend/test/e2e_test_data.py \
+                autogpt_platform/backend/agents/calculator-agent.json \
+                autogpt_platform/backend/schema.prisma \
+                autogpt_platform/backend/migrations \
+                autogpt_platform/backend/backend/api/features/library/db.py \
+                autogpt_platform/backend/backend/api/features/library/model.py \
+                autogpt_platform/backend/backend/api/features/orgs/db.py \
+                autogpt_platform/backend/backend/api/features/search/embeddings.py \
+                autogpt_platform/backend/backend/api/features/store/db.py \
+                autogpt_platform/backend/backend/data/auth/api_key.py \
+                autogpt_platform/backend/backend/data/credit.py \
+                autogpt_platform/backend/backend/data/graph.py \
+                autogpt_platform/backend/backend/data/org_migration.py \
+                autogpt_platform/backend/backend/data/profile.py \
+                autogpt_platform/backend/backend/data/user.py \
+                autogpt_platform/backend/backend/util/json.py
+              sed -n '/- name: Set up tests - Create E2E test data$/,/^      - name:/p' \
+                .github/workflows/platform-fullstack-ci.yml
+            } | sha256sum | cut -c1-40
+          )
+          echo "tag=v4-${EMBEDDINGS}-${inputs_hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify application source and test fixtures are present
+        working-directory: .
+        run: python3 .github/scripts/validate_ci_checkout.py
+
+      - name: Set up Platform - Pull BuildKit image
+        id: buildkit-image
+        working-directory: /tmp
+        timeout-minutes: 5
+        background: true
+        run: |
+          if docker image inspect "$BUILDKIT_IMAGE" >/dev/null 2>&1; then
+            exit 0
+          fi
+          bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" "$BUILDKIT_IMAGE"
+
+      - name: Set up Platform - Create .env files with generated secrets
+        working-directory: autogpt_platform
+        run: make init-env
+
+      - name: Set up Platform - Configure backend .env
+        run: |
+          if [[ "${{ matrix.embeddings }}" == "true" ]]; then
+            echo "OPENAI_INTERNAL_API_KEY=${{ secrets.OPENAI_API_KEY }}" >> ../backend/.env
+          fi
+          # The journeys leg's AutoPilot talks to the scripted model instead
+          # (docker-compose.journeys.yml).
+          if [[ "${{ matrix.scripted_model }}" != "true" ]]; then
+            echo "CHAT_TEST_MODE=true" >> ../backend/.env
+          fi
+          echo "SCHEDULER_STARTUP_EMBEDDING_BACKFILL=false" >> ../backend/.env
+        env:
+          # Used by E2E test data script to generate embeddings for approved store agents
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+
+      # The hosted configuration, as far as one compose stack allows. Gaps are
+      # listed in src/playwright/journeys/README.md.
+      - name: Set up Platform - Configure hosted backend .env
+        if: matrix.hosted
+        run: python ../../.github/scripts/hosted_journeys_env.py >> ../backend/.env
+
+      # A failed login leaves buildx anonymous, which still reads a public cache.
+      # A cache that can't be read or written only makes the build cold.
+      - name: Set up Platform - Log in to the GHCR build cache
+        continue-on-error: true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A miss, a pull error or no access (fork PRs) just means seeding below.
+      - name: Set up tests - Pull cached E2E test data from GHCR
+        id: e2e-seed-pull
+        if: matrix.seed
+        continue-on-error: true
+        timeout-minutes: 3
+        working-directory: /tmp
+        run: |
+          ref="$E2E_SEED_IMAGE:${E2E_SEED_TAG}"
+          if ! docker pull --quiet "$ref"; then
+            echo "No cached E2E test data at $ref; seeding instead"
+            exit 0
+          fi
+          container=$(docker create "$ref" none)
+          docker cp "$container:/e2e_test_data.sql" /tmp/e2e_test_data.sql
+          docker rm "$container" >/dev/null
+          docker rmi "$ref" >/dev/null
+          echo "hit=true" >> "$GITHUB_OUTPUT"
+        env:
+          E2E_SEED_TAG: ${{ steps.e2e-seed-key.outputs.tag }}
+
+      - name: Set up Platform - Prepare Docker build
+        working-directory: autogpt_platform
+        env:
+          NEXT_PUBLIC_PW_TEST: true
+          NEXT_PUBLIC_SOURCEMAPS: true
+        run: |
+          pip install pyyaml
+
+          # Resolve extends and generate a flat compose file that bake can understand
+          export NEXT_PUBLIC_SOURCEMAPS NEXT_PUBLIC_PW_TEST
+          compose_files=(-f docker-compose.yml)
+          if [[ "${{ matrix.scripted_model }}" == "true" ]]; then
+            compose_files+=(-f docker-compose.journeys.yml)
+          fi
+          docker compose "${compose_files[@]}" config > docker-compose.resolved.yml
+
+          # Ensure NEXT_PUBLIC_SOURCEMAPS is in resolved compose
+          # (docker compose config on some versions drops this arg)
+          if ! grep -q "NEXT_PUBLIC_SOURCEMAPS" docker-compose.resolved.yml; then
+            echo "Injecting NEXT_PUBLIC_SOURCEMAPS into resolved compose (docker compose config dropped it)"
+            sed -i '/NEXT_PUBLIC_PW_TEST/a\        NEXT_PUBLIC_SOURCEMAPS: "true"' docker-compose.resolved.yml
+          fi
+
+          # Generated runtime credentials must not invalidate the build cache.
+          cp frontend/.env "$RUNNER_TEMP/frontend-test.env"
+          python ../.github/scripts/frontend_ci_env.py \
+            --compose docker-compose.resolved.yml --env frontend/.env
+
+          # Pull requests read the cache and never write it
+          write_cache=()
+          if [[ "$WRITE_BUILD_CACHE" == "true" ]]; then
+            write_cache=(--write-cache)
+          fi
+
+          python ../.github/workflows/scripts/docker-ci-fix-compose-build-cache.py \
+            --source docker-compose.resolved.yml \
+            --cache-image "$BUILD_CACHE_IMAGE" \
+            "${write_cache[@]}"
+
+      - name: Pin cache imports and choose the backend cache owner
+        working-directory: autogpt_platform
+        run: |
+          python - <<'PY'
+          import os, re, yaml
+          path = 'docker-compose.resolved.yml'
+          config = yaml.safe_load(open(path))
+          profile = os.environ['CACHE_PROFILE']
+          assert profile in ('baseline', 'server-owner')
+          imports = {}
+          for name, service in config['services'].items():
+              build = service.get('build')
+              if build is None:
+                  continue
+              assert not build.get('cache_to'), 'Benchmark must not export cache'
+              for cache in build.get('cache_from', []):
+                  if cache.endswith(':backend-server'):
+                      digest = os.environ['SERVER_DIGEST']
+                  elif cache.endswith(':backend-migrate'):
+                      digest = os.environ['MIGRATE_DIGEST']
+                  elif cache.endswith(':frontend-prod'):
+                      digest = os.environ['FRONTEND_DIGEST']
+                  else:
+                      raise RuntimeError('Unexpected cache import: ' + cache)
+                  assert re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
+                  build['cache_from'] = ['type=registry,ref=' + os.environ['BUILD_CACHE_IMAGE'] + '@' + digest]
+              if profile == 'server-owner' and build.get('target') == 'migrate':
+                  build.pop('cache_from', None)
+              imports[name] = build.get('cache_from', [])
+          print(imports)
+          yaml.safe_dump(config, open(path, 'w'), sort_keys=False)
+          PY
+
+      - name: Set up Platform - Wait for BuildKit image
+        wait: [buildkit-image]
+
+      - name: Set up Platform - Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The runner is thrown away; removing the builder only costs ~30 s.
+          cleanup: false
+          driver: docker-container
+          driver-opts: |
+            image=${{ env.BUILDKIT_IMAGE }}
+            network=host
+
+      # The runner has 15.6 GiB and a cold `next build` peaks near 8 GiB; a runner
+      # that runs out leaves no other memory readings (SECRT-3254).
+      - name: Set up Platform - Log runner memory
+        id: memory-log
+        background: true
+        run: |
+          lowest=
+          # e2e_test sets no job-level timeout-minutes, so GitHub's 360-minute
+          # default is the real ceiling; sample until then or the stop file,
+          # whichever comes first, so a long build+seed can't outlast the log.
+          for i in $(seq 2160); do
+            [ -f /tmp/stop-memory-log ] && break
+            read -r used available < <(free -m | awk '/^Mem:/ {print $3, $7}')
+            swap=$(free -m | awk '/^Swap:/ {print $3}')
+            echo "$(date -u +%T) used=${used}M available=${available}M swap=${swap}M"
+            if [ -z "$lowest" ] || [ "$available" -lt "$lowest" ]; then lowest=$available; fi
+            # Once a minute, which containers hold it
+            if (( i % 6 == 0 )); then docker stats --no-stream --format '  {{.Name}} {{.MemUsage}}' || true; fi
+            sleep 10
+          done
+          echo "Lowest available memory: ${lowest}M"
+
+      # The backend images finish minutes before the Next.js build, so they are
+      # baked on their own and the database is migrated while the frontend builds.
+      - name: Set up Platform - Build backend Docker images
+        id: platform-build-backend
+        working-directory: autogpt_platform
+        background: true
+        run: |
+          targets=$(python -c "import yaml; s = yaml.safe_load(open('docker-compose.resolved.yml'))['services']; print(' '.join(n for n, c in s.items() if 'build' in c and n != 'frontend'))")
+          echo "Baking: $targets"
+          # A new APT_REFRESH re-runs the backend's package installs. The key
+          # changes daily and whenever Debian publishes security updates, so
+          # E2E tests the OS packages that ship.
+          apt_refresh="$APT_REFRESH"
+          docker buildx bake --allow=fs.read=.. -f docker-compose.resolved.yml \
+            --set '*.output=type=docker,compression=uncompressed' \
+            --set "*.args.APT_REFRESH=$apt_refresh" $targets
+
+      - name: Set up Platform - Build frontend Docker image
+        id: platform-build-frontend
+        working-directory: autogpt_platform
+        background: true
+        run: |
+          # Lint and type checks run in their own jobs, so the e2e build skips them
+          docker buildx bake --allow=fs.read=.. -f docker-compose.resolved.yml \
+            --set frontend.output=type=docker,compression=uncompressed \
+            --set frontend.args.NEXT_SKIP_BUILD_CHECKS=true frontend
+        env:
+          NEXT_PUBLIC_PW_TEST: true
+          NEXT_PUBLIC_SOURCEMAPS: true
+
+      - name: Set up Platform - Pull service images and start database
+        id: database
+        background: true
+        run: |
+          # Every image `up` would pull, pulled now through the retry, so a brief
+          # Docker Hub refusal can't fail a later `up`.
+          images=$(python -c "import yaml; s = yaml.safe_load(open('../docker-compose.resolved.yml'))['services']; built = {c.get('image') for c in s.values() if 'build' in c}; print(' '.join(sorted({c['image'] for c in s.values() if 'build' not in c} - built)))")
+          for image in $images; do
+            bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" "$image"
+          done
+          # --no-deps: db depends_on rabbitmq (startup-ordering only, see
+          # docker-compose.yml), so without it this would start rabbitmq here
+          # too, overlapping the frontend build. "Start (all other services)"
+          # brings rabbitmq up with everything else once the build is done.
+          docker compose -f ../docker-compose.resolved.yml up -d db --no-build --no-deps
+          echo "Waiting for database to be ready..."
+          timeout 60 sh -c 'until docker compose -f ../docker-compose.resolved.yml exec -T db pg_isready -U postgres 2>/dev/null; do sleep 2; done'
+
+      - name: Set up tests - Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: autogpt_platform/frontend/package.json
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+
+      - name: Set up tests - Set up Node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24.22.1"
-          cache: pnpm
+          cache: "pnpm"
           cache-dependency-path: autogpt_platform/frontend/pnpm-lock.yaml
-      - name: Prepare the same client and assets as the Docker build
-        run: |
-          pnpm install --frozen-lockfile --prefer-offline
-          pnpm generate:api
-          pnpm run copy:vad-assets
-          cp .env.default .env
-      - name: Test build measurement safeguards
-        run: python3 -m unittest discover -s ../../.github/scripts -p test_frontend_build_benchmark.py
-      - name: Lint build measurement helpers
-        run: |
-          version=$(python3 ../../.github/workflows/scripts/get_package_version_from_lockfile.py ruff ../backend/poetry.lock)
-          pipx run --spec "ruff==$version" ruff check --select E4,E7,E9,F,I \
-            ../../.github/scripts/benchmark_frontend_builds.py ../../.github/scripts/test_frontend_build_benchmark.py
-      - name: Compare cold, unchanged and edited-source builds on one runner
-        run: >-
-          python3 ../../.github/scripts/benchmark_frontend.py builds
-          --first-compiler "${{ matrix.first }}"
-          --output "$RUNNER_TEMP/frontend-build-report"
+
+      - name: Set up tests - Cache Playwright browsers
+        if: matrix.suite == 'smoke'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
+
+      - name: Set up tests - Restore Playwright browsers
+        if: matrix.suite != 'smoke'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
+
+      - name: Set up tests - Install dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline
+
+      # A shard runs a slice of its suite, so its floor is counted from
+      # Playwright's listing, which needs no stack, rather than pinned. The
+      # suite's listed total must reach min_tests, its one pin, so a test that
+      # was deleted or stopped matching fails here. The shard's own count,
+      # listed with the run's --shard and --repeat-each, is the floor
+      # "Validate Playwright JSON report" holds it to, so a shard that runs
+      # fewer tests than it listed fails there.
+      - name: Set up tests - Count the shard's tests
+        id: e2e-inventory
+        if: matrix.shard_index
         env:
-          CI: "true"
-          NODE_ENV: production
-          NEXT_PUBLIC_PW_TEST: "true"
-          NEXT_PUBLIC_SOURCEMAPS: "true"
-          NEXT_SKIP_BUILD_CHECKS: "true"
-          NEXT_TELEMETRY_DISABLED: "1"
-          NODE_OPTIONS: --max-old-space-size=8192
-      - name: Upload build timings and output inventories
+          E2E_CONFIG: ${{ matrix.config }}
+          E2E_PLAYWRIGHT_ARGS: ${{ matrix.playwright_args }}
+          E2E_MIN_TESTS: ${{ matrix.min_tests }}
+          # The selection "Run Playwright E2E suite" passes.
+          E2E_SHARD: ${{ matrix.shard_index }}/${{ matrix.shard_total }}
+          E2E_REPEAT_EACH: 1
+        run: |
+          # An empty or non-numeric pin would make the floor check below
+          # silently pass.
+          if [[ ! $E2E_MIN_TESTS =~ ^[0-9]+$ ]]; then
+            echo "::error title=No pinned min_tests::min_tests ('$E2E_MIN_TESTS') on this leg in platform-fullstack-ci.yml isn't a number."
+            exit 1
+          fi
+          read -r -a suite <<< "--config $E2E_CONFIG $E2E_PLAYWRIGHT_ARGS"
+          # The listing ends "Total: N tests in M files"; this prints N.
+          count_tests() {
+            local listing
+            listing=$(pnpm exec playwright test "${suite[@]}" --list --reporter=list "$@" 2>&1) || {
+              printf '%s\n' "$listing" >&2
+              return 1
+            }
+            sed -nE 's/^Total: ([0-9]+) tests? in [0-9]+ files?$/\1/p' <<< "$listing"
+          }
+          if ! total=$(count_tests) ||
+            ! shard=$(count_tests --shard="$E2E_SHARD" --repeat-each="$E2E_REPEAT_EACH"); then
+            echo "::error title=Listing the tests failed::playwright test --list failed; its output is above."
+            exit 1
+          fi
+          if [[ ! $total =~ ^[0-9]+$ || ! $shard =~ ^[0-9]+$ ]]; then
+            echo "::error title=No test count::Playwright's listing has no \"Total: N tests in M files\" line."
+            exit 1
+          fi
+          echo "The suite lists $total tests (min_tests: $E2E_MIN_TESTS); shard $E2E_SHARD lists $shard with --repeat-each=$E2E_REPEAT_EACH."
+          if (( total < E2E_MIN_TESTS )); then
+            echo "::error title=Fewer tests than min_tests::The suite lists $total tests, below its pinned min_tests of $E2E_MIN_TESTS in platform-fullstack-ci.yml. A test was deleted or no longer matches the suite. If that was meant, lower min_tests and its pin in .github/scripts/test_e2e_seed_cache_contract.py."
+            exit 1
+          fi
+          if (( shard == 0 )); then
+            echo "::error title=Empty shard::Shard $E2E_SHARD lists no tests: the suite has fewer tests than shards."
+            exit 1
+          fi
+          echo "tests=$shard" >> "$GITHUB_OUTPUT"
+
+      - name: Set up tests - Install browser 'chromium'
+        # No --with-deps: the runner image already has Chromium's libraries, and the
+        # apt fetch it adds took up to 16 minutes when Ubuntu's mirror was slow.
+        run: pnpm playwright install chromium
+
+      - name: Wait for backend image build and database
+        wait: [platform-build-backend, database]
+
+      - name: Set up Platform - Run migrations
+        run: |
+          echo "Running migrations..."
+          # --no-deps: `run` resolves migrate's full dependency closure, so
+          # without it this starts rabbitmq too (db's own dependency, even
+          # though db is already healthy from the step above) during the build.
+          docker compose -f ../docker-compose.resolved.yml run --rm --no-deps migrate
+          echo "✅ Migrations completed"
+        env:
+          NEXT_PUBLIC_PW_TEST: true
+
+      - name: Set up tests - Load cached E2E test data
+        id: e2e-seed-restore
+        if: steps.e2e-seed-pull.outputs.hit == 'true'
+        run: |
+          echo "✅ Found cached E2E test data, restoring..."
+          # One transaction: a dump that no longer fits the schema leaves
+          # nothing behind, and the seed step below runs instead.
+          {
+            echo "SET session_replication_role = 'replica';"
+            cat /tmp/e2e_test_data.sql
+            echo "SET session_replication_role = 'origin';"
+          } | docker compose -f ../docker-compose.resolved.yml exec -T db psql -X -v ON_ERROR_STOP=1 --single-transaction -U postgres -d postgres -b || {
+            echo "::warning title=e2e-seed-cache-stale::Cached E2E test data did not load; seeding instead"
+            exit 0
+          }
+          # Refresh materialized views after restore
+          docker compose -f ../docker-compose.resolved.yml exec -T db \
+            psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres -b -c "SET search_path TO platform; SELECT refresh_store_materialized_views();"
+
+          echo "restored=true" >> "$GITHUB_OUTPUT"
+          echo "✅ E2E test data restored from cache"
+
+      # Beside the Next.js build, the backend services and the seed run the
+      # runner out of memory and freeze or lose it (OPEN-3734, SECRT-3254).
+      - name: Wait for frontend image build
+        wait: [platform-build-frontend]
+
+      - name: Restore runtime configuration for Playwright
+        run: cp "$RUNNER_TEMP/frontend-test.env" .env
+      # The expert roster's workflows are these listings (backend/agents).
+      # publish_skills starts with the services below and resolves each
+      # roster workflow to its listing then, so they must exist first: the
+      # order a deploy and platform-preview-seed-fixture.yml use.
+      # --local-media: their images go to the stack's own media storage
+      # (rest_server's store-media volume), so no Marketplace page fetches
+      # production media from GCS.
+      - name: Set up tests - Load the official marketplace agents
+        if: matrix.store_agents
+        run: |
+          docker compose -f ../docker-compose.resolved.yml run --rm --no-deps \
+            rest_server python -m test.load_store_agents --local-media
+
+      - name: Set up Platform - Start (all other services)
+        run: |
+          # Everything but the frontend, which starts once the seed is in
+          docker compose -f ../docker-compose.resolved.yml up -d --no-build \
+            $(docker compose -f ../docker-compose.resolved.yml config --services | grep -vx frontend)
+          echo "Waiting for rest_server to be ready..."
+          timeout 180 sh -c 'until curl -f http://localhost:8006/health 2>/dev/null; do sleep 2; done' || {
+            echo "❌ rest_server did not become healthy in 180s"
+            docker compose -f ../docker-compose.resolved.yml logs --tail=100 rest_server
+            exit 1
+          }
+          echo "Waiting for scheduler_server to be ready..."
+          # Its port is internal (not published to the host), so ask from
+          # inside its own container; the image has Python but no curl.
+          timeout 180 sh -c 'until docker compose -f ../docker-compose.resolved.yml exec -T scheduler_server python -c "import urllib.request; urllib.request.urlopen(\"http://localhost:8003/health_check\", timeout=5)" >/dev/null 2>&1; do sleep 2; done' || {
+            echo "scheduler_server did not become healthy in 180s"
+            docker compose -f ../docker-compose.resolved.yml logs --tail=100 scheduler_server
+            exit 1
+          }
+        env:
+          NEXT_PUBLIC_PW_TEST: true
+
+      - name: Set up tests - Verify cached seed credentials with fresh encryption key
+        id: e2e-seed-verify-cached
+        if: steps.e2e-seed-restore.outputs.restored == 'true'
+        run: |
+          docker cp ../backend/test/e2e_test_data.py $(docker compose -f ../docker-compose.resolved.yml ps -q rest_server):/tmp/e2e_test_data.py
+          docker compose -f ../docker-compose.resolved.yml exec -T rest_server \
+            sh -c "cd /app/autogpt_platform && python /tmp/e2e_test_data.py --refresh-credentials-only"
+
+      - name: Set up tests - Create E2E test data
+        id: e2e-seed-create
+        if: matrix.seed && steps.e2e-seed-restore.outputs.restored != 'true'
+        # Passing seeds take 2-4 min; this stays above the seed's own 900 s embedding deadline.
+        timeout-minutes: 20
+        env:
+          EMBEDDINGS: ${{ matrix.embeddings }}
+        run: |
+          echo "Creating E2E test data..."
+          docker cp ../backend/test/e2e_test_data.py $(docker compose -f ../docker-compose.resolved.yml ps -q rest_server):/tmp/e2e_test_data.py
+          docker compose -f ../docker-compose.resolved.yml exec -T rest_server sh -c "cd /app/autogpt_platform && python /tmp/e2e_test_data.py" | tee /tmp/e2e_seed.log || {
+            echo "❌ E2E test data creation failed!"
+            docker compose -f ../docker-compose.resolved.yml logs --tail=50 rest_server
+            exit 1
+          }
+
+          # Dump the platform schema for cache (includes the Better Auth
+          # user/session/account tables seeded by e2e_test_data.py)
+          echo "Dumping database for cache..."
+          docker compose -f ../docker-compose.resolved.yml exec -T db \
+            pg_dump -U postgres --data-only --column-inserts \
+            --schema=platform \
+            --exclude-table='platform._prisma_migrations' \
+            --exclude-table='platform."PaidUsageActivationPolicy"' \
+            --exclude-table='platform.apscheduler_jobs' \
+            --exclude-table='platform.apscheduler_jobs_batched_notifications' \
+            postgres > /tmp/e2e_test_data.sql
+
+          echo "✅ Database dump created for caching ($(wc -l < /tmp/e2e_test_data.sql) lines)"
+
+          # The seed only warns when the embedding backfill errors, stalls or
+          # times out. Such a dump serves this run but is not published.
+          if [[ "$EMBEDDINGS" != "true" ]] || grep -q 'Embeddings complete:' /tmp/e2e_seed.log; then
+            echo "publishable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=e2e-seed-not-published::Embedding coverage is incomplete; this dump will not be pushed to GHCR"
+          fi
+
+      - name: Set up tests - Verify seeded credentials with fresh encryption key
+        id: e2e-seed-verify
+        if: matrix.seed && steps.e2e-seed-restore.outputs.restored != 'true'
+        run: |
+          docker cp ../backend/test/e2e_test_data.py $(docker compose -f ../docker-compose.resolved.yml ps -q rest_server):/tmp/e2e_test_data.py
+          docker compose -f ../docker-compose.resolved.yml exec -T rest_server \
+            sh -c "cd /app/autogpt_platform && python /tmp/e2e_test_data.py --refresh-credentials-only"
+
+      - name: Set up Platform - Start frontend
+        run: |
+          docker compose -f ../docker-compose.resolved.yml up -d --no-build --no-deps frontend
+          echo "Waiting for frontend to be ready..."
+          timeout 120 sh -c 'until curl -fsS -o /dev/null http://localhost:3000; do sleep 2; done' || {
+            echo "frontend did not become ready in 120s"
+            docker compose -f ../docker-compose.resolved.yml logs --tail=100 frontend
+            exit 1
+          }
+
+      # On a fresh database, parallel logins can each create a signing key.
+      # Publish one first, before PyJWT's refresh cooldown caches a partial set.
+      - name: Set up Platform - Initialize auth signing keys
+        run: |
+          docker compose -f ../docker-compose.resolved.yml exec -T rest_server python - <<'PY'
+          import os
+          from jwt import PyJWKClient
+
+          PyJWKClient(os.environ["JWT_JWKS_URL"], timeout=5).get_signing_keys()
+          PY
+
+      # publish_skills is a one-shot nothing else waits for, and the skill
+      # journeys need what it publishes: wait for it, and fail on its own
+      # error rather than on the tests it would leave skipped. The cap covers
+      # its GitHub retries at their slowest (skill_catalog_github.py): no
+      # token is set here, so it downloads the catalog from codeload in up to
+      # six attempts (120 s each) with about 93 s of backoff, ~810 s.
+      - name: Set up Platform - Wait for the skills catalog publish
+        if: matrix.suite == 'journeys'
+        run: |
+          compose() { docker compose -f ../docker-compose.resolved.yml "$@"; }
+          container=$(compose ps -a -q publish_skills 2>/dev/null) || true
+          [ -n "$container" ] || exit 0
+          code=$(timeout 1200 docker wait "$container") || code="none after 1200 s"
+          [ "$code" = 0 ] && exit 0
+          error=$(compose logs --no-log-prefix publish_skills 2>&1 | sed -n 's/^error: //p' | tail -n 1)
+          echo "::error title=publish_skills failed::publish_skills failed: ${error:-exit status $code}"
+          exit 1
+
+      - name: Stop runner memory log
+        if: always()
+        run: touch /tmp/stop-memory-log
+
+      - name: Wait for runner memory log
+        wait: [memory-log]
+
+      - name: Copy source maps from Docker for E2E coverage
+        run: |
+          FRONTEND_CONTAINER=$(docker compose -f ../docker-compose.resolved.yml ps -q frontend)
+          docker cp "$FRONTEND_CONTAINER":/app/.next/static .next-static-coverage
+
+      - name: Discover the complete unsharded smoke suite
+        if: matrix.suite == 'smoke'
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: smoke-inventory.json
+        run: pnpm exec playwright test --config playwright.config.ts --list --reporter=json --retries=0
+
+      - name: Verify the complete suite before publishing a fresh seed
+        id: e2e-seed-suite
+        if: matrix.seed && env.WRITE_BUILD_CACHE == 'true' && steps.e2e-seed-create.outcome == 'success' && steps.e2e-seed-create.outputs.publishable == 'true' && steps.e2e-seed-verify.outcome == 'success'
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: smoke-seed-verification.json
+          PLAYWRIGHT_RETRIES: "0"
+          PLAYWRIGHT_CHANGELOG_FIXTURE: "true"
+          PLAYWRIGHT_WORKERS: "4"
+        run: |
+          pnpm exec playwright test --config playwright.config.ts --retries=0 \
+            --reporter=json --output="$RUNNER_TEMP/seed-smoke-output"
+          python3 ../../.github/scripts/verify_smoke_shards.py seed \
+            smoke-inventory.json smoke-seed-verification.json
+
+      - name: Run Playwright E2E suite
+        id: e2e-playwright
+        run: pnpm exec playwright test --config ${{ matrix.config }} ${{ matrix.playwright_args }} ${{ matrix.shard_index && format('--shard={0}/{1}', matrix.shard_index, matrix.shard_total) || '' }} --retries=0 --trace=retain-on-failure
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: test-results/results.json
+          PLAYWRIGHT_RETRIES: "0"
+          PLAYWRIGHT_CHANGELOG_FIXTURE: "true"
+          # One worker per vCPU on the 4-vCPU standard runner; the CI default of 8 starves the stack.
+          PLAYWRIGHT_WORKERS: "4"
+          # Matches EXECUTION_COST_COUNT_THRESHOLD=1 from hosted_journeys_env.py.
+          PLAYWRIGHT_JOURNEY_COST_PER_NODE: ${{ matrix.hosted && '1' || '' }}
+          # Payments are on in the hosted leg; journey users get a paid tier
+          # without Stripe (src/playwright/journeys/subscription-tier.ts).
+          PLAYWRIGHT_JOURNEY_TIER: ${{ matrix.hosted && 'PRO' || '' }}
+
+      - name: Validate Playwright JSON report
+        id: e2e-playwright-report
+        if: ${{ always() }}
+        env:
+          # A leg's floor is its pinned min_tests; a shard's is what it listed
+          # ("Count the shard's tests"). A shard with no count gets the whole
+          # suite's pin, which its slice can't reach.
+          MIN_TESTS: ${{ matrix.shard_index && steps.e2e-inventory.outputs.tests || matrix.min_tests }}
+        run: >-
+          python ../../.github/scripts/validate_playwright_json.py
+          --synthesize-invalid
+          --min-tests "$MIN_TESTS"
+          ${{ matrix.known_failures && '--allow-known-failures' || '' }}
+          test-results/results.json
+
+      # The seed logs and skips some failed inserts (graphs, store, fixtures),
+      # so only a dump the whole suite passed on is published. Pull requests
+      # only read it.
+      - name: Push E2E test data to GHCR
+        if: matrix.seed && env.WRITE_BUILD_CACHE == 'true' && steps.e2e-seed-create.outcome == 'success' && steps.e2e-seed-create.outputs.publishable == 'true' && steps.e2e-seed-verify.outcome == 'success' && steps.e2e-playwright.outcome == 'success' && steps.e2e-playwright-report.outcome == 'success' && steps.e2e-seed-suite.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        working-directory: /tmp
+        run: |
+          ref="$E2E_SEED_IMAGE:${E2E_SEED_TAG}"
+          tar -C /tmp -c e2e_test_data.sql | docker import \
+            --change "LABEL org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            - "$ref"
+          docker push "$ref"
+        env:
+          E2E_SEED_TAG: ${{ steps.e2e-seed-key.outputs.tag }}
+
+      - name: Validate coverage report
+        id: validate-e2e-coverage
+        if: ${{ always() }}
+        run: >-
+          python ../../.github/scripts/validate_cobertura.py
+          coverage/e2e/cobertura-coverage.xml
+
+      - name: Require the complete smoke inventory
+        if: ${{ always() }}
+        run: >-
+          python ../../.github/scripts/verify_smoke_shards.py seed
+          smoke-inventory.json test-results/results.json
+
+      - name: Upload Playwright report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: frontend-build-benchmark-${{ matrix.first }}-first
-          path: ${{ runner.temp }}/frontend-build-report
+          name: playwright-report-${{ env.E2E_LEG }}
+          path: autogpt_platform/frontend/playwright-report
+          if-no-files-found: ignore
+          retention-days: 3
+
+      - name: Upload Playwright test results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-test-results-${{ env.E2E_LEG }}
+          path: |
+            autogpt_platform/frontend/test-results
+            autogpt_platform/frontend/smoke-inventory.json
+            autogpt_platform/frontend/smoke-seed-verification.json
+            autogpt_platform/frontend/coverage/e2e/cobertura-coverage.xml
           if-no-files-found: error
+          retention-days: 3
+
+      - name: Print Final Docker Compose logs
+        if: always()
+        run: docker compose -f ../docker-compose.resolved.yml logs
+
+      # Next.js logs every error it catches on the server with a "⨯". The tests
+      # can pass while it happens (a retried request, a broken image), so any
+      # such line fails the leg, except an image host outside the stack timing
+      # out, which is only a warning. It runs last: steps without a status check
+      # in their `if` (the GHCR push, the cache-export wait) skip after any failure.
+      - name: Check the frontend server logged no errors
+        if: ${{ !cancelled() && steps.e2e-playwright.outcome != 'skipped' }}
+        run: |
+          docker compose -f ../docker-compose.resolved.yml logs --no-color --no-log-prefix frontend > "$RUNNER_TEMP/frontend-server.log"
+          python ../../.github/scripts/check_frontend_server_errors.py "$RUNNER_TEMP/frontend-server.log"
