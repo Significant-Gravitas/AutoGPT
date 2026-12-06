@@ -314,9 +314,8 @@ What it is today:
   Files and commands work without them, and the menu says when computer
   use can't.
 
-To try a build, unpack it with `ditto`, which keeps an app's links and
-its programs' modes (Archive Utility does too; `unzip` does not keep
-everything), and open it:
+To try a build, unpack it with `ditto`, which packed it and keeps an
+app's links and its programs' modes, and open it:
 
 ```bash
 ditto -x -k AutoGPT-macos-arm64.zip ~/Applications
