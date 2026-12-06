@@ -402,10 +402,72 @@ def test_a_unit_saved_with_an_editors_line_ends_is_read_as_systemd_reads_it(
     """A carriage return before a line's end is no part of the command to
     systemd, which drops it with the rest of a line's trailing space."""
     unit = _an_entry_with(tmp_path, "linux", "--disable-shell")
-    unit.write_bytes(unit.read_bytes().replace(b"\n", b"\r\n"))
+    unit.write_bytes(_with_line_ends(unit, b"\r\n"))
 
+    assert unit.read_bytes().count(b"\r\n") == unit.read_bytes().count(b"\n") > 3
+    assert b"\r\r" not in unit.read_bytes()
     assert install_mod.autostart_arguments(home=tmp_path, platform_name="linux") == [
         *_AWKWARD_OPTIONS,
+        "start",
+        "--disable-shell",
+    ]
+
+
+def _with_line_ends(entry: Path, line_end: bytes) -> bytes:
+    """What an entry's file holds, with each of its lines ended by
+    `line_end`. The same bytes on every system: `install` writes the file
+    as text, so on Windows its lines end with a carriage return and a line
+    feed already, and a line feed put in the place of each line feed there
+    would leave two carriage returns before it."""
+    as_written = entry.read_bytes()
+    assert b"\r" not in as_written.replace(b"\r\n", b"\n")
+    return as_written.replace(b"\r\n", b"\n").replace(b"\n", line_end)
+
+
+@pytest.mark.parametrize(
+    "line_end",
+    [b"\r\r\n", b"\x0c\n", b"\x1b[2J\n"],
+    ids=["two carriage returns", "a form feed", "an escape sequence"],
+)
+def test_a_control_character_in_a_units_command_is_said_as_that(
+    tmp_path: Path, line_end: bytes
+) -> None:
+    """A unit whose line ends were put on twice has two carriage returns
+    before each line feed. The reader drops one, as systemd's own line end,
+    and does not guess at the other: but said as "a word that `install`
+    would not write: --disable-shell", with the character nobody sees at
+    its end, the reason reads as a word `install` does write."""
+    unit = _an_entry_with(tmp_path, "linux", "--disable-shell")
+    unit.write_bytes(_with_line_ends(unit, line_end))
+
+    with pytest.raises(ValueError) as not_read:
+        install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+    assert str(not_read.value) == (
+        f"{unit} is not as `autogpt-shim install` writes it: its ExecStart has a control "
+        "character that `install` would not write (one that can't be seen, such as a carriage "
+        "return)"
+    )
+    # Nothing of the line is in the reason: no word that reads as one
+    # `install` writes, and no character a terminal would act on.
+    assert not install_mod._CONTROL_CHARACTER.search(str(not_read.value))
+
+
+def test_a_control_character_inside_a_units_quotes_is_no_part_of_a_path(tmp_path: Path) -> None:
+    """In quotes it was read as part of the word: a config file's name
+    with an escape sequence in it, which `connect` then prints."""
+    unit = install_mod.linux_systemd_unit_path(tmp_path)
+    unit.parent.mkdir(parents=True)
+    unit.write_bytes(
+        b'[Service]\nExecStart=/opt/autogpt-shim "--config" "/home/a\x1b[2Jb/c.toml" start\n'
+    )
+
+    with pytest.raises(ValueError, match="a control character that `install` would not write"):
+        install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+    # A tab between two words is one systemd takes there, and is read as before.
+    unit.write_bytes(b"[Service]\nExecStart=/opt/autogpt-shim\tstart\t--disable-shell\n")
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name="linux") == [
         "start",
         "--disable-shell",
     ]

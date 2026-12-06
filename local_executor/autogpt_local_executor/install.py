@@ -103,6 +103,8 @@ def render_template(name: str, ctx: AutostartContext) -> str:
 
 
 _CONTROL_CHARACTER = re.compile(r"[\x00-\x1f\x7f]")
+# The same, but for the tab systemd takes between two words of a line.
+_CONTROL_CHARACTER_IN_A_LINE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 # Characters an ExecStart word may hold without quotes.
 _SYSTEMD_PLAIN = re.compile(r"[\w@+=:,./-]+")
 
@@ -530,6 +532,16 @@ def _systemd_command(held: bytes) -> list[str]:
     if len(lines) != 1:
         raise ValueError(f"it has {len(lines)} ExecStart lines, where one is expected")
     line = lines[0][len("ExecStart=") :]
+    if _CONTROL_CHARACTER_IN_A_LINE.search(line):
+        # `install` writes none (render_template). Said here, by what it
+        # is: left to the words below, a second carriage return at the
+        # line's end (line ends put twice onto one file) was said as part
+        # of the line's last word, where nobody sees it, and one inside
+        # quotes was read as part of a path.
+        raise ValueError(
+            "its ExecStart has a control character that `install` would not write (one that "
+            "can't be seen, such as a carriage return)"
+        )
     if line.endswith("\\"):
         raise ValueError("its ExecStart goes on in the next line")
     words: list[str] = []
