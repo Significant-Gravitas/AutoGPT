@@ -72,6 +72,9 @@ class AutostartContext:
     # Other global options `install` was given (--platform-url, say), which
     # `start` needs as well.
     global_args: tuple[str, ...] = ()
+    # Options of `start` itself that `install` hands on: the ones that turn
+    # commands and computer use off, or ask for them (--disable-shell).
+    start_args: tuple[str, ...] = ()
     # The account the Windows task belongs to: its SID, or its name. The
     # LaunchAgent and the systemd unit name none, because launchd and
     # systemd keep each account's services apart themselves.
@@ -80,7 +83,7 @@ class AutostartContext:
     @property
     def start_argv(self) -> tuple[str, ...]:
         config = ("--config", self.config_path) if self.config_path is not None else ()
-        return (*self.shim_command, *config, *self.global_args, "start")
+        return (*self.shim_command, *config, *self.global_args, "start", *self.start_args)
 
 
 def _read_template(name: str) -> str:
@@ -272,7 +275,11 @@ def default_config_path() -> Path:
 
 
 def build_context(
-    config_path: Path | None, *, global_args: tuple[str, ...] = (), user_id: str | None = None
+    config_path: Path | None,
+    *,
+    global_args: tuple[str, ...] = (),
+    start_args: tuple[str, ...] = (),
+    user_id: str | None = None,
 ) -> AutostartContext:
     # A --config that names no file is an error at start, so the default
     # location is named only when a config file is there. The CLI has already
@@ -287,6 +294,7 @@ def build_context(
         stdout_log=str(default_stdout_log()),
         stderr_log=str(default_stderr_log()),
         global_args=global_args,
+        start_args=start_args,
         user_id=user_id,
     )
 
@@ -499,6 +507,20 @@ def target_path_for(platform_name: str, home: Path | None = None) -> Path:
     raise ValueError(f"Unsupported platform for autostart install: {platform_name!r}")
 
 
+# What `install` prints so that the service runs with what it was just given.
+# A service that is running already keeps the options it was started with
+# (`--disable-shell`, say): written into the entry, they are nothing to the
+# process until it is started again. The steps used to start a service that
+# wasn't running and leave one that was as it was, so a person who set the
+# service up again to turn commands off went on running them. Each OS's
+# steps now say how a running one is started again.
+SYSTEMD_ACTIVATE = (
+    "systemctl --user daemon-reload && "
+    f"systemctl --user enable {SYSTEMD_UNIT_NAME} && "
+    f"systemctl --user restart {SYSTEMD_UNIT_NAME}"
+)
+
+
 def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
     target = target_path_for(platform_name, home)
     installed = target.is_file()
@@ -514,12 +536,18 @@ def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
             notes=(
                 "RunAtLoad + KeepAlive are set; launchd starts the shim at "
                 "login and restarts it if it dies.",
+                "A service that is loaded already keeps the options it was loaded with "
+                "until it is stopped and loaded again. To start it with the ones this "
+                "`install` was given, stop it first with "
+                f"`launchctl bootout gui/$(id -u)/{LAUNCHD_LABEL}`, and run the command "
+                "above once it has stopped.",
             ),
         )
     if platform_name in ("linux", "wsl2"):
         notes: tuple[str, ...] = (
-            "Enable with: systemctl --user daemon-reload && "
-            "systemctl --user enable --now autogpt-shim.service",
+            "A service that is running keeps the options it was started with. `restart` "
+            "starts it again with the ones this `install` was given, and starts it where "
+            "it wasn't running.",
         )
         if platform_name == "wsl2":
             notes = notes + (
@@ -534,7 +562,7 @@ def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
             platform=platform_name,
             target_path=target,
             installed=installed,
-            enable_command="systemctl --user enable --now autogpt-shim.service",
+            enable_command=SYSTEMD_ACTIVATE,
             disable_command=UNINSTALL_COMMAND,
             notes=notes,
         )
@@ -554,6 +582,11 @@ def status_for(platform_name: str, home: Path | None = None) -> AutostartStatus:
                 "If another account on this computer has registered it, schtasks "
                 "refuses this one, and `autogpt-shim start` is how this account "
                 "runs the shim.",
+                "If this account's task is registered already, schtasks asks before it "
+                "replaces it. What the task has started keeps the options it was started "
+                "with: to start it again with the ones this `install` was given, run "
+                f'`schtasks /End /TN "{TASKSCHED_TASK_NAME}"` and then '
+                f'`schtasks /Run /TN "{TASKSCHED_TASK_NAME}"`.',
             ),
         )
     return AutostartStatus(
@@ -584,6 +617,7 @@ def install_autostart(
     home: Path | None = None,
     platform_name: str | None = None,
     global_args: tuple[str, ...] = (),
+    start_args: tuple[str, ...] = (),
     run: CommandRunner | None = None,
 ) -> AutostartStatus:
     """Write the autostart file for this OS.
@@ -605,7 +639,9 @@ def install_autostart(
         raise ValueError(f"Unsupported platform for autostart install: {plat!r}")
     # Before anything is written: without it there is no task to write.
     user_id = _windows_account_sid(run or run_command) if plat == "windows" else None
-    ctx = build_context(config_path, global_args=global_args, user_id=user_id)
+    ctx = build_context(
+        config_path, global_args=global_args, start_args=start_args, user_id=user_id
+    )
     target = target_path_for(plat, home)
     # Ensure parent log dirs exist; templates reference them.
     Path(ctx.stdout_log).parent.mkdir(parents=True, exist_ok=True)

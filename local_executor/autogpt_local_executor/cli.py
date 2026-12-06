@@ -39,9 +39,9 @@ def main() -> None:
     _configure_logging(args.log_level)
 
     print("WARNING: This is experimental, untested software.")
-    print("   It can give the AutoGPT platform access to local files and optional capabilities.")
-    print("   Shell access, when explicitly enabled, is unrestricted at your user account level.")
-    print("   Read docs/SECURITY.md before continuing.\n")
+    print("   A connected computer lets AutoGPT chats work with files in the folders you choose,")
+    print("   run commands with your own permissions, and see and control the screen.")
+    print("   Commands and computer use can each be turned off. Read docs/SECURITY.md first.\n")
 
     # install / uninstall don't need a full config load — they only need the
     # config path so the rendered autostart file points at the right file.
@@ -159,19 +159,7 @@ def _build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="Legacy direct copilot session (also accepted globally).",
     )
-    start_p.add_argument(
-        "--enable-shell",
-        action="store_true",
-        default=False,
-        help="Enable unrestricted user-level shell execution. allowed_root does not sandbox it.",
-    )
-    start_p.add_argument(
-        "--enable-computer-use",
-        action="store_true",
-        default=False,
-        help="Advertise the computer_use capability, served by cua-driver "
-        "(see docs/CUA_DRIVER.md).",
-    )
+    _add_switches(start_p)
     start_p.add_argument(
         "--enable-clipboard",
         action="store_true",
@@ -225,6 +213,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=True,
         help="Trigger autostart at login (default; v0 supports no other trigger).",
     )
+    # Handed on to the service's `start` (_service_start_args).
+    _add_switches(install_p)
     sub.add_parser(
         "uninstall",
         help="Stop the service `autogpt-shim install` set up, and remove its autostart entry",
@@ -256,6 +246,61 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     return parser
+
+
+# Commands and computer use, which a connected computer has on: the
+# setting each is, the option that turns it off and the one that asks for
+# it, and what the options' help calls it.
+_SWITCHES = (
+    (
+        "enable_shell",
+        "shell",
+        "commands a chat asks for, which run with this account's own permissions and are "
+        "not kept to the folders a chat was given",
+    ),
+    (
+        "enable_computer_use",
+        "computer-use",
+        "computer use: a chat sees the screen and controls the mouse and keyboard "
+        "(docs/COMPUTER_USE.md)",
+    ),
+)
+
+
+def _add_switches(parser: argparse.ArgumentParser) -> None:
+    """`--disable-shell` and `--disable-computer-use`, and the options that
+    ask for each. Both are on unless something turns them off, so asking
+    for one changes nothing where nothing did; the option stays for the
+    commands and services written when they were off unless asked for, and
+    turns on what a config file or the environment turned off."""
+    for _field, name, what in _SWITCHES:
+        parser.add_argument(
+            f"--disable-{name}",
+            action="store_true",
+            default=False,
+            help=f"Turn off {what}. On by default.",
+        )
+        parser.add_argument(
+            f"--enable-{name}",
+            action="store_true",
+            default=False,
+            help=f"Turn on {what}: the default, so this is needed only over a config file or "
+            f"an environment variable that turns it off. --disable-{name} wins over it.",
+        )
+
+
+def _switches_given(args) -> dict[str, bool]:
+    """What the command line says of commands and computer use, by
+    setting: nothing for one it doesn't name. Off wins where both options
+    are given, in whatever order."""
+    given: dict[str, bool] = {}
+    for field, name, _what in _SWITCHES:
+        option = name.replace("-", "_")
+        if getattr(args, f"disable_{option}", False):
+            given[field] = False
+        elif getattr(args, f"enable_{option}", False):
+            given[field] = True
+    return given
 
 
 def _installed_version() -> str:
@@ -310,10 +355,7 @@ def _build_config(args, *, environment: bool = True):
         overrides["session_id"] = args.session_id
     # Subcommand-specific flags (start) — argparse only sets them when
     # the corresponding subparser ran, so guard with hasattr.
-    if getattr(args, "enable_computer_use", False):
-        overrides["enable_computer_use"] = True
-    if getattr(args, "enable_shell", False):
-        overrides["enable_shell"] = True
+    overrides.update(_switches_given(args))
     if getattr(args, "enable_clipboard", False):
         overrides["enable_clipboard"] = True
     if getattr(args, "enable_clipboard_read_foreign", False):
@@ -418,8 +460,8 @@ async def _cmd_start(config) -> int:
             print(f"Allowed root: {config.allowed_root}")
         else:
             print("Mode: persistent machine control (folders are selected per chat)")
-        if config.enable_shell:
-            print("WARNING: shell is enabled and can access anything your user account can access.")
+        for line in _what_is_on(config):
+            print(line)
         if config.enable_hardware:
             print("Note: enable_hardware has no effect yet; no hardware access is offered.")
         print("Press Ctrl+C to stop.\n")
@@ -485,6 +527,39 @@ async def _cmd_start(config) -> int:
     return 0
 
 
+def _what_is_on(config) -> list[str]:
+    """What `start` says a connected computer lets AutoGPT do, as the
+    Windows app's first window says it (what_is_on): what is on, that
+    commands and computer use reach past the folders a chat was given,
+    and the option that turns each off."""
+    from . import what_is_on
+
+    computer_use, commands = config.enable_computer_use, config.enable_shell
+    one_chat = bool(config.session_id and config.session_id.strip())
+    files, folders = what_is_on.WORKS_WITH_FILES, "those folders"
+    if one_chat:
+        # A connection for one chat alone is kept to one folder (Allowed
+        # root, above), and has no folders chosen in a chat.
+        files, folders = f"work with files in {config.allowed_root}", "that folder"
+    said = [what_is_on.can_do(computer_use=computer_use, commands=commands, files=files)]
+    beyond = what_is_on.beyond_the_folders(
+        computer_use=computer_use, commands=commands, folders=folders
+    )
+    if beyond is not None:
+        on = [
+            (name, option)
+            for name, option, is_on in (
+                (what_is_on.COMPUTER_USE, "--disable-computer-use", computer_use),
+                (what_is_on.COMMANDS, "--disable-shell", commands),
+            )
+            if is_on
+        ]
+        turn = what_is_on.to_turn([name for name, _option in on], [True] * len(on))
+        options = " or ".join(option for _name, option in on)
+        said.append(f"{beyond} {turn}, start with {options}.")
+    return said
+
+
 def _already_running(pid: int | None) -> int:
     """Say that this deployment's daemon runs already, and give the exit
     status no supervisor starts the shim again after: 78, as for a setting
@@ -531,7 +606,8 @@ def _cmd_status(config, args) -> None:
         if state is not None and (state.live or state.phase == local_state.STOPPED):
             if state.signed_in is not None:
                 print(f"  Signed in: {'yes' if state.signed_in else 'no'}")
-            print(f"  Computer use: {'on' if state.computer_use else 'off'}")
+            for line in local_state.on_or_off(state):
+                print(f"  {line}")
         if local_state.is_paused(where):
             print("  Paused: no connection is made until `autogpt-shim resume`.")
     print(f"Configured platform: {config.platform_url}")
@@ -723,6 +799,7 @@ def _cmd_install(args) -> None:
             at_login=args.at_login,
             config_path=args.config,
             global_args=_service_global_args(args, environment),
+            start_args=_service_start_args(args, environment, config),
         )
     except _install.AutostartError as exc:
         print(f"Could not write the autostart entry: {exc}.", file=sys.stderr)
@@ -746,6 +823,7 @@ def _cmd_install(args) -> None:
     for note in status.notes:
         say(f"\nNote: {note}")
     carried = {field for _flag, field in _SERVICE_OPTIONS}
+    carried.update(field for field, _name, _what in _SWITCHES)
     for field in sorted(set(environment) - carried):
         say(
             f"\nNote: {environment_variable(field)} is set in this shell, but the service "
@@ -773,6 +851,25 @@ def _service_global_args(args, environment: dict[str, object]) -> tuple[str, ...
             # the home directory, as the config reads it.
             value = _install._absolute_as_given(os.path.expanduser(str(value)))
         out += [flag, str(value)]
+    return tuple(out)
+
+
+def _service_start_args(args, environment: dict[str, object], config) -> tuple[str, ...]:
+    """The options the service's `start` gets for commands and computer
+    use: the ones `install` was given, else the ones this shell's
+    environment sets, since the service never sees that environment.
+
+    Both are on unless something turns them off. So a computer whose shell
+    turns commands off (AUTOGPT_SHIM_ENABLE_SHELL=false) would run them
+    under the service if the setting were left behind here: said once in a
+    note, as the other settings of the environment are, it would be on
+    until somebody read the note. `config` is what `install` came to with
+    its own options over the environment, so it has each one's value."""
+    given = _switches_given(args)
+    out: list[str] = []
+    for field, name, _what in _SWITCHES:
+        if field in given or field in environment:
+            out.append(f"--{'enable' if getattr(config, field) else 'disable'}-{name}")
     return tuple(out)
 
 

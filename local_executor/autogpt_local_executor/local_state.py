@@ -122,6 +122,13 @@ STOPPED = "stopped"
 # and found that nothing was: its yes to that ask (DaemonState.accept).
 IDLE = "idle"
 
+# For macOS, which asks a person before a program may see the screen or
+# control it: which of the two it has not allowed, and what to do.
+_NOT_ALLOWED = (
+    "Computer use is not working: macOS has not allowed it. In System Settings, under "
+    "Privacy & Security, allow {}, then start AutoGPT again."
+)
+
 # Why the daemon isn't connected, by the word the file carries, in a
 # sentence a person reads, whatever shows it to them: none of them names a
 # part of the program.
@@ -140,6 +147,26 @@ WHY: dict[str, str] = {
     "crashed": "Stopped unexpectedly. The logs say why.",
 }
 NOT_RUNNING = "Not running."
+# Why computer use is not working on a computer that has it turned on, by
+# the word the file carries, in a sentence a person reads. The computer is
+# connected all the same, for files and for commands: the daemon goes on
+# without what can't work (daemon.ShimDaemon._computer_use_works), and
+# its log has the rest.
+NO_COMPUTER_USE: dict[str, str] = {
+    "missing": (
+        "Computer use is not working: a part it needs is missing from this computer. "
+        "The logs say how to add it."
+    ),
+    "not_starting": (
+        "Computer use is not working: a part it needs did not start. The logs say why."
+    ),
+    "no_desktop": (
+        "Computer use is not working: AutoGPT found no desktop to control on this computer."
+    ),
+    "accessibility": _NOT_ALLOWED.format("Accessibility"),
+    "screen_recording": _NOT_ALLOWED.format("Screen Recording"),
+    "accessibility+screen_recording": _NOT_ALLOWED.format("Accessibility and Screen Recording"),
+}
 # The reasons a daemon stops for that leave this computer no sign-in to
 # connect with: none kept, one AutoGPT didn't take, one AutoGPT took away.
 NO_SIGN_IN = frozenset({"signed_out", "refused", "revoked"})
@@ -170,6 +197,9 @@ class State:
     since: float
     why: str | None
     signed_in: bool | None
+    # Whether computer use is turned on for this run of the daemon.
+    # Turned on is not the same as working: `computer_use_problem` says
+    # where it is on and can't work.
     computer_use: bool
     busy: bool
     last_work_at: float | None
@@ -182,6 +212,15 @@ class State:
     # In a last word whose reason is IDLE: the ask the daemon stopped for
     # (IdleStop.id).
     answered: str | None = None
+    # Whether commands are turned on for this run of the daemon. On in a
+    # state that doesn't say: a daemon of an earlier version said nothing
+    # of commands, and ran them where it was started with them. Taken for
+    # off, the menu showed Commands unticked for a connection that ran
+    # them. What may run is never shown as off.
+    commands: bool = True
+    # Why computer use, which is turned on, is not working (a word of
+    # NO_COMPUTER_USE), or None.
+    computer_use_problem: str | None = None
 
     @property
     def connected(self) -> bool:
@@ -218,6 +257,18 @@ def describe(state: State | None, now: float | None = None) -> str:
     return "Connecting." if state.phase == CONNECTING else "Starting."
 
 
+def on_or_off(state: State) -> list[str]:
+    """Whether computer use and commands are on for the daemon that wrote
+    `state`, a line each, for `autogpt-shim status`. Computer use that is
+    on and not working is said as that, with what to do."""
+    computer_use = f"Computer use: {'on' if state.computer_use else 'off'}"
+    if state.computer_use and state.computer_use_problem is not None:
+        computer_use = NO_COMPUTER_USE.get(
+            state.computer_use_problem, NO_COMPUTER_USE["not_starting"]
+        )
+    return [computer_use, f"Commands: {'on' if state.commands else 'off'}"]
+
+
 def read(
     where: Path,
     *,
@@ -250,6 +301,8 @@ def read(
             live=held["phase"] != STOPPED and fresh and (runs or process_runs)(pid),
             run=_a_name(held.get("run")),
             answered=_a_name(held.get("answered")),
+            commands=held.get("commands") is not False,
+            computer_use_problem=_a_name(held.get("computer_use_problem")),
         )
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
         # None yet, one being replaced this moment (Windows), or not a state
@@ -587,7 +640,8 @@ class DaemonState:
         self,
         where: Path,
         *,
-        computer_use: bool = False,
+        computer_use: bool = True,
+        commands: bool = True,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
         lock: IO[bytes] | None = None,
@@ -615,6 +669,8 @@ class DaemonState:
             "why": None,
             "signed_in": None,
             "computer_use": computer_use,
+            "commands": commands,
+            "computer_use_problem": None,
             "last_work_at": None,
         }
         self._working = 0
@@ -654,7 +710,12 @@ class DaemonState:
             # A stop that was asked of a daemon before this one.
             (where / "stop").unlink(missing_ok=True)
         _forget_asks_of_earlier_daemons(where)
-        state = cls(where, computer_use=config.enable_computer_use, lock=lock)
+        state = cls(
+            where,
+            computer_use=config.enable_computer_use,
+            commands=config.enable_shell,
+            lock=lock,
+        )
         state._put(state._payload())
         return state
 
@@ -681,6 +742,20 @@ class DaemonState:
             fields["since"] = self._clock()
         fields["phase"], fields["why"] = phase, why
         self._changed = True
+
+    def computer_use_works(self, problem: str | None = None) -> None:
+        """Say that computer use works, or why it doesn't (`problem`, a
+        word of NO_COMPUTER_USE): what the daemon found when it last
+        decided whether to offer it."""
+        if self._fields["computer_use_problem"] != problem:
+            self._fields["computer_use_problem"] = problem
+            self._changed = True
+
+    @property
+    def computer_use_problem(self) -> str | None:
+        """Why computer use is not working, as last said, or None."""
+        problem = self._fields["computer_use_problem"]
+        return problem if isinstance(problem, str) else None
 
     def work_started(self) -> None:
         """A chat's request is being handled."""
@@ -835,6 +910,7 @@ __all__ = [
     "IDLE",
     "IN_USE_SECONDS",
     "NOT_RUNNING",
+    "NO_COMPUTER_USE",
     "NO_SIGN_IN",
     "PAUSED",
     "STALE_SECONDS",
@@ -853,6 +929,7 @@ __all__ = [
     "describe",
     "folder",
     "is_paused",
+    "on_or_off",
     "pause_set",
     "own_folder",
     "pause",

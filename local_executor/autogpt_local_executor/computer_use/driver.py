@@ -279,21 +279,56 @@ def find_driver_binary(explicit: str | os.PathLike[str] | None = None) -> Path |
     run another install, or none, rather than the file checked here. So is
     one found on PATH, where shutil.which keeps a relative entry (`bin`):
     `bin/cua-driver` names the driver only from the shim's own folder, and
-    a Linux driver starts in the person's home folder (home_folder)."""
+    a Linux driver starts in the person's home folder (home_folder).
+
+    It never raises for what it finds on the disk: a path that can't be
+    read is a driver that isn't there, and driver_path_problem says why.
+    `Path.is_file()` raises PermissionError up to Python 3.13 for a file in
+    a folder this account can't search. The look is on the way to
+    connecting, so that error ended the shim's start, and its files and
+    commands with it, on every computer with such a `cua_driver_path` now
+    that computer use is on unless turned off."""
     if explicit:
         try:
             path = Path(explicit).expanduser().absolute()
-        except RuntimeError as exc:
-            # `~someone` with no such account, or a home Python can't find:
-            # a driver that isn't there, which every caller reports.
-            logger.warning("Can't expand the cua-driver path %r: %s", str(explicit), exc)
+            mode = os.stat(path).st_mode
+        except (RuntimeError, OSError, ValueError):
+            # `~someone` with no such account, a home Python can't find, a
+            # folder that can't be searched, a name the OS won't take: a
+            # driver that isn't there, which every caller reports.
             return None
-        return path if path.is_file() else None
+        return path if stat.S_ISREG(mode) else None
     bundled = bundled_binary()
     if bundled is not None:
         return bundled
     found = shutil.which(_executable_name())
-    return Path(found).absolute() if found else None
+    try:
+        return Path(found).absolute() if found else None
+    except OSError:
+        # A relative entry on PATH, from a folder that has gone since.
+        return None
+
+
+def driver_path_problem(explicit: str | os.PathLike[str] | None) -> str | None:
+    """Why the driver that `cua_driver_path` names can't be looked at, for
+    the log and for `doctor`, where find_driver_binary found none: what
+    the OS said of a path it refused (a folder this account can't search,
+    a name it won't take).
+
+    None where nothing was refused: no path is configured, no file is at
+    it, or what is there is not a file. That is a driver that is not
+    installed, and every caller has the words for it. Looks at the disk,
+    as the look itself does."""
+    if not explicit:
+        return None
+    named = f"`cua_driver_path` names {explicit}"
+    try:
+        os.stat(Path(explicit).expanduser().absolute())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except (RuntimeError, OSError, ValueError) as exc:
+        return f"{named}, which can't be read: {exc}"
+    return None
 
 
 def ensure_executable(path: Path) -> None:
@@ -520,6 +555,42 @@ class CuaDriverBridge:
         while it restarts, since a start lists the same tools."""
         return self._snapshot
 
+    @property
+    def last_failure(self) -> str | None:
+        """What the driver last said of a start or a call that failed, if
+        it said anything."""
+        return self._last_failure
+
+    @property
+    def starting(self) -> bool:
+        """Whether a start is under way that a caller stopped waiting for
+        (_client_by): it goes on without them."""
+        return self._start is not None and not self._start.done()
+
+    def begin_start(self) -> None:
+        """Begin a start that nobody waits for, unless the driver runs or a
+        start is under way already. For a caller whose own time was used
+        up before `_client_by` came to begin one (HELLO, after a slow look
+        for the driver): with no start under way there is nothing for a
+        later HELLO to find ready, and nothing to wait for meanwhile
+        (start_under_way)."""
+        client = self._client
+        if client is not None and client.alive:
+            return
+        start = self._start
+        if start is None or start.done():
+            start = self._start = asyncio.ensure_future(self._ensure_client())
+            start.add_done_callback(_retrieved)
+
+    async def start_under_way(self) -> None:
+        """Wait for the start that is under way, if one is, for as long as
+        it takes, and whatever it comes to: `last_snapshot` says whether
+        the driver has started. Starts nothing itself, so a start that
+        failed is not tried again by whoever only waited for it."""
+        start = self._start
+        if start is not None and not start.done():
+            await asyncio.wait({start})
+
     async def find_binary(self, *, to_start: bool = False) -> Path | None:
         """The driver this bridge runs, made executable, or None when it
         isn't installed: find_driver_binary and ensure_executable, in a
@@ -554,7 +625,9 @@ class CuaDriverBridge:
         look = self._look
         if look is None or (look.answer.done() and not look.kept()):
             explicit = self._explicit_binary
-            look = self._look = _Look(lambda: _runnable_driver(explicit))
+            look = self._look = _Look(
+                lambda: _runnable_driver(explicit), lambda: driver_path_problem(explicit)
+            )
         try:
             return await asyncio.shield(look.answer)
         except asyncio.CancelledError:
@@ -565,6 +638,15 @@ class CuaDriverBridge:
         finally:
             if to_start:
                 look.used_by_a_start = True
+
+    @property
+    def why_not_found(self) -> str | None:
+        """Why the last look that is in found no driver, where it could
+        say: a `cua_driver_path` that can't be read, or what went wrong
+        with the look itself. None where a driver was found, where none is
+        simply installed, or while the look is still under way."""
+        look = self._look
+        return look.problem if look is not None and look.answer.done() else None
 
     async def snapshot(self, *, deadline: float | None = None) -> DriverSnapshot:
         """What the driver offers, starting it if need be. With `deadline`
@@ -674,9 +756,9 @@ class CuaDriverBridge:
         that hangs can't hold the driver's turn past it, and a call whose
         start window went on waiting for the turn still reaches a driver
         that is running. Every call waits for the one look under way
-        (_display_followed)."""
+        (display_followed)."""
         try:
-            await _display_followed(deadline if call_deadline is None else call_deadline)
+            await display_followed(deadline if call_deadline is None else call_deadline)
         except TimeoutError:
             raise CallNotStarted(
                 f"{name}'s deadline passed while the desktop's display was checked"
@@ -703,7 +785,7 @@ class CuaDriverBridge:
         # the driver starts with the display as it is, and one the look
         # brings later restarts it at the next call (_same_display).
         with contextlib.suppress(TimeoutError):
-            await _display_followed(
+            await display_followed(
                 asyncio.get_running_loop().time() + platform_info.MANAGER_WAIT_SECONDS
             )
         async with self._lock:
@@ -974,7 +1056,7 @@ class CuaDriverBridge:
             await client.close(now=True)
 
 
-async def _display_followed(deadline: float) -> None:
+async def display_followed(deadline: float) -> None:
     """Wait until `deadline` (loop time) for the look at the desktop's
     display (SessionDisplay.refresh): the one under way, else a new one when
     one is due. Past the deadline, TimeoutError, and the look goes on in its
@@ -1018,9 +1100,20 @@ def _in_a_thread_of_its_own(look: Callable[[], _T], name: str) -> asyncio.Future
 
 class _Look:
     """One look for the driver's binary (CuaDriverBridge.find_binary): its
-    answer, when that came, and what its callers did with it."""
+    answer, when that came, and what its callers did with it.
 
-    def __init__(self, find: Callable[[], Path | None]) -> None:
+    The answer is never an error. Whatever the look raises (a folder that
+    can't be read, a name the OS refuses, no thread to look in) is a
+    driver that isn't there, with `problem` saying why: every caller is on
+    the way to connecting the computer, or keeping it connected (the
+    shim's start, HELLO, the watch after it), and an error there took its
+    files and commands down with computer use."""
+
+    def __init__(
+        self, find: Callable[[], Path | None], why: Callable[[], str | None] = lambda: None
+    ) -> None:
+        # Why the look found none, where it could say (why_not_found).
+        self.problem: str | None = None
         # When the answer came (time.monotonic), written by the look's
         # thread before the answer is, so whoever sees the answer sees it.
         self.answered_at: float | None = None
@@ -1031,11 +1124,24 @@ class _Look:
 
         def look() -> Path | None:
             try:
-                return find()
+                found = find()
+                if found is None:
+                    self.problem = why()
+                return found
+            except (OSError, ValueError, RuntimeError) as exc:
+                self.problem = f"the look for cua-driver failed: {exc}"
+                return None
             finally:
                 self.answered_at = time.monotonic()
 
-        self.answer = _in_a_thread_of_its_own(look, "driver-lookup")
+        try:
+            self.answer = _in_a_thread_of_its_own(look, "driver-lookup")
+        except RuntimeError as exc:
+            # No thread to look in.
+            self.problem = f"the look for cua-driver could not be made: {exc}"
+            self.answered_at = time.monotonic()
+            self.answer = asyncio.get_running_loop().create_future()
+            self.answer.set_result(None)
         self.answer.add_done_callback(_retrieved)
 
     def kept(self) -> bool:
@@ -1078,6 +1184,8 @@ __all__ = [
     "driver_runtime",
     "driver_state_folder",
     "driver_state_settings",
+    "display_followed",
+    "driver_path_problem",
     "find_driver_binary",
     "home_folder",
     "without_the_driver",

@@ -31,6 +31,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Never, TypeVar, cast
 
@@ -59,7 +60,12 @@ from .auth import (
     SignInBusyError,
 )
 from .computer_use import DriverUnavailable
-from .computer_use.driver import COMPUTER_USE_INSTALL, without_the_driver
+from .computer_use.driver import (
+    COMPUTER_USE_INSTALL,
+    DriverSnapshot,
+    display_followed,
+    without_the_driver,
+)
 from .computer_use.mcp_client import McpError
 from .config import ShimConfig
 from .directory_browser import DirectoryBrowseError, DirectoryBrowser, DirectoryListing
@@ -192,17 +198,15 @@ DRIVER_PREFLIGHT_SECONDS = 5.0
 
 
 class DaemonPreflightError(RuntimeError):
-    """Raised when daemon refuses to bind due to a missing OS permission.
+    """Raised when the daemon refuses to start: a setting it can't run
+    with, storage it can't do without. `start` exits with EX_CONFIG (78).
 
-    Per docs/COMPUTER_USE.md: when computer_use is requested but its
-    Accessibility or Screen Recording grant is missing (macOS), the daemon
-    emits a clear audit record and exits with EX_CONFIG (78). launchd's
-    KeepAlive: SuccessfulExit=false starts us again after each nonzero exit
-    (at most every ten seconds), each start checking again, so the one
-    after the grant comes up.
+    Not for computer use that can't work (no driver, a grant macOS has not
+    given): that is on unless a person turned it off, and a computer where
+    it can't work connects without it (_preflight_computer_use).
 
     `permanent` marks a failure no relaunch can fix (a preview that is
-    turned on, a missing package, an audit log that fails verification): a
+    turned on, an audit log that fails verification): a
     supervised `start` then stops instead. `transient` marks one that can
     clear on its own (audit storage that is full or not mounted yet, a
     keychain still locked): `start` exits 75 (EX_TEMPFAIL), which systemd and
@@ -216,6 +220,79 @@ class DaemonPreflightError(RuntimeError):
         super().__init__(message)
         self.permanent = permanent
         self.transient = transient
+
+
+# What the log says where computer use is turned on, the driver is there, and
+# there is no desktop it can drive.
+_NO_DISPLAY = "this session has no display cua-driver can drive"
+# The macOS grants a check can find missing, by the word the state has for
+# each finding (local_state.NO_COMPUTER_USE), as the log names them.
+_GRANTS = {
+    "accessibility": "Accessibility",
+    "screen_recording": "Screen Recording",
+    "accessibility+screen_recording": "Accessibility and Screen Recording",
+}
+
+
+# What the log says where the look for the driver was still under way when
+# HELLO had to go.
+_LOOK_TOOK_TOO_LONG = (
+    "looking for cua-driver took too long: a folder on PATH, or one Python imports from, "
+    "may be on a mount that isn't answering"
+)
+
+
+class _Until(Enum):
+    """What a HELLO that left computer use out waits for, where the reason
+    can change by itself (_LeftOut.until)."""
+
+    # The look for the driver, still under way when HELLO had to go.
+    THE_LOOK = "the look for the driver"
+    # The desktop's display, which a Linux service that started before the
+    # desktop takes from the user manager once it is exported.
+    A_DISPLAY = "the desktop's display"
+    # A macOS grant: a check that is still under way, one the machine's
+    # start never made, or one that found a grant missing which a later
+    # check may find given.
+    THE_GRANTS = "the macOS permissions"
+    # The driver's start, still under way when HELLO had to go.
+    THE_START = "the driver's start"
+
+
+@dataclass(frozen=True)
+class _LeftOut:
+    """Why a HELLO left computer use out, where it is turned on: the one
+    result of asking whether it can be offered (_computer_use_for_hello).
+
+    `problem` and `detail` are what `_computer_use_works` takes: the word
+    for this computer's other programs, and what the log says. `until` is
+    what it waits for, or None where nothing more will come by itself (no
+    driver, no desktop for this process, a driver that did not start).
+
+    The session watches from this alone: for as long as `until` names
+    something, something is waiting for it, and it stops only once
+    computer use is offered or `until` is None
+    (_hello_again_once_computer_use_can_be_offered). The watches were
+    decided from flags set here and there on the way through HELLO, and
+    from second looks at what a first look had found; each way one of them
+    could be left unset was a connection with computer use off for as
+    long as it lasted."""
+
+    problem: str
+    detail: str
+    until: _Until | None = None
+
+
+def _no_driver() -> str:
+    """What the log says where computer use is turned on and cua-driver
+    isn't installed: how to add it, for the kind of install this is."""
+    return (
+        "cua-driver is not installed. "
+        + without_the_driver(
+            f"Add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
+        )
+        + ", then run `autogpt-shim doctor`."
+    )
 
 
 def _audit_storage_failure(message: str, exc: OSError) -> DaemonPreflightError:
@@ -493,6 +570,14 @@ STABLE_SESSION_SECONDS = 60.0
 # How often a session whose HELLO went without the desktop's display looks
 # for it (SessionDisplay reads the systemd manager at most this often too).
 DISPLAY_WATCH_SECONDS = 10.0
+# How often a session that waits to say HELLO again, with nothing in the
+# way of computer use any more, looks whether anything is still under way
+# on it.
+HELLO_AGAIN_SECONDS = 1.0
+# How often a session whose HELLO went without a macOS grant looks whether a
+# check has found it since (every chat's session checks as it starts, and
+# tells the driver they share).
+GRANTS_WATCH_SECONDS = 10.0
 
 # When the shim received the request this task serves (loop time), set by
 # _dispatch: a computer-use call's deadline counts from it.
@@ -680,10 +765,17 @@ class ShimDaemon:
         # Background task that emits periodic STATUS frames.
         self._status_task: asyncio.Task[None] | None = None
         self._child_reaper_task: asyncio.Task[None] | None = None
-        # Whether the last HELLO left computer use out only for want of the
-        # desktop's display, and the task that says HELLO again once it's up.
-        self._hello_waits_for_display = False
-        self._display_watch_task: asyncio.Task[None] | None = None
+        # What the last HELLO left computer use out for, where it did, and
+        # the task that says HELLO again once it can be offered
+        # (_hello_again_once_computer_use_can_be_offered).
+        self._hello_left_out: _LeftOut | None = None
+        self._hello_again_task: asyncio.Task[None] | None = None
+        # The machine's own check of the macOS grants, which its start
+        # waits for only so long (_preflight_computer_use).
+        self._grants_check: asyncio.Future[None] | None = None
+        # Why computer use, which is turned on, is not working here, as last
+        # said (_computer_use_works): a word of local_state.NO_COMPUTER_USE.
+        self._computer_use_problem: str | None = None
         self._connection_id: str | None = None
         self._directory_browser = DirectoryBrowser() if self._control_mode else None
         self._browser_lock = asyncio.Lock()
@@ -700,7 +792,7 @@ class ShimDaemon:
         self._detaching = False
         # Set once a session has decided to close its connection to say HELLO
         # again: from then on it refuses requests, until its next connection
-        # (_hello_again_once_a_display_is_up).
+        # (_say_hello_again).
         self._reconnecting = False
         # Set on every chat's session once the machine's connection has so
         # decided: the chat refuses requests until the machine's next session
@@ -1166,6 +1258,7 @@ class ShimDaemon:
         except BaseException:
             # On macOS the preflight starts cua-driver to check its grants,
             # and the finally below, which stops it, isn't reached from here.
+            self._end_the_grants_check()
             await self._computer_handler.close()
             raise
         self._running = True
@@ -1271,6 +1364,7 @@ class ShimDaemon:
             if self._control_mode:
                 await self._shutdown_children()
             await self._command_handler.close()
+            self._end_the_grants_check()
             await self._computer_handler.close()
             if self._manage_audit_lifecycle:
                 await self._audit_shim_stop("graceful")
@@ -1449,9 +1543,10 @@ class ShimDaemon:
             self._status_task = asyncio.create_task(self._status_ticker(ws))
             if self._control_mode:
                 self._child_reaper_task = asyncio.create_task(self._child_reaper(ws))
-            if self._hello_waits_for_display:
-                self._display_watch_task = asyncio.create_task(
-                    self._hello_again_once_a_display_is_up(ws)
+            left_out = self._hello_left_out
+            if left_out is not None and left_out.until is not None:
+                self._hello_again_task = asyncio.create_task(
+                    self._hello_again_once_computer_use_can_be_offered(ws, left_out)
                 )
             try:
                 async for raw in ws:
@@ -1499,10 +1594,10 @@ class ShimDaemon:
             # lands during the waits below leaves none of them running.
             own = [
                 task
-                for task in (self._status_task, self._child_reaper_task, self._display_watch_task)
+                for task in (self._status_task, self._child_reaper_task, self._hello_again_task)
                 if task is not None
             ]
-            self._status_task = self._child_reaper_task = self._display_watch_task = None
+            self._status_task = self._child_reaper_task = self._hello_again_task = None
             for task in own:
                 task.cancel()
             try:
@@ -1940,59 +2035,76 @@ class ShimDaemon:
 
     async def _build_hello(self) -> HelloMessage:
         cfg = self.config
-        # The driver is looked for first, through the bridge's one look at a
-        # time and within HELLO's wait (driver_found_for_hello): one looked
-        # for in a thread of HELLO's own, waited for to the end, kept a
-        # stalled mount on PATH from letting HELLO out at all.
-        driver_found = None
-        if cfg.enable_computer_use:
-            driver_found = await self._computer_handler.driver_found_for_hello()
-            # On macOS, not before a session's check of the grants computer
-            # use needs has passed: a start that went on while its look for
-            # the driver stalled checked none (_preflight_computer_use).
-            if (
-                driver_found
-                and platform_info.detect_platform() == "darwin"
-                and not self._computer_handler.driver.permissions_granted
-            ):
-                driver_found = False
-        # Off the event loop, which carries every other session: the X
-        # display probe behind both can take seconds.
-        caps = await asyncio.to_thread(
-            platform_info.detect_capabilities,
+        handler = self._computer_handler
+        # Everything HELLO waits for is inside one deadline, taken here,
+        # once, as a time on the loop's clock, and handed down as it is:
+        # the platform closes a connection whose HELLO hasn't come in ten
+        # seconds, and with it the computer's files and commands. The look
+        # for the driver, the read of the desktop's display and the
+        # driver's start end by `hello_by` (handlers.HELLO_DRIVER_SECONDS),
+        # and the screen's size by `hello_ends`
+        # (handlers.HELLO_SCREEN_SECONDS after it).
+        #
+        # Nothing on the way is handed to a worker thread. What HELLO asked
+        # of the desktop's display went to one of the threads every
+        # session's file and audit work shares, with the time it had left
+        # counted from when the thread took it up: behind a queue of reads
+        # held by a mount that isn't answering, the wait began late, and
+        # nothing bounded the wait for the thread itself. The read of the
+        # display has a thread of its own (SessionDisplay.refresh), and
+        # HELLO waits for it here, on the loop, to the deadline.
+        hello_by = handler.hello_deadline()
+        hello_ends = hello_by + handlers.HELLO_SCREEN_SECONDS
+        # What the settings turn on, apart from computer use: this looks at
+        # nothing and waits for nothing.
+        caps = platform_info.detect_capabilities(
             enable_shell=cfg.enable_shell,
-            enable_computer_use=cfg.enable_computer_use,
             enable_local_llm=cfg.enable_local_llm,
             enable_hardware=cfg.enable_hardware,
             enable_recording=cfg.enable_recording,
-            cua_driver_path=cfg.cua_driver_path,
-            driver_found=driver_found,
         )
-        # HELLO is the only place computer use is offered, so a session that
-        # left it out for want of the desktop's display (the systemd service
-        # starts at login, before the desktop exports it) says HELLO again
-        # once it's up (_hello_again_once_a_display_is_up).
-        self._hello_waits_for_display = bool(
-            cfg.enable_computer_use
-            and "computer_use" not in caps
-            and await asyncio.to_thread(platform_info.computer_use_waits_for_a_display)
-        )
-        if self._control_mode:
-            caps.append("directory_browse")
         computer_use_driver = None
         computer_use_tools: list[str] = []
         screen = None
-        if "computer_use" in caps:
-            # Advertised only once cua-driver has started and listed its tools.
+        # Why this HELLO leaves computer use out, where it is turned on and
+        # it does: the one thing the session's watch goes by (_run_session).
+        left_out: _LeftOut | None = None
+        if cfg.enable_computer_use:
             try:
-                snapshot = await self._computer_handler.hello_snapshot()
-                computer_use_driver = snapshot.info
-                computer_use_tools = sorted(tool["name"] for tool in snapshot.tools)
-            except DriverUnavailable as exc:
-                logger.warning("Not advertising computer_use: %s", exc.message)
-                caps = [cap for cap in caps if cap != "computer_use"]
+                found = await self._computer_use_for_hello(hello_by)
+            except Exception as exc:
+                # Whatever asking about computer use raises is computer use
+                # that is not working, and nothing more: an error here
+                # failed the handshake, at every connection, and the
+                # computer's files and commands with it.
+                logger.warning("Asking whether computer use can be offered failed", exc_info=True)
+                found = _LeftOut("not_starting", f"asking whether it can be offered failed: {exc}")
+            if isinstance(found, _LeftOut):
+                left_out = found
             else:
-                screen = await self._computer_handler.screen_size()
+                screen = await handler.screen_size(by=hello_ends)
+                # The grants were there when the driver was asked for, and a
+                # check that came in while HELLO waited for it (a chat's
+                # session, starting) may have found one gone: looked at once,
+                # before the waits, HELLO offered computer use all the same
+                # and said that it works.
+                left_out = self._left_out_for_the_grants()
+                if left_out is None:
+                    caps.append("computer_use")
+                    computer_use_driver = found.info
+                    computer_use_tools = sorted(tool["name"] for tool in found.tools)
+                else:
+                    screen = None
+            # Said with nothing waited for since the reason was read, so it
+            # is the newest: a reason taken before a wait and written after
+            # it went over what a check had said in between.
+            if left_out is None:
+                self._computer_use_works()
+            else:
+                self._computer_use_works(left_out.problem, left_out.detail)
+        self._hello_left_out = left_out
+        if self._control_mode:
+            caps.append("directory_browse")
         # Local-model routing is not wired into the platform service yet.
         local_llm_models: list[str] = []
         caps = [cap for cap in caps if cap != "local_llm"]
@@ -2343,44 +2455,204 @@ class ShimDaemon:
         except asyncio.CancelledError:
             raise
 
-    async def _hello_again_once_a_display_is_up(self, ws: Any) -> None:
-        """Close this connection, to say HELLO again, once the desktop has
-        exported the display its HELLO went without and nothing is under
-        way: the reconnect's HELLO offers computer use (PROTOCOL.md,
-        Reconnection). Work in progress is waited for: a request or a
-        recording, and for the machine's connection, whose next session
-        stops every chat's, a chat's too. Once it is decided, no new work
-        starts: the close and the reconnect's backoff take seconds."""
-        while self._running and self._ws is ws:
+    async def _computer_use_for_hello(self, by: float) -> DriverSnapshot | _LeftOut:
+        """What the driver offers, for a HELLO that offers computer use, or
+        what leaves it out of this one and what that waits for (_LeftOut).
+
+        What computer use needs is asked for in the order it is needed, and
+        the first thing that isn't there is the answer: the driver (the
+        bridge's one look), a desktop to drive (on Linux, after the read of
+        the user manager's display), on macOS the grants, and the driver's
+        start. Each is waited for to `by`, a time on the loop's clock, and
+        no longer: HELLO's own deadline, or the watch's when it asks again.
+        What isn't in by then goes on by itself.
+
+        One answer: whether it is offered, why not, and whether the reason
+        can change come from the same look at each thing. So whatever
+        leaves it out for a reason that can change says what to wait for,
+        with nothing in between that could decide otherwise."""
+        handler = self._computer_handler
+        plat = platform_info.detect_platform()
+        if plat == "wsl2":
+            # Never, with a driver or without: it has no desktop for
+            # Windows' apps, and there is nothing to look for.
+            return _LeftOut("no_desktop", _NO_DISPLAY)
+        if not await handler.driver_found_for_hello(by=by):
+            if handler.driver_look_stalled:
+                return _LeftOut("not_starting", _LOOK_TOOK_TOO_LONG, _Until.THE_LOOK)
+            return _LeftOut("missing", self._why_no_driver())
+        if plat == "linux":
+            # The newest the user manager has, where this process follows
+            # it, for as long as HELLO has. A read that isn't in by then
+            # goes on in its own thread, and the display is as it is.
+            with contextlib.suppress(TimeoutError):
+                await display_followed(by)
+            desktop = platform_info.desktop_for_computer_use()
+            if desktop is not platform_info.Desktop.THERE:
+                may_come = desktop is platform_info.Desktop.NOT_YET
+                return _LeftOut("no_desktop", _NO_DISPLAY, _Until.A_DISPLAY if may_come else None)
+        for_the_grants = self._left_out_for_the_grants()
+        if for_the_grants is not None:
+            return for_the_grants
+        try:
+            # Advertised only once cua-driver has started and listed its
+            # tools. A start is under way from here on, also where the time
+            # was used up before this: hello_snapshot begins one then.
+            return await handler.hello_snapshot(by=by)
+        except DriverUnavailable as exc:
+            # Still starting when the time was up: the start goes on. One
+            # that failed has nothing more to come.
+            still = handler.driver.starting
+            return _LeftOut("not_starting", exc.message, _Until.THE_START if still else None)
+
+    def _left_out_for_the_grants(self) -> _LeftOut | None:
+        """What a Mac's grants leave computer use out for, as things are
+        when this is called, or None where a check has passed (and off
+        macOS). Not before a session's check has passed: a start that went
+        on while its look for the driver stalled checked none, and one
+        that found a grant missing went on without it
+        (_preflight_computer_use).
+
+        What the last check found, where it said (a grant by name): as the
+        machine's state has it, which every session's check tells, and so
+        the newest. This session's own word is from its own check, at its
+        start, and may be of a grant that has been given since while
+        another was taken away. Its own where there is no such state.
+
+        Always something to wait for: a check that is under way, one the
+        machine's start never made, or the next that passes, since a
+        person can give a permission at any time and every chat's session
+        checks as it starts."""
+        handler = self._computer_handler
+        if platform_info.detect_platform() != "darwin" or handler.driver.permissions_granted:
+            return None
+        told = self._told_of_computer_use
+        said = (told.computer_use_problem if told is not None else None) or (
+            self._computer_use_problem
+        )
+        missing = _GRANTS.get(said or "")
+        if missing is None or said is None:
+            return _LeftOut(
+                "not_starting",
+                "no check of the macOS permissions has passed. Run `autogpt-shim doctor`.",
+                _Until.THE_GRANTS,
+            )
+        return _LeftOut(
+            said, f"macOS has not granted {missing}. Run `autogpt-shim doctor`.", _Until.THE_GRANTS
+        )
+
+    def _why_no_driver(self) -> str:
+        """What the log says where the look found no driver: what kept a
+        configured one from being found, where the look could say
+        (CuaDriverBridge.why_not_found), and otherwise how to add one."""
+        why = self._computer_handler.driver.why_not_found
+        if why is None:
+            return _no_driver()
+        return f"cua-driver was not found: {why}. Run `autogpt-shim doctor`."
+
+    async def _hello_again_once_computer_use_can_be_offered(
+        self, ws: Any, left_out: _LeftOut
+    ) -> None:
+        """Close this connection, to say HELLO again, once what its HELLO
+        left computer use out for has come and nothing is under way: the
+        reconnect's HELLO offers computer use (PROTOCOL.md, Reconnection).
+
+        HELLO is the only place computer use is offered, and it has only
+        so long (the platform closes a connection whose HELLO takes ten
+        seconds), so a HELLO goes without what isn't ready: a look for the
+        driver that is still under way, a desktop that hasn't exported its
+        display yet (the systemd service starts at login, before it), a
+        macOS grant no check has found yet, a driver that is still
+        starting. Each goes on by itself. Without this, the connection,
+        which can last for days, went without computer use for all of it.
+
+        One rule, from `left_out` alone: while computer use is left out
+        for a reason that can change, this waits for it (_wait_until),
+        then asks again what is in the way (_computer_use_for_hello, as
+        HELLO does), and says the newest reason. It ends only when nothing
+        is in the way, and HELLO is said again, or when the reason is one
+        that cannot change: no driver, no desktop for this process, a
+        driver that did not start. Those were said by whoever found them,
+        and the next connection's HELLO looks again.
+
+        Work in progress is waited for before the connection is closed: a
+        request or a recording, and for the machine's connection, whose
+        next session stops every chat's, a chat's too. Once it is decided,
+        no new work starts: the close and the reconnect's backoff take
+        seconds."""
+        waits: _LeftOut | None = left_out
+        try:
+            while waits is not None:
+                if waits.until is None or not await self._wait_until(waits.until):
+                    return
+                if not self._running or self._ws is not ws:
+                    return
+                found = await self._computer_use_for_hello(self._computer_handler.hello_deadline())
+                waits = found if isinstance(found, _LeftOut) else None
+                if waits is not None:
+                    self._computer_use_works(waits.problem, waits.detail)
+            while self._running and self._ws is ws:
+                if self._quiet_enough_for_a_new_hello():
+                    await self._say_hello_again(ws, "Computer use can be offered now")
+                    return
+                await asyncio.sleep(HELLO_AGAIN_SECONDS)
+        except Exception:
+            # Nothing here may take the connection down with it: files and
+            # commands go on, and the next connection's HELLO looks again.
+            logger.warning(
+                "The watch for computer use ended early; it stays off until the next "
+                "connection looks again",
+                exc_info=True,
+            )
+
+    async def _wait_until(self, until: _Until) -> bool:
+        """Wait for what a HELLO left computer use out for, for as long as
+        it takes: the session's own time, not HELLO's. False where the wait
+        came to nothing more that could change, which is said here."""
+        handler = self._computer_handler
+        driver = handler.driver
+        if until is _Until.THE_LOOK:
+            # The look under way, or its answer if that has come since.
+            await driver.find_binary()
+        elif until is _Until.A_DISPLAY:
             await asyncio.sleep(DISPLAY_WATCH_SECONDS)
-            # The driver, through the bridge's look (find_binary, one at a
-            # time), within DRIVER_LOOKUP_SECONDS as HELLO's is, then the
-            # display, told what it found. A look of the watch's own, in a
-            # worker thread it waited for to the end, was held by a stalled
-            # mount on sys.path or PATH, and the reconnect that cancelled the
-            # watch left the thread held: one more for each connection.
-            try:
-                async with asyncio.timeout(handlers.DRIVER_LOOKUP_SECONDS):
-                    found = await self._computer_handler.driver.find_binary() is not None
-            except TimeoutError:
-                continue
-            if not found or not await asyncio.to_thread(
-                platform_info.can_do_computer_use,
-                self.config.cua_driver_path,
-                driver_found=True,
-            ):
-                continue
-            if self._ws is not ws or not self._quiet_enough_for_a_new_hello():
-                continue
-            # Decided, with nothing awaited since the check: this session and
-            # its chats' refuse requests from now on, so none starts only for
-            # the next connection to stop it with them.
-            self._reconnecting = True
-            for active in self._child_sessions.values():
-                active.daemon._machine_reconnecting = True
-            logger.info("The desktop's display is up; reconnecting so HELLO offers computer use")
-            await ws.close(code=1000, reason="Computer use is available now")
-            return
+        elif until is _Until.THE_GRANTS:
+            while not driver.permissions_granted:
+                check = self._grants_check
+                if check is None and not handler.shares_a_driver:
+                    # The machine's start made none: its own look for the
+                    # driver outlasted its wait.
+                    check = self._the_machines_grants_check()
+                if check is not None and not check.done():
+                    await asyncio.wait({check})
+                else:
+                    # A check found one missing. The next that passes (a
+                    # chat's session, as it starts) tells the driver.
+                    await asyncio.sleep(GRANTS_WATCH_SECONDS)
+        else:
+            # A start that failed is not tried again by a watch that only
+            # waited for it.
+            await driver.start_under_way()
+            if driver.last_snapshot is None:
+                logger.warning(
+                    "cua-driver did not start; computer use stays off until the next "
+                    "connection tries again: %s",
+                    driver.last_failure or "it gave no reason",
+                )
+                return False
+        return True
+
+    async def _say_hello_again(self, ws: Any, why: str) -> None:
+        """Close the connection so that the reconnect's HELLO offers
+        computer use. Called with nothing awaited since the caller found
+        the session quiet: this session and its chats' refuse requests from
+        here on, so none starts only for the next connection to stop it
+        with them."""
+        self._reconnecting = True
+        for active in self._child_sessions.values():
+            active.daemon._machine_reconnecting = True
+        logger.info("%s; reconnecting so HELLO offers computer use", why)
+        await ws.close(code=1000, reason="Computer use is available now")
 
     def _quiet_enough_for_a_new_hello(self) -> bool:
         now = now_ts()
@@ -3385,24 +3657,43 @@ class ShimDaemon:
             )
         if not self.config.enable_computer_use:
             return
-        await self._preflight_computer_use()
+        try:
+            await self._preflight_computer_use()
+        except Exception as exc:
+            # Nothing found of computer use keeps the computer from
+            # connecting, and nothing that goes wrong while looking does
+            # either: an error here ended the start before it connected.
+            logger.warning("The check of computer use at the start failed", exc_info=True)
+            self._computer_use_works("not_starting", f"its check at the start failed: {exc}")
 
     async def _preflight_computer_use(self) -> None:
         """Computer use needs cua-driver, and on macOS its Accessibility and
         Screen Recording grants: without Screen Recording a capture shows
-        only the wallpaper and menu bar."""
+        only the wallpaper and menu bar.
+
+        Nothing found here keeps the computer from connecting. Computer use
+        is on unless a person turned it off, so a computer where it can't
+        work (no driver, a driver that won't answer, a grant macOS has not
+        given) is an ordinary one: it connects for files and commands, and
+        says why computer use is not working (_computer_use_works). HELLO
+        leaves computer use out: it offers it only once it finds the
+        driver, and on macOS only once a session's check of the grants has
+        passed (permissions_granted)."""
         driver = self._computer_handler.driver
         child = self._computer_handler.shares_a_driver
-        on_macos = platform_info.detect_platform() == "darwin"
+        plat = platform_info.detect_platform()
+        if plat == "wsl2":
+            # Never offered there, with a driver or without: HELLO says so
+            # (_build_hello), and there is nothing to look for.
+            return
+        on_macos = plat == "darwin"
         # Looked for off the event loop, which the machine's other sessions
         # share, and once for all of them (CuaDriverBridge.find_binary). A
         # stalled mount on PATH or sys.path holds the look as long as it
         # stalls, and this comes before the session connects, its file and
         # shell work with it: past the wait (a chat's, or the machine's start)
         # the session goes on without the rest of this check. The look goes
-        # on, and HELLO, waiting for it within its own wait, offers computer
-        # use only once it finds the driver, and on macOS only once a
-        # session's check of the grants has passed (permissions_granted).
+        # on, and HELLO waits for it within its own wait.
         wait = handlers.CHILD_DRIVER_WAIT_SECONDS if child else DRIVER_PREFLIGHT_SECONDS
         try:
             async with asyncio.timeout(wait):
@@ -3417,18 +3708,56 @@ class ShimDaemon:
             )
             return
         if found is None:
-            await self._fail_preflight(
-                "Computer use is enabled but cua-driver is not installed. "
-                + without_the_driver(
-                    f"Add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
-                )
-                + ", then run `autogpt-shim doctor`.",
-                missing_permissions=["cua_driver"],
-                error_code=ErrorCode.DEPENDENCY_MISSING,
-                permanent=True,
-            )
+            self._computer_use_works("missing", self._why_no_driver())
+            return
         if not on_macos:
             return
+        if child:
+            await self._check_the_macos_grants()
+            return
+        # The machine's own check is made in full, and waited for only so
+        # long here: this comes before the machine connects, and its files
+        # and commands with it. A driver that is slow to start, or to
+        # answer, held the start for as long as it took (a minute and a
+        # half, for one that hangs), on every Mac now that computer use is
+        # on unless turned off. Past the wait the machine connects without
+        # computer use; the check goes on, and HELLO is said again once it
+        # has passed (_hello_again_once_computer_use_can_be_offered).
+        check = self._the_machines_grants_check()
+        try:
+            await asyncio.wait({check}, timeout=DRIVER_PREFLIGHT_SECONDS)
+        except asyncio.CancelledError:
+            check.cancel()
+            raise
+        if not check.done():
+            self._computer_use_works(
+                "not_starting",
+                "cua-driver has not started, or has not answered for the macOS permissions, "
+                f"within {DRIVER_PREFLIGHT_SECONDS:g} s. It is still waited for, and HELLO "
+                "is said again once the check has passed.",
+            )
+        elif not check.cancelled():
+            # What the check raised, if it raised: as when it was awaited.
+            check.result()
+
+    def _the_machines_grants_check(self) -> asyncio.Future[None]:
+        """The machine's own check of the macOS grants: the one under way,
+        or a new one, which goes on whoever stops waiting for it (the
+        machine's start, past DRIVER_PREFLIGHT_SECONDS) until it is done or
+        the daemon ends (_end_the_grants_check)."""
+        check = self._grants_check
+        if check is None or check.done():
+            check = self._grants_check = asyncio.ensure_future(self._check_the_macos_grants())
+            check.add_done_callback(lambda done: done.cancelled() or done.exception())
+        return check
+
+    async def _check_the_macos_grants(self) -> None:
+        """Start the driver, if it isn't running, and ask it for the
+        Accessibility and Screen Recording grants (_preflight_computer_use).
+        What it finds is said (_computer_use_works) and kept on the driver
+        (permissions_granted), which HELLO goes by."""
+        driver = self._computer_handler.driver
+        child = self._computer_handler.shares_a_driver
         try:
             if child:
                 # Another chat's call can hold the shared driver far longer
@@ -3453,36 +3782,35 @@ class ShimDaemon:
             )
         except TimeoutError:  # CallNotStarted too
             if not child:
-                await self._fail_preflight(
+                self._computer_use_works(
+                    "not_starting",
                     "cua-driver did not report its permissions in time. Run `autogpt-shim doctor`.",
-                    missing_permissions=["accessibility_probe", "screen_recording_probe"],
-                    error_code=ErrorCode.PERMISSION_PENDING,
                 )
+                return
             # A child session's check waited behind another chat's call on the
             # shared driver, which is busy working, or the driver took it and
             # didn't answer in time: the grants are the app's, checked when the
-            # parent started, so the session goes ahead rather than end after
-            # activation reported it ready.
+            # parent started, so the session goes ahead with what that check
+            # came to rather than end after activation reported it ready.
             logger.info(
                 "Skipped the computer-use permission check: the shared driver didn't "
                 "answer it in time"
             )
             return
         except DriverUnavailable as exc:
-            await self._fail_preflight(
+            self._computer_use_works(
+                "missing" if exc.code == ErrorCode.DEPENDENCY_MISSING else "not_starting",
                 f"Could not check computer-use permissions: {exc.message} "
                 "Run `autogpt-shim doctor`.",
-                missing_permissions=["accessibility_probe", "screen_recording_probe"],
-                error_code=exc.code,
-                permanent=exc.code == ErrorCode.DEPENDENCY_MISSING,
             )
+            return
         except McpError as exc:
-            await self._fail_preflight(
+            self._computer_use_works(
+                "not_starting",
                 f"cua-driver could not check computer-use permissions: {exc.message}. "
                 "Run `autogpt-shim doctor`.",
-                missing_permissions=["accessibility_probe", "screen_recording_probe"],
-                error_code=ErrorCode.INTERNAL_ERROR,
             )
+            return
         structured = result.get("structuredContent")
         granted = {
             name: isinstance(structured, dict) and structured.get(name) is True
@@ -3491,15 +3819,78 @@ class ShimDaemon:
         missing = [name for name, ok in granted.items() if not ok]
         if not missing:
             driver.permissions_granted = True
+            if self._chat_work is not None:
+                # A chat's session found the grants that the machine's own
+                # start did not, and its HELLO offers computer use: what
+                # this computer's other programs were told then is no
+                # longer so. (The machine's own HELLO says it for itself.)
+                self._chat_work.computer_use_works()
             return
+        # HELLO goes by this, for every session that shares the driver. A
+        # grant that an earlier check found and this one doesn't (taken away
+        # in System Settings since) must not leave computer use offered: a
+        # check that found one missing used to end the session, and now
+        # goes on, so it takes the earlier yes back itself.
+        driver.permissions_granted = False
         labels = {"accessibility": "Accessibility", "screen_recording": "Screen Recording"}
-        await self._fail_preflight(
+        problem = "+".join(missing)
+        self._computer_use_works(
+            problem,
             f"{' and '.join(labels[name] for name in missing)} permission not granted to "
-            "the app that runs the local executor; computer use requires it. Run "
-            "`autogpt-shim doctor` to request it.",
-            missing_permissions=missing,
-            error_code=ErrorCode.PERMISSION_PENDING,
+            "the app that runs the local executor. Run `autogpt-shim doctor` to have macOS "
+            "ask for it, grant it in System Settings, under Privacy & Security, then start "
+            "the shim again.",
         )
+
+    def _end_the_grants_check(self) -> None:
+        """Cancel the machine's check of the macOS grants, if it is still
+        under way: the driver it asks is about to be stopped."""
+        check, self._grants_check = self._grants_check, None
+        if check is not None and not check.done():
+            check.cancel()
+
+    def _computer_use_works(self, problem: str | None = None, detail: str = "") -> None:
+        """Say whether computer use, which is turned on, works on this
+        computer: to its other programs (`autogpt-shim status`, the tray),
+        in a sentence a person reads (local_state.NO_COMPUTER_USE), and in
+        the log, with `detail`, which has what to do about it.
+
+        `problem` is why it doesn't. The session goes on either way: what
+        can't work is left out of HELLO, and files and commands are
+        untouched by it. Logged when it changes, and not at each HELLO of
+        a connection that comes and goes.
+
+        A chat's session tells the machine's state what it finds, as the
+        machine's own does (_told_of_computer_use): the driver, the
+        desktop and the grants are the computer's, not the chat's. A
+        driver that was removed since the machine started, or a grant
+        that was taken away, is found by the next chat's session and by
+        nothing else until the machine connects again."""
+        if problem != self._computer_use_problem:
+            was, self._computer_use_problem = self._computer_use_problem, problem
+            if problem is not None:
+                # A chat's session finds what the machine's own found, and
+                # said, when it started: not a warning for each chat.
+                again = self._computer_handler.shares_a_driver
+                logger.log(
+                    logging.INFO if again else logging.WARNING,
+                    "Going on without computer use, for files and commands: %s",
+                    detail,
+                )
+            elif was is not None:
+                logger.info("Computer use works on this computer now")
+        told = self._told_of_computer_use
+        if told is not None:
+            told.computer_use_works(problem)
+
+    @property
+    def _told_of_computer_use(self) -> DaemonState | None:
+        """The state this computer's other programs read, which is told
+        whether computer use works: the machine's own, and for a chat's
+        session the machine's that started it. None for a daemon that
+        keeps none (a connection for one chat alone, `--session-id`):
+        its log says it."""
+        return self._local_state if self._local_state is not None else self._chat_work
 
     async def _fail_preflight(
         self,
