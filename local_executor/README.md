@@ -329,7 +329,7 @@ Or have it start at each login instead, with this and then the command it prints
   autogpt-shim install
 ```
 
-**If it doesn't connect.** Three things met on real computers:
+**If it doesn't connect.** Four things met on real computers:
 
 - *From `su`, or any shell that is no login of your own.* Such a shell
   reaches neither your keychain nor your systemd, so `connect` can do
@@ -348,6 +348,14 @@ Or have it start at each login instead, with this and then the command it prints
   every five seconds until somebody logs in at the desktop, with one line
   in `shim.err.log` each time (`... (KeyringLocked) ...`). It connects
   within seconds of that login, and nothing has to be run.
+- *On a Mac, the keychain asks before AutoGPT may use it.* The download
+  for macOS is not signed with a developer's certificate yet, so to the
+  keychain every build is another application, and macOS asks on the
+  Mac's screen before one build reads what another stored: once for each
+  item, after every update. Choose **Always Allow**. Until it is answered
+  AutoGPT is running and not connected, and `connect` and `autogpt-shim
+  status` say that it is waiting for the keychain; it connects once it is
+  answered, with nothing run again.
 
 ### The Windows app
 

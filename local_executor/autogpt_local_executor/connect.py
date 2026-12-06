@@ -199,6 +199,11 @@ SAYS_NOT_SIGNED_IN_BUT_AT_LOGIN = (
 SAYS_WAITING_TO_CONNECT = "Waiting for this computer to connect to AutoGPT..."
 SAYS_SET_UP = "AutoGPT is signed in on this computer and starts each time you log in"
 SAYS_SIGNED_IN_ONLY = "AutoGPT is signed in on this computer"
+# Of a service the service manager says it runs, whose daemon has said
+# nothing this run can go by: no word yet, or one it stopped renewing. Not
+# "not running", which the service manager says it is, and not "its log
+# says why", which a daemon that has said nothing has not written.
+SAYS_RUNS_AND_HAS_NOT_SAID = "it is running, but it has not connected yet and has not said why"
 SAYS_START_IT_YOURSELF = (
     "To connect this computer now, start AutoGPT yourself. It stays connected for as long "
     "as this runs:"
@@ -1266,6 +1271,18 @@ def is_on(platform: str, *, run: install.CommandRunner, uid: int, home: Path | N
     each login and runs it: for `status`, which then doesn't offer the
     step that turns it on. False where it says otherwise, and where it
     could not be asked."""
+    return runs_and_is_on(platform, run=run, uid=uid, home=home)[1]
+
+
+def runs_and_is_on(
+    platform: str, *, run: install.CommandRunner, uid: int, home: Path | None = None
+) -> tuple[bool, bool]:
+    """What the service manager says of AutoGPT, now, from one look: that
+    it runs it, and that it also starts it at each login (is_on). False
+    for either where it says otherwise, and where it could not be asked.
+
+    The first is for `status` as well: a service that runs, whose daemon
+    has said nothing, is not "not running"."""
 
     def never() -> install.AutostartStatus:
         raise AssertionError("the service manager is only asked here")
@@ -1274,13 +1291,8 @@ def is_on(platform: str, *, run: install.CommandRunner, uid: int, home: Path | N
     computer = Computer(platform=platform, run=run, say=lambda _line: None, uid=uid)
     manager = Launchd if platform == "darwin" else Systemd
     seen = manager(computer, entry, home).look()
-    return (
-        seen.reachable
-        and seen.at_login is True
-        and seen.loaded
-        and seen.elsewhere is False
-        and seen.pid is not None
-    )
+    runs = seen.reachable and seen.pid is not None
+    return runs, (runs and seen.at_login is True and seen.loaded and seen.elsewhere is False)
 
 
 def says_what_is_left_of_an_earlier_version(
@@ -1942,6 +1954,12 @@ class Connect:
             say(f"  {self._typed('resume')}")
             return NOT_CONNECTED
         if state is None or (not state.live and state.phase != local_state.STOPPED):
+            if seen.reachable and seen.pid is not None:
+                # Nothing was heard of this start, and the service manager
+                # says it runs: that is what is true of it.
+                say(f"{set_up}, and {SAYS_RUNS_AND_HAS_NOT_SAID}. To see how it is doing:")
+                say(f"  {self._typed('status')}")
+                return NOT_CONNECTED
             # Nothing was heard of this start, or its daemon is gone
             # without a last word.
             say(f"{set_up}, but it is not running. Its log says why:")
@@ -1958,9 +1976,12 @@ class Connect:
                 say(f'{set_up}, but it is not connected. It says: "{why}" Its log:')
             say(f"  {self._log}")
             return NOT_CONNECTED
+        # A keychain that is waited for is waiting for a person: nothing
+        # is tried again meanwhile.
+        keeps_trying = "" if state.why == local_state.KEYCHAIN else " It keeps trying."
         say(
             f'{set_up}, but it has not connected yet. It says: "'
-            f'{local_state.describe(state)}" It keeps trying. To see how it is doing:'
+            f'{local_state.describe(state)}"{keeps_trying} To see how it is doing:'
         )
         say(f"  {self._typed('status')}")
         return NOT_CONNECTED

@@ -72,7 +72,7 @@ import secrets
 import sys
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import IO, Any, TypeVar
@@ -129,10 +129,24 @@ _NOT_ALLOWED = (
     "Privacy & Security, allow {}, then start AutoGPT again."
 )
 
+# Why a daemon that is starting or connecting has not gone on: it asked the
+# keychain for something, and the keychain has not answered. A keychain
+# answers at once or asks a person first: macOS asks on the screen whether
+# this program may use an item that another build of it wrote, and waits
+# for as long as that takes.
+KEYCHAIN = "keychain"
+# How long a read of the keychain may take before the daemon says that it
+# is what it waits for: longer than a keychain that answers by itself.
+KEYCHAIN_SAID_AFTER_SECONDS = 2.0
+
 # Why the daemon isn't connected, by the word the file carries, in a
 # sentence a person reads, whatever shows it to them: none of them names a
 # part of the program.
 WHY: dict[str, str] = {
+    KEYCHAIN: (
+        "Waiting for the keychain, which may be asking on this computer's screen whether "
+        "AutoGPT may use it. AutoGPT connects once that is answered."
+    ),
     "retrying": "Can't reach AutoGPT right now. Trying again.",
     "waiting": "Waiting for this computer to be ready. Trying again.",
     "signed_out": "Not signed in.",
@@ -311,6 +325,8 @@ def describe(state: State | None, now: float | None = None) -> str:
         except (OverflowError, OSError, ValueError):
             # A time no clock gives, in a file something else wrote.
             return "Connected."
+    if state.why == KEYCHAIN:
+        return WHY[KEYCHAIN]
     if state.phase == CONNECTING and state.why:
         return WHY.get(state.why, WHY["retrying"])
     return "Connecting." if state.phase == CONNECTING else "Starting."
@@ -736,6 +752,9 @@ class DaemonState:
         }
         self._working = 0
         self._changed = True
+        # The reason the state gave before it gave the keychain as one
+        # (waits_for_the_keychain), to give again once the keychain answered.
+        self._why_before_the_keychain: str | None = None
         self._written_at = 0.0
         # The pause as last seen. A look that fails leaves it as it was: a
         # paused daemon that took "can't tell" for "not paused" connected
@@ -812,6 +831,56 @@ class DaemonState:
             fields["since"] = self._clock()
         fields["phase"], fields["why"] = phase, why
         self._changed = True
+
+    @contextlib.contextmanager
+    def reading_the_keychain(self) -> Iterator[None]:
+        """Say, at once, that the daemon waits for the keychain, and keep
+        the state young for as long as the read inside takes.
+
+        For a read made on the daemon's own thread before its event loop
+        writes anything (the audit log's key, as the daemon is built). The
+        keychain may ask a person first, and the read then lasts as long as
+        the person takes. Nothing wrote the state meanwhile, so ten seconds
+        into a question on the screen every reader took a daemon that ran
+        for one that did not. The writes here are made by a thread of their
+        own, which the read does not hold: it waits outside Python."""
+        before = self._fields["why"]
+        self._fields["why"] = KEYCHAIN
+        self._put(self._payload())
+        over = threading.Event()
+
+        def keep_it_young() -> None:
+            while not over.wait(HEARTBEAT_SECONDS):
+                self._put(self._payload())
+
+        keeping = threading.Thread(
+            target=keep_it_young, name="autogpt-shim-keychain-wait", daemon=True
+        )
+        keeping.start()
+        try:
+            yield
+        finally:
+            over.set()
+            keeping.join(CLOSE_WAIT_SECONDS)
+            if self._fields["why"] == KEYCHAIN:
+                self._fields["why"] = before
+            self._put(self._payload())
+
+    def waits_for_the_keychain(self, waiting: bool) -> None:
+        """Say that a read of the keychain is what the daemon waits for, or
+        that it no longer is. For a read the event loop is not held by,
+        which goes on writing the state: said once the read has taken
+        longer than a keychain that answers by itself
+        (KEYCHAIN_SAID_AFTER_SECONDS). Only of a daemon that is starting or
+        connecting: one that is connected, paused or stopped says that."""
+        fields = self._fields
+        if waiting and fields["phase"] in (STARTING, CONNECTING) and fields["why"] != KEYCHAIN:
+            self._why_before_the_keychain = fields["why"]
+            fields["why"] = KEYCHAIN
+            self._changed = True
+        elif not waiting and fields["why"] == KEYCHAIN:
+            fields["why"] = self._why_before_the_keychain
+            self._changed = True
 
     def computer_use_works(self, problem: str | None = None) -> None:
         """Say that computer use works, or why it doesn't (`problem`, a
@@ -979,6 +1048,8 @@ __all__ = [
     "HEARTBEAT_SECONDS",
     "IDLE",
     "IN_USE_SECONDS",
+    "KEYCHAIN",
+    "KEYCHAIN_SAID_AFTER_SECONDS",
     "NOT_RUNNING",
     "NO_COMPUTER_USE",
     "NO_SIGN_IN",

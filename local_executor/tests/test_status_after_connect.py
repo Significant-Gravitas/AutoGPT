@@ -133,6 +133,55 @@ def test_on_a_mac_status_offers_the_step_where_launchd_does_not_answer_for_the_b
     assert "  enable: launchctl load " in out
 
 
+def _the_whole_of_status(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: Any
+) -> str:
+    """`autogpt-shim status`, all of it, with the stand-in as its service
+    manager and whatever state is on the disk."""
+    monkeypatch.setattr(install, "_current_platform_for_install", lambda: world.platform)
+    monkeypatch.setattr(install, "run_command", world.manager)
+    monkeypatch.setattr(cli.os, "getuid", lambda: UID, raising=False)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    args = cli._build_parser().parse_args(["status"])
+    capsys.readouterr()
+    cli._cmd_status(cli._build_config(args), args)
+    return str(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_status_does_not_say_not_running_of_a_service_that_runs_and_has_said_nothing(
+    home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    platform: str,
+) -> None:
+    """On a Mac the service was stopped in its first read of the keychain,
+    and `status` said "This computer: Not running." two lines above
+    "starts at login: yes (launchd has it loaded, and runs it now)"."""
+    world = World(home, platform)
+    monkeypatch.setattr(install, "_monotonic", world.clock)
+    monkeypatch.setattr(install, "_sleep", world.clock.sleep)
+    world.connected_before()
+
+    out = _the_whole_of_status(world, tmp_path, monkeypatch, capsys)
+
+    assert out.startswith(
+        "This computer: AutoGPT is running, but it has not said yet how it is doing.\n"
+    )
+    assert "Not running" not in out
+    assert "runs it now)\n" in out
+    # One look at the service manager serves both lines.
+    asks = [call for call in world.manager.calls if " show " in call or " print gui/" in call]
+    assert len(asks) == 1, world.manager.calls
+
+    # Where it does not run it, that is still what is said.
+    world.daemon.stop()
+    assert _the_whole_of_status(world, tmp_path, monkeypatch, capsys).startswith(
+        "This computer: Not running.\n"
+    )
+
+
 def _the_removal_steps() -> str:
     readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
     removing = readme[readme.index("### Removing it") : readme.index("### Running it")]

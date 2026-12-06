@@ -975,9 +975,36 @@ def test_a_stop_that_a_restart_may_clear_is_waited_out(linux: World) -> None:
     assert linux.connect() == connect.CONNECTED
 
 
-def test_a_service_that_says_nothing_of_its_start_is_said_not_to_run(linux: World) -> None:
+def test_a_service_that_runs_and_has_said_nothing_is_not_said_not_to_run(linux: World) -> None:
+    """The service manager runs it, and it has written nothing in its
+    minute: on a Mac it was stopped in its first read of the keychain,
+    which macOS was asking a person about. It was said not to run, with a
+    log as the reason that held nothing."""
     linux.kept = True
     linux.daemon.read = lambda: None  # type: ignore[method-assign]
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [
+        connect.SAYS_WAITING_TO_CONNECT,
+        "AutoGPT is signed in on this computer and starts each time you log in, and it is "
+        "running, but it has not connected yet and has not said why. To see how it is doing:",
+        "  autogpt-shim status",
+    ]
+    assert linux.daemon.runs and linux.systemd.did() == _THE_WHOLE_OF_IT
+
+
+def test_a_service_that_ended_without_a_word_is_said_not_to_run(linux: World) -> None:
+    """Where the service manager says it does not run it, that is what is
+    said, with the log, which is where a start that failed says why."""
+    linux.kept = True
+    linux.daemon.comes_to = [[]]
+
+    def gone(_looks_before: int) -> None:
+        if linux.daemon.starts:
+            linux.daemon.pid = None
+
+    linux.systemd.meanwhile = gone
 
     assert linux.connect() == connect.NOT_CONNECTED
 
@@ -987,6 +1014,39 @@ def test_a_service_that_says_nothing_of_its_start_is_said_not_to_run(linux: Worl
         "running. Its log says why:",
         f"  {linux.log}",
     ]
+
+
+def test_a_service_that_waits_for_the_keychain_is_said_to_and_not_to_keep_trying(
+    mac: World,
+) -> None:
+    """The daemon's own word, where it has one: it is asking the keychain,
+    and the keychain may be asking a person."""
+    mac.kept = True
+    mac.daemon.comes_to = [[(0.0, local_state.STARTING, local_state.KEYCHAIN)]]
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert mac.said == [
+        connect.SAYS_WAITING_TO_CONNECT,
+        "AutoGPT is signed in on this computer and starts each time you log in, but it has not "
+        'connected yet. It says: "Waiting for the keychain, which may be asking on this '
+        "computer's screen whether AutoGPT may use it. AutoGPT connects once that is "
+        'answered." To see how it is doing:',
+        "  autogpt-shim status",
+    ]
+
+
+def test_a_keychain_that_is_answered_within_the_minute_ends_in_the_approved_line(
+    mac: World,
+) -> None:
+    mac.kept = True
+    mac.daemon.comes_to = [
+        [(0.0, local_state.STARTING, local_state.KEYCHAIN), (20.0, local_state.CONNECTED, None)]
+    ]
+
+    assert mac.connect() == connect.CONNECTED
+
+    assert mac.said == [connect.SAYS_WAITING_TO_CONNECT, connect.SAYS_CONNECTED]
 
 
 def test_a_paused_computer_is_left_paused_and_told_how_to_connect(linux: World) -> None:
@@ -2545,10 +2605,12 @@ def test_what_an_earlier_start_left_is_not_the_last_looks_word_either(linux: Wor
     assert linux.connect() == connect.NOT_CONNECTED
 
     assert linux.sign_in.times == 0
+    # The service runs, and of this start nothing was heard.
     assert linux.said == [
         connect.SAYS_WAITING_TO_CONNECT,
-        f"{connect.SAYS_SET_UP}, but it is not running. Its log says why:",
-        f"  {linux.log}",
+        f"{connect.SAYS_SET_UP}, and {connect.SAYS_RUNS_AND_HAS_NOT_SAID}. To see how it is "
+        "doing:",
+        "  autogpt-shim status",
     ]
 
 

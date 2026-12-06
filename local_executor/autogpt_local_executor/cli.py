@@ -505,9 +505,15 @@ async def _cmd_start(config) -> int:
         if config.enable_hardware:
             print("Note: enable_hardware has no effect yet; no hardware access is offered.")
         print("Press Ctrl+C to stop.\n")
-        daemon = ShimDaemon(
-            config=config, token_store=KeychainTokenStore(config), local_state=state
-        )
+        # Building it reads the audit log's key from the keychain, here and
+        # now, on this thread. A keychain that asks a person first (macOS,
+        # of an item another build wrote) holds that read for as long as
+        # the person takes: said, and the state kept young meanwhile, so
+        # that nothing reads a daemon that waits as one that is not running.
+        with state.reading_the_keychain() if state is not None else contextlib.nullcontext():
+            daemon = ShimDaemon(
+                config=config, token_store=KeychainTokenStore(config), local_state=state
+            )
         await daemon.run()
         why = getattr(daemon, "ended_why", None) or "ended"
     except DaemonPreflightError as exc:
@@ -626,6 +632,9 @@ def _cmd_status(config, args) -> None:
 
     where = local_state.folder(config)
     state = local_state.read(where)
+    # What the service manager says of the service, asked once, for the
+    # first line and for the lines about the entry.
+    runs, on = _asked_of_the_service_manager()
     if config.session_id and config.session_id.strip():
         # Its daemon keeps no state here, and "Not running." of a session
         # that is connected would be wrong.
@@ -633,6 +642,12 @@ def _cmd_status(config, args) -> None:
     else:
         others = [] if state is not None and state.live else _running_for_other_addresses(where)
         described = local_state.describe(state)
+        if described == local_state.NOT_RUNNING and runs and not others:
+            # The daemon has said nothing that stands, and the service
+            # manager says it runs: two lines down this said so, under
+            # "Not running." (Not where one runs for another address,
+            # which the service may be the one of.)
+            described = _RUNS_AND_HAS_NOT_SAID
         if others and described == local_state.NOT_RUNNING:
             # Of this address alone, which is said: after `connect` for
             # another AutoGPT, a plain `status` asks about the hosted one,
@@ -664,7 +679,29 @@ def _cmd_status(config, args) -> None:
     else:
         print("Mode: persistent machine control; allowed roots are selected per chat")
     print()
-    _print_autostart_status()
+    _print_autostart_status(on)
+
+
+# What `status` says of a service that the service manager runs and that
+# has written nothing that stands: not yet, or not for a while.
+_RUNS_AND_HAS_NOT_SAID = "AutoGPT is running, but it has not said yet how it is doing."
+
+
+def _asked_of_the_service_manager() -> tuple[bool, bool]:
+    """Whether the service manager says it runs AutoGPT, and whether it
+    also starts it at each login (connect.runs_and_is_on). Neither where
+    there is no entry, where this OS has no service manager `connect`
+    asks, and where it could not be asked."""
+    from . import install as _install
+
+    plat = _install._current_platform_for_install()
+    if plat not in ("linux", "wsl2", "darwin") or not _install.status_for(plat).installed:
+        return False, False
+    from . import connect
+
+    return connect.runs_and_is_on(
+        plat, run=_install.run_command, uid=getattr(os, "getuid", lambda: 0)()
+    )
 
 
 def _cmd_pause(config, *, paused: bool) -> int:
@@ -992,10 +1029,15 @@ def _cmd_uninstall(args) -> int:
     return 1 if failed else 0
 
 
-def _print_autostart_status() -> None:
+def _print_autostart_status(on: bool | None = None) -> None:
+    """The lines about the start-at-login entry. `on` is whether the
+    service manager has it turned on and runs it now, where the caller
+    asked already (_asked_of_the_service_manager)."""
     from . import install as _install
 
     plat = _install._current_platform_for_install()
+    if on is None:
+        _runs, on = _asked_of_the_service_manager()
     status = _install.status_for(plat)
     marker = "installed" if status.installed else "not installed"
     print(f"Autostart entry ({status.platform}): {marker}")
@@ -1004,15 +1046,9 @@ def _print_autostart_status() -> None:
         # The enable command names the entry's file, and the notes describe it.
         print("  set up with: autogpt-shim install")
         return
-    # Whether the service manager has it turned on and runs it now. Where
-    # it does, the step that turns it on is done, and is not offered as
-    # one left to do. Where it does not, or could not be asked, the step
-    # is given as before.
-    on = False
-    if plat in ("linux", "wsl2", "darwin"):
-        from . import connect
-
-        on = connect.is_on(plat, run=_install.run_command, uid=getattr(os, "getuid", lambda: 0)())
+    # Where the service manager has it turned on and runs it now, the step
+    # that turns it on is done, and is not offered as one left to do. Where
+    # it does not, or could not be asked, the step is given as before.
     if on:
         by = "launchd has it loaded" if plat == "darwin" else "systemd has it turned on"
         print(f"  starts at login: yes ({by}, and runs it now)")

@@ -4145,3 +4145,181 @@ def test_pause_refuses_a_legacy_session_it_has_no_hold_on(
     assert "legacy session" in capsys.readouterr().err
     # Neither set nor cleared.
     assert local_state.is_paused(local_state.folder(config))
+
+
+# ── A keychain that asks a person first ──────────────────────────────────────
+
+_WAITS_FOR_THE_KEYCHAIN = (
+    "Waiting for the keychain, which may be asking on this computer's screen whether AutoGPT "
+    "may use it. AutoGPT connects once that is answered."
+)
+
+
+@pytest.mark.parametrize("phase", [STARTING, CONNECTING])
+def test_a_daemon_that_waits_for_the_keychain_is_said_to(phase: str) -> None:
+    said = local_state.describe(_state(phase, why=local_state.KEYCHAIN))
+
+    assert said == _WAITS_FOR_THE_KEYCHAIN == local_state.WHY[local_state.KEYCHAIN]
+    assert not any(part in said.lower() for part in PARTS)
+    # Its word is of a daemon that runs: one that is gone is not running.
+    assert local_state.describe(_state(phase, why=local_state.KEYCHAIN, live=False)) == (
+        "Not running."
+    )
+
+
+def test_a_read_of_the_keychain_on_the_daemons_own_thread_is_said_and_the_state_kept_young(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS asks on the screen before one build reads a keychain item
+    another build wrote, and the read lasts as long as the person takes.
+    The daemon makes its first read as it is built, on its own thread,
+    before anything writes its state again: ten seconds into the question
+    `status` said "Not running." of a daemon that ran."""
+    monkeypatch.setattr(local_state, "HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    state = DaemonState.open(_config(tmp_path))
+    try:
+        with state.reading_the_keychain():
+            first = local_state.read(state.where)
+            assert first is not None
+            assert (first.phase, first.why, first.live) == (STARTING, local_state.KEYCHAIN, True)
+            # Nothing of the daemon runs here but the read: the state is
+            # written again all the same, for as long as it lasts.
+            deadline = time.monotonic() + 30
+            while True:
+                later = local_state.read(state.where)
+                if later is not None and later.written_at > first.written_at:
+                    break
+                assert time.monotonic() < deadline, "the state was not written again"
+                time.sleep(0.01)
+            assert (later.phase, later.why, later.live) == (STARTING, local_state.KEYCHAIN, True)
+        # Answered: it is starting, as it was, and nothing is left writing.
+        after = local_state.read(state.where)
+        assert after is not None and (after.phase, after.why) == (STARTING, None)
+        assert not [
+            thread
+            for thread in threading.enumerate()
+            if thread.name == "autogpt-shim-keychain-wait"
+        ]
+    finally:
+        state.close("stopped")
+
+
+def test_the_keychain_is_given_as_the_reason_only_while_starting_or_connecting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    state = DaemonState.open(_config(tmp_path))
+    try:
+        state.set(CONNECTING, why="retrying")
+        state.waits_for_the_keychain(True)
+        assert state._fields["why"] == local_state.KEYCHAIN
+        # Answered, the reason it gave before stands again.
+        state.waits_for_the_keychain(False)
+        assert (state._fields["phase"], state._fields["why"]) == (CONNECTING, "retrying")
+
+        # A reason given meanwhile is not taken back by the answer.
+        state.waits_for_the_keychain(True)
+        state.set(CONNECTED)
+        state.waits_for_the_keychain(False)
+        assert (state._fields["phase"], state._fields["why"]) == (CONNECTED, None)
+        # A daemon that is connected is connected, whatever it reads.
+        state.waits_for_the_keychain(True)
+        assert state._fields["why"] is None
+    finally:
+        state.close("stopped")
+
+
+class _AKeychainThatAsksFirst:
+    """A keychain that hands the sign-in over once somebody answered."""
+
+    def __init__(self) -> None:
+        self.asked = asyncio.Event()
+        self.answered = asyncio.Event()
+
+    async def get_access_token(self) -> str:
+        self.asked.set()
+        await self.answered.wait()
+        return SIGNED_IN_WITH
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_the_keychain_is_slow_to_hand_over_is_what_the_daemon_says_it_waits_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After an update the sign-in in the keychain was stored by another
+    build, and macOS asks before this one reads it. That read does not
+    hold the daemon's event loop, so the state stayed young and said
+    "Connecting" for as long as the question stood."""
+    monkeypatch.setattr(daemon_module, "KEYCHAIN_SAID_AFTER_SECONDS", 0.01)
+    platform = _Platform(monkeypatch)
+    machine = _Machine(tmp_path, monkeypatch)
+    keychain = _AKeychainThatAsksFirst()
+    machine.daemon.token_store = keychain
+    machine.start()
+    try:
+        await keychain.asked.wait()
+
+        def waits() -> bool:
+            read = local_state.read(machine.where)
+            return read is not None and read.live and read.why == local_state.KEYCHAIN
+
+        await _until(waits, "the daemon says it waits for the keychain")
+        waiting = local_state.read(machine.where)
+        assert waiting is not None and waiting.phase in (STARTING, CONNECTING)
+        assert local_state.describe(waiting) == _WAITS_FOR_THE_KEYCHAIN
+
+        keychain.answered.set()
+        await platform.connected(1)
+        connected = await machine.says(CONNECTED)
+        assert connected.why is None
+    finally:
+        keychain.answered.set()
+        await machine.stop()
+
+
+@pytest.mark.asyncio
+async def test_start_says_it_waits_for_the_keychain_while_the_daemon_is_built(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Building the daemon reads the audit log's key from the keychain.
+    What the state says while that read lasts is what `status` and
+    `connect` read while macOS asks its question."""
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    config = _config(tmp_path)
+    where = local_state.folder(config)
+    said: dict[str, State | None] = {}
+
+    class Built:
+        def __init__(self, **_given: Any) -> None:
+            said["while it is built"] = local_state.read(where)
+
+        async def run(self) -> None:
+            said["once it runs"] = local_state.read(where)
+
+    monkeypatch.setattr(daemon_module, "ShimDaemon", Built)
+
+    assert await cli._cmd_start(config) == 0
+
+    built, runs = said["while it is built"], said["once it runs"]
+    assert built is not None and (built.phase, built.why, built.live) == (
+        STARTING,
+        local_state.KEYCHAIN,
+        True,
+    )
+    assert runs is not None and (runs.phase, runs.why) == (STARTING, None)
+
+
+def test_status_says_that_the_keychain_is_waited_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    config = _config(tmp_path)
+    state = DaemonState.open(config)
+    try:
+        with state.reading_the_keychain():
+            said = _run(monkeypatch, capsys, config, "status")
+    finally:
+        state.close("stopped")
+
+    assert f"This computer: {_WAITS_FOR_THE_KEYCHAIN}\n" in said
+    assert "Not running" not in said
