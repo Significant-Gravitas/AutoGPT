@@ -49,6 +49,31 @@ export function taskQuotes(page: Page) {
 }
 
 /**
+ * Waits until `upper` and `lower` are both drawn with `upper` above `lower`.
+ * The chat redraws its rows as the turn's messages and the task's card
+ * arrive, so one read of the two boxes can catch either mid-draw.
+ */
+export async function expectDrawnAbove(
+  upper: Locator,
+  lower: Locator,
+  message: string,
+) {
+  await expect
+    .poll(
+      async () => {
+        const [upperBox, lowerBox] = await Promise.all([
+          upper.boundingBox({ timeout: 5_000 }).catch(() => null),
+          lower.boundingBox({ timeout: 5_000 }).catch(() => null),
+        ]);
+        if (!upperBox || !lowerBox) return "not both drawn";
+        return upperBox.y < lowerBox.y ? "above" : "below";
+      },
+      { message, timeout: 15_000 },
+    )
+    .toBe("above");
+}
+
+/**
  * Starts recording, in the page, every count of done steps a task card's
  * to-do list line shows ("…: 2 of 3 done"), as it changes. A journey reads
  * them with `recordedDoneSteps` to check the list only ever moved forward.

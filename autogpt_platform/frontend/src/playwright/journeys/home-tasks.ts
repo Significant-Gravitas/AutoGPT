@@ -67,6 +67,15 @@ export function teamMember(page: Page, name: string) {
   });
 }
 
+/** The line a teammate's dot shows after their name: "Next Mon, 9:00",
+ *  "Needs you", "Working"... */
+export async function teamMemberLine(page: Page, name: string) {
+  const label = await teamMember(page, name).getAttribute("aria-label", {
+    timeout: 5_000,
+  });
+  return label?.slice(`${name}: `.length) ?? null;
+}
+
 function escapeRegExp(text: string) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

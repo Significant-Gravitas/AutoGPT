@@ -14,6 +14,7 @@ import {
   createChat,
   type HomeCard,
   homeFeed,
+  routineRow,
   servedFlags,
   type Task,
   taskDetail,
@@ -32,7 +33,7 @@ import {
   verifyAddress,
   waitForEmails,
 } from "./fake-postmark";
-import { expect, test } from "./fixtures";
+import { expect, test as journeyTest } from "./fixtures";
 import {
   type JourneyUser,
   provisionNewJourneyUser,
@@ -64,6 +65,7 @@ import {
   openTasksHome,
   reviewActionBody,
   teamMember,
+  teamMemberLine,
   yourTasks,
 } from "./home-tasks";
 import {
@@ -83,6 +85,7 @@ import {
 } from "./scripted-model";
 import {
   doneSteps,
+  expectDrawnAbove,
   nextStepOffer,
   openChat,
   pointerCards,
@@ -119,6 +122,31 @@ const APPROVALS_ON = {
   accountFlags: ["expert-tasks", "copilot-auto-mode"],
   flagOverrides: { "expert-tasks": true, "copilot-auto-mode": true },
 };
+
+// A yes to a repeat sets up a routine for the expert. A journey that makes
+// one lists its expert in `lettingGo`; letting the expert go in the teardown
+// pauses the routine, so nothing a journey scheduled outlives it, even when
+// the journey times out.
+const test = journeyTest.extend<{ lettingGo: string[] }>({
+  lettingGo: async ({ page }, provide) => {
+    const expertIDs: string[] = [];
+    try {
+      await provide(expertIDs);
+    } finally {
+      for (const id of expertIDs) {
+        const response = await page.request.delete(
+          `/api/proxy/api/experts/${id}`,
+        );
+        expect
+          .soft(
+            [204, 404].includes(response.status()),
+            `letting expert ${id} go: ${response.status()}`,
+          )
+          .toBe(true);
+      }
+    }
+  },
+});
 
 test.describe("tasks, flag on", () => {
   test.beforeAll(requireScriptedModel);
@@ -285,9 +313,11 @@ test.describe("tasks, flag on", () => {
   test("J3. yes to the next step sets up a routine and the task shows Scheduled", async ({
     page,
     journeyUser,
+    lettingGo,
   }) => {
     test.setTimeout(JOURNEY_TIMEOUT);
     const chat = await startReportTask(page, "J3");
+    lettingGo.push(chat.expert.id);
     const finish = scriptedRun("task-todo-finish");
     let scheduledID = "";
 
@@ -325,6 +355,16 @@ test.describe("tasks, flag on", () => {
       expect(body.routine_id, "a routine should be set up").toBeTruthy();
       expect(body.next_task?.status).toBe("SCHEDULED");
       scheduledID = body.next_task!.id;
+      expect(
+        await routineRow(body.routine_id!),
+        "the expert's routine is on, repeats as offered and runs in this chat",
+      ).toEqual({
+        expertId: chat.expert.id,
+        crons: [task.next_step!.cron],
+        on: true,
+        sessionMode: "PINNED",
+        sessionId: chat.sessionID,
+      });
     });
 
     await test.step("J3.5 the chat shows the scheduled task with its next run", async () => {
@@ -351,6 +391,12 @@ test.describe("tasks, flag on", () => {
         "scheduled",
       );
       expect(member?.next_run_at).toBeTruthy();
+      await openTasksHome(page);
+      await expect
+        .poll(() => teamMemberLine(page, chat.expert.name), {
+          message: "Home's team row should say when the expert runs next",
+        })
+        .toMatch(/^Next ./);
     });
 
     await test.step("J3.7 each model turn ran once and was charged as billed", async () => {
@@ -929,13 +975,10 @@ test.describe("onboarding with tasks on", () => {
       ).toEqual([task.id]);
       const card = taskCard(page, task.id);
       await expect(card).toBeVisible({ timeout: KEEPER_TIMEOUT });
-      const start = page.getByText(ask, { exact: true }).first();
-      const [startBox, cardBox] = await Promise.all([
-        start.boundingBox(),
-        card.boundingBox(),
-      ]);
-      expect(cardBox!.y, "the card follows the start message").toBeGreaterThan(
-        startBox!.y,
+      await expectDrawnAbove(
+        page.getByText(ask, { exact: true }).first(),
+        card,
+        "the card should follow the start message",
       );
     });
 
@@ -1025,12 +1068,10 @@ test.describe("tasks with approvals, flag on", () => {
       await expect(quote).toHaveAccessibleName(
         `Jump to where this task started: ${ask}`,
       );
-      const [quoteBox, updateBox] = await Promise.all([
-        quote.boundingBox(),
-        update.boundingBox(),
-      ]);
-      expect(quoteBox!.y, "the quote sits above the update").toBeLessThan(
-        updateBox!.y,
+      await expectDrawnAbove(
+        quote,
+        update,
+        "the quote should sit above the update",
       );
       await expect(taskCard(page, chat.taskID)).toHaveAttribute(
         "data-status",

@@ -277,6 +277,26 @@ export async function taskVersion(taskID: string) {
   });
 }
 
+/** A routine as stored: whose it is, when it fires, whether it is on and
+ *  which chat it runs in. */
+export async function routineRow(routineID: string) {
+  return withJourneyDatabase("reading the routine", async (db) => {
+    const result = await db.query<{
+      expertId: string | null;
+      crons: string[];
+      on: boolean;
+      sessionMode: string;
+      sessionId: string | null;
+    }>(
+      `SELECT "expertId", crons, "enabledAt" IS NOT NULL AS on,
+              "sessionMode"::text AS "sessionMode", "sessionId"
+       FROM platform."ExpertRoutine" WHERE id = $1`,
+      [routineID],
+    );
+    return result.rows[0] ?? null;
+  });
+}
+
 /** The user's stored experiment arms, by key. */
 export async function storedArms(userID: string) {
   return withJourneyDatabase("reading the user's arms", async (db) => {

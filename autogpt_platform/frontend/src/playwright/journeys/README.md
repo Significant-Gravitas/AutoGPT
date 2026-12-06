@@ -564,7 +564,11 @@ so it keeps today's product.
   Write it right after sign-up, before onboarding or any page asks whether
   tasks are on: each backend process keeps an answer for a minute, a "no"
   included. The setting is read only while the stack has no PostHog key, so it
-  never acts on a deployed app.
+  never acts on a deployed app. The `accountFlags` option writes it at that
+  point: `test.use({ accountFlags: ["expert-tasks"] })` for `journeyUser`,
+  or `provisionNewJourneyUser(page, { accountFlags })` and
+  `signUpForOnboarding(page, { accountFlags })` for a user the journey makes
+  itself.
 - **The page: `flagOverrides`.** A Playwright build serves the hosted flag
   values with the journey's overrides and never what `/api/feature-flags`
   answers, so the journey also sets
@@ -606,6 +610,11 @@ so it keeps today's product.
   prompt and tools are absent on its first turn, with
   `expect_system_text_absent`, `expect_user_text_absent` and
   `expect_tools_not_offered`.
+- **Where things are:** the journeys are in `expert-tasks-journey.spec.ts`
+  (flag on) and `expert-tasks-flag-off-journey.spec.ts`. They read the tasks
+  API and the database with `expert-tasks.ts`, the chat's cards with
+  `task-card.ts`, Home's tasks with `home-tasks.ts`, and walk the onboarding
+  wizard and seed a suggested first task with `onboarding-suggestions.ts`.
 
 ### Projects: `hosted` and `selfhost`
 

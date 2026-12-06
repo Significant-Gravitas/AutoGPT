@@ -147,7 +147,9 @@ export function expectEachTurnOnce(
  * title): every request once, none missed, none twice. Each ledger row may be
  * off by rounding, as the backend's billing audit allows. The journal and the
  * ledger are re-read until they agree, and only once every run has asked for
- * its title, which happens in the background.
+ * its title, which happens in the background. `followUps` are runs sent later
+ * in a chat another run started: a chat asks for its title once, so they ask
+ * for none. A compaction the agent asked for is billed like a turn.
  *
  * The ledger is the user's whole copilot ledger, so it needs a brand-new user;
  * an existing account (PLAYWRIGHT_JOURNEY_EMAIL) carries earlier chats'
