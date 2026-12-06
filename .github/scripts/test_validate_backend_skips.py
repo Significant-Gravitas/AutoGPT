@@ -77,13 +77,13 @@ class AggregateSkipTests(unittest.TestCase):
                 skips = ["test_shared"] if shard == "remainder-1" else []
                 self.write_report(version, shard, skips)
         self.assertEqual(self.run_validator(partitioned=True)[0], 0)
-        missing = self.report_path("3.13", "copilot-4")
+        missing = self.report_path("3.13", "copilot-6")
         missing.unlink()
         missing.parent.rmdir()
         result, diagnostic = self.run_validator(partitioned=True)
         self.assertEqual(result, 1)
         self.assertIn("missing", diagnostic)
-        self.assertIn("copilot-4", diagnostic)
+        self.assertIn("copilot-6", diagnostic)
 
     def test_entry_used_by_no_shard_fails_with_actionable_diagnostic(self):
         self.policy["common"].append("backend.example.test_removed")
