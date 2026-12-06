@@ -23,6 +23,12 @@ interface JourneyOptions {
    * a new hosted user really has.
    */
   grantJourneyTier: boolean;
+  /**
+   * Flags `journeyUser`'s account alone has on, through the journeys stack's
+   * per-account switch (`turnOnForAccount` in `expert-tasks.ts`). Set the
+   * same flags in `flagOverrides` for the page.
+   */
+  accountFlags: string[];
 }
 
 interface JourneyFixtures {
@@ -35,6 +41,7 @@ export const test = base.extend<JourneyOptions & JourneyFixtures>({
   expectedResponses: [[], { option: true }],
   flagOverrides: [{}, { option: true }],
   grantJourneyTier: [true, { option: true }],
+  accountFlags: [[], { option: true }],
 
   journeyGuard: [
     async ({ context, expectedResponses, flagOverrides }, use, testInfo) => {
@@ -58,9 +65,12 @@ export const test = base.extend<JourneyOptions & JourneyFixtures>({
     { auto: true },
   ],
 
-  journeyUser: async ({ page, grantJourneyTier }, provide) => {
+  journeyUser: async ({ page, grantJourneyTier, accountFlags }, provide) => {
     await provide(
-      await provisionJourneyUser(page, { grantTier: grantJourneyTier }),
+      await provisionJourneyUser(page, {
+        grantTier: grantJourneyTier,
+        accountFlags,
+      }),
     );
   },
 });

@@ -1,0 +1,51 @@
+{
+  "description": "With tasks off, Otto writes a to-do list and answers, as today: the request carries no tasks prompt, no task block and no tasks tools, and nothing starts a task. expert-tasks-flag-off-journey.spec.ts follows it (journey 14).",
+  "title": "The weekly report",
+  "turns": [
+    {
+      "expect_system_text_absent": "### Tasks",
+      "expect_user_text_absent": "<expert_task>",
+      "expect_tools_not_offered": ["offer_next_step", "list_team_tasks"],
+      "text": "Here is my plan for the weekly report.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Gather the numbers",
+                "status": "in_progress",
+                "activeForm": "Gathering the numbers"
+              },
+              {
+                "content": "Write the report",
+                "status": "pending",
+                "activeForm": "Writing the report"
+              },
+              {
+                "content": "Check the totals",
+                "status": "pending",
+                "activeForm": "Checking the totals"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3200,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "I have started on the numbers.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 25000,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

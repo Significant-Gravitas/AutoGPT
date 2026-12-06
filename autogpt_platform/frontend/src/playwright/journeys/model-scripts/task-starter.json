@@ -1,0 +1,18 @@
+{
+  "description": "A new user with tasks off picks Home's suggested first task, and Otto answers it. The request carries no tasks prompt, no task block and no tasks tools: onboarding to the first chat is today's. expert-tasks-flag-off-journey.spec.ts follows it (journey 12).",
+  "title": "Plan my week",
+  "turns": [
+    {
+      "expect_system_text_absent": "### Tasks",
+      "expect_user_text_absent": "<expert_task>",
+      "expect_tools_not_offered": ["offer_next_step", "list_team_tasks"],
+      "text": "Here is a plan for your week: meetings first, then two focus blocks.",
+      "usage": {
+        "input_tokens": 2600,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 20000,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}
