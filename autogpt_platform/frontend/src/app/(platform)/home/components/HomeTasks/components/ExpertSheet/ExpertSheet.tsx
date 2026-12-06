@@ -85,11 +85,13 @@ export function ExpertSheet({
                 <SheetDescription>{expert.role}</SheetDescription>
               </div>
             </div>
-            <div className="-mx-1 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-1">
+            {/* Rows reach 10 px past the sheet's edge, so their words line
+                up with the title; the asks and headings sit in as far. */}
+            <div className="-mx-3 flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-0.5">
               {asks.map((card) => (
                 <div
                   key={card.id}
-                  className="border-b border-separator pb-5 last:border-b-0"
+                  className="mx-2.5 border-b border-separator pb-5 last:border-b-0"
                 >
                   <AskCard card={card} handlers={handlers} variant="compact" />
                 </div>
@@ -159,7 +161,7 @@ export function ExpertSheet({
                 </SheetSection>
               ) : null}
               {isFree ? (
-                <Text variant="body-md" tone="secondary">
+                <Text variant="body-md" tone="secondary" className="mx-2.5">
                   {`${expert.name} is free. Hand over a task below.`}
                 </Text>
               ) : null}

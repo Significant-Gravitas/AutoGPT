@@ -47,7 +47,7 @@ export function ReceiptSection<T extends Row>({
         >
           {title}
         </Text>
-        <div className="-mx-1 flex flex-col divide-y divide-separator">
+        <div className="-mx-2 flex flex-col divide-y divide-separator">
           {rows.map((row) => (
             <SheetRow
               key={row.id}
@@ -57,6 +57,7 @@ export function ReceiptSection<T extends Row>({
               end={row.when}
               onOpen={() => onOpen(row)}
               dense
+              namesExpert
             />
           ))}
         </div>

@@ -13,15 +13,29 @@ interface Props {
   /** A smaller face and a title clamped at two lines: a list inside a
    *  card's pane. In a sheet, which scrolls, the title shows whole. */
   dense?: boolean;
+  /** A row that opens its task says whose it is, after its own words, in
+   *  its accessible name: for a list that mixes Experts. The face itself is
+   *  decorative. */
+  namesExpert?: boolean;
 }
 
 const ROW_CLASS = "flex w-full min-w-0 items-center gap-3 rounded-xl text-left";
 
 /** A one-line task in a sheet: face, title, its line and when. */
-export function SheetRow({ expert, title, line, end, onOpen, dense }: Props) {
+export function SheetRow({
+  expert,
+  title,
+  line,
+  end,
+  onOpen,
+  dense,
+  namesExpert,
+}: Props) {
   const content = (
     <>
-      <ExpertFace expert={expert} size={dense ? 24 : 32} />
+      <span aria-hidden="true" className="flex shrink-0">
+        <ExpertFace expert={expert} size={dense ? 24 : 32} />
+      </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <Text
           as="span"
@@ -48,12 +62,19 @@ export function SheetRow({ expert, title, line, end, onOpen, dense }: Props) {
       ) : null}
     </>
   );
-  const rowClass = cn(ROW_CLASS, dense ? "px-1 py-2" : "px-1 py-2.5");
+  // The padding keeps the end label clear of the hover fill's edge and of
+  // the focus ring drawn inside the row.
+  const rowClass = cn(ROW_CLASS, dense ? "px-2 py-2" : "px-2.5 py-2.5");
   if (!onOpen) return <div className={rowClass}>{content}</div>;
   return (
     <button
       type="button"
       onClick={onOpen}
+      aria-label={
+        namesExpert
+          ? [title, line, end, expert.name].filter(Boolean).join(", ")
+          : undefined
+      }
       className={cn(
         rowClass,
         // A dense row sits on a muted pane, so its hover is a step darker.
@@ -82,7 +103,7 @@ export function SheetSection({
         variant="body-sm"
         weight="medium"
         tone="secondary"
-        className="mx-1 mb-1"
+        className="mx-2.5 mb-1"
       >
         {title}
       </Text>

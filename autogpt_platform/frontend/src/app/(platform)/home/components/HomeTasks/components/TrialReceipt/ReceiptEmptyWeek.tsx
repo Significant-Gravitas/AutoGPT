@@ -58,7 +58,7 @@ export function ReceiptEmptyWeek({
           {/* Below 580 px the work pane is hidden: the task to start is
               named here instead, so the button never asks blind. */}
           {starter ? (
-            <div className="mt-3.5 rounded-2xl bg-surface-muted px-2.5 py-0.5 @min-[580px]:hidden">
+            <div className="mt-3.5 rounded-2xl bg-surface-muted px-1.5 py-0.5 @min-[580px]:hidden">
               <StarterRow starter={starter} />
             </div>
           ) : null}
@@ -104,7 +104,9 @@ export function ReceiptEmptyWeek({
             <Text as="h3" variant="body-sm" weight="medium" tone="secondary">
               An idea from what you told me
             </Text>
-            <StarterRow starter={starter} />
+            <div className="-mx-2">
+              <StarterRow starter={starter} />
+            </div>
           </div>
         ) : null
       }

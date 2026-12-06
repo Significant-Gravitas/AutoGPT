@@ -198,6 +198,62 @@ describe("Home while someone works", () => {
     }
   });
 
+  test("a sheet row is named by its task, and a mixed list says whose it is", async () => {
+    serveFeeds(
+      homeFeed({
+        team: [
+          member(max, "working", {
+            working: 1,
+            working_tasks: [
+              {
+                id: "w1",
+                title: "Find 20 design studios",
+                session_id: "c-studios",
+                line: "Found 9 of 15",
+              },
+            ],
+          }),
+          member(null, "ready"),
+        ],
+        summary: { needs_you: 0, new_results: 0, working: 1 },
+        finished: [
+          taskView("t-fin", {
+            title: "Plan the offsite",
+            status: "DONE",
+            live_status: "DONE",
+            finished_at: hoursAgo(20),
+          }),
+        ],
+        finished_this_week: 1,
+      }),
+    );
+    renderTasksFeed();
+    const user = userEvent.setup();
+
+    await user.click(
+      await within(await teamRow()).findByRole("button", { name: /^Max, / }),
+    );
+    const sheet = await screen.findByRole("dialog", { name: "Max" });
+    // In Max's own sheet the face is decoration: the row starts with the task.
+    expect(
+      within(sheet).getByRole("button", { name: /^Find 20 design studios/ }),
+    ).toBeDefined();
+    expect(
+      within(sheet).queryByRole("button", { name: /AI Expert/ }),
+    ).toBeNull();
+    await user.keyboard("{Escape}");
+
+    await user.click(
+      await screen.findByRole("button", { name: /finished this week/ }),
+    );
+    const list = await screen.findByRole("dialog", {
+      name: "Finished this week",
+    });
+    expect(
+      within(list).getByRole("button", { name: /^Plan the offsite, .*, Max$/ }),
+    ).toBeDefined();
+  });
+
   test("the finished lists hold only what finished this week", async () => {
     serveFeeds(
       homeFeed({
