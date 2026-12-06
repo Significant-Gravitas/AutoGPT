@@ -138,6 +138,48 @@ describe("Home while someone works", () => {
     expect(within(sheet).getByText("Finished this week")).toBeDefined();
     expect(within(sheet).getByText("Plan the offsite")).toBeDefined();
   });
+
+  test("the finished lists hold only what finished this week", async () => {
+    serveFeeds(
+      homeFeed({
+        team: [member(max, "ready"), member(null, "ready")],
+        finished: [
+          taskView("t-new", {
+            title: "Plan the offsite",
+            status: "DONE",
+            live_status: "DONE",
+            finished_at: hoursAgo(20),
+          }),
+          taskView("t-old", {
+            title: "Book the spring retreat",
+            status: "DONE",
+            live_status: "DONE",
+            finished_at: hoursAgo(240),
+          }),
+        ],
+        finished_this_week: 1,
+      }),
+    );
+    renderTasksFeed();
+    const user = userEvent.setup();
+
+    await user.click(
+      await within(await teamRow()).findByRole("button", { name: /^Max, / }),
+    );
+    const sheet = await screen.findByRole("dialog", { name: "Max" });
+    expect(within(sheet).getByText("Plan the offsite")).toBeDefined();
+    expect(within(sheet).queryByText("Book the spring retreat")).toBeNull();
+    await user.keyboard("{Escape}");
+
+    await user.click(
+      await screen.findByRole("button", { name: /finished this week/ }),
+    );
+    const list = await screen.findByRole("dialog", {
+      name: "Finished this week",
+    });
+    expect(within(list).getByText("Plan the offsite")).toBeDefined();
+    expect(within(list).queryByText("Book the spring retreat")).toBeNull();
+  });
 });
 
 describe("Names and labels on Home", () => {

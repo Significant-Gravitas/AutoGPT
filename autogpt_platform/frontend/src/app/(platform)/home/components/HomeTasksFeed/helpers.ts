@@ -21,7 +21,7 @@ import {
   toScheduledView,
   toStarterView,
 } from "./rowHelpers";
-import { nextRunText, toDate } from "./timeHelpers";
+import { finishedThisWeek, nextRunText, toDate } from "./timeHelpers";
 import type { FeedCard } from "./useStickyCards";
 
 interface ViewOptions {
@@ -65,7 +65,11 @@ export function toHomeTasksView(
         : ideas[ideaIndex % ideas.length],
     hasAnotherIdea: ideas.length > 1,
     finishedThisWeek: feed.finished_this_week ?? 0,
-    finished: (feed.finished ?? []).map((task) => toFinishedView(task, now)),
+    // The feed sends the newest finished of any age; the lists under
+    // "Finished this week" hold only this week's, as their count does.
+    finished: (feed.finished ?? [])
+      .filter((task) => finishedThisWeek(task.finished_at, now))
+      .map((task) => toFinishedView(task, now)),
     scheduled: (feed.scheduled ?? []).map((task) => toScheduledView(task, now)),
     starter: firstVisit
       ? {
