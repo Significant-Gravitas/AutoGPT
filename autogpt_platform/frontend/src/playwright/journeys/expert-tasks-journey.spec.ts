@@ -35,6 +35,7 @@ import {
   waitForEmails,
 } from "./fake-postmark";
 import { expect, test as journeyTest } from "./fixtures";
+import type { ExpectedResponse } from "./guard";
 import {
   type JourneyUser,
   provisionNewJourneyUser,
@@ -114,15 +115,25 @@ const JOURNEY_TIMEOUT = 180_000;
 // The keeper writes after the turn has left the executor.
 const KEEPER_TIMEOUT = 30_000;
 
+// A chat opened just after its turn finished (a pointer's link, Home, an
+// email) resumes the stream, finds its cursor trimmed, and seeds from the
+// checkpoint this 409 carries, as the reconnect journey declares.
+const RESUMED_AFTER_FINISH: ExpectedResponse = {
+  status: 409,
+  method: "GET",
+  url: /\/api\/chat\/sessions\/[^/]+\/stream\?turn=/,
+};
 const TASKS_ON = {
   accountFlags: ["expert-tasks"],
   flagOverrides: { "expert-tasks": true },
+  expectedResponses: [RESUMED_AFTER_FINISH],
 };
 // Approval cards park only with copilot-auto-mode on; its chats are made in
 // Ask first, where platform tools always ask.
 const APPROVALS_ON = {
   accountFlags: ["expert-tasks", "copilot-auto-mode"],
   flagOverrides: { "expert-tasks": true, "copilot-auto-mode": true },
+  expectedResponses: [RESUMED_AFTER_FINISH],
 };
 
 /** A journey's held replies: `hold` before sending the message whose reply
