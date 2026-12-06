@@ -2,6 +2,11 @@ name: Backend tool benchmark
 
 on:
   workflow_dispatch:
+    inputs:
+      python_versions:
+        description: Python versions to probe as a JSON array
+        default: '["3.13", "3.14", "3.15"]'
+        required: true
 
 permissions:
   contents: read
@@ -40,7 +45,7 @@ jobs:
           version=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
           uv tool install --from "poetry==$version" poetry
           "$UV_TOOL_BIN_DIR/poetry" lock --no-interaction 2>&1 | tee "$RUNNER_TEMP/python-runtime-resolution.log"
-          "$UV_TOOL_BIN_DIR/poetry" update rpds-py --lock --no-interaction 2>&1 | tee -a "$RUNNER_TEMP/python-runtime-resolution.log"
+          "$UV_TOOL_BIN_DIR/poetry" update rpds-py watchfiles --lock --no-interaction 2>&1 | tee -a "$RUNNER_TEMP/python-runtime-resolution.log"
           "$UV_TOOL_BIN_DIR/poetry" check --lock
           git diff -- poetry.lock > "$RUNNER_TEMP/python-runtime-lock.diff"
       - name: Upload the resolved lock and diagnostics
@@ -62,7 +67,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.13", "3.14", "3.15"]
+        python-version: ${{ fromJSON(inputs.python_versions) }}
     defaults:
       run:
         working-directory: autogpt_platform/backend
