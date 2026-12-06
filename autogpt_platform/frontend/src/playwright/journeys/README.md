@@ -607,9 +607,13 @@ so it keeps today's product.
   turn. The journal has it as `kind: "compaction"`; `expectEachTurnOnce`
   counts turns only.
 - **Flag off:** a journey with no arm and no override checks the tasks
-  prompt and tools are absent on its first turn, with
-  `expect_system_text_absent`, `expect_user_text_absent` and
-  `expect_tools_not_offered`.
+  prompt and tools are absent, with `expect_system_text_absent` and
+  `expect_tools_not_offered` (`offer_next_step`, `list_team_tasks` and, in a
+  chat with Otto, `handoff_to_expert`). The `<expert_task>` block
+  (`expect_user_text_absent`) is only worth checking on a message that would
+  carry one with tasks on: one sent after a to-do list in the same chat. A
+  message typed into a new chat carries none, on or off: no task is open in
+  the chat yet.
 - **Where things are:** the journeys are in `expert-tasks-journey.spec.ts`
   (flag on) and `expert-tasks-flag-off-journey.spec.ts`. They read the tasks
   API and the database with `expert-tasks.ts`, the chat's cards with

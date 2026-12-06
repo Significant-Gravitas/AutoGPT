@@ -309,22 +309,47 @@ export async function storedArms(userID: string) {
   });
 }
 
-/** The task's approval links, oldest call first: the parked call's tool, the
- *  card's headline and how the person answered it ("waiting", "approved",
- *  "rejected", "failed", ...). They outlive the cards, which an answer
- *  consumes. */
+/** The task's approval links, oldest call first: the parked call's tool and
+ *  id, the card's headline and how the person answered it ("waiting",
+ *  "approved", "rejected", "failed", ...). They outlive the cards, which an
+ *  answer consumes. */
 export async function approvalLinks(taskID: string) {
   return withJourneyDatabase("reading the task's approvals", async (db) => {
     const result = await db.query<{
       state: string | null;
       tool: string;
+      tool_call_id: string;
       headline: string;
     }>(
-      `SELECT state, data->>'tool' AS tool, data->>'headline' AS headline
+      `SELECT state, data->>'tool' AS tool, "toolCallId" AS tool_call_id,
+              data->>'headline' AS headline
        FROM platform."ExpertTaskLink"
        WHERE "taskId" = $1 AND kind = 'approval'
        ORDER BY (data->>'sequence')::int, "createdAt"`,
       [taskID],
+    );
+    return result.rows;
+  });
+}
+
+/** What the chat's expert was told about its answered cards, oldest first:
+ *  the result row the platform writes into the chat for each held call
+ *  (backend/copilot/gate/held.py), with the call's id and what came of it
+ *  ("approved", "rejected", "expired", ...). */
+export async function heldResults(sessionID: string) {
+  return withJourneyDatabase("reading the chat's held results", async (db) => {
+    const result = await db.query<{
+      tool_call_id: string;
+      outcome: string;
+      content: string;
+    }>(
+      `SELECT metadata->'held_call'->>'tool_call_id' AS tool_call_id,
+              metadata->'held_call'->>'outcome' AS outcome, content
+       FROM platform."ChatMessage"
+       WHERE "sessionId" = $1 AND role = 'user'
+         AND metadata ? 'held_call'
+       ORDER BY sequence`,
+      [sessionID],
     );
     return result.rows;
   });

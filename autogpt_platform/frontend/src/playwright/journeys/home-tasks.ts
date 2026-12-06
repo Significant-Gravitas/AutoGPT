@@ -68,11 +68,16 @@ export function teamMember(page: Page, name: string) {
 }
 
 /** The line a teammate's dot shows after their name: "Next Mon, 9:00",
- *  "Needs you", "Working"... */
+ *  "Needs you", "Working"..., or null while Home shows no dot for them. It
+ *  reads once and never waits long, so `expect.poll` can call it again. */
 export async function teamMemberLine(page: Page, name: string) {
-  const label = await teamMember(page, name).getAttribute("aria-label", {
-    timeout: 5_000,
-  });
+  const member = teamMember(page, name);
+  if ((await member.count()) === 0) return null;
+  // The row can redraw between the count and the read: that reads as null.
+  const label = await member
+    .first()
+    .getAttribute("aria-label", { timeout: 1_000 })
+    .catch(() => null);
   return label?.slice(`${name}: `.length) ?? null;
 }
 

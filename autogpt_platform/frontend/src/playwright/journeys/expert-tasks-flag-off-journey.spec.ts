@@ -12,6 +12,7 @@ import { yourTasks } from "./home-tasks";
 import { finishOttosGreeting, openHome } from "./home-recent-work";
 import { type JourneyUser, signUpForOnboarding } from "./journey-user";
 import flagOff from "./model-scripts/task-flag-off.json";
+import flagOffAgain from "./model-scripts/task-flag-off-again.json";
 import starter from "./model-scripts/task-starter.json";
 import {
   seedSuggestedTask,
@@ -28,15 +29,15 @@ import {
   requireScriptedModel,
   scriptedRun,
 } from "./scripted-model";
-import { taskCards } from "./task-card";
+import { sendMessage, taskCards } from "./task-card";
 
 // Tasks and the new Home are behind the expert-tasks flag; with it off the
 // product must be today's. Every other journey runs with it off and proves
 // that by passing unchanged; these two check it directly, for a new user
 // through onboarding (J12) and for Home and a chat once every part of the
-// tasks build is in (J14): no tasks request from the page, no tasks prompt or
-// tools for the model, no task on the record. The flag-on journeys are in
-// expert-tasks-journey.spec.ts.
+// tasks build is in (J14): no tasks request from the page, no tasks prompt,
+// task block or tools for the model, no task on the record. The flag-on
+// journeys are in expert-tasks-journey.spec.ts.
 
 const JOURNEY_TIMEOUT = 180_000;
 
@@ -73,7 +74,6 @@ test.describe("tasks, flag off", () => {
         startSuggestion(page, title),
         "Home should offer the suggested task",
       ).toBeVisible({ timeout: 30_000 });
-      await expect(yourTasks(page), "no tasks on Home").toHaveCount(0);
     });
 
     await test.step("J12.3 picking it starts a chat that Otto answers", async () => {
@@ -93,11 +93,18 @@ test.describe("tasks, flag off", () => {
       ).toEqual([{ title, state: "sent", session_id: sessionID }]);
     });
 
-    await test.step("J12.4 nothing of tasks: no request, no flag, no task, no arm", async () => {
+    await test.step("J12.4 back on Home, past Otto's greeting, Recent work shows and no tasks", async () => {
+      // While Otto's greeting shows, Home draws neither Recent work nor Your
+      // tasks, whatever the flag says; the first chat retires the greeting.
+      await openHome(page);
+      await expect(yourTasks(page), "no tasks on Home").toHaveCount(0);
+    });
+
+    await test.step("J12.5 nothing of tasks: no request, no flag, no task, no arm", async () => {
       await expectTasksOff(page, user.id!, tasksRequests);
     });
 
-    await test.step("J12.5 the model got no tasks prompt or tools, and the turn was charged as billed", async () => {
+    await test.step("J12.6 the model got no tasks prompt or tools, and the turn was charged as billed", async () => {
       expectEachTurnOnce(await readJournal(run.nonce), starter);
       await expectChargedWhatWasBilled(user.id!, [run.nonce]);
     });
@@ -110,6 +117,7 @@ test.describe("tasks, flag off", () => {
     test.setTimeout(JOURNEY_TIMEOUT);
     const tasksRequests = spyOnTasksRequests(page);
     const run = scriptedRun("task-flag-off");
+    const again = scriptedRun("task-flag-off-again");
     let sessionID = "";
 
     await test.step("J14.1 Home shows Recent work and no tasks", async () => {
@@ -131,23 +139,45 @@ test.describe("tasks, flag off", () => {
       );
     });
 
-    await test.step("J14.3 back on Home, still no tasks", async () => {
+    await test.step("J14.3 the next message in the chat is answered, and still no task", async () => {
+      // With tasks on, the to-do list would have started a task, and this
+      // message would carry its <expert_task> block; the script checks it
+      // carries none.
+      await sendMessage(page, `How is it going? ${again.marker}`);
+      await expect(
+        page.getByText(flagOffAgain.turns[0].text, { exact: true }),
+        "Otto should answer the next message",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, sessionID);
+      await expect(taskCards(page), "the chat shows no task card").toHaveCount(
+        0,
+      );
+    });
+
+    await test.step("J14.4 back on Home, still no tasks", async () => {
       await openHome(page);
       await expect(yourTasks(page), "no tasks on Home").toHaveCount(0);
     });
 
-    await test.step("J14.4 nothing of tasks: no request, no flag, no task, no arm", async () => {
+    await test.step("J14.5 nothing of tasks: no request, no flag, no task, no arm", async () => {
       await expectTasksOff(page, journeyUser.id!, tasksRequests);
     });
 
-    await test.step("J14.5 the model got no tasks prompt or tools, and each turn was charged as billed", async () => {
+    await test.step("J14.6 the model got no tasks prompt, block or tools, and each turn was charged as billed", async () => {
       expectEachTurnOnce(await readJournal(run.nonce), flagOff);
-      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
+      expectEachTurnOnce(await readJournal(again.nonce), flagOffAgain);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [run.nonce, again.nonce],
+        { followUps: [again.nonce] },
+      );
     });
   });
 });
 
-/** Section 2.4 of the plan: what "tasks off" leaves behind, which is nothing. */
+/** Tasks off leaves nothing behind: the page asked the tasks API nothing, the
+ *  backend serves the flag off and its tasks API answers 404, and the
+ *  database holds no task and no stored arm for the user. */
 async function expectTasksOff(
   page: Page,
   userID: string,

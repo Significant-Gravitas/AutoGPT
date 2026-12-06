@@ -1,5 +1,5 @@
 {
-  "description": "In a chat in Ask first, the expert asks to make ten library folders, Client 1 to Client 10, in one turn: ten approval cards of one kind from one park, which Home shows as one card. The person sends eight and leaves out Client 3 and Client 7; the expert is woken with the task's name and says which two it did not make. expert-tasks-journey.spec.ts follows it (journey 5).",
+  "description": "In a chat in Ask first, the expert asks to make ten library folders, Client 1 to Client 10, in one turn: ten approval cards of one kind from one park, which Home shows as one card. The person sends eight and leaves out Client 3 and Client 7; the expert is woken with a declined result for each of the two, and says which two it did not make. expert-tasks-journey.spec.ts follows it (journey 5).",
   "title": "Folders for every client",
   "turns": [
     {
@@ -131,7 +131,7 @@
       }
     },
     {
-      "expect_user_text": "Answers came in for the task",
+      "expect_user_text": "Nothing ran: the user declined this action. Do not retry it",
       "text": "Done: 8 folders made. You left out Client 3 and Client 7, so I did not make those two.",
       "tool_calls": [
         {

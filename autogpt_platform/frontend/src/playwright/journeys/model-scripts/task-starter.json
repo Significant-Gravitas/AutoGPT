@@ -5,7 +5,11 @@
     {
       "expect_system_text_absent": "### Tasks",
       "expect_user_text_absent": "<expert_task>",
-      "expect_tools_not_offered": ["offer_next_step", "list_team_tasks"],
+      "expect_tools_not_offered": [
+        "offer_next_step",
+        "list_team_tasks",
+        "handoff_to_expert"
+      ],
       "text": "Here is a plan for your week: meetings first, then two focus blocks.",
       "usage": {
         "input_tokens": 2600,

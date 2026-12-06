@@ -12,6 +12,7 @@ import {
   chatReviews,
   chatTasks,
   createChat,
+  heldResults,
   type HomeCard,
   homeFeed,
   routineRow,
@@ -123,11 +124,45 @@ const APPROVALS_ON = {
   flagOverrides: { "expert-tasks": true, "copilot-auto-mode": true },
 };
 
+/** A journey's held replies: `hold` before sending the message whose reply
+ *  the scripted model holds, `release` once the journey has done what it held
+ *  it for. */
+interface HeldReplies {
+  hold: (nonce: string) => void;
+  release: (nonce: string) => Promise<void>;
+}
+
 // A yes to a repeat sets up a routine for the expert. A journey that makes
 // one lists its expert in `lettingGo`; letting the expert go in the teardown
 // pauses the routine, so nothing a journey scheduled outlives it, even when
 // the journey times out.
-const test = journeyTest.extend<{ lettingGo: string[] }>({
+//
+// A held reply keeps its chat's turn running until it is released (or the
+// scripted model gives up on it after two minutes). The teardown of
+// `heldReplies` releases any the journey held and did not release, so a
+// journey that fails before its release leaves no turn running.
+const test = journeyTest.extend<{
+  lettingGo: string[];
+  heldReplies: HeldReplies;
+}>({
+  heldReplies: async ({}, provide) => {
+    const unreleased = new Set<string>();
+    try {
+      await provide({
+        hold: (nonce) => {
+          unreleased.add(nonce);
+        },
+        release: async (nonce) => {
+          await releaseHeldReply(nonce);
+          unreleased.delete(nonce);
+        },
+      });
+    } finally {
+      for (const nonce of unreleased) {
+        await releaseHeldReply(nonce).catch(() => undefined);
+      }
+    }
+  },
   lettingGo: async ({ page }, provide) => {
     const expertIDs: string[] = [];
     try {
@@ -413,12 +448,14 @@ test.describe("tasks, flag on", () => {
   test("J7. leaving mid-task and coming back: Home shows the result, and its chat opens on the same task", async ({
     page,
     journeyUser,
+    heldReplies,
   }) => {
     test.setTimeout(JOURNEY_TIMEOUT);
     const chat = await startReportTask(page, "J7");
     const held = scriptedRun("task-todo-held");
 
     await test.step("J7.3 the expert works on, and its card shows the step in progress", async () => {
+      heldReplies.hold(held.nonce);
       await sendMessage(page, `Go on and finish it. ${held.marker}`);
       const card = taskCard(page, chat.taskID);
       await expect
@@ -436,7 +473,7 @@ test.describe("tasks, flag on", () => {
 
     await test.step("J7.4 the person leaves for Home while the expert works, and the reply finishes", async () => {
       await openTasksHome(page);
-      await releaseHeldReply(held.nonce);
+      await heldReplies.release(held.nonce);
       await expectChatSettled(page, chat.sessionID);
     });
 
@@ -465,6 +502,9 @@ test.describe("tasks, flag on", () => {
             `/api/proxy/api/tasks/${chat.taskID}/seen`,
         { timeout: KEEPER_TIMEOUT },
       );
+      // Handled now, so a reload or a card check that fails first is the
+      // step's one error, not followed by this wait's own later.
+      void seen.catch(() => undefined);
       await page.reload();
       await expect(
         yourTasks(page).getByRole("button", { name: "Open report.md" }),
@@ -577,13 +617,11 @@ test.describe("tasks, flag on", () => {
       await expectChatSettled(page, sessionID);
       const journal = await readJournal(mid.nonce);
       expect(
-        journal.map((entry) => entry.kind),
-        "one turn, the compaction, then the next turn",
-      ).toEqual(expect.arrayContaining(["turn", "compaction", "turn"]));
-      expect(
-        journal.filter((entry) => entry.kind === "compaction"),
-        "the agent compacted once",
-      ).toHaveLength(1);
+        journal
+          .filter((entry) => ["turn", "compaction"].includes(entry.kind))
+          .map((entry) => entry.kind),
+        "one turn, the compaction, then the next turn, in that order",
+      ).toEqual(["turn", "compaction", "turn"]);
       await expect(
         page.getByText("Summarized our earlier messages so I can keep going"),
         "the chat shows the compaction",
@@ -601,6 +639,13 @@ test.describe("tasks, flag on", () => {
         "done",
         "doing",
       ]);
+      await expect
+        .poll(() => doneSteps(taskCard(page, taskID)), {
+          message:
+            "the card should show two of three done after the compaction",
+          timeout: KEEPER_TIMEOUT,
+        })
+        .toEqual([2, 3]);
     });
 
     await test.step("J8.5 told to carry on, the expert picks up at the step in progress and finishes", async () => {
@@ -625,6 +670,15 @@ test.describe("tasks, flag on", () => {
         .filter((event) => event.kind === "step_changed")
         .map((event) => Number(event.data.done));
       expect(doneCounts, "the steps only moved forward").toEqual([2, 3]);
+      const card = taskCard(page, taskID);
+      await expect(card, "the card should say Done").toHaveAttribute(
+        "data-status",
+        "done",
+        { timeout: KEEPER_TIMEOUT },
+      );
+      expect(await doneSteps(card), "the card shows every step done").toEqual([
+        3, 3,
+      ]);
     });
 
     await test.step("J8.6 each model turn ran once, the compaction once, and all were charged as billed", async () => {
@@ -714,13 +768,30 @@ test.describe("tasks, flag on", () => {
       );
     });
 
-    await test.step("J9.5 the expert's chat shows the task's card, and Home the expert's finished task", async () => {
-      await openChat(page, task.session_id);
-      await expect(taskCard(page, task.id)).toHaveAttribute(
-        "data-status",
-        "done",
-        { timeout: KEEPER_TIMEOUT },
+    await test.step("J9.5 the pointer card's link opens the expert's chat at the task's card", async () => {
+      await pointerCards(page)
+        .getByRole("link", { name: `Open ${expert.name}'s chat`, exact: true })
+        .click();
+      await page.waitForURL(
+        (url) =>
+          url.pathname === "/copilot" &&
+          url.searchParams.get("sessionId") === task.session_id,
       );
+      expect(new URL(page.url()).hash, "the link points at the card").toBe(
+        `#task-${task.id}`,
+      );
+      const card = taskCard(page, task.id);
+      await expect(card).toHaveAttribute("data-status", "done", {
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(card, "the chat opens at the card").toBeInViewport();
+      await expect(
+        pointerCards(page),
+        "the expert's chat shows the task, not a pointer",
+      ).toHaveCount(0);
+    });
+
+    await test.step("J9.6 Home lists the expert's finished task and shows the expert", async () => {
       const feed = await homeFeed(page);
       expect(
         feed.finished
@@ -735,7 +806,7 @@ test.describe("tasks, flag on", () => {
       ).toBeVisible();
     });
 
-    await test.step("J9.6 each model turn ran once and was charged as billed", async () => {
+    await test.step("J9.7 each model turn ran once and was charged as billed", async () => {
       await expectChatSettled(page, task.session_id);
       expectEachTurnOnce(await readJournal(otto.nonce), handoffOtto);
       expectEachTurnOnce(await readJournal(child.nonce), handoffExpert);
@@ -751,6 +822,7 @@ test.describe("tasks, flag on", () => {
 
   test("J11. Otto emails about a finished task once, and the email's link opens its card", async ({
     page,
+    heldReplies,
   }) => {
     test.setTimeout(JOURNEY_TIMEOUT);
     await requireCapturedEmail();
@@ -767,13 +839,14 @@ test.describe("tasks, flag on", () => {
     const held = scriptedRun("task-todo-held");
 
     await test.step("J11.3 the expert finishes while the person is elsewhere in the app", async () => {
+      heldReplies.hold(held.nonce);
       await sendMessage(page, `Go on and finish it. ${held.marker}`);
       await expect(page.getByText(/^Nearly there/)).toBeVisible({
         timeout: MODEL_TURN_TIMEOUT,
       });
       // Away from the chat and Home, so nothing marks the result seen.
       await page.goto("/library");
-      await releaseHeldReply(held.nonce);
+      await heldReplies.release(held.nonce);
       await expectChatSettled(page, chat.sessionID);
       await waitForTask(
         page,
@@ -1121,16 +1194,20 @@ test.describe("tasks with approvals, flag on", () => {
       await expect(button, "the button counts what is ticked").toHaveText(
         / 8 of 10$/,
       );
-      const [request] = await Promise.all([
-        page.waitForRequest(isReviewAction),
+      const [response] = await Promise.all([
+        page.waitForResponse((r) => isReviewAction(r.request())),
         button.click(),
       ]);
-      const body = reviewActionBody(request);
+      expect(response.status(), "the answers should land").toBe(200);
+      const body = reviewActionBody(response.request());
       expect(body.surface).toBe("home");
       expect(
         body.reviews.map((review) => review.approved).sort(),
         "one request: eight approved and two declined",
       ).toEqual([...Array(2).fill(false), ...Array(8).fill(true)]);
+      // Off Home until J5.5: Home refetches its feed every minute, and a
+      // result card it shows reads as seen, which takes it off Home.
+      await page.goto("/library");
     });
 
     await test.step("J5.4 eight folders are made, the two left out are not, and the task is done", async () => {
@@ -1160,6 +1237,31 @@ test.describe("tasks with approvals, flag on", () => {
       expect(
         links.filter((link) => link.state === "approved"),
         "the other eight approved",
+      ).toHaveLength(8);
+      // What the expert was told: a declined result for each of the two
+      // left out, and only for them. The scripted model checks the wake turn
+      // carried the decline (task-approvals-ten.json).
+      const leftOutCalls = links
+        .filter((link) =>
+          leftOut.some((name) => link.headline.endsWith(`“${name}”`)),
+        )
+        .map((link) => link.tool_call_id)
+        .sort();
+      expect(
+        new Set(leftOutCalls.filter(Boolean)).size,
+        "the two left out are two calls, each with its id",
+      ).toBe(2);
+      const told = await heldResults(chat.sessionID);
+      expect(
+        told
+          .filter((row) => row.outcome === "rejected")
+          .map((row) => row.tool_call_id)
+          .sort(),
+        "the expert is told the two left out were declined, and nothing else",
+      ).toEqual(leftOutCalls);
+      expect(
+        told.filter((row) => row.outcome === "approved"),
+        "and told the eight ran",
       ).toHaveLength(8);
     });
 
