@@ -1907,6 +1907,13 @@ def test_what_macos_knows_the_app_by_is_written_down_once(
     assert written == ["autogpt_local_executor/packaged.py"]
     assert build._of_the_package("MAC_BUNDLE_ID") == packaged.MAC_BUNDLE_ID
     assert check.MAC_BUNDLE_ID == macos.LOGIN_LABEL == packaged.MAC_BUNDLE_ID
+    # The name of the app's program is the package's the same way: it is a
+    # word the files hold for other things too, so it is held by where the
+    # build takes it from.
+    source = (ROOT / "scripts" / "build_standalone.py").read_text(encoding="utf-8")
+    for name in ("MAC_APP_PROGRAM", "MAC_BUNDLE_ID"):
+        assert f'{name} = _of_the_package("{name}")' in source
+    assert build.MAC_APP_PROGRAM == packaged.MAC_APP_PROGRAM
     # The description takes it from the build, and makes no app without it.
     assert f'MAC_BUNDLE_ID = os.environ.get("{build.MAC_APP_BUNDLE_ID}")' in SPEC
     assert "bundle_identifier=MAC_BUNDLE_ID," in SPEC
