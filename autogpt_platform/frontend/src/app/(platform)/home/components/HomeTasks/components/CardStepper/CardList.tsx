@@ -71,6 +71,8 @@ export function CardList({
           >
             {getListTitle(open)}
           </Text>
+          {/* Each row is as wide as the list, which scrolls and so clips
+              anything drawn outside a row: the focus ring is drawn inside. */}
           <ul className="flex max-h-[min(24rem,calc(var(--radix-popover-content-available-height)-3rem))] flex-col overflow-y-auto">
             {open.map((card) => {
               const number = getStepNumber(open, card, doneCount);
@@ -81,7 +83,7 @@ export function CardList({
                     onClick={() => pick(card.id)}
                     aria-current={card.id === currentId ? "step" : undefined}
                     aria-label={getListName(number, total, card)}
-                    className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none aria-[current=step]:bg-surface-muted"
+                    className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset focus-visible:outline-none aria-[current=step]:bg-surface-muted"
                   >
                     <Text
                       as="span"
