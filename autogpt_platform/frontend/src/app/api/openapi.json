@@ -25203,6 +25203,13 @@
             ],
             "title": "Model",
             "description": "Model tier the continuation runs on, as for a message."
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["keep_going", "try_again"],
+            "title": "Reason",
+            "description": "keep_going picks a paused task up from its checkpoint; try_again picks a stuck task up from the step that did not work.",
+            "default": "keep_going"
           }
         },
         "type": "object",
@@ -29273,6 +29280,12 @@
             "items": { "$ref": "#/components/schemas/ExpertTaskFile" },
             "type": "array",
             "title": "Files"
+          },
+          "verb": {
+            "type": "string",
+            "title": "Verb",
+            "description": "The past form of what the answered actions did ('sent', 'created'); 'done' when they did different things or nothing names it. Empty on results kept before it was recorded, which read as sent.",
+            "default": ""
           },
           "sent": { "type": "integer", "title": "Sent", "default": 0 },
           "not_sent": { "type": "integer", "title": "Not Sent", "default": 0 },
@@ -37433,6 +37446,12 @@
               { "type": "null" }
             ]
           },
+          "plain_result": {
+            "type": "boolean",
+            "title": "Plain Result",
+            "description": "The result line is the plain one ('Finished' and the files), which says nothing the file rows and counts do not.",
+            "default": false
+          },
           "next_step": {
             "anyOf": [
               { "$ref": "#/components/schemas/ExpertTaskNextStep" },
@@ -41510,6 +41529,12 @@
               { "type": "null" }
             ]
           },
+          "plain_result": {
+            "type": "boolean",
+            "title": "Plain Result",
+            "description": "The result line is the plain one ('Finished' and the files), which says nothing the file rows and counts do not.",
+            "default": false
+          },
           "next_step": {
             "anyOf": [
               { "$ref": "#/components/schemas/ExpertTaskNextStep" },
@@ -41652,6 +41677,11 @@
           "id": { "type": "string", "title": "Id" },
           "name": { "type": "string", "title": "Name" },
           "role": { "type": "string", "title": "Role" },
+          "job_title": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Job Title",
+            "description": "The title the rest of the product shows for this Expert."
+          },
           "avatar_url": {
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Avatar Url"
@@ -41747,6 +41777,12 @@
               { "$ref": "#/components/schemas/ExpertTaskResult" },
               { "type": "null" }
             ]
+          },
+          "plain_result": {
+            "type": "boolean",
+            "title": "Plain Result",
+            "description": "The result line is the plain one ('Finished' and the files), which says nothing the file rows and counts do not.",
+            "default": false
           },
           "next_step": {
             "anyOf": [
@@ -41909,6 +41945,12 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Line",
             "description": "What a working member is doing: the standing line of their most recently updated working task; null when none."
+          },
+          "working_tasks": {
+            "items": { "$ref": "#/components/schemas/TeamWorkingTask" },
+            "type": "array",
+            "title": "Working Tasks",
+            "description": "The tasks they work on now, most recently updated first."
           }
         },
         "type": "object",
@@ -41950,6 +41992,22 @@
           "created_at"
         ],
         "title": "TeamResponse"
+      },
+      "TeamWorkingTask": {
+        "properties": {
+          "id": { "type": "string", "title": "Id" },
+          "title": { "type": "string", "title": "Title" },
+          "session_id": { "type": "string", "title": "Session Id" },
+          "line": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "title": "Line",
+            "description": "What it is doing now; null when nothing says."
+          }
+        },
+        "type": "object",
+        "required": ["id", "title", "session_id"],
+        "title": "TeamWorkingTask",
+        "description": "One task a member is working on now, for their sheet."
       },
       "TestDataScriptType": {
         "type": "string",

@@ -15,7 +15,11 @@ from backend.copilot import model as chat_model
 from backend.copilot.active_turns import ConcurrentTurnLimitError
 from backend.copilot.at_reset import cancel_resume_at_reset_in_background
 from backend.copilot.constants import COPILOT_SYSTEM_PREFIX
-from backend.copilot.continuation import KEEP_GOING_NOTE
+from backend.copilot.continuation import (
+    KEEP_GOING_NOTE,
+    KICKOFF_NOTES,
+    TRY_AGAIN_NOTE,
+)
 from backend.copilot.executor import utils as executor_utils
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.rate_limit import RateLimitExceeded, RateLimitUnavailable
@@ -90,6 +94,16 @@ def chat(mocker: pytest_mock.MockerFixture):
         continuation_routes, "cancel_resume_at_reset_in_background"
     )
     return mocks
+
+
+def test_try_again_starts_a_turn_with_its_own_note(chat):
+    response = client.post(URL, json={"reason": "try_again"})
+
+    assert response.status_code == 202
+    message = chat.schedule.await_args.kwargs["message"]
+    assert message == TRY_AGAIN_NOTE
+    assert "checkpoint" not in message
+    assert TRY_AGAIN_NOTE in KICKOFF_NOTES
 
 
 def test_keep_going_starts_a_continuation_turn(chat):
