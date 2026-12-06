@@ -5,6 +5,8 @@ permissions:
   contents: read
   actions: read
 env:
+  CODEQL_BUNDLE_URL: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux64.tar.zst
+  CODEQL_BUNDLE_SHA256: ebdb5704296af9751b378a03b24fe1f7ede5727455905bb64a9a82939beb1b4b
   CACHE_KEY: ci-codeql-validation-v1-${{ github.sha }}
 jobs:
   seed:
@@ -76,11 +78,6 @@ jobs:
           filter: blob:none
       - name: Prepare static security positive controls
         run: python "$RUNNER_TEMP/codeql-harness/benchmark_codeql_action_cache.py" prepare --source "$GITHUB_WORKSPACE" --mode "$MODE"
-      - uses: github/codeql-action/setup-codeql@33d7b85da1a04171e211befe2c739303b9a4c066
-        id: reader
-        with:
-          languages: python
-          tools: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux64.tar.zst
       - name: Restore the real branch cache
         id: restore
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -88,10 +85,22 @@ jobs:
           path: ${{ runner.temp }}/codeql_databases
           key: ${{ env.CACHE_KEY }}
           fail-on-cache-miss: true
+      - name: Prepare the pinned cache reader
+        id: cache-reader
+        run: |
+          archive="$RUNNER_TEMP/codeql-bundle.tar.zst"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 180 \
+            "$CODEQL_BUNDLE_URL" --output "$archive"
+          printf '%s  %s\n' "$CODEQL_BUNDLE_SHA256" "$archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/codeql-reader"
+          tar -I zstd -xf "$archive" -C "$RUNNER_TEMP/codeql-reader"
+          echo "codeql-path=$RUNNER_TEMP/codeql-reader/codeql/codeql" >> "$GITHUB_OUTPUT"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+
       - name: Select production analysis mode
         id: cache-mode
         env:
-          CODEQL: ${{ steps.reader.outputs.codeql-path }}
+          CODEQL: ${{ steps.cache-reader.outputs.codeql-path }}
         run:
           python "$RUNNER_TEMP/codeql-harness/codeql_cache.py" select --database "$RUNNER_TEMP/codeql_databases" --key
           "$CACHE_KEY" --codeql "$CODEQL"
@@ -107,7 +116,7 @@ jobs:
           build-mode: none
           source-root: ${{ github.workspace }}
           db-location: ${{ runner.temp }}/codeql_databases
-          tools: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux64.tar.zst
+          tools: ${{ steps.cache-reader.outputs.archive }}
           config: "paths-ignore:\n  - classic/frontend/build/**\n  - autogpt_platform/catalog/provenance/originals/**\n"
         env:
           CODEQL_OVERLAY_DATABASE_MODE: ${{ steps.cache-mode.outputs.mode }}
