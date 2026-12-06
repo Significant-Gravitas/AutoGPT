@@ -661,8 +661,17 @@ settings, is for signing in again, which you are not doing here): where
 no sign-in is kept for those settings, it says that nothing was
 revoked, and nothing is left to revoke or to delete for them. Go on when
 each has given one of those two answers. A revoke that failed gives
-neither: it keeps its sign-in to be tried again, and the steps after this
-one take away the command that tries it.
+neither: it keeps its sign-in to be tried again, and the steps further
+down take away the command that tries it.
+
+Then stop it. `autogpt-shim uninstall` stops the autostart service and
+removes its entry, if you set one up. Stop a shim you started yourself as
+well. On Windows, if you used the tray program, turn **Start at login** off
+in its menu and choose **Quit**: the entry is the tray program's own, which
+`uninstall` leaves, and Windows won't remove a folder a program runs from.
+This comes before the next step because a shim that still runs goes on
+writing its audit log, and writes one more record as it stops
+(`SHIM_STOP`).
 
 Before anything is removed, decide about the audit log, the record of what
 was done on this computer through AutoGPT. The steps below delete it on
@@ -670,8 +679,9 @@ Windows, where it is inside the folder they remove. They also delete a log
 you put somewhere yourself with `audit_log_path` (in the config file, or as
 `AUTOGPT_SHIM_AUDIT_LOG_PATH`) if that file is inside a folder they remove:
 a log at a path of your own stays only where that path is outside those
-folders. To keep the whole record, export it now, while the shim and the
-log's key are both still here:
+folders. To keep the whole record, export it now. Nothing writes to it any
+more, and the shim and the log's key, which the export needs, are both
+still here:
 
 ```bash
 autogpt-shim audit export
@@ -681,16 +691,14 @@ It writes one archive, `audit-export-YYYYMMDD-HHMMSS.zip` in the folder you
 run it from (or the file `--output` names), which holds the log and every
 rotated file beside it, signed with the log's key
 ([AUDIT_LOG.md](docs/AUDIT_LOG.md#reading-and-exporting)). Run it with the
-settings the shim runs with, which go before the command
+settings the shim ran with, which go before the command
 (`autogpt-shim --config <file> audit export`), so that it reads the log
 those settings name. Keep the archive outside the folders removed below.
+Go on only once it has printed `Wrote` and the archive's name: the steps
+below take away the program that makes the export, and further down the
+key it is signed with.
 
-`autogpt-shim uninstall` stops the autostart service and removes its entry,
-if you set one up. Stop a shim you started yourself as well. On Windows, if
-you used the tray program, turn **Start at login** off in its menu and
-choose **Quit**: the entry is the tray program's own, which `uninstall`
-leaves, and Windows won't remove a folder a program runs from. Then remove
-the install. One the script made, on macOS and Linux:
+Then remove the install. One the script made, on macOS and Linux:
 
 ```bash
 rm -f ~/.local/bin/autogpt-shim

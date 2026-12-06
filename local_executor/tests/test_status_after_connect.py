@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from autogpt_local_executor import audit, cli, connect, install
+from autogpt_local_executor import audit, cli, connect, daemon, install
 from tests.connect_world import LABEL, UID, World
 
 
@@ -265,6 +265,35 @@ def test_the_removal_steps_say_how_to_keep_the_audit_log_before_anything_is_remo
     parsed = cli._build_parser().parse_args(["--config", "shim.toml", "audit", "export"])
     assert (parsed.command, parsed.audit_command) == ("audit", "export")
     assert "`autogpt-shim --config <file> audit export`" in removing
+
+
+def test_the_removal_steps_stop_autogpt_before_the_record_is_exported() -> None:
+    """A shim that still runs goes on writing its audit log, and writes a
+    last record as it stops (SHIM_STOP). Exported before that, the archive
+    lacked whatever was written after it, and the steps that follow delete
+    the only other copy. So everything that stops a shim comes first, and
+    the program and the key are kept until the export has succeeded."""
+    removing = _the_removal_steps()
+    export = removing.index("autogpt-shim audit export")
+
+    for stops in (
+        "`autogpt-shim uninstall` stops the autostart service",
+        "Stop a shim you started yourself as well",
+        "choose **Quit**",
+    ):
+        assert removing.index(stops) < export, stops
+    # Why: said where the stop is, by the record's own name.
+    assert "`SHIM_STOP`" in removing[:export]
+    assert "SHIM_STOP" in Path(daemon.__file__).read_text(encoding="utf-8")
+    # The export has succeeded when it says what it wrote, and nothing is
+    # removed before that: not the program, which makes the export, and not
+    # the key, which signs it.
+    first_removed = removing.index("rm -f ~/.local/bin/autogpt-shim")
+    kept_until = removing[export:first_removed]
+    assert "Go on only once it has printed `Wrote" in kept_until
+    assert "Wrote {output}" in Path(cli.__file__).read_text(encoding="utf-8")
+    assert removing.index("Then remove the install") > export
+    assert first_removed < removing.index("Then delete what the keychain holds under that name")
 
 
 def test_the_removal_steps_name_the_rotated_files_and_the_lock_as_the_program_names_them(

@@ -259,11 +259,21 @@ keychain said so and none was made.
 **Which sign-in.** A daemon's state is kept for the address it connects
 to, and one address can be signed in to through more than one set of
 pages (`--platform-oauth-url`). So the daemon also says which sign-in it
-uses (`signs_in_as`, `local_state.name_of_a_sign_in`). A connected
-computer's keychain is left unread only where that is the sign-in this
-run's entry would use; for another, or for a daemon of an earlier version
-that says none, the keychain is asked, since the entry uses this run's
-sign-in at the next login.
+uses (`signs_in_as`, `local_state.name_of_a_sign_in`). What `connect`
+does about a connected computer goes by that, and by who started the
+daemon:
+
+- It says the sign-in this run's entry would use: the keychain is left
+  unread.
+- It was started by hand and says another sign-in: that connection is not
+  this run's. `connect` reads no keychain, opens no browser, changes
+  nothing, says so and ends 1, as above.
+- It is the service's own and says another sign-in (the entry was written
+  for other sign-in pages): the keychain is asked, since the entry this
+  run writes uses this run's sign-in, and the service is started again
+  from it.
+- It says none, being of an earlier version, whoever started it: it is not
+  known to use another, and the keychain is asked.
 
 It loads the LaunchAgent in the login session (`gui/<uid>`) by name, and
 not with `launchctl load`, which over SSH loads it in the account's
