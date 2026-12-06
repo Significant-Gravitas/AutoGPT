@@ -136,8 +136,7 @@ async def test_each_signal_starts_one_task_from_the_message_that_asked(user_id, 
         "msg-0",
         0,
     )
-    expected_title = "Find flights" if name == "todo" else "Plan my week, please"
-    assert task.title == expected_title
+    assert task.title == "Plan my week, please"
     links = await expert_tasks.list_task_links(task.id, user_id)
     assert [(item.kind, item.ref_id) for item in links] == ([link] if link else [])
 
@@ -239,7 +238,7 @@ async def test_work_after_a_finished_task_starts_a_new_one(user_id):
     )
 
     assert second.id != first.id
-    assert (second.title, second.start_message_id) == ("B", "msg-3")
+    assert (second.title, second.start_message_id) == ("Two", "msg-3")
 
 
 async def test_a_handoff_starts_the_task_in_the_chat_that_now_owns_it(user_id):

@@ -1,8 +1,8 @@
 """The words on a task when no model writes them.
 
-A task needs a title the moment it starts: the first to-do item, else what
-the customer asked, trimmed. An open task keeps it; only a task closed on its
-first turn may be named by the small-model level. What a task waits on is
+A task needs a title the moment it starts: what the customer asked, else
+the first to-do item, trimmed. The small-model level may name it better on
+its first turn. What a task waits on is
 one line per kind of ask (the approvals counted, a question, a sign-in, a
 pause). The standing line is the step in progress (or what the task waits
 on), and the result line "Finished" and the files it saved. These read the
@@ -84,8 +84,9 @@ def count_in(line: str | None, write: Callable[[int], str]) -> int | None:
 
 
 def fallback_title(steps: Sequence[ExpertTaskStep], ask: str) -> str:
-    """The first step's name, else the ask, trimmed to a title."""
-    for source in [*(step.name for step in steps), ask]:
+    """What the person asked, else the first step's name, trimmed to a
+    title."""
+    for source in [ask, *(step.name for step in steps)]:
         title = trim_words(source, TITLE_MAX_CHARS)
         if title:
             return title

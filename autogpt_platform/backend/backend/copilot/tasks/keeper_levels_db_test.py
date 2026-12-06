@@ -230,7 +230,7 @@ async def _bump(chat_id: str, user_id: str, **changes: Any) -> None:
 @pytest.mark.parametrize(
     "other, kept",
     [
-        ({"seen_at": datetime.now(UTC)}, (S.DONE, "Find flights")),
+        ({"seen_at": datetime.now(UTC)}, (S.DONE, "Plan it")),
         ({"title": "My own name"}, (S.WORKING, "My own name")),
     ],
 )
@@ -281,7 +281,7 @@ async def test_an_open_task_s_record_never_carries_the_model_s_words_on_it(
     small_model.return_value = words_reply(title=claim, standing=claim, result=claim)
     await keep_tasks_after_turn(_turn(user_id, chat_id))
     [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
-    assert (task.title, task.standing) == ("Find flights", "Find flights")
+    assert (task.title, task.standing) == ("Plan it", "Find flights")
     moved = todo_call(
         4, "b", ("Find flights", "completed"), ("Book hotel", "in_progress")
     )
@@ -291,7 +291,7 @@ async def test_an_open_task_s_record_never_carries_the_model_s_words_on_it(
 
     [task] = await expert_tasks.list_chat_tasks(chat_id, user_id)
     events = await expert_tasks.list_task_events(task.id, user_id)
-    assert (task.title, task.standing) == ("Find flights", "Book hotel")
+    assert (task.title, task.standing) == ("Plan it", "Book hotel")
     assert task.standing == fallback_standing(task.steps, task.status, None)
     assert claim not in str([task.model_dump(), [e.data for e in events]])
     small_model.assert_not_called()
