@@ -1100,7 +1100,7 @@ class Systemd:
         time: none of them is skipped for what a file or an earlier run
         suggests was done, and each can be done again. Returns why it
         didn't, or None."""
-        for told in install.SYSTEMD_ACTIVATE_STEPS:
+        for told in install.systemd_activate_steps(self.unit):
             seconds, did_not = self._STEPS[told[0]]
             done = self._run(["systemctl", "--user", *told], seconds)
             if not done.succeeded:

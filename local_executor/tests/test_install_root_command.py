@@ -520,7 +520,10 @@ def test_an_installer_that_did_not_arrive_whole_is_not_run(tmp_path: Path, answe
     assert not computer.base.exists()
     assert not computer.link.exists()
     assert _starts(computer) == []
-    assert not [call for call in computer.curl_calls() if "github.com" in call[-1]]
+    # Nothing was asked of GitHub, where the releases are.
+    assert not [
+        call for call in computer.curl_calls() if call[-1].startswith("https://github.com/")
+    ]
 
 
 @posix

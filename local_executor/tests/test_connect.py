@@ -141,6 +141,28 @@ def _unit(world: World) -> str:
     return (world.home / ".config" / "systemd" / "user" / UNIT).read_text(encoding="utf-8")
 
 
+def test_systemd_is_told_each_step_for_the_unit_it_was_asked_about() -> None:
+    """The steps name the unit this manager is for. The one test of a real
+    systemd makes a unit of its own name, and telling systemd `install`'s
+    name there enables a unit that does not exist."""
+    told: list[str] = []
+
+    def run(argv: Sequence[str], timeout: float) -> install.CommandResult:
+        told.append(" ".join(argv))
+        return install.CommandResult(returncode=0)
+
+    computer = connect.Computer(platform="linux", run=run, say=lambda line: None, uid=UID)
+    service = connect.Systemd(computer, _an_entry(Path("another.service")))
+    service.unit = "another.service"
+
+    assert service.start(connect.Service(reachable=True)) is None
+    assert told == [
+        "systemctl --user daemon-reload",
+        "systemctl --user enable another.service",
+        "systemctl --user restart another.service",
+    ]
+
+
 def test_what_install_prints_for_systemd_is_what_connect_tells_it(linux: World) -> None:
     """One list of steps (install.SYSTEMD_ACTIVATE_STEPS). `install` prints
     it as one line for a person to run, and `connect` tells systemd each

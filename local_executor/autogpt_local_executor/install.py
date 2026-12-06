@@ -626,11 +626,12 @@ def target_path_for(platform_name: str, home: Path | None = None) -> Path:
 # entry, start the service at each login, and start it now in place of
 # whatever it runs. `install` prints them as one line for a person to run,
 # and `connect` runs them itself (connect.Systemd.start): the one list.
-SYSTEMD_ACTIVATE_STEPS: tuple[tuple[str, ...], ...] = (
-    ("daemon-reload",),
-    ("enable", SYSTEMD_UNIT_NAME),
-    ("restart", SYSTEMD_UNIT_NAME),
-)
+def systemd_activate_steps(unit: str) -> tuple[tuple[str, ...], ...]:
+    """The steps for the unit of that name."""
+    return (("daemon-reload",), ("enable", unit), ("restart", unit))
+
+
+SYSTEMD_ACTIVATE_STEPS = systemd_activate_steps(SYSTEMD_UNIT_NAME)
 SYSTEMD_ACTIVATE = " && ".join(
     shlex.join(["systemctl", "--user", *step]) for step in SYSTEMD_ACTIVATE_STEPS
 )
