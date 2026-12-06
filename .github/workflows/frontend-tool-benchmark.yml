@@ -29,7 +29,7 @@ jobs:
       WRITE_BUILD_CACHE: ${{ inputs.seed_cache }}
       BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.32.0@sha256:1f8167fcb0eca5b7126353d35299386945cbb8949cc516c592a49f80cfce4fa2
       E2E_LEG: ${{ matrix.suite }}${{ matrix.shard_index && format('-{0}', matrix.shard_index) || '' }}
-      CACHE_SCOPE: ci-secrt-3988-${{ github.sha }}
+      CACHE_SCOPE: ci-secrt-3988-df2f87d0d9ca794b01231d66da58cdc8f5b823d3
     steps:
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -483,6 +483,9 @@ jobs:
         run:
           python ../../.github/scripts/validate_playwright_json.py --synthesize-invalid --min-tests "$MIN_TESTS" ${{ matrix.known_failures &&
           '--allow-known-failures' || '' }} test-results/results.json
+      - name: Require the full seed-run test inventory
+        if: ${{ inputs.seed_cache }}
+        run: python3 ../../.github/scripts/verify_smoke_shards.py seed smoke-inventory.json test-results/results.json
       - name: Validate coverage report
         id: validate-e2e-coverage
         if: ${{ always() }}
