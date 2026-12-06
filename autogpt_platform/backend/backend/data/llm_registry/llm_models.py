@@ -100,6 +100,13 @@ class ModelMetadata(NamedTuple):
     price_tier: Literal[1, 2, 3]
 
 
+# Far more "/" than any spelling of a model has: an id has at most one, and a
+# provider prefix adds one ("openrouter/openai/gpt-oss-120b"). A value with
+# more names no model. ``LLMModel._missing_`` strips one prefix per recursion,
+# so the enum and llm_model_named both refuse such a value up front.
+_MAX_INPUT_SLASHES = 16
+
+
 class LLMModelMeta(EnumMeta):
     pass
 
@@ -120,7 +127,7 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
         2. Generic provider prefix strip — e.g.
            ``anthropic/claude-sonnet-4-6`` → ``claude-sonnet-4-6``.
         """
-        if not isinstance(value, str):
+        if not isinstance(value, str) or value.count("/") > _MAX_INPUT_SLASHES:
             return None
         alias = _OPENROUTER_ALIASES.get(value)
         if alias is not None:
@@ -292,6 +299,8 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     ZAI_GLM_5_TURBO = "z-ai/glm-5-turbo"
     ZAI_GLM_5V_TURBO = "z-ai/glm-5v-turbo"
     ZAI_GLM_5_3 = "z-ai/glm-5.3"
+    ZAI_GLM_5_4 = "z-ai/glm-5.4"
+    MINIMAX_M4 = "minimax/minimax-m4"
     # Sakana AI models
     SAKANA_FUGU_ULTRA_V2 = "sakana/fugu-ultra-v2"
     # Inception Labs models
@@ -351,6 +360,22 @@ class LLMModel(str, Enum, metaclass=LLMModelMeta):
     @property
     def max_output_tokens(self) -> int | None:
         return self.metadata.max_output_tokens
+
+    @property
+    def max_input_tokens(self) -> int | None:
+        """The largest prompt the blocks send, when it is below the window
+        (the provider's long-context price step); None means the window."""
+        return MAX_INPUT_TOKENS.get(self)
+
+    @property
+    def supports_image_input(self) -> bool:
+        """Whether the blocks may send this model images with a prompt."""
+        return self in IMAGE_INPUT_MODELS
+
+    @property
+    def supports_pdf_input(self) -> bool:
+        """Whether the blocks may send this model PDF files with a prompt."""
+        return self in PDF_INPUT_MODELS
 
 
 # OpenRouter exposes Anthropic models under canonical ``anthropic/<model>``
@@ -413,6 +438,24 @@ def _build_model_metadata() -> dict["LLMModel", ModelMetadata]:
 
 
 MODEL_METADATA = _build_model_metadata()
+
+# Kept beside MODEL_METADATA rather than in it: that projection is pinned to
+# the pre-catalog snapshot and shared with the router's view.
+MAX_INPUT_TOKENS: dict[LLMModel, int] = {
+    LLMModel(m.slug): m.max_input_tokens
+    for m in get_catalog().models
+    if m.max_input_tokens is not None and m.slug in LLMModel._value2member_map_
+}
+IMAGE_INPUT_MODELS: frozenset[LLMModel] = frozenset(
+    LLMModel(m.slug)
+    for m in get_catalog().models
+    if m.supports_image_input and m.slug in LLMModel._value2member_map_
+)
+PDF_INPUT_MODELS: frozenset[LLMModel] = frozenset(
+    LLMModel(m.slug)
+    for m in get_catalog().models
+    if m.supports_pdf_input and m.slug in LLMModel._value2member_map_
+)
 
 
 def _picker_hidden_slugs(payload: "CatalogPayload") -> frozenset[str]:
@@ -488,22 +531,29 @@ def _today() -> date:
     return datetime.now(timezone.utc).date()
 
 
-# Far longer than any model id with its provider prefixes. The enum strips a
-# prefix per recursion through ``_missing_``, so a long value costs time and
-# memory that grow with its length before it is refused.
-_MAX_MODEL_VALUE_LENGTH = 256
+# The most "/" in any model id or OpenRouter alias. ``_missing_`` strips one
+# provider prefix per recursion and stops at the first part it knows, and no
+# part with more "/" than this can be one.
+_MAX_KNOWN_NAME_SLASHES = max(
+    name.count("/")
+    for name in (*(model.value for model in LLMModel), *_OPENROUTER_ALIASES)
+)
 
 
 def llm_model_named(value: object) -> "LLMModel | None":
     """The ``LLMModel`` *value* names, in any spelling the enum takes
     (``openai/gpt-5-2025-08-07`` too); None when it names none."""
-    if not isinstance(value, str) or len(value) > _MAX_MODEL_VALUE_LENGTH:
+    if not isinstance(value, str) or value.count("/") > _MAX_INPUT_SLASHES:
         return None
+    # The enum resolves *value* as it resolves its end with _MAX_KNOWN_NAME_SLASHES
+    # "/", since every longer part names nothing. Handing it only that end
+    # keeps a chain of prefixes from costing one recursion each.
+    _, *end = value.rsplit("/", _MAX_KNOWN_NAME_SLASHES + 1)
+    if len(end) > _MAX_KNOWN_NAME_SLASHES:
+        value = "/".join(end)
     try:
         return LLMModel(value)
-    except (ValueError, RecursionError):
-        # Hundreds of provider prefixes recurse through ``_missing_``. Such a
-        # value is unknown, and the block's input check refuses it as before.
+    except ValueError:
         return None
 
 
@@ -625,8 +675,10 @@ LEGACY_MODEL_MAPPINGS: dict[str, LLMModel] = {
     "gpt-5-chat-latest": LLMModel.GPT6_1_SOL,
     "gpt-5.1-codex": LLMModel.GPT6_1_SOL,
     "gpt-5.3-chat-latest": LLMModel.GPT6_1_SOL,
-    "google/gemini-2.5-pro-preview-03-25": LLMModel.GEMINI_2_5_PRO,
-    "google/gemini-2.5-flash-lite-preview-06-17": LLMModel.GEMINI_2_5_FLASH,
+    # Gemini 2.5 Flash and Pro shut down on OpenRouter 2026-12-01, so these go
+    # to their catalog fallbacks.
+    "google/gemini-2.5-pro-preview-03-25": LLMModel.GEMINI_3_8_FLASH,
+    "google/gemini-2.5-flash-lite-preview-06-17": LLMModel.GEMINI_3_5_FLASH_LITE,
     "cohere/command-r-08-2024": LLMModel.COHERE_COMMAND_A_03_2025,
     "cohere/command-r-plus-08-2024": LLMModel.COHERE_COMMAND_A_03_2025,
     # nemo's prior target Small 3.2 is also retired; route to its successor.

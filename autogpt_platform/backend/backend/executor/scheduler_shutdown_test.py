@@ -177,6 +177,24 @@ def test_only_a_start_that_goes_ahead_clears_a_stop():
         scheduler.shutdown()
 
 
+def test_the_private_apscheduler_calls_of_the_notice_writes_still_work():
+    """The skipped-runs notice's writes change a job's kwargs with
+    ``Job._modify`` and find its jobstore with ``_lookup_jobstore``, both
+    private to APScheduler 3.11, as ``_jobstores_lock`` is. An upgrade that
+    renames or changes either fails here, not on a schedule's next skip."""
+    scheduler = BackgroundScheduler(timezone=timezone.utc)
+    scheduler.add_job(
+        _record_run, "interval", hours=1, kwargs={"name": "never"}, id="job"
+    )
+    scheduler.start(paused=True)
+    try:
+        [job] = scheduler._lookup_jobstore("default").get_all_jobs()
+        job._modify(kwargs={"name": "changed"})
+        assert job.kwargs == {"name": "changed"}
+    finally:
+        scheduler.shutdown(wait=False)
+
+
 def test_a_stop_waits_out_a_reconcile_that_calls_back_into_the_scheduler(tmp_path):
     """#16951. Stock shutdown waits for running jobs holding the jobstore
     lock. The schedule index reconcile, a pool job, calls ``get_jobs`` and

@@ -6,10 +6,22 @@ set -euo pipefail
 
 # A dropped connection, not an outage: three tries span 45 s.
 readonly max_attempts=3
+# An install takes about 10 s. One that stalls (npm waiting on a dead
+# connection) is stopped and retried instead of holding the job until its
+# time limit.
+readonly attempt_timeout="${PRISMA_CLI_ATTEMPT_TIMEOUT:-120}"
+
+run_attempt() {
+  if command -v timeout >/dev/null; then
+    timeout --kill-after=10 "$attempt_timeout" poetry run prisma --version
+  else
+    poetry run prisma --version
+  fi
+}
 
 for ((attempt = 1; attempt <= max_attempts; attempt++)); do
   echo "Preparing the Prisma CLI (attempt ${attempt}/${max_attempts})"
-  if poetry run prisma --version; then
+  if run_attempt; then
     exit 0
   fi
 

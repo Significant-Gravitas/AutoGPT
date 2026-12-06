@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { router, useNavigation } from "expo-router";
 import { useRef, useState } from "react";
-import { BackHandler, type NativeEventSubscription } from "react-native";
+import { BackHandler, type NativeEventSubscription, Share } from "react-native";
 
 import {
   expertKeys,
@@ -9,15 +9,24 @@ import {
   listTemplates,
   templateKeys,
 } from "@/lib/api/experts";
+import { track } from "@/lib/analytics/client";
+import { EVENTS } from "@/lib/analytics/rules";
+import { integrationKeys, listSystemProviders } from "@/lib/api/integrations";
+import { FRONTEND_URL } from "@/lib/env";
 import { isSessionGone, signOut } from "@/lib/session";
 import { useMountEffect } from "@/lib/useMountEffect";
 
 import { firstChatAfterHire, latestOrNewSession } from "./openExpertChat";
+import { accessProviders } from "./profileHelpers";
 import { useHireExpert } from "./useHireExpert";
 
 export function useTemplatePage(templateID: string) {
   const templates = useQuery({ queryKey: templateKeys.list, queryFn: listTemplates });
   const experts = useQuery({ queryKey: expertKeys.list, queryFn: listExperts });
+  const systemProviders = useQuery({
+    queryKey: integrationKeys.systemProviders,
+    queryFn: listSystemProviders,
+  });
   const [error, setError] = useState<string | null>(null);
   const [isOpeningChat, setIsOpeningChat] = useState(false);
   // State lands a render late; the ref stops a second tap in the same frame.
@@ -27,6 +36,7 @@ export function useTemplatePage(templateID: string) {
   const isMounted = useRef(true);
   const navigation = useNavigation();
   const { hire, isHiring, justHired, newerHires } = useHireExpert({
+    surface: "expert_page",
     onHired: () => setError(null),
     onError: (message) => setError(message),
   });
@@ -41,7 +51,7 @@ export function useTemplatePage(templateID: string) {
 
   // While this page is in front, Android's back button returns to the list
   // (the drawer's own back goes to its first screen). Leaving drops any error,
-  // so a return visit starts clean.
+  // so a return visit starts clean. Each visit counts as the profile opened.
   useMountEffect(() => {
     let backPress: NativeEventSubscription | null = null;
     function handleBackPress() {
@@ -49,6 +59,8 @@ export function useTemplatePage(templateID: string) {
       return true;
     }
     function handleFocus() {
+      // The first focus can come twice, from the check below and the event.
+      if (!backPress) track(EVENTS.expertProfileOpened, { template_id: templateID });
       backPress?.remove();
       backPress = BackHandler.addEventListener("hardwareBackPress", handleBackPress);
     }
@@ -97,8 +109,15 @@ export function useTemplatePage(templateID: string) {
     router.navigate("/marketplace");
   }
 
+  function share() {
+    void Share.share({
+      message: `${FRONTEND_URL}/marketplace/experts/${encodeURIComponent(templateID)}`,
+    });
+  }
+
   return {
     template,
+    services: accessProviders(template?.workflows, systemProviders.data),
     isLoading: templates.isPending,
     // Only when nothing is cached: a failed refetch keeps the list it had.
     isLoadError: templates.isError && !templates.data,
@@ -113,5 +132,6 @@ export function useTemplatePage(templateID: string) {
     hire: handleHire,
     openChat,
     back,
+    share,
   };
 }
