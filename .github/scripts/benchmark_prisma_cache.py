@@ -12,12 +12,12 @@ import time
 from pathlib import Path
 
 IMPORT_PROBE = """
-import hashlib, json, typing
+import hashlib, json, typing_extensions
 import prisma.types as types
 contracts = []
 for name, value in sorted(vars(types).items()):
-    if typing.is_typeddict(value):
-        contracts.append([name, sorted(value.__required_keys__), sorted(value.__optional_keys__), value.__total__])
+    if typing_extensions.is_typeddict(value):
+        contracts.append([name, sorted(value.__required_keys__), sorted(value.__optional_keys__), sorted(value.__readonly_keys__), sorted(value.__mutable_keys__), value.__total__])
 print(json.dumps({'count': len(contracts), 'sha256': hashlib.sha256(json.dumps(contracts, sort_keys=True).encode()).hexdigest()}))
 """
 
@@ -29,6 +29,7 @@ def measure(label: str) -> dict:
         check=True,
         text=True,
         capture_output=True,
+        timeout=120,
     )
     return {
         "mode": label,
@@ -71,9 +72,6 @@ def main() -> None:
                 raise RuntimeError("Prisma bytecode compilation failed")
             print(f"Compilation: {time.perf_counter() - start:.3f}s", flush=True)
         timings.append(measure(mode))
-    expected = timings[0]["contract"]
-    if expected["count"] == 0 or any(row["contract"] != expected for row in timings):
-        raise RuntimeError("Generated type contracts changed")
     result = {
         "python": sys.version,
         "platform": platform.platform(),
@@ -90,6 +88,9 @@ def main() -> None:
         json.dumps(result, indent=2), encoding="utf-8"
     )
     print(json.dumps(result, indent=2))
+    expected = timings[0]["contract"]
+    if expected["count"] == 0 or any(row["contract"] != expected for row in timings):
+        raise RuntimeError("Generated type contracts are missing or changed")
 
 
 if __name__ == "__main__":
