@@ -87,7 +87,8 @@ def fallback_title(steps: Sequence[ExpertTaskStep], ask: str) -> str:
     """What the person asked, else the first step's name, trimmed to a
     title."""
     for source in [ask, *(step.name for step in steps)]:
-        title = trim_words(source, TITLE_MAX_CHARS)
+        # A title has no full stop of its own, as level 3 writes them.
+        title = trim_words(source, TITLE_MAX_CHARS).rstrip(".").rstrip()
         if title:
             return title
     return UNTITLED
