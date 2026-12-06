@@ -54,11 +54,11 @@ macOS or Linux:
 curl -fsSL <your AutoGPT address>/install.sh | sh
 ```
 
-That installs AutoGPT on the computer and connects it: it signs the
-computer in, sets AutoGPT to start at login, starts it, and says when the
-computer is connected
+That installs AutoGPT on the computer and connects it to the AutoGPT at
+that address: it signs the computer in, sets AutoGPT to start at login,
+starts it, and says when the computer is connected
 ([One command that also connects the computer](#one-command-that-also-connects-the-computer)).
-To install and do no more, hand the script the word `install-only`:
+To install and do no more, hand the command the word `install-only`:
 
 ```bash
 curl -fsSL <your AutoGPT address>/install.sh | sh -s -- install-only
@@ -71,9 +71,11 @@ irm -MaximumRedirection 0 '<your AutoGPT address>/local-pc/install.ps1' | iex
 ```
 
 The address is the one you open AutoGPT at: `https://platform.agpt.co`
-for the hosted AutoGPT. A deployment serves the script for macOS and Linux
-at `/install.sh` and at `/local-pc/install.sh`, which is where it was
-before: the same file at both. `-MaximumRedirection 0` keeps `irm` from
+for the hosted AutoGPT. What a deployment answers at `/install.sh` it
+writes itself, with its own two addresses in it; the installer is the file
+at `/local-pc/install.sh`, which that command fetches
+([below](#one-command-that-also-connects-the-computer)).
+`-MaximumRedirection 0` keeps `irm` from
 following any redirect, which Windows PowerShell would follow to plain
 HTTP. For a deployment you open at this computer's own address over HTTP
 (`http://localhost:3000`, say), curl is told to follow none either, as on
@@ -139,24 +141,49 @@ another install, such as one made with pipx.
 ### One command that also connects the computer
 
 On macOS and Linux the command goes on from the install and connects the
-computer, to the hosted AutoGPT unless it is told another:
+computer to the AutoGPT that served it:
 
 ```bash
 curl -fsSL <your AutoGPT address>/install.sh | sh
 ```
 
-For an AutoGPT that is not the hosted one, its two addresses follow, the
-same two the setup card's command gives (see [Which platform](#which-platform)).
-The script hands each to the shim as one argument, as it came, and it is
-the shim that says whether it can use it:
+Which AutoGPT a computer is connected to is said by whoever serves the
+command or runs it, and is never chosen by a script. So the command is in
+two parts:
+
+- **`/install.sh`, at a deployment's root**, is written by that deployment
+  from its own settings: the address its sign-in is set up for, and its
+  backend's, the same two the setup card works out (see
+  [Which platform](#which-platform)). Nothing of the request that fetches
+  it is in it, so no `Host` header and no proxy's cache makes it name
+  another AutoGPT, and it is never stored (`Cache-Control: no-store`). It
+  downloads the deployment's installer to a file, runs it only once all of
+  it is there, and hands it the two addresses. Over HTTPS that download is
+  held to HTTPS, redirects included. The command itself is `curl -fsSL`,
+  which follows a redirect: it relies on the deployment answering
+  `/install.sh` itself, as this route does, and not with a redirect to
+  plain HTTP. A deployment over plain HTTP that is not this computer
+  answers with a command that says so and ends with status 1, as the setup
+  card gives it none.
+- **`/local-pc/install.sh`, the installer**, is a file. It connects a
+  computer to the AutoGPT whose addresses it is handed, and to none
+  without them: fetched by itself with nothing after it, it installs and
+  does no more, and ends by sending you back to AutoGPT. It hands each
+  address to the shim as one argument, as it came, and it is the shim that
+  says whether it can use it.
+
+To name the two addresses yourself, put them after the command. They are
+handed on in place of the deployment's own:
 
 ```bash
 curl -fsSL <your AutoGPT address>/install.sh | sh -s -- --platform-url <its backend> --platform-oauth-url <your AutoGPT address>/auth
 ```
 
-The word `connect` may come first after `sh -s --`, as the card's command
-had it before: it says what the command does anyway. `install-only` in
-its place installs and does no more, and takes no address.
+The word `connect` may come before the addresses, as a card's command had
+it once: it says what they do anyway. Handed to the installer with no
+address it is refused, since it names no AutoGPT. `install-only` installs
+and does no more, and takes no address; the command then ends by saying
+how to connect.
 
 Once the install is in place the script runs `autogpt-shim connect`, which
 is a command of its own and can be run again by itself. It does three
@@ -343,11 +370,11 @@ or anything after a `?` or a `#`. The shim refuses each of those as well.
 ```text
 AutoGPT is installed on this computer, but it is not signed in and not started: the version that was installed (autogpt-shim 0.0.1.dev0 (autogpt-platform-beta-v0.12.2)) is from before this one command could do that. Until a newer version is released, these commands do it.
 Sign this computer in:
-  autogpt-shim auth
+  autogpt-shim --platform-url=https://backend.agpt.co --platform-oauth-url=https://platform.agpt.co/auth auth
 Start AutoGPT, which stays connected for as long as this runs:
-  autogpt-shim start
+  autogpt-shim --platform-url=https://backend.agpt.co --platform-oauth-url=https://platform.agpt.co/auth start
 Or have it start at each login instead, with this and then the command it prints:
-  autogpt-shim install
+  autogpt-shim --platform-url=https://backend.agpt.co --platform-oauth-url=https://platform.agpt.co/auth install
 ```
 
 **If it doesn't connect.** Four things met on real computers:
@@ -611,7 +638,7 @@ curl -fsSL --max-redirs 0 http://localhost:3000/install.sh | AUTOGPT_SHIM_INSTAL
 ```
 
 Without `install-only` the command goes on to connect the computer with
-that build, to the hosted AutoGPT or to the one whose addresses follow.
+that build, to the AutoGPT at that address.
 
 ```powershell
 $env:AUTOGPT_SHIM_INSTALL_ARCHIVE = "$PWD\dist\autogpt-shim-windows-x86_64.zip"; irm -MaximumRedirection 0 'http://localhost:3000/local-pc/install.ps1' | iex

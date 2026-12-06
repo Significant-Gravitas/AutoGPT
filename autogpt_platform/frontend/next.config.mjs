@@ -54,17 +54,6 @@ const nextConfig = {
   skipTrailingSlashRedirect: true,
   async rewrites() {
     return [
-      // The one command that sets up a Mac or a Linux computer is
-      // `curl -fsSL <this site>/install.sh | sh`. The script is the file at
-      // /local-pc/install.sh, which the command's earlier form names and
-      // which stays: a rewrite, so that both addresses give the same bytes,
-      // and not a redirect, which the command over plain HTTP follows none
-      // of. It is no protected page, so no sign-in is asked for
-      // (src/lib/auth/helpers.ts).
-      {
-        source: "/install.sh",
-        destination: "/local-pc/install.sh",
-      },
       {
         source: "/api/store/submissions/media/:path*",
         destination: "/api/proxy/api/store/submissions/media/:path*",

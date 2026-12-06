@@ -1,0 +1,81 @@
+#!/bin/sh
+# AutoGPT's one command for a Mac or a Linux computer, as the AutoGPT at
+# https://autogpt.example.com serves it:
+#
+#     curl -fsSL https://autogpt.example.com/install.sh | sh
+#
+# It installs AutoGPT on this computer and connects the computer to that
+# AutoGPT, the one this text came from. The install is that AutoGPT's
+# installer (/local-pc/install.sh there), which connects a computer to no
+# AutoGPT it was not handed the addresses of: this fetches it, and hands it
+# the two below.
+#
+# What follows "sh -s --" is handed on to the installer. With "install-only"
+# it installs and connects nothing. With an address of your own
+# (--platform-url, --platform-oauth-url) it is handed yours, and neither of
+# these.
+#
+# A deployment writes this text from its own settings
+# (autogpt_platform/frontend/src/app/install.sh/). Nothing of the request
+# that fetched it is in it.
+
+# One block: a shell reads all of it before it runs any of it, so a download
+# that was cut short runs nothing.
+{
+    set -eu
+
+    installer='https://autogpt.example.com/local-pc/install.sh'
+    platform_url='https://api.autogpt.example.com'
+    oauth_url='https://autogpt.example.com/auth'
+    # The installer's last line, as it is written there.
+    # shellcheck disable=SC2016
+    ends_with='main "$@"'
+
+    fail() {
+        printf '\nAutoGPT install failed: %s\n' "$*" >&2
+        exit 1
+    }
+
+    # What the person said themselves stands: an install and no more, or the
+    # address of an AutoGPT. Where they said neither, the installer is handed
+    # this AutoGPT's two.
+    install_only=no
+    their_own=no
+    for word in "$@"; do
+        case "$word" in
+            install-only) install_only=yes ;;
+            --platform-url | --platform-url=* | --platform-oauth-url | --platform-oauth-url=*) their_own=yes ;;
+        esac
+    done
+    if [ "$install_only" = no ] && [ "$their_own" = no ]; then
+        set -- "$@" --platform-url "$platform_url" --platform-oauth-url "$oauth_url"
+    fi
+
+    folder=${TMPDIR:-/tmp}
+    work=$(mktemp -d "$folder/autogpt-install.XXXXXX") ||
+        fail "could not create a working folder in $folder. Check its permissions and that the disk is not full, then run the command again."
+    trap 'rm -rf "$work"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    # To a file, and run only once all of it is there.
+    fetched=$work/install.sh
+    if command -v curl >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$fetched" "$installer" || rm -f "$fetched"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$fetched" "$installer" || rm -f "$fetched"
+    else
+        fail "this computer has neither curl nor wget to download with. Install one of them and run the command again."
+    fi
+    if [ ! -s "$fetched" ] || [ "$(tail -n 1 "$fetched")" != "$ends_with" ]; then
+        fail "could not download $installer. Check that this computer can reach https://autogpt.example.com, then run the command again."
+    fi
+
+    status=0
+    sh "$fetched" "$@" </dev/null || status=$?
+    if [ "$status" = 0 ] && [ "$install_only" = yes ]; then
+        printf '%s\n' 'To connect this computer to AutoGPT, run the command again without "install-only".'
+    fi
+    exit "$status"
+}

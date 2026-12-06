@@ -209,9 +209,9 @@ the shim with the next release. Whatever the script asks of a build, it
 must be able to meet a build that doesn't have it.
 
 `connect` is the first such thing. On macOS and Linux the setup card's
-command goes on from the install to connect the computer (`... | sh`,
-with `--platform-url` and `--platform-oauth-url` after `sh -s --` for a
-deployment that is not the hosted one): the script hands on to
+command goes on from the install to connect the computer to the
+deployment that served it: the command at the deployment's root hands the
+installer the deployment's two addresses, and the installer hands on to
 `autogpt-shim connect`, which signs the computer in, sets it to start at
 login and starts it. A release from before that command (0.12.2 and
 earlier) has no `connect`.

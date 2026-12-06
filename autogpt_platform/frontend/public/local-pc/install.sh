@@ -1,15 +1,20 @@
 #!/bin/sh
-# Installs the AutoGPT Local PC executor (`autogpt-shim`) on macOS and Linux,
-# and connects the computer to AutoGPT:
+# Installs the AutoGPT Local PC executor (`autogpt-shim`) on macOS and Linux.
+# A deployment serves this file at /local-pc/install.sh, and people come to
+# it through the one command the deployment gives:
 #
 #     curl -fsSL <your AutoGPT address>/install.sh | sh
 #
-# The setup card shows it with the deployment's address. A deployment serves
-# this file at /install.sh and at /local-pc/install.sh, the same bytes. For
-# an address on this computer itself over plain HTTP, the card's command
-# follows no redirect:
+# The setup card shows it with the deployment's address. For an address on
+# this computer itself over plain HTTP, the card's command follows no
+# redirect:
 #
 #     curl -fsSL --max-redirs 0 <your AutoGPT address>/install.sh | sh
+#
+# What answers at /install.sh is not this file. The deployment writes it,
+# with its own two addresses in it
+# (autogpt_platform/frontend/src/app/install.sh/): it fetches this file,
+# holds it to its last line, and hands it those two.
 #
 # Nothing has to be installed first, not even a Python. The script downloads
 # the executor for this computer from the newest AutoGPT release: a folder
@@ -20,22 +25,23 @@
 # ~/.local/bin/autogpt-shim is a link to the one in use. Run the command
 # again to update.
 #
-# The command goes on from the install and connects the computer: the build
-# signs it in, sets AutoGPT to start at login and starts it (`autogpt-shim
-# connect`). That is for the hosted AutoGPT. For any other, the setup card
-# gives the command with that AutoGPT's two addresses:
+# This script never chooses which AutoGPT a computer is connected to. With
+# nothing after it, it installs and does no more, which is what a setup card
+# that gives this file's own address expects of it. Handed an AutoGPT's
+# addresses, it goes on from the install and connects the computer to that
+# AutoGPT: the build signs it in, sets AutoGPT to start at login and starts
+# it (`autogpt-shim connect`).
 #
-#     curl ... | sh -s -- --platform-url <backend> --platform-oauth-url <address>/auth
+#     ... | sh -s -- --platform-url <backend> --platform-oauth-url <address>/auth
 #
 # The addresses reach the build as arguments of its own, and it is the build
 # that says whether each is one it can use. A build from before `connect` is
 # installed all the same, and the script then prints the commands that build
-# has for the rest and ends with status 1.
+# has for the rest, with the addresses it was handed, and ends with status 1.
 #
-# The word `connect` may come first after `sh -s --`, as the card's command
-# had it once, and says what is done anyway. To install and do no more:
-#
-#     curl ... | sh -s -- install-only
+# The word `connect` may come before the addresses, and says what they do
+# anyway. With no address it is refused: it names no AutoGPT. `install-only`
+# says what nothing does anyway, and takes no address.
 #
 # AUTOGPT_SHIM_INSTALL_RELEASE installs the download of another release than
 # the newest: that release's tag, as in autogpt-platform-beta-v0.12.2.
@@ -115,7 +121,8 @@ take_address() {
             ;;
     esac
     # Anything after a question mark, up to a hash, and anything after a
-    # hash.
+    # hash. A "?" or a "#" with nothing after it holds nothing, and the
+    # build takes such an address: this turns away none the build takes.
     case "$2" in
         *\?[!#]* | *\#?*)
             fail "$1 was given an address with something after a \"?\" or a \"#\" in it, which AutoGPT does not take. Run the command again as AutoGPT shows it."
@@ -138,12 +145,17 @@ take_address() {
 }
 
 read_options() {
-    # What follows `sh -s --`. Nothing: install, and go on to connect the
-    # computer to the hosted AutoGPT. The two addresses: to the AutoGPT at
-    # them. `connect` says what is done anyway. `install-only`: install,
-    # and no more.
-    connect=yes
+    # What follows `sh -s --`. Nothing: install, and no more. An AutoGPT's
+    # addresses: install, and go on to connect the computer to the AutoGPT
+    # at them. `connect` before them says what they do anyway.
+    # `install-only` says what nothing does anyway.
+    #
+    # Which AutoGPT is never this script's to choose: with no address there
+    # is none it connects to, the hosted one included. The command at a
+    # deployment's root hands this script that deployment's addresses.
+    connect=no
     said_connect=no
+    install_only=no
     platform_url=''
     oauth_url=''
     while [ $# -gt 0 ]; do
@@ -152,7 +164,7 @@ read_options() {
                 said_connect=yes
                 ;;
             install-only)
-                connect=no
+                install_only=yes
                 ;;
             --platform-url | --platform-oauth-url)
                 if [ $# -lt 2 ]; then
@@ -170,11 +182,16 @@ read_options() {
         esac
         shift
     done
-    if [ "$connect" = no ] && [ "$said_connect" = yes ]; then
+    if [ "$install_only" = yes ] && [ "$said_connect" = yes ]; then
         fail "\"connect\" and \"install-only\" are both there, and only one can be meant: the first connects this computer after the install, and the second does not. Run the command again with one of them."
     fi
-    if [ "$connect" = no ] && [ -n "$platform_url$oauth_url" ]; then
+    if [ "$install_only" = yes ] && [ -n "$platform_url$oauth_url" ]; then
         fail "--platform-url and --platform-oauth-url say which AutoGPT to connect this computer to, and \"install-only\" leaves the connecting out. Run the command again without one or the other."
+    fi
+    if [ -n "$platform_url$oauth_url" ]; then
+        connect=yes
+    elif [ "$said_connect" = yes ]; then
+        fail "\"connect\" needs to be told which AutoGPT: --platform-url and --platform-oauth-url, each with an address. Run the command again as AutoGPT shows it."
     fi
 }
 
@@ -712,17 +729,25 @@ report() {
         fi
     elif [ "$(real_folder "$(dirname "$found")")" = "$(real_folder "$bin_dir")" ]; then
         say "autogpt-shim is on your PATH, so no new terminal is needed."
-    else
+    elif [ "$install_only" = yes ]; then
         say "Another autogpt-shim comes first on your PATH: $found. Remove that one, or the autogpt-shim command will run it and not this install."
+    else
+        say "Another autogpt-shim comes first on your PATH: $found. Remove that one, or the commands AutoGPT shows will run it and not this install."
     fi
-    say "To connect this computer to AutoGPT, run the command again without \"install-only\"."
+    # What comes next. With nothing after the command, what the setup card
+    # that gives this script's own address goes on to show. Told
+    # `install-only`, nothing: how to connect is for the command that was
+    # run to say, and the one at a deployment's root says it.
+    if [ "$install_only" = no ]; then
+        say "Next, go back to AutoGPT and run the sign-in command it shows."
+    fi
 }
 
 report_before_connecting() {
     # What `report` says after the install where the command goes on to
-    # connect the computer, which it does unless it was told to install
-    # only: there is no next step to send the person to,
-    # and no command for them to type, so only what they may want later.
+    # connect the computer, which it does where it was handed an AutoGPT's
+    # address: there is no next step to send the person to, and no command
+    # for them to type, so only what they may want later.
     # Nothing of an AutoGPT that is running: the build starts it again as
     # this install, where it has `connect` (still_the_version_it_had).
     if [ -z "$found" ]; then
