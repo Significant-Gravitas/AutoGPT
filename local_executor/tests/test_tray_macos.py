@@ -1754,7 +1754,14 @@ def test_switches_that_could_not_be_written_down_are_off_and_held_for_again(
     _told(desk, NOT_READ)
 
 
-def test_an_entry_has_a_name_that_changes_with_what_it_holds(tmp_path: Path) -> None:
+def test_an_entry_has_a_name_that_changes_with_what_it_holds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Linux's and Windows' entries go where these say, when they are set,
+    # and not under the home folder given: unset, every entry here is in
+    # this test's own folder.
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
     seen = install.autostart_entry_seen
     entry = install.macos_launchagent_path(tmp_path)
 
@@ -1773,11 +1780,13 @@ def test_an_entry_has_a_name_that_changes_with_what_it_holds(tmp_path: Path) -> 
     # Windows' entry is a task that is registered, and no file: the copy
     # of its XML that `install` keeps is no entry to be seen.
     copy = install.windows_task_xml_path(tmp_path)
+    assert tmp_path in copy.parents
     copy.parent.mkdir(parents=True)
     copy.write_bytes(b"<Task/>")
     assert seen(home=tmp_path, platform_name="windows") is None
     # Linux's is a file as well.
     unit = install.linux_systemd_unit_path(tmp_path)
+    assert tmp_path in unit.parents
     unit.parent.mkdir(parents=True)
     unit.write_bytes(b"[Service]\nExecStart=autogpt-shim start\n")
     assert re.fullmatch(r"[0-9a-f]{64}", seen(home=tmp_path, platform_name="linux") or "")
@@ -2274,14 +2283,16 @@ def test_the_check_puts_its_stand_ins_where_the_app_looks(
     check = scripts["check_macos_app"]
     home = tmp_path / "home"
 
-    moved = tmp_path / check.MOVED_ASIDE / "AutoGPT.app" / "Contents" / "MacOS" / "AutoGPT"
-    assert macos.why_not_at_login_from(str(moved)) == macos.CANT_FROM_HERE
-    assert not macos.in_applications(str(moved), home)
-    kept = home / "Applications" / "AutoGPT.app" / "Contents" / "MacOS" / "AutoGPT"
-    assert macos.in_applications(str(kept), home)
-    assert not macos.in_applications(
-        str(tmp_path / "unpacked" / "AutoGPT.app" / "Contents" / "MacOS" / "AutoGPT"), home
-    )
+    def program_in(folder: Path) -> str:
+        """The app's program in `folder`, as a Mac writes a path: the app
+        reads one for what a Mac puts in it, on a Mac alone."""
+        return (folder / "AutoGPT.app" / "Contents" / "MacOS" / "AutoGPT").as_posix()
+
+    moved = program_in(tmp_path / check.MOVED_ASIDE)
+    assert macos.why_not_at_login_from(moved) == macos.CANT_FROM_HERE
+    assert not macos.in_applications(moved, home)
+    assert macos.in_applications(program_in(home / "Applications"), home)
+    assert not macos.in_applications(program_in(tmp_path / "unpacked"), home)
 
     assert home / check.SERVICE_AGENT == install.macos_launchagent_path(home)
     entry = check.a_terminals_entry(home, "as it was first set up")
