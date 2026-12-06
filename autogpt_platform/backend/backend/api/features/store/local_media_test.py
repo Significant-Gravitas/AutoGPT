@@ -47,7 +47,7 @@ def _handle_not_found(request: fastapi.Request, exc: Exception):
     ],
 )
 @pytest.mark.parametrize("use_file_name", [False, True])
-async def test_upload_and_public_download(
+async def test_upload_then_publish_and_public_download(
     local_settings,
     client,
     monkeypatch,
@@ -65,15 +65,37 @@ async def test_upload_and_public_download(
         headers=Headers({"content-type": content_type}),
     )
     url = await media.upload_media("user-id", upload, use_file_name=use_file_name)
-    assert url.startswith(f"/api/store/media/user-id/{media_type}/")
+    assert url.startswith(f"/api/store/submissions/media/user-id/{media_type}/")
     assert url.endswith(extension)
     assert ".html" not in url
     scanner.assert_awaited_once_with(content, filename=url.rsplit("/", 1)[1])
-    response = client.get(url)
+    filename = url.rsplit("/", 1)[1]
+
+    await local_media.publish_media("user-id", media_type, filename)
+
+    response = client.get(f"/api/store/media/user-id/{media_type}/{filename}")
     assert response.status_code == 200
     assert response.content == content
     assert response.headers["content-type"] == content_type
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+async def test_an_unpublished_upload_is_not_served_by_the_public_route(
+    local_settings, client, monkeypatch
+):
+    monkeypatch.setattr(media, "scan_content_safe", AsyncMock())
+    upload = fastapi.UploadFile(
+        filename="draft.png",
+        file=io.BytesIO(b"\x89PNG\r\n\x1a\ndraft"),
+        headers=Headers({"content-type": "image/png"}),
+    )
+
+    url = await media.upload_media("user-id", upload, use_file_name=True)
+
+    assert url == "/api/store/submissions/media/user-id/images/draft.png"
+    response = client.get("/api/store/media/user-id/images/draft.png")
+    assert response.status_code == 404
+    assert b"draft" not in response.content
 
 
 @pytest.mark.parametrize("workspace", ["", "/data/workspaces"])
@@ -215,15 +237,24 @@ async def test_failed_replacement_preserves_existing_media(local_settings, monke
     "filename", ["image.jpg", "image.JPG", "image.JPEG", "image.jpeg"]
 )
 async def test_named_jpeg_aliases_reuse_upload(local_settings, filename):
-    await local_media.store_media("user", "images", "image.jpeg", b"image")
-    assert await local_media.check_media_exists("user", filename) == (
-        "/api/store/media/user/images/image.jpeg"
+    await local_media.store_media(
+        "user", "images", "image.jpeg", b"image", private=True
     )
+    assert await local_media.find_private_media("user", filename) == (
+        "images",
+        "image.jpeg",
+    )
+
+
+async def test_a_published_copy_is_not_reused_as_a_private_upload(local_settings):
+    await local_media.store_media("user", "images", "image.jpeg", b"image")
+
+    assert await local_media.find_private_media("user", "image.jpeg") is None
 
 
 @pytest.mark.parametrize("filename", ["../image.png", "image.html", "missing.png"])
 async def test_invalid_or_missing_lookup_returns_none(local_settings, filename):
-    assert await local_media.check_media_exists("user", filename) is None
+    assert await local_media.find_private_media("user", filename) is None
 
 
 @pytest.mark.parametrize(
