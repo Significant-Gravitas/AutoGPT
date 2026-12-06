@@ -286,6 +286,10 @@ test.describe("tasks, flag on", () => {
       expect(seen, "the done count should only go up").toEqual(
         [...seen].sort((a, b) => a - b),
       );
+      expect(
+        seen,
+        "a step should tick before the last, not jump from none to all",
+      ).toContain(1);
       expect(seen.at(-1), "every step should end done").toBe(3);
       expect(await doneSteps(card)).toEqual([3, 3]);
       await expect(taskCards(page), "still one card").toHaveCount(1);
@@ -358,6 +362,12 @@ test.describe("tasks, flag on", () => {
 
     await test.step("J3.3 the task finishes and offers a repeat", async () => {
       await sendMessage(page, `Go on and finish it. ${finish.marker}`);
+      await expect(
+        taskCard(page, chat.taskID),
+        "the card should say Done once the turn ends",
+      ).toHaveAttribute("data-status", "done", {
+        timeout: MODEL_TURN_TIMEOUT,
+      });
       await expectChatSettled(page, chat.sessionID);
       await waitForTask(
         page,
@@ -1360,6 +1370,10 @@ test.describe("tasks with approvals, flag on", () => {
       await expect(card).toHaveAttribute("data-status", "stuck", {
         timeout: KEEPER_TIMEOUT,
       });
+      await expect(
+        card,
+        "the card tells the person the action failed",
+      ).toContainText("1 failed");
       await expect(
         stuckNotice(card).getByRole("button", {
           name: `Ask ${chat.expert.name} to try again`,
