@@ -38,7 +38,7 @@ export function StarterList({ starters, onPick }: Props) {
                   variant="body-md"
                   weight="medium"
                   tone="primary"
-                  className="line-clamp-2 break-words"
+                  className="break-words"
                 >
                   {starter.title}
                 </Text>
