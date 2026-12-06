@@ -12,6 +12,7 @@ import type {
   HomeTeamMemberView,
 } from "../HomeTasks/types";
 import { toCardView } from "./cardHelpers";
+import { withDistinctLabels } from "./chipLabels";
 import { toExpertView } from "./expertHelpers";
 import { toReceiptView } from "./receiptHelpers";
 import {
@@ -42,12 +43,14 @@ export function toHomeTasksView(
   const ideas = feedIdeas(feed).map(toIdeaView);
   const firstVisit = isFirstVisit(feed) && ideas.length > 0;
   const skippedSibling = skippedSiblings(cards, skippedHere);
-  const views = cards.map(({ card, answeredElsewhere }) => ({
-    ...toCardView(card, now),
-    id: viewIdOf(card),
-    skipped: Boolean(card.skipped) && !skippedSibling.has(viewIdOf(card)),
-    answered: answeredElsewhere ? ANSWERED_ELSEWHERE : null,
-  }));
+  const views = withDistinctLabels(
+    cards.map(({ card, answeredElsewhere }) => ({
+      ...toCardView(card, now),
+      id: viewIdOf(card),
+      skipped: Boolean(card.skipped) && !skippedSibling.has(viewIdOf(card)),
+      answered: answeredElsewhere ? ANSWERED_ELSEWHERE : null,
+    })),
+  );
   return {
     cards: views,
     team: withCardOwners(

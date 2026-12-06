@@ -43,7 +43,7 @@ export function toCardView(card: HomeTaskCard, now: Date): HomeTaskCardView {
         label:
           parts > 1
             ? `${parts} ${view.group.noun.many}`
-            : `${possessive(expert.name)} ${view.group.noun.one}`,
+            : `${ownerOf(expert.name)} ${view.group.noun.one}`,
         approvals: view.group,
         facts: [...view.facts, ...(base.facts ?? [])],
         note: view.note,
@@ -199,11 +199,13 @@ const KIND_WORDS: Record<HomeTaskCardView["kind"], string> = {
 /** The stepper's short tag: whose card and what kind ("Frankie's sign-in"),
  *  as the prototype's "Refund"; the task's title stays in its name. */
 function shortLabel(kind: HomeTaskCardView["kind"], name: string) {
-  return `${possessive(name)} ${KIND_WORDS[kind]}`;
+  return `${ownerOf(name)} ${KIND_WORDS[kind]}`;
 }
 
-function possessive(name: string) {
-  return `${name}'s`;
+/** Whose a tag is, by first name, so a long name leaves room for the kind. */
+export function ownerOf(name: string) {
+  const first = name.trim().split(/\s+/)[0] || name;
+  return `${first}'s`;
 }
 
 /** What the answers so far came to, as the card says it, in the past form

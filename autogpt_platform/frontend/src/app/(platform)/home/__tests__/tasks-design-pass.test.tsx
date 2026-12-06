@@ -175,6 +175,56 @@ describe("Names and labels on Home", () => {
     expect(within(steps).getByText("Frankie's question")).toBeDefined();
   });
 
+  test("two cards of one kind from one Expert get chips that read differently", async () => {
+    const reminders = taskView("t-rem", {
+      title: "Reminders for unpaid invoices",
+      expert: frankie,
+    });
+    serveFeeds(
+      homeFeed({
+        cards: [
+          askCard("setup", invoices, "Can you connect the account I need?"),
+          askCard("setup", reminders, "Can you connect the account I need?"),
+          askCard("question", books, "Which month should I close first?"),
+        ],
+      }),
+    );
+    renderTasksFeed();
+
+    const steps = await screen.findByRole("group", { name: "Cards" });
+    expect(within(steps).getByText("Frankie's sign-in")).toBeDefined();
+    expect(within(steps).getByText("Frankie's 2nd sign-in")).toBeDefined();
+    expect(
+      within(steps).getByRole("button", {
+        name: "Frankie's 2nd sign-in: Reminders for unpaid invoices, card 2 of 3",
+      }),
+    ).toBeDefined();
+  });
+
+  test("a chip names a long-named Expert by their first name", async () => {
+    const long = {
+      ...max,
+      id: "expert-long",
+      name: "Maximiliana Alexandrova-Featherstonehaugh",
+    };
+    serveFeeds(
+      homeFeed({
+        cards: [
+          askCard(
+            "question",
+            taskView("t-l1", { title: "Pick a venue", expert: long }),
+            "Which venue should I book?",
+          ),
+          askCard("setup", invoices, "Can you connect the account I need?"),
+        ],
+      }),
+    );
+    renderTasksFeed();
+
+    const steps = await screen.findByRole("group", { name: "Cards" });
+    expect(within(steps).getByText("Maximiliana's question")).toBeDefined();
+  });
+
   test("a generic ask names the task it is for, and its button is described by it", async () => {
     serveFeeds(
       homeFeed({
