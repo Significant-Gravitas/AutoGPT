@@ -3460,6 +3460,7 @@ def test_a_button_of_the_window_answers_its_question() -> None:
 # ── The programs that run from the app ───────────────────────────────────────
 
 
+@not_on_windows
 def test_the_programs_that_run_from_the_app_are_told_from_every_other(tmp_path: Path) -> None:
     """Before an update: by the file each process's program is, under the
     app or not. A path with a space in it is one path, an app beside this
@@ -3522,6 +3523,7 @@ def test_processes_that_cant_be_listed_are_an_error_and_never_none(
     assert how["stdin"] is subprocess.DEVNULL and how["timeout"] == 30
 
 
+@not_on_windows
 def test_the_list_of_processes_is_what_ps_printed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         macos.subprocess,

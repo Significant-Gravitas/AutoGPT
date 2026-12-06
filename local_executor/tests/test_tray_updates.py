@@ -948,7 +948,11 @@ def test_what_a_feed_gave_is_logged_on_one_line_and_not_at_length() -> None:
     assert said is not None and "\n" not in said and len(said) < 250
 
 
-def test_the_updater_is_handed_the_package_with_no_window_and_the_apps_options() -> None:
+def test_the_updater_is_handed_the_package_with_no_window_and_the_apps_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # As Windows' updater is: a Mac's is handed one word more (below).
+    monkeypatch.setattr(sys, "platform", "win32")
     manager = _Manager()
     manager.on_disk = SimpleNamespace(Version="0.12.2")
     velopack = Velopack(_package(), manager)
