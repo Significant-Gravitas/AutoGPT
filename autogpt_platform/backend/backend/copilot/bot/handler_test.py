@@ -28,6 +28,18 @@ from .handler import MAX_TURN_FILE_IDS, MessageHandler, TargetState
 from .prompt import PendingMessage, build_thread_name, clamp_thread_name
 
 
+@pytest.fixture(autouse=True)
+async def _no_task_outlives_its_test():
+    # A turn's background thread rename keeps retrying after the test ends, and on
+    # the session-wide event loop its warnings land in a later test's caplog.
+    before = asyncio.all_tasks()
+    yield
+    leftover = asyncio.all_tasks() - before - {asyncio.current_task()}
+    for task in leftover:
+        task.cancel()
+    await asyncio.gather(*leftover, return_exceptions=True)
+
+
 def _ctx(
     *,
     channel_type: ChannelType = "channel",
