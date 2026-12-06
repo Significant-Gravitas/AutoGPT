@@ -1,0 +1,880 @@
+"""The Mac's menu bar: an icon there, its menu, and the app's windows,
+drawn from model.View with AppKit.
+
+The icon is an `NSStatusItem` whose menu macOS opens, at a click and for
+VoiceOver alike. What the program says and asks is an `NSAlert`. The first
+start's window is a window of the app's own (model.Window): a logo, a
+heading, a list and two buttons, made of AppKit's own controls, so that
+VoiceOver reads it as it reads any window.
+
+AppKit is the main thread's. `run` holds that thread for as long as the
+app runs, and everything that draws is done there: a question asked from
+another thread (a sign-in that failed, the first start's window) is handed
+over, and its thread waits for the answer.
+
+AppKit comes with pyobjc, which the standalone build and the package's
+computer-use extra bring. This module imports without it, and nothing of
+AppKit is loaded before a `MacShell` draws: what decides anything is
+outside the calls and tested on every OS (`menu_rows`, `spoken`,
+`login_agent`, `starts`, `why_not_at_login_from`, `window_parts`).
+
+What starts the app at login is a LaunchAgent of the account's own
+(`login_agent`): a file, which says what it starts and with which options,
+and which macOS reads at the next login. It asks nothing of the app's
+signature, where the app's own login item (`SMAppService`) is kept by
+macOS under the identity the app is signed with, and takes no options.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+import logging
+import os
+import plistlib
+import subprocess
+import textwrap
+import threading
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from xml.parsers.expat import ExpatError
+
+from .. import install, packaged
+from . import model
+from .app import CantStartAtLogin
+from .model import NAME, Action, Asked, Icon, Manner, View
+
+logger = logging.getLogger(__name__)
+
+ICONS = Path(__file__).parent / "icons"
+# What macOS knows the app by: the bundle identifier in the app's
+# Info.plist (packaging/standalone/autogpt-shim.spec, which a test holds to
+# this). macOS keeps what a person allowed the app, and what it lists the
+# app under, by it, so it never changes. The reversed name of a domain the
+# project owns, as the mobile app's is.
+BUNDLE_ID = "co.agpt.autogpt.localpc"
+# The LaunchAgent that starts the app at login, by the app's own name: not
+# the one `autogpt-shim install` writes for the command-line program
+# (install.LAUNCHD_LABEL), which the app takes the place of.
+LOGIN_LABEL = BUNDLE_ID
+# Where macOS runs an app from that it has not been told to trust yet (one
+# opened from the folder a browser downloaded it to): a copy at a path that
+# is another one at every start, which no entry can name.
+MOVED_ASIDE = "/AppTranslocation/"
+CANT_FROM_HERE = (
+    f"{NAME} can't start at login from where it is now. Move {NAME} to the Applications "
+    "folder, open it from there, then choose Start at login again."
+)
+# The icon's size in the menu bar, in points, and how long a line of the
+# menu that is only text may be before it is broken: a menu is as wide as
+# its longest line, and a sentence makes one that crosses the screen.
+ICON_POINTS = 18.0
+TEXT_CHARACTERS = 46
+# The first start's window: its width, the room around what it holds, and
+# the logo's size, in points.
+WINDOW_WIDTH = 440.0
+WINDOW_MARGIN = 32.0
+LOGO_POINTS = 64.0
+YES, NO, OK = "Yes", "No", "OK"
+# The picture before each line of the window's list, by the name macOS has
+# for it among its own symbols: the ones the page that approves the sign-in
+# has beside the same lines. A line with none, or a Mac without the symbol,
+# gets a plain mark.
+SYMBOLS = {
+    model.MAC_SEES_AND_CONTROLS: "desktopcomputer",
+    model.MAC_WORKS_WITH_FILES: "folder",
+    model.MAC_RUNS_COMMANDS: "terminal",
+}
+
+# What a watcher of the app's runs (own): it waits for the end of what it
+# reads, which comes when the app is gone, however it went, and then asks
+# the process it was given to stop, as that process's service manager would.
+_END_WITH_THE_APP = 'read -r _; kill -TERM "$1" 2>/dev/null'
+
+
+# ── What decides, with no AppKit ─────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class Row:
+    """One row of the menu, as AppKit is given it. With no title it is a
+    separator. `place` is the entry's place in `view.menu`, from 1, and 0
+    for a row that can't be chosen."""
+
+    title: str = ""
+    place: int = 0
+    enabled: bool = False
+    ticked: bool = False
+    key: str = ""
+
+
+def menu_rows(view: View) -> list[Row]:
+    """The menu's rows. A row that is only text is broken into lines where
+    it is long (TEXT_CHARACTERS), and Quit takes the key a Mac's Quit has."""
+    rows = []
+    for place, entry in enumerate(view.menu, start=1):
+        if not entry.label:
+            rows.append(Row())
+            continue
+        if entry.action is None:
+            title = "\n".join(textwrap.wrap(entry.label, TEXT_CHARACTERS)) or entry.label
+            rows.append(Row(title))
+            continue
+        rows.append(
+            Row(
+                entry.label,
+                place if entry.enabled else 0,
+                entry.enabled,
+                bool(entry.checked),
+                "q" if entry.action is Action.QUIT else "",
+            )
+        )
+    return rows
+
+
+def spoken(view: View) -> str:
+    """What VoiceOver says of the icon: the app's name and its state, which
+    the picture alone says to nobody who can't see it."""
+    return ": ".join(part for part in view.tooltip.splitlines() if part)
+
+
+def window_parts(asked: Asked) -> list[tuple[str, str]]:
+    """What the first start's window holds under its logo, from the top,
+    each with its kind: how it is drawn, and so what the window says in
+    which order."""
+    parts = [("heading", asked.heading)]
+    window = asked.window
+    if window is None:
+        return [*parts, ("text", asked.text)]
+    parts.append(("lead", window.lead))
+    if window.does:
+        parts.append(("intro", window.intro))
+        parts += [("does", line) for line in window.does]
+    parts += [("note", note) for note in window.notes]
+    return parts
+
+
+def login_agent_file(home: Path | None = None) -> Path:
+    """The account's file that starts the app at login."""
+    return (home or Path.home()) / "Library" / "LaunchAgents" / f"{LOGIN_LABEL}.plist"
+
+
+def login_agent(command: Sequence[str]) -> dict[str, Any]:
+    """What starts the app at login, as launchd reads it: `command`, once,
+    when the account logs in at this Mac's screen.
+
+    Not kept running: the app is a person's to quit, and one that launchd
+    started again would not stay quit. `AssociatedBundleIdentifiers` is
+    what System Settings lists the entry under, among what starts at
+    login: the app, where it knows it."""
+    return {
+        "Label": LOGIN_LABEL,
+        "ProgramArguments": list(command),
+        "RunAtLoad": True,
+        "ProcessType": "Interactive",
+        "LimitLoadToSessionType": "Aqua",
+        "AssociatedBundleIdentifiers": [BUNDLE_ID],
+    }
+
+
+def starts(held: object, command: Sequence[str]) -> bool:
+    """Whether `held`, what the account's file holds, starts `command` at
+    login: this copy of the app, with these options. An entry for another
+    copy, or another platform, is not this one's, and one a person turned
+    off in the file starts nothing."""
+    if not isinstance(held, dict):
+        return False
+    return held.get("ProgramArguments") == list(command) and held.get("Disabled") is not True
+
+
+def why_not_at_login_from(program: str) -> str | None:
+    """Why the app, run from the file `program`, could not be set to start
+    at login, in words for a person; None when it could."""
+    return CANT_FROM_HERE if MOVED_ASIDE in program else None
+
+
+def has_appkit() -> bool:
+    """Whether AppKit can be loaded here: what the menu bar is drawn with."""
+    try:
+        _appkit()
+    except ImportError as exc:
+        logger.warning("AppKit can't be loaded, so there is no menu bar icon: %s", exc)
+        return False
+    return True
+
+
+# ── AppKit ───────────────────────────────────────────────────────────────────
+
+
+@functools.cache
+def _appkit() -> Any:
+    import AppKit  # type: ignore[import-not-found]
+
+    return AppKit
+
+
+@functools.cache
+def _target_class() -> Any:
+    """The object AppKit sends its messages to: the timer's, a menu
+    entry's, the menu's own and a window's. Made once: a class has one
+    name in the Objective-C runtime for as long as the process runs."""
+    import objc  # type: ignore[import-not-found]
+    from Foundation import NSObject  # type: ignore[import-not-found]
+
+    class AutoGPTMenuBarTarget(NSObject):  # type: ignore[misc]
+        def initWithShell_(self, shell: Any) -> Any:  # noqa: N802
+            self = objc.super(AutoGPTMenuBarTarget, self).init()
+            if self is None:
+                return None
+            self._shell = shell
+            return self
+
+        def tick_(self, _timer: Any) -> None:
+            self._shell._safely(self._shell._on_tick)
+
+        def chosen_(self, sender: Any) -> None:
+            self._shell._safely(lambda: self._shell._on_chosen(sender))
+
+        def menuNeedsUpdate_(self, _menu: Any) -> None:  # noqa: N802
+            # As the menu is about to open: its rows are the newest view's.
+            self._shell._safely(self._shell._fill)
+
+        def menuWillOpen_(self, _menu: Any) -> None:  # noqa: N802
+            self._shell._menu_open = True
+
+        def menuDidClose_(self, _menu: Any) -> None:  # noqa: N802
+            self._shell._menu_open = False
+
+        def pressed_(self, sender: Any) -> None:
+            self._shell._safely(lambda: self._shell._on_pressed(sender))
+
+        def windowWillClose_(self, notification: Any) -> None:  # noqa: N802
+            self._shell._safely(lambda: self._shell._on_closed(notification.object()))
+
+    return AutoGPTMenuBarTarget
+
+
+class _Question:
+    """A window that is up, and the answer its thread waits for."""
+
+    def __init__(self, asked: Asked) -> None:
+        self.asked = asked
+        self.window: Any = None
+        self.answer: str | None = None
+        self.answered = threading.Event()
+
+
+class MacShell:
+    """app.Shell for macOS. `run` is called on the main thread, and every
+    call into AppKit is made there."""
+
+    manner = Manner.MAC
+
+    def __init__(self, arguments: Sequence[str] = (), *, home: Path | None = None) -> None:
+        self._arguments = list(arguments)
+        self._home = home
+        self._item: Any = None
+        self._menu: Any = None
+        self._target: Any = None
+        self._images: dict[Icon, Any] = {}
+        self._view: View | None = None
+        # The view the menu's rows were last made from.
+        self._menu_view: View | None = None
+        self._menu_open = False
+        self._tick: Callable[[], None] = lambda: None
+        self._chosen: Callable[[Action], None] = lambda _action: None
+        self._ended = False
+        self._set_up = False
+        # Whether the app has finished launching: its loop has it do so,
+        # and so does what it says before its loop runs (_launch).
+        self._launched = False
+        self._questions: list[_Question] = []
+        # Each process the app owns: its watcher, and the end of the pipe
+        # the watcher reads, which the app holds open (own).
+        self._watchers: dict[int, tuple[Any, int]] = {}
+        self._watching = threading.Lock()
+
+    # ── The icon and the menu ────────────────────────────────────────────
+
+    def show(self, view: View) -> bool:
+        self._view = view
+        item = self._item
+        if item is None:
+            return False
+        button = item.button()
+        image = self._image(view.icon)
+        if image is not None:
+            button.setImage_(image)
+            button.setTitle_("")
+        else:
+            # Never an icon with nothing to see or to press.
+            button.setTitle_(NAME)
+        button.setToolTip_(view.tooltip)
+        button.setAccessibilityLabel_(spoken(view))
+        self._fill()
+        return bool(item.isVisible())
+
+    def _image(self, icon: Icon) -> Any:
+        """The icon's picture at the menu bar's size, from the file that
+        holds it at 16 to 48 pixels: AppKit takes the one that fits the
+        screen it draws on."""
+        if icon not in self._images:
+            appkit = _appkit()
+            file = str(ICONS / f"{icon.value}.ico")
+            image = appkit.NSImage.alloc().initWithContentsOfFile_(file)
+            if image is None:
+                logger.warning("The icon %s could not be loaded", file)
+            else:
+                image.setSize_((ICON_POINTS, ICON_POINTS))
+                image.setTemplate_(False)
+            self._images[icon] = image
+        return self._images[icon]
+
+    def _fill(self) -> None:
+        """Make the menu's rows from the view. Not while the menu is open:
+        its rows would change under the pointer, and the one a person was
+        about to choose would be another. It is made again at the next
+        tick once the menu has closed, and as it is about to open: a menu
+        opened again within that second showed the rows from before."""
+        view, menu = self._view, self._menu
+        if view is None or menu is None or self._menu_open or view == self._menu_view:
+            return
+        appkit = _appkit()
+        menu.removeAllItems()
+        for row in menu_rows(view):
+            if not row.title:
+                menu.addItem_(appkit.NSMenuItem.separatorItem())
+                continue
+            item = appkit.NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                row.title, "chosen:" if row.place else None, row.key
+            )
+            if row.place:
+                item.setTarget_(self._target)
+                # What the row does goes with the row: it is what it said
+                # it was when it is chosen, however the state has moved
+                # and whatever the menu holds by then.
+                item.setRepresentedObject_(str(view.menu[row.place - 1].action))
+            item.setTag_(row.place)
+            item.setEnabled_(row.enabled)
+            item.setState_(
+                appkit.NSControlStateValueOn if row.ticked else appkit.NSControlStateValueOff
+            )
+            if "\n" in row.title:
+                item.setAttributedTitle_(self._lines(row.title))
+            menu.addItem_(item)
+        self._menu_view = view
+
+    def _lines(self, text: str) -> Any:
+        """Text of more than one line for a menu's row, in the menu's own
+        letters and in a colour that follows a light and a dark menu."""
+        appkit = _appkit()
+        return appkit.NSAttributedString.alloc().initWithString_attributes_(
+            text,
+            {
+                appkit.NSFontAttributeName: appkit.NSFont.menuFontOfSize_(0),
+                appkit.NSForegroundColorAttributeName: appkit.NSColor.secondaryLabelColor(),
+            },
+        )
+
+    def _on_tick(self) -> None:
+        self._tick()
+        # A view that came while the menu was open is drawn once it closed.
+        self._fill()
+
+    def _on_chosen(self, row: Any) -> None:
+        try:
+            action = Action(str(row.representedObject()))
+        except ValueError:
+            # A row that does nothing.
+            return
+        self._chosen(action)
+
+    # ── The app and its loop ─────────────────────────────────────────────
+
+    def _app(self) -> Any:
+        """The app, as one with no icon in the Dock and no menu bar of its
+        own, which can still show a window and be typed into. Said here as
+        well as in the app's Info.plist: a run from source has none."""
+        appkit = _appkit()
+        app = appkit.NSApplication.sharedApplication()
+        if not self._set_up:
+            app.setActivationPolicy_(appkit.NSApplicationActivationPolicyAccessory)
+            self._set_up = True
+        return app
+
+    def run(self, tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        appkit = _appkit()
+        app = self._app()
+        self._tick, self._chosen = tick, chosen
+        self._target = _target_class().alloc().initWithShell_(self)
+        bar = appkit.NSStatusBar.systemStatusBar()
+        self._item = bar.statusItemWithLength_(appkit.NSVariableStatusItemLength)
+        self._menu = appkit.NSMenu.alloc().initWithTitle_(NAME)
+        # Each row is as the view says, and not as AppKit would work out
+        # from whether its target answers.
+        self._menu.setAutoenablesItems_(False)
+        self._menu.setDelegate_(self._target)
+        self._item.setMenu_(self._menu)
+        button = self._item.button()
+        button.setTitle_(NAME)
+        button.setAccessibilityLabel_(NAME)
+        timer = appkit.NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(
+            1.0, self._target, "tick:", None, True
+        )
+        # In every mode of the loop: the app goes on reading what the
+        # connection says, and takes a `--quit`, while its menu is open or
+        # an alert is up.
+        appkit.NSRunLoop.currentRunLoop().addTimer_forMode_(timer, appkit.NSRunLoopCommonModes)
+        self._safely(self._on_tick)
+        try:
+            if not self._ended:
+                # The loop has the app finish launching before anything else.
+                self._launched = True
+                app.run()
+        finally:
+            timer.invalidate()
+            bar.removeStatusItem_(self._item)
+            self._item = self._menu = None
+
+    def quit(self) -> None:
+        """From any thread: the app's loop ends on its own thread, which
+        takes the icon away and ends `run`."""
+        self._ended = True
+        for question in list(self._questions):
+            question.answered.set()
+        if self._target is not None:
+            self._call_on_main(self._stop)
+
+    def _stop(self) -> None:
+        appkit = _appkit()
+        app = self._app()
+        for question in list(self._questions):
+            if question.window is not None:
+                question.window.close()
+        if app.modalWindow() is not None:
+            # An alert is up, in a loop of its own inside the app's: that
+            # one ends first, and its caller ends the app's (_alert).
+            app.stopModalWithCode_(appkit.NSModalResponseAbort)
+        else:
+            app.stop_(None)
+        # Either loop looks at whether to end only once something arrives.
+        nothing = appkit.NSEvent.otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2_(  # noqa: E501
+            appkit.NSEventTypeApplicationDefined, (0.0, 0.0), 0, 0.0, 0, None, 0, 0, 0
+        )
+        app.postEvent_atStart_(nothing, True)
+
+    def _safely(self, work: Callable[[], None]) -> None:
+        """An error must not leave a call AppKit made: it has nowhere to
+        go there but into the app's end."""
+        try:
+            work()
+        except Exception:
+            logger.exception("The menu bar could not do what was asked")
+
+    def _call_on_main(self, work: Callable[[], None]) -> None:
+        """Have `work` done on the main thread, at the loop's next turn,
+        whichever thread asks and whatever the loop is in the middle of."""
+        from PyObjCTools import AppHelper  # type: ignore[import-not-found]
+
+        AppHelper.callAfter(lambda: self._safely(work))
+
+    def _on_main(self, work: Callable[[], Any], otherwise: Any = None) -> Any:
+        """Do `work` on the main thread and give what it answers, to the
+        thread that asks, which waits for it: `otherwise` where the app
+        quit first, or the work failed."""
+        if _appkit().NSThread.isMainThread():
+            return work()
+        done = threading.Event()
+        answers: list[Any] = []
+
+        def run() -> None:
+            try:
+                answers.append(work())
+            finally:
+                done.set()
+
+        self._call_on_main(run)
+        while not done.wait(0.2):
+            if self._ended:
+                return otherwise
+        return answers[0] if answers else otherwise
+
+    # ── Dialogs ──────────────────────────────────────────────────────────
+
+    def confirm(self, title: str, text: str) -> bool:
+        # No is the button a stray Return presses: the question comes to
+        # the front of whatever the person was typing in.
+        return bool(self._on_main(lambda: self._alert(title, text, (NO, YES)), None) == YES)
+
+    def tell(self, title: str, text: str) -> None:
+        self._on_main(lambda: self._alert(title, text, (OK,)), None)
+
+    def _alert(self, title: str, text: str, buttons: Sequence[str]) -> str | None:
+        """Show an alert of macOS's own, in front of other windows, and
+        wait for its button: the one chosen, or None for an alert that the
+        app's end took away."""
+        appkit = _appkit()
+        app = self._app()
+        if self._ended:
+            return None
+        self._launch(app)
+        alert = appkit.NSAlert.alloc().init()
+        alert.setMessageText_(title)
+        alert.setInformativeText_(text)
+        for button in buttons:
+            alert.addButtonWithTitle_(button)
+        # The app has no window that a person brought to the front: an
+        # alert of its own, behind a browser's window, would be read by
+        # nobody.
+        alert.window().setLevel_(appkit.NSFloatingWindowLevel)
+        app.activateIgnoringOtherApps_(True)
+        chosen = self._modal(alert) - int(appkit.NSAlertFirstButtonReturn)
+        if self._ended:
+            # The app's own loop is still to end: this alert's was in the way.
+            self._call_on_main(self._stop)
+        return buttons[chosen] if 0 <= chosen < len(buttons) else None
+
+    def _launch(self, app: Any) -> None:
+        """Have the app finish launching, where its loop has not run yet,
+        as the loop does before anything else. What the app says before
+        then (a setting that keeps it from starting) was on the screen,
+        and was no window of the app's to what reads the screen: VoiceOver
+        had nothing of it. Once: the only starts that say something first
+        end with that, and never run the loop."""
+        if not self._launched and not app.isRunning():
+            app.finishLaunching()
+        self._launched = True
+
+    @staticmethod
+    def _modal(alert: Any) -> int:
+        """Show the alert and wait for its button: what AppKit answers."""
+        return int(alert.runModal())
+
+    def ask(self, asked: Asked) -> str | None:
+        """Show `asked` and wait for its answer: the button chosen, or
+        None for a window closed without one.
+
+        A question that comes in parts (the first start's) is a window of
+        the app's own, which the menu can be used beside: its thread waits,
+        and the app's loop goes on. Any other is an alert."""
+        if asked.window is None:
+            text = f"{asked.heading}\n\n{asked.text}" if asked.heading else asked.text
+            return self._on_main(lambda: self._alert(asked.title, text, asked.buttons), None)
+        question = _Question(asked)
+        if _appkit().NSThread.isMainThread():
+            # Nothing else can wait on this thread: the window has it.
+            if self._open(question):
+                self._app().runModalForWindow_(question.window)
+            if self._ended:
+                # The app's own loop is still to end: this window's was in
+                # the way.
+                self._call_on_main(self._stop)
+            return question.answer
+        if not self._on_main(lambda: self._open(question), False):
+            return None
+        question.answered.wait()
+        return question.answer
+
+    def _open(self, question: _Question) -> bool:
+        if self._ended:
+            return False
+        appkit = _appkit()
+        app = self._app()
+        self._launch(app)
+        question.window = self._window(question.asked)
+        self._questions.append(question)
+        question.window.center()
+        question.window.setLevel_(appkit.NSFloatingWindowLevel)
+        question.window.makeKeyAndOrderFront_(None)
+        app.activateIgnoringOtherApps_(True)
+        return True
+
+    def _on_pressed(self, button: Any) -> None:
+        for question in list(self._questions):
+            if question.window is not None and button.window() == question.window:
+                buttons = question.asked.buttons
+                place = int(button.tag())
+                question.answer = buttons[place] if 0 <= place < len(buttons) else None
+                question.window.close()
+
+    def _on_closed(self, window: Any) -> None:
+        """A window of the app's has closed, by a button of its own or by
+        the one in its corner: its question is answered, with what was
+        chosen or with nothing."""
+        for question in list(self._questions):
+            if question.window == window:
+                self._questions.remove(question)
+                question.answered.set()
+                app = self._app()
+                if app.modalWindow() == window:
+                    app.stopModal()
+
+    def _window(self, asked: Asked) -> Any:
+        """The first start's window: the app's logo, the heading, and what
+        model.Window holds, one under the other, then the buttons. Made of
+        AppKit's own labels and buttons, which VoiceOver reads in this
+        order."""
+        appkit = _appkit()
+        inner = WINDOW_WIDTH - 2 * WINDOW_MARGIN
+        style = appkit.NSWindowStyleMaskTitled | appkit.NSWindowStyleMaskClosable
+        window = appkit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+            ((0.0, 0.0), (WINDOW_WIDTH, 300.0)), style, appkit.NSBackingStoreBuffered, False
+        )
+        window.setTitle_(asked.title)
+        # Kept by the question that waits for it, and not by AppKit alone.
+        window.setReleasedWhenClosed_(False)
+        window.setDelegate_(self._target)
+
+        stack = appkit.NSStackView.alloc().initWithFrame_(((0.0, 0.0), (WINDOW_WIDTH, 300.0)))
+        stack.setOrientation_(appkit.NSUserInterfaceLayoutOrientationVertical)
+        stack.setAlignment_(appkit.NSLayoutAttributeCenterX)
+        stack.setDistribution_(appkit.NSStackViewDistributionFill)
+        stack.setSpacing_(10.0)
+        stack.setEdgeInsets_((26.0, WINDOW_MARGIN, 26.0, WINDOW_MARGIN))
+        stack.setTranslatesAutoresizingMaskIntoConstraints_(False)
+
+        logo = appkit.NSImageView.imageViewWithImage_(self._app().applicationIconImage())
+        logo.setImageScaling_(appkit.NSImageScaleProportionallyUpOrDown)
+        self._said_as(logo, NAME)
+        self._sized(logo, LOGO_POINTS, LOGO_POINTS)
+        stack.addArrangedSubview_(logo)
+
+        secondary = appkit.NSColor.secondaryLabelColor()
+        last: Any = logo
+        before = "logo"
+        for kind, text in window_parts(asked):
+            if kind == "heading":
+                part = self._label(text, inner, size=22.0, bold=True, centred=True)
+            elif kind == "lead":
+                part = self._label(text, inner, colour=secondary, centred=True)
+            elif kind == "intro":
+                part = self._label(text, inner, medium=True)
+            elif kind == "does":
+                part = self._listed(text, inner)
+            elif kind == "note":
+                part = self._label(text, inner, size=11.0, colour=secondary)
+            else:
+                part = self._label(text, inner)
+            # More room where one kind of thing ends and the next begins.
+            if before in ("lead", "does") and kind != before:
+                stack.setCustomSpacing_afterView_(20.0, last)
+            stack.addArrangedSubview_(part)
+            last, before = part, kind
+        stack.setCustomSpacing_afterView_(22.0, last)
+        for place, title in enumerate(asked.buttons):
+            button = appkit.NSButton.buttonWithTitle_target_action_(title, self._target, "pressed:")
+            button.setTag_(place)
+            button.setControlSize_(appkit.NSControlSizeLarge)
+            # Return presses the first, and Escape the last of several.
+            if place == 0:
+                button.setKeyEquivalent_("\r")
+            elif place == len(asked.buttons) - 1:
+                button.setKeyEquivalent_("\x1b")
+            button.setTranslatesAutoresizingMaskIntoConstraints_(False)
+            button.widthAnchor().constraintEqualToConstant_(inner).setActive_(True)
+            stack.addArrangedSubview_(button)
+
+        content = window.contentView()
+        content.addSubview_(stack)
+        for edge in ("topAnchor", "bottomAnchor", "leadingAnchor", "trailingAnchor"):
+            ours, theirs = getattr(stack, edge)(), getattr(content, edge)()
+            ours.constraintEqualToAnchor_(theirs).setActive_(True)
+        # The window is as tall as what it holds.
+        window.setContentSize_(stack.fittingSize())
+        return window
+
+    def _label(
+        self,
+        text: str,
+        width: float,
+        *,
+        size: float = 13.0,
+        bold: bool = False,
+        medium: bool = False,
+        colour: Any = None,
+        centred: bool = False,
+    ) -> Any:
+        """A line or a paragraph of text, `width` wide, which wraps."""
+        appkit = _appkit()
+        label = appkit.NSTextField.wrappingLabelWithString_(text)
+        label.setSelectable_(False)
+        weight = (
+            appkit.NSFontWeightBold
+            if bold
+            else appkit.NSFontWeightMedium
+            if medium
+            else appkit.NSFontWeightRegular
+        )
+        label.setFont_(appkit.NSFont.systemFontOfSize_weight_(size, weight))
+        if colour is not None:
+            label.setTextColor_(colour)
+        label.setAlignment_(
+            appkit.NSTextAlignmentCenter if centred else appkit.NSTextAlignmentNatural
+        )
+        label.setPreferredMaxLayoutWidth_(width)
+        label.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        label.widthAnchor().constraintEqualToConstant_(width).setActive_(True)
+        return label
+
+    def _listed(self, text: str, width: float) -> Any:
+        """One line of the list: its picture, or a plain mark, and the
+        text. The picture says nothing the text doesn't, and VoiceOver
+        passes it by."""
+        appkit = _appkit()
+        mark_width = 20.0
+        symbol = None
+        if text in SYMBOLS:
+            symbol = appkit.NSImage.imageWithSystemSymbolName_accessibilityDescription_(
+                SYMBOLS[text], None
+            )
+        if symbol is not None:
+            mark = appkit.NSImageView.imageViewWithImage_(symbol)
+            mark.setContentTintColor_(appkit.NSColor.labelColor())
+            self._sized(mark, mark_width, mark_width)
+        else:
+            mark = appkit.NSTextField.labelWithString_("\u2022")
+            mark.setAlignment_(appkit.NSTextAlignmentCenter)
+            mark.setTextColor_(appkit.NSColor.secondaryLabelColor())
+            self._sized(mark, mark_width, None)
+        self._said_as(mark, None)
+        row = appkit.NSStackView.stackViewWithViews_(
+            [mark, self._label(text, width - mark_width - 10.0)]
+        )
+        row.setOrientation_(appkit.NSUserInterfaceLayoutOrientationHorizontal)
+        row.setAlignment_(appkit.NSLayoutAttributeCenterY)
+        row.setSpacing_(10.0)
+        return row
+
+    @staticmethod
+    def _said_as(view: Any, said: str | None) -> None:
+        """What VoiceOver says of a picture or a mark: `said`, or nothing
+        at all, where it is passed by.
+
+        Of a control, the cell that draws it is what VoiceOver reads, so
+        the name is the cell's. Given to the view as well, the picture
+        was there twice, the second time as a thing of no kind. A picture
+        that is passed by is taken from both."""
+        cell = view.cell()
+        if said is None:
+            view.setAccessibilityElement_(False)
+        if cell is not None:
+            cell.setAccessibilityElement_(said is not None)
+            if said is not None:
+                cell.setAccessibilityLabel_(said)
+
+    @staticmethod
+    def _sized(view: Any, width: float, height: float | None) -> None:
+        view.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        view.widthAnchor().constraintEqualToConstant_(width).setActive_(True)
+        if height is not None:
+            view.heightAnchor().constraintEqualToConstant_(height).setActive_(True)
+
+    # ── Folders, the daemon's process, start at login ────────────────────
+
+    def open_folder(self, folder: Path) -> None:
+        """Open `folder` in the Finder."""
+        appkit = _appkit()
+        address = appkit.NSURL.fileURLWithPath_isDirectory_(str(folder), True)
+        self._on_main(lambda: appkit.NSWorkspace.sharedWorkspace().openURL_(address), None)
+
+    def own(self, pid: int) -> None:
+        """Have process `pid` asked to stop when the app ends, however it
+        ends: quit, crashed, or ended from Activity Monitor.
+
+        macOS ends nothing with the app that started it: a daemon left
+        behind would keep this Mac connected with no icon to say so. A
+        small watcher reads from a pipe whose other end only the app
+        holds. The app's end closes that end, whatever ended the app, and
+        the watcher then asks the process to stop, as its service
+        manager's signal would: the daemon stops in order, and ends what
+        it had under way."""
+        read, write = os.pipe()
+        try:
+            watcher = subprocess.Popen(
+                ["/bin/sh", "-c", _END_WITH_THE_APP, "sh", str(pid)],
+                stdin=read,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                # Not ended with the app by a signal sent to all of what
+                # the app started: it has its work to do just then.
+                start_new_session=True,
+            )
+        except OSError:
+            os.close(write)
+            raise
+        finally:
+            os.close(read)
+        with self._watching:
+            self._watchers[pid] = (watcher, write)
+
+    def leave_running(self, pid: int) -> None:
+        """Process `pid` has ended: nothing is left to ask, and what it
+        left running runs on. Its watcher goes first, so that it asks
+        nothing of whatever process has that number next."""
+        with self._watching:
+            watcher, write = self._watchers.pop(pid, (None, None))
+        if watcher is None or write is None:
+            return
+        with contextlib.suppress(OSError):
+            watcher.kill()
+        with contextlib.suppress(OSError):
+            os.close(write)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            watcher.wait(5)
+
+    def _command(self) -> list[str]:
+        """What a login starts: this copy of the app, with the options
+        that say which platform it is for."""
+        return [*packaged.tray_command(), *self._arguments]
+
+    def start_at_login(self) -> bool | None:
+        """Whether the account's login starts this copy of the app, with
+        these options."""
+        try:
+            held = plistlib.loads(login_agent_file(self._home).read_bytes())
+        except (OSError, ValueError, ExpatError):
+            # None there, or a file that is no entry: nothing starts.
+            return False
+        return starts(held, self._command())
+
+    def why_not_at_login(self) -> str | None:
+        return why_not_at_login_from(self._command()[0])
+
+    def set_start_at_login(self, on: bool) -> None:
+        """Write the account's entry, or take it away. launchd is asked
+        nothing: it reads the folder at the next login, and an entry it
+        loaded at this one is the app that runs, which taking the entry
+        out of launchd now would end."""
+        file = login_agent_file(self._home)
+        if not on:
+            file.unlink(missing_ok=True)
+            return
+        cant = self.why_not_at_login()
+        if cant is not None:
+            # Written all the same, the entry would read as on here and
+            # start nothing at the next login.
+            raise CantStartAtLogin(cant)
+        entry = plistlib.dumps(login_agent(self._command())).decode("utf-8")
+        install._write_atomic(file, entry)
+
+
+__all__ = [
+    "BUNDLE_ID",
+    "CANT_FROM_HERE",
+    "ICONS",
+    "LOGIN_LABEL",
+    "MOVED_ASIDE",
+    "MacShell",
+    "Row",
+    "SYMBOLS",
+    "has_appkit",
+    "login_agent",
+    "login_agent_file",
+    "menu_rows",
+    "spoken",
+    "starts",
+    "why_not_at_login_from",
+    "window_parts",
+]

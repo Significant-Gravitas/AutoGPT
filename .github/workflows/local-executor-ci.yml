@@ -17,6 +17,9 @@ on:
       # The setup card, whose command tests/test_install_scripts.py holds to
       # the scripts, the proof and the README.
       - "autogpt_platform/frontend/src/app/**/LocalExecutorSetup/**"
+      # The page that approves a computer's sign-in, whose three lines
+      # tests/test_tray_macos.py holds the Mac app's first window to.
+      - "autogpt_platform/frontend/src/app/**/authorize/components/ConnectThisComputer.tsx"
   pull_request:
     paths:
       - ".github/workflows/local-executor-ci.yml"
@@ -26,6 +29,7 @@ on:
       - "local_executor/**"
       - "autogpt_platform/frontend/public/local-pc/**"
       - "autogpt_platform/frontend/src/app/**/LocalExecutorSetup/**"
+      - "autogpt_platform/frontend/src/app/**/authorize/components/ConnectThisComputer.tsx"
   workflow_dispatch:
 
 permissions:

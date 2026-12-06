@@ -8,10 +8,18 @@ goes into the build and nothing else (requirements.txt beside this file).
 On Windows the folder holds a second program, `autogpt-tray`: the tray
 program (autogpt_local_executor/tray). It is a windowed one, which Windows
 gives no console, where `autogpt-shim` is a console program: one file
-can't be both. They share everything else in the folder. The other builds
-have no tray program, since their OS has no tray written yet, and a
-program that only said so would be one more thing in the download to
-wonder about.
+can't be both. They share everything else in the folder. The other
+folders have no tray program: Linux has no tray written yet, and a program
+that only said so would be one more thing in the download to wonder about.
+
+On a Mac with Apple silicon the same build is also made into an app,
+`AutoGPT.app`, beside the folder and not in it: the folder is the
+command-line download, and stays what it was. The app's own program is the
+tray program, under the app's name, with `autogpt-shim` beside it in the
+app's `Contents/MacOS`. PyInstaller lays the rest out as macOS wants an
+app's parts (libraries in `Contents/Frameworks`, everything else in
+`Contents/Resources`) and signs it ad hoc. scripts/build_standalone.py
+says when, by giving the app's version.
 """
 
 import os
@@ -24,6 +32,9 @@ HERE = Path(SPECPATH)  # noqa: F821  (PyInstaller gives a spec its folder)
 ON_LINUX = sys.platform.startswith("linux")
 ON_MACOS = sys.platform == "darwin"
 ON_WINDOWS = sys.platform == "win32"
+# The Mac app's version, where this build is also made into the app
+# (MAC_APP_VERSION in scripts/build_standalone.py). Unset, no app is made.
+MAC_APP_VERSION = os.environ.get("AUTOGPT_SHIM_MAC_APP_VERSION") if ON_MACOS else None
 
 # Symbol tables are no use to a release, and are a third of the folder.
 # Not on Windows, which has no `strip`.
@@ -157,6 +168,65 @@ if ON_WINDOWS:
         )
     )
     files += [tray.binaries, tray.datas]
+
+if MAC_APP_VERSION:
+    # The Mac's app. Its program is the tray program, which draws the icon
+    # in the menu bar (autogpt_local_executor/tray/macos.py), named for the
+    # app: macOS shows a program's file name wherever it doesn't show the
+    # app's. The shim is the same file as the folder's, put beside it.
+    menu_bar = analysed("tray_entry.py")
+    app_program = EXE(  # noqa: F821
+        PYZ(menu_bar.pure),  # noqa: F821
+        menu_bar.scripts,
+        [],
+        exclude_binaries=True,
+        name="AutoGPT",
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=STRIP,
+        upx=False,
+        # Windowed: an app, and not a program a terminal is opened for.
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=os.environ.get("AUTOGPT_SHIM_MACOS_ARCH") or None,
+        # Signed ad hoc, as the shim is. A Developer ID is a later step.
+        codesign_identity=None,
+        entitlements_file=None,
+    )
+    BUNDLE(  # noqa: F821
+        # The first program named is the app's own.
+        app_program,
+        [("autogpt-shim", executable.name, "EXECUTABLE")],
+        executable.dependencies,
+        analysis.binaries,
+        analysis.datas,
+        menu_bar.binaries,
+        menu_bar.datas,
+        name="AutoGPT.app",
+        # A stand-in, until the project's icons are made
+        # (scripts/make_macos_icon.py).
+        icon=str(HERE / "macos" / "AutoGPT.icns"),
+        # What macOS knows the app by, for good (BUNDLE_ID in
+        # autogpt_local_executor/tray/macos.py).
+        bundle_identifier="co.agpt.autogpt.localpc",
+        version=MAC_APP_VERSION,
+        info_plist={
+            "CFBundleName": "AutoGPT",
+            "CFBundleDisplayName": "AutoGPT",
+            "CFBundleVersion": MAC_APP_VERSION,
+            # In the menu bar alone: no icon in the Dock, and no menu bar
+            # of its own.
+            "LSUIElement": True,
+            # Apple silicon, and the first macOS that ran on it: what the
+            # Python inside the build needs.
+            "LSArchitecturePriority": ["arm64"],
+            "LSMinimumSystemVersion": "11.0",
+            "LSApplicationCategoryType": "public.app-category.productivity",
+            "NSHighResolutionCapable": True,
+            "NSPrincipalClass": "NSApplication",
+        },
+    )
 
 COLLECT(  # noqa: F821
     *programs,

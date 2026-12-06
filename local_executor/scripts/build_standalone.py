@@ -24,6 +24,12 @@ PyInstaller, inside that environment, puts them in the folder
 in beside them as their wheel holds them, a wheel that
 packaging/standalone/driver.txt pins by hash too. Nothing that goes into
 the folder is taken from the machine the build runs on.
+
+On a Mac with Apple silicon the same build is also made into the app,
+`AutoGPT.app`, and written beside the archive as `AutoGPT-macos-arm64.zip`
+(app_archive_name), packed with `ditto`, which keeps an app's links and
+its programs' modes. The archive itself is what it was: the command-line
+download, with no app in it.
 """
 
 from __future__ import annotations
@@ -62,6 +68,26 @@ DRIVER_FOLDER = Path("_internal", "cua_driver", "bin")
 # whose OS has a tray written for it (packaging/standalone/autogpt-shim.spec,
 # TRAY_NAME in autogpt_local_executor/packaged.py).
 TRAY = "autogpt-tray"
+
+# The Mac's app, which a build for Apple silicon is also made into: the
+# app's folder, its own program inside it (MAC_APP_PROGRAM in
+# autogpt_local_executor/packaged.py), and what macOS knows the app by
+# (BUNDLE_ID in autogpt_local_executor/tray/macos.py). tests/test_tray_macos.py
+# holds each to the other, and to the build's description.
+MAC_APP = "AutoGPT.app"
+MAC_APP_PROGRAM = "AutoGPT"
+MAC_BUNDLE_ID = "co.agpt.autogpt.localpc"
+# How the build's description is told to make the app, and with which
+# version (packaging/standalone/autogpt-shim.spec).
+MAC_APP_VERSION = "AUTOGPT_SHIM_MAC_APP_VERSION"
+# A platform release's tag, and the version in it, as the Windows app's
+# packer reads one (_RELEASE_VERSION in scripts/pack_windows_setup.py, which
+# a test holds this to): the app has one version on both.
+RELEASE_VERSION = re.compile(
+    r"autogpt-platform-(?:[a-z0-9]+-)*v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"
+)
+# The version of an app made for no release: below every release's.
+NO_RELEASE_VERSION = "0.0.1"
 
 # Where a build made with --release keeps the release's tag: one line of
 # text beside the packages, which the shim reads for `--version` and
@@ -114,6 +140,26 @@ def has_tray(target: str) -> bool:
     """Whether the build for `target` holds the tray program: Windows' does,
     and no other yet."""
     return target.startswith("windows-")
+
+
+def has_app(target: str) -> bool:
+    """Whether the build for `target` is also made into the Mac's app: for
+    Apple silicon, and no other."""
+    return target == "macos-arm64"
+
+
+def app_archive_name(target: str) -> str:
+    """The name of the file that holds the app made for `target`, the same
+    for every version."""
+    return f"{Path(MAC_APP).stem}-{target}.zip"
+
+
+def app_version(release: str | None) -> str:
+    """The version the Mac's app says it is: the release's, where the build
+    is made for a platform release, and otherwise one below every
+    release's. Three numbers, as macOS wants an app's version."""
+    found = RELEASE_VERSION.fullmatch(release) if release else None
+    return found[1] if found else NO_RELEASE_VERSION
 
 
 def own_environment() -> dict[str, str]:
@@ -222,12 +268,20 @@ def fetch_driver(python: Path, work: Path, target: str) -> Path:
     return unpacked
 
 
-def build(python: Path, work: Path, target: str) -> Path:
-    """Run PyInstaller in the build's environment and return the folder."""
+def build(python: Path, work: Path, target: str, release: str | None = None) -> Path:
+    """Run PyInstaller in the build's environment and return the folder.
+    Where the build is also made into the Mac's app (has_app), that is
+    left beside the folder, as `AutoGPT.app`."""
     env = own_environment()
     env.pop("AUTOGPT_SHIM_MACOS_ARCH", None)
+    env.pop(MAC_APP_VERSION, None)
     if "macos_arch" in TARGETS[target]:
         env["AUTOGPT_SHIM_MACOS_ARCH"] = TARGETS[target]["macos_arch"]
+    if has_app(target):
+        env[MAC_APP_VERSION] = app_version(release)
+        # An app that PyInstaller could not sign stops the build: it only
+        # warns otherwise, and an Apple silicon Mac runs nothing unsigned.
+        env["PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR"] = "1"
     # -I, as describe() runs it: nothing of the folder the build is run in
     # is imported either. The environment's packages are still found, since
     # its pyvenv.cfg is what names them.
@@ -250,6 +304,11 @@ def build(python: Path, work: Path, target: str) -> Path:
         raise SystemExit(f"PyInstaller left no {folder}")
     if has_tray(target) and not (folder / f"{TRAY}.exe").is_file():
         raise SystemExit(f"PyInstaller left no {TRAY}.exe in {folder}")
+    if has_app(target):
+        programs = work / "dist" / MAC_APP / "Contents" / "MacOS"
+        for name in (MAC_APP_PROGRAM, NAME):
+            if not (programs / name).is_file():
+                raise SystemExit(f"PyInstaller left no {name} in {programs}")
     return folder
 
 
@@ -374,11 +433,13 @@ def thin(program: bytes, arch: str) -> bytes:
     raise SystemExit(f"The driver's program has no part for {arch}")
 
 
-def add_driver(folder: Path, unpacked: Path, target: str) -> tuple[str, list[Path]]:
+def add_driver(
+    folder: Path, unpacked: Path, target: str, *, into: Path = DRIVER_FOLDER
+) -> tuple[str, list[Path]]:
     """Put cua-driver's programs, from its unpacked wheel, in the folder,
-    where the shim looks for them. Returns the wheel's name and version
-    (`cua-driver-0.38.0`, as its licence text is kept under) and the
-    programs.
+    where the shim looks for them (`into`, inside the folder). Returns the
+    wheel's name and version (`cua-driver-0.38.0`, as its licence text is
+    kept under) and the programs.
 
     Only the programs (on Windows the driver and its accessibility helper,
     which it starts by name from its own folder). The rest of the wheel is
@@ -399,7 +460,7 @@ def add_driver(folder: Path, unpacked: Path, target: str) -> tuple[str, list[Pat
     found = sorted(path for path in programs.iterdir() if path.is_file())
     if DRIVER not in {path.stem for path in found}:
         raise SystemExit(f"{programs} holds no {DRIVER}: {[path.name for path in found]}")
-    into = folder / DRIVER_FOLDER
+    into = folder / into
     into.mkdir(parents=True)
     added = []
     for path in found:
@@ -465,14 +526,69 @@ def archive_name(target: str) -> str:
     return f"{NAME}-{target}{'.zip' if target.startswith('windows-') else '.tar.gz'}"
 
 
-def add_release(folder: Path, release: str) -> None:
-    """Record the release this build is made for, where the shim reads it."""
+def add_release(folder: Path, release: str, *, at: Path = RELEASE_FILE) -> None:
+    """Record the release this build is made for, where the shim reads it
+    (`at`, inside the folder)."""
     if not RELEASE_TAG.fullmatch(release):
         raise SystemExit(
             f"{release!r} is not a release's tag as a build records one: letters, digits, "
             "`.`, `-` and `_`, starting with a letter or a digit."
         )
-    (folder / RELEASE_FILE).write_text(f"{release}\n", encoding="ascii", newline="\n")
+    (folder / at).write_text(f"{release}\n", encoding="ascii", newline="\n")
+
+
+# Inside the Mac's app, as PyInstaller lays one out: the folder Python
+# imports from, where the shim looks for the driver (DRIVER_FOLDER, in the
+# folder build), and the one that holds everything that is not a program
+# or a library.
+APP_IMPORTS = Path("Contents", "Frameworks")
+APP_FILES = Path("Contents", "Resources")
+APP_DRIVER_FOLDER = APP_IMPORTS / "cua_driver" / "bin"
+
+
+def finish_app(
+    app: Path,
+    unpacked: Path,
+    target: str,
+    licences: dict[str, list[str]],
+    release: str | None,
+) -> None:
+    """Put into the Mac's app what the build adds to the folder after
+    PyInstaller has run (the driver's programs, the licences, the
+    release's tag), and sign the app again: PyInstaller signed it as it
+    was, and what is added since is not under that signature.
+
+    Each goes where macOS wants it in an app. A program goes among the
+    libraries, where the shim looks for the driver. A file that is neither
+    program nor library goes into the app's resources, and the release's
+    tag is linked from where the shim reads it: a plain file among the
+    libraries has its signature kept in a place a download doesn't carry.
+
+    Signed ad hoc, as PyInstaller signs it, which an Apple silicon Mac
+    needs to run it at all. Not `--deep`: that would sign the driver's
+    program again and replace the signature its maker gave it. What the
+    app holds was signed already, by PyInstaller or by its maker, and the
+    app's own signature takes each as it is."""
+    add_driver(app, unpacked, target, into=APP_DRIVER_FOLDER)
+    add_licences(app / APP_FILES, licences)
+    if release is not None:
+        add_release(app / APP_FILES, release, at=Path(RELEASE_FILE.name))
+        (app / APP_IMPORTS / RELEASE_FILE.name).symlink_to(
+            Path("..", APP_FILES.name, RELEASE_FILE.name)
+        )
+    run("codesign", "--force", "--sign", "-", app)
+    run("codesign", "--verify", "--deep", "--strict", app)
+
+
+def archive_app(app: Path, out: Path, target: str) -> Path:
+    """Pack the app, as `AutoGPT.app`, into one file with `ditto`, which
+    keeps the links inside an app and the modes of its programs, and
+    unpacks it with them (`ditto -x -k`)."""
+    out.mkdir(parents=True, exist_ok=True)
+    packed = out / app_archive_name(target)
+    packed.unlink(missing_ok=True)
+    run("ditto", "-c", "-k", "--keepParent", app, packed)
+    return packed
 
 
 def archive(folder: Path, out: Path, target: str) -> Path:
@@ -549,17 +665,29 @@ def main() -> None:
     )
 
     python = make_environment(work, target)
-    folder = build(python, work, target)
+    folder = build(python, work, target, args.release)
     described = describe(python)
-    driver, programs = add_driver(folder, fetch_driver(python, work, target), target)
+    unpacked = fetch_driver(python, work, target)
+    driver, programs = add_driver(folder, unpacked, target)
     for added in programs:
         megabytes = added.stat().st_size / 1_000_000
         print(f"{driver}: {added.name}, {megabytes:.1f} MB", flush=True)
     # Its wheel ships no licence file: the text comes from notices/.
-    add_licences(folder, {**described["licences"], driver: []})
+    licences = {**described["licences"], driver: []}
+    add_licences(folder, licences)
     if args.release is not None:
         add_release(folder, args.release)
     packed = archive(folder, args.out.resolve(), target)
+    if has_app(target):
+        app = work / "dist" / MAC_APP
+        finish_app(app, unpacked, target, licences, args.release)
+        packed_app = archive_app(app, args.out.resolve(), target)
+        megabytes = packed_app.stat().st_size / 1_000_000
+        print(
+            f"\n{packed_app}\n  {MAC_APP} {app_version(args.release)}, {megabytes:.1f} MB, "
+            f"sha256 {sha256(packed_app)}",
+            flush=True,
+        )
     digest = sha256(packed)
     # As `sha256sum` writes it, and reads it back with --check.
     # (With "\n" on Windows too: the release reads the line in a POSIX shell.)

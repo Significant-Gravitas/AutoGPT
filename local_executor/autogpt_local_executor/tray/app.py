@@ -17,6 +17,10 @@ the daemon is: the tray program holds no token and reads no keychain.
 Where Setup installed the program (Windows), it also keeps itself up to
 date (updates.py), says so once after the install (Tray._welcome), and is
 started by Setup and the updater for a few things besides (hooks.py).
+
+On a Mac the program is the app in the menu bar (macos.py). No installer
+puts it there yet, so its first start on an account is the one that says
+it is here (hooks.first_on_this_account).
 """
 
 from __future__ import annotations
@@ -119,6 +123,10 @@ class CantStartAtLogin(Exception):
 
 class Shell(Protocol):
     """What an OS's tray does for the program."""
+
+    # Whose manner the program speaks in and arranges its menu in. A
+    # stand-in that says none is taken for Windows' (Tray).
+    manner: model.Manner
 
     def show(self, view: View) -> bool:
         """Draw the icon, its tooltip and the menu. False while the OS has
@@ -506,6 +514,9 @@ class Tray:
         commands_fixed: bool | None = None,
     ) -> None:
         self.shell = shell
+        # The OS's own manner: the order of its menu, and the words and
+        # the parts of the first start's window (model.Manner).
+        self._manner: model.Manner = getattr(shell, "manner", model.Manner.WINDOWS)
         # How the program keeps itself up to date, where Setup installed it.
         self.updates = updates
         # The first start since Setup: start at login is turned on, and a
@@ -659,6 +670,7 @@ class Tray:
                 starts_at_login=bool(self.shell.start_at_login()),
                 could_not=not_at_login is not None,
                 allowed=self._allowed(),
+                manner=self._manner,
             )
             self._asking = asked
             try:
@@ -937,7 +949,7 @@ class Tray:
             self.shell.quit()
             return
         facts = self.facts()
-        view, asking = model.view(facts), self._asking
+        view, asking = model.view(facts, self._manner), self._asking
         drawn = self._said
         if drawn is None or drawn[::2] != (view, asking) or not drawn[1]:
             # Shown again each second while the OS takes no icon.
@@ -1482,7 +1494,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     shell = _shell(arguments)
     if shell is None:
         print(
-            "The tray program is for Windows so far. On this computer, run `autogpt-shim start`.",
+            "The tray program is for Windows and macOS so far, and on macOS it needs the "
+            "frameworks the standalone download and the computer-use extra come with. On this "
+            "computer, run `autogpt-shim start`.",
             file=sys.stderr,
         )
         return 1
@@ -1517,6 +1531,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         # waits for this program to end, and starts the new one.
         return 0
     first_start = hooks.take_first_start(own)
+    if getattr(shell, "manner", model.Manner.WINDOWS) is model.Manner.MAC:
+        # No installer leaves a note on a Mac yet: the app's first start on
+        # this account is the one that says it is here. Asked whatever the
+        # note said, so that it is asked once.
+        first_start = hooks.first_on_this_account(own) or first_start
     hooks.remember(own, config)
     tray = Tray(
         shell,
@@ -1550,6 +1569,12 @@ def _shell(arguments: Sequence[str]) -> Shell | None:
         from .windows import WindowsShell
 
         return WindowsShell(arguments)
+    if sys.platform == "darwin":
+        from . import macos
+
+        # Drawn with AppKit, which an install of the package alone on a
+        # Python (no computer-use extra) doesn't have.
+        return macos.MacShell(arguments) if macos.has_appkit() else None
     return None
 
 

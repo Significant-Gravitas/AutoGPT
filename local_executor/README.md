@@ -281,7 +281,50 @@ It leaves these on purpose:
 | The key that recordings are kept under, where there is one: recording is a design preview that the app does not turn on | The same place: the entry whose user name is `recording_key` | Remove that entry. |
 | The log of what Setup and the updater did | `%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log` | Delete the file. |
 
-Linux keeps the command. macOS has no app yet.
+Linux keeps the command.
+
+### The Mac app
+
+A Mac with Apple silicon is getting an app as well: `AutoGPT.app`, which
+lives in the menu bar and has no icon in the Dock. It is **not released
+yet**. Every change builds it and keeps it with the run, as
+`AutoGPT-macos-arm64.zip`; no platform release has it attached, nothing
+installs it and nothing updates it. Until it is released, a Mac is
+connected with [the command](#install-alpha).
+
+What it is today:
+
+- Its icon in the menu bar shows whether this Mac is connected, and when a
+  chat is using it. Its menu has the entries the Windows app's has:
+  **Computer use**, **Commands** and **Start at login**, each ticked when
+  on, then **Pause**, **Sign in…** or **Sign out**, **Open logs** and
+  **Quit AutoGPT**.
+- The first time it is opened on an account it shows a window that says
+  what a connected Mac lets AutoGPT do, and offers the sign-in.
+- **Start at login** is a file of the account's own,
+  `~/Library/LaunchAgents/co.agpt.autogpt.localpc.plist`, which names the
+  app where it is. Move the app and the entry is no longer its own: the
+  menu shows it unticked, and choosing it writes it again.
+- It is **not signed** with an Apple Developer ID. A copy downloaded with
+  a browser is refused by macOS until it is allowed under System Settings,
+  Privacy & Security. Each new build is a new program to macOS, which
+  asks again before it may read a sign-in an earlier build stored in the
+  keychain.
+- It does not yet ask for the permissions computer use needs on a Mac.
+  Files and commands work without them, and the menu says when computer
+  use can't.
+
+To try a build, unpack it with `ditto`, which packed it and keeps an
+app's links and its programs' modes, and open it:
+
+```bash
+ditto -x -k AutoGPT-macos-arm64.zip ~/Applications
+open ~/Applications/AutoGPT.app
+```
+
+For a platform other than the hosted one, give it the options
+`autogpt-shim` takes: `open ~/Applications/AutoGPT.app --args
+--platform-url https://your.platform.example`.
 
 ### Updating
 
