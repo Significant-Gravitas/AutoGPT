@@ -24,12 +24,18 @@ from backend.data.tenancy import (
     release_live_resource_lease,
 )
 from backend.usecases.sample import create_test_graph
-from backend.util.exceptions import GraphNotAccessibleError
+from backend.util.exceptions import GraphNotAccessibleError, NotFoundError
 
 
 @pytest.mark.integration
 @pytest.mark.asyncio(loop_scope="session")
-async def test_cross_team_grant_lookup_and_fork_stay_in_the_same_org(server):
+async def test_a_cross_team_grant_runs_the_workflow_but_only_its_team_copies_it(
+    server,
+):
+    """A grant lets another team open and run a workflow, not take a copy:
+    a copy outlives the grant's revocation and can be shared or published on.
+    Copying needs membership of the workflow's own team, and the copy lands
+    in the copier's team of the same org."""
     owner_id = f"grant-fork-owner-{uuid4()}"
     member_id = f"grant-fork-member-{uuid4()}"
     await prisma.user.create(data={"id": owner_id, "email": f"{owner_id}@example.com"})
@@ -109,6 +115,17 @@ async def test_cross_team_grant_lookup_and_fork_stay_in_the_same_org(server):
         assert resolved is not None
         assert resolved.id == source_library.id
 
+        with pytest.raises(NotFoundError):
+            await library_db.fork_library_agent(
+                source_library.id,
+                member_id,
+                organization_id=org.id,
+                team_id=target_team.id,
+            )
+
+        await prisma.teammember.create(
+            data={"teamId": source_team.id, "userId": member_id, "status": "ACTIVE"}
+        )
         forked = await library_db.fork_library_agent(
             source_library.id,
             member_id,
