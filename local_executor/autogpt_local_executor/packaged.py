@@ -74,6 +74,13 @@ TRAY_NAME = "autogpt-tray"
 # file's name. `autogpt-shim` is beside it there, in the app's
 # Contents/MacOS (packaging/standalone/autogpt-shim.spec).
 MAC_APP_PROGRAM = "AutoGPT"
+# What macOS knows that app by: its bundle identifier. macOS keeps what a
+# person allowed the app, and what it lists the app under, by it, so it
+# never changes. The reversed name of a domain the project owns, as the
+# mobile app's is. Said here once, for the app (tray/macos.py) and for the
+# build, which reads this file by itself (scripts/build_standalone.py) and
+# hands the identifier on to the build's description.
+MAC_BUNDLE_ID = "co.agpt.autogpt.localpc"
 
 # Kept for as long as the process runs (_keep_bundled_libraries_findable).
 _dll_directories: list[Any] = []
@@ -500,6 +507,7 @@ __all__ = [
     "DRIVER_START",
     "HELPER_OPTION",
     "MAC_APP_PROGRAM",
+    "MAC_BUNDLE_ID",
     "RELEASE_FILE",
     "SCRIPTS",
     "SELF_CHECK",

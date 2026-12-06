@@ -299,12 +299,25 @@ What it is today:
   **Computer use**, **Commands** and **Start at login**, each ticked when
   on, then **Pause**, **Sign in…** or **Sign out**, **Open logs** and
   **Quit AutoGPT**.
-- The first time it is opened on an account it shows a window that says
-  what a connected Mac lets AutoGPT do, and offers the sign-in.
+- When it is opened on an account it shows a window that says what a
+  connected Mac lets AutoGPT do, and offers the sign-in, until that window
+  was answered once.
 - **Start at login** is a file of the account's own,
   `~/Library/LaunchAgents/co.agpt.autogpt.localpc.plist`, which names the
-  app where it is. Move the app and the entry is no longer its own: the
-  menu shows it unticked, and choosing it writes it again.
+  app where it is. Opened for the first time from `/Applications` or from
+  your own `Applications` folder, the app turns it on. Anywhere else it
+  stays off until you choose it in the menu. Move the app and the entry is
+  no longer its own: the menu shows it unticked, and choosing it writes it
+  again.
+- macOS runs a copy it was not told to trust, such as one opened from the
+  folder a browser downloaded it to, from a place of its own that is
+  another one each time. The app can't start at login from there, and
+  says to move it to the Applications folder and open it from there.
+- **Beside the command's service** (`autogpt-shim install`, or the setup
+  card's command), the app can't yet read what that service was set up
+  with. So it turns Computer use and Commands off, says so once, and
+  leaves the service as it is. Turn either on in the app's menu, or remove
+  the service first with `autogpt-shim uninstall`.
 - It is **not signed** with an Apple Developer ID. A copy downloaded with
   a browser is refused by macOS until it is allowed under System Settings,
   Privacy & Security. Each new build is a new program to macOS, which

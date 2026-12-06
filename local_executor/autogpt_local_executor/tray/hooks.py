@@ -86,8 +86,8 @@ RESTARTED_VARIABLE = "VELOPACK_RESTART"
 # first after an install, and where the sign-in of each address the program
 # was started for is kept and revoked.
 FIRST_START = "first-start"
-# The note that the app has started on this account before, where its
-# first start is the one that says it is here (first_on_this_account).
+# The note that the app's first window was answered on this account, where
+# no installer says which start is the first (started_before).
 STARTED = "started"
 SIGN_INS = "sign-ins.json"
 # What a list that holds something else than a list is set aside as, its
@@ -197,26 +197,22 @@ def take_first_start(own: Path, environ: Any = None) -> bool:
     return True
 
 
-def first_on_this_account(own: Path) -> bool:
-    """Whether the app has never started on this account before, by a note
-    this leaves the first time it is asked. For a Mac, where no installer
-    leaves a note of an install (note_first_start): the app is opened from
-    wherever it was put, and the first time is the one that says it is
-    here.
+def started_before(own: Path) -> bool:
+    """Whether the window that says the app is here was answered on this
+    account before, by the note that leaves (note_started). For a Mac,
+    where no installer leaves a note of an install (note_first_start): the
+    app is opened from wherever it was put, and it says that it is here
+    until a person has seen it say so."""
+    return (own / STARTED).exists()
 
-    False where the note can't be written: it would be a first start every
-    time, and the window that says the app is here would come up at each."""
+
+def note_started(own: Path) -> None:
+    """Note that the window that says the app is here was answered: the
+    next start is no first one. OSError where the note can't be written,
+    and the window then comes again."""
     from .. import local_state
 
-    note = own / STARTED
-    if note.exists():
-        return False
-    try:
-        local_state.write_file(note, b"")
-    except OSError as exc:
-        logger.warning("The note that the app has started here could not be kept: %s", exc)
-        return False
-    return True
+    local_state.write_file(own / STARTED, b"")
 
 
 def take_restarted(environ: Any = None) -> bool:
@@ -612,12 +608,13 @@ __all__ = [
     "STARTED",
     "UNREADABLE",
     "answer",
-    "first_on_this_account",
     "note_first_start",
+    "note_started",
     "remember",
     "remembered",
     "remove_from_this_account",
     "sign_out",
+    "started_before",
     "state_folders",
     "take_first_start",
     "take_restarted",

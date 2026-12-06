@@ -17,6 +17,15 @@ with its tick. It presses Not now, chooses Start at login in the menu and
 sees the account's entry go, quits the app from the outside, and starts it
 again to see that the window comes once.
 
+The app is opened from three places, since where it is decides what its
+first start does: the account's own Applications folder, where start at
+login is turned on with nobody asked; the folder it was unpacked to, where
+it is not; and a path such as macOS makes up for a copy it was not told to
+trust, where it can't be, the window says to move the app, and the first
+start is had again at the next start. And beside an entry of the
+terminal's service that the app can't read: both switches are off then,
+the app says why once, and what is chosen in the menu afterwards stands.
+
 Each of those is also a picture, taken with `screencapture` into
 --pictures: nobody is at this Mac, and the pictures are what a person
 looks at afterwards.
@@ -101,6 +110,38 @@ FIRST_WINDOW = [
     "icon in the menu bar, then Start at login.",
 ]
 FIRST_BUTTONS = ["Sign in", "Not now"]
+# The same window where the app is not kept in an Applications folder:
+# start at login is not turned on there, and nothing is said of it.
+FIRST_WINDOW_ELSEWHERE = FIRST_WINDOW[:-1]
+# And where macOS runs the app from a path of its own making: why start at
+# login can't be set there, with what to do (CANT_FROM_HERE in
+# autogpt_local_executor/tray/macos.py). The menu's entry says the same.
+MOVE_IT = (
+    "AutoGPT can't start at login from where it is now. Move AutoGPT to the Applications "
+    "folder and open it from there."
+)
+FIRST_WINDOW_MOVED_ASIDE = [*FIRST_WINDOW_ELSEWHERE, MOVE_IT]
+# A folder of the kind macOS makes up for such a copy.
+MOVED_ASIDE = Path("AppTranslocation", "0B5D7B1C", "d")
+# Beside an entry of the terminal's service that the app can't read: what
+# the app says in an alert at a later start, and in its first window,
+# which then lists files alone.
+NOT_READ = (
+    "AutoGPT couldn't read the settings it was set up with in a terminal, so computer use "
+    "and commands are off."
+)
+NOT_READ_SAID = (
+    f"{NOT_READ} To turn computer use or commands on, choose its icon, then Computer use or "
+    "Commands."
+)
+FIRST_WINDOW_BESIDE = [
+    *FIRST_WINDOW[:3],
+    FIRST_WINDOW[4],
+    f"{NOT_READ} To turn Computer use or Commands on, choose AutoGPT's icon in the menu bar.",
+    FIRST_WINDOW[-1],
+]
+# The terminal's service's entry in an account (install.macos_launchagent_path).
+SERVICE_AGENT = Path("Library", "LaunchAgents", "co.agpt.shim.plist")
 # The menu for a Mac that isn't signed in, and for one that is connected.
 SIGNED_OUT_MENU = [
     "Not signed in.",
@@ -366,10 +407,20 @@ def ticked(mark: str) -> bool:
 class App:
     """The app as the check starts it, and what it is asked."""
 
-    def __init__(self, app: Path, scratch: Path, at_home: dict[str, str], work: Path) -> None:
+    def __init__(
+        self,
+        app: Path,
+        scratch: Path,
+        at_home: dict[str, str],
+        work: Path,
+        *,
+        own: Path | None = None,
+    ) -> None:
         self.app, self.scratch, self.work = app, scratch, work
         self.program = app / "Contents" / "MacOS" / MAC_APP_PROGRAM
-        self.own = scratch / "own"
+        # The folder the app keeps as its own: one for an account, so a
+        # start that is to be an account's first is given another.
+        self.own = own if own is not None else scratch / "own"
         self.home = Path(at_home["HOME"])
         self.stand_in = scratch / "stand-in.pid"
         self.env = dict(
@@ -414,6 +465,25 @@ class App:
             if row.get("label") == label:
                 return row.get("checked"), row.get("enabled")
         return None, None
+
+    def connection_said(self, *, since: float) -> dict[str, Any] | None:
+        """The last word of the connection the app started, where it has
+        ended since `since`: what it ran with among it. A start has said
+        whatever it had to say by then: the app says it as it starts its
+        connection, and the connection takes a while to end."""
+        for said in (read_json(path) for path in (self.own / "state").glob("*/status.json")):
+            written = said.get("written_at")
+            ended = said.get("phase") == "stopped"
+            if ended and isinstance(written, (int, float)) and written >= since:
+                return said
+        return None
+
+    def connection_ran_with(self, *, since: float) -> tuple[Any, Any]:
+        """Whether that connection ran with computer use, and with
+        commands, once it has said so."""
+        until(lambda: self.connection_said(since=since) is not None, 60)
+        said = self.connection_said(since=since) or {}
+        return said.get("computer_use"), said.get("commands")
 
     def settles(self, on: str, seconds: float = 120) -> bool:
         """Wait until the app's state line is `on`."""
@@ -501,6 +571,19 @@ class App:
 
     def choose(self, entry: str) -> subprocess.CompletedProcess[str]:
         return osascript(_CHOOSE.format(pid=self.pid(), bar=self.bar, item=self.item, entry=entry))
+
+    def choose_in_the_menu(
+        self, entry: str, opened: subprocess.Popen[bytes]
+    ) -> subprocess.CompletedProcess[str]:
+        """Choose `entry` in the menu that `opened` opened, as a person
+        chooses it, which closes the menu."""
+        chosen = self.choose(entry)
+        try:
+            opened.wait(20)
+        except subprocess.TimeoutExpired:
+            opened.kill()
+            opened.wait()
+        return chosen
 
     def close_menu(self, opened: subprocess.Popen[bytes]) -> None:
         """Close the menu with nothing chosen: by the menu's own way out,
@@ -711,11 +794,87 @@ def check_the_shim_inside(
 # ── The app, opened ──────────────────────────────────────────────────────────
 
 
+def read_window(app: App, what: str) -> tuple[list[list[str]], tuple[int, int, int, int] | None]:
+    """The app's window as VoiceOver reads it, said in the log, and the
+    part of the screen it is on, for its picture: once the window is
+    there, and a moment later, when it is drawn."""
+    until(lambda: bool(app.window()), 60)
+    time.sleep(1.5)
+    read = app.window()
+    for line in read:
+        print(f"note  {what}: " + " | ".join(line), flush=True)
+    region = None
+    if read and len(read[0]) >= 3 and read[0][0] == "window":
+        try:
+            left, top, width, height = (int(float(part)) for part in read[0][2].split(","))
+            region = (left - 40, top - 40, width + 80, height + 80)
+        except ValueError:
+            region = None
+    return read, region
+
+
+def sentences(read: list[list[str]]) -> list[str]:
+    """The sentences a window holds, in order. (macOS has the window's own
+    title among what the window holds; a first window's is the app's
+    name, which is none of its sentences.)"""
+    texts = [line[2] for line in read if len(line) >= 3 and line[0] == "AXStaticText"]
+    return texts[:-1] if texts[-1:] == ["AutoGPT"] else texts
+
+
+def buttons_of(read: list[list[str]]) -> list[str]:
+    return [line[1] for line in read if len(line) >= 2 and line[0] == "AXButton" and line[1]]
+
+
+def first_window(
+    app: App, pictures: Pictures, expected: list[str], picture: str, shows: str
+) -> list[list[str]]:
+    """A first start's window: that it comes, what it says, and its
+    picture. What the window holds, as it was read."""
+    expect(
+        until(lambda: "dialog" in app.said(), 60),
+        f"{shows}: the app shows a window ({list(app.said())})",
+    )
+    dialog = app.said().get("dialog") or {}
+    expect(
+        (dialog.get("heading"), dialog.get("buttons")) == (expected[0], FIRST_BUTTONS),
+        f"{shows}: the window is headed {expected[0]!r} and has {FIRST_BUTTONS} "
+        f"({dialog.get('heading')!r}, {dialog.get('buttons')!r})",
+    )
+    read, region = read_window(app, "window")
+    if region is not None:
+        pictures.take(picture, shows, region)
+    expect(
+        sentences(read) == expected,
+        f"{shows}: VoiceOver reads the window's sentences, in order, and nothing else "
+        f"({sentences(read)})",
+    )
+    return read
+
+
+def not_now(app: App) -> None:
+    """Press Not now, as a person does, and see the window go."""
+    pressed = app.press("Not now")
+    expect(
+        pressed.returncode == 0 and until(lambda: "dialog" not in app.said(), 30),
+        f"Not now closes the window ({pressed.stderr.strip()!r})",
+    )
+
+
+def quits(app: App, what: str) -> None:
+    answered, ended = app.quit()
+    expect(
+        (answered, ended) == (0, 0) and not app.says.exists(),
+        f"{what} quits when asked, with exit 0 (asked: {answered}, it: {ended})",
+    )
+
+
 def check_first_start(app: App, pictures: Pictures) -> None:
-    """The first start on an account: the window, the icon, the menu,
-    start at login, and quitting."""
+    """The first start on an account, of an app that is kept in the
+    account's Applications folder: the window, the icon, the menu, start
+    at login, and quitting."""
     where = "the app"
     started = app.start()
+    note = app.own / "tray" / "started"
     try:
         expect(
             app.settles("Not signed in.") and app.said().get("pid") == started.pid,
@@ -736,12 +895,13 @@ def check_first_start(app: App, pictures: Pictures) -> None:
             switches == {"Computer use": (True, True), "Commands": (True, True)},
             f"{where}'s menu has computer use and commands ticked from the start ({switches})",
         )
-        # The first start turns start at login on, with the account's own
-        # entry, which names this copy of the app and its options.
+        # From an Applications folder the first start turns start at login
+        # on, with the account's own entry, which names this copy of the
+        # app and its options.
         entry = app.home / LOGIN_AGENT
         expect(
             until(lambda: app.row_said("Start at login") == (True, True), 30) and entry.is_file(),
-            f"{where}'s first start turned start at login on "
+            f"{where}'s first start, from an Applications folder, turned start at login on "
             f"({app.row_said('Start at login')}, {entry.name} there: {entry.is_file()})",
         )
         held = plistlib.loads(entry.read_bytes()) if entry.is_file() else {}
@@ -753,47 +913,14 @@ def check_first_start(app: App, pictures: Pictures) -> None:
             f"it again once it is quit ({held})",
         )
         expect(
-            until(lambda: "dialog" in app.said(), 30),
+            until(lambda: "dialog" in app.said(), 60),
             f"{where}'s first start shows a window ({list(app.said())})",
         )
-        dialog = app.said().get("dialog") or {}
-        expect(
-            (dialog.get("heading"), dialog.get("buttons")) == (FIRST_WINDOW[0], FIRST_BUTTONS),
-            f"the window is headed {FIRST_WINDOW[0]!r} and has {FIRST_BUTTONS} "
-            f"({dialog.get('heading')!r}, {dialog.get('buttons')!r})",
-        )
-        # Up, and drawn: a moment for the window server.
-        time.sleep(3)
-        read = app.window()
-        for line in read:
-            print("note  window: " + " | ".join(line), flush=True)
-        if read and len(read[0]) >= 3 and read[0][0] == "window":
-            try:
-                left, top, width, height = (int(float(part)) for part in read[0][2].split(","))
-                region: tuple[int, int, int, int] | None = (
-                    left - 40,
-                    top - 40,
-                    width + 80,
-                    height + 80,
-                )
-            except ValueError:
-                region = None
-        else:
-            region = None
         pictures.take("1-first-window-on-the-desktop", "the first start: the whole screen")
-        if region is not None:
-            pictures.take("2-first-window", "the first start's window", region)
-        # macOS has the window's own title among what the window holds.
-        texts = [line[2] for line in read if len(line) >= 3 and line[0] == "AXStaticText"]
+        read = first_window(app, pictures, FIRST_WINDOW, "2-first-window", "the first start")
         expect(
-            [text for text in texts if text in FIRST_WINDOW] == FIRST_WINDOW
-            and set(texts) - set(FIRST_WINDOW) <= {"AutoGPT"},
-            f"VoiceOver reads the window's sentences, in order, and nothing else ({texts})",
-        )
-        buttons = [line[1] for line in read if len(line) >= 2 and line[0] == "AXButton"]
-        expect(
-            [name for name in buttons if name in FIRST_BUTTONS] == FIRST_BUTTONS,
-            f"VoiceOver reads the window's buttons, {FIRST_BUTTONS} ({buttons})",
+            buttons_of(read)[:2] == FIRST_BUTTONS,
+            f"VoiceOver reads the window's buttons, {FIRST_BUTTONS} ({buttons_of(read)})",
         )
         images = [line[3] for line in read if len(line) >= 4 and line[0] == "AXImage"]
         expect(
@@ -816,10 +943,13 @@ def check_first_start(app: App, pictures: Pictures) -> None:
         if found is not None:
             print(f"note  the icon's tooltip, as accessibility has it: {found[8]!r}", flush=True)
 
-        pressed = app.press("Not now")
+        # A start is the first until its window was answered: nothing says
+        # that it was had while the window is still up.
+        expect(not note.exists(), "with the window up, the first start is not yet one that was had")
+        not_now(app)
         expect(
-            pressed.returncode == 0 and until(lambda: "dialog" not in app.said(), 30),
-            f"Not now closes the window ({pressed.stderr.strip()!r})",
+            until(note.is_file, 30),
+            "once the window was answered, the first start is one that was had",
         )
         expect(
             app.settles("Not signed in.", 30) and started.poll() is None,
@@ -832,11 +962,7 @@ def check_first_start(app: App, pictures: Pictures) -> None:
                 around(found, wide=420, high=60),
             )
             check_the_menu(app, pictures, found)
-        answered, ended = app.quit()
-        expect(
-            (answered, ended) == (0, 0) and not app.says.exists(),
-            f"{where} quits when asked, with exit 0 (asked: {answered}, it: {ended})",
-        )
+        quits(app, where)
     finally:
         app.end()
     expect(
@@ -876,12 +1002,7 @@ def check_the_menu(app: App, pictures: Pictures, found: list[str]) -> None:
     )
     # Chosen as a person chooses it: start at login goes off, and the
     # account's entry with it.
-    chosen = app.choose("Start at login")
-    try:
-        opened.wait(20)
-    except subprocess.TimeoutExpired:
-        opened.kill()
-        opened.wait()
+    chosen = app.choose_in_the_menu("Start at login", opened)
     entry = app.home / LOGIN_AGENT
     expect(
         chosen.returncode == 0
@@ -895,15 +1016,19 @@ def check_the_menu(app: App, pictures: Pictures, found: list[str]) -> None:
 
 def check_a_later_start(app: App) -> None:
     """A start that is not the first: no window, and one copy."""
+    began = time.time()
     started = app.start()
     try:
         expect(
             app.settles("Not signed in.") and app.said().get("pid") == started.pid,
             f"the app starts a second time ({app.said().get('tooltip')!r})",
         )
-        time.sleep(3)
+        # Whatever a start has to say, it says by the time its connection
+        # has had its say.
         expect(
-            "dialog" not in app.said() and app.window() == [],
+            until(lambda: app.connection_said(since=began) is not None, 60)
+            and "dialog" not in app.said()
+            and app.window() == [],
             f"a later start shows no window ({app.said().get('dialog')}, {app.window()})",
         )
         expect(
@@ -922,10 +1047,32 @@ def check_a_later_start(app: App) -> None:
             second == 0 and started.poll() is None and app.said().get("pid") == started.pid,
             f"a second copy of the app brings nothing up and exits 0 (exit {second})",
         )
-        answered, ended = app.quit()
-        expect((answered, ended) == (0, 0), f"it quits when asked (asked: {answered}, it: {ended})")
+        quits(app, "it")
     finally:
         app.end()
+
+
+def read_alert(
+    app: App, pictures: Pictures, expected: str, picture: str, shows: str
+) -> list[list[str]]:
+    """An alert of the app's: that it comes, that VoiceOver reads the app's
+    name, the sentence and OK, and its picture."""
+    up = until(lambda: bool(app.window()), 60)
+    expect(up, f"{shows}: the app says so in an alert")
+    if not up:
+        # What the app does have, for whoever reads this log.
+        has = osascript(_HAS.format(pid=app.pid()))
+        print(f"note  the app has: {has.stdout.strip()!r} {has.stderr.strip()!r}", flush=True)
+    read, region = read_window(app, "alert")
+    texts = [line[2] for line in read if len(line) >= 3 and line[0] == "AXStaticText"]
+    expect(
+        [text for text in texts if text in ("AutoGPT", expected)] == ["AutoGPT", expected]
+        and "OK" in buttons_of(read),
+        f"{shows}: VoiceOver reads the alert: the app's name, the sentence, and OK "
+        f"({texts}, {buttons_of(read)})",
+    )
+    pictures.take(picture, shows, region)
+    return read
 
 
 def check_what_the_app_says(app: App, pictures: Pictures) -> None:
@@ -941,35 +1088,12 @@ def check_what_the_app_says(app: App, pictures: Pictures) -> None:
     )
     app.running = started
     try:
-        up = until(lambda: bool(app.window()), 60)
-        expect(up, "with a config file that is not there, the app says so in an alert")
-        if not up:
-            # What the app does have, for whoever reads this log.
-            has = osascript(_HAS.format(pid=app.pid()))
-            print(f"note  the app has: {has.stdout.strip()!r} {has.stderr.strip()!r}", flush=True)
-        time.sleep(2)
-        read = app.window()
-        for line in read:
-            print("note  alert: " + " | ".join(line), flush=True)
-        texts = [line[2] for line in read if len(line) >= 3 and line[0] == "AXStaticText"]
-        buttons = [line[1] for line in read if len(line) >= 2 and line[0] == "AXButton"]
-        expect(
-            [text for text in texts if text in ("AutoGPT", CANT_START)] == ["AutoGPT", CANT_START]
-            and "OK" in buttons,
-            f"VoiceOver reads the alert: the app's name, what keeps it from starting, and OK "
-            f"({texts}, {buttons})",
-        )
-        region = None
-        if read and len(read[0]) >= 3 and read[0][0] == "window":
-            try:
-                left, top, width, height = (int(float(part)) for part in read[0][2].split(","))
-                region = (left - 40, top - 40, width + 80, height + 80)
-            except ValueError:
-                region = None
-        pictures.take(
+        read_alert(
+            app,
+            pictures,
+            CANT_START,
             "9-what-the-app-says",
             "how the app says something: here, that a setting keeps it from starting",
-            region,
         )
         pressed = app.press("OK")
         try:
@@ -983,6 +1107,253 @@ def check_what_the_app_says(app: App, pictures: Pictures) -> None:
         )
     finally:
         app.end()
+
+
+def a_terminals_entry(home: Path, holds: str) -> Path:
+    """Put an entry of the terminal's service in the account's
+    LaunchAgents: one the app can't read what it starts from, as it can
+    read none today, and as it never can one that `autogpt-shim install`
+    did not write. `holds` makes it another entry than one before."""
+    entry = home / SERVICE_AGENT
+    entry.parent.mkdir(parents=True, exist_ok=True)
+    entry.write_bytes(plistlib.dumps({"Label": SERVICE_AGENT.stem, "Comment": holds}))
+    return entry
+
+
+def check_beside_a_terminals_entry(app: App, pictures: Pictures) -> None:
+    """A Mac where AutoGPT was also set up in a terminal: an entry of that
+    service is in the account's LaunchAgents, and the app can't read
+    whether it was set up without commands or computer use. The app turns
+    both off, says so once, and leaves the entry as it is. What a person
+    then chooses in the menu stands at the next start."""
+    entry = a_terminals_entry(app.home, "as it was first set up")
+    held = entry.read_bytes()
+    kept = app.own / "state"
+    began = time.time()
+    started = app.start()
+    try:
+        read_alert(
+            app,
+            pictures,
+            NOT_READ_SAID,
+            "10-terminal-settings-not-read",
+            "beside a connection that was set up in a terminal and can't be read",
+        )
+        pressed = app.press("OK")
+        expect(
+            pressed.returncode == 0 and until(lambda: app.window() == [], 30),
+            f"OK closes it ({pressed.stderr.strip()!r})",
+        )
+        expect(
+            app.settles("Not signed in.", 60) and started.poll() is None,
+            f"the app goes on in the menu bar ({app.said().get('tooltip')!r})",
+        )
+        switches = {label: app.row_said(label) for label in ("Computer use", "Commands")}
+        expect(
+            switches == {"Computer use": (False, True), "Commands": (False, True)},
+            f"computer use and commands are unticked, and each can be chosen ({switches})",
+        )
+        ran_with = app.connection_ran_with(since=began)
+        expect(
+            ran_with == (False, False),
+            f"the app's own connection was started without computer use and without commands "
+            f"({ran_with})",
+        )
+        settings = [read_json(path) for path in sorted(kept.glob("*/tray.json"))]
+        expect(
+            len(settings) == 1
+            and (settings[0].get("computer_use"), settings[0].get("commands")) == (False, False)
+            and bool(settings[0].get("service_not_read")),
+            f"both are written down as off, with which entry that was for ({settings})",
+        )
+        expect(entry.read_bytes() == held, "the terminal's entry is left as it was")
+        # A person turns commands back on, in the menu.
+        found = app.find_icon()
+        if found is not None:
+            chosen = app.choose_in_the_menu("Commands", app.open_menu())
+            expect(
+                chosen.returncode == 0
+                and until(lambda: app.row_said("Commands") == (True, True), 30),
+                f"choosing Commands turns it on ({chosen.stderr.strip()!r}, "
+                f"{app.row_said('Commands')})",
+            )
+        quits(app, "the app")
+
+        # The same entry, at the next start: nothing is said, and what was
+        # chosen stands.
+        began = time.time()
+        started = app.start()
+        expect(
+            app.settles("Not signed in.", 60)
+            and until(lambda: app.connection_said(since=began) is not None, 60)
+            and app.window() == [],
+            f"at the next start, beside the same entry, nothing is said ({app.window()})",
+        )
+        switches = {label: app.row_said(label) for label in ("Computer use", "Commands")}
+        ran_with = app.connection_ran_with(since=began)
+        expect(
+            switches == {"Computer use": (False, True), "Commands": (True, True)}
+            and ran_with == (False, True),
+            f"what was chosen in the menu stands: commands on, computer use off ({switches}, "
+            f"{ran_with})",
+        )
+        quits(app, "the app")
+
+        # The entry is written again, with something else in it: it is
+        # another entry, and both are off for it again.
+        a_terminals_entry(app.home, "set up again, with other options")
+        began = time.time()
+        started = app.start()
+        up = until(lambda: bool(app.window()), 60)
+        read, _region = read_window(app, "alert")
+        texts = [line[2] for line in read if len(line) >= 3 and line[0] == "AXStaticText"]
+        expect(
+            up and NOT_READ_SAID in texts,
+            f"an entry that was written again is said, and held for, again ({texts})",
+        )
+        app.press("OK")
+        expect(
+            until(lambda: app.row_said("Commands") == (False, True), 30),
+            f"and commands are off again ({app.row_said('Commands')})",
+        )
+        quits(app, "the app")
+    finally:
+        app.end()
+        entry.unlink(missing_ok=True)
+        for settings_file in kept.glob("*/tray.json"):
+            settings_file.unlink()
+
+
+def check_a_first_start_beside_a_terminals_entry(
+    app: Path, pictures: Pictures, scratch: Path, at_home: dict[str, str], work: Path
+) -> None:
+    """The same at a first start: the window says why both are off, in
+    the one window."""
+    beside = App(app, scratch, at_home, work, own=scratch / "own-beside-a-terminals-entry")
+    entry = a_terminals_entry(beside.home, "there before the app")
+    began = time.time()
+    beside.start()
+    try:
+        expect(beside.settles("Not signed in."), "the app starts beside the terminal's entry")
+        first_window(
+            beside,
+            pictures,
+            FIRST_WINDOW_BESIDE,
+            "11-first-window-beside-a-terminal-setup",
+            "the first start beside a connection set up in a terminal that can't be read",
+        )
+        ran_with = beside.connection_ran_with(since=began)
+        expect(
+            ran_with == (False, False),
+            f"its connection was started without computer use and without commands ({ran_with})",
+        )
+        not_now(beside)
+        expect(beside.window() == [], "and it says so in that window alone")
+        quits(beside, "the app")
+    finally:
+        beside.end()
+        entry.unlink(missing_ok=True)
+        (beside.home / LOGIN_AGENT).unlink(missing_ok=True)
+
+
+def check_outside_the_applications_folders(
+    app: Path, pictures: Pictures, scratch: Path, at_home: dict[str, str], work: Path
+) -> None:
+    """The app opened from the folder it was unpacked to: start at login is
+    not turned on with nobody asked, the window says nothing of it, and
+    the menu's entry turns it on."""
+    elsewhere = App(app, scratch, at_home, work, own=scratch / "own-outside-applications")
+    entry = elsewhere.home / LOGIN_AGENT
+    elsewhere.start()
+    try:
+        expect(elsewhere.settles("Not signed in."), "the app starts from where it was unpacked")
+        first_window(
+            elsewhere,
+            pictures,
+            FIRST_WINDOW_ELSEWHERE,
+            "12-first-window-outside-applications",
+            "the first start from a folder that is no Applications folder",
+        )
+        expect(
+            elsewhere.row_said("Start at login") == (False, True) and not entry.exists(),
+            f"start at login is off there, and can be chosen "
+            f"({elsewhere.row_said('Start at login')}, entry there: {entry.exists()})",
+        )
+        not_now(elsewhere)
+        found = elsewhere.find_icon()
+        if found is not None:
+            chosen = elsewhere.choose_in_the_menu("Start at login", elsewhere.open_menu())
+            held = {}
+            if until(entry.is_file, 30):
+                held = plistlib.loads(entry.read_bytes())
+            expect(
+                chosen.returncode == 0
+                and until(lambda: elsewhere.row_said("Start at login") == (True, True), 30)
+                and held.get("ProgramArguments") == [str(elsewhere.program), *elsewhere.arguments],
+                f"choosing Start at login there turns it on, for that copy of the app "
+                f"({chosen.stderr.strip()!r}, {held.get('ProgramArguments')})",
+            )
+        quits(elsewhere, "the app")
+    finally:
+        elsewhere.end()
+        entry.unlink(missing_ok=True)
+
+
+def check_moved_aside(
+    app: Path, pictures: Pictures, scratch: Path, at_home: dict[str, str], work: Path
+) -> None:
+    """The app run from where macOS runs a copy it was not told to trust: a
+    path of macOS's own making, which is another one at every start. The
+    window says to move the app, no entry is written, and the first start
+    is had again at the next start, as it is once the app was moved."""
+    copy = scratch / MOVED_ASIDE / MAC_APP
+    copy.parent.mkdir(parents=True)
+    shutil.copytree(app, copy, symlinks=True)
+    aside = App(copy, scratch, at_home, work, own=scratch / "own-moved-aside")
+    entry = aside.home / LOGIN_AGENT
+    try:
+        for start in ("the first start", "the start after it"):
+            aside.start()
+            expect(
+                aside.settles("Not signed in."), f"{start}: the app starts where it was moved to"
+            )
+            first_window(
+                aside,
+                pictures,
+                FIRST_WINDOW_MOVED_ASIDE,
+                "13-first-window-moved-aside",
+                f"{start} from where macOS moved the app to",
+            )
+            expect(
+                aside.row_said("Start at login") == (False, True) and not entry.exists(),
+                f"{start}: start at login is off, and no entry was written "
+                f"({aside.row_said('Start at login')}, entry there: {entry.exists()})",
+            )
+            not_now(aside)
+            if start == "the first start":
+                found = aside.find_icon()
+                if found is not None:
+                    opened = aside.open_menu()
+                    chosen = aside.choose_in_the_menu("Start at login", opened)
+                    read_alert(
+                        aside,
+                        pictures,
+                        MOVE_IT,
+                        "14-start-at-login-moved-aside",
+                        "Start at login chosen from where macOS moved the app to",
+                    )
+                    pressed = aside.press("OK")
+                    expect(
+                        chosen.returncode == 0
+                        and pressed.returncode == 0
+                        and until(lambda: aside.window() == [], 30)
+                        and not entry.exists(),
+                        f"and still no entry is written ({pressed.stderr.strip()!r})",
+                    )
+            quits(aside, "the app")
+    finally:
+        aside.end()
+        entry.unlink(missing_ok=True)
 
 
 class Connection:
@@ -1212,13 +1583,21 @@ def main() -> None:
         check_files(app, release)
         env, at_home, work, marker = hostile_environment(scratch)
         check_the_shim_inside(app, version, release, env, work)
-        opened = App(app, scratch, at_home, work)
+        # As a person keeps it: in the account's own Applications folder.
+        kept = Path(at_home["HOME"]) / "Applications" / MAC_APP
+        kept.parent.mkdir(parents=True)
+        shutil.copytree(app, kept, symlinks=True)
+        opened = App(kept, scratch, at_home, work)
         before = len(failures)
         try:
             check_first_start(opened, pictures)
             check_a_later_start(opened)
             check_with_a_connection(opened, pictures)
+            check_beside_a_terminals_entry(opened, pictures)
             check_what_the_app_says(opened, pictures)
+            check_a_first_start_beside_a_terminals_entry(kept, pictures, scratch, at_home, work)
+            check_outside_the_applications_folders(app, pictures, scratch, at_home, work)
+            check_moved_aside(app, pictures, scratch, at_home, work)
         finally:
             opened.end()
             if len(failures) > before:

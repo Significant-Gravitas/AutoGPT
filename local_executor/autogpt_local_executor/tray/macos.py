@@ -50,11 +50,8 @@ logger = logging.getLogger(__name__)
 
 ICONS = Path(__file__).parent / "icons"
 # What macOS knows the app by: the bundle identifier in the app's
-# Info.plist (packaging/standalone/autogpt-shim.spec, which a test holds to
-# this). macOS keeps what a person allowed the app, and what it lists the
-# app under, by it, so it never changes. The reversed name of a domain the
-# project owns, as the mobile app's is.
-BUNDLE_ID = "co.agpt.autogpt.localpc"
+# Info.plist, which the build is given from the same place.
+BUNDLE_ID = packaged.MAC_BUNDLE_ID
 # The LaunchAgent that starts the app at login, by the app's own name: not
 # the one `autogpt-shim install` writes for the command-line program
 # (install.LAUNCHD_LABEL), which the app takes the place of.
@@ -63,10 +60,19 @@ LOGIN_LABEL = BUNDLE_ID
 # opened from the folder a browser downloaded it to): a copy at a path that
 # is another one at every start, which no entry can name.
 MOVED_ASIDE = "/AppTranslocation/"
+# Said where Start at login is chosen there, and in the first start's
+# window. It ends with opening the app from where it was moved to, and not
+# with choosing Start at login again: opened from an Applications folder,
+# the app's first start turns it on, and choosing it then would turn it
+# off.
 CANT_FROM_HERE = (
     f"{NAME} can't start at login from where it is now. Move {NAME} to the Applications "
-    "folder, open it from there, then choose Start at login again."
+    "folder and open it from there."
 )
+# How long a process the app owned has to stop, once it was asked to
+# because the app is gone, before it is ended: what launchd gives a service
+# after its own signal.
+STOP_GRACE_SECONDS = 20
 # The icon's size in the menu bar, in points, and how long a line of the
 # menu that is only text may be before it is broken: a menu is as wide as
 # its longest line, and a sentence makes one that crosses the screen.
@@ -88,10 +94,25 @@ SYMBOLS = {
     model.MAC_RUNS_COMMANDS: "terminal",
 }
 
-# What a watcher of the app's runs (own): it waits for the end of what it
-# reads, which comes when the app is gone, however it went, and then asks
-# the process it was given to stop, as that process's service manager would.
-_END_WITH_THE_APP = 'read -r _; kill -TERM "$1" 2>/dev/null'
+# What a watcher of the app's runs (own), given a process and a number of
+# seconds. It waits for the end of what it reads, which comes when the app
+# is gone, however it went. Then it asks the process to stop, as that
+# process's service manager would, and ends it if it is still there after
+# the seconds: one that takes no notice of being asked would stay
+# connected with no icon, which is what the watcher is there to prevent.
+_END_WITH_THE_APP = """
+read -r _
+kill -TERM "$1" 2>/dev/null || exit 0
+left="$2"
+while kill -0 "$1" 2>/dev/null; do
+    if [ "$left" -le 0 ]; then
+        kill -KILL "$1" 2>/dev/null
+        exit 0
+    fi
+    left=$((left - 1))
+    sleep 1
+done
+"""
 
 
 # ── What decides, with no AppKit ─────────────────────────────────────────────
@@ -195,6 +216,19 @@ def why_not_at_login_from(program: str) -> str | None:
     return CANT_FROM_HERE if MOVED_ASIDE in program else None
 
 
+def in_applications(program: str, home: Path | None = None) -> bool:
+    """Whether the file `program` is the program of an app that is kept
+    where a Mac keeps its apps: in `/Applications`, or in the account's
+    own `Applications` folder, at any depth. Not a copy in the folder it
+    was unpacked or downloaded to, a volume it was only opened from, or a
+    run from source, which is no app at all."""
+    app = packaged.mac_app_of(program)
+    if app is None:
+        return False
+    kept = (Path("/Applications"), (home or Path.home()) / "Applications")
+    return any(Path(app).is_relative_to(folder) for folder in kept)
+
+
 def has_appkit() -> bool:
     """Whether AppKit can be loaded here: what the menu bar is drawn with."""
     try:
@@ -271,6 +305,7 @@ class MacShell:
     call into AppKit is made there."""
 
     manner = Manner.MAC
+    stop_grace_seconds = STOP_GRACE_SECONDS
 
     def __init__(self, arguments: Sequence[str] = (), *, home: Path | None = None) -> None:
         self._arguments = list(arguments)
@@ -333,11 +368,11 @@ class MacShell:
         return self._images[icon]
 
     def _fill(self) -> None:
-        """Make the menu's rows from the view. Not while the menu is open:
-        its rows would change under the pointer, and the one a person was
-        about to choose would be another. It is made again at the next
-        tick once the menu has closed, and as it is about to open: a menu
-        opened again within that second showed the rows from before."""
+        """Make the menu's rows from the view, unless they are that view's
+        already. Never while the menu is open: its rows would change under
+        the pointer, and the one a person was about to choose would be
+        another. Called at each tick and as the menu is about to open, so
+        that a menu that opens always holds the newest view's rows."""
         view, menu = self._view, self._menu
         if view is None or menu is None or self._menu_open or view == self._menu_view:
             return
@@ -537,12 +572,13 @@ class MacShell:
         return buttons[chosen] if 0 <= chosen < len(buttons) else None
 
     def _launch(self, app: Any) -> None:
-        """Have the app finish launching, where its loop has not run yet,
-        as the loop does before anything else. What the app says before
-        then (a setting that keeps it from starting) was on the screen,
-        and was no window of the app's to what reads the screen: VoiceOver
-        had nothing of it. Once: the only starts that say something first
-        end with that, and never run the loop."""
+        """Have the app finish launching before it shows a window, where
+        its loop has not run yet: the loop does so before anything else,
+        and an alert or a window may be asked for before the loop (a
+        setting that keeps the app from starting is said so). Until the
+        app has finished launching, what it shows is on the screen and is
+        no window of the app's to accessibility, so VoiceOver has nothing
+        of it. Once, and never for an app whose loop runs."""
         if not self._launched and not app.isRunning():
             app.finishLaunching()
         self._launched = True
@@ -753,8 +789,8 @@ class MacShell:
         at all, where it is passed by.
 
         Of a control, the cell that draws it is what VoiceOver reads, so
-        the name is the cell's. Given to the view as well, the picture
-        was there twice, the second time as a thing of no kind. A picture
+        the name is the cell's and only the cell's: a view that is named
+        as well is a second thing in the window, of no kind. A picture
         that is passed by is taken from both."""
         cell = view.cell()
         if said is None:
@@ -789,11 +825,12 @@ class MacShell:
         holds. The app's end closes that end, whatever ended the app, and
         the watcher then asks the process to stop, as its service
         manager's signal would: the daemon stops in order, and ends what
-        it had under way."""
+        it had under way. One that has not stopped `stop_grace_seconds`
+        later is ended."""
         read, write = os.pipe()
         try:
             watcher = subprocess.Popen(
-                ["/bin/sh", "-c", _END_WITH_THE_APP, "sh", str(pid)],
+                ["/bin/sh", "-c", _END_WITH_THE_APP, "sh", str(pid), str(self.stop_grace_seconds)],
                 stdin=read,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -842,6 +879,12 @@ class MacShell:
     def why_not_at_login(self) -> str | None:
         return why_not_at_login_from(self._command()[0])
 
+    def at_login_by_itself(self) -> bool:
+        """Only where the app is kept as an app is: an entry written with
+        nobody asked would otherwise name the folder a copy was unpacked
+        or downloaded to, and stay behind when that copy is thrown away."""
+        return in_applications(self._command()[0], self._home)
+
     def set_start_at_login(self, on: bool) -> None:
         """Write the account's entry, or take it away. launchd is asked
         nothing: it reads the folder at the next login, and an entry it
@@ -857,7 +900,7 @@ class MacShell:
             # start nothing at the next login.
             raise CantStartAtLogin(cant)
         entry = plistlib.dumps(login_agent(self._command())).decode("utf-8")
-        install._write_atomic(file, entry)
+        install.write_atomic(file, entry)
 
 
 __all__ = [
@@ -868,8 +911,10 @@ __all__ = [
     "MOVED_ASIDE",
     "MacShell",
     "Row",
+    "STOP_GRACE_SECONDS",
     "SYMBOLS",
     "has_appkit",
+    "in_applications",
     "login_agent",
     "login_agent_file",
     "menu_rows",

@@ -20,7 +20,8 @@ started by Setup and the updater for a few things besides (hooks.py).
 
 On a Mac the program is the app in the menu bar (macos.py). No installer
 puts it there yet, so its first start on an account is the one that says
-it is here (hooks.first_on_this_account).
+it is here: the first one whose window a person has answered
+(hooks.started_before, hooks.note_started).
 """
 
 from __future__ import annotations
@@ -86,6 +87,10 @@ _SWITCHES = {
     ),
     Action.COMMANDS: ("commands", "--disable-shell", model.COMMANDS, "enable_shell"),
 }
+# Beside the two switches in the program's own settings file: the name of
+# an autostart entry that was there and could not be read, for which both
+# switches were turned off (Tray._hold_off_beside_a_service_not_read).
+SERVICE_SEEN = "service_not_read"
 # How often the program's own settings are read before they are given up
 # as unreadable, and how long is waited between two tries: a file that
 # another program has open this moment (Windows) can be read the next.
@@ -124,8 +129,7 @@ class CantStartAtLogin(Exception):
 class Shell(Protocol):
     """What an OS's tray does for the program."""
 
-    # Whose manner the program speaks in and arranges its menu in. A
-    # stand-in that says none is taken for Windows' (Tray).
+    # Whose manner the program speaks in and arranges its menu in.
     manner: model.Manner
 
     def show(self, view: View) -> bool:
@@ -151,6 +155,13 @@ class Shell(Protocol):
         """Why the program, as it was started, could not be set to start
         at login, in words for a person; None when it could. Nothing is
         changed by asking."""
+
+    def at_login_by_itself(self) -> bool:
+        """Whether a first start may turn start at login on with nobody
+        asked: where the program is kept as an installed one is. Not from
+        a folder it was only unpacked or downloaded to (macOS: outside the
+        Applications folders), where an entry would name a place the
+        program may not stay in."""
 
     def set_start_at_login(self, on: bool) -> None:
         """CantStartAtLogin where it can't be turned on for a reason a
@@ -507,21 +518,26 @@ class Tray:
         popen: Callable[..., Any] = subprocess.Popen,
         remove_service: Callable[[], install.Uninstalled] = install.uninstall_autostart,
         service_arguments: Callable[[], Sequence[str] | None] = install.autostart_arguments,
+        service_seen: Callable[[], str | None] = install.autostart_entry_seen,
         clock: Callable[[], float] = time.time,
         updates: Updates | None = None,
         first_start: bool = False,
+        greeted: Callable[[], None] | None = None,
         computer_use_fixed: bool | None = None,
         commands_fixed: bool | None = None,
     ) -> None:
         self.shell = shell
         # The OS's own manner: the order of its menu, and the words and
         # the parts of the first start's window (model.Manner).
-        self._manner: model.Manner = getattr(shell, "manner", model.Manner.WINDOWS)
+        self._manner = shell.manner
         # How the program keeps itself up to date, where Setup installed it.
         self.updates = updates
         # The first start since Setup: start at login is turned on, and a
         # dialog says where the icon is.
         self._first_start = first_start
+        # What to do once the first start's window has been answered, where
+        # a first start is one because none was answered before (main).
+        self._greeted = greeted
         # The question a dialog is showing, for a check without a mouse.
         self._asking: Asked | None = None
         # How many dialogs of the program's are up, the first start's
@@ -537,6 +553,16 @@ class Tray:
         self._popen = popen
         self._remove_service = remove_service
         self._service_arguments = service_arguments
+        self._service_seen = service_seen
+        # The autostart entry that is there and whose command could not be
+        # read or worked out, as the last look found it: its name
+        # (install.autostart_entry_seen). None with no such entry, and
+        # where this OS's entry is no file (Windows).
+        self._service_not_read: str | None = None
+        # Whether both switches were turned off for such an entry and
+        # nobody was told yet: said once the daemon is starting, in the
+        # first start's window or in a dialog of its own.
+        self._off_for_service_not_read = False
         # Which of commands and computer use the autostart service for this
         # program's address runs without, as its command was last read
         # (_the_service_is_for_this_address): None with no such service.
@@ -565,6 +591,9 @@ class Tray:
         saved = _saved(where)
         self._settings_not_read = saved is None
         self._on = {action: _kept_on(saved, name) for action, (name, *_rest) in _SWITCHES.items()}
+        # The entry both switches were last turned off for, as kept.
+        seen = saved.get(SERVICE_SEEN) if saved is not None else None
+        self._service_held_for: str | None = seen if isinstance(seen, str) else None
         # What the settings the daemon reads for itself (a config file, the
         # environment) say of each, on or off. Off there is off, and the
         # menu can't change it. On there is what a computer has anyway: it
@@ -630,7 +659,16 @@ class Tray:
         self._in_a_thread(self._start)
 
     def _start(self) -> None:
-        not_at_login = self._take_the_services_place(at_login=self._first_start)
+        # Turned on with nobody asked only where the program is kept as an
+        # installed one is: an entry would otherwise name a folder it was
+        # unpacked or downloaded to. Elsewhere it stays off until a person
+        # chooses it.
+        by_itself = self._first_start and self.shell.at_login_by_itself()
+        not_at_login = self._take_the_services_place(at_login=by_itself)
+        if self._first_start and not by_itself:
+            # Where it could not be turned on at all from here, the first
+            # start says so, with what to do: nothing else would.
+            not_at_login = self.shell.why_not_at_login()
         self.keeper.start()
         if self._first_start:
             # The first start's dialog says whether the program now starts
@@ -657,6 +695,7 @@ class Tray:
                 # The first start's dialog says what is off, in its own
                 # words; a later start says nothing, so this does.
                 self._tell(model.settings_not_read(self._allowed()))
+            self._tell_of_a_service_not_read()
 
     def _welcome(self, not_at_login: str | None = None) -> None:
         """Once, at the first start after Setup: say that the program is
@@ -665,18 +704,25 @@ class Tray:
         to), and start the sign-in if that is chosen."""
         try:
             self._wait(lambda: self.facts().signed_in is not None)
+            # The tray's own reason is one a person can do something
+            # about; that the OS refused is not.
+            why = not_at_login if not_at_login != START_AT_LOGIN_FAILED else None
+            off_for_service, self._off_for_service_not_read = self._off_for_service_not_read, False
             asked = model.welcome(
                 signed_in=bool(self.facts().signed_in),
                 starts_at_login=bool(self.shell.start_at_login()),
                 could_not=not_at_login is not None,
                 allowed=self._allowed(),
                 manner=self._manner,
+                why_not_at_login=why,
+                service_not_read=off_for_service,
             )
             self._asking = asked
             try:
                 chosen = self.shell.ask(asked)
             finally:
                 self._asking = None
+            self._note_greeted()
             if chosen == model.SIGN_IN_NOW and self._wait(lambda: self._doing is None):
                 self.choose(Action.SIGN_IN)
         except Exception:
@@ -684,6 +730,31 @@ class Tray:
         finally:
             # Counted since the start (_start).
             self._count_dialogs(-1)
+
+    def _note_greeted(self) -> None:
+        """The first start's window was shown and answered: it is not
+        shown again. Noted only now, so that a start that ended before the
+        window was answered is no first start that was had.
+
+        Not from a place the program can't start at login from: there the
+        window said to move the program, and its first start is had once
+        it is opened from where it was moved to. Nor where the window
+        closed because the program quit."""
+        if self._greeted is None or self._ended:
+            return
+        if self.shell.why_not_at_login() is not None:
+            return
+        try:
+            self._greeted()
+        except OSError as exc:
+            logger.warning("That the first start's window was answered could not be kept: %s", exc)
+
+    def _tell_of_a_service_not_read(self) -> None:
+        """Say, once, that both switches were turned off for a connection
+        set up in a terminal that could not be read."""
+        if self._off_for_service_not_read:
+            self._off_for_service_not_read = False
+            self._tell(model.service_not_read(self._allowed()))
 
     def _count_dialogs(self, change: int) -> None:
         with self._counting:
@@ -741,6 +812,11 @@ class Tray:
             # that a service still holds off was the menu's to turn on.
             self._held_by_service = set()
         kept = True
+        if self._service_not_read is not None:
+            # An entry that is there and says nothing this program can
+            # read. It stays (it is not known to be this address's), and
+            # what it was set up without is not known either.
+            kept = self._hold_off_beside_a_service_not_read(self._service_not_read)
         if ours and self._service_runs_without is not None:
             # Before anything else, and whatever comes of taking its
             # place: this program's daemon is for the same connection.
@@ -792,16 +868,20 @@ class Tray:
         been taken for one that turns nothing off."""
         self._service_runs_without = None
         self._service_was_read = False
+        self._service_not_read = None
         try:
             arguments = self._service_arguments()
         except (OSError, ValueError) as exc:
             logger.warning("The autostart service's command could not be read: %s", exc)
+            self._service_not_read = self._entry_that_is_there()
             return False
         if arguments is None:
             self._service_was_read = True
             return True
         read = read_command(arguments)
         self._service_was_read = read is not None
+        if read is None:
+            self._service_not_read = self._entry_that_is_there()
         if read is None or read[0] != self.where:
             logger.info(
                 "The autostart service is for another AutoGPT address, and is left in place"
@@ -811,6 +891,64 @@ class Tray:
             return False
         self._service_runs_without = read[1]
         return True
+
+    def _entry_that_is_there(self) -> str | None:
+        """The name of the autostart entry, where one is there: asked once
+        its command could not be read or worked out. None where there is
+        none to be seen, which is also where it can't be looked for."""
+        try:
+            return self._service_seen()
+        except OSError as exc:
+            logger.warning("Whether an autostart entry is there could not be looked up: %s", exc)
+            return None
+
+    def _hold_off_beside_a_service_not_read(self, seen: str) -> bool:
+        """An autostart entry is there, set up in a terminal, and this
+        program can't read what it starts: not which AutoGPT it is for,
+        and not whether it was set up without commands or computer use
+        (`install --disable-shell`). "Can't be read" is never "turns
+        nothing off": both switches are turned off here, as they are where
+        the program's own saved settings can't be read, and the person is
+        told (_tell_of_a_service_not_read, or the first start's window).
+        The entry itself stays as it is: it is not known to be this
+        address's to replace.
+
+        Once for an entry: the switches are written down as off with the
+        entry's name (`seen`), and an entry met again under that name
+        changes nothing, so that what a person then chose in the menu
+        stands, as it does once a service that was read is gone. An entry
+        written again with other options has another name and is held for
+        again. One that can't be opened has no name to know it by, and is
+        held for at every start.
+
+        Whether it is written down. Where it is not, the entry is met as
+        a new one at the next start."""
+        if seen and seen == self._service_held_for:
+            return True
+        if self._settings_not_read:
+            # Both are off already, and said to be. What the program had
+            # kept can't be read and is not written over for this: it may
+            # hold a person's own choices, which a later start can read,
+            # and that start meets this entry as a new one.
+            return True
+        newly = [action for action in _SWITCHES if self._on[action]]
+        for action in newly:
+            self._on[action] = False
+        logger.warning(
+            "An autostart entry is there that this program can't read, so it runs without "
+            "commands and without computer use until one is chosen in the menu"
+        )
+        self._service_held_for = seen or None
+        # Nothing to say where both were off already: a person turned them
+        # off, or the saved settings could not be read, which is said.
+        self._off_for_service_not_read = bool(newly)
+        kept = self._keep() is None
+        if newly and self.keeper.keeping:
+            # Met from the menu (Start at login), with a daemon of this
+            # program's own running already: it is started again.
+            self.keeper.stop()
+            self.keeper.start()
+        return kept
 
     def _keep_off_what_the_service_runs_without(self, without: frozenset[str]) -> bool:
         """A service set up for this address without commands or without
@@ -884,7 +1022,11 @@ class Tray:
     def _keep(self) -> OSError | None:
         """Write the two switches down, both each time: the file is
         replaced whole. What kept it from being written, if anything."""
-        kept = {name: self._on[switch] for switch, (name, *_rest) in _SWITCHES.items()}
+        kept: dict[str, Any] = {
+            name: self._on[switch] for switch, (name, *_rest) in _SWITCHES.items()
+        }
+        if self._service_held_for is not None:
+            kept[SERVICE_SEEN] = self._service_held_for
         try:
             local_state.write_file(self.where / "tray.json", json.dumps(kept).encode("utf-8"))
         except OSError as exc:
@@ -1320,6 +1462,7 @@ class Tray:
             # What starts at login is the tray program, which runs the
             # daemon, and no longer the daemon alone.
             self._tell(self._take_the_services_place(at_login=True))
+            self._tell_of_a_service_not_read()
 
 
 def read_command(arguments: Sequence[str]) -> tuple[Path, frozenset[str]] | None:
@@ -1531,11 +1674,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         # waits for this program to end, and starts the new one.
         return 0
     first_start = hooks.take_first_start(own)
-    if getattr(shell, "manner", model.Manner.WINDOWS) is model.Manner.MAC:
-        # No installer leaves a note on a Mac yet: the app's first start on
-        # this account is the one that says it is here. Asked whatever the
-        # note said, so that it is asked once.
-        first_start = hooks.first_on_this_account(own) or first_start
+    greeted = None
+    if shell.manner is model.Manner.MAC:
+        # No installer leaves a note on a Mac yet: a start is the first
+        # for as long as the window that says the app is here was not
+        # answered on this account, which the app notes once it was.
+        first_start = first_start or not hooks.started_before(own)
+        greeted = functools.partial(hooks.note_started, own)
     hooks.remember(own, config)
     tray = Tray(
         shell,
@@ -1545,6 +1690,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         logs=logs,
         updates=keeps_up_to_date,
         first_start=first_start,
+        greeted=greeted,
         computer_use_fixed=_fixed(config, "enable_computer_use"),
         commands_fixed=_fixed(config, "enable_shell"),
     )

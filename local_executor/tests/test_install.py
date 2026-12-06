@@ -817,7 +817,7 @@ def test_a_path_entry_through_a_link_and_dotdot_gives_the_script_it_names(
 def test_a_failed_autostart_write_leaves_the_old_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """_write_atomic truncated the file in place, so a failed write left it
+    """write_atomic truncated the file in place, so a failed write left it
     half written."""
     target = tmp_path / "autogpt-shim.service"
     target.write_text("the working unit", encoding="utf-8")
@@ -827,7 +827,7 @@ def test_a_failed_autostart_write_leaves_the_old_file(
 
     monkeypatch.setattr(install_mod.os, "replace", refuse)
     with pytest.raises(OSError, match="disk full"):
-        install_mod._write_atomic(target, "a new unit")
+        install_mod.write_atomic(target, "a new unit")
     monkeypatch.undo()
 
     assert target.read_text(encoding="utf-8") == "the working unit"
@@ -850,11 +850,11 @@ def test_two_writes_to_one_target_that_overlap_both_finish(
     def replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
         renamed.append(Path(src).name)
         if len(renamed) == 1:
-            install_mod._write_atomic(target, "second")  # while the first waits
+            install_mod.write_atomic(target, "second")  # while the first waits
         real_replace(src, dst)
 
     monkeypatch.setattr(install_mod.os, "replace", replace)
-    install_mod._write_atomic(target, "first")
+    install_mod.write_atomic(target, "first")
     monkeypatch.undo()
 
     assert len(set(renamed)) == 2
@@ -869,7 +869,7 @@ def test_a_write_leaves_another_installs_temporary_file_alone(tmp_path: Path) ->
     theirs = tmp_path / f".{target.name}.tmp"
     theirs.write_text("another install, part way through", encoding="utf-8")
 
-    install_mod._write_atomic(target, "mine")
+    install_mod.write_atomic(target, "mine")
 
     assert target.read_text(encoding="utf-8") == "mine"
     assert theirs.read_text(encoding="utf-8") == "another install, part way through"

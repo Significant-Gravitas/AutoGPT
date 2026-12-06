@@ -10,7 +10,9 @@ as AppKit holds them, which is what a person sees and VoiceOver reads."""
 
 from __future__ import annotations
 
+import contextlib
 import fnmatch
+import functools
 import importlib
 import itertools
 import json
@@ -44,7 +46,14 @@ from autogpt_local_executor.tray.model import (
     view,
     welcome,
 )
-from tests.test_tray_app import ARGUMENTS, _Desk, _first_start, _the_stand_ins_run, _until
+from tests.test_tray_app import (
+    ARGUMENTS,
+    _Desk,
+    _first_start,
+    _no_sign_in,
+    _the_stand_ins_run,
+    _until,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 REPOSITORY = ROOT.parent
@@ -71,6 +80,10 @@ EVERY_ALLOWED = [
 NOT_A_MACS = ("by the clock", "notification area", "start menu", "windows", "this computer")
 PARTS = ("shim", "daemon", "executor", "cua-driver", "websocket", "token", "velopack", "setup")
 THE_ICON = "choose AutoGPT's icon in the menu bar"
+# Where macOS runs a copy of an app that it was not told to trust.
+MOVED_ASIDE = (
+    "/private/var/folders/zz/T/AppTranslocation/0B5D7B1C/d/AutoGPT.app/Contents/MacOS/AutoGPT"
+)
 
 
 def _state(phase: str, **more: Any) -> State:
@@ -341,6 +354,71 @@ def test_with_both_on_and_fixed_by_the_settings_the_window_names_no_entry() -> N
     assert said.window is not None and said.window.notes == ()
 
 
+def test_the_window_says_why_both_are_off_beside_a_connection_that_cant_be_read() -> None:
+    """Of the switches the menu can change, which are the ones held off
+    for it. One the Mac's own settings turn off is off for another reason,
+    and is still said to be off."""
+    why = "AutoGPT couldn't read the settings it was set up with in a terminal"
+
+    def notes(allowed: Allowed) -> tuple[str, ...]:
+        said = welcome(
+            signed_in=False,
+            starts_at_login=False,
+            allowed=allowed,
+            manner=Manner.MAC,
+            service_not_read=True,
+        )
+        assert said.window is not None
+        return said.window.notes
+
+    both_off = Allowed(computer_use=False, commands=False)
+    assert notes(both_off) == (
+        f"{why}, so computer use and commands are off. To turn Computer use or Commands on, "
+        f"{THE_ICON}.",
+    )
+    fixed_off = Allowed(computer_use=False, commands=False, commands_in_menu=False)
+    assert notes(fixed_off) == (
+        f"{why}, so computer use is off. Commands are off. To turn Computer use on, {THE_ICON}.",
+    )
+    neither = Allowed(
+        computer_use=False, commands=False, computer_use_in_menu=False, commands_in_menu=False
+    )
+    assert notes(neither) == ("Computer use and commands are off.",)
+    # With nothing off there is nothing to say why of.
+    assert notes(Allowed()) == (f"To turn Computer use or Commands off, {THE_ICON}.",)
+
+
+def test_the_window_says_the_trays_own_reason_start_at_login_could_not_be_set() -> None:
+    """The reason says what to do. Without it the window says that it
+    could not be set, and where to try again."""
+    reason = "AutoGPT can't start at login from where it is now. Move it."
+
+    def notes(**more: Any) -> tuple[str, ...]:
+        said = welcome(signed_in=False, manner=Manner.MAC, **more)
+        assert said.window is not None
+        return said.window.notes
+
+    assert notes(starts_at_login=False, could_not=True, why_not_at_login=reason)[-1] == reason
+    assert notes(starts_at_login=False, could_not=True)[-1] == model.MAC_WELCOME_NOT_AT_LOGIN
+    # Start at login that is on is said as that, whatever else is given.
+    on = notes(starts_at_login=True, could_not=True, why_not_at_login=reason)
+    assert on[-1] == model.MAC_WELCOME_AT_LOGIN and reason not in on
+
+
+def test_windows_dialog_takes_neither_of_the_two() -> None:
+    """Windows' dialog leaves why start at login could not be set to the
+    menu's entry, and has no entry that can't be read."""
+    plain = welcome(signed_in=False, starts_at_login=False, could_not=True)
+
+    assert plain == welcome(
+        signed_in=False,
+        starts_at_login=False,
+        could_not=True,
+        why_not_at_login="The options are longer than Windows runs at login.",
+        service_not_read=True,
+    )
+
+
 def _every_mac_welcome() -> list[Asked]:
     return [
         welcome(
@@ -349,11 +427,15 @@ def _every_mac_welcome() -> list[Asked]:
             could_not=could_not,
             allowed=allowed,
             manner=Manner.MAC,
+            why_not_at_login=why,
+            service_not_read=not_read,
         )
         for signed_in in (True, False)
         for at_login in (True, False)
         for could_not in (True, False)
         for allowed in EVERY_ALLOWED
+        for why in (None, macos.CANT_FROM_HERE)
+        for not_read in (False, True)
     ]
 
 
@@ -551,20 +633,28 @@ def test_an_app_macos_runs_from_a_path_of_its_own_making_cant_start_at_login(
     that is another one each time. An entry that named it would read as on
     here and start nothing at the next login: none is written, and the
     person is told what to do."""
-    aside = (
-        "/private/var/folders/zz/T/AppTranslocation/0B5D7B1C/d/AutoGPT.app/Contents/MacOS/AutoGPT"
-    )
-    monkeypatch.setattr(packaged, "tray_command", lambda: [aside])
+    monkeypatch.setattr(packaged, "tray_command", lambda: [MOVED_ASIDE])
     shell = macos.MacShell(ARGUMENTS, home=tmp_path)
 
     assert shell.why_not_at_login() == macos.CANT_FROM_HERE
-    assert "Applications folder" in macos.CANT_FROM_HERE
+    assert macos.CANT_FROM_HERE == (
+        "AutoGPT can't start at login from where it is now. Move AutoGPT to the Applications "
+        "folder and open it from there."
+    )
     with pytest.raises(CantStartAtLogin, match="Applications folder"):
         shell.set_start_at_login(True)
     assert not macos.login_agent_file(tmp_path).exists()
     # Turning it off needs no entry to be writable.
     shell.set_start_at_login(False)
     assert macos.why_not_at_login_from("/Applications/AutoGPT.app/Contents/MacOS/AutoGPT") is None
+
+
+def test_the_sentence_about_moving_the_app_does_not_end_with_choosing_the_entry_again() -> None:
+    """Opened from an Applications folder, the app's first start turns
+    start at login on. A person told to choose the entry after that would
+    turn it off."""
+    assert "choose Start at login" not in macos.CANT_FROM_HERE
+    assert macos.CANT_FROM_HERE.endswith("and open it from there.")
 
 
 def test_launchd_is_asked_nothing_to_start_the_app_at_login(
@@ -584,38 +674,136 @@ def test_launchd_is_asked_nothing_to_start_the_app_at_login(
     assert started == []
 
 
+@pytest.mark.parametrize(
+    ("program", "kept"),
+    [
+        ("/Applications/AutoGPT.app/Contents/MacOS/AutoGPT", True),
+        ("/Applications/Utilities/AutoGPT.app/Contents/MacOS/AutoGPT", True),
+        ("/Users/me/Applications/AutoGPT.app/Contents/MacOS/AutoGPT", True),
+        # Where it was unpacked or downloaded to, and where anyone may write.
+        ("/Users/me/Downloads/AutoGPT.app/Contents/MacOS/AutoGPT", False),
+        ("/Users/me/AutoGPT.app/Contents/MacOS/AutoGPT", False),
+        ("/tmp/AutoGPT.app/Contents/MacOS/AutoGPT", False),
+        ("/Users/Shared/AutoGPT.app/Contents/MacOS/AutoGPT", False),
+        # A volume it was only opened from, and another account's folder.
+        ("/Volumes/AutoGPT/AutoGPT.app/Contents/MacOS/AutoGPT", False),
+        ("/Users/other/Applications/AutoGPT.app/Contents/MacOS/AutoGPT", False),
+        # A folder whose name only begins like the one apps are kept in.
+        ("/ApplicationsToo/AutoGPT.app/Contents/MacOS/AutoGPT", False),
+        # The command-line download, and a run from source: no app at all.
+        ("/Applications/autogpt-shim/autogpt-shim", False),
+        ("/usr/bin/python3", False),
+    ],
+)
+def test_an_app_is_kept_where_apps_are_only_in_an_applications_folder(
+    program: str, kept: bool
+) -> None:
+    assert macos.in_applications(program, Path("/Users/me")) is kept
+
+
+def test_where_macos_moved_the_app_to_is_no_applications_folder() -> None:
+    assert macos.in_applications(MOVED_ASIDE, Path("/Users/me")) is False
+
+
+@pytest.mark.parametrize(
+    ("program", "by_itself"),
+    [
+        ("/Users/me/Applications/AutoGPT.app/Contents/MacOS/AutoGPT", True),
+        ("/Users/me/Downloads/AutoGPT.app/Contents/MacOS/AutoGPT", False),
+    ],
+)
+def test_start_at_login_is_turned_on_unasked_only_for_an_app_in_an_applications_folder(
+    monkeypatch: pytest.MonkeyPatch, program: str, by_itself: bool
+) -> None:
+    """An entry written with nobody asked names where the app is. One that
+    names the folder a copy was unpacked or downloaded to stays behind when
+    the copy is thrown away. A person can still choose the entry there."""
+    monkeypatch.setattr(packaged, "tray_command", lambda: [program])
+    shell = macos.MacShell(ARGUMENTS, home=Path("/Users/me"))
+
+    assert shell.at_login_by_itself() is by_itself
+    assert shell.why_not_at_login() is None
+
+
 # ── The app ends what it started, however it ends ────────────────────────────
 
+# An app that owns a process (the first argument), lets go of it or not
+# (the second), gives a process that is asked to stop so many seconds (the
+# third), says which process its watcher is, and waits to be ended.
 _OWNS = """
 import sys, time
 from autogpt_local_executor.tray import macos
 shell = macos.MacShell()
-shell.own(int(sys.argv[1]))
+shell.stop_grace_seconds = int(sys.argv[3])
+owned = int(sys.argv[1])
+shell.own(owned)
+watcher = shell._watchers[owned][0].pid
 if sys.argv[2] == "lets-go":
-    shell.leave_running(int(sys.argv[1]))
-print("ready", flush=True)
+    shell.leave_running(owned)
+print(watcher, flush=True)
 time.sleep(120)
 """
+# What the app owns: a process that says once it is ready, and then either
+# ends when it is asked to (the signal's own doing) or says that it was
+# asked and stays.
+_STOPS_WHEN_ASKED = "import time; print('ready', flush=True); time.sleep(120)"
+_TAKES_NO_NOTICE = (
+    "import signal, time; "
+    "signal.signal(signal.SIGTERM, lambda *_: print('asked', flush=True)); "
+    "print('ready', flush=True); time.sleep(120)"
+)
 
 
-def _owned_by_an_app_that_is_killed(lets_go: bool) -> subprocess.Popen[bytes]:
-    """A process an app owns, after that app was ended with no chance to
-    do anything: the process, to see what became of it."""
-    owned = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
-    owner = subprocess.Popen(
-        [sys.executable, "-c", _OWNS, str(owned.pid), "lets-go" if lets_go else "keeps"],
-        stdout=subprocess.PIPE,
-        cwd=ROOT,
-    )
+def _runs(pid: int) -> bool:
     try:
-        assert owner.stdout is not None and owner.stdout.readline().strip() == b"ready"
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+@contextlib.contextmanager
+def _owned_by_an_app_that_is_killed(
+    *, lets_go: bool = False, stays: bool = False, grace: int = 2
+) -> Iterator[tuple[subprocess.Popen[bytes], int]]:
+    """A process an app owns, after that app was ended with no chance to
+    do anything, and the number of the watcher the app had for it. Both
+    processes are ended and waited for afterwards, and their pipes closed."""
+    owned = subprocess.Popen(
+        [sys.executable, "-c", _TAKES_NO_NOTICE if stays else _STOPS_WHEN_ASKED],
+        stdout=subprocess.PIPE,
+    )
+    owner: subprocess.Popen[bytes] | None = None
+    try:
+        assert owned.stdout is not None and owned.stdout.readline().strip() == b"ready"
+        owner = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                _OWNS,
+                str(owned.pid),
+                "lets-go" if lets_go else "keeps",
+                str(grace),
+            ],
+            stdout=subprocess.PIPE,
+            cwd=ROOT,
+        )
+        assert owner.stdout is not None
+        watcher = int(owner.stdout.readline())
         owner.send_signal(signal.SIGKILL)
         owner.wait(30)
-    except BaseException:
-        owner.kill()
-        owned.kill()
-        raise
-    return owned
+        yield owned, watcher
+    finally:
+        for process in (owner, owned):
+            if process is None:
+                continue
+            if process.poll() is None:
+                process.kill()
+            process.wait(30)
+            if process.stdout is not None:
+                process.stdout.close()
 
 
 @not_on_windows
@@ -623,31 +811,64 @@ def test_what_the_app_owns_is_asked_to_stop_when_the_app_is_killed() -> None:
     """macOS ends nothing with the app that started it: a daemon left
     behind by an app that crashed, or was ended from Activity Monitor,
     kept the Mac connected with no icon to say so."""
-    owned = _owned_by_an_app_that_is_killed(lets_go=False)
-    try:
+    with _owned_by_an_app_that_is_killed() as (owned, _watcher):
         # Asked as its service manager would ask: the signal a daemon
         # stops in order for.
         assert owned.wait(30) == -signal.SIGTERM
-    finally:
-        owned.kill()
+
+
+@not_on_windows
+def test_what_takes_no_notice_of_being_asked_is_ended_after_a_while() -> None:
+    """A daemon that goes on after it was asked to stop would stay
+    connected with no icon, which is what the watcher is there to prevent.
+    It is asked first, and ended only then."""
+    with _owned_by_an_app_that_is_killed(stays=True, grace=1) as (owned, _watcher):
+        assert owned.stdout is not None
+        assert owned.stdout.readline().strip() == b"asked"
+        assert owned.wait(30) == -signal.SIGKILL
 
 
 @not_on_windows
 def test_what_an_ended_daemon_left_is_let_go_and_runs_on() -> None:
     """Once its daemon has ended the app asks nothing of that number any
-    more: whatever process has it next is not the app's to stop."""
-    owned = _owned_by_an_app_that_is_killed(lets_go=True)
-    try:
-        time.sleep(1.5)
+    more: whatever process has it next is not the app's to stop. Its
+    watcher is gone by the time the app says so, and nothing is left that
+    could ask."""
+    with _owned_by_an_app_that_is_killed(lets_go=True) as (owned, watcher):
+        _until(lambda: not _runs(watcher), "the watcher is gone")
         assert owned.poll() is None
-    finally:
-        owned.kill()
-        owned.wait()
 
 
 @not_on_windows
 def test_letting_go_of_a_process_the_app_never_owned_does_nothing() -> None:
     macos.MacShell().leave_running(999_999)
+
+
+def test_a_process_has_as_long_to_stop_as_launchd_gives_a_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The watcher is given the process and how long it has: what launchd
+    gives a service after its own signal."""
+    started: list[list[str]] = []
+
+    class Watcher:
+        def __init__(self, command: list[str], **_options: Any) -> None:
+            started.append(command)
+
+        def kill(self) -> None:
+            pass
+
+        def wait(self, _seconds: float) -> int:
+            return 0
+
+    monkeypatch.setattr(macos.subprocess, "Popen", Watcher)
+    shell = macos.MacShell()
+
+    shell.own(4321)
+    shell.leave_running(4321)
+
+    assert macos.MacShell.stop_grace_seconds == macos.STOP_GRACE_SECONDS == 20
+    assert started == [["/bin/sh", "-c", macos._END_WITH_THE_APP, "sh", "4321", "20"]]
 
 
 # ── The program, in the Mac's manner ─────────────────────────────────────────
@@ -667,13 +888,24 @@ def test_a_tray_whose_os_says_it_is_a_mac_shows_the_macs_menu(desk: _Desk) -> No
     ]
 
 
-def test_a_tray_whose_os_says_nothing_is_windows(tmp_path: Path) -> None:
+def test_each_os_tray_says_whose_manner_the_program_speaks_in(tmp_path: Path) -> None:
+    """The program asks its tray, in one place, and takes no manner for
+    granted: a tray that says none is no tray."""
+    from autogpt_local_executor.tray import windows
+
+    assert windows.WindowsShell.manner is Manner.WINDOWS
+    assert macos.MacShell.manner is Manner.MAC
     made = _Desk(tmp_path)
     try:
         assert made.tray._manner is Manner.WINDOWS
-        assert macos.MacShell.manner is Manner.MAC
     finally:
         made.tray.end()
+
+    class SaysNone:
+        pass
+
+    with pytest.raises(AttributeError):
+        app.Tray(SaysNone(), ARGUMENTS, tmp_path / "s", own=tmp_path / "o", logs=tmp_path / "l")  # type: ignore[arg-type]
 
 
 def test_the_first_start_on_a_mac_shows_the_macs_window_and_starts_at_login(desk: _Desk) -> None:
@@ -686,29 +918,78 @@ def test_the_first_start_on_a_mac_shows_the_macs_window_and_starts_at_login(desk
     (asked,) = desk.shell.dialogs
     assert asked == welcome(signed_in=False, starts_at_login=True, manner=Manner.MAC)
     assert asked.window is not None and asked.heading == "AutoGPT is on this Mac"
-    # What is written down of the window that is up has every sentence.
-    assert desk.programs.ran("auth") == []
+    assert desk.programs.ran("auth") == [] and desk.shell.told == []
 
 
-def test_a_mac_that_cant_start_at_login_says_so_in_the_window_and_in_the_menu(
+def test_a_first_start_from_outside_an_applications_folder_leaves_start_at_login_off(
     desk: _Desk,
 ) -> None:
-    """Run from where macOS moved it aside: the window says that it could
-    not be set, and the menu's entry, chosen, says what to do."""
+    """Not turned on with nobody asked where the app is not kept as an app
+    is. The window then says nothing of starting at login, and the menu's
+    entry is there to choose."""
     desk.shell.presses = model.NOT_NOW
+    desk.shell.by_itself = False
+
+    _first_start(desk)
+    desk.settled()
+
+    assert not desk.shell.at_login
+    (asked,) = desk.shell.dialogs
+    assert asked == welcome(signed_in=False, starts_at_login=False, manner=Manner.MAC)
+    assert desk.shell.told == []
+
+    desk.choose(Action.START_AT_LOGIN)
+
+    assert desk.shell.at_login is True and desk.shell.told == []
+
+
+@pytest.mark.parametrize("by_itself", [False, True])
+def test_a_first_start_from_where_macos_moved_the_app_says_to_move_it(
+    desk: _Desk, by_itself: bool
+) -> None:
+    """The window said that start at login could not be set and to try the
+    menu's entry, which only says to move the app. The window says to move
+    it, in the tray's own sentence."""
+    desk.shell.presses = model.NOT_NOW
+    desk.shell.by_itself = by_itself
     desk.shell.cant_at_login = macos.CANT_FROM_HERE
 
     _first_start(desk)
     desk.settled()
 
     (asked,) = desk.shell.dialogs
+    assert asked == welcome(
+        signed_in=False,
+        starts_at_login=False,
+        could_not=True,
+        manner=Manner.MAC,
+        why_not_at_login=macos.CANT_FROM_HERE,
+    )
     assert asked.window is not None
-    assert model.MAC_WELCOME_NOT_AT_LOGIN in asked.window.notes
+    assert asked.window.notes[-1] == macos.CANT_FROM_HERE
+    assert model.MAC_WELCOME_NOT_AT_LOGIN not in asked.window.notes
     assert not desk.shell.at_login and desk.shell.told == []
 
     desk.choose(Action.START_AT_LOGIN)
 
     assert desk.shell.told == [("AutoGPT", macos.CANT_FROM_HERE)]
+
+
+def test_where_the_os_refused_the_window_says_where_to_try_again(desk: _Desk) -> None:
+    """That the OS refused is nothing a person can do something about: the
+    window says that it could not be set, and where to try again."""
+    desk.shell.presses = model.NOT_NOW
+    desk.shell.at_login_refused = OSError(1, "Operation not permitted")
+
+    _first_start(desk)
+    desk.settled()
+
+    (asked,) = desk.shell.dialogs
+    assert asked == welcome(
+        signed_in=False, starts_at_login=False, could_not=True, manner=Manner.MAC
+    )
+    assert asked.window is not None and model.MAC_WELCOME_NOT_AT_LOGIN in asked.window.notes
+    assert app.START_AT_LOGIN_FAILED not in asked.text
 
 
 def test_sign_in_in_the_macs_window_is_the_menus_sign_in(desk: _Desk) -> None:
@@ -718,27 +999,115 @@ def test_sign_in_in_the_macs_window_is_the_menus_sign_in(desk: _Desk) -> None:
     _until(lambda: desk.programs.ran("auth"), "the sign-in was started")
 
 
-def test_the_first_time_the_app_starts_on_an_account_is_asked_once(tmp_path: Path) -> None:
-    own = tmp_path / "tray"
-
-    assert hooks.first_on_this_account(own) is True
-    assert (own / hooks.STARTED).is_file()
-    assert hooks.first_on_this_account(own) is False
-    assert hooks.first_on_this_account(own) is False
+# ── The first start is one until its window was answered ─────────────────────
 
 
-def test_a_start_that_cant_be_noted_is_not_a_first_start_every_time(
+def _answered(desk: _Desk) -> None:
+    _until(lambda: desk.tray._dialogs_up == 0, "the first start's window was answered")
+
+
+def test_the_first_start_is_noted_once_its_window_was_answered_and_not_before(
+    desk: _Desk,
+) -> None:
+    """Noted when the start was made, a start that ended before the window
+    was answered (the app crashed, the Mac was shut down) was a first
+    start that was had: the window never came again."""
+    noted: list[str] = []
+    desk.shell.presses = model.NOT_NOW
+    desk.shell.held.clear()
+
+    _first_start(desk, greeted=lambda: noted.append("answered"))
+    desk.settled()
+    assert noted == [], "the window is up, and nobody has answered it"
+
+    desk.shell.held.set()
+    _answered(desk)
+
+    assert noted == ["answered"]
+
+
+def test_a_window_closed_without_a_button_is_answered_too(desk: _Desk) -> None:
+    noted: list[str] = []
+    desk.shell.presses = None
+
+    _first_start(desk, greeted=lambda: noted.append("answered"))
+    _answered(desk)
+
+    assert noted == ["answered"]
+
+
+def test_a_window_the_apps_end_took_away_is_not_one_that_was_answered(desk: _Desk) -> None:
+    noted: list[str] = []
+    desk.shell.held.clear()
+
+    _first_start(desk, greeted=lambda: noted.append("answered"))
+    desk.tray.end()
+    desk.shell.held.set()
+    _answered(desk)
+
+    assert noted == []
+
+
+def test_a_window_that_could_not_be_shown_comes_again(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted: list[str] = []
+
+    def no_window(_asked: Asked) -> str | None:
+        raise RuntimeError("no window server")
+
+    monkeypatch.setattr(desk.shell, "ask", no_window)
+    desk.tray.end()
+    desk.tray = desk.again(first_start=True, greeted=lambda: noted.append("answered"))
+    _no_sign_in(desk)
+    desk.tray.begin()
+    desk.settled()
+    _answered(desk)
+
+    assert noted == []
+
+
+def test_from_where_macos_moved_the_app_the_first_start_is_not_noted(desk: _Desk) -> None:
+    """The window there says to move the app. Its first start is had once
+    it is opened from where it was moved to: noted here, neither the
+    window nor start at login came again after the move."""
+    noted: list[str] = []
+    desk.shell.presses = model.NOT_NOW
+    desk.shell.by_itself = False
+    desk.shell.cant_at_login = macos.CANT_FROM_HERE
+
+    _first_start(desk, greeted=lambda: noted.append("answered"))
+    _answered(desk)
+
+    assert noted == [] and len(desk.shell.dialogs) == 1
+
+
+def test_a_note_that_cant_be_kept_does_not_stop_the_sign_in(desk: _Desk) -> None:
+    def full() -> None:
+        raise OSError(28, "No space left on device")
+
+    desk.shell.presses = model.SIGN_IN_NOW
+
+    _first_start(desk, greeted=full)
+    _until(lambda: desk.programs.ran("auth"), "the sign-in was started")
+
+
+def test_a_start_is_the_first_until_the_note_is_there(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Where the note can't be kept, the window that says the app is here
-    would come up at every start."""
+    own = tmp_path / "tray"
+
+    assert hooks.started_before(own) is False
+    assert hooks.started_before(own) is False, "asking leaves no note"
+    hooks.note_started(own)
+    assert (own / hooks.STARTED).is_file() and hooks.started_before(own) is True
 
     def refused(*_given: object) -> None:
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(local_state, "write_file", refused)
-
-    assert hooks.first_on_this_account(tmp_path / "tray") is False
+    with pytest.raises(OSError):
+        hooks.note_started(tmp_path / "another")
 
 
 @pytest.fixture
@@ -758,38 +1127,58 @@ def program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Desk:
 
 
 def _starts_of(program: _Desk, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
-    """Have `main` say what kind of start each is, and start nothing."""
+    """Have `main` say what kind of start each is, with the stand-ins for
+    the programs it starts and for the service manager."""
     starts: list[bool] = []
     real = app.Tray
 
     def tray(*given: Any, **options: Any) -> Any:
         starts.append(options["first_start"])
-        options["first_start"] = False
         program.programs.where = given[2]
-        return real(
+        program.tray = real(
             *given,
             popen=program.programs,
             remove_service=program._remove_service,
             service_arguments=program._service_arguments,
+            service_seen=lambda: program.service_entry,
             **options,
         )
+        return program.tray
 
     monkeypatch.setattr(app, "Tray", tray)
     return starts
 
 
-def test_on_a_mac_the_apps_first_start_on_the_account_is_its_first_start(
+def test_on_a_mac_a_start_is_the_first_until_its_window_was_answered(
     program: _Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """No installer leaves a note on a Mac yet: the app is opened from
-    where it was put, and the first time is the one that greets."""
-    program.shell.manner = Manner.MAC  # type: ignore[attr-defined]
+    where it was put, and it says that it is here until a person has seen
+    it say so."""
+    program.shell.manner = Manner.MAC  # type: ignore[misc]
+    program.shell.presses = model.NOT_NOW
+    # No daemon says anything here: the window does not wait long for one.
+    monkeypatch.setattr(app, "FIRST_WORD_SECONDS", 0.05)
     starts = _starts_of(program, monkeypatch)
+    # The app is quit with the window still up, the first time.
+    program.shell.held.clear()
 
     assert app.main(ARGUMENTS) == 0
+    program.shell.held.set()
+    _until(lambda: program.tray._dialogs_up == 0, "the window went with the app")
+    assert not (program.own / hooks.STARTED).exists()
+
+    def until_answered(tick: Callable[[], None], _chosen: Callable[[Action], None]) -> None:
+        tick()
+        _until(lambda: program.tray._dialogs_up == 0, "the window was answered")
+
+    monkeypatch.setattr(program.shell, "run", until_answered)
+    assert app.main(ARGUMENTS) == 0
+    assert (program.own / hooks.STARTED).is_file()
     assert app.main(ARGUMENTS) == 0
 
-    assert starts == [True, False]
+    assert starts == [True, True, False]
+    assert len(program.shell.dialogs) == 2
 
 
 def test_on_windows_only_setups_note_makes_a_first_start(
@@ -798,9 +1187,10 @@ def test_on_windows_only_setups_note_makes_a_first_start(
     starts = _starts_of(program, monkeypatch)
 
     assert app.main(ARGUMENTS) == 0
+    assert app.main(ARGUMENTS) == 0
 
-    assert starts == [False]
-    assert not (program.own / hooks.STARTED).exists()
+    assert starts == [False, False]
+    assert not (program.own / hooks.STARTED).exists() and program.shell.dialogs == []
 
 
 def test_a_mac_gets_the_macs_shell_where_appkit_is_there(
@@ -820,6 +1210,352 @@ def test_a_mac_gets_the_macs_shell_where_appkit_is_there(
 @pytest.mark.skipif(sys.platform == "darwin", reason="a Mac's test job has AppKit")
 def test_the_macs_shell_is_importable_and_says_so_where_there_is_no_appkit() -> None:
     assert macos.has_appkit() is False
+
+
+# ── Beside a connection that was set up in a terminal and can't be read ──────
+
+BOTH_OFF = Allowed(computer_use=False, commands=False)
+NOT_READ = (
+    "AutoGPT couldn't read the settings it was set up with in a terminal, so computer use "
+    "and commands are off. To turn computer use or commands on, choose its icon, then "
+    "Computer use or Commands."
+)
+
+
+def _a_service_that_cant_be_read(desk: _Desk, entry: str | None = "a" * 64) -> None:
+    """An entry of the terminal's service that is there (`entry`, its
+    name), whose command this program can't read: every such entry on a
+    Mac, today."""
+    desk.service_starts_with = ValueError("the autostart entry's command is not read on darwin")
+    desk.service_entry = entry
+
+
+def _started_again(desk: _Desk) -> Any:
+    """The program, quit and started afresh, to where its daemon runs: the
+    daemon it started."""
+    before = len(desk.programs.daemons)
+    desk.tray.end()
+    desk.shell.told.clear()
+    desk.tray = desk.again()
+    desk.tray.begin()
+    daemon = desk.programs.daemon(before + 1)
+    desk.settled()
+    return daemon
+
+
+def _kept(desk: _Desk) -> dict[str, Any]:
+    return dict(json.loads((desk.where / "tray.json").read_bytes()))
+
+
+def _switches(desk: _Desk) -> dict[str, tuple[bool | None, bool]]:
+    shown = desk.view()
+    return {
+        entry.label: (entry.checked, entry.enabled)
+        for entry in shown.menu
+        if entry.action in (Action.COMPUTER_USE, Action.COMMANDS)
+    }
+
+
+def test_the_sentence_for_a_connection_that_cant_be_read_says_what_is_off_and_why() -> None:
+    assert model.service_not_read(BOTH_OFF) == NOT_READ
+    # Of the switches the menu can change, as for saved settings.
+    assert model.service_not_read(Allowed(commands=False, commands_in_menu=False)) == (
+        "AutoGPT couldn't read the settings it was set up with in a terminal, so computer "
+        "use is off. To turn computer use on, choose its icon, then Computer use."
+    )
+    fixed = Allowed(computer_use_in_menu=False, commands_in_menu=False)
+    assert model.service_not_read(fixed) is None
+    # The sentence for saved settings is what it was.
+    assert model.settings_not_read(BOTH_OFF) == (
+        "AutoGPT couldn't read its saved settings, so computer use and commands are off. To "
+        "turn computer use or commands on, choose its icon, then Computer use or Commands."
+    )
+
+
+def test_beside_a_service_that_cant_be_read_both_switches_are_off_and_the_person_is_told(
+    desk: _Desk,
+) -> None:
+    """A Mac's service may have been set up without commands
+    (`install --disable-shell`), and the app can't read what it starts.
+    With nothing held off, the app's own connection ran commands wherever
+    it had the computer. "Can't be read" is never "turns nothing off"."""
+    _a_service_that_cant_be_read(desk)
+
+    daemon = desk.begin()
+
+    assert daemon.command == [
+        *packaged.shim_command(),
+        *ARGUMENTS,
+        "start",
+        "--disable-computer-use",
+        "--disable-shell",
+    ]
+    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+    assert _kept(desk) == {"computer_use": False, "commands": False, "service_not_read": "a" * 64}
+    # Each is unticked, and the person's to turn on.
+    assert _switches(desk) == {"Computer use": (False, True), "Commands": (False, True)}
+    # The entry stays: it is not known to be this address's to replace.
+    assert desk.services_removed == 0
+
+
+def test_what_a_person_then_chose_in_the_menu_stands_at_the_next_start(desk: _Desk) -> None:
+    """Held once for an entry. Held at every start, a person could never
+    keep a switch on while the terminal's service is there."""
+    _a_service_that_cant_be_read(desk)
+    desk.begin()
+
+    desk.choose(Action.COMMANDS)
+    daemon = _started_again(desk)
+
+    assert daemon.command[-2:] == ["start", "--disable-computer-use"]
+    assert desk.shell.told == []
+    assert _kept(desk) == {"computer_use": False, "commands": True, "service_not_read": "a" * 64}
+    assert _switches(desk) == {"Computer use": (False, True), "Commands": (True, True)}
+
+
+def test_an_entry_that_was_written_again_is_held_for_again(desk: _Desk) -> None:
+    """`install` run again, perhaps with `--disable-shell` this time: the
+    entry holds something else, and what was chosen for the one before
+    says nothing of it."""
+    _a_service_that_cant_be_read(desk)
+    desk.begin()
+    desk.choose(Action.COMMANDS)
+    desk.choose(Action.COMPUTER_USE)
+    assert _kept(desk)["commands"] is True and _kept(desk)["computer_use"] is True
+
+    desk.service_entry = "b" * 64
+    daemon = _started_again(desk)
+
+    assert daemon.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
+    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+    assert _kept(desk)["service_not_read"] == "b" * 64
+
+
+def test_an_entry_that_cant_be_opened_is_held_for_at_every_start(desk: _Desk) -> None:
+    """It has no name to know it by, so it is never one met before."""
+    _a_service_that_cant_be_read(desk, entry="")
+    desk.begin()
+    assert "service_not_read" not in _kept(desk)
+
+    desk.choose(Action.COMMANDS)
+    daemon = _started_again(desk)
+
+    assert daemon.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
+    assert desk.shell.told == [
+        (
+            "AutoGPT",
+            # Computer use was off already: said of both all the same.
+            NOT_READ,
+        )
+    ]
+
+
+def test_a_command_that_cant_be_read_with_no_entry_to_be_seen_holds_nothing(desk: _Desk) -> None:
+    """Windows, where the entry is a task and no file: Task Scheduler that
+    could not be asked says nothing of a task being there. As it was."""
+    _a_service_that_cant_be_read(desk, entry=None)
+
+    daemon = desk.begin()
+
+    assert daemon.command[-1] == "start"
+    assert desk.shell.told == [] and not (desk.where / "tray.json").exists()
+
+
+@pytest.mark.parametrize(("entry", "held"), [("c" * 64, True), (None, False)])
+def test_an_entry_whose_command_cant_be_worked_out_is_one_that_cant_be_read(
+    desk: _Desk, entry: str | None, held: bool
+) -> None:
+    desk.service_starts_with = ["--no-such-option", "start"]
+    desk.service_entry = entry
+
+    daemon = desk.begin()
+
+    assert (daemon.command[-1] == "--disable-shell") is held
+    assert bool(desk.shell.told) is held and desk.services_removed == 0
+
+
+def test_no_entry_and_an_entry_that_is_read_hold_nothing_for_this(desk: _Desk) -> None:
+    """With no service, and with one whose command is read (here, one for
+    another AutoGPT address, which is left in place), nothing is held off
+    for not being read, whatever name an entry has."""
+    desk.service_entry = "d" * 64
+
+    daemon = desk.begin()
+
+    assert daemon.command[-1] == "start" and desk.shell.told == []
+
+    desk.service_starts_with = [*ARGUMENTS, "start"]
+    assert app.read_command(desk.service_starts_with) is not None
+    looked = desk.services_removed
+    daemon = _started_again(desk)
+
+    assert daemon.command[-1] == "start" and desk.shell.told == []
+    assert not (desk.where / "tray.json").exists() and desk.services_removed == looked
+
+
+def test_the_first_start_says_in_its_window_why_both_are_off(desk: _Desk) -> None:
+    """In the one window, and in no dialog beside it."""
+    desk.shell.presses = model.NOT_NOW
+    _a_service_that_cant_be_read(desk)
+
+    _first_start(desk)
+    desk.settled()
+
+    (asked,) = desk.shell.dialogs
+    assert asked == welcome(
+        signed_in=False,
+        starts_at_login=True,
+        allowed=BOTH_OFF,
+        manner=Manner.MAC,
+        service_not_read=True,
+    )
+    assert asked.window is not None
+    assert asked.window.does == (model.MAC_WORKS_WITH_FILES,)
+    assert asked.window.notes[0] == (
+        "AutoGPT couldn't read the settings it was set up with in a terminal, so computer "
+        "use and commands are off. To turn Computer use or Commands on, choose AutoGPT's "
+        "icon in the menu bar."
+    )
+    assert desk.shell.told == []
+    assert desk.programs.daemon(1).command[-3:] == [
+        "start",
+        "--disable-computer-use",
+        "--disable-shell",
+    ]
+
+
+def test_switches_a_person_had_turned_off_are_not_said_to_be_off_for_the_service(
+    desk: _Desk,
+) -> None:
+    (desk.where / "tray.json").parent.mkdir(parents=True, exist_ok=True)
+    (desk.where / "tray.json").write_bytes(b'{"computer_use": false, "commands": false}')
+    desk.tray.end()
+    desk.tray = desk.again()
+    _a_service_that_cant_be_read(desk)
+
+    desk.begin()
+
+    assert desk.shell.told == []
+    # The entry is one that was met, all the same.
+    assert _kept(desk)["service_not_read"] == "a" * 64
+
+
+def test_saved_settings_that_cant_be_read_are_not_written_over_for_the_service(
+    desk: _Desk,
+) -> None:
+    """Both are off already, and said to be. What the file held may be a
+    person's own choices, which a later start may read."""
+    (desk.where / "tray.json").parent.mkdir(parents=True, exist_ok=True)
+    (desk.where / "tray.json").write_bytes(b"not what the program wrote")
+    desk.tray.end()
+    desk.tray = desk.again()
+    _a_service_that_cant_be_read(desk)
+
+    daemon = desk.begin()
+
+    assert daemon.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
+    assert desk.shell.told == [("AutoGPT", model.settings_not_read(BOTH_OFF))]
+    assert (desk.where / "tray.json").read_bytes() == b"not what the program wrote"
+
+
+def test_an_entry_met_when_start_at_login_is_chosen_stops_the_connection_that_runs(
+    desk: _Desk,
+) -> None:
+    """With a daemon of the app's own running already: it is started
+    again without the two, and the person is told."""
+    first = desk.begin()
+    assert first.command[-1] == "start"
+    _a_service_that_cant_be_read(desk)
+    looked = desk.services_removed
+
+    desk.choose(Action.START_AT_LOGIN)
+
+    second = desk.programs.daemon(2)
+    assert first.returncode is not None
+    assert second.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
+    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+    # The entry stays, and the app starts at login beside it.
+    assert desk.shell.at_login is True and desk.services_removed == looked
+
+
+def test_switches_that_could_not_be_written_down_are_off_and_held_for_again(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _a_service_that_cant_be_read(desk)
+    real = local_state.write_file
+
+    def not_the_settings(path: Path, data: bytes) -> None:
+        if path.name == "tray.json":
+            raise OSError(28, "No space left on device")
+        real(path, data)
+
+    monkeypatch.setattr(local_state, "write_file", not_the_settings)
+
+    daemon = desk.begin()
+
+    assert daemon.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
+    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+    monkeypatch.setattr(local_state, "write_file", real)
+    desk.tray._unsaved = False
+    again = _started_again(desk)
+    assert again.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
+    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+
+
+def test_an_entry_has_a_name_that_changes_with_what_it_holds(tmp_path: Path) -> None:
+    seen = install.autostart_entry_seen
+    entry = install.macos_launchagent_path(tmp_path)
+
+    assert seen(home=tmp_path, platform_name="darwin") is None
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(b"<plist>start</plist>")
+    first = seen(home=tmp_path, platform_name="darwin")
+    assert first is not None and re.fullmatch(r"[0-9a-f]{64}", first)
+    assert seen(home=tmp_path, platform_name="darwin") == first
+    entry.write_bytes(b"<plist>start --disable-shell</plist>")
+    assert seen(home=tmp_path, platform_name="darwin") not in (None, first)
+    # An entry that is there and can't be opened has the empty name.
+    entry.unlink()
+    entry.mkdir()
+    assert seen(home=tmp_path, platform_name="darwin") == ""
+    # Windows' entry is a task that is registered, and no file: the copy
+    # of its XML that `install` keeps is no entry to be seen.
+    copy = install.windows_task_xml_path(tmp_path)
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes(b"<Task/>")
+    assert seen(home=tmp_path, platform_name="windows") is None
+    # Linux's is a file as well.
+    unit = install.linux_systemd_unit_path(tmp_path)
+    unit.parent.mkdir(parents=True)
+    unit.write_bytes(b"[Service]\nExecStart=autogpt-shim start\n")
+    assert re.fullmatch(r"[0-9a-f]{64}", seen(home=tmp_path, platform_name="linux") or "")
+
+
+def test_a_macs_own_entry_that_cant_be_read_is_held_for(desk: _Desk, tmp_path: Path) -> None:
+    """With the real reading of a Mac's entry: one in the account's
+    LaunchAgents that `install` did not write is there, can't be read, and
+    has a name."""
+    home = tmp_path / "home"
+    entry = install.macos_launchagent_path(home)
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(b"not a property list")
+    with pytest.raises(ValueError):
+        install.autostart_arguments(home=home, platform_name="darwin")
+    desk.tray.end()
+    desk.tray = desk.again(
+        service_arguments=functools.partial(
+            install.autostart_arguments, home=home, platform_name="darwin"
+        ),
+        service_seen=functools.partial(
+            install.autostart_entry_seen, home=home, platform_name="darwin"
+        ),
+    )
+
+    daemon = desk.begin()
+
+    assert daemon.command[-3:] == ["start", "--disable-computer-use", "--disable-shell"]
+    assert desk.shell.told == [("AutoGPT", NOT_READ)]
+    assert entry.read_bytes() == b"not a property list"
 
 
 # ── The build's programs, inside the app ─────────────────────────────────────
@@ -888,8 +1624,8 @@ def test_the_app_has_one_name_and_one_identifier_everywhere(
 ) -> None:
     build = scripts["build_standalone"]
 
-    assert build.MAC_BUNDLE_ID == macos.BUNDLE_ID == "co.agpt.autogpt.localpc"
-    assert f'bundle_identifier="{macos.BUNDLE_ID}"' in SPEC
+    assert build.MAC_BUNDLE_ID == macos.BUNDLE_ID == packaged.MAC_BUNDLE_ID
+    assert packaged.MAC_BUNDLE_ID == "co.agpt.autogpt.localpc"
     assert build.MAC_APP_PROGRAM == packaged.MAC_APP_PROGRAM == "AutoGPT"
     assert build.MAC_APP == "AutoGPT.app" and 'name="AutoGPT.app"' in SPEC
     assert f'name="{packaged.MAC_APP_PROGRAM}",' in SPEC
@@ -897,6 +1633,31 @@ def test_the_app_has_one_name_and_one_identifier_everywhere(
     assert model.NAME == "AutoGPT"
     # In the menu bar alone.
     assert '"LSUIElement": True' in SPEC and "LSBackgroundOnly" not in SPEC
+
+
+def test_what_macos_knows_the_app_by_is_written_down_once(
+    scripts: dict[str, ModuleType],
+) -> None:
+    """The identifier never changes, and was written in three places that
+    only a test held to each other. It is the package's to say, once: the
+    app has it from there, the build reads it from that file and hands it
+    to the build's description, and the check has it from the build."""
+    build, check = scripts["build_standalone"], scripts["check_macos_app"]
+    written = [
+        path.relative_to(ROOT).as_posix()
+        for folder in ("autogpt_local_executor", "scripts", "packaging")
+        for path in sorted((ROOT / folder).rglob("*"))
+        if path.suffix in (".py", ".spec")
+        and packaged.MAC_BUNDLE_ID in path.read_text(encoding="utf-8")
+    ]
+
+    assert written == ["autogpt_local_executor/packaged.py"]
+    assert build._of_the_package("MAC_BUNDLE_ID") == packaged.MAC_BUNDLE_ID
+    assert check.MAC_BUNDLE_ID == macos.LOGIN_LABEL == packaged.MAC_BUNDLE_ID
+    # The description takes it from the build, and makes no app without it.
+    assert f'MAC_BUNDLE_ID = os.environ.get("{build.MAC_APP_BUNDLE_ID}")' in SPEC
+    assert "bundle_identifier=MAC_BUNDLE_ID," in SPEC
+    assert "if MAC_APP_VERSION and not MAC_BUNDLE_ID:\n    raise SystemExit(" in SPEC
 
 
 def test_the_app_is_made_for_apple_silicon_alone(scripts: dict[str, ModuleType]) -> None:
@@ -979,12 +1740,19 @@ def test_the_build_is_told_to_make_the_app_for_apple_silicon_and_stops_if_unsign
     monkeypatch.setattr(build, "run", run)
     # A setting of the shell the build is run in decides nothing.
     monkeypatch.setenv(build.MAC_APP_VERSION, "9.9.9")
+    monkeypatch.setenv(build.MAC_APP_BUNDLE_ID, "com.example.another")
 
     build.build(Path("python"), tmp_path, "macos-arm64", "autogpt-platform-beta-v0.12.3")
     build.build(Path("python"), tmp_path, "macos-x86_64", "autogpt-platform-beta-v0.12.3")
     build.build(Path("python"), tmp_path, "linux-x86_64")
 
     assert [env.get(build.MAC_APP_VERSION) for env in given] == ["0.12.3", None, None]
+    # With what macOS knows the app by, which the description has from here.
+    assert [env.get(build.MAC_APP_BUNDLE_ID) for env in given] == [
+        packaged.MAC_BUNDLE_ID,
+        None,
+        None,
+    ]
     assert given[0]["PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR"] == "1"
 
 
@@ -1163,10 +1931,76 @@ def test_a_picture_that_is_no_square_png_or_of_no_size_macos_has_is_refused(
 
 def test_the_check_expects_the_first_window_the_app_shows(scripts: dict[str, ModuleType]) -> None:
     check = scripts["check_macos_app"]
-    said = welcome(signed_in=False, starts_at_login=True, manner=Manner.MAC)
 
-    assert check.FIRST_WINDOW == [text for _kind, text in macos.window_parts(said)]
-    assert check.FIRST_BUTTONS == list(said.buttons)
+    def window(**more: Any) -> list[str]:
+        said = welcome(signed_in=False, manner=Manner.MAC, **more)
+        assert check.FIRST_BUTTONS == list(said.buttons)
+        return [text for _kind, text in macos.window_parts(said)]
+
+    # From an Applications folder, from elsewhere, from where macOS moved
+    # the app to, and beside an entry of the terminal's service.
+    assert check.FIRST_WINDOW == window(starts_at_login=True)
+    assert check.FIRST_WINDOW_ELSEWHERE == window(starts_at_login=False)
+    assert check.MOVE_IT == macos.CANT_FROM_HERE
+    assert check.FIRST_WINDOW_MOVED_ASIDE == window(
+        starts_at_login=False, could_not=True, why_not_at_login=macos.CANT_FROM_HERE
+    )
+    assert check.FIRST_WINDOW_BESIDE == window(
+        starts_at_login=True, allowed=BOTH_OFF, service_not_read=True
+    )
+    assert check.NOT_READ_SAID == model.service_not_read(BOTH_OFF)
+
+
+def test_the_check_puts_its_stand_ins_where_the_app_looks(
+    scripts: dict[str, ModuleType], tmp_path: Path
+) -> None:
+    """A path such as macOS makes up for a copy it moved aside, an entry of
+    the terminal's service that can't be read, and the account's own
+    Applications folder, as the app takes each."""
+    check = scripts["check_macos_app"]
+    home = tmp_path / "home"
+
+    moved = tmp_path / check.MOVED_ASIDE / "AutoGPT.app" / "Contents" / "MacOS" / "AutoGPT"
+    assert macos.why_not_at_login_from(str(moved)) == macos.CANT_FROM_HERE
+    assert not macos.in_applications(str(moved), home)
+    kept = home / "Applications" / "AutoGPT.app" / "Contents" / "MacOS" / "AutoGPT"
+    assert macos.in_applications(str(kept), home)
+    assert not macos.in_applications(
+        str(tmp_path / "unpacked" / "AutoGPT.app" / "Contents" / "MacOS" / "AutoGPT"), home
+    )
+
+    assert home / check.SERVICE_AGENT == install.macos_launchagent_path(home)
+    entry = check.a_terminals_entry(home, "as it was first set up")
+    with pytest.raises(ValueError):
+        install.autostart_arguments(home=home, platform_name="darwin")
+    first = install.autostart_entry_seen(home=home, platform_name="darwin")
+    check.a_terminals_entry(home, "set up again, with other options")
+    again = install.autostart_entry_seen(home=home, platform_name="darwin")
+    assert first and again and first != again and entry.is_file()
+    # What the app writes down for it, where the check looks for it.
+    assert app.SERVICE_SEEN == "service_not_read"
+    source = (ROOT / "scripts" / "check_macos_app.py").read_text(encoding="utf-8")
+    assert f'settings[0].get("{app.SERVICE_SEEN}")' in source
+    assert f'"tray" / "{hooks.STARTED}"' in source
+
+
+def test_the_check_takes_a_connections_last_word_for_what_it_ran_with(
+    scripts: dict[str, ModuleType], tmp_path: Path
+) -> None:
+    """The check reads what the app's own connection ran with from what a
+    daemon says of itself as it ends."""
+    check = scripts["check_macos_app"]
+    opened = check.App(tmp_path / "AutoGPT.app", tmp_path, {"HOME": str(tmp_path)}, tmp_path)
+    says = local_state.DaemonState(opened.own / "state" / "a-name", computer_use=False)
+
+    says.set(local_state.CONNECTING)
+    assert opened.connection_said(since=0.0) is None, "it has not ended"
+    says.close("signed_out")
+
+    said = opened.connection_said(since=0.0)
+    assert said is not None and (said["computer_use"], said["commands"]) == (False, True)
+    assert opened.connection_ran_with(since=0.0) == (False, True)
+    assert opened.connection_said(since=time.time() + 60) is None, "one from before the start"
 
 
 def test_the_check_expects_the_menus_the_app_shows(scripts: dict[str, ModuleType]) -> None:
@@ -1232,8 +2066,10 @@ def test_the_checks_stand_in_stays_and_stops_when_it_is_asked_as_a_daemon_is(
     stand_in = tmp_path / "autogpt-shim"
     stand_in.write_text(check.STAND_IN, encoding="utf-8")
     stand_in.chmod(0o755)
-    where = tmp_path / "own" / "state" / "0123456789abcdef"
-    where.mkdir(parents=True)
+    # Two addresses' state folders, of which the stand-in looks in the
+    # first one first.
+    another = tmp_path / "own" / "state" / "0000000000000000"
+    its_own = tmp_path / "own" / "state" / "ffffffffffffffff"
     says = tmp_path / "pid"
     env = dict(
         os.environ,
@@ -1250,14 +2086,18 @@ def test_the_checks_stand_in_stays_and_stops_when_it_is_asked_as_a_daemon_is(
         _until(says.is_file, "the stand-in said which process it is")
         _until(lambda: says.read_text(encoding="ascii").strip() != "", "and wrote the number")
         assert int(says.read_text(encoding="ascii")) == started.pid
-        # Another process's stop is not its own.
-        local_state.ask_to_stop(where, started.pid + 1)
-        time.sleep(0.6)
-        assert started.poll() is None
-        local_state.ask_to_stop(where, started.pid)
+        # A stop asked of another process, where the stand-in looks first,
+        # and then its own: it ends for its own, having looked at the
+        # other's and left it where it was.
+        local_state.ask_to_stop(another, started.pid + 1)
+        local_state.ask_to_stop(its_own, started.pid)
         assert started.wait(30) == 0
+        assert (another / "stop").read_text(encoding="ascii") == str(started.pid + 1)
+        assert not (its_own / "stop").exists()
     finally:
-        started.kill()
+        if started.poll() is None:
+            started.kill()
+        started.wait(30)
 
 
 def test_the_check_reads_rows_that_hold_sentences_and_text_of_several_lines(

@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import os
 import platform
 import re
@@ -69,17 +70,31 @@ DRIVER_FOLDER = Path("_internal", "cua_driver", "bin")
 # TRAY_NAME in autogpt_local_executor/packaged.py).
 TRAY = "autogpt-tray"
 
+
+def _of_the_package(name: str) -> str:
+    """A name the package gives one of its own things, read from
+    autogpt_local_executor/packaged.py by its file, so that it is written
+    down once. Not by importing the package: this script runs on a Python
+    that may hold nothing the package needs, and that file needs nothing."""
+    file = ROOT / "autogpt_local_executor" / "packaged.py"
+    found = importlib.util.spec_from_file_location("autogpt_shim_packaged", file)
+    if found is None or found.loader is None:
+        raise SystemExit(f"{file} can't be read as a module")
+    module = importlib.util.module_from_spec(found)
+    found.loader.exec_module(module)
+    return str(getattr(module, name))
+
+
 # The Mac's app, which a build for Apple silicon is also made into: the
-# app's folder, its own program inside it (MAC_APP_PROGRAM in
-# autogpt_local_executor/packaged.py), and what macOS knows the app by
-# (BUNDLE_ID in autogpt_local_executor/tray/macos.py). tests/test_tray_macos.py
-# holds each to the other, and to the build's description.
+# app's folder, its own program inside it, and what macOS knows the app by,
+# for good. The last two are the package's own names for them.
 MAC_APP = "AutoGPT.app"
-MAC_APP_PROGRAM = "AutoGPT"
-MAC_BUNDLE_ID = "co.agpt.autogpt.localpc"
-# How the build's description is told to make the app, and with which
-# version (packaging/standalone/autogpt-shim.spec).
+MAC_APP_PROGRAM = _of_the_package("MAC_APP_PROGRAM")
+MAC_BUNDLE_ID = _of_the_package("MAC_BUNDLE_ID")
+# How the build's description is told to make the app: with which version,
+# and by which identifier (packaging/standalone/autogpt-shim.spec).
 MAC_APP_VERSION = "AUTOGPT_SHIM_MAC_APP_VERSION"
+MAC_APP_BUNDLE_ID = "AUTOGPT_SHIM_MAC_BUNDLE_ID"
 # A platform release's tag, and the version in it, as the Windows app's
 # packer reads one (_RELEASE_VERSION in scripts/pack_windows_setup.py, which
 # a test holds this to): the app has one version on both.
@@ -275,10 +290,12 @@ def build(python: Path, work: Path, target: str, release: str | None = None) -> 
     env = own_environment()
     env.pop("AUTOGPT_SHIM_MACOS_ARCH", None)
     env.pop(MAC_APP_VERSION, None)
+    env.pop(MAC_APP_BUNDLE_ID, None)
     if "macos_arch" in TARGETS[target]:
         env["AUTOGPT_SHIM_MACOS_ARCH"] = TARGETS[target]["macos_arch"]
     if has_app(target):
         env[MAC_APP_VERSION] = app_version(release)
+        env[MAC_APP_BUNDLE_ID] = MAC_BUNDLE_ID
         # An app that PyInstaller could not sign stops the build: it only
         # warns otherwise, and an Apple silicon Mac runs nothing unsigned.
         env["PYINSTALLER_STRICT_BUNDLE_CODESIGN_ERROR"] = "1"

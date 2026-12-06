@@ -325,6 +325,14 @@ MAC_WELCOME_NOT_AT_LOGIN = (
     f"{MAC_ICON}, then Start at login."
 )
 
+# Why computer use and commands are off where a connection for this
+# computer was set up in a terminal (`autogpt-shim install`, the setup
+# card's command) and the program can't read what it was set up with: it
+# may have been set up without one of them (app.Tray, which then holds
+# both off). The start of a sentence that goes on with what is off.
+SERVICE_NOT_READ = f"{NAME} couldn't read the settings it was set up with in a terminal"
+SETTINGS_NOT_READ = f"{NAME} couldn't read its saved settings"
+
 UPDATE_READY = "An update is ready: install now"
 UPDATE_TITLE = "Install the update now?"
 UPDATE_TEXT = (
@@ -367,6 +375,8 @@ def welcome(
     could_not: bool = False,
     allowed: Allowed = Allowed(),
     manner: Manner = Manner.WINDOWS,
+    why_not_at_login: str | None = None,
+    service_not_read: bool = False,
 ) -> Asked:
     """The first start's dialog: that the app is here, where its icon is
     and what it is called in the Start menu, what it lets AutoGPT do on
@@ -386,9 +396,17 @@ def welcome(
     expected to. In this one dialog, and in no second one.
 
     On a Mac it says the same in a window of the app's own, with the
-    Mac's words for where things are (_mac_welcome)."""
+    Mac's words for where things are (_mac_welcome). That window also
+    says two things this dialog leaves to the menu and to a later start:
+    why start at login could not be set, where the OS's tray gave a reason
+    of its own (`why_not_at_login`: what to do about it is to move the
+    app, which the menu's entry can't do), and why the two switches are
+    off where that is because a connection set up in a terminal could not
+    be read (`service_not_read`)."""
     if manner is Manner.MAC:
-        return _mac_welcome(signed_in, starts_at_login, could_not, allowed)
+        return _mac_welcome(
+            signed_in, starts_at_login, could_not, allowed, why_not_at_login, service_not_read
+        )
     said = [f"{WELCOME_ICON} {WELCOME_START_MENU}", _what_it_can_do(allowed)]
     if starts_at_login:
         said.append(WELCOME_AT_LOGIN)
@@ -423,20 +441,29 @@ def _what_it_can_do(allowed: Allowed) -> str:
 
 
 def _mac_welcome(
-    signed_in: bool, starts_at_login: bool, could_not: bool, allowed: Allowed
+    signed_in: bool,
+    starts_at_login: bool,
+    could_not: bool,
+    allowed: Allowed,
+    why_not_at_login: str | None,
+    service_not_read: bool,
 ) -> Asked:
     """The first start's window on a Mac: that the app is on this Mac and
     the sign-in, under the heading; what it lets AutoGPT do, as a list of
     what is on; and under the list, in smaller letters, what is off, where
     each is turned off or on, and that the app now starts at login (or
-    could not be made to)."""
+    why it does not: the tray's own reason where it gave one, which says
+    what to do, and otherwise that it could not be set and where to try
+    again)."""
     does = [MAC_SEES_AND_CONTROLS] if allowed.computer_use else []
     does.append(MAC_WORKS_WITH_FILES)
     if allowed.commands:
         does.append(MAC_RUNS_COMMANDS)
-    notes = _mac_switches(allowed)
+    notes = _mac_switches(allowed, service_not_read)
     if starts_at_login:
         notes.append(MAC_WELCOME_AT_LOGIN)
+    elif why_not_at_login:
+        notes.append(why_not_at_login)
     elif could_not:
         notes.append(MAC_WELCOME_NOT_AT_LOGIN)
     lead = MAC_WELCOME_SIGNED_IN if signed_in else MAC_WELCOME_SIGN_IN
@@ -446,11 +473,14 @@ def _mac_welcome(
     return Asked(NAME, MAC_WELCOME_HEADING, text, buttons, window)
 
 
-def _mac_switches(allowed: Allowed) -> list[str]:
+def _mac_switches(allowed: Allowed, service_not_read: bool = False) -> list[str]:
     """What the window says of the menu's two switches, as one note: which
     of them is off, and where each that the menu can change is turned off
     or on, by its entry's name. Nothing where both are on and the menu can
-    change neither."""
+    change neither.
+
+    With `service_not_read`, what is off is said with why: of the switches
+    the menu can change, which are the ones held off for that."""
     turned_off = [
         name
         for name, on in (
@@ -459,7 +489,19 @@ def _mac_switches(allowed: Allowed) -> list[str]:
         )
         if not on
     ]
+    held = [
+        name
+        for name, on, in_menu in (
+            (what_is_on.COMPUTER_USE, allowed.computer_use, allowed.computer_use_in_menu),
+            (what_is_on.COMMANDS, allowed.commands, allowed.commands_in_menu),
+        )
+        if not on and in_menu
+    ]
     said = []
+    if service_not_read and held:
+        said.append(f"{SERVICE_NOT_READ}, so {what_is_on.off(held)}.")
+        # What the Mac's own settings turn off is off for another reason.
+        turned_off = [name for name in turned_off if name not in held]
     if turned_off:
         off = what_is_on.off(turned_off)
         said.append(f"{off[:1].upper()}{off[1:]}.")
@@ -485,6 +527,21 @@ def settings_not_read(allowed: Allowed) -> str | None:
     is where it starts them then, and where to turn one on. Of the
     switches the menu can change, and nothing where it can change neither:
     those are as the computer's own settings have them."""
+    return _so_they_are_off(SETTINGS_NOT_READ, allowed)
+
+
+def service_not_read(allowed: Allowed) -> str | None:
+    """What the program says when it has turned the menu's two switches
+    off because a connection for this computer was set up in a terminal
+    and it can't read what that was set up with (app.Tray): that they are
+    off, why, and where to turn one on. Of the switches the menu can
+    change, as above."""
+    return _so_they_are_off(SERVICE_NOT_READ, allowed)
+
+
+def _so_they_are_off(why: str, allowed: Allowed) -> str | None:
+    """`why`, that the switches the menu can change are off for it, and
+    where to turn one on. None where the menu can change neither."""
     switches = [
         (name, entry)
         for name, entry, in_menu in (
@@ -498,10 +555,7 @@ def settings_not_read(allowed: Allowed) -> str | None:
     names = [name for name, _entry in switches]
     turn = what_is_on.to_turn(names, [False] * len(names))
     entries = " or ".join(entry for _name, entry in switches)
-    return (
-        f"{NAME} couldn't read its saved settings, so {what_is_on.off(names)}. "
-        f"{turn}, choose its icon, then {entries}."
-    )
+    return f"{why}, so {what_is_on.off(names)}. {turn}, choose its icon, then {entries}."
 
 
 def _headline(facts: Facts) -> tuple[Icon, str]:
@@ -664,6 +718,7 @@ __all__ = [
     "by_itself",
     "idle",
     "other_connection",
+    "service_not_read",
     "settings_not_read",
     "view",
     "welcome",

@@ -588,6 +588,10 @@ class WindowsShell:
             return RUN_TOO_LONG
         return None
 
+    def at_login_by_itself(self) -> bool:
+        """A first start is one that Setup made, of the app it installed."""
+        return True
+
     def set_start_at_login(self, on: bool) -> None:
         if sys.platform != "win32":
             return

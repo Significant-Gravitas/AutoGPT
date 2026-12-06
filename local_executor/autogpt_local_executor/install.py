@@ -26,6 +26,7 @@ called via dispatch from `install_autostart()` / `uninstall_autostart()`.
 from __future__ import annotations
 
 import csv
+import hashlib
 import html
 import os
 import platform as _platform
@@ -323,7 +324,7 @@ def windows_task_xml_path(home: Path | None = None) -> Path:
 # ── Per-OS writers (small, testable) ─────────────────────────────────────────
 
 
-def _write_atomic(target: Path, content: str, *, encoding: str = "utf-8") -> Path:
+def write_atomic(target: Path, content: str, *, encoding: str = "utf-8") -> Path:
     """Write `content` beside `target` and rename it over, so a write that
     fails part way leaves the old file whole."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -347,7 +348,7 @@ def write_macos_launchagent(
     target: Path | None = None,
 ) -> Path:
     target = target or macos_launchagent_path()
-    return _write_atomic(target, render_template("launchd.plist.template", ctx))
+    return write_atomic(target, render_template("launchd.plist.template", ctx))
 
 
 def write_linux_systemd_unit(
@@ -355,7 +356,7 @@ def write_linux_systemd_unit(
     target: Path | None = None,
 ) -> Path:
     target = target or linux_systemd_unit_path()
-    return _write_atomic(target, render_template("systemd.service.template", ctx))
+    return write_atomic(target, render_template("systemd.service.template", ctx))
 
 
 def write_windows_task_xml(
@@ -364,7 +365,7 @@ def write_windows_task_xml(
 ) -> Path:
     target = target or windows_task_xml_path()
     # The template declares UTF-16, the encoding Task Scheduler exports.
-    return _write_atomic(
+    return write_atomic(
         target, render_template("taskscheduler.xml.template", ctx), encoding="utf-16"
     )
 
@@ -452,6 +453,32 @@ def _registered_task_arguments(run: CommandRunner) -> list[str] | None:
     # or by its number. `install` writes only `&amp;`, `&lt;` and `&gt;`,
     # but what is read here is Windows' own copy of the task.
     return split_command_line(html.unescape(found[0]))
+
+
+def autostart_entry_seen(
+    *, home: Path | None = None, platform_name: str | None = None
+) -> str | None:
+    """A name for what this account's autostart entry holds, where the
+    entry is a file (macOS, Linux): the same name for the same content,
+    and another once `install` wrote it again with other options. None
+    where no entry is there, and on Windows, whose entry is a task that is
+    registered and no file.
+
+    For a program that could not read the entry's command
+    (autostart_arguments), to know two things all the same: that an entry
+    is there, and whether it is the one it met before. An entry that is
+    there and can't be opened has the empty name, which is the same as no
+    earlier one."""
+    plat = platform_name or _current_platform_for_install()
+    if plat == "windows":
+        return None
+    try:
+        held = target_path_for(plat, home).read_bytes()
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return ""
+    return hashlib.sha256(held).hexdigest()
 
 
 # ── Status / uninstall helpers ───────────────────────────────────────────────

@@ -205,6 +205,9 @@ class _Programs:
 class _Shell:
     """An OS's tray that draws nothing and remembers what it was asked."""
 
+    # Whose manner it speaks in: Windows', unless a test gives it a Mac's.
+    manner = model.Manner.WINDOWS
+
     def __init__(self) -> None:
         self.shown: list[View] = []
         self.shows = True
@@ -217,6 +220,8 @@ class _Shell:
         self.at_login_refused: Exception | None = None
         # Why the program can't start at login as it was started, if it can't.
         self.cant_at_login: str | None = None
+        # Whether a first start may turn start at login on with nobody asked.
+        self.by_itself = True
         self.owned: list[int] = []
         # The daemons whose leftovers were let go, in order.
         self.left_running: list[int] = []
@@ -259,6 +264,9 @@ class _Shell:
 
     def why_not_at_login(self) -> str | None:
         return self.cant_at_login
+
+    def at_login_by_itself(self) -> bool:
+        return self.by_itself
 
     def set_start_at_login(self, on: bool) -> None:
         if self.at_login_refused is not None:
@@ -304,21 +312,24 @@ class _Desk:
         # What the installed service starts the shim with: None for no
         # entry, or what reading it raises.
         self.service_starts_with: list[str] | Exception | None = None
+        # The name of the service's entry, where the entry is a file that
+        # is there: None for none, and on Windows.
+        self.service_entry: str | None = None
         self.tray = self.again()
 
     def again(self, **more: Any) -> Tray:
-        """The program, started afresh."""
-        return Tray(
-            self.shell,
-            ARGUMENTS,
-            self.where,
-            own=self.own,
-            logs=self.logs,
-            popen=self.programs,
-            remove_service=self._remove_service,
-            service_arguments=self._service_arguments,
-            **more,
-        )
+        """The program, started afresh. With the desk's stand-ins, but for
+        what `more` gives in the place of one."""
+        options: dict[str, Any] = {
+            "own": self.own,
+            "logs": self.logs,
+            "popen": self.programs,
+            "remove_service": self._remove_service,
+            "service_arguments": self._service_arguments,
+            "service_seen": lambda: self.service_entry,
+        }
+        options.update(more)
+        return Tray(self.shell, ARGUMENTS, self.where, **options)
 
     def _remove_service(self) -> install.Uninstalled:
         self.services_removed += 1
@@ -3516,6 +3527,7 @@ def program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Desk:
             popen=desk.programs,
             remove_service=desk._remove_service,
             service_arguments=desk._service_arguments,
+            service_seen=lambda: desk.service_entry,
             **options,
         )
         return desk.tray

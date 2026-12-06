@@ -32,9 +32,14 @@ HERE = Path(SPECPATH)  # noqa: F821  (PyInstaller gives a spec its folder)
 ON_LINUX = sys.platform.startswith("linux")
 ON_MACOS = sys.platform == "darwin"
 ON_WINDOWS = sys.platform == "win32"
-# The Mac app's version, where this build is also made into the app
-# (MAC_APP_VERSION in scripts/build_standalone.py). Unset, no app is made.
+# The Mac app's version, where this build is also made into the app, and
+# what macOS knows the app by (MAC_APP_VERSION and MAC_APP_BUNDLE_ID in
+# scripts/build_standalone.py, which gives both or neither). With no
+# version, no app is made.
 MAC_APP_VERSION = os.environ.get("AUTOGPT_SHIM_MAC_APP_VERSION") if ON_MACOS else None
+MAC_BUNDLE_ID = os.environ.get("AUTOGPT_SHIM_MAC_BUNDLE_ID")
+if MAC_APP_VERSION and not MAC_BUNDLE_ID:
+    raise SystemExit("AUTOGPT_SHIM_MAC_APP_VERSION is set and AUTOGPT_SHIM_MAC_BUNDLE_ID is not")
 
 # Symbol tables are no use to a release, and are a third of the folder.
 # Not on Windows, which has no `strip`.
@@ -207,9 +212,9 @@ if MAC_APP_VERSION:
         # A stand-in, until the project's icons are made
         # (scripts/make_macos_icon.py).
         icon=str(HERE / "macos" / "AutoGPT.icns"),
-        # What macOS knows the app by, for good (BUNDLE_ID in
-        # autogpt_local_executor/tray/macos.py).
-        bundle_identifier="co.agpt.autogpt.localpc",
+        # What macOS knows the app by, for good (MAC_BUNDLE_ID in
+        # autogpt_local_executor/packaged.py).
+        bundle_identifier=MAC_BUNDLE_ID,
         version=MAC_APP_VERSION,
         info_plist={
             "CFBundleName": "AutoGPT",
