@@ -263,7 +263,7 @@ describe("customMutator — response body handling", () => {
       data: unknown;
       status: number;
       headers: Headers;
-    }>("/api/executions/abc", { method: "DELETE" });
+    }>("/api/internal/executions/abc", { method: "DELETE" });
 
     expect(result.status).toBe(204);
     expect(result.data).toBeNull();
@@ -331,7 +331,7 @@ describe("customMutator — response body handling", () => {
       data: unknown;
       status: number;
       headers: Headers;
-    }>("/api/graphs/graph-1/executions/run-1", { method: "GET" });
+    }>("/api/internal/graphs/graph-1/executions/run-1", { method: "GET" });
 
     expect(result.data).toEqual({
       inputs: { n: "9007199254740993" },
@@ -362,7 +362,7 @@ describe("customMutator — response body handling", () => {
       data: Blob;
       status: number;
       headers: Headers;
-    }>("/api/store/media/user/images/image.png", { method: "GET" });
+    }>("/api/internal/store/media/user/images/image.png", { method: "GET" });
 
     expect(result.data).toBeInstanceOf(Blob);
     expect(new Uint8Array(await result.data.arrayBuffer())).toEqual(bytes);

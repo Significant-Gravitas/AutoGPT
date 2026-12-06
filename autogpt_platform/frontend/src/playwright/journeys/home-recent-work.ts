@@ -65,7 +65,7 @@ export async function createWorkflow(
   step: Step = STORE_VALUE,
 ): Promise<Workflow> {
   const name = createUniqueAgentName(prefix);
-  const response = await page.request.post("/api/proxy/api/graphs", {
+  const response = await page.request.post("/api/proxy/api/internal/graphs", {
     data: {
       source: "builder",
       graph: {
@@ -89,7 +89,7 @@ export async function createWorkflow(
   expect(response.ok(), `saving ${name}: ${response.status()}`).toBe(true);
   const { id: graphID } = (await response.json()) as { id: string };
   const entry = await page.request.get(
-    `/api/proxy/api/library/agents/by-graph/${graphID}`,
+    `/api/proxy/api/internal/library/agents/by-graph/${graphID}`,
   );
   expect(entry.ok(), `reading ${name}'s Library entry: ${entry.status()}`).toBe(
     true,
@@ -153,7 +153,7 @@ export async function deleteScheduleInLibrary(
 
 export async function listSchedules(page: Page, workflow: Workflow) {
   const response = await page.request.get(
-    `/api/proxy/api/graphs/${workflow.graphID}/schedules`,
+    `/api/proxy/api/internal/graphs/${workflow.graphID}/schedules`,
   );
   expect(response.ok(), `listing schedules: ${response.status()}`).toBe(true);
   return (await response.json()) as Schedule[];
@@ -161,7 +161,7 @@ export async function listSchedules(page: Page, workflow: Workflow) {
 
 export async function deleteSchedule(page: Page, scheduleID: string) {
   const response = await page.request.delete(
-    `/api/proxy/api/schedules/${scheduleID}`,
+    `/api/proxy/api/internal/schedules/${scheduleID}`,
   );
   expect(
     response.ok(),
@@ -189,7 +189,7 @@ export async function deleteEverySchedule(page: Page, workflows: Workflow[]) {
  * chatted sees no Recent work card. */
 export async function finishOttosGreeting(page: Page) {
   const response = await page.request.post(
-    "/api/proxy/api/onboarding/brain-dump/intro/complete",
+    "/api/proxy/api/internal/onboarding/brain-dump/intro/complete",
   );
   expect(response.ok(), `finishing Otto's greeting: ${response.status()}`).toBe(
     true,
@@ -325,14 +325,14 @@ function isScheduleCreate(workflow: Workflow) {
   return (response: Response) =>
     response.request().method() === "POST" &&
     new URL(response.url()).pathname.endsWith(
-      `/api/graphs/${workflow.graphID}/schedules`,
+      `/api/internal/graphs/${workflow.graphID}/schedules`,
     );
 }
 
 function isHomeRead(response: Response) {
   return (
     response.request().method() === "GET" &&
-    new URL(response.url()).pathname.endsWith("/api/home")
+    new URL(response.url()).pathname.endsWith("/api/internal/home")
   );
 }
 
@@ -341,7 +341,7 @@ function isHomeRead(response: Response) {
  * than 15 s"). Never throws. */
 async function homeListing(page: Page, schedule: Schedule) {
   try {
-    const response = await page.request.get("/api/proxy/api/home", {
+    const response = await page.request.get("/api/proxy/api/internal/home", {
       timeout: HOME_READ_TIMEOUT_MS,
     });
     if (!response.ok()) return `failed with ${response.status()}`;

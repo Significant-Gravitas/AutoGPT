@@ -286,19 +286,19 @@ function setup({
         recommended_schedule_cron: null,
       }),
     ),
-    http.get("*/api/integrations/providers", () =>
+    http.get("*/api/internal/integrations/providers", () =>
       HttpResponse.json(
         providers.map((name) => ({ name, description: `${name} provider` })),
       ),
     ),
-    http.get("*/api/integrations/providers/system", () =>
+    http.get("*/api/internal/integrations/providers/system", () =>
       HttpResponse.json(systemProviders),
     ),
-    http.get("*/api/integrations/credentials", async () => {
+    http.get("*/api/internal/integrations/credentials", async () => {
       const answer = await savedCredentials(++credentialReads);
       return answer instanceof Response ? answer : HttpResponse.json(answer);
     }),
-    http.get("*/api/graphs/:graphId", ({ request }) => {
+    http.get("*/api/internal/graphs/:graphId", ({ request }) => {
       const version = new URL(request.url).searchParams.get("version");
       graphReads.push(version);
       return version === null || version === String(libraryVersion)

@@ -37,7 +37,9 @@ vi.mock("@/app/api/__generated__/endpoints/onboarding/onboarding", () => ({
     Promise.resolve({ status: 200, data: false }),
 }));
 vi.mock("@/app/api/__generated__/endpoints/credits/credits", () => ({
-  getGetSubscriptionStatusQueryKey: () => ["/api/credits/subscription"],
+  getGetSubscriptionStatusQueryKey: () => [
+    "/api/internal/credits/subscription",
+  ],
   useGetSubscriptionStatus: (opts: {
     query: { select: (res: { status: number; data: unknown }) => unknown };
   }) => ({

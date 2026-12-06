@@ -5,7 +5,7 @@ import { expect, test } from "./fixtures";
 test.describe("builder save journey", () => {
   test.use({
     expectedResponses: [
-      { status: 400, url: "/api/proxy/api/graphs", method: "POST" },
+      { status: 400, url: "/api/proxy/api/internal/graphs", method: "POST" },
     ],
   });
 
@@ -57,7 +57,7 @@ test.describe("builder save journey: an integer beyond 2^53", () => {
     const name = createUniqueAgentName("Journey big integer");
     // Sent as text: a JavaScript object would round the integer before it
     // left the test.
-    const created = await page.request.post("/api/proxy/api/graphs", {
+    const created = await page.request.post("/api/proxy/api/internal/graphs", {
       headers: { "Content-Type": "application/json" },
       data: JSON.stringify({
         source: "upload",
@@ -99,7 +99,8 @@ test.describe("builder save journey: an integer beyond 2^53", () => {
     const saved = page.waitForResponse(
       (response) =>
         response.request().method() === "PUT" &&
-        new URL(response.url()).pathname === `/api/proxy/api/graphs/${graphID}`,
+        new URL(response.url()).pathname ===
+          `/api/proxy/api/internal/graphs/${graphID}`,
     );
     await buildPage.saveAgent(`${name} renamed`);
     const response = await saved;
@@ -128,7 +129,7 @@ test.describe("builder save journey: an integer beyond 2^53", () => {
 // digits it starts with.
 async function storedValue(page: Page, graphID: string, version: number) {
   const response = await page.request.get(
-    `/api/proxy/api/graphs/${graphID}/versions/${version}`,
+    `/api/proxy/api/internal/graphs/${graphID}/versions/${version}`,
   );
   expect(response.ok(), `reading the workflow: ${response.status()}`).toBe(
     true,
@@ -141,9 +142,12 @@ async function storedValue(page: Page, graphID: string, version: number) {
 }
 
 async function libraryAgentNames(page: Page, name: string) {
-  const response = await page.request.get("/api/proxy/api/library/agents", {
-    params: { search_term: name },
-  });
+  const response = await page.request.get(
+    "/api/proxy/api/internal/library/agents",
+    {
+      params: { search_term: name },
+    },
+  );
   expect(response.ok(), `GET library agents: ${response.status()}`).toBe(true);
   const body = (await response.json()) as { agents: { name: string }[] };
   return body.agents.map((agent) => agent.name);

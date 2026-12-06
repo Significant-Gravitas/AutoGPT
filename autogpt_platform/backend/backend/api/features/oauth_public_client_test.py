@@ -406,7 +406,7 @@ async def _authorize(
     scopes: list[str] = SCOPES,
 ) -> httpx.Response:
     response = await client.post(
-        "/api/oauth/authorize",
+        "/api/internal/oauth/authorize",
         json={
             "client_id": client_id,
             "redirect_uri": REDIRECT_URI,

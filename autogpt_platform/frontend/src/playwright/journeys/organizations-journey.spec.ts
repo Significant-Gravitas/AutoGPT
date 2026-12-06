@@ -72,12 +72,12 @@ const CREATE_ORG_DOES_NOTHING = {
 const REFUSED_WORKFLOW: ExpectedResponse = {
   status: 404,
   method: "GET",
-  url: /\/api\/proxy\/api\/(graphs|library\/agents\/by-graph)\/[0-9a-f-]{36}(\?.*)?$/,
+  url: /\/api\/proxy\/api\/internal\/(graphs|library\/agents\/by-graph)\/[0-9a-f-]{36}(\?.*)?$/,
 };
 // ...and the workflow page's read of its Library entry too.
 const REFUSED_WORKFLOW_OR_ENTRY: ExpectedResponse = {
   ...REFUSED_WORKFLOW,
-  url: /\/api\/proxy\/api\/(graphs|library\/agents|library\/agents\/by-graph)\/[0-9a-f-]{36}(\?.*)?$/,
+  url: /\/api\/proxy\/api\/internal\/(graphs|library\/agents|library\/agents\/by-graph)\/[0-9a-f-]{36}(\?.*)?$/,
 };
 
 interface TeamOrgs {

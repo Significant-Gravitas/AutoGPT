@@ -168,6 +168,15 @@ describe("redactURLSecrets", () => {
       `https://h/api/auth/reset-password/${REDACTED}?callbackURL=https%3A%2F%2Fh%2Freset-password`,
     ],
     ["/API/Invitations/i-1/accept", `/API/Invitations/${REDACTED}/accept`],
+    // The app's own backend calls, under /api/internal behind the proxy.
+    [
+      "/api/proxy/api/internal/invitations/i-1/accept",
+      `/api/proxy/api/internal/invitations/${REDACTED}/accept`,
+    ],
+    [
+      "/api/proxy/api/internal/platform-linking/tokens/t-1/info",
+      `/api/proxy/api/internal/platform-linking/tokens/${REDACTED}/info`,
+    ],
     // A path's token where free text starts a URL with a bracket or an "=".
     [
       "see (/link/l1nk-t0k3n) or <https://h/share/s-1>",
@@ -206,6 +215,8 @@ describe("redactURLSecrets", () => {
     // An empty value holds nothing; an already masked one stays as it is.
     "/reset-password?email=",
     `/reset-password?token=${REDACTED}`,
+    // The list of one's pending invitations names no token.
+    "/api/proxy/api/internal/invitations/pending",
     // Not URLs.
     "someone@example.com",
     "Use code=ABC at checkout",

@@ -63,7 +63,7 @@ async def test_the_metadata_advertises_registration_once_enabled(
     ) as client:
         metadata = (await client.get(WELL_KNOWN_AUTHORIZATION_SERVER_PATH)).json()
 
-    assert metadata["registration_endpoint"].endswith("/api/oauth/register")
+    assert metadata["registration_endpoint"].endswith("/api/internal/oauth/register")
     assert "none" in metadata["token_endpoint_auth_methods_supported"]
 
 

@@ -29,6 +29,14 @@ PREFIXES = (
     "/api/public/shared/",
     "/api/public/shared/chats/",
     "/api/invitations/",
+    # The app's own paths; the ones above are the aliases older clients still send.
+    "/api/internal/integrations/webhooks/",
+    "/api/internal/integrations/github/webhooks/",
+    "/api/internal/platform-linking/tokens/",
+    "/api/internal/platform-linking/user-tokens/",
+    "/api/internal/public/shared/",
+    "/api/internal/public/shared/chats/",
+    "/api/internal/invitations/",
 )
 
 
