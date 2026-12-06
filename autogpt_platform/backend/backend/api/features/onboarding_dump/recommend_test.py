@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from openai import omit
 from prisma.enums import BrainDumpInputMode, BrainDumpStatus
 from prisma.models import OnboardingBrainDump
 from pytest_mock import MockerFixture
@@ -47,6 +48,8 @@ async def test_generation_asks_for_no_reasoning(mocker: MockerFixture):
     assert [p.provider for p in picks] == ["slack"]
     kwargs = client.chat.completions.create.await_args.kwargs
     assert kwargs["extra_body"] == {"reasoning": {"enabled": False}}
+    # No schema, so every provider can still serve it
+    assert kwargs["response_format"] is omit
 
 
 def test_parse_recommendations_drops_unknown_and_duplicate_providers():
