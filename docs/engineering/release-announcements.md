@@ -1,0 +1,82 @@
+# Release announcements in Discord
+
+Each platform release's highlights are posted to #announcements in the public AutoGPT Discord, and that one message follows the release:
+
+- Publishing a release posts it.
+- Editing the notes edits the post.
+- Deleting the release, or moving it back to draft, removes the post.
+
+Nobody approves each post. A person writes the release notes, and the post copies their `## ✨ Highlights` section. When the notes have no Highlights section, the post lists the New Features as plain text, or shows only the headline and link if `USE_PR_TITLE_FALLBACK` is off.
+
+The code:
+
+- Workflow: `.github/workflows/platform-release-announce.yml`.
+- Script: `.github/workflows/scripts/release_discord_post.py`, which uses Python's standard library only.
+- Tests: `.github/workflows/scripts/test_release_discord_post.py`.
+
+## How it runs
+
+- **`relay`** runs on each release event for an `autogpt-platform-*` tag. It holds no secret. It dispatches the same workflow on `master`.
+- **`post`** runs on `master` only. It reads the release fresh from GitHub, renders the message, and posts, edits or removes it through the channel's webhook.
+
+The `post` job keeps a record of which Discord message belongs to which release as a GitHub deployment on the release's tag, in the `discord-announcements-record` environment. Each record's "View deployment" link on the repository's Deployments page opens its post.
+
+#announcements is an Announcement channel. The job doesn't send its posts on to servers that follow the channel. Pressing Publish on a post does, and the job's later edits then change those copies too.
+
+## Setup
+
+Four environments, in the repository's settings:
+
+| Environment | Deployment branches and tags | Holds |
+|---|---|---|
+| `discord-announcements` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, the #announcements webhook. Optional variable `DISCORD_PING_ROLE_ID` |
+| `discord-announcements-test` | Branch `master` only | Secret `DISCORD_WEBHOOK_URL`, a webhook in a private test server |
+| `discord-announcements-record` | No rules | Nothing |
+| `discord-announcements-test-record` | No rules | Nothing |
+
+- **On and off:** the job posts nothing until its environment has `DISCORD_WEBHOOK_URL`.
+- **The webhook:** create it in the channel's settings, under Integrations, then Webhooks. Name it "AutoGPT" and give it the server's icon. Paste its URL straight into the secret field and nowhere else.
+- **Mention permission:** in #announcements, deny @everyone the "Mention @everyone, @here and All Roles" permission.
+- **Who can copy the webhook URL:** anyone with Manage Webhooks on the channel. Keep that list short.
+
+## Sync or remove a post by hand
+
+Run the workflow from the Actions tab on `master`:
+
+- **`tag`:** the release tag, such as `autogpt-platform-beta-v0.12.2`.
+- **`target`:** `test` for the test server, `production` for #announcements.
+- **`action`:** `sync` posts the release's message, or brings it in line with the notes. `remove` deletes it.
+- **`event`:** leave it as `manual`.
+
+Releases older than `MIN_VERSION` are never posted.
+
+## When something goes wrong
+
+- **"Post state unknown":** look in #announcements. If a post for that release is there, delete it, then run a `sync`.
+- **A post a moderator deleted** stays deleted until someone runs a `sync`.
+- **A manual run that shows as cancelled** was displaced by a release event for the same tag. Run it again.
+- **A release deleted together with its tag** may not start the workflow. Run a `remove` for that tag.
+
+## The webhook secret
+
+- The secret is available to `master` only.
+- After each release, open the `discord-announcements` environment's deployment history. Every entry should be on `master`. If any isn't, rotate the webhook.
+- **To rotate it:** delete the webhook in the channel's Integrations settings, create a new one, and replace the secret. The job can no longer edit posts made with the old webhook.
+- **To stop the job at once:** delete the webhook. Any server admin can do it.
+
+## What must stay stable
+
+A release runs the workflow file from its own tag, so older tags dispatch the current workflow with the names they were tagged with. Keep these unchanged:
+
+- the workflow's file name;
+- the branch name `master`;
+- the input names `tag`, `target`, `action` and `event`.
+
+New inputs need defaults.
+
+## Settings in the script
+
+- **`ALLOWED_LINKS`:** the link shapes a post may contain. A link survives only if the whole URL matches one of them. Add a shape with a test.
+- **`MIN_VERSION`:** the oldest release the job posts.
+- **`USE_PR_TITLE_FALLBACK`:** what a release with no Highlights section gets, as described at the top.
+- **`ALLOWED_PING_ROLE_IDS`:** the roles a post may ping, per environment. Setting the environment variable `DISCORD_PING_ROLE_ID` to one of them makes each release's first post ping that role. Edits never ping.
