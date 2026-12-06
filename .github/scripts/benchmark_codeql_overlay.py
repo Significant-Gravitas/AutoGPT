@@ -44,7 +44,8 @@ def summarize_sarif(path: Path) -> dict:
     rules, results = [], []
     probe_found = False
     for run in sarif["runs"]:
-        rules.extend(rule["id"] for rule in run["tool"]["driver"]["rules"])
+        for component in [run["tool"]["driver"], *run["tool"].get("extensions", [])]:
+            rules.extend(rule["id"] for rule in component.get("rules", []))
         for invocation in run.get("invocations", []):
             if invocation.get("executionSuccessful") is False:
                 raise RuntimeError("CodeQL analysis did not complete")
@@ -70,6 +71,8 @@ def summarize_sarif(path: Path) -> dict:
                     "locations": locations,
                 }
             )
+    if not rules:
+        raise RuntimeError("CodeQL did not report its executed rules")
     return {
         "rules_count": len(set(rules)),
         "rules_sha256": fingerprint(sorted(set(rules))),
