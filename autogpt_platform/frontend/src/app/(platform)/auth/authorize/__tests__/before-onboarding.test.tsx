@@ -84,6 +84,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  // The real provider starts the store, which listens on the window and
+  // keeps retry timers: unmounting the page takes neither down.
+  useAuthStore.getState().cleanup();
   useAuthStore.setState({ user: null, hasLoadedUser: false });
   Object.defineProperty(window, "location", realLocation);
 });

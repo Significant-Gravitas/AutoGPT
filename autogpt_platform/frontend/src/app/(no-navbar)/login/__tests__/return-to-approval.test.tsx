@@ -200,7 +200,7 @@ describe("Logging in from an app's approval page", () => {
     await openLoginFromApproval();
 
     const href = screen
-      .getByRole("link", { name: /sign up/i })
+      .getByRole("link", { name: /^sign up$/i })
       .getAttribute("href");
 
     const signup = new URL(href ?? "", SITE);

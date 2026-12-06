@@ -195,7 +195,7 @@ describe("Signing up from an app's approval page", () => {
     openSignupFromApproval();
 
     const href = screen
-      .getByRole("link", { name: /log in/i })
+      .getByRole("link", { name: /^log in$/i })
       .getAttribute("href");
 
     const login = new URL(href ?? "", "http://localhost:3000");
