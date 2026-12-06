@@ -12,7 +12,6 @@ from backend.sdk import (
     CredentialsMetaInput,
     SchemaField,
 )
-from backend.util.exceptions import BlockExecutionError
 
 from ._api import (
     REQUEST_COST_USD,
@@ -39,7 +38,7 @@ class AutomSearchBlock(Block):
             default=AutomEngine.GOOGLE,
         )
         max_results: int = SchemaField(
-            description="Maximum number of results to return",
+            description="Maximum number of results to return, from 1 to 10",
             default=5,
             ge=1,
             le=10,
@@ -56,7 +55,7 @@ class AutomSearchBlock(Block):
             advanced=True,
         )
         page: int = SchemaField(
-            description="Results page to fetch, starting at 1",
+            description="Results page to fetch, from 1 to 10",
             default=1,
             ge=1,
             le=10,
@@ -134,14 +133,9 @@ class AutomSearchBlock(Block):
             input_data.language,
             input_data.page,
         )
-        try:
-            response = await self._search(credentials, input_data.engine, params)
-        except Exception as e:
-            raise BlockExecutionError(
-                message=f"Search failed: {e}",
-                block_name=self.name,
-                block_id=self.id,
-            ) from e
+        # API errors raise ValueError, which Block.execute() turns into a
+        # BlockExecutionError; anything else propagates unchanged.
+        response = await self._search(credentials, input_data.engine, params)
 
         # Autom charges one credit per successful request, failed ones are free.
         self.merge_stats(
