@@ -1,8 +1,4 @@
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/atoms/Tooltip/BaseTooltip";
+import { IconButtonTooltip } from "./IconButtonTooltip";
 import { cn } from "@/lib/utils";
 import NextLink, { type LinkProps } from "next/link";
 import React from "react";
@@ -70,12 +66,7 @@ export function Button(props: ButtonProps | CompactButtonProps) {
   const wrapWithTooltip = (buttonElement: React.ReactElement) => {
     if (shouldShowTooltip) {
       return (
-        <Tooltip>
-          <TooltipTrigger asChild>{buttonElement}</TooltipTrigger>
-          <TooltipContent data-slot="button-tooltip">
-            {ariaLabel}
-          </TooltipContent>
-        </Tooltip>
+        <IconButtonTooltip label={ariaLabel}>{buttonElement}</IconButtonTooltip>
       );
     }
     return buttonElement;
