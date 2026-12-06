@@ -65,7 +65,7 @@ def validate_cron(cron: str, timezone: str | tzinfo) -> CronTrigger:
 def normalize_recommended_schedule(cron: str | None) -> str | None:
     if cron:
         try:
-            validate_cron(cron, "UTC")
+            graph_schedule_trigger(cron, "UTC")
         except ValueError as error:
             logger.warning("Ignoring invalid recommended schedule: %s", error)
             return None
