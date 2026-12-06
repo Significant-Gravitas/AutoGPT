@@ -152,12 +152,32 @@ async def test_reading_the_stored_arm_never_enrols_anyone(mocker, arm):
     evaluate.assert_not_awaited()
 
 
+@pytest.mark.parametrize("arm", ["on", None])
+async def test_a_stored_arm_is_read_by_any_key_and_never_enrols_anyone(mocker, arm):
+    """A test account's arm for a flag belongs to no ``Experiment``."""
+    table = _stored_row(mocker, variant=arm)
+    evaluate = mocker.patch.object(
+        experiments, "evaluate_experiment_variant", AsyncMock(return_value="on")
+    )
+
+    assert await experiments.get_stored_arm("u-1", "copilot-auto-mode-test") == arm
+    table.return_value.find_unique.assert_awaited_once_with(
+        where={
+            "userId_experimentKey": {
+                "userId": "u-1",
+                "experimentKey": "copilot-auto-mode-test",
+            }
+        }
+    )
+    evaluate.assert_not_awaited()
+
+
 def test_the_tasks_test_group_has_a_control_and_an_on_arm():
     assert Experiment.EXPERT_TASKS.value == "expert-tasks-test"
     assert experiments.EXPERT_TASKS_ARMS == ("control", "on")
 
 
-def _stored_row(mocker, variant: str | None) -> None:
+def _stored_row(mocker, variant: str | None):
     row = None
     if variant is not None:
         row = mocker.Mock(
@@ -168,6 +188,7 @@ def _stored_row(mocker, variant: str | None) -> None:
         )
     table = mocker.patch("prisma.models.ExperimentAssignment.prisma")
     table.return_value.find_unique = AsyncMock(return_value=row)
+    return table
 
 
 def _refuse_network(pool, method, url, *args, **kwargs):

@@ -52,6 +52,17 @@ x-scripted-model-env: &scripted-model-env
   # to the scripted model after each turn.
   CHAT_TASK_KEEPER_JEV_ENABLED: "false"
   CHAT_TASK_KEEPER_LLM_ENABLED: "false"
+  # The stack has no PostHog, so a journey turns these flags on for its own
+  # account by storing an "on" arm of "<flag>-test" (tasks, and the approval
+  # cards auto mode parks); every other account keeps today's product.
+  # Ignored wherever PostHog is configured.
+  TEST_ACCOUNT_FLAGS: '["expert-tasks", "copilot-auto-mode"]'
+  # Otto's task email goes out a few seconds after a task needs the person or
+  # finishes, rather than after ten quiet minutes, so a journey can wait for it.
+  TASK_EMAIL_CHECK_INTERVAL_SECS: "5"
+  TASK_EMAIL_QUIET_SECS: "0"
+  TASK_EMAIL_MAX_WAIT_SECS: "0"
+  TASK_EMAIL_ACTIVE_SECS: "0"
 
 services:
   scripted_model:

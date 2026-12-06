@@ -1,0 +1,48 @@
+{
+  "description": "Asked for the client update, the expert writes a three-step to-do list and drafts it. The chat then has a task the compaction journey carries across a compaction. expert-tasks-journey.spec.ts follows it (journey 8).",
+  "title": "The client update",
+  "turns": [
+    {
+      "text": "Here is my plan for the client update.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Draft it",
+                "status": "completed",
+                "activeForm": "Drafting it"
+              },
+              {
+                "content": "Check it",
+                "status": "in_progress",
+                "activeForm": "Checking it"
+              },
+              {
+                "content": "Send it",
+                "status": "pending",
+                "activeForm": "Sending it"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 3200,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 24000,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "The draft is done. I am checking it next.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 15,
+        "cache_read_input_tokens": 25000,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

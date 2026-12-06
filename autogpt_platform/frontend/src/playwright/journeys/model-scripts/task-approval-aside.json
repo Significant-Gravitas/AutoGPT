@@ -1,0 +1,54 @@
+{
+  "description": "While the folder task waits on the person's OK, they ask in the chat where to give it; the expert answers. Once they approve on Home, the platform makes the folder and wakes the expert with the task's name, the next request of this chat: the expert ticks both steps and says so, and the chat quotes the task's start above that update, as the person has written since. expert-tasks-journey.spec.ts follows it (journey 4).",
+  "title": "A folder for the journey",
+  "turns": [
+    {
+      "expect_user_text": "<expert_task>",
+      "text": "You can say yes on Home, the card for this task is waiting there.",
+      "usage": {
+        "input_tokens": 600,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 25400,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "expect_user_text": "Answers came in for the task",
+      "text": "You said yes, so the folder is made.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Make the folder",
+                "status": "completed",
+                "activeForm": "Making the folder"
+              },
+              {
+                "content": "Tell you it is ready",
+                "status": "completed",
+                "activeForm": "Telling you it is ready"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 800,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 25800,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "The folder is ready in your library.",
+      "usage": {
+        "input_tokens": 400,
+        "output_tokens": 12,
+        "cache_read_input_tokens": 26300,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

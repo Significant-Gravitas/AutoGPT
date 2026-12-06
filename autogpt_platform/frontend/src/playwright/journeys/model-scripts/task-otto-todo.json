@@ -1,0 +1,48 @@
+{
+  "description": "Later in the same chat, Otto is asked for real work and writes a to-do list, which starts the chat's first task from this message. expert-tasks-journey.spec.ts follows it (journey 1).",
+  "title": "Two and two",
+  "turns": [
+    {
+      "text": "I will put the numbers together.",
+      "tool_calls": [
+        {
+          "name": "TodoWrite",
+          "input": {
+            "todos": [
+              {
+                "content": "Gather the numbers",
+                "status": "in_progress",
+                "activeForm": "Gathering the numbers"
+              },
+              {
+                "content": "Write the report",
+                "status": "pending",
+                "activeForm": "Writing the report"
+              },
+              {
+                "content": "Check the totals",
+                "status": "pending",
+                "activeForm": "Checking the totals"
+              }
+            ]
+          }
+        }
+      ],
+      "usage": {
+        "input_tokens": 2600,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 20400,
+        "cache_creation_input_tokens": 0
+      }
+    },
+    {
+      "text": "I have started on the numbers.",
+      "usage": {
+        "input_tokens": 300,
+        "output_tokens": 10,
+        "cache_read_input_tokens": 20800,
+        "cache_creation_input_tokens": 0
+      }
+    }
+  ]
+}

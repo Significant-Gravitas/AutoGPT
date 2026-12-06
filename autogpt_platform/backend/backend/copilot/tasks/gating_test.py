@@ -6,8 +6,10 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import backend.util.feature_flag.posthog as ph
 from backend.copilot.tasks import gating
 from backend.data.experiments import Experiment
+from backend.util.feature_flag import account_arms
 
 USER = "7c1e2b3a-4d5f-4a6b-8c9d-0e1f2a3b4c5d"
 
@@ -389,3 +391,61 @@ async def test_with_no_posthog_key_nobody_is_in_a_group(mocker, posthog_configur
 
     assert await gating.tasks_group(USER) is None
     assign.assert_not_awaited()
+
+
+@pytest.fixture
+def test_stack(mocker, posthog_configured, test_flag_defined):
+    """A stack with no PostHog key whose test accounts may turn tasks on for
+    themselves (``TEST_ACCOUNT_FLAGS``), as the journeys stack does."""
+    posthog_configured.return_value = False
+    test_flag_defined.return_value = None
+    mocker.patch.object(ph, "is_configured", return_value=False)
+    mocker.patch.object(
+        account_arms.settings.config, "test_account_flags", ["expert-tasks"]
+    )
+
+
+@pytest.mark.parametrize("arm, on", [("on", True), ("control", False), (None, False)])
+async def test_on_a_test_stack_the_stored_arm_is_read_without_posthog(
+    mocker, test_stack, arm, on
+):
+    _flag(mocker, False)
+    assign = _arms(mocker, assigned="on", stored=arm)
+
+    assert await gating.tasks_enabled(USER) is on
+    assert await gating.on_tasks_test_arm(USER) is on
+    # Nobody can be enrolled without PostHog: the arm is read, never assigned.
+    assign.stored.assert_awaited_once_with(USER, Experiment.EXPERT_TASKS)
+    assign.assert_not_awaited()
+
+
+def test_on_a_test_stack_tasks_may_be_on_so_the_email_pass_runs(test_stack):
+    assert gating.tasks_may_be_on() is True
+
+
+@pytest.mark.parametrize("arm, group", [("on", "on"), ("control", None)])
+async def test_on_a_test_stack_an_on_arm_is_the_test_group(
+    mocker, test_stack, arm, group
+):
+    _flag(mocker, False)
+    _arms(mocker, stored=arm)
+
+    assert await gating.tasks_group(USER) == group
+
+
+async def test_with_posthog_configured_test_account_flags_change_nothing(
+    mocker, test_flag_defined
+):
+    """Production reads PostHog: listing the flag there turns no arm read on."""
+    test_flag_defined.return_value = frozenset()
+    mocker.patch.object(ph, "is_configured", return_value=True)
+    mocker.patch.object(
+        account_arms.settings.config, "test_account_flags", ["expert-tasks"]
+    )
+    _flag(mocker, False)
+    assign = _arms(mocker, assigned="on", stored="on")
+
+    assert gating.tasks_may_be_on() is False
+    assert await gating.tasks_enabled(USER) is False
+    assign.assert_not_awaited()
+    assign.stored.assert_not_awaited()
