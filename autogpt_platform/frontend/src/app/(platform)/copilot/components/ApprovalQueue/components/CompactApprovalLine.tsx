@@ -52,7 +52,7 @@ export function CompactApprovalLine({
           className={cn(
             "flex shrink-0 gap-2",
             stacked &&
-              "pl-9.5 flex-wrap @min-[30rem]:flex-nowrap @min-[30rem]:pl-0",
+              "flex-wrap pl-9 @min-[30rem]:flex-nowrap @min-[30rem]:pl-0",
           )}
         >
           <Button
