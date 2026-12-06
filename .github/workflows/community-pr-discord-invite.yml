@@ -1,0 +1,59 @@
+name: Community - Invite PR authors to Discord
+
+on:
+  pull_request_target:
+    types: [ opened ]
+
+permissions: {}
+
+jobs:
+  invite:
+    # Skips bots and anyone with write access to the repository.
+    if: >-
+      github.event.pull_request.user.type != 'Bot' &&
+      !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    concurrency:
+      group: ${{ format('community-discord-invite-{0}', github.event.pull_request.user.id) }}
+    steps:
+      - name: Invite the author to Discord once
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          DISCORD_INVITE: https://discord.gg/MmjQvMTKDK
+          INVITED_LABEL: discord-invited
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            const login = pr.user.login;
+            const { owner, repo } = context.repo;
+            const label = process.env.INVITED_LABEL;
+
+            const { data: invitedBefore } = await github.rest.issues.listForRepo({
+              owner, repo, creator: login, labels: label, state: 'all', per_page: 1,
+            });
+            if (invitedBefore.length > 0) {
+              core.info(`${login} was already invited on #${invitedBefore[0].number}`);
+              return;
+            }
+
+            const firstPr = ['FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER'].includes(pr.author_association);
+            const thanks = firstPr
+              ? `Thanks for your first PR to AutoGPT, @${login}!`
+              : `Thanks for your PR to AutoGPT, @${login}!`;
+            const body = [
+              thanks,
+              `Come join us on Discord: ${process.env.DISCORD_INVITE}`,
+              "Once you're in, mention `@Maintainer` in `#dev` with a link to this PR for a priority review.",
+            ].join('\n');
+
+            await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body });
+            await github.rest.issues.createLabel({
+              owner, repo, name: label, color: '5865F2',
+              description: 'The author was invited to the AutoGPT Discord',
+            }).catch((error) => {
+              if (error.status !== 422) throw error;
+            });
+            await github.rest.issues.addLabels({ owner, repo, issue_number: pr.number, labels: [label] });
