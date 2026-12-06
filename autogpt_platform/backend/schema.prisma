@@ -51,6 +51,8 @@ model AuthSession {
   userId         String
   user           AuthUser @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  MobilePushDevices MobilePushDevice[]
+
   @@index([userId])
   @@map("UserAuthSession")
 }
@@ -252,6 +254,7 @@ model User {
   NotificationBatches   UserNotificationBatch[]
   AlertConditions       AlertCondition[]
   PushSubscriptions     PushSubscription[]
+  MobilePushDevices     MobilePushDevice[]
   FeedbackPrompts       FeedbackPrompt[]
   PendingHumanReviews   PendingHumanReview[]
   Workspace             UserWorkspace?
@@ -1446,6 +1449,32 @@ model PushSubscription {
   @@unique([userId, endpoint])
 }
 
+model MobilePushDevice {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The auth session that registered this phone. Signing out, a password
+  // reset or closing the account deletes the session, and the row with it.
+  authSessionId String
+  AuthSession   AuthSession @relation(fields: [authSessionId], references: [id], onDelete: Cascade)
+
+  // One phone, one account at a time: registering moves the token.
+  expoPushToken String  @unique
+  platform      String // "ios" | "android"
+  appVersion    String?
+  showPreviews  Boolean @default(true)
+
+  failCount    Int       @default(0)
+  lastFailedAt DateTime?
+
+  @@index([userId])
+  @@index([authSessionId])
+}
+
 // For the library page
 // It is a user controlled list of agents, that they will see in their library
 model LibraryAgent {
@@ -1577,6 +1606,12 @@ model Expert {
   sourceTemplateId String?
   SourceTemplate   Expert?  @relation("ExpertFromTemplate", fields: [sourceTemplateId], references: [id])
   HiredCopies      Expert[] @relation("ExpertFromTemplate")
+
+  // Template-only, written by every catalog publish and never copied to a
+  // hire: a draft shows only to staff (the `expert-drafts` flag), and an access
+  // flag shows the template only to users that PostHog flag is on for.
+  isDraft    Boolean @default(false)
+  accessFlag String?
 
   isArchived Boolean @default(false)
 

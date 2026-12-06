@@ -79,7 +79,7 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/memory/overview",
     "DELETE /api/memory/understanding",
     "GET /api/memory/understanding",
-    "GET /api/oauth/app/{client_id}",
+    "GET /api/oauth/app/{client_id:path}",
     "PATCH /api/oauth/apps/{app_id}/logo",
     "PATCH /api/oauth/apps/{app_id}/status",
     "GET /api/oauth/apps/mine",
@@ -119,6 +119,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/platform-linking/user-links",
     "DELETE /api/platform-linking/user-links/{link_id}",
     "POST /api/platform-linking/user-tokens/{token}/confirm",
+    # A phone registers and leaves like a browser's Web Push subscription.
+    "DELETE /api/push/devices",
+    "POST /api/push/devices",
     "POST /api/push/subscribe",
     "POST /api/push/unsubscribe",
     "GET /api/store/profile",

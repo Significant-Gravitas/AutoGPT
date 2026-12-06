@@ -1,3 +1,10 @@
+---
+description: Write an AutoGPT Platform block with the SDK's ProviderBuilder, Input and Output schemas and an async run method, then add tests, OAuth and webhooks.
+layout:
+  description:
+    visible: false
+---
+
 # Block Creation with SDK
 
 This guide explains how to create new blocks for the AutoGPT Platform using the SDK pattern with advanced features.

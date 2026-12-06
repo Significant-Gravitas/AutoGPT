@@ -31,6 +31,7 @@ from backend.data.auth.oauth import (
     create_refresh_token,
     refresh_tokens,
     register_public_client,
+    save_metadata_document_client,
 )
 from backend.data.user import get_or_create_user_with_status
 
@@ -418,6 +419,67 @@ async def _authorize(
     )
     assert response.status_code == 200, response.text
     return response
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_metadata_document_client_follows_its_document(
+    client: httpx.AsyncClient,
+):
+    client_id = f"https://agents.example/{uuid.uuid4().hex}/client.json"
+    try:
+        await _save_document_client(client_id, "First", "https://agents.example/one")
+        saved = await _save_document_client(
+            client_id, "Second", "https://agents.example/two"
+        )
+    finally:
+        await PrismaOAuthApplication.prisma().delete_many(where={"clientId": client_id})
+
+    assert saved.owner_id is None
+    assert saved.name == "Second"
+    assert saved.redirect_uris == ["https://agents.example/two"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_metadata_document_never_rewrites_an_app_registered_under_its_url(
+    client: httpx.AsyncClient,
+):
+    """An admin can register an app under the URL while its document is being
+    fetched, and the fetch leaves that app as the admin made it."""
+    client_id = f"https://agents.example/{uuid.uuid4().hex}/client.json"
+    await PrismaOAuthApplication.prisma().create(
+        data={
+            "id": str(uuid.uuid4()),
+            "name": "Registered",
+            "clientId": client_id,
+            "redirectUris": ["https://registered.example/callback"],
+            "scopes": [APIKeyPermission.READ_LIBRARY],
+            "ownerId": USER_ID,
+        }
+    )
+    try:
+        saved = await _save_document_client(
+            client_id, "From the document", "https://agents.example/callback"
+        )
+        stored = await PrismaOAuthApplication.prisma().find_unique(
+            where={"clientId": client_id}
+        )
+    finally:
+        await PrismaOAuthApplication.prisma().delete_many(where={"clientId": client_id})
+
+    assert saved.owner_id == USER_ID
+    assert stored is not None
+    assert stored.name == "Registered"
+    assert stored.redirectUris == ["https://registered.example/callback"]
+
+
+async def _save_document_client(client_id: str, name: str, redirect_uri: str):
+    return await save_metadata_document_client(
+        client_id=client_id,
+        name=name,
+        redirect_uris=[redirect_uri],
+        grant_types=["authorization_code"],
+        scopes=[APIKeyPermission.READ_LIBRARY],
+    )
 
 
 async def _client(

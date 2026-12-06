@@ -20,6 +20,7 @@ task holds without asking for it yet (``review_alert_hold.py``). A card
 whose task's write was lost is told by the alert once that hold is over.
 """
 
+import asyncio
 import logging
 from urllib.parse import quote
 
@@ -30,14 +31,19 @@ from prisma.types import PendingHumanReviewWhereInput
 from backend.copilot.constants import AUTOPILOT_NAME, COPILOT_SESSION_PREFIX
 from backend.copilot.tasks.gating import tasks_enabled
 from backend.data import alerts as alerts_db
+from backend.data.alerts import LIVE_STATUSES
 from backend.data.db_accessors import expert_tasks_db
 from backend.data.expert_task_models import ExpertTask
 from backend.data.graph import get_graph_metadata
 from backend.notifications.alert_causes import AwaitingReviewCause
+from backend.notifications.push.triggers import push_review_waiting
 from backend.notifications.review_alert_hold import keeper_may_link, tool_call_id
 from backend.util.logging import TruncatedLogger
 
 logger = TruncatedLogger(logging.getLogger(__name__), prefix="[ReviewAlerts]")
+
+# Strong refs for in-flight phone pushes; asyncio only keeps weak ones.
+_push_tasks: set[asyncio.Task] = set()
 
 
 async def sync_awaiting_review(
@@ -80,12 +86,20 @@ async def sync_awaiting_review(
                 count=len(waiting),
                 since_label=_since_label(waiting),
             )
+        previous_count = await _previous_count(user_id, cause_key)
         await alerts_db.raise_alert_condition(
             user_id=user_id,
             cause=AlertCause.AWAITING_REVIEW,
             cause_key=cause_key,
             data=cause.model_dump(mode="json"),
         )
+        task = asyncio.create_task(
+            push_review_waiting(
+                user_id, cause_key, cause, previous_count, waiting[-1].nodeExecId
+            )
+        )
+        _push_tasks.add(task)
+        task.add_done_callback(_push_tasks.discard)
     except Exception:
         logger.warning(
             f"Could not sync the awaiting-review alert for user {user_id} {scope}",
@@ -151,7 +165,9 @@ async def _waiting(
     where["userId"] = user_id
     where["status"] = ReviewStatus.WAITING
     return await PendingHumanReview.prisma().find_many(
-        where=where, order={"createdAt": "asc"}
+        where=where,
+        # nodeExecId breaks ties, so parallel syncs agree on the newest.
+        order=[{"createdAt": "asc"}, {"nodeExecId": "asc"}],
     )
 
 
@@ -214,3 +230,23 @@ def _untold(task: ExpertTask | None) -> bool:
     card marks the task changed). A task that holds a card it does not ask
     for (its keeper's write was lost) leaves the card to the alert."""
     return task is None or task.status != ExpertTaskStatus.NEEDS_YOU
+
+
+async def _previous_count(user_id: str, cause_key: str) -> int:
+    """The count the live alert last held, read before raising overwrites it.
+
+    A resolved condition counts from 0, so raising it again rings the phone
+    again. A failed read also counts from 0: it may ring the phone once more,
+    but must not stop the email alert from being raised.
+    """
+    try:
+        existing = await alerts_db.get_alert_condition(user_id, cause_key)
+    except Exception:
+        logger.warning(
+            f"Could not read the awaiting-review alert {cause_key} for user {user_id}",
+            exc_info=True,
+        )
+        return 0
+    if existing and existing.status in LIVE_STATUSES:
+        return existing.data.get("count", 0)
+    return 0
