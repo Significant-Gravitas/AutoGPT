@@ -237,6 +237,10 @@ def _target_class() -> Any:
         def chosen_(self, sender: Any) -> None:
             self._shell._safely(lambda: self._shell._on_chosen(sender))
 
+        def menuNeedsUpdate_(self, _menu: Any) -> None:  # noqa: N802
+            # As the menu is about to open: its rows are the newest view's.
+            self._shell._safely(self._shell._fill)
+
         def menuWillOpen_(self, _menu: Any) -> None:  # noqa: N802
             self._shell._menu_open = True
 
@@ -329,7 +333,8 @@ class MacShell:
         """Make the menu's rows from the view. Not while the menu is open:
         its rows would change under the pointer, and the one a person was
         about to choose would be another. It is made again at the next
-        tick once the menu has closed."""
+        tick once the menu has closed, and as it is about to open: a menu
+        opened again within that second showed the rows from before."""
         view, menu = self._view, self._menu
         if view is None or menu is None or self._menu_open or view == self._menu_view:
             return

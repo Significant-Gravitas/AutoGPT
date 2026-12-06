@@ -159,6 +159,33 @@ jobs:
           fi
           echo "path=$path" >> "$GITHUB_OUTPUT"
 
+      # A Mac with Apple silicon: the app the build step left beside the
+      # archive, `AutoGPT.app`, unpacked as a person's Mac unpacks it and
+      # opened on this machine's desktop. Its first window, its icon in the
+      # menu bar and its menu are read through macOS's accessibility, which
+      # is what VoiceOver reads, and each is photographed: nobody is at
+      # this machine, and the pictures are what a person looks at.
+      #
+      # It is started for a platform nothing answers at, with a home folder
+      # of the check's own and a keychain that keeps nothing. The pictures
+      # of a connection are made with a stand-in for the connection.
+      #
+      # Before the build itself is run, below: that check has `doctor` look
+      # for a keychain in a home folder that has none, and macOS answers
+      # with a window of its own ("Keychain Not Found") that nobody is
+      # there to close. It stays in front of everything on this desktop,
+      # the app's window among it.
+      - name: Open the app, read it and take pictures of it (macOS, Apple silicon)
+        if: matrix.target == 'macos-arm64'
+        env:
+          RELEASE: ${{ inputs.release }}
+        run: |
+          made_for=()
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/check_macos_app.py dist/AutoGPT-macos-arm64.zip "${made_for[@]}" --pictures dist/app-pictures
+
       # cua-driver, which the build brings for computer use, links to three
       # of a desktop's libraries. The check starts the driver, so the build
       # machine needs them as a person's desktop has them.
@@ -195,27 +222,6 @@ jobs:
             made_for=(--release "$RELEASE")
           fi
           python scripts/check_standalone.py "$ARCHIVE" "${made_for[@]}"
-
-      # A Mac with Apple silicon: the app the build step left beside the
-      # archive, `AutoGPT.app`, unpacked as a person's Mac unpacks it and
-      # opened on this machine's desktop. Its first window, its icon in the
-      # menu bar and its menu are read through macOS's accessibility, which
-      # is what VoiceOver reads, and each is photographed: nobody is at
-      # this machine, and the pictures are what a person looks at.
-      #
-      # It is started for a platform nothing answers at, with a home folder
-      # of the check's own and a keychain that keeps nothing. The pictures
-      # of a connection are made with a stand-in for the connection.
-      - name: Open the app, read it and take pictures of it (macOS, Apple silicon)
-        if: matrix.target == 'macos-arm64'
-        env:
-          RELEASE: ${{ inputs.release }}
-        run: |
-          made_for=()
-          if [ -n "$RELEASE" ]; then
-            made_for=(--release "$RELEASE")
-          fi
-          python scripts/check_macos_app.py dist/AutoGPT-macos-arm64.zip "${made_for[@]}" --pictures dist/app-pictures
 
       # Windows: the build that was just run, as the app a person installs.
       # A release's build takes the release's version. Any other is

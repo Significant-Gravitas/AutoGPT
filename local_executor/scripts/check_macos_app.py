@@ -266,7 +266,11 @@ _WINDOW = (
     set whereAt to (item 1 of p as text) & "," & (item 2 of p as text)
     set howBig to (item 1 of s as text) & "," & (item 2 of s as text)
     set end of answers to "window" & f & ((name of w) as text) & f & whereAt & "," & howBig
-    repeat with piece in (entire contents of w)
+    -- Taken as a list first: a part asked for by its place in "entire
+    -- contents" is one System Events can't find again.
+    set everything to entire contents of w
+    repeat with i from 1 to (count of everything)
+        set piece to item i of everything
         set r to ""
         try
             set r to (role of piece) as text
@@ -303,6 +307,13 @@ _PRESS = (
     + _PROCESS
     + ' to click (first button of window 1 whose name is "{button}")'
 )
+# How a menu that is open is closed with nothing chosen: by the menu's own
+# way out, and, where that did nothing, by the Escape key.
+_CANCEL = (
+    'tell application "System Events" to tell '
+    + _PROCESS
+    + ' to perform action "AXCancel" of menu 1 of menu bar item {item} of menu bar {bar}'
+)
 _ESCAPE = 'tell application "System Events" to key code 53'
 
 
@@ -328,6 +339,8 @@ def rows(answer: subprocess.CompletedProcess[str]) -> list[list[str]]:
     if answer.returncode != 0:
         return []
     printed = answer.stdout[:-1] if answer.stdout.endswith("\n") else answer.stdout
+    # A row with nothing in any field is left out. (Python counts the two
+    # separators as blanks, so `strip` leaves nothing of such a row.)
     return [
         ["" if field == "missing value" else field for field in row.split(FIELD)]
         for row in printed.split(ROW)
@@ -452,16 +465,26 @@ class App:
         return osascript(_PRESS.format(pid=self.pid(), button=button))
 
     def open_menu(self) -> subprocess.Popen[bytes]:
-        """Open the app's menu. The click answers only once the menu has
-        closed, so it is not waited for: whoever opened it closes it
-        (close_menu), or chooses from it."""
+        """Open the app's menu, and give it a moment to be drawn. The
+        click may answer only once the menu has closed, so it is not
+        waited for: whoever opened it closes it (close_menu), or chooses
+        from it."""
         script = _OPEN_MENU.format(pid=self.pid(), bar=self.bar, item=self.item)
-        return subprocess.Popen(
+        opened = subprocess.Popen(
             ["/usr/bin/osascript", "-e", script],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        time.sleep(2.5)
+        return opened
+
+    def read_menu(self, what: str) -> list[list[str]]:
+        """The open menu's rows as VoiceOver reads them, said in the log."""
+        read = self.menu()
+        for line in read:
+            print(f"note  {what}: " + " | ".join(line), flush=True)
+        return read
 
     def menu(self) -> list[list[str]]:
         return rows(osascript(_MENU.format(pid=self.pid(), bar=self.bar, item=self.item)))
@@ -470,12 +493,26 @@ class App:
         return osascript(_CHOOSE.format(pid=self.pid(), bar=self.bar, item=self.item, entry=entry))
 
     def close_menu(self, opened: subprocess.Popen[bytes]) -> None:
-        osascript(_ESCAPE, seconds=20)
+        """Close the menu with nothing chosen: by the menu's own way out,
+        which is what VoiceOver's Escape is, and by the key as well, for a
+        menu the first did not close. Then a moment, for the menu to be
+        gone from the screen before anything else is asked of it.
+
+        Whether it closed is not asked here: nothing outside the app says
+        so for sure. The next menu that is read says it: one that never
+        closed is not made again, and holds the rows from before."""
+        cancelled = osascript(
+            _CANCEL.format(pid=self.pid(), bar=self.bar, item=self.item), seconds=20
+        )
+        if cancelled.returncode != 0:
+            print(f"note  the menu's own way out: {cancelled.stderr.strip()!r}", flush=True)
+            osascript(_ESCAPE, seconds=20)
         try:
-            opened.wait(20)
+            opened.wait(10)
         except subprocess.TimeoutExpired:
             opened.kill()
             opened.wait()
+        time.sleep(1.5)
 
 
 # ── Pictures ─────────────────────────────────────────────────────────────────
@@ -736,10 +773,12 @@ def check_first_start(app: App, pictures: Pictures) -> None:
         pictures.take("1-first-window-on-the-desktop", "the first start: the whole screen")
         if region is not None:
             pictures.take("2-first-window", "the first start's window", region)
+        # macOS has the window's own title among what the window holds.
         texts = [line[2] for line in read if len(line) >= 3 and line[0] == "AXStaticText"]
         expect(
-            texts == FIRST_WINDOW,
-            f"VoiceOver reads the window's sentences, in order ({texts})",
+            [text for text in texts if text in FIRST_WINDOW] == FIRST_WINDOW
+            and set(texts) - set(FIRST_WINDOW) <= {"AutoGPT"},
+            f"VoiceOver reads the window's sentences, in order, and nothing else ({texts})",
         )
         buttons = [line[1] for line in read if len(line) >= 2 and line[0] == "AXButton"]
         expect(
@@ -804,15 +843,12 @@ def check_first_start(app: App, pictures: Pictures) -> None:
 def check_the_menu(app: App, pictures: Pictures, found: list[str]) -> None:
     """The open menu, read row by row, and Start at login chosen in it."""
     opened = app.open_menu()
-    time.sleep(2.5)
-    read = app.menu()
+    read = app.read_menu("menu")
     pictures.take(
         "4-menu-not-signed-in",
         "the menu of a Mac that is not signed in",
         around(found, wide=420, high=360),
     )
-    for line in read:
-        print("note  menu: " + " | ".join(line), flush=True)
     names = [line[0] for line in read if line and line[0]]
     expect(names == SIGNED_OUT_MENU, f"VoiceOver reads the menu's rows, in order ({names})")
     marks = {line[0]: ticked(line[2]) for line in read if len(line) >= 3 and line[0]}
@@ -832,7 +868,8 @@ def check_the_menu(app: App, pictures: Pictures, found: list[str]) -> None:
     try:
         opened.wait(20)
     except subprocess.TimeoutExpired:
-        app.close_menu(opened)
+        opened.kill()
+        opened.wait()
     entry = app.home / LOGIN_AGENT
     expect(
         chosen.returncode == 0
@@ -979,13 +1016,18 @@ def check_with_a_connection(app: App, pictures: Pictures) -> None:
             found = stood.find_icon()
             if found is not None:
                 opened = stood.open_menu()
-                time.sleep(2.5)
+                read = stood.read_menu("menu, connected")
                 pictures.take(
                     "5-menu-connected",
                     "the menu of a Mac that is connected (a stand-in for the connection)",
                     around(found, wide=420, high=360),
                 )
                 stood.close_menu(opened)
+                names = [line[0] for line in read if line and line[0]]
+                expect(
+                    names[1:] == CONNECTED_MENU and names[:1] == stood.menu_said()[:1],
+                    f"VoiceOver reads the menu of a Mac that is connected ({names})",
+                )
 
             says_it.say(computer_use_problem="accessibility+screen_recording")
             problem = until(
@@ -995,8 +1037,7 @@ def check_with_a_connection(app: App, pictures: Pictures) -> None:
             found = stood.find_icon()
             if found is not None and problem:
                 opened = stood.open_menu()
-                time.sleep(2.5)
-                read = stood.menu()
+                read = stood.read_menu("menu, computer use not working")
                 pictures.take(
                     "6-menu-computer-use-not-working",
                     "the menu when computer use is on and macOS has not allowed it "
@@ -1004,11 +1045,12 @@ def check_with_a_connection(app: App, pictures: Pictures) -> None:
                     around(found, wide=520, high=420),
                 )
                 stood.close_menu(opened)
-                lines = [line[0] for line in read if line and "Computer use is not" in line[0]]
+                names = [" ".join(line[0].split()) for line in read if line and line[0]]
                 expect(
-                    len(lines) == 1 and " ".join(lines[0].split()) == NOT_WORKING,
+                    names[1:] == [NOT_WORKING, *CONNECTED_MENU],
+                    f"the menu that opens is made from what the app has to say by then, and "
                     f"that sentence is one row for VoiceOver, whole, however many lines it is "
-                    f"drawn in ({lines})",
+                    f"drawn in ({names})",
                 )
 
             says_it.say(busy=True)

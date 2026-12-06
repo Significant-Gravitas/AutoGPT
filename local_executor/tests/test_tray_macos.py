@@ -1306,6 +1306,10 @@ def test_ci_checks_the_app_on_the_mac_that_built_it_and_keeps_its_pictures() -> 
     checked = workflow.index("python scripts/check_macos_app.py dist/AutoGPT-macos-arm64.zip")
     assert workflow.index("python scripts/build_standalone.py --out dist") < checked
     assert "--pictures dist/app-pictures" in workflow
+    # Before the build's own check, whose `doctor` leaves a window of
+    # macOS's own about the keychain in front of everything on the desktop:
+    # the app's window was photographed behind it.
+    assert checked < workflow.index('python scripts/check_standalone.py "$ARCHIVE"')
     # The app and its pictures are kept, the pictures also where a check failed.
     assert "name: local-executor-app-macos-arm64" in workflow
     assert "path: local_executor/dist/AutoGPT-macos-arm64.zip" in workflow
@@ -1415,11 +1419,17 @@ def test_what_is_chosen_is_the_entry_the_menu_showed() -> None:
         shell.show(view(SIGNED_OUT, Manner.MAC))
         assert [str(item.title()) for item in shell._menu.itemArray()] == before
 
-        # Closed, the menu is made again at the next tick.
+        # Closed, the menu is made again as it is about to open: opened
+        # again before the next tick, it showed the rows from before.
         shell._target.menuDidClose_(shell._menu)
-        shell._on_tick()
+        shell._target.menuNeedsUpdate_(shell._menu)
         titles = [str(item.title()) for item in shell._menu.itemArray()]
         assert "Sign in…" in titles and "Sign out" not in titles
+        # And at a tick.
+        shell.show(view(CONNECTED, Manner.MAC))
+        shell._view = view(UPDATE_WAITS, Manner.MAC)
+        shell._on_tick()
+        assert model.UPDATE_READY in [str(item.title()) for item in shell._menu.itemArray()]
         # The row that was chosen is still Pause, though the menu holds
         # other rows by now.
         shell._target.chosen_(pause)
@@ -1472,10 +1482,11 @@ def test_the_first_window_holds_its_sentences_and_buttons_in_order() -> None:
     try:
         assert str(window.title()) == "AutoGPT"
         views = _all_views(window.contentView())
+        # Of a control, the cell is what VoiceOver reads.
         labels = [
             str(found.stringValue())
             for found in views
-            if isinstance(found, appkit.NSTextField) and found.isAccessibilityElement()
+            if isinstance(found, appkit.NSTextField) and found.cell().isAccessibilityElement()
         ]
         assert labels == [text for _kind, text in macos.window_parts(asked)]
         buttons = [found for found in views if isinstance(found, appkit.NSButton)]
