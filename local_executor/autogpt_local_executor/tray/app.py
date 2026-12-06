@@ -684,9 +684,11 @@ class Tray:
         # chooses it.
         by_itself = self._first_start and self.shell.at_login_by_itself()
         not_at_login = self._take_the_services_place(at_login=by_itself)
-        if self._first_start and not by_itself:
+        if self._first_start and not by_itself and not_at_login is None:
             # Where it could not be turned on at all from here, the first
-            # start says so, with what to do: nothing else would.
+            # start says so, with what to do: nothing else would. Only
+            # where taking the service's place had nothing to say: what
+            # that came to is never replaced by this.
             not_at_login = self.shell.why_not_at_login()
         self.keeper.start()
         if self._first_start:
@@ -886,7 +888,12 @@ class Tray:
 
         Where the program can't start at login as it was started, nothing
         is taken away: a service that is there stays what starts the
-        connection at login, and this program shows its daemon."""
+        connection at login, and this program shows its daemon. The same
+        at a start from where the program is not set to start at login
+        with nobody asked (Shell.at_login_by_itself): taking the service's
+        place there would write an entry that names a folder the program
+        was only unpacked to, or leave nothing to start the connection at
+        login. A person who chooses Start at login there asks for it."""
         ours = self._the_service_is_for_this_address()
         if self._service_was_read:
             # What this reading finds takes the place of what an earlier
@@ -909,6 +916,12 @@ class Tray:
         if cant is not None:
             logger.warning("Any autostart service is left in place: %s", cant)
             return cant if at_login else None
+        if not at_login and not self.shell.at_login_by_itself():
+            logger.info(
+                "Any autostart service is left in place: start at login was not asked for, "
+                "and is not turned on by itself from where the program is"
+            )
+            return None
         if not kept:
             # What the service runs without is off for this run, and is
             # not written down for the next. The service stays, then: it

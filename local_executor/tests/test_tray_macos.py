@@ -50,6 +50,7 @@ from autogpt_local_executor.tray.model import (
 )
 from tests.test_tray_app import (
     ARGUMENTS,
+    _a_desk_for,
     _daemon_says,
     _Desk,
     _first_start,
@@ -767,6 +768,14 @@ _TAKES_NO_NOTICE = (
     "signal.signal(signal.SIGTERM, lambda *_: print('asked', flush=True)); "
     "print('ready', flush=True); time.sleep(120)"
 )
+# And one that also answers a signal of a test's own, in order with the
+# rest: what it says first after that is all that was ever sent to it.
+_SAYS_WHAT_IT_WAS_SENT = (
+    "import signal, time; "
+    "signal.signal(signal.SIGTERM, lambda *_: print('asked', flush=True)); "
+    "signal.signal(signal.SIGUSR1, lambda *_: print('here', flush=True)); "
+    "print('ready', flush=True); time.sleep(120)"
+)
 
 
 def _runs(pid: int) -> bool:
@@ -881,54 +890,34 @@ def test_letting_go_of_a_process_the_app_never_owned_does_nothing(
     assert shell._watchers == {}
 
 
-@not_on_windows
-def test_a_process_that_took_the_number_is_not_asked_to_stop(tmp_path: Path) -> None:
-    """A number is given out again once its process is gone. The app takes
-    the watcher away when its process has ended, and an app that died
-    between those two left a watcher that would signal whatever had the
-    number next. The watcher notes when its process began, and signals
-    only a process of that number that began then."""
-    # A `ps` that says the process of any number began at one time, and
-    # at another once the mark is there: the number has another process.
-    # It writes down each time it was asked.
-    mark = tmp_path / "another-process-has-the-number"
-    asked = tmp_path / "asked"
-    ps = tmp_path / "ps"
-    ps.write_text(
-        "#!/bin/sh\n"
-        f'if [ -e "{mark}" ]; then echo "Mon Jan  1 00:00:01 2001"; '
-        'else echo "Mon Jan  1 00:00:00 2001"; fi\n'
-        f'echo asked >> "{asked}"\n',
-        encoding="utf-8",
-    )
+def _a_ps(folder: Path, says: str) -> Path:
+    """A stand-in for `ps`, whose text is `says`."""
+    ps = folder / "ps"
+    ps.write_text(f"#!/bin/sh\n{says}\n", encoding="utf-8")
     ps.chmod(0o755)
+    return ps
 
-    def times_asked() -> int:
-        return len(asked.read_text(encoding="utf-8").splitlines()) if asked.exists() else 0
 
+@contextlib.contextmanager
+def _watched(
+    does: str, ps: Path, grace: int
+) -> Iterator[tuple[subprocess.Popen[bytes], subprocess.Popen[bytes]]]:
+    """A process that runs `does`, and the app's watcher for it with `ps`
+    in the place of the system's: the process, and the watcher, whose
+    input is the app's end of the pipe. Both are ended and waited for
+    afterwards, and their pipes closed."""
     script = macos._END_WITH_THE_APP.replace("/bin/ps", str(ps))
     assert script.count(str(ps)) == 3
-    another = subprocess.Popen([sys.executable, "-c", _STOPS_WHEN_ASKED], stdout=subprocess.PIPE)
+    owned = subprocess.Popen([sys.executable, "-c", does], stdout=subprocess.PIPE)
     watcher: subprocess.Popen[bytes] | None = None
     try:
-        assert another.stdout is not None and another.stdout.readline().strip() == b"ready"
+        assert owned.stdout is not None and owned.stdout.readline().strip() == b"ready"
         watcher = subprocess.Popen(
-            ["/bin/sh", "-c", script, "sh", str(another.pid), "1"], stdin=subprocess.PIPE
+            ["/bin/sh", "-c", script, "sh", str(owned.pid), str(grace)], stdin=subprocess.PIPE
         )
-        assert watcher.stdin is not None
-        # Asked twice as it starts: of its process, and of itself.
-        _until(lambda: times_asked() == 2, "the watcher noted when its process began")
-        mark.write_bytes(b"")
-
-        # The app is gone.
-        watcher.stdin.close()
-
-        assert watcher.wait(30) == 0
-        assert another.poll() is None, "what has the number now was left alone"
-        # Asked once more, and nothing after it found another process.
-        assert times_asked() == 3
+        yield owned, watcher
     finally:
-        for process in (watcher, another):
+        for process in (watcher, owned):
             if process is None:
                 continue
             if process.poll() is None:
@@ -939,16 +928,81 @@ def test_a_process_that_took_the_number_is_not_asked_to_stop(tmp_path: Path) -> 
                     pipe.close()
 
 
-def test_where_ps_says_nothing_the_watcher_goes_by_the_number_alone() -> None:
+# A `ps` that says the process of any number began at one time, and at
+# another once the mark is there: the number has another process.
+def _a_ps_for_a_number_that_changes_hands(folder: Path, more: str = "") -> tuple[Path, Path]:
+    mark = folder / "another-process-has-the-number"
+    ps = _a_ps(
+        folder,
+        f'if [ -e "{mark}" ]; then echo "Mon Jan  1 00:00:01 2001"; '
+        f'else echo "Mon Jan  1 00:00:00 2001"; fi\n{more}',
+    )
+    return ps, mark
+
+
+@not_on_windows
+def test_a_process_that_took_the_number_is_not_asked_to_stop(tmp_path: Path) -> None:
+    """A number is given out again once its process is gone. The app takes
+    the watcher away when its process has ended, and an app that died
+    between those two left a watcher that would signal whatever had the
+    number next. The watcher notes when its process began, and signals
+    only a process of that number that began then."""
+    asked = tmp_path / "asked"
+    # This `ps` also writes down each time it was asked.
+    ps, mark = _a_ps_for_a_number_that_changes_hands(tmp_path, f'echo asked >> "{asked}"')
+
+    def times_asked() -> int:
+        return len(asked.read_text(encoding="utf-8").splitlines()) if asked.exists() else 0
+
+    with _watched(_SAYS_WHAT_IT_WAS_SENT, ps, grace=1) as (another, watcher):
+        assert watcher.stdin is not None and another.stdout is not None
+        # Asked twice as it starts: of its process, and of itself.
+        _until(lambda: times_asked() == 2, "the watcher noted when its process began")
+        mark.write_bytes(b"")
+
+        # The app is gone.
+        watcher.stdin.close()
+
+        assert watcher.wait(30) == 0
+        # Asked once more, and nothing after it found another process:
+        # what has the number now was sent nothing.
+        assert times_asked() == 3
+        another.send_signal(signal.SIGUSR1)
+        assert another.stdout.readline().strip() == b"here"
+
+
+@not_on_windows
+def test_where_ps_says_nothing_the_watcher_goes_by_the_number_alone(tmp_path: Path) -> None:
     """When a process began can't be told there, and a watcher that then
     stopped nothing would leave a connection with no icon."""
-    script = macos._END_WITH_THE_APP
-    assert 'can_tell=$(/bin/ps -o lstart= -p "$$" 2>/dev/null)' in script
-    assert '[ -z "$can_tell" ] ||' in script
-    # Asked before the process is signalled, and before it is ended.
-    assert script.index('is_it "$1" || exit 0') < script.index("kill -TERM")
-    assert script.index('&& is_it "$1"; do') < script.index("kill -KILL")
-    assert script.index("began=$(") < script.index("read -r _")
+    with _watched(_STOPS_WHEN_ASKED, _a_ps(tmp_path, "exit 0"), grace=20) as (owned, watcher):
+        assert watcher.stdin is not None
+        # The app is gone.
+        watcher.stdin.close()
+
+        assert owned.wait(30) == -signal.SIGTERM
+        assert watcher.wait(30) == 0
+
+
+@not_on_windows
+def test_a_process_that_took_the_number_after_the_first_signal_is_not_ended(
+    tmp_path: Path,
+) -> None:
+    """The process that was asked to stop can end, and its number go to
+    another, while the watcher waits to end it: the watcher looks again
+    before the second signal as before the first."""
+    ps, mark = _a_ps_for_a_number_that_changes_hands(tmp_path)
+    with _watched(_SAYS_WHAT_IT_WAS_SENT, ps, grace=5) as (another, watcher):
+        assert watcher.stdin is not None and another.stdout is not None
+        watcher.stdin.close()
+        # Asked to stop, as the process the watcher was given.
+        assert another.stdout.readline().strip() == b"asked"
+        mark.write_bytes(b"")
+
+        assert watcher.wait(30) == 0
+        # Left alone: it is there, and was sent nothing more.
+        another.send_signal(signal.SIGUSR1)
+        assert another.stdout.readline().strip() == b"here"
 
 
 def test_a_process_has_as_long_to_stop_as_launchd_gives_a_service(
@@ -1917,10 +1971,13 @@ class _Launchd:
         self.session = session
         self.answers = answers
         self.asked: list[list[str]] = []
+        # How long each ask was given, in order.
+        self.given: list[float] = []
 
     def __call__(self, argv: Sequence[str], timeout: float) -> Any:
         assert timeout > 0 and argv[0] == "launchctl"
         self.asked.append(list(argv))
+        self.given.append(timeout)
         if not self.answers:
             return install.CommandResult(None, failure="`launchctl` was not found on PATH")
         session, _user, label = argv[2].split("/")
@@ -2052,7 +2109,7 @@ def test_a_service_launchd_has_loaded_whose_file_is_gone_is_held_for_and_not_unl
     assert daemon.command[-3:] == WITHOUT_BOTH
     _told(desk, NOT_READ)
     assert launchd.only_asked and launchd.loaded == {label}
-    assert _kept(desk)["service_not_read"] == f"{label}=loaded"
+    assert _kept(desk)["service_not_read"] == f"loaded:{label}"
 
 
 def test_with_no_entry_and_nothing_loaded_a_mac_holds_nothing(
@@ -2087,6 +2144,10 @@ def test_a_macs_entries_are_each_counted_in_what_is_seen(a_mac_account: Path) ->
         ["print", f"gui/501/{EARLIER}"],
         ["print", f"user/501/{EARLIER}"],
     ]
+    # Each of them briefly: they come before the connection is started,
+    # one after another, and only look.
+    assert set(launchd.given) == {install._LOOK_SECONDS}
+    assert install._LOOK_SECONDS * 4 < install._ASK_SECONDS * 2
     assert seen(beside=True) is None
 
     # The entry under the earlier label, alone: none of it is read.
@@ -2128,15 +2189,118 @@ def test_an_entry_launchd_has_loaded_with_no_file_is_an_entry_seen(
 
     for label in (install.LAUNCHD_LABEL, EARLIER):
         launchd = _Launchd(label, session=session)
-        assert seen(run=launchd) == f"{label}=loaded"
-        assert seen(run=launchd, beside=True) == f"{label}=loaded"
+        assert seen(run=launchd) == f"loaded:{label}"
+        assert seen(run=launchd, beside=True) == f"loaded:{label}"
         assert launchd.only_asked
     both = _Launchd(install.LAUNCHD_LABEL, EARLIER, session=session)
-    assert seen(run=both) == f"{install.LAUNCHD_LABEL}=loaded {EARLIER}=loaded"
+    assert seen(run=both) == f"loaded:{install.LAUNCHD_LABEL} loaded:{EARLIER}"
+    # One with a file beside one without.
+    install.macos_launchagent_path(a_mac_account).write_bytes(b"<plist>start</plist>")
+    assert seen(run=_Launchd(EARLIER, session=session)) == (
+        f"{install.LAUNCHD_LABEL}={_named(b'<plist>start</plist>')} loaded:{EARLIER}"
+    )
     # Where launchd can't be asked, whether one is there can't be told,
     # which is not "none is".
     nobody = _Launchd(answers=False)
     assert seen(run=nobody) == "" and seen(run=nobody, beside=True) == ""
+
+
+@pytest.fixture
+def beside_a_service_that_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A program beside the terminal's service for its own address, set up
+    without commands, whose command the program reads: as on a Mac once a
+    LaunchAgent is read (#17819), and on Windows today."""
+    made = _a_desk_for(tmp_path, monkeypatch, [*ARGUMENTS, "start", "--disable-shell"])
+    _the_stand_ins_run(made, monkeypatch)
+    yield made
+    made.tray.end()
+
+
+def test_a_first_start_outside_the_applications_folders_leaves_a_service_in_place(
+    beside_a_service_that_is_read: _Desk,
+) -> None:
+    """From a folder the app does not turn Start at login on from with
+    nobody asked, it took a service's place all the same: the service was
+    removed, and Start at login turned on with an entry that names the
+    folder the app was unpacked to. The service stays there, what it was
+    set up without is off in the app, and Start at login is the person's
+    to choose."""
+    desk = beside_a_service_that_is_read
+    desk.shell.manner = Manner.MAC  # type: ignore[misc]
+    desk.shell.by_itself = False
+    desk.shell.presses = model.NOT_NOW
+    looked = desk.services_removed
+
+    _first_start(desk)
+    desk.settled()
+
+    assert desk.services_removed == looked and desk.shell.at_login is False
+    assert desk.programs.daemon(1).command[-2:] == ["start", "--disable-shell"]
+    (asked,) = desk.shell.dialogs
+    assert asked.window is not None
+    assert model.MAC_RUNS_COMMANDS not in asked.window.does
+    # Nothing of starting at login, either way.
+    assert model.MAC_WELCOME_AT_LOGIN not in asked.window.notes
+    assert model.MAC_WELCOME_NOT_AT_LOGIN not in asked.window.notes
+
+    # Chosen in the menu, it is what the person asked for: the app takes
+    # the service's place, there too.
+    desk.choose(Action.START_AT_LOGIN)
+
+    assert desk.services_removed == looked + 1 and desk.shell.at_login is True
+
+
+def test_a_later_start_outside_the_applications_folders_leaves_a_service_in_place(
+    beside_a_service_that_is_read: _Desk,
+) -> None:
+    desk = beside_a_service_that_is_read
+    desk.shell.by_itself = False
+    looked = desk.services_removed
+
+    daemon = desk.begin()
+
+    assert desk.services_removed == looked and desk.shell.at_login is False
+    assert daemon.command[-2:] == ["start", "--disable-shell"]
+    assert desk.shell.told == []
+
+
+def test_a_start_from_where_it_starts_at_login_by_itself_takes_a_services_place(
+    beside_a_service_that_is_read: _Desk,
+) -> None:
+    """As it was, where the app is kept as an installed one is: the
+    service goes, and the app starts at login in its place."""
+    desk = beside_a_service_that_is_read
+    looked = desk.services_removed
+
+    daemon = desk.begin()
+
+    assert desk.services_removed == looked + 1 and desk.shell.at_login is True
+    assert daemon.command[-2:] == ["start", "--disable-shell"]
+
+
+def test_what_taking_a_services_place_came_to_is_not_replaced_at_a_first_start(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A first start outside the Applications folders asks the shell why
+    it can't start at login, for its window. That answer took the place
+    of whatever taking the service's place had come to: a write that
+    failed there was said to nobody."""
+    desk.shell.manner = Manner.MAC  # type: ignore[misc]
+    desk.shell.by_itself = False
+    desk.shell.presses = model.NOT_NOW
+    desk.tray.end()
+    desk.tray = desk.again(first_start=True)
+    _no_sign_in(desk)
+    monkeypatch.setattr(
+        desk.tray, "_take_the_services_place", lambda **_asked: app.START_AT_LOGIN_FAILED
+    )
+
+    desk.tray.begin()
+    _until(lambda: desk.shell.dialogs, "the first start's window is up")
+
+    (asked,) = desk.shell.dialogs
+    assert asked.window is not None
+    assert model.MAC_WELCOME_NOT_AT_LOGIN in asked.window.notes
 
 
 def test_the_program_looks_for_a_macs_entries_with_the_packages_own_look() -> None:
@@ -2271,7 +2435,7 @@ def test_the_login_entry_is_read_again_only_when_its_file_has_changed(
 
 def test_every_kind_of_part_is_one_the_window_draws() -> None:
     """A kind is a word, and one that was misspelled was drawn as plain
-    text: the kinds are a type, and the window has a branch for each."""
+    text: the kinds are a type."""
     kinds = set(get_args(macos.PartKind))
     windows = [
         welcome(signed_in=False, starts_at_login=True, manner=Manner.MAC),
@@ -2281,11 +2445,9 @@ def test_every_kind_of_part_is_one_the_window_draws() -> None:
 
     given = {kind for asked in windows for kind, _text in macos.window_parts(asked)}
 
+    # Every kind there is comes up, and none that is no kind. That the
+    # window draws each is the type checker's to hold (assert_never).
     assert given == kinds
-    drawn = inspect.getsource(macos.MacShell._window)
-    for kind in kinds:
-        assert f'kind == "{kind}"' in drawn
-    assert "assert_never(kind)" in drawn
 
 
 # ── The build's programs, inside the app ─────────────────────────────────────

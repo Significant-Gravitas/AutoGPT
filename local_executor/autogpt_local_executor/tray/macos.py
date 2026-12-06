@@ -107,8 +107,9 @@ SYMBOLS = {
 # the app takes the watcher away once its process has ended (leave_running),
 # and an app that died between those two would have left a watcher to
 # signal whatever has the number next. Where `ps` says nothing even of the
-# watcher itself, when a process began can't be told, and the number alone
-# is gone by, as it was.
+# watcher itself, when a process began can't be told, and the watcher goes
+# by the number alone: one that stopped nothing there would leave a
+# connection with no icon.
 _END_WITH_THE_APP = """
 began=$(/bin/ps -o lstart= -p "$1" 2>/dev/null)
 can_tell=$(/bin/ps -o lstart= -p "$$" 2>/dev/null)
