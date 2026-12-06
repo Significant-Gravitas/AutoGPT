@@ -456,8 +456,9 @@ def _after_the_program(command: list[str]) -> list[str]:
     name (resolve_shim_command)."""
     if not command:
         raise ValueError("it names no command")
-    if command[1:3] == ["-m", "autogpt_local_executor"]:
-        return command[3:]
+    module = list(packaged.AS_A_MODULE)
+    if command[1 : 1 + len(module)] == module:
+        return command[1 + len(module) :]
     return command[1:]
 
 
