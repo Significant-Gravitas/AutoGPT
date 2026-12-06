@@ -64,8 +64,8 @@ class TestContextAfterCompaction:
         (record,) = caplog.records
         assert record.levelno == logging.WARNING
         message = record.getMessage()
-        delivered = sum(len(p) for p in parts)
-        rebuilt = len(AFTER_COMPACTION_LEAD) + len(render_context_blocks(blocks))
+        delivered = sum(utf16_len(p) for p in parts)
+        rebuilt = utf16_len(AFTER_COMPACTION_LEAD + render_context_blocks(blocks))
         assert f"{delivered} of {rebuilt} chars in {len(parts)} parts" in message
         assert "dropped=['team_context'" in message
         assert "shortened=['available_skills']" in message

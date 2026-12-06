@@ -1,15 +1,14 @@
 """Hand one compaction's re-sent context to its hook callbacks, a part each.
 
-CLI 2.1.284 starts every ``SessionStart`` callback of a matcher at the same
-time and joins their ``additionalContext`` in the order the answers come
-back, not the order the callbacks were registered.  So the callbacks cannot
-count on which of them runs first, and the order the model reads the parts
-in is the order the callbacks return.  Measured with a stub API against the
-real CLI 2.1.284.
+The CLI starts every ``SessionStart`` callback of a matcher at the same time
+and joins their ``additionalContext`` in the order the answers come back,
+not the order the callbacks were registered.  So the callbacks cannot count
+on which of them runs first, and the order the model reads the parts in is
+the order the callbacks return.  ``after_compaction_cli_test.py`` checks
+this against the pinned CLI.
 """
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Awaitable, Callable
 from typing import cast
@@ -54,7 +53,7 @@ def after_compaction_matcher(
             )
             return []
 
-    handout = AfterCompactionHandout(rebuild)
+    handout = AfterCompactionHandout(rebuild, order_wait_s=_ORDER_WAIT_S)
 
     def part_hook(part: int) -> HookCallback:
         async def hook(
@@ -130,7 +129,7 @@ class AfterCompactionHandout:
             # rebuild the others are waiting on.
             parts = await asyncio.shield(current.parts)
             if index > 0:
-                await self._wait_for(current.answered[index - 1])
+                await self._wait_for(current.answered[index - 1], index)
             return parts[index] if index < len(parts) else ""
         finally:
             current.waiting -= 1
@@ -154,9 +153,17 @@ class AfterCompactionHandout:
         current.joined.add(index)
         return current
 
-    async def _wait_for(self, answered: asyncio.Event) -> None:
-        with contextlib.suppress(asyncio.TimeoutError):
+    async def _wait_for(self, answered: asyncio.Event, index: int) -> None:
+        try:
             await asyncio.wait_for(answered.wait(), self._order_wait_s)
+        except asyncio.TimeoutError:
+            logger.warning(
+                "[SDK] Re-sent context part %d went out without part %d: the CLI"
+                " did not call that callback within %.1fs",
+                index,
+                index - 1,
+                self._order_wait_s,
+            )
 
 
 class _Round:

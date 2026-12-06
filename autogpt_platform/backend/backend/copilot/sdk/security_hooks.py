@@ -33,9 +33,7 @@ logger = logging.getLogger(__name__)
 # right after the CLI compacts the conversation, and its
 # ``additionalContext`` is saved into the session (an ``attachment`` line that
 # ``strip_for_upload`` keeps), so later ``--resume`` turns still carry it.
-# Measured with a stub API against claude-agent-sdk 0.2.161 / CLI 2.1.284 and
-# 0.2.156 / 2.1.276: at a turn boundary and inside a tool loop, and across a
-# ``--resume`` in a new CLI process.
+# ``after_compaction_cli_test.py`` drives the pinned CLI through compactions.
 _SESSION_START_EVENT = cast(HookEvent, "SessionStart")
 
 # The SDK CLI uses "Task" in older versions and "Agent" in v2.x+.

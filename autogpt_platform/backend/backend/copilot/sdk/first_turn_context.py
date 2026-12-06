@@ -144,7 +144,13 @@ async def rebuild_first_turn_context(
     """The first user message's blocks again, from the builders the first
     turn used: skills index, expert or team blocks, follow-ups, working
     directory and user context. Graphiti memory is not among them: it was
-    never on that message, and the next turn's own refresh brings it back."""
+    never on that message, and the next turn's own refresh brings it back.
+
+    The kickoff check reads the turn being served, as the first turn's did.
+    A compaction during a hire's kickoff turn gets the kickoff's narrower
+    blocks; one on any later turn gets the full set, with the user context
+    and the teammates, which suits the conversation that has begun by then.
+    """
     reads = FirstTurnContext(
         (
             build_session_context(session_id=session.session_id, user_id=user_id)

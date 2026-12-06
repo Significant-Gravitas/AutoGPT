@@ -9,12 +9,21 @@ parts, one per callback.
 """
 
 import asyncio
+import logging
 
 import pytest
 
+from . import after_compaction_handout
 from .after_compaction import AFTER_COMPACTION_MAX_PARTS
 from .after_compaction_handout import AfterCompactionHandout
 from .security_hooks import create_security_hooks
+
+
+@pytest.fixture
+def patient_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An order wait no slow runner can outlast, so a test that checks the
+    answer order checks the handout, not the 2-second fallback."""
+    monkeypatch.setattr(after_compaction_handout, "_ORDER_WAIT_S", 60.0)
 
 
 def _session_start_matcher(context_after_compaction):
@@ -132,6 +141,7 @@ async def test_every_compaction_rebuilds():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("patient_order")
 @pytest.mark.parametrize(
     "start_order",
     [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]],
@@ -155,6 +165,7 @@ async def test_parts_answer_in_part_order_whichever_callback_starts_first(start_
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("patient_order")
 async def test_a_second_compaction_started_in_reverse_gets_its_own_rebuild():
     versions = iter([["a1", "a2", "a3", "a4"], ["b1", "b2", "b3", "b4"]])
 
@@ -267,3 +278,19 @@ async def test_a_callback_after_a_stopped_rebuild_starts_a_fresh_one():
 
     assert await asyncio.wait_for(handout.part(1), 2) == "fresh"
     assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_a_part_whose_predecessor_never_comes_goes_out_and_says_so(caplog):
+    """If the CLI stops calling every callback, a part goes out out of order
+    rather than not at all, and the log says which one it gave up on."""
+
+    async def rebuild() -> list[str]:
+        return ["first", "second"]
+
+    handout = AfterCompactionHandout(rebuild, order_wait_s=0.05)
+
+    with caplog.at_level(logging.WARNING):
+        assert await asyncio.wait_for(handout.part(1), 2) == "second"
+
+    assert "part 1 went out without part 0" in caplog.text

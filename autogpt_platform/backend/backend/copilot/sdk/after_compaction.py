@@ -1,9 +1,9 @@
 """Fit the context re-sent after a CLI compaction under the hook-output cap.
 
 The ``SessionStart`` hook (matcher ``compact``) hands the model back the
-first-turn blocks the compaction summary dropped.  CLI 2.1.284 caps every
-hook callback's ``additionalContext`` at 10,000 characters, counted as
-JavaScript string length (UTF-16 code units): one character more and the
+first-turn blocks the compaction summary dropped.  The CLI caps every hook
+callback's ``additionalContext`` at 10,000 characters, counted as JavaScript
+string length (UTF-16 code units): one character more and the
 model gets a 2,000-character preview plus a file path instead, and that
 preview is what the session file keeps and every ``--resume`` replays.  The
 threshold is not configurable.
@@ -17,7 +17,8 @@ blocks.  When that is still not enough, the lowest-priority blocks are
 dropped; a block too big for a part on its own is shortened by whole items.
 The blocks come from the first-turn builders as ``ContextBlock``s, items kept
 apart from the text around them, so nothing here parses rendered text.
-Measured with a stub API against the real CLI 2.1.284.
+``after_compaction_cli_test.py`` checks the cap and the joining against the
+pinned CLI.
 """
 
 from collections.abc import Collection, Sequence
@@ -36,9 +37,8 @@ from backend.copilot.service import (
 # reminder wrapper is added outside it); the margin covers a CLI that starts
 # counting a label or separator against it.
 AFTER_COMPACTION_PART_BUDGET = 9_500
-# One SessionStart callback per part.  Prod first turns re-send at most
-# 22,762 characters (median 5,490, p90 10,328; n=180), which four parts hold
-# with room for what packing whole blocks leaves unused.
+# One SessionStart callback per part.  Four parts hold well over what a first
+# turn's blocks normally come to; past that, the lowest-priority blocks go.
 AFTER_COMPACTION_MAX_PARTS = 4
 
 # Most important first; blocks are dropped from the end of this list.  A tag
@@ -103,7 +103,8 @@ _ITEM_LISTS = {
 
 
 class FittedContext(BaseModel):
-    """The parts to hand out, one per callback, and what was cut to fit."""
+    """The parts to hand out, one per callback, and what was cut to fit.
+    Sizes count characters as the CLI does (:func:`utf16_len`)."""
 
     parts: list[str]
     rebuilt_chars: int
@@ -112,7 +113,7 @@ class FittedContext(BaseModel):
 
     @property
     def delivered_chars(self) -> int:
-        return sum(len(part) for part in self.parts)
+        return sum(utf16_len(part) for part in self.parts)
 
 
 def fit_after_compaction(
@@ -151,7 +152,7 @@ def fit_after_compaction(
         parts = _pack(lead, kept, budget)
     return FittedContext(
         parts=parts,
-        rebuilt_chars=len(lead) + sum(len(block.text) for block in blocks),
+        rebuilt_chars=utf16_len(lead) + sum(utf16_len(block.text) for block in blocks),
         dropped=dropped,
         shortened=shortened,
     )
