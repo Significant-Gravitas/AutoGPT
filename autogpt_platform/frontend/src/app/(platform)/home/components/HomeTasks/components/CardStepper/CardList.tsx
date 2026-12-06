@@ -56,6 +56,7 @@ export function CardList({
         variant="menu"
         onCloseAutoFocus={onCloseAutoFocus}
         align="end"
+        collisionPadding={16}
         aria-labelledby={headingId}
         className="w-80 max-w-[calc(100vw-2rem)]"
       >
@@ -70,7 +71,7 @@ export function CardList({
           >
             {getListTitle(open)}
           </Text>
-          <ul className="flex max-h-[min(24rem,60vh)] flex-col overflow-y-auto">
+          <ul className="flex max-h-[min(24rem,calc(var(--radix-popover-content-available-height)-3rem))] flex-col overflow-y-auto">
             {open.map((card) => {
               const number = getStepNumber(open, card, doneCount);
               return (
