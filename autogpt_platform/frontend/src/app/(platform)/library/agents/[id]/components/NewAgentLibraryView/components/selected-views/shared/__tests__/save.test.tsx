@@ -120,14 +120,22 @@ describe.each(VIEWS)("the $name view", ({ useView }) => {
     }
   });
 
-  test("leaves out a field changed elsewhere after the form was filled", async () => {
+  test("leaves out fields changed elsewhere after the form was filled", async () => {
     const { sent } = storeSavedNames();
     let stored: Record<string, unknown> = {};
     respondWithPresets({ stored: () => stored });
     const { result, client } = renderView(useView, { presetId: "preset-1" });
     await waitFor(() => expect(result.current.name).toBe("Watcher preset-1"));
 
-    stored = { description: "Changed elsewhere" };
+    // The backend replaces inputs and credentials whole, so sending the
+    // form's unchanged ones would undo these.
+    stored = {
+      description: "Changed elsewhere",
+      inputs: { topic: "news" },
+      credentials: {
+        github: { id: "cred-2", provider: "github", type: "api_key" },
+      },
+    };
     await act(() => client.refetchQueries());
     await waitFor(() =>
       expect(readUpdatedAt(result.current)).toBe("2026-12-01T00:00:02.000Z"),
