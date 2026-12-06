@@ -12,29 +12,45 @@ import time
 from pathlib import Path
 
 IMPORT_PROBE = """
-import hashlib, json, typing_extensions
+import hashlib, json, sys, time, typing_extensions
+if len(sys.argv) > 1:
+    import coverage
+    cov = coverage.Coverage(source=['backend'], branch=True, data_file=None)
+    cov.start()
+before = set(sys.modules)
+started = time.perf_counter()
 import prisma.types as types
+import_seconds = time.perf_counter() - started
+backend_imports = sorted(name for name in set(sys.modules) - before if name == 'backend' or name.startswith('backend.'))
+if len(sys.argv) > 1:
+    cov.stop()
 contracts = []
 for name, value in sorted(vars(types).items()):
     if typing_extensions.is_typeddict(value):
         contracts.append([name, sorted(value.__required_keys__), sorted(value.__optional_keys__), sorted(value.__readonly_keys__), sorted(value.__mutable_keys__), value.__total__])
-print(json.dumps({'count': len(contracts), 'sha256': hashlib.sha256(json.dumps(contracts, sort_keys=True).encode()).hexdigest()}))
+print(json.dumps({'import_seconds': import_seconds, 'backend_imports': backend_imports, 'contract': {'count': len(contracts), 'sha256': hashlib.sha256(json.dumps(contracts, sort_keys=True).encode()).hexdigest()}}))
 """
 
 
 def measure(label: str) -> dict:
     start = time.perf_counter()
     result = subprocess.run(
-        [sys.executable, "-c", IMPORT_PROBE],
+        [
+            sys.executable,
+            "-c",
+            IMPORT_PROBE,
+            *(["coverage"] if label == "covered" else []),
+        ],
         check=True,
         text=True,
         capture_output=True,
         timeout=120,
     )
+    report = json.loads(result.stdout)
     return {
         "mode": label,
         "seconds": time.perf_counter() - start,
-        "contract": json.loads(result.stdout),
+        **report,
     }
 
 
@@ -71,6 +87,8 @@ def main() -> None:
             ):
                 raise RuntimeError("Prisma bytecode compilation failed")
             print(f"Compilation: {time.perf_counter() - start:.3f}s", flush=True)
+        timings.append(measure(mode))
+    for mode in ("covered", "uncovered", "uncovered", "covered"):
         timings.append(measure(mode))
     result = {
         "python": sys.version,
