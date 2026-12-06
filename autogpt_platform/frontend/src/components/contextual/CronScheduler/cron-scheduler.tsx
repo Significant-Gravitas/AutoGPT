@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from "react";
+import React, { useId } from "react";
 import {
   Select,
   SelectContent,
@@ -11,15 +11,11 @@ import { BaseInput } from "@/components/atoms/Input/BaseInput";
 import { Text } from "@/components/atoms/Text/Text";
 import { Button } from "@/components/atoms/Button/Button";
 import {
-  CronFrequency,
+  type CronFrequency,
   CUSTOM_INTERVAL_MAX,
-  makeCronExpression,
-  parseCustomInterval,
 } from "@/lib/cron-expression-utils";
-import {
-  type CustomIntervalDraft,
-  useCustomIntervalField,
-} from "@/lib/hooks/useCustomIntervalField";
+import { useCronScheduler } from "@/lib/hooks/useCronScheduler";
+import { useCustomIntervalField } from "@/lib/hooks/useCustomIntervalField";
 
 const weekDays = [
   { label: "Su", value: 0 },
@@ -55,192 +51,28 @@ export function CronScheduler({
   onCronExpressionChange,
   initialCronExpression,
 }: CronSchedulerProps): React.ReactElement {
-  const [frequency, setFrequency] = useState<CronFrequency>("daily");
-  const [selectedMinute, setSelectedMinute] = useState<string>("0");
-  const [selectedTime, setSelectedTime] = useState<string>("09:00");
-  const [selectedWeekDays, setSelectedWeekDays] = useState<number[]>([]);
-  const [selectedMonthDays, setSelectedMonthDays] = useState<number[]>([]);
-  const [selectedMonths, setSelectedMonths] = useState<number[]>([]);
-  const [customInterval, setCustomInterval] = useState<CustomIntervalDraft>({
-    value: "1",
-    unit: "minutes",
-  });
+  const {
+    frequency,
+    setFrequency,
+    selectedMinute,
+    setSelectedMinute,
+    selectedTime,
+    setSelectedTime,
+    selectedWeekDays,
+    setSelectedWeekDays,
+    selectedMonthDays,
+    setSelectedMonthDays,
+    selectedMonths,
+    setSelectedMonths,
+    customInterval,
+    setCustomInterval,
+    savedLabel,
+  } = useCronScheduler(initialCronExpression, onCronExpressionChange);
   const intervalField = useCustomIntervalField({
     interval: customInterval,
     onChange: setCustomInterval,
   });
   const intervalErrorId = useId();
-
-  // Parse initial cron expression and set state
-  useEffect(() => {
-    if (!initialCronExpression) {
-      // Reset to defaults when no initial expression
-      setFrequency("daily");
-      setSelectedWeekDays([]);
-      setSelectedMonthDays([]);
-      setSelectedMonths([]);
-      return;
-    }
-
-    const parts = initialCronExpression.trim().split(/\s+/);
-    if (parts.length !== 5) return;
-
-    const [minute, hour, dayOfMonth, month, dayOfWeek] = parts;
-
-    // Reset all state first
-    setSelectedWeekDays([]);
-    setSelectedMonthDays([]);
-    setSelectedMonths([]);
-
-    // Parse patterns in order of specificity
-    if (
-      minute === "*" &&
-      hour === "*" &&
-      dayOfMonth === "*" &&
-      month === "*" &&
-      dayOfWeek === "*"
-    ) {
-      setFrequency("every minute");
-    } else if (
-      hour === "*" &&
-      dayOfMonth === "*" &&
-      month === "*" &&
-      dayOfWeek === "*" &&
-      !minute.includes("/")
-    ) {
-      setFrequency("hourly");
-      setSelectedMinute(minute);
-    } else if (
-      minute.startsWith("*/") &&
-      hour === "*" &&
-      dayOfMonth === "*" &&
-      month === "*" &&
-      dayOfWeek === "*"
-    ) {
-      setFrequency("custom");
-      const interval = parseInt(minute.substring(2));
-      if (!isNaN(interval)) {
-        setCustomInterval({ value: String(interval), unit: "minutes" });
-      }
-    } else if (
-      hour.startsWith("*/") &&
-      minute === "0" &&
-      dayOfMonth === "*" &&
-      month === "*" &&
-      dayOfWeek === "*"
-    ) {
-      setFrequency("custom");
-      const interval = parseInt(hour.substring(2));
-      if (!isNaN(interval)) {
-        setCustomInterval({ value: String(interval), unit: "hours" });
-      }
-    } else if (
-      dayOfMonth.startsWith("*/") &&
-      month === "*" &&
-      dayOfWeek === "*" &&
-      !minute.includes("/") &&
-      !hour.includes("/")
-    ) {
-      setFrequency("custom");
-      const interval = parseInt(dayOfMonth.substring(2));
-      if (!isNaN(interval)) {
-        setCustomInterval({ value: String(interval), unit: "days" });
-        const hourNum = parseInt(hour);
-        const minuteNum = parseInt(minute);
-        if (!isNaN(hourNum) && !isNaN(minuteNum)) {
-          setSelectedTime(
-            `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
-          );
-        }
-      }
-    } else if (dayOfMonth === "*" && month === "*" && dayOfWeek === "*") {
-      setFrequency("daily");
-      const hourNum = parseInt(hour);
-      const minuteNum = parseInt(minute);
-      if (!isNaN(hourNum) && !isNaN(minuteNum)) {
-        setSelectedTime(
-          `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
-        );
-      }
-    } else if (dayOfWeek !== "*" && dayOfMonth === "*" && month === "*") {
-      setFrequency("weekly");
-      const hourNum = parseInt(hour);
-      const minuteNum = parseInt(minute);
-      if (!isNaN(hourNum) && !isNaN(minuteNum)) {
-        setSelectedTime(
-          `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
-        );
-      }
-      const days = dayOfWeek
-        .split(",")
-        .map((d) => parseInt(d))
-        .filter((d) => !isNaN(d));
-      setSelectedWeekDays(days);
-    } else if (dayOfMonth !== "*" && month === "*" && dayOfWeek === "*") {
-      setFrequency("monthly");
-      const hourNum = parseInt(hour);
-      const minuteNum = parseInt(minute);
-      if (!isNaN(hourNum) && !isNaN(minuteNum)) {
-        setSelectedTime(
-          `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
-        );
-      }
-      const days = dayOfMonth
-        .split(",")
-        .map((d) => parseInt(d))
-        .filter((d) => !isNaN(d) && d >= 1 && d <= 31);
-      setSelectedMonthDays(days);
-    } else if (dayOfMonth !== "*" && month !== "*" && dayOfWeek === "*") {
-      setFrequency("yearly");
-      const hourNum = parseInt(hour);
-      const minuteNum = parseInt(minute);
-      if (!isNaN(hourNum) && !isNaN(minuteNum)) {
-        setSelectedTime(
-          `${hourNum.toString().padStart(2, "0")}:${minuteNum.toString().padStart(2, "0")}`,
-        );
-      }
-      const months = month
-        .split(",")
-        .map((m) => parseInt(m))
-        .filter((m) => !isNaN(m) && m >= 1 && m <= 12);
-      setSelectedMonths(months);
-    }
-  }, [initialCronExpression]);
-
-  useEffect(() => {
-    const cronExpr = makeCronExpression({
-      frequency,
-      minute:
-        frequency === "hourly"
-          ? parseInt(selectedMinute)
-          : parseInt(selectedTime.split(":")[1]),
-      hour: parseInt(selectedTime.split(":")[0]),
-      days:
-        frequency === "weekly"
-          ? selectedWeekDays
-          : frequency === "monthly"
-            ? selectedMonthDays
-            : [],
-      months: frequency === "yearly" ? selectedMonths : [],
-      customInterval:
-        frequency === "custom"
-          ? {
-              unit: customInterval.unit,
-              value: parseCustomInterval(customInterval.value),
-            }
-          : { unit: "minutes", value: 1 },
-    });
-    onCronExpressionChange(cronExpr);
-  }, [
-    frequency,
-    selectedMinute,
-    selectedTime,
-    selectedWeekDays,
-    selectedMonthDays,
-    selectedMonths,
-    customInterval,
-    onCronExpressionChange,
-  ]);
 
   return (
     <div className="max-w-md space-y-6">
@@ -265,6 +97,9 @@ export function CronScheduler({
             <SelectValue placeholder="Select frequency" />
           </SelectTrigger>
           <SelectContent>
+            {frequency === "saved" && (
+              <SelectItem value="saved">{savedLabel}</SelectItem>
+            )}
             <SelectItem value="hourly">Every Hour</SelectItem>
             <SelectItem value="daily">Daily</SelectItem>
             <SelectItem value="weekly">Weekly</SelectItem>
@@ -569,6 +404,7 @@ export function CronScheduler({
       )}
 
       {frequency !== "hourly" &&
+        frequency !== "saved" &&
         !(frequency === "custom" && customInterval.unit !== "days") && (
           <div className="flex items-center gap-4 space-y-2">
             <Label className="pt-2">At</Label>
