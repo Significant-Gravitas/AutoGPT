@@ -3278,6 +3278,33 @@ def test_on_windows_revoke_types_the_command_as_windows_takes_it(
     assert said == f"Tokens revoked. Run `{typed}` to re-authenticate."
 
 
+def test_on_a_mac_or_linux_revoke_types_the_command_as_sh_takes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A path with a space in it is in single quotes there, which is how
+    `sh` takes it as one word and as it is: inside the double quotes that
+    Windows takes, `sh` would put its own value in the place of a `$HOME`."""
+    folder = tmp_path / "my $HOME folder"
+    folder.mkdir()
+    (folder / "settings.toml").write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        sys, "argv", ["autogpt-shim", "--config", str(folder / "settings.toml"), "revoke"]
+    )
+    _through_the_command_line(tmp_path, monkeypatch)
+
+    async def ended(self: auth.OAuthFlow) -> bool:
+        return True
+
+    monkeypatch.setattr(auth.OAuthFlow, "revoke_tokens", ended)
+    capsys.readouterr()
+    cli.main()
+
+    said = capsys.readouterr().out.rstrip("\n").splitlines()[-1]
+    typed = shlex.join(["autogpt-shim", "--config", str(folder / "settings.toml"), "connect"])
+    assert f"'{folder / 'settings.toml'}'" in typed and '"' not in typed
+    assert said == f"Tokens revoked. Run `{typed}` to sign in and connect again."
+
+
 @pytest.mark.parametrize("why", ["connect", "auth"])
 def test_revoke_says_how_to_sign_in_again_on_an_output_that_cannot_carry_the_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
