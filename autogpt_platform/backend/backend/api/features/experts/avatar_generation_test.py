@@ -177,6 +177,7 @@ async def test_provider_edit_round_trip_uses_managed_references_and_returns_vali
     def provider(request):
         requests.append(request)
         assert request.url.path == "/v1/images/edits"
+        assert b'name="model"\r\n\r\ngpt-image-2.6-flare' in request.content
         assert b'name="background"\r\n\r\nopaque' in request.content
         assert b'name="output_format"\r\n\r\npng' in request.content
         assert b'name="size"\r\n\r\n1024x1024' in request.content
@@ -208,7 +209,7 @@ async def test_provider_edit_round_trip_uses_managed_references_and_returns_vali
         "Settings",
         lambda: SimpleNamespace(
             secrets=SimpleNamespace(openai_api_key="test-key"),
-            config=SimpleNamespace(expert_avatar_model="gpt-image-2-2026-04-21"),
+            config=SimpleNamespace(expert_avatar_model="gpt-image-2.6-flare"),
         ),
     )
     result = await avatar_generation.generate_avatar(
@@ -267,3 +268,32 @@ def test_reference_set_follows_the_generation_standard():
                 assert image.format == "PNG"
     assert reference_ids("content") == ["expert-maria", "expert-mina"]
     assert "hex anchor" in avatar_prompt(ExpertAvatarRequest(category="content"))
+
+
+# OpenAI image models that are shut down, or have a shutdown date, with that
+# date (https://developers.openai.com/api/docs/deprecations). Add a model here
+# when OpenAI announces its shutdown.
+OPENAI_IMAGE_MODEL_SHUTDOWNS = {
+    "dall-e-2": "2026-05-12",
+    "dall-e-3": "2026-05-12",
+    "gpt-image-1": "2026-10-23",
+    "gpt-image-1-mini": "2026-12-01",
+    "gpt-image-1.5": "2026-12-01",
+    "gpt-image-1.5-2025-12-16": "2026-12-01",
+    "chatgpt-image-latest": "2026-12-01",
+    "gpt-image-2": "2027-02-10",
+    "gpt-image-2-2026-04-21": "2027-02-10",
+}
+
+
+def test_avatar_default_is_not_a_retiring_openai_image_model():
+    from pathlib import Path
+
+    from backend.util.settings import Config
+
+    default = Config.model_fields["expert_avatar_model"].default
+    assert (
+        default not in OPENAI_IMAGE_MODEL_SHUTDOWNS
+    ), f"{default} shuts down on {OPENAI_IMAGE_MODEL_SHUTDOWNS[default]}"
+    env_default = Path(__file__).parents[4] / ".env.default"
+    assert f"EXPERT_AVATAR_MODEL={default}\n" in env_default.read_text()
