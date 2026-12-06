@@ -1,0 +1,51 @@
+// Every platform release carries the Local PC downloads
+// (local_executor/docs/RELEASE_RUNBOOK.md). A fork that makes its own
+// releases changes this line, as it does SHIM_RELEASES in the install scripts.
+const LOCAL_PC_RELEASES =
+  "https://github.com/Significant-Gravitas/AutoGPT/releases";
+
+const WINDOWS_APP_FILE = "AutoGPTLocalPC-win-x64-Setup.exe";
+
+// GitHub sends this address on to the newest release's own file.
+export const WINDOWS_APP_NEWEST = `${LOCAL_PC_RELEASES}/latest/download/${WINDOWS_APP_FILE}`;
+
+export const WINDOWS_APP_STATUS_PATH = "/api/local-pc/windows-app";
+
+// A release's downloads arrive a few minutes after it is published, so an
+// answer is not kept for long.
+export const WINDOWS_APP_CACHE_CONTROL = "public, max-age=60, s-maxage=60";
+
+export const WINDOWS_APP_LOOK_TIMEOUT_MS = 4000;
+
+// "not-yet": the newest release has no Windows app. "unknown": GitHub could
+// not be asked, which says nothing about the file.
+export type WindowsApp =
+  | { state: "available"; url: string }
+  | { state: "not-yet" }
+  | { state: "unknown" };
+
+const RELEASE_TAG = "[A-Za-z0-9][A-Za-z0-9._-]*";
+
+const WINDOWS_APP_OF_A_RELEASE = new RegExp(
+  `^${escapeForPattern(LOCAL_PC_RELEASES)}/download/${RELEASE_TAG}/${escapeForPattern(WINDOWS_APP_FILE)}$`,
+);
+
+function escapeForPattern(text: string) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Only a release's own file is followed, or handed to a browser as a link.
+export function windowsAppOfARelease(address: unknown) {
+  return typeof address === "string" && WINDOWS_APP_OF_A_RELEASE.test(address)
+    ? address
+    : null;
+}
+
+export function windowsAppFrom(body: unknown): WindowsApp {
+  if (typeof body !== "object" || body === null) return { state: "unknown" };
+  const { state, url } = body as { state?: unknown; url?: unknown };
+  if (state === "not-yet") return { state };
+  const file = windowsAppOfARelease(url);
+  if (state === "available" && file) return { state, url: file };
+  return { state: "unknown" };
+}
