@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
 import pytest
+from fakeredis import aioredis as fake_server
 from pytest_mock import MockerFixture
 from redis.cluster import key_slot
 
@@ -29,6 +30,7 @@ class FakeRedis:
     def __init__(self) -> None:
         self.hashes: dict[str, dict[str, str]] = {}
         self.expiries: dict[str, int] = {}
+        self.live: dict[str, set[str]] = {}
 
     async def hgetall(self, key: str) -> dict[str, str]:
         return dict(self.hashes.get(key, {}))
@@ -44,6 +46,14 @@ class FakeRedis:
 
     async def expire(self, key: str, seconds: int) -> None:
         self.expiries[key] = seconds
+
+    async def zrem(self, key: str, *members: str) -> int:
+        # The live-take set, whose own counting and pruning are covered
+        # against ``fakeredis`` below; releasing only has to forget a member.
+        held = self.live.setdefault(key, set())
+        removed = held & set(members)
+        held -= removed
+        return len(removed)
 
     async def delete(self, *keys: str) -> None:
         for key in keys:
@@ -93,6 +103,67 @@ def redis(mocker: MockerFixture) -> FakeRedis:
 
 async def _append(redis: FakeRedis, part_index: int, content: bytes) -> int:
     return await storage.append_part(USER_ID, RECORDING_ID, part_index, content)
+
+
+@pytest.fixture
+def live_redis(mocker: MockerFixture) -> Any:
+    """Real sorted-set semantics, because the window's pruning and counting are
+    the behaviour under test — a hand-written double would decide the outcome."""
+    server = fake_server.FakeRedis(decode_responses=True)
+
+    async def get_redis_async() -> Any:
+        return server
+
+    mocker.patch.object(storage.redis_client, "get_redis_async", new=get_redis_async)
+    return server
+
+
+def test_the_live_set_sits_in_another_slot_than_the_buffer_keys():
+    """Which is why freeing a slot cannot join the buffer delete: a multi-key
+    command whose keys span slots is refused on the cluster."""
+    live = storage._live_recordings_key(USER_ID)
+
+    assert key_slot(live.encode()) != key_slot(
+        storage._parts_key(USER_ID, RECORDING_ID).encode()
+    )
+
+
+async def test_more_parts_of_one_take_do_not_claim_more_slots(live_redis: Any):
+    for _ in range(3):
+        assert await storage.claim_recording_slot(USER_ID, RECORDING_ID, 1)
+
+    assert await live_redis.zcard(storage._live_recordings_key(USER_ID)) == 1
+
+
+async def test_a_take_past_the_ceiling_is_refused_and_holds_no_slot(live_redis: Any):
+    assert await storage.claim_recording_slot(USER_ID, "rec-a", 2)
+    assert await storage.claim_recording_slot(USER_ID, "rec-b", 2)
+
+    assert not await storage.claim_recording_slot(USER_ID, "rec-c", 2)
+    assert await live_redis.zcard(storage._live_recordings_key(USER_ID)) == 2
+
+
+async def test_discarding_a_take_frees_its_slot(live_redis: Any):
+    """Every release goes through ``discard_parts`` — finalize included — so a
+    user who finishes a take can start the next one."""
+    assert await storage.claim_recording_slot(USER_ID, RECORDING_ID, 1)
+    assert not await storage.claim_recording_slot(USER_ID, "rec-2", 1)
+
+    await storage.discard_parts(USER_ID, RECORDING_ID)
+
+    assert await storage.claim_recording_slot(USER_ID, "rec-2", 1)
+
+
+async def test_a_take_whose_buffer_has_expired_stops_holding_its_slot(live_redis: Any):
+    """Otherwise an abandoned take would lock the account out until the TTL ran."""
+    key = storage._live_recordings_key(USER_ID)
+    expired = (
+        datetime.now(timezone.utc).timestamp() - storage.PART_BUFFER_TTL_SECONDS - 1
+    )
+    await live_redis.zadd(key, {"abandoned": expired})
+
+    assert await storage.claim_recording_slot(USER_ID, RECORDING_ID, 1)
+    assert await live_redis.zrange(key, 0, -1) == [RECORDING_ID]
 
 
 def test_buffer_keys_share_a_redis_cluster_slot():
