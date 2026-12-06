@@ -58,6 +58,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -218,6 +219,19 @@ class Installed(App):
         version = self.said().get("version")
         return version if isinstance(version, str) else None
 
+    def new_audit_log(self) -> None:
+        """Take the connection's audit log away, where a Mac keeps it, so
+        that the next connection starts a new one."""
+        for log in (self.home / LOGS).glob("audit.log*"):
+            log.unlink(missing_ok=True)
+
+    def connections_said(self) -> list[dict[str, object]]:
+        """The last word of each connection the app has kept, for a check
+        that failed: what phase it is in, and why."""
+        said = (read_json(path) for path in (self.own / "state").glob("*/status.json"))
+        kept = ("phase", "reason", "problem", "pid", "written_at")
+        return [{name: word.get(name) for name in kept if name in word} for word in said]
+
     def open(self) -> None:
         """Open the app as a person does."""
         subprocess.run(["/usr/bin/open", str(self.app)], check=True)
@@ -256,6 +270,37 @@ class Installed(App):
             return bool(found)
 
         return found[0] if until(there, seconds) else None
+
+
+@contextlib.contextmanager
+def a_new_audit_log_for_each_connection(app: Installed) -> Iterator[None]:
+    """The check's keychain keeps nothing, the audit log's key among it,
+    and a connection that finds a log signed with a key it can't get back
+    says that a setting keeps AutoGPT from starting. The other checks give
+    each connection a new log before they start the app. This one starts
+    the app itself not once (macOS's Installer and the updater do), so for
+    as long as it runs the log is taken away whenever the connection that
+    last said anything of itself has ended: once for what it last said, so
+    never the log of the connection after it."""
+    done = threading.Event()
+
+    def keep_taking() -> None:
+        taken: set[tuple[object, object]] = set()
+        while not done.wait(0.1):
+            for path in (app.own / "state").glob("*/status.json"):
+                said = read_json(path)
+                pid, last = said.get("pid"), (said.get("pid"), said.get("written_at"))
+                if isinstance(pid, int) and last not in taken and not app.runs(pid):
+                    taken.add(last)
+                    app.new_audit_log()
+
+    taking = threading.Thread(target=keep_taking, name="new-audit-logs", daemon=True)
+    taking.start()
+    try:
+        yield
+    finally:
+        done.set()
+        taking.join(10)
 
 
 def make_later(archive: Path, version: str, into: Path, work: Path) -> Path:
@@ -458,7 +503,8 @@ def check_a_second_install(app: Installed, setup: Path, later: str) -> None:
         app.settles("Not signed in.", PATIENCE)
         and "dialog" not in app.said()
         and app.window() == [],
-        f"no start after the first shows the first window ({app.said().get('dialog')})",
+        f"no start after the first shows the first window ({app.said().get('dialog')}, "
+        f"{app.window()}, {app.said().get('tooltip')!r}, {app.connections_said()})",
     )
     expect(
         entry.is_file() and entry.read_bytes() == at_login,
@@ -506,16 +552,17 @@ def check_removal(app: Installed, version: str) -> None:
 
 
 def say_the_logs(home: Path) -> None:
-    """The end of what the app and the updater wrote, for a run where a
+    """The end of what the app and its connection wrote, for a run where a
     check failed: the logs themselves are taken away with the install."""
-    for log in (home / LOGS / "tray.log", *(home / log for log in UPDATER_LOGS)):
+    logs = home / LOGS
+    for log in (logs / "tray.log", logs / "shim.err.log", logs / "shim.out.log"):
         try:
             lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
         print(f"\nnote  the end of {log}:", flush=True)
-        for line in lines[-80:]:
-            print(f"note    {line}", flush=True)
+        for line in lines[-60:]:
+            print(f"note    {line[:400]}", flush=True)
 
 
 @contextlib.contextmanager
@@ -534,7 +581,9 @@ def as_it_was(home: Path) -> Iterator[None]:
     finally:
         for process in ("Installer",):
             subprocess.run(["/usr/bin/pkill", "-x", process], check=False)
-        subprocess.run(["/usr/bin/pkill", "-f", f"{applications / MAC_APP}/"], check=False)
+        # What still runs from the app, by the start of its command line:
+        # never this check, whose own names no such path first.
+        subprocess.run(["/usr/bin/pkill", "-f", f"^{applications / MAC_APP}/"], check=False)
         shutil.rmtree(applications / MAC_APP, ignore_errors=True)
         (home / LOGIN_AGENT).unlink(missing_ok=True)
         shutil.rmtree(home / FETCHED, ignore_errors=True)
@@ -622,11 +671,12 @@ def main() -> None:
         with as_it_was(home), Session(told) as session:
             app = Installed(installed_at, scratch, session, work)
             check_the_installer_opens(setup, pictures)
-            check_install(app, setup, checked / MAC_APP, version, pictures)
-            if app.program.is_file() and app.pid():
-                check_update(app, later, pictures)
-                check_a_second_install(app, setup, later)
-                check_removal(app, later)
+            with a_new_audit_log_for_each_connection(app):
+                check_install(app, setup, checked / MAC_APP, version, pictures)
+                if app.program.is_file() and app.pid():
+                    check_update(app, later, pictures)
+                    check_a_second_install(app, setup, later)
+                    check_removal(app, later)
             if failures:
                 say_the_logs(home)
     finally:

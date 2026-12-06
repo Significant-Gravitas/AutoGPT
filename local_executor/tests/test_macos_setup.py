@@ -16,6 +16,7 @@ import plistlib
 import re
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -791,3 +792,55 @@ def test_only_the_app_holds_what_it_updates_itself_with(monkeypatch: pytest.Monk
     }
     for target in ("macos-x86_64", "windows-x86_64", "linux-x86_64"):
         assert build.without_the_apps_own(licences, target) == licences
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a Mac's processes and paths")
+def test_the_check_gives_each_connection_a_new_audit_log(
+    check: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The check's keychain keeps nothing, so a connection that found the
+    log of the one before would say that a setting keeps AutoGPT from
+    starting, which is the check's doing and not the app's. The log goes
+    once a connection has said its last word and has ended: not while it
+    runs, not while it is still ending, and never the next one's."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    session = check.Session({check.OWN: str(tmp_path / "own")})
+    app = check.Installed(tmp_path / "Applications" / "AutoGPT.app", tmp_path, session, tmp_path)
+    logs = tmp_path / check.LOGS
+    logs.mkdir(parents=True)
+    state = tmp_path / "own" / "state" / "0123456789abcdef"
+    state.mkdir(parents=True)
+    ended = subprocess.Popen([sys.executable, "-c", "pass"])
+    ended.wait(30)
+
+    def says(phase: str, pid: int, at: float) -> None:
+        word = {"phase": phase, "pid": pid, "written_at": at}
+        (state / "status.json").write_text(json.dumps(word), encoding="utf-8")
+
+    def kept() -> list[str]:
+        return sorted(log.name for log in logs.iterdir())
+
+    def gone() -> bool:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and "audit.log" in kept():
+            time.sleep(0.02)
+        return kept() == ["tray.log"]
+
+    with check.a_new_audit_log_for_each_connection(app):
+        for name in ("audit.log", "audit.log.1", "tray.log"):
+            (logs / name).write_text("kept", encoding="utf-8")
+        says("running", os.getpid(), 1.0)
+        time.sleep(0.4)
+        assert kept() == ["audit.log", "audit.log.1", "tray.log"]
+        # Its last word is written, and it has not ended yet.
+        says("stopped", os.getpid(), 2.0)
+        time.sleep(0.4)
+        assert kept() == ["audit.log", "audit.log.1", "tray.log"]
+        says("stopped", ended.pid, 3.0)
+        assert gone()
+        # The next connection's log, while that last word still stands.
+        (logs / "audit.log").write_text("the next one's", encoding="utf-8")
+        time.sleep(0.4)
+        assert kept() == ["audit.log", "tray.log"]
+        says("stopped", ended.pid, 4.0)
+        assert gone()
