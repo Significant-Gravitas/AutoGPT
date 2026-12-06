@@ -373,7 +373,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    # Each Python leg splits the eight fixture groups into 33 whole-file
+    # Each Python leg splits the eight fixture groups into 47 whole-file
     # partitions on standard runners. The cap is a hang guard, not a
     # performance budget: on merge_group a cancelled job reads as a failed
     # check and ejects the PR from the queue, so keep it well above p99.
@@ -388,16 +388,100 @@ jobs:
             partition: 4
         include:
           - python-version: "3.12"
+            test-shard: copilot
+            partition: 5
+          - python-version: "3.12"
+            test-shard: copilot
+            partition: 6
+          - python-version: "3.12"
+            test-shard: copilot
+            partition: 7
+          - python-version: "3.12"
+            test-shard: copilot
+            partition: 8
+          - python-version: "3.12"
+            test-shard: memory-experts
+            partition: 5
+          - python-version: "3.12"
+            test-shard: memory-experts
+            partition: 6
+          - python-version: "3.12"
             test-shard: util-executor
             partition: 5
           - python-version: "3.12"
             test-shard: util-executor
+            partition: 6
+          - python-version: "3.12"
+            test-shard: util-executor
+            partition: 7
+          - python-version: "3.12"
+            test-shard: util-executor
+            partition: 8
+          - python-version: "3.12"
+            test-shard: api
+            partition: 5
+          - python-version: "3.12"
+            test-shard: api
+            partition: 6
+          - python-version: "3.12"
+            test-shard: api
+            partition: 7
+          - python-version: "3.12"
+            test-shard: api
+            partition: 8
+          - python-version: "3.12"
+            test-shard: remainder
+            partition: 5
+          - python-version: "3.12"
+            test-shard: remainder
+            partition: 6
+          - python-version: "3.13"
+            test-shard: copilot
+            partition: 5
+          - python-version: "3.13"
+            test-shard: copilot
+            partition: 6
+          - python-version: "3.13"
+            test-shard: copilot
+            partition: 7
+          - python-version: "3.13"
+            test-shard: copilot
+            partition: 8
+          - python-version: "3.13"
+            test-shard: memory-experts
+            partition: 5
+          - python-version: "3.13"
+            test-shard: memory-experts
             partition: 6
           - python-version: "3.13"
             test-shard: util-executor
             partition: 5
           - python-version: "3.13"
             test-shard: util-executor
+            partition: 6
+          - python-version: "3.13"
+            test-shard: util-executor
+            partition: 7
+          - python-version: "3.13"
+            test-shard: util-executor
+            partition: 8
+          - python-version: "3.13"
+            test-shard: api
+            partition: 5
+          - python-version: "3.13"
+            test-shard: api
+            partition: 6
+          - python-version: "3.13"
+            test-shard: api
+            partition: 7
+          - python-version: "3.13"
+            test-shard: api
+            partition: 8
+          - python-version: "3.13"
+            test-shard: remainder
+            partition: 5
+          - python-version: "3.13"
+            test-shard: remainder
             partition: 6
         test-shard:
           - data
