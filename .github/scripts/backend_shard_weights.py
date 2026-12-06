@@ -1,4 +1,5 @@
 import fnmatch
+import hashlib
 import json
 import math
 import os
@@ -35,6 +36,33 @@ def partition_files(
         assignments[path] = owner
         loads[owner] += max(weights.get(path, DEFAULT_FILE_SECONDS), 0.001)
     return assignments
+
+
+def partition_file_segments(
+    files: list[str], weights: dict[str, float], count: int, splits: dict[str, int]
+) -> dict[str, tuple[int, ...]]:
+    units = {
+        path: tuple(f"{path}::{i}" for i in range(min(splits.get(path, 1), count)))
+        for path in files
+    }
+    if any(not parts for parts in units.values()):
+        raise ValueError("A file needs at least one segment")
+    costs = {
+        unit: weights.get(path, DEFAULT_FILE_SECONDS) / len(parts)
+        for path, parts in units.items()
+        for unit in parts
+    }
+    owners = partition_files(list(costs), costs, count)
+    return {
+        path: tuple(owners[unit] for unit in parts) for path, parts in units.items()
+    }
+
+
+def segment_owner(nodeid: str, parts: tuple[int, ...]) -> int:
+    # Parameters can contain random IDs. Keep every case of a function together.
+    function = nodeid.split("[", 1)[0]
+    digest = hashlib.sha256(function.encode()).digest()
+    return parts[int.from_bytes(digest[:8], "big") % len(parts)]
 
 
 def assign_files(

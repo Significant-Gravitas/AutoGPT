@@ -30,6 +30,7 @@ PARTITIONS["api"] = 8
 PARTITIONS["util-executor"] = 8
 PARTITIONS["memory-experts"] = 6
 PARTITIONS["remainder"] = 6
+CASE_SPLIT_FILES = {"backend/api/features/experts/experts_db_test.py": 2}
 
 
 def report_shards(partitioned: bool = False) -> list[str]:

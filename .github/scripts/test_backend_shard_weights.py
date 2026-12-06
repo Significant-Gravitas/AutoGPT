@@ -10,10 +10,12 @@ from xml.etree import ElementTree
 from backend_shard_weights import (
     assign_files,
     load_weights,
+    partition_file_segments,
     partition_files,
     path_shard,
+    segment_owner,
 )
-from backend_test_shard import PARTITIONS, SHARDS, STATIC, shard_args
+from backend_test_shard import CASE_SPLIT_FILES, PARTITIONS, SHARDS, STATIC, shard_args
 from update_backend_test_durations import weights_from_reports
 
 
@@ -31,6 +33,62 @@ class WeightedShardTests(unittest.TestCase):
             path_shard("backend/copilot/sdk_sibling/new_test.py"), "copilot"
         )
         self.assertEqual(path_shard("backend/new_area/new_test.py"), "remainder")
+
+    def test_segments_preserve_unsplit_ownership_and_ignore_dynamic_parameter_ids(self):
+        files = ["a_test.py", "b_test.py", "c_test.py"]
+        weights = {"a_test.py": 100, "b_test.py": 10}
+        original = partition_files(files, weights, 3)
+        unsplit = partition_file_segments(files, weights, 3, {})
+        self.assertEqual(unsplit, {path: (part,) for path, part in original.items()})
+        split = partition_file_segments(files, weights, 3, {"a_test.py": 2})
+        self.assertEqual(len(set(split["a_test.py"])), 2)
+        self.assertEqual(
+            split,
+            partition_file_segments(
+                list(reversed(files)), weights, 3, {"a_test.py": 2}
+            ),
+        )
+        self.assertEqual(
+            segment_owner("a_test.py::test_x[random1]", split["a_test.py"]),
+            segment_owner("a_test.py::test_x[random2]", split["a_test.py"]),
+        )
+
+    def test_refresh_sums_file_segments_before_comparing_python_versions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for version, seconds in (("3.12", 3), ("3.13", 5)):
+                for shard, count in PARTITIONS.items():
+                    for part in range(1, count + 1):
+                        path = Path(directory) / f"{version}-{shard}-{part}.json"
+                        files = (
+                            {
+                                "split_test.py": {
+                                    "cases": 1,
+                                    "collection_seconds": 1,
+                                    "test_seconds": seconds,
+                                }
+                            }
+                            if shard == "memory-experts" and part <= 2
+                            else {}
+                        )
+                        path.write_text(
+                            json.dumps(
+                                {
+                                    "source_sha": "fixed",
+                                    "layout": "paths",
+                                    "exit_code": 0,
+                                    "python": version,
+                                    "shard": shard,
+                                    "partition": part,
+                                    "files": files,
+                                }
+                            ),
+                            encoding="utf-8",
+                        )
+                        paths.append(path)
+            self.assertEqual(
+                weights_from_reports(paths)["seconds"], {"split_test.py": 10}
+            )
 
     def test_partitioned_pytest_executes_new_and_nested_cases_exactly_once(self):
         scripts = Path(__file__).resolve().parent
@@ -82,6 +140,7 @@ class WeightedShardTests(unittest.TestCase):
                     for part in range(PARTITIONS["remainder"])
                 }
             )
+            files.update({path: path_shard(path) for path in CASE_SPLIT_FILES})
             files["backend/util/architecture_static_test.py"] = STATIC
             for index, name in enumerate(files):
                 target = backend / name
@@ -95,6 +154,18 @@ class WeightedShardTests(unittest.TestCase):
             weights.write_text(
                 json.dumps({"version": 1, "seconds": {next(iter(files)): 10}})
             )
+            split_cases = []
+            for name in CASE_SPLIT_FILES:
+                target = backend / name
+                with target.open("a", encoding="utf-8") as out:
+                    for index in range(16):
+                        function = f"test_split_{index}"
+                        out.write(
+                            f'\n@pytest.mark.parametrize("value", [1, 2])\n'
+                            f"def {function}(value): assert value in (1, 2)\n"
+                        )
+                        split_cases.extend(f"{function}[{value}]" for value in (1, 2))
+            split_owners = {name: set() for name in CASE_SPLIT_FILES}
             cases = []
             for shard, count in PARTITIONS.items():
                 for part in range(1, count + 1):
@@ -136,6 +207,8 @@ class WeightedShardTests(unittest.TestCase):
                     for path, values in metrics["files"].items():
                         if values["cases"]:
                             self.assertEqual(files[path], shard)
+                            if path in split_owners:
+                                split_owners[path].add(part)
             static_report = root / "static.xml"
             static_result = subprocess.run(
                 [
@@ -164,8 +237,11 @@ class WeightedShardTests(unittest.TestCase):
                     f"test_case_{i}[{value}]"
                     for i in range(len(files))
                     for value in (1, 2)
-                ],
+                ]
+                + split_cases,
             )
+            for path, owners in split_owners.items():
+                self.assertEqual(len(owners), CASE_SPLIT_FILES[path])
 
     def test_refresh_counts_collection_and_rejects_incomplete_runs(self):
         with tempfile.TemporaryDirectory() as directory:

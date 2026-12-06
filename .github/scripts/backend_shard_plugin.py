@@ -11,11 +11,12 @@ from backend_shard_weights import (
     discover_files,
     load_weights,
     owner_for,
-    partition_files,
+    partition_file_segments,
     path_shard,
     relative_file,
+    segment_owner,
 )
-from backend_test_shard import PARTITIONS, SHARDS, static_tests
+from backend_test_shard import CASE_SPLIT_FILES, PARTITIONS, SHARDS, static_tests
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -47,7 +48,7 @@ class ShardMetrics:
         self.partition = int(os.environ.get("BACKEND_TEST_PARTITION", "0"))
         if not 0 <= self.partition <= PARTITIONS[shard]:
             raise pytest.UsageError("Invalid backend partition")
-        self.partitions: dict[str, int] = {}
+        self.partitions: dict[str, tuple[int, ...]] = {}
         if layout == "weighted" or self.partition:
             weights = load_weights(
                 Path(
@@ -74,7 +75,9 @@ class ShardMetrics:
                     )
                     == shard
                 ]
-                self.partitions = partition_files(selected, weights, PARTITIONS[shard])
+                self.partitions = partition_file_segments(
+                    selected, weights, PARTITIONS[shard], CASE_SPLIT_FILES
+                )
         self.phases["partition_discovery"] = time.perf_counter() - self.started
 
     @pytest.hookimpl(wrapper=True, trylast=True)
@@ -99,7 +102,7 @@ class ShardMetrics:
         if path in self.source_checks:
             return True
         if self.partition and path in self.partitions:
-            return True if self.partitions[path] != self.partition else None
+            return True if self.partition not in self.partitions[path] else None
         if self.layout == "weighted":
             return True if owner_for(path, self.assignments) != self.shard else None
         return None
@@ -145,7 +148,10 @@ class ShardMetrics:
             for item in items:
                 target = (
                     selected
-                    if self.partitions[relative_file(item.path, self.root)]
+                    if segment_owner(
+                        item.nodeid,
+                        self.partitions[relative_file(item.path, self.root)],
+                    )
                     == self.partition
                     else deselected
                 )
