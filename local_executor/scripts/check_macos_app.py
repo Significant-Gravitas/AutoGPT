@@ -112,13 +112,16 @@ SIGNED_OUT_MENU = [
     "Open logs",
     "Quit AutoGPT",
 ]
-# What the menu says under the state while computer use is on and macOS
-# has not allowed it (local_state.NO_COMPUTER_USE, which a test holds this
-# to). The words are the connection's own, as it says them today.
-NOT_WORKING = (
-    "Computer use is not working: macOS has not allowed it. In System Settings, under "
-    "Privacy & Security, allow Accessibility and Screen Recording, then start AutoGPT again."
-)
+# The connection's own word for computer use that is on and can't work
+# (a key of local_state.NO_COMPUTER_USE, which a test holds this to): the
+# menu then says why, in a sentence under its state. The sentence is the
+# app's to say and is read from the app, never written here.
+PROBLEM = "not_starting"
+# What the app says, in an alert of macOS's own, where a setting keeps it
+# from starting (local_state.WHY, which a test holds this to), and what it
+# then ends with.
+CANT_START = "A setting or a missing part keeps AutoGPT from starting. The logs say which."
+CANT_START_EXIT = 78
 CONNECTED_MENU = [
     "Computer use",
     "Commands",
@@ -789,6 +792,8 @@ def check_first_start(app: App, pictures: Pictures) -> None:
         expect(
             images == ["AutoGPT"], f"the logo is read as AutoGPT, and no other picture ({images})"
         )
+        unknown = [line for line in read if line and line[0] == "AXUnknown"]
+        expect(not unknown, f"nothing in the window is read as a thing of no kind ({unknown})")
         expect(
             bool(read) and read[0][:2] == ["window", "AutoGPT"],
             f"the window's title is AutoGPT ({read[:1]})",
@@ -916,6 +921,61 @@ def check_a_later_start(app: App) -> None:
         app.end()
 
 
+def check_what_the_app_says(app: App, pictures: Pictures) -> None:
+    """What the app says in an alert of macOS's own, which is how it says
+    and asks everything but its first window: here, of a config file that
+    is not there. It says so, waits for its button, and ends."""
+    missing = app.scratch / "no-such-config.toml"
+    started = subprocess.Popen(
+        [str(app.program), "--config", str(missing)],
+        env=app.env,
+        cwd=app.work,
+        stdin=subprocess.DEVNULL,
+    )
+    app.running = started
+    try:
+        expect(
+            until(lambda: bool(app.window()), 60),
+            "with a config file that is not there, the app says so in an alert",
+        )
+        time.sleep(2)
+        read = app.window()
+        for line in read:
+            print("note  alert: " + " | ".join(line), flush=True)
+        texts = [line[2] for line in read if len(line) >= 3 and line[0] == "AXStaticText"]
+        buttons = [line[1] for line in read if len(line) >= 2 and line[0] == "AXButton"]
+        expect(
+            [text for text in texts if text in ("AutoGPT", CANT_START)] == ["AutoGPT", CANT_START]
+            and "OK" in buttons,
+            f"VoiceOver reads the alert: the app's name, what keeps it from starting, and OK "
+            f"({texts}, {buttons})",
+        )
+        region = None
+        if read and len(read[0]) >= 3 and read[0][0] == "window":
+            try:
+                left, top, width, height = (int(float(part)) for part in read[0][2].split(","))
+                region = (left - 40, top - 40, width + 80, height + 80)
+            except ValueError:
+                region = None
+        pictures.take(
+            "9-what-the-app-says",
+            "how the app says something: here, that a setting keeps it from starting",
+            region,
+        )
+        pressed = app.press("OK")
+        try:
+            ended: int | None = started.wait(60)
+        except subprocess.TimeoutExpired:
+            ended = None
+        expect(
+            pressed.returncode == 0 and ended == CANT_START_EXIT,
+            f"OK closes it, and the app ends with {CANT_START_EXIT} "
+            f"({pressed.stderr.strip()!r}, it: {ended})",
+        )
+    finally:
+        app.end()
+
+
 class Connection:
     """What the stand-in's connection says of itself, written again every
     few seconds as a daemon writes it: a state that is not written again
@@ -1029,7 +1089,7 @@ def check_with_a_connection(app: App, pictures: Pictures) -> None:
                     f"VoiceOver reads the menu of a Mac that is connected ({names})",
                 )
 
-            says_it.say(computer_use_problem="accessibility+screen_recording")
+            says_it.say(computer_use_problem=PROBLEM)
             problem = until(
                 lambda: any("Computer use is not working" in row for row in stood.menu_said()), 30
             )
@@ -1040,17 +1100,18 @@ def check_with_a_connection(app: App, pictures: Pictures) -> None:
                 read = stood.read_menu("menu, computer use not working")
                 pictures.take(
                     "6-menu-computer-use-not-working",
-                    "the menu when computer use is on and macOS has not allowed it "
+                    "the menu when computer use is on and can't work "
                     "(a stand-in for the connection)",
                     around(found, wide=520, high=420),
                 )
                 stood.close_menu(opened)
                 names = [" ".join(line[0].split()) for line in read if line and line[0]]
+                said = stood.menu_said()
                 expect(
-                    names[1:] == [NOT_WORKING, *CONNECTED_MENU],
+                    names == said and len(said) == len(CONNECTED_MENU) + 2,
                     f"the menu that opens is made from what the app has to say by then, and "
-                    f"that sentence is one row for VoiceOver, whole, however many lines it is "
-                    f"drawn in ({names})",
+                    f"its sentence about computer use is one row for VoiceOver, whole, however "
+                    f"many lines it is drawn in ({names})",
                 )
 
             says_it.say(busy=True)
@@ -1148,6 +1209,7 @@ def main() -> None:
             check_first_start(opened, pictures)
             check_a_later_start(opened)
             check_with_a_connection(opened, pictures)
+            check_what_the_app_says(opened, pictures)
         finally:
             opened.end()
             if len(failures) > before:

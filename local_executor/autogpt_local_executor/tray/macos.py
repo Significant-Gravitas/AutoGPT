@@ -727,14 +727,19 @@ class MacShell:
     @staticmethod
     def _said_as(view: Any, said: str | None) -> None:
         """What VoiceOver says of a picture or a mark: `said`, or nothing
-        at all, where it is passed by. Told to the view and to the cell
-        that draws it: of a control, the cell is what VoiceOver reads."""
-        for part in (view, view.cell()):
-            if part is None:
-                continue
-            part.setAccessibilityElement_(said is not None)
+        at all, where it is passed by.
+
+        Of a control, the cell that draws it is what VoiceOver reads, so
+        the name is the cell's. Given to the view as well, the picture
+        was there twice, the second time as a thing of no kind. A picture
+        that is passed by is taken from both."""
+        cell = view.cell()
+        if said is None:
+            view.setAccessibilityElement_(False)
+        if cell is not None:
+            cell.setAccessibilityElement_(said is not None)
             if said is not None:
-                part.setAccessibilityLabel_(said)
+                cell.setAccessibilityLabel_(said)
 
     @staticmethod
     def _sized(view: Any, width: float, height: float | None) -> None:

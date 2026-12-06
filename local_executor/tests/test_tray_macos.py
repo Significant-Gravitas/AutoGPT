@@ -108,9 +108,10 @@ CONNECTED = _facts(_state(local_state.CONNECTED))
 SIGNED_OUT = _facts(
     _state(STOPPED, why="signed_out", signed_in=None), keeping=False, signed_in=False
 )
-NOT_WORKING = _facts(
-    _state(local_state.CONNECTED, computer_use_problem="accessibility+screen_recording")
-)
+# Why computer use can't work, by the daemon's word for it: the one whose
+# sentence is the longest there is to draw.
+PROBLEM = max(local_state.NO_COMPUTER_USE, key=lambda key: len(local_state.NO_COMPUTER_USE[key]))
+NOT_WORKING = _facts(_state(local_state.CONNECTED, computer_use_problem=PROBLEM))
 UPDATE_WAITS = _facts(_state(local_state.CONNECTED), update="0.12.4")
 
 
@@ -435,7 +436,7 @@ def test_a_sentence_in_the_menu_is_broken_into_lines_and_stays_one_row() -> None
     why computer use is not working would make one that crosses the
     screen. It is one row still: VoiceOver reads it whole."""
     shown = view(NOT_WORKING, Manner.MAC)
-    sentence = local_state.NO_COMPUTER_USE["accessibility+screen_recording"]
+    sentence = local_state.NO_COMPUTER_USE[PROBLEM]
 
     rows = [row for row in macos.menu_rows(shown) if "not working" in row.title]
 
@@ -868,6 +869,8 @@ def test_a_program_is_in_a_mac_app_only_in_its_contents_macos(
         str(Path(os.sep, "opt", "autogpt-shim", "autogpt-shim")),
         str(Path(os.sep, "opt", "MacOS", "autogpt-shim")),
         str(Path(app_folder, "Contents", "Frameworks", "cua_driver", "bin", "cua-driver")),
+        str(Path(app_folder, "Contents", "Frameworks", "a-program")),
+        str(Path(app_folder, "Resources", "MacOS", "a-program")),
         str(Path(os.sep, "Applications", "AutoGPT", "Contents", "MacOS", "AutoGPT")),
     ):
         assert packaged.mac_app_of(elsewhere) is None
@@ -1175,8 +1178,17 @@ def test_the_check_expects_the_menus_the_app_shows(scripts: dict[str, ModuleType
     assert check.SIGNED_OUT_MENU == [entry.label for entry in signed_out.menu if entry.label]
     assert signed_out.tooltip == "AutoGPT\nNot signed in."
     assert check.CONNECTED_MENU == [entry.label for entry in connected.menu if entry.label][1:]
-    assert check.NOT_WORKING == not_working.menu[1].label
-    assert check.NOT_WORKING == local_state.NO_COMPUTER_USE["accessibility+screen_recording"]
+    # The check gives the connection a word for computer use that can't
+    # work, and reads the sentence for it from the app.
+    assert check.PROBLEM in local_state.NO_COMPUTER_USE
+    assert not_working.menu[1].label == local_state.NO_COMPUTER_USE[PROBLEM]
+    # What the app says, in an alert, of a config file it can't load.
+    assert check.CANT_START == local_state.WHY["setting"]
+    source = Path(app.__file__).read_text(encoding="utf-8")
+    assert (
+        source.count('shell.tell(model.NAME, local_state.WHY["setting"])\n        return 78') == 2
+    )
+    assert (check.CANT_START_EXIT, model.NAME) == (78, "AutoGPT")
     assert Path(check.LOGIN_AGENT) == macos.login_agent_file(Path("home")).relative_to("home")
     assert check.MAC_BUNDLE_ID == macos.BUNDLE_ID
 
@@ -1205,8 +1217,11 @@ def test_what_the_checks_stand_in_says_is_what_a_connection_says(
     assert shown.icon is Icon.CONNECTED and shown.tooltip.startswith("AutoGPT\nConnected since ")
 
     assert view(_facts(read(busy=True)), Manner.MAC).icon is Icon.IN_USE
-    problem = read(computer_use_problem="accessibility+screen_recording")
-    assert view(_facts(problem), Manner.MAC).menu[1].label == check.NOT_WORKING
+    problem = read(computer_use_problem=check.PROBLEM)
+    said = view(_facts(problem), Manner.MAC).menu[1]
+    assert said.label == local_state.NO_COMPUTER_USE[check.PROBLEM] and said.action is None
+    # A sentence long enough to be drawn in lines.
+    assert len(said.label) > macos.TEXT_CHARACTERS
 
 
 @not_on_windows
@@ -1452,16 +1467,18 @@ def test_a_sentence_in_the_menu_is_drawn_in_lines_and_read_whole() -> None:
         item = shell._menu.itemArray()[1]
 
         said = str(item.title())
-        assert (
-            " ".join(said.split()) == local_state.NO_COMPUTER_USE["accessibility+screen_recording"]
-        )
+        assert " ".join(said.split()) == local_state.NO_COMPUTER_USE[PROBLEM]
         assert "\n" in str(item.attributedTitle().string()) and not item.isEnabled()
     finally:
         out()
 
 
 def _all_views(view_: Any) -> list[Any]:
+    """A view and every view in it, but for what a button is made of: its
+    title is drawn by a label of AppKit's own, which is the button's."""
     found = [view_]
+    if isinstance(view_, macos._appkit().NSButton):
+        return found
     for child in view_.subviews():
         found += _all_views(child)
     return found
@@ -1500,6 +1517,8 @@ def test_the_first_window_holds_its_sentences_and_buttons_in_order() -> None:
             if found.cell().isAccessibilityElement()
         ]
         assert named == ["AutoGPT"], "the logo is named, and VoiceOver passes the list's pictures"
+        # Once: a picture's view says nothing of its own beside its cell.
+        assert not [found for found in images if found.isAccessibilityElement()]
         # The logo, and macOS's own picture before each line of the list.
         assert asked.window is not None and len(images) == 1 + len(asked.window.does)
         # As wide as it is made, and as tall as what it holds.
