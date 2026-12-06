@@ -88,7 +88,7 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 10
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
 
     steps:
       - name: Checkout repository
@@ -105,7 +105,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/pypoetry
-          key: poetry-${{ runner.os }}-py3.12-${{ hashFiles('autogpt_platform/backend/poetry.lock') }}
+          key: poetry-${{ runner.os }}-${{ runner.arch }}-py3.12-${{ hashFiles('autogpt_platform/backend/poetry.lock') }}
 
       - name: Install Poetry
         run: |
@@ -198,7 +198,7 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 10
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     defaults:
       run:
         shell: bash
@@ -219,7 +219,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/pypoetry
-          key: poetry-${{ runner.os }}-py3.12-libs-${{ hashFiles('autogpt_platform/autogpt_libs/poetry.lock') }}
+          key: poetry-${{ runner.os }}-${{ runner.arch }}-py3.12-libs-${{ hashFiles('autogpt_platform/autogpt_libs/poetry.lock') }}
 
       - name: Install Poetry
         run: |
@@ -260,7 +260,7 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13"]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
 
     steps:
       - name: Checkout repository
@@ -277,7 +277,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ~/.cache/pypoetry
-          key: poetry-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('autogpt_platform/backend/poetry.lock') }}
+          key: poetry-${{ runner.os }}-${{ runner.arch }}-py${{ matrix.python-version }}-${{ hashFiles('autogpt_platform/backend/poetry.lock') }}
 
       - name: Install Poetry
         run: |
@@ -312,7 +312,7 @@ jobs:
     permissions:
       contents: read
     timeout-minutes: 15
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
 
     steps:
       - name: Checkout repository
@@ -492,81 +492,7 @@ jobs:
           - util-executor
           - api
           - remainder
-    runs-on: ubuntu-latest
-
-    services:
-      # Redis is provisioned as a real 3-shard cluster below via docker
-      # run (see the "Start Redis Cluster" step). GHA services can't
-      # override the image CMD or stand up multi-container clusters, so
-      # that setup is inlined — it mirrors the topology of the local dev
-      # compose stack (autogpt_platform/docker-compose.platform.yml) and
-      # prod helm chart.
-      rabbitmq:
-        image: rabbitmq:4.1.4
-        ports:
-          - 5672:5672
-        env:
-          RABBITMQ_DEFAULT_USER: ${{ env.RABBITMQ_DEFAULT_USER }}
-          RABBITMQ_DEFAULT_PASS: ${{ env.RABBITMQ_DEFAULT_PASS }}
-        # The cookie check leaves the Erlang cookie to the broker; see the
-        # rabbitmq healthcheck in autogpt_platform/docker-compose.platform.yml.
-        options: >-
-          --health-cmd "test -f /var/lib/rabbitmq/.erlang.cookie && rabbitmq-diagnostics -q check_running"
-          --health-interval 30s
-          --health-timeout 10s
-          --health-retries 5
-          --health-start-period 60s
-      clamav:
-        image: clamav/clamav-debian:1.5.4
-        ports:
-          - 3310:3310
-        env:
-          CLAMAV_NO_FRESHCLAMD: false
-          CLAMD_CONF_StreamMaxLength: 256M
-          CLAMD_CONF_MaxFileSize: 256M
-          CLAMD_CONF_MaxScanSize: 1024M
-          CLAMD_CONF_PCREMaxFileSize: 256M
-          CLAMD_CONF_AlertExceedsMax: "yes"
-          CLAMD_CONF_MaxScanTime: 300000
-          CLAMD_CONF_MaxThreads: 4
-          CLAMD_CONF_ReadTimeout: 300
-        options: >-
-          --health-cmd "clamdscan --version || exit 1"
-          --health-interval 30s
-          --health-timeout 10s
-          --health-retries 5
-          --health-start-period 180s
-      # FalkorDB backs the Graphiti knowledge graph the copilot uses for
-      # long-term memory. Mirrors the local compose mapping
-      # (autogpt_platform/docker-compose.platform.yml: ``6380:6379``) so
-      # the default Graphiti port is available on the runner. The
-      # password is derived from the run, like the broker login below, and
-      # the job's ``GRAPHITI_FALKORDB_PASSWORD`` gives the tests the same one.
-      # ``REDIS_ARGS=--requirepass <pw>`` is the FalkorDB
-      # image's documented way to set the bearer; mirrors the entrypoint
-      # the compose stack writes. Integration tests in
-      # ``backend/copilot/graphiti/*_integration_test.py`` skip cleanly
-      # via the ``falkordb_available`` fixture when the port isn't open
-      # (e.g. on a contributor's laptop) — this service makes the port
-      # available in CI so the integration suite actually runs.
-      # ``redis-cli`` ships inside the FalkorDB image; the healthcheck
-      # passes ``-a`` so AUTH succeeds rather than the daemon rejecting
-      # an unauthenticated PING.
-      # Pinned to the release the cloud runs (``serviceVersion`` in the infra
-      # repo's FalkorDB chart): older releases refuse Cypher newer ones run.
-      # Bump every FalkorDB pin together with that chart (OPEN-3746, #16224).
-      falkordb:
-        image: falkordb/falkordb:v4.12.5
-        ports:
-          - 6380:6379
-        env:
-          REDIS_ARGS: "--requirepass ci-${{ github.run_id }}-${{ github.run_attempt }}"
-        options: >-
-          --health-cmd "redis-cli -a ci-${{ github.run_id }}-${{ github.run_attempt }} ping || exit 1"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 10
-          --health-start-period 10s
+    runs-on: ubuntu-24.04-arm
 
     steps:
       - name: Warn before the time limit
@@ -653,9 +579,70 @@ jobs:
         working-directory: autogpt_platform
         background: true
         env:
-          CLAMAV_CONTAINER: ${{ job.services.clamav.id }}
-          RABBITMQ_CONTAINER: ${{ job.services.rabbitmq.id }}
+          CLAMAV_CONTAINER: clamav-ci
+          RABBITMQ_CONTAINER: rabbitmq-ci
         run: |
+          start_rabbitmq() {
+            bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" rabbitmq:4.1.4
+            docker run --pull=never -d \
+              --name rabbitmq-ci \
+              -p 5672:5672 \
+              -e 'RABBITMQ_DEFAULT_USER=${{ env.RABBITMQ_DEFAULT_USER }}' \
+              -e 'RABBITMQ_DEFAULT_PASS=${{ env.RABBITMQ_DEFAULT_PASS }}' \
+              --health-cmd 'test -f /var/lib/rabbitmq/.erlang.cookie && rabbitmq-diagnostics -q check_running' \
+              --health-interval 30s \
+              --health-timeout 10s \
+              --health-retries 5 \
+              --health-start-period 60s \
+              rabbitmq:4.1.4
+          }
+          start_rabbitmq &
+          rabbitmq_pid=$!
+
+          start_clamav() {
+            bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" clamav/clamav-debian:1.5.4
+            docker run --pull=never -d \
+              --name clamav-ci \
+              -p 3310:3310 \
+              -e CLAMAV_NO_FRESHCLAMD=false \
+              -e CLAMD_CONF_StreamMaxLength=256M \
+              -e CLAMD_CONF_MaxFileSize=256M \
+              -e CLAMD_CONF_MaxScanSize=1024M \
+              -e CLAMD_CONF_PCREMaxFileSize=256M \
+              -e CLAMD_CONF_AlertExceedsMax=yes \
+              -e CLAMD_CONF_MaxScanTime=300000 \
+              -e CLAMD_CONF_MaxThreads=4 \
+              -e CLAMD_CONF_ReadTimeout=300 \
+              --health-cmd 'clamdscan --version || exit 1' \
+              --health-interval 30s \
+              --health-timeout 10s \
+              --health-retries 5 \
+              --health-start-period 180s \
+              clamav/clamav-debian:1.5.4
+          }
+          start_clamav &
+          clamav_pid=$!
+
+          start_falkordb() {
+            bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" falkordb/falkordb:v4.12.5
+            docker run --pull=never -d \
+              --name falkordb-ci \
+              -p 6380:6379 \
+              -e 'REDIS_ARGS=--requirepass ci-${{ github.run_id }}-${{ github.run_attempt }}' \
+              --health-cmd 'redis-cli -a ci-${{ github.run_id }}-${{ github.run_attempt }} ping || exit 1' \
+              --health-interval 10s \
+              --health-timeout 5s \
+              --health-retries 10 \
+              --health-start-period 10s \
+              falkordb/falkordb:v4.12.5
+          }
+          start_falkordb &
+          falkordb_pid=$!
+
+          redis_image=redis:7
+          bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" "$redis_image" &
+          redis_pull_pid=$!
+
           postgres_image=pgvector/pgvector:pg15
           bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" "$postgres_image"
           docker run --pull=never -d --name postgres-test \
@@ -687,6 +674,24 @@ jobs:
               -v ON_ERROR_STOP=1 -d "$DATABASE_NAME" \
               -f /docker-entrypoint-initdb.d/00-init.sql
           fi
+
+          for service in rabbitmq clamav falkordb; do
+            pid_name="${service}_pid"
+            wait "${!pid_name}"
+            ready=false
+            for _ in $(seq 1 180); do
+              state=$(docker inspect --format '{{.State.Status}}:{{.State.Health.Status}}' "${service}-ci")
+              case "$state" in
+                running:healthy) ready=true; break ;;
+                running:starting) sleep 2 ;;
+                *) echo "${service} failed health validation: ${state}" >&2; exit 1 ;;
+              esac
+            done
+            if [[ "$ready" != "true" ]]; then
+              echo "${service} did not become healthy" >&2
+              exit 1
+            fi
+          done
 
           if [[ -z "$RABBITMQ_CONTAINER" ]]; then
             echo "RabbitMQ service container was not found" >&2
@@ -764,8 +769,7 @@ jobs:
             return 1
           }
 
-          redis_image=redis:7
-          bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" "$redis_image"
+          wait "$redis_pull_pid"
           start_redis_cluster "$TEST_SHARD" "$REDIS_PORT"
 
           if [[ -z "$CLAMAV_CONTAINER" ]]; then
@@ -790,7 +794,6 @@ jobs:
             docker logs "$CLAMAV_CONTAINER" >&2
             exit 1
           fi
-
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -970,7 +973,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     defaults:
       run:
