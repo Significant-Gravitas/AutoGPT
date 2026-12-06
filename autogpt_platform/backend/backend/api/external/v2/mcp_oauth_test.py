@@ -204,8 +204,12 @@ async def _sign_in(
     )
     # Put back, not removed: the session's server fixture sets its own.
     monkeypatch.setitem(app.dependency_overrides, get_user_id, lambda: USER_ID)
+    # An address of its own: the first call carries no token, and v2 allows 5
+    # such calls a minute per address, a budget the default address shares
+    # with every other test in the shard.
+    transport = httpx.ASGITransport(app=app, client=(_own_address(), 1234))
     async with mcp_mount.running(), httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), auth=provider
+        transport=transport, auth=provider
     ) as client:
         response = await client.post(
             f"{server_url}/",
@@ -216,6 +220,13 @@ async def _sign_in(
     assert response.status_code == 200, response.text
     assert "autogpt-platform" in response.text
     return consent
+
+
+def _own_address() -> str:
+    """A random address in 2001:db8::/32, the range kept for documentation, so
+    no other test's calls count against the same per-address limits."""
+    token = uuid.uuid4().hex
+    return "2001:db8:" + ":".join(token[i : i + 4] for i in range(0, 24, 4))
 
 
 class _ConsentPage:

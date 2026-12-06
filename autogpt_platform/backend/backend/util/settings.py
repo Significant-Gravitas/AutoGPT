@@ -743,7 +743,9 @@ class Config(UpdateTrackingModel["Config"], BaseSettings):
         description="Hosts whose Client ID Metadata Documents the consent page "
         "marks as verified, as a JSON list. Listing a host vouches for every "
         "subdomain of it too, and its clients get no unreviewed-app warning. Any "
-        "other client is marked as one AutoGPT hasn't reviewed.",
+        "other client is marked as one AutoGPT hasn't reviewed. A new client on "
+        "a listed host counts only against the signed-in user's limit on new "
+        "clients, not the shared one.",
     )
 
     oauth_blocked_client_hosts: List[str] = Field(
@@ -1728,6 +1730,11 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     )
     vapid_claim_email: str = Field(
         default="mailto:push@agpt.co", description="VAPID contact email"
+    )
+    expo_push_access_token: str = Field(
+        default="",
+        description="Access token for Expo's push service; blank sends no "
+        "mobile push",
     )
 
     # OAuth server credentials for integrations
