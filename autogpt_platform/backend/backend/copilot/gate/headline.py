@@ -51,6 +51,34 @@ _ASK: dict[str, tuple[str, tuple[str, ...]]] = {
     "run_capability": ("Run a block", ()),
     "run_agent": ("Run a workflow", ()),
 }
+# Tool -> the ask for several of its held calls at once, naming the things
+# ("create these 3 library folders"). A tool without one keeps its own ask,
+# counted ("give a teammate a workflow, all 3").
+_GROUP_ASK: dict[str, str] = {
+    "bash_exec": "run these {n} commands in the sandbox",
+    "post_to_chat_platform": "post these {n} messages",
+    "edit_chat_platform_message": "edit these {n} posted messages",
+    "create_agent": "create these {n} workflows",
+    "customize_agent": "customize these {n} workflows",
+    "edit_agent": "edit these {n} workflows",
+    "fix_agent_graph": "fix these {n} workflows",
+    "create_folder": "create these {n} library folders",
+    "update_folder": "update these {n} library folders",
+    "move_folder": "move these {n} library folders",
+    "delete_folder": "delete these {n} library folders",
+    "update_preset": "update these {n} presets",
+    "delete_preset": "delete these {n} presets",
+    "schedule_followup": "schedule these {n} follow-ups",
+    "schedule_routine": "schedule these {n} routines",
+    "pause_schedule": "pause these {n} schedules",
+    "resume_schedule": "resume these {n} schedules",
+    "delete_schedule": "delete these {n} schedules",
+    "setup_agent_webhook_trigger": "set up these {n} triggers",
+    "create_feature_request": "file these {n} feature requests",
+    "run_sub_session": "start these {n} subtasks",
+    "delete_skill": "delete these {n} skills",
+    "delete_workspace_file": "delete these {n} workspace files",
+}
 # Tool -> the id whose resolved name is the object when no argument names one.
 _OBJECT_ID: dict[str, str] = {
     "edit_agent": "agent_id",
@@ -116,6 +144,15 @@ def named(ask: str, keys: tuple[str, ...], args: dict[str, Any]) -> Headline:
 
 def gated_tools() -> frozenset[str]:
     return frozenset(_ASK)
+
+
+def group_ask(ask: str, count: int) -> str | None:
+    """The ask for *count* held calls that each ask *ask*, naming the things
+    ("create these 3 library folders"); None when the table has none."""
+    for tool, (single, _) in _ASK.items():
+        if single == ask and tool in _GROUP_ASK:
+            return _GROUP_ASK[tool].format(n=count)
+    return None
 
 
 def _named(ask: str, key: str, value: str) -> Headline:

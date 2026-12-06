@@ -66,7 +66,7 @@ async def test_parked_again_beside_another_card_it_joins_that_card(user_id):
     assert [
         (card.ask, [part.tool_call_id for part in card.approvals])
         for card in feed.cards
-    ] == [("OK to post these 2 updates?", ["call-2", "call-3"])]
+    ] == [("OK to post an update, all 2?", ["call-2", "call-3"])]
     assert feed.summary.needs_you == 1
     tasks = await expert_tasks.list_chat_tasks(chat_id, user_id)
     [view] = await load_views(user_id, tasks)
