@@ -58,7 +58,7 @@ export function ChatPointerCard({ view }: Props) {
       title={view.title}
       expert={expert}
       status={status}
-      currentLine={currentLine(view, status, null)}
+      currentLine={currentLine(view, status, null, "fact")}
       resultLine={
         resultOf(view.result, Boolean(view.plain_result))?.summary || null
       }

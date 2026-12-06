@@ -138,6 +138,33 @@ describe("the pointer card in the chat that handed the work over", () => {
     const line = within(await findPointer()).getByTestId("expert-task-line");
     expect(line.querySelector(".motion-safe\\:animate-pulse")).toBeNull();
   });
+  test.each([
+    ["Your answer", "Waiting on your answer"],
+    ["Your OK on 1 action", "Waiting on your OK on 1 action"],
+    ["You to connect an account", "Waiting on you to connect an account"],
+  ])(
+    "a task waiting on %j says so as a fact, not in the Expert's voice",
+    async (waitingOn, line) => {
+      // The Expert speaks in its own chat; here the card only reports.
+      serveChat({
+        tasks: chatTasks(
+          [],
+          [
+            pointer({
+              status: "NEEDS_YOU",
+              live_status: "NEEDS_YOU",
+              waiting_on: waitingOn,
+            }),
+          ],
+        ),
+      });
+      renderChat(ROWS, { sessionID: OTTO_SESSION });
+      const card = await findPointer();
+      expect(within(card).getByText(line)).toBeDefined();
+      expect(within(card).queryByText(/^I need/)).toBeNull();
+      expect(within(card).getByText("It runs in Max's chat.")).toBeDefined();
+    },
+  );
   test("a task that repeats on a schedule is not offered to anyone else", async () => {
     serveChat({
       tasks: chatTasks(

@@ -127,15 +127,27 @@ export function currentLine(
   view: TaskView,
   status: ExpertTaskStatus,
   live: TodoItem[] | null,
+  voice: "expert" | "fact" = "expert",
 ) {
   if (status === "working" && live) {
     const active = live.find((item) => item.status === "in_progress");
     if (active) return active.activeForm || active.content;
   }
-  if (status === "needs_you") {
-    return view.waiting_on ? needLine(view.waiting_on) : view.standing || null;
+  if (status === "needs_you" && view.waiting_on) {
+    return voice === "expert"
+      ? needLine(view.waiting_on)
+      : waitingLine(view.waiting_on);
   }
   return view.standing || null;
+}
+
+/** What the task waits on, as a fact, for a card the Expert does not speak
+ *  on (the pointer in the chat that handed the task over): "Your answer" is
+ *  "Waiting on your answer", as the server's own standing line says it. */
+export function waitingLine(words: string) {
+  const first = words.split(" ", 1)[0];
+  if (first !== "You" && first !== "Your") return `Waiting on you: ${words}`;
+  return `Waiting on ${words.charAt(0).toLowerCase()}${words.slice(1)}`;
 }
 
 /** What the task waits on, said by the Expert whose face the card shows:
