@@ -495,6 +495,11 @@ model UserOnboarding {
   walletShown                   Boolean   @default(false)
   notified                      String[]  @default([])
   rewardedFor                   String[]  @default([])
+  // Steps whose reward is owed but unpaid, because the address was not proven
+  // when the step was completed. Written when the grant is held and cleared in
+  // the same write that pays it, so what is owed is recorded rather than
+  // inferred from the two lists above (backend/data/onboarding.py).
+  heldRewards                   String[]  @default([])
   usageReason                   String?
   integrations                  String[]  @default([])
   otherIntegrations             String?

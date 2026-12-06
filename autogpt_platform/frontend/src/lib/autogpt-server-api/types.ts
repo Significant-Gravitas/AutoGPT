@@ -938,6 +938,9 @@ export interface UserOnboarding {
   // validates step names against OnboardingStep at the boundary.
   notified: OnboardingStep[];
   rewardedFor: string[];
+  // Steps whose credit is owed until the address is verified. Backend-written:
+  // PATCH /onboarding does not accept it.
+  heldRewards: string[];
   usageReason: string | null;
   integrations: string[];
   otherIntegrations: string | null;

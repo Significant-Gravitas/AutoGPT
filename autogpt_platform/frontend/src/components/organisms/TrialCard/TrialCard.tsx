@@ -3,6 +3,7 @@
 import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 import { Text } from "@/components/atoms/Text/Text";
 import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { VerifyEmailNotice } from "@/components/auth/VerifyEmailNotice/VerifyEmailNotice";
 import { AttentionCard } from "@/components/organisms/AttentionCard/AttentionCard";
 import { cn } from "@/lib/utils";
 import { TrialCanceledDialog } from "./TrialCanceledDialog/TrialCanceledDialog";
@@ -29,6 +30,7 @@ export function TrialCardContent({
     isLoading,
     queryError,
     error,
+    needsVerifiedEmail,
     retry,
     isStarting,
     isBlocked,
@@ -79,7 +81,8 @@ export function TrialCardContent({
           onResume={resumeTrial}
         />
       )}
-      {error ? (
+      {needsVerifiedEmail ? <VerifyEmailNotice /> : null}
+      {error && !needsVerifiedEmail ? (
         <p
           role="alert"
           data-slot="trial-card-content-error"

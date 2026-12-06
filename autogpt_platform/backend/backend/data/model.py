@@ -1243,6 +1243,9 @@ class UserOnboarding(BaseModel):
     walletShown: bool
     notified: list[OnboardingStep]
     rewardedFor: list[OnboardingStep]
+    # Read-only, and absent from `UserOnboardingUpdate` on purpose: a client
+    # that could write it could name a step the sweep then pays for.
+    heldRewards: list[OnboardingStep]
     usageReason: Optional[str]
     integrations: list[str]
     otherIntegrations: Optional[str]

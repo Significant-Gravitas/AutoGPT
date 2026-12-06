@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from "crypto";
 import { expect, type Page } from "@playwright/test";
+import { proveJourneyEmail } from "./proven-email";
 import { grantSubscriptionTier } from "./subscription-tier";
 
 export interface JourneyUser {
@@ -100,6 +101,8 @@ async function readyForTheApp(
 ) {
   // Before anything reads the tier: the backend caches it for minutes.
   if (user.id && grantTier) await grantSubscriptionTier(user.id);
+  // Before the account setup, which drops the backend's cached answer.
+  if (user.id) await proveJourneyEmail(user.id);
   await finishAccountSetup(page);
   await completeOnboarding(page);
   return user;
@@ -116,6 +119,7 @@ export async function signUpBeforeAccountSetup(
 ): Promise<JourneyUser> {
   const user = await signUp(page, newJourneyUser());
   if (user.id) await grantSubscriptionTier(user.id);
+  if (user.id) await proveJourneyEmail(user.id);
   await completeOnboarding(page);
   return user;
 }

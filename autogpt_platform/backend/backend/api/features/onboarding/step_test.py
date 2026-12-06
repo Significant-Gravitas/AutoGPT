@@ -208,6 +208,7 @@ def test_user_onboarding_response_model_accepts_deprecated_stored_values():
             "walletShown": False,
             "notified": ["BUILDER_SAVE_AGENT"],
             "rewardedFor": ["MARKETPLACE_VISIT"],
+            "heldRewards": [],
             "usageReason": None,
             "integrations": [],
             "otherIntegrations": None,

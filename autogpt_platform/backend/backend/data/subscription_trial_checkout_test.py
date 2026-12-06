@@ -24,6 +24,7 @@ def checkout_guard():
     with (
         patch.object(checkout, "subscription_checkout_lock", return_value=AsyncMock()),
         patch.object(checkout, "refuse_closed_account", AsyncMock()) as refuse,
+        patch.object(checkout, "require_verified_email", AsyncMock()),
     ):
         yield refuse
 

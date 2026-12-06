@@ -12,6 +12,8 @@ import {
   useToastOnFail,
 } from "@/components/molecules/Toast/use-toast";
 
+import { VerifyEmailNotice } from "@/components/auth/VerifyEmailNotice/VerifyEmailNotice";
+import { isVerifiedEmailRequiredError } from "@/lib/auth/verified-email";
 import { RefundModal } from "./RefundModal";
 import { SubscriptionTierSection } from "./components/SubscriptionTierSection/SubscriptionTierSection";
 import { CreditTransaction } from "@/lib/autogpt-server-api";
@@ -143,6 +145,7 @@ function CreditsPageView({ creditState, identityKey, topupStatus }: ViewProps) {
   const [isRequestingTopUp, setIsRequestingTopUp] = useState(false);
 
   const [isRefundModalOpen, setIsRefundModalOpen] = useState(false);
+  const [needsVerifiedEmail, setNeedsVerifiedEmail] = useState(false);
   const [topUpTransactions, setTopUpTransactions] = useState<
     CreditTransaction[]
   >([]);
@@ -156,6 +159,7 @@ function CreditsPageView({ creditState, identityKey, topupStatus }: ViewProps) {
   const refundCredits = (transaction_key: string, reason: string) =>
     refundTopUp(transaction_key, reason)
       .then((amount) => {
+        setNeedsVerifiedEmail(false);
         if (amount === null) return;
         if (amount > 0) {
           toast({
@@ -170,7 +174,15 @@ function CreditsPageView({ creditState, identityKey, topupStatus }: ViewProps) {
           });
         }
       })
-      .catch(toastOnFail("refund transaction"));
+      .catch((error) => {
+        // Shown by the refund button, where the next attempt starts, because
+        // the modal closes on every outcome.
+        if (isVerifiedEmailRequiredError(error)) {
+          setNeedsVerifiedEmail(true);
+          return;
+        }
+        toastOnFail("refund transaction")(error);
+      });
 
   const submitTopUp = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -495,6 +507,7 @@ function CreditsPageView({ creditState, identityKey, topupStatus }: ViewProps) {
           >
             Request Refund
           </Button>
+          {needsVerifiedEmail ? <VerifyEmailNotice /> : null}
           <RefundModal
             isOpen={isRefundModalOpen}
             onClose={() => setIsRefundModalOpen(false)}

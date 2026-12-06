@@ -19,6 +19,7 @@ from backend.api.features.billing.credits.routes import router
 from backend.api.rest_api import app as rest_app
 from backend.data.credit import UserCredit
 from backend.util.json import SafeJson
+from backend.util.test import drop_verified_identity, seed_verified_identity
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -99,9 +100,13 @@ async def users(server) -> AsyncIterator[tuple[str, str]]:
         await User.prisma().create(
             data={"id": user_id, "email": f"{user_id}@example.com"}
         )
+        # A refund is refused without a proven address, as it is in production.
+        await seed_verified_identity(user_id, f"{user_id}@example.com")
     yield ids[0], ids[1]
     await CreditRefundRequest.prisma().delete_many(where={"userId": {"in": ids}})
     await CreditTransaction.prisma().delete_many(where={"userId": {"in": ids}})
+    for user_id in ids:
+        await drop_verified_identity(user_id)
     await User.prisma().delete_many(where={"id": {"in": ids}})
 
 
