@@ -17,6 +17,8 @@ Stripe Dashboard: Link refuses a connection that asks for access it cannot
 grant, payments included.
 <!-- END MANUAL -->
 
+[Link by Stripe on AutoGPT](https://agpt.co/integrations/stripe-link/)
+
 ## Stripe Link Get Balances
 
 ### What it is
