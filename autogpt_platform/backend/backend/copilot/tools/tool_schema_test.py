@@ -336,8 +336,18 @@ from ._test_data import make_session
 #     dev 40072102bf                              83,394 (92 tools)
 #     + desktop_browser                +1,653     85,047 (93 tools)
 #     + headroom                         +300     85,347
+# Raised for the four Link checkout tools (browser_request_link_payment,
+# browser_complete_link_payment, browser_link_payment_status,
+# browser_reset_after_payment). Their descriptions were cut first, and the
+# payment fields are flat strings rather than nested objects, so what remains
+# is the tools themselves. They only reach a session when an operator turns
+# the private checkout on. Measured on #14927 merged with dev 0751c2873b
+# (2026-12-06), desktop_browser included:
+#     merged tree without them                    85,337 (93 tools)
+#     + four checkout tools          +3,626       88,963 (97 tools)
+#     + headroom                       +300       89,263
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 85_347
+_CHAR_BUDGET = 89_263
 
 
 @pytest.fixture(scope="module")
@@ -589,8 +599,14 @@ def test_total_schema_char_budget() -> None:
 #     dev 40072102bf                              75,370
 #     + desktop_browser                +1,509     76,879
 #     + headroom                         +300     77,179
+# The same four Link checkout tools as ``_CHAR_BUDGET`` above; no group hides
+# them from an Otto chat, so their whole wire share lands here. Measured on
+# #14927 merged with dev 0751c2873b (2026-12-06), desktop_browser included:
+#     merged tree without them                    77,159
+#     + four checkout tools          +3,222       80,381
+#     + headroom                       +300       80,681
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+_SESSION_WIRE_BUDGET = 80_681
 
 
 def test_largest_declared_session_wire_budget() -> None:
