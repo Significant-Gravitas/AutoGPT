@@ -76,6 +76,12 @@ class WeightedShardTests(unittest.TestCase):
                     "backend/another_area/second_check.py": "remainder",
                 }
             )
+            files.update(
+                {
+                    f"backend/new_area/partition_{part}_check.py": "remainder"
+                    for part in range(PARTITIONS["remainder"])
+                }
+            )
             files["backend/util/architecture_static_test.py"] = STATIC
             for index, name in enumerate(files):
                 target = backend / name
