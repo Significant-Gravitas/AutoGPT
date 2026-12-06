@@ -149,6 +149,7 @@ export function ApprovalQueue({
                 bare={isBare(item)}
                 status={queue.statusOf(item.reviewId)}
                 verb={verbOf(item)}
+                stacked={Boolean(forTask)}
                 onOpen={() => queue.setOpenId(item.reviewId)}
                 onApprove={() => queue.answer([item], true)}
                 onReject={() => queue.answer([item], false)}
