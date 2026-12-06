@@ -4160,11 +4160,15 @@ def test_the_real_service_manager_is_reached_only_through_the_runner_tests_stand
         _main(tmp_path, "connect")
 
 
+@pytest.mark.parametrize("platform", ["linux", "windows"])
 def test_the_command_is_typed_by_its_path_where_its_name_does_not_run_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str
 ) -> None:
     """Straight after a first install the terminal that ran the install
-    script has no `autogpt-shim` on its PATH yet."""
+    script has no `autogpt-shim` on its PATH yet. The line is typed as the
+    shell of that kind of computer takes it, whichever computer the test
+    runs on: on Windows the path, which is in quotes, is called."""
+    monkeypatch.setattr(install, "_current_platform_for_install", lambda: platform)
     arguments = argparse.Namespace(
         config=tmp_path / "my config.toml",
         platform_url=BACKEND,
@@ -4184,9 +4188,14 @@ def test_the_command_is_typed_by_its_path_where_its_name_does_not_run_it(
     on_path = connect.typed_with(arguments)("connect")
 
     options = ["--config", str(tmp_path / "my config.toml"), "--platform-url", BACKEND]
-    assert shlex.split(not_on_path) == [home, *options, "connect"]
     assert another_first == not_on_path
-    assert shlex.split(on_path) == ["autogpt-shim", *options, "connect"]
+    if platform == "windows":
+        after = connect.powershell_line(["autogpt-shim", *options, "connect"])
+        assert on_path == after
+        assert not_on_path == f"& '{home}'" + after.removeprefix("autogpt-shim")
+    else:
+        assert shlex.split(not_on_path) == [home, *options, "connect"]
+        assert shlex.split(on_path) == ["autogpt-shim", *options, "connect"]
 
 
 def test_the_requests_of_the_sign_in_are_not_logged_to_the_terminal() -> None:
