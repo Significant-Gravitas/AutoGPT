@@ -8,14 +8,7 @@ import logging
 from collections.abc import Awaitable, Callable, Collection, Iterable
 from typing import Any, cast
 
-from claude_agent_sdk.types import (
-    HookCallback,
-    HookContext,
-    HookEvent,
-    HookInput,
-    HookMatcher,
-    SyncHookJSONOutput,
-)
+from claude_agent_sdk.types import HookEvent, HookMatcher
 
 from backend.copilot.ai_spans import ToolSpanTimer
 from backend.copilot.context import get_execution_context, is_allowed_local_path
@@ -23,8 +16,7 @@ from backend.copilot.pending_messages import drain_and_format_for_injection
 from backend.copilot.tools import deferred_name_message, is_deferred_name_slip
 from backend.copilot.tools.capability_gates import tool_refused_message
 
-from .after_compaction import AFTER_COMPACTION_MAX_PARTS
-from .after_compaction_handout import AfterCompactionHandout
+from .after_compaction_handout import after_compaction_matcher
 from .governor import TurnGovernor
 from .tool_adapter import (
     BLOCKED_TOOLS,
@@ -45,9 +37,6 @@ logger = logging.getLogger(__name__)
 # 0.2.156 / 2.1.276: at a turn boundary and inside a tool loop, and across a
 # ``--resume`` in a new CLI process.
 _SESSION_START_EVENT = cast(HookEvent, "SessionStart")
-# The CLI waits on this hook before it carries on after the summary, so it is
-# bounded; a timeout only costs the re-sent context, never the turn.
-_AFTER_COMPACTION_HOOK_TIMEOUT_S = 30.0
 
 # The SDK CLI uses "Task" in older versions and "Agent" in v2.x+.
 # Shared across all sessions — used by security hooks for sub-agent detection.
@@ -552,72 +541,10 @@ def create_security_hooks(
         }
         if context_after_compaction is not None:
             hooks[_SESSION_START_EVENT] = [
-                _after_compaction_matcher(context_after_compaction, user_id)
+                after_compaction_matcher(context_after_compaction, user_id)
             ]
         return hooks
     except ImportError:
         # Fallback for when SDK isn't available - return empty hooks
         logger.warning("claude-agent-sdk not available, security hooks disabled")
         return {}
-
-
-def _after_compaction_matcher(
-    context_after_compaction: Callable[[], Awaitable[list[str]]],
-    user_id: str | None,
-) -> HookMatcher:
-    """The ``SessionStart`` (``compact``) callbacks that hand the model back
-    what the compaction summary dropped, one callback per part: the CLI caps
-    each callback's context on its own (``after_compaction.py``)."""
-
-    async def rebuild() -> list[str]:
-        try:
-            return await context_after_compaction()
-        except Exception:
-            logger.exception(
-                "[SDK] Could not rebuild the context to re-send after compaction"
-                " (user=%s)",
-                user_id,
-            )
-            return []
-
-    handout = AfterCompactionHandout(rebuild)
-
-    def part_hook(part: int) -> HookCallback:
-        async def hook(
-            input_data: HookInput,
-            tool_use_id: str | None,
-            context: HookContext,
-        ) -> SyncHookJSONOutput:
-            """Hand the model back part of what the compaction dropped.
-
-            The first-turn blocks (skills index, workflows, follow-ups,
-            working dir, user context) live in the session's first user
-            message, which compaction replaces with a summary. The CLI starts
-            these callbacks together and puts their ``additionalContext``
-            right after the summary in the order they answer; ``handout``
-            rebuilds the context once per compaction and lets the parts
-            answer in order.
-            """
-            _ = context, tool_use_id
-            if input_data.get("source") != "compact":
-                return cast(SyncHookJSONOutput, {})
-            text = await handout.part(part)
-            if not text:
-                return cast(SyncHookJSONOutput, {})
-            return cast(
-                SyncHookJSONOutput,
-                {
-                    "hookSpecificOutput": {
-                        "hookEventName": "SessionStart",
-                        "additionalContext": text,
-                    }
-                },
-            )
-
-        return hook
-
-    return HookMatcher(
-        matcher="compact",
-        hooks=[part_hook(part) for part in range(AFTER_COMPACTION_MAX_PARTS)],
-        timeout=_AFTER_COMPACTION_HOOK_TIMEOUT_S,
-    )

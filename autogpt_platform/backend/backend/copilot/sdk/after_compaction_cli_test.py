@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 from aiohttp import web
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
+from pydantic import BaseModel
 
 from backend.copilot.context_blocks import ContextBlock, render_context_blocks
 
@@ -127,6 +128,29 @@ async def _requests_around_a_compaction(
 ) -> list[dict]:
     requests: list[dict] = []
     runner, port = await _start_stub_api(requests)
+    try:
+        await _drive_cli(
+            cli,
+            tmp_path,
+            port,
+            context_after_compaction,
+            on_compact=on_compact,
+            turns=turns,
+        )
+    finally:
+        await runner.cleanup()
+    return requests
+
+
+async def _drive_cli(
+    cli: Path,
+    tmp_path: Path,
+    port: int,
+    context_after_compaction: Callable[[], Awaitable[list[str]]],
+    *,
+    on_compact: Callable[[str], None] | None,
+    turns: int,
+) -> None:
     work = tmp_path / "work"
     work.mkdir()
     env = {
@@ -155,15 +179,11 @@ async def _requests_around_a_compaction(
         system_prompt="You are a test.",
         cli_path=cli,
     )
-    try:
-        async with ClaudeSDKClient(options=options) as client:
-            for _ in range(turns):
-                await client.query(_BIG_TURN)
-                async for _ in client.receive_response():
-                    pass
-    finally:
-        await runner.cleanup()
-    return requests
+    async with ClaudeSDKClient(options=options) as client:
+        for _ in range(turns):
+            await client.query(_BIG_TURN)
+            async for _ in client.receive_response():
+                pass
 
 
 async def _start_stub_api(requests: list[dict]) -> tuple[web.AppRunner, int]:
@@ -193,8 +213,12 @@ async def _start_stub_api(requests: list[dict]) -> tuple[web.AppRunner, int]:
     app.router.add_post("/v1/messages/count_tokens", count_tokens)
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
+    try:
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+    except BaseException:
+        await runner.cleanup()
+        raise
     return runner, runner.addresses[0][1]
 
 
@@ -240,16 +264,32 @@ def _reply_events(model: str, text: str, input_tokens: int) -> list[dict]:
     ]
 
 
+class _Block(BaseModel):
+    """A content block of a request message; only text blocks carry text."""
+
+    type: str
+    text: str = ""
+
+
+class _Message(BaseModel):
+    """A request message: its content is one string or a list of blocks."""
+
+    content: str | list[_Block]
+
+    def texts(self) -> list[str]:
+        match self.content:
+            case str() as text:
+                return [text]
+            case blocks:
+                return [block.text for block in blocks if block.type == "text"]
+
+
+class _Request(BaseModel):
+    messages: list[_Message] = []
+
+
 def _texts(payload: dict) -> list[str]:
-    texts: list[str] = []
-    for message in payload.get("messages") or []:
-        content = message.get("content")
-        if isinstance(content, str):
-            texts.append(content)
-            continue
-        texts.extend(
-            block.get("text", "")
-            for block in content or []
-            if isinstance(block, dict) and block.get("type") == "text"
-        )
-    return texts
+    """Every text a request sends the model, in message order; a request of
+    another shape fails validation rather than being read as empty."""
+    request = _Request.model_validate(payload)
+    return [text for message in request.messages for text in message.texts()]

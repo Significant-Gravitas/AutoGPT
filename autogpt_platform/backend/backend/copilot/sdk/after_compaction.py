@@ -126,20 +126,20 @@ def fit_after_compaction(
     """Split ``lead`` and *blocks* into parts that each stay within ``budget``.
 
     Parts break only between blocks and keep the blocks' order; ``lead``
-    opens the first part.  No blocks gives no parts.
+    opens the first part, on its own when the first block does not fit
+    beside it.  No blocks gives no parts.
     ``hidden_tools`` are the tool names this turn does not offer the model.
     """
     if not blocks:
         return FittedContext(parts=[], rebuilt_chars=0)
-    block_budget = budget - utf16_len(lead)
     kept: list[ContextBlock] = []
     dropped: list[str] = []
     shortened: list[str] = []
     for block in blocks:
-        if utf16_len(block.text) <= block_budget:
+        if utf16_len(block.text) <= budget:
             kept.append(block)
             continue
-        short = shorten_block(block, block_budget, hidden_tools=hidden_tools)
+        short = shorten_block(block, budget, hidden_tools=hidden_tools)
         if short is None:
             dropped.append(block.tag)
             continue

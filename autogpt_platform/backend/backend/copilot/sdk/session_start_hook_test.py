@@ -13,6 +13,7 @@ import asyncio
 import pytest
 
 from .after_compaction import AFTER_COMPACTION_MAX_PARTS
+from .after_compaction_handout import AfterCompactionHandout
 from .security_hooks import create_security_hooks
 
 
@@ -198,3 +199,71 @@ async def test_a_failed_rebuild_does_not_fail_the_hooks():
         raise RuntimeError("understanding lookup failed")
 
     assert await _fire(_context, "compact") == [{}] * AFTER_COMPACTION_MAX_PARTS
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_nobody_waits_for_any_more_is_stopped():
+    """A stopped turn cancels its hook callbacks; the rebuild they shared
+    stops with them rather than running on with the closed turn's state."""
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def rebuild() -> list[str]:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return []
+
+    handout = AfterCompactionHandout(rebuild)
+    callbacks = [
+        asyncio.create_task(handout.part(i)) for i in range(AFTER_COMPACTION_MAX_PARTS)
+    ]
+    await asyncio.wait_for(started.wait(), 2)
+    for callback in callbacks:
+        callback.cancel()
+    await asyncio.gather(*callbacks, return_exceptions=True)
+
+    await asyncio.wait_for(cancelled.wait(), 2)
+
+
+@pytest.mark.asyncio
+async def test_one_cancelled_callback_leaves_the_rebuild_to_the_others():
+    release = asyncio.Event()
+
+    async def rebuild() -> list[str]:
+        await release.wait()
+        return ["first", "second"]
+
+    handout = AfterCompactionHandout(rebuild, order_wait_s=0.1)
+    first = asyncio.create_task(handout.part(0))
+    second = asyncio.create_task(handout.part(1))
+    await asyncio.sleep(0)
+    first.cancel()
+    await asyncio.gather(first, return_exceptions=True)
+    release.set()
+
+    assert await asyncio.wait_for(second, 2) == "second"
+
+
+@pytest.mark.asyncio
+async def test_a_callback_after_a_stopped_rebuild_starts_a_fresh_one():
+    calls = 0
+
+    async def rebuild() -> list[str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await asyncio.Event().wait()
+        return ["", "fresh"]
+
+    handout = AfterCompactionHandout(rebuild, order_wait_s=0.05)
+    stopped = asyncio.create_task(handout.part(0))
+    await asyncio.sleep(0)
+    stopped.cancel()
+    await asyncio.gather(stopped, return_exceptions=True)
+
+    assert await asyncio.wait_for(handout.part(1), 2) == "fresh"
+    assert calls == 2
