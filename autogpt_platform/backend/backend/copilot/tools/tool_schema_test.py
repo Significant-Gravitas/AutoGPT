@@ -336,8 +336,12 @@ from ._test_data import make_session
 #     dev 40072102bf                              83,394 (92 tools)
 #     + desktop_browser                +1,653     85,047 (93 tools)
 #     + headroom                         +300     85,347
+# Raised for read_understanding, a deferred tool #16978 adds. Measured on
+# that branch merged with dev 9bc5fb0102 (2026-12-01):
+#     merged tree                                 85,812 (94 tools)
+#     + headroom                       +300       86,112
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_CHAR_BUDGET = 85_347
+_CHAR_BUDGET = 86_112
 
 
 @pytest.fixture(scope="module")
@@ -589,8 +593,12 @@ def test_total_schema_char_budget() -> None:
 #     dev 40072102bf                              75,370
 #     + desktop_browser                +1,509     76,879
 #     + headroom                         +300     77,179
+# read_understanding, the same tool as ``_CHAR_BUDGET`` above, rides the
+# largest session. Measured on that branch merged with dev 9bc5fb0102:
+#     merged tree                                 77,578
+#     + headroom                       +300       77,878
 # On conflict keep the higher value: this line must cover every in-flight PR.
-_SESSION_WIRE_BUDGET = 77_179
+_SESSION_WIRE_BUDGET = 77_878
 
 
 def test_largest_declared_session_wire_budget() -> None:
