@@ -15,7 +15,7 @@ export default function SettingsLayout({ children }: { children: ReactNode }) {
   return (
     <div className="flex h-full w-full overflow-hidden bg-surface-muted">
       <SettingsSidebar />
-      <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <SettingsMobileNav />
         <main className="flex-1 overflow-hidden bg-surface-muted">
           <ScrollArea className="h-full">

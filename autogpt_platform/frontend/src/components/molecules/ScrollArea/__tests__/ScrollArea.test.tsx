@@ -98,4 +98,36 @@ describe("ScrollArea", () => {
   it("exports the scroll bar for callers that compose their own root", () => {
     expect(ScrollBar.displayName).toBeDefined();
   });
+
+  it("constrains Radix's inner table wrapper to block width for vertical-only scroll areas", () => {
+    const vertical = render(
+      <ScrollArea>
+        <p>Long unbreakable content</p>
+      </ScrollArea>,
+    );
+    const verticalClasses = (
+      viewportOf(vertical.container).getAttribute("class") ?? ""
+    ).split(/\s+/);
+    expect(verticalClasses).toContain("[&>div]:!block");
+
+    const horizontal = render(
+      <ScrollArea orientation="horizontal">
+        <p>Wide content</p>
+      </ScrollArea>,
+    );
+    const horizontalClasses = (
+      viewportOf(horizontal.container).getAttribute("class") ?? ""
+    ).split(/\s+/);
+    expect(horizontalClasses).not.toContain("[&>div]:!block");
+
+    const both = render(
+      <ScrollArea orientation="both">
+        <p>Wide and tall content</p>
+      </ScrollArea>,
+    );
+    const bothClasses = (
+      viewportOf(both.container).getAttribute("class") ?? ""
+    ).split(/\s+/);
+    expect(bothClasses).not.toContain("[&>div]:!block");
+  });
 });
