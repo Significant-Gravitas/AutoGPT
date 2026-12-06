@@ -30,7 +30,8 @@ account can't replace. The updater puts a newer app where the old one is
 with the rights of the account the app runs as, and is told to ask
 nothing, so an app installed that way would never be updated. This one
 installs for the account that opens it, and offers nothing else
-(DISTRIBUTION).
+(DOMAINS). Run again over an app that is running, it has that app quit
+first (PREINSTALL).
 
 `vpk` is a .NET tool, so this needs `dotnet` on PATH (a GitHub macOS
 runner has it). The tool is fetched and checked as for Windows.
@@ -103,6 +104,21 @@ INSTALL_LOCATION = "/Applications"
 DOMAINS = (
     '<domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>'
 )
+# What the Installer runs before it puts the app in place, as the account
+# it installs for: an app that runs from where this one goes is asked to
+# quit, as its menu's Quit does, and what still runs from it afterwards is
+# ended. The Installer would otherwise change the files under a running
+# app, which would run on from a mix of two versions, and the app it opens
+# afterwards would find one running and end. The pattern is held to the
+# start of a command line, so it is never the script's own.
+PREINSTALL = f"""#!/bin/sh
+app="$2/{MAC_APP}"
+if [ -x "$app/Contents/MacOS/{MAC_APP_PROGRAM}" ]; then
+    "$app/Contents/MacOS/{MAC_APP_PROGRAM}" --quit >/dev/null 2>&1
+    /usr/bin/pkill -f "^$app/Contents/MacOS/" >/dev/null 2>&1
+fi
+exit 0
+"""
 # What the Installer runs once the app is in place, as the account it
 # installed for: an earlier install's fetched packages are taken away (a
 # version fetched for that one must not go in over this one), and the app
@@ -254,9 +270,10 @@ def make_installer(app: Path, version: str, out: Path, work: Path, identity: str
         folder.mkdir(parents=True)
     # With the links inside the app, and each file's mode.
     subprocess.run(["/usr/bin/ditto", str(app), str(payload / MAC_APP)], check=True)
-    postinstall = scripts / "postinstall"
-    postinstall.write_text(POSTINSTALL, encoding="utf-8")
-    postinstall.chmod(0o755)
+    for name, text in (("preinstall", PREINSTALL), ("postinstall", POSTINSTALL)):
+        script = scripts / name
+        script.write_text(text, encoding="utf-8", newline="\n")
+        script.chmod(0o755)
     component = work / "component.plist"
     env = dict(os.environ)
     run(["/usr/bin/pkgbuild", "--analyze", "--root", str(payload), str(component)], env=env)

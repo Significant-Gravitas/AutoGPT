@@ -388,11 +388,18 @@ def test_the_installer_puts_the_packed_app_in_applications_and_opens_it(
     )
     # Once the app is in place the Installer opens it, as the account it
     # installed for, from where it installed it.
-    script = Path(_given(part, "--scripts")) / "postinstall"
-    assert os.access(script, os.X_OK) or sys.platform == "win32"
-    text = script.read_text(encoding="utf-8")
-    assert text.startswith("#!/bin/sh\n") and '/usr/bin/open "$2/AutoGPT.app"\n' in text
-    assert text.rstrip().endswith("exit 0")
+    scripts = Path(_given(part, "--scripts"))
+    assert sorted(script.name for script in scripts.iterdir()) == ["postinstall", "preinstall"]
+    for script in scripts.iterdir():
+        assert os.access(script, os.X_OK) or sys.platform == "win32"
+        # As a Mac's shell reads it, whatever OS wrote it.
+        assert b"\r" not in script.read_bytes()
+        text = script.read_text(encoding="utf-8")
+        # Whatever became of what it ran, the install goes on.
+        assert text.startswith("#!/bin/sh\n") and text.rstrip().endswith("exit 0")
+    assert (scripts / "postinstall").read_text(encoding="utf-8") == pack.POSTINSTALL
+    assert (scripts / "preinstall").read_text(encoding="utf-8") == pack.PREINSTALL
+    assert '/usr/bin/open "$2/AutoGPT.app"\n' in pack.POSTINSTALL
 
 
 def test_an_install_takes_away_what_an_earlier_install_had_fetched(pack: ModuleType) -> None:
@@ -405,6 +412,29 @@ def test_an_install_takes_away_what_an_earlier_install_had_fetched(pack: ModuleT
     assert fetched == "Library/Caches/velopack/AutoGPTLocalPC"
     assert f'rm -rf "$HOME/{fetched}"\n' in pack.POSTINSTALL
     assert pack.POSTINSTALL.index("rm -rf") < pack.POSTINSTALL.index("/usr/bin/open")
+
+
+def test_an_app_that_runs_is_made_to_quit_before_the_installer_replaces_it(
+    pack: ModuleType,
+) -> None:
+    """The Installer would otherwise change the files under a running
+    app, and the app it opens afterwards would find one running and end.
+    The app is asked as its menu's Quit asks, and what still runs from it
+    is ended. Only what runs from the app: the pattern is held to the
+    start of a command line, so it matches neither the script itself,
+    whose command line names the folder further on, nor another program
+    that was given the app's path."""
+    lines = pack.PREINSTALL.splitlines()
+
+    assert lines[1] == 'app="$2/AutoGPT.app"'
+    assert lines[2] == 'if [ -x "$app/Contents/MacOS/AutoGPT" ]; then'
+    asked, ended = lines[3].strip(), lines[4].strip()
+    assert asked == '"$app/Contents/MacOS/AutoGPT" --quit >/dev/null 2>&1'
+    assert ended == '/usr/bin/pkill -f "^$app/Contents/MacOS/" >/dev/null 2>&1'
+    assert lines[5:] == ["fi", "exit 0"]
+    # `--quit` is the option the app takes for it.
+    said = (ROOT / "autogpt_local_executor" / "tray" / "app.py").read_text(encoding="utf-8")
+    assert '"--quit", action="store_true"' in said
 
 
 def test_the_installer_is_signed_only_with_an_identity_it_is_given(

@@ -21,6 +21,9 @@ the account it runs as, and then what that Mac does in the weeks after:
   the old one was, in the same place, and opens it. The app that comes
   back is the newer version, knows that the updater started it, shows no
   first window again, and starts at login as before.
+- The installer opened again over the app that runs has it quit first,
+  and puts its own version in place, which then updates itself a second
+  time with no window to wait for.
 - Removal, which on a Mac is a start of the app's own that the check
   makes (tray/hooks.py), takes the entry that starts the app at login
   and the app's own folder with it. Its name with no version removes
@@ -421,6 +424,48 @@ def check_update(app: Installed, later: str, pictures: Pictures) -> None:
         app.close_menu(opened)
 
 
+def check_a_second_install(app: Installed, setup: Path, later: str) -> None:
+    """The installer opened again, over the app that runs: for a repair,
+    or because a person downloaded it a second time. The app that runs is
+    made to quit, the installer's version takes its place and is opened,
+    and what the earlier install had fetched is gone. It is an earlier
+    version than the one that ran, so it then updates itself a second
+    time, by itself, with no window to wait for."""
+    entry = app.home / LOGIN_AGENT
+    before, at_login = app.pid(), entry.read_bytes() if entry.is_file() else b""
+    expect(
+        any((app.home / FETCHED).rglob("*.nupkg")),
+        f"the version the app fetched is kept outside the app, in {app.home / FETCHED}",
+    )
+    installed = subprocess.run(
+        ["/usr/sbin/installer", "-pkg", str(setup), "-target", "CurrentUserHomeDirectory"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    expect(
+        installed.returncode == 0 and until(lambda: not app.runs(before), 60),
+        f"the installer, opened again, has the app that runs quit and installs over it "
+        f"({installed.returncode}: {(installed.stdout + installed.stderr)[-300:]!r})",
+    )
+    back = until(lambda: app.pid() not in (0, before) and app.version() == later, PATIENCE)
+    expect(
+        back and app.logged(UPDATED) is not None,
+        f"the app it opened was the installer's version again, and updated itself a second "
+        f"time, to {later} (now {app.version()!r}, process {app.pid()}, was {before})",
+    )
+    expect(
+        app.settles("Not signed in.", PATIENCE)
+        and "dialog" not in app.said()
+        and app.window() == [],
+        f"no start after the first shows the first window ({app.said().get('dialog')})",
+    )
+    expect(
+        entry.is_file() and entry.read_bytes() == at_login,
+        "the entry that starts it at login is as it was",
+    )
+
+
 def check_removal(app: Installed, version: str) -> None:
     """What the app set up on the account goes when the app is asked to
     remove it, and only then."""
@@ -480,6 +525,9 @@ def as_it_was(home: Path) -> Iterator[None]:
     else is in it."""
     applications, logs = home / "Applications", home / LOGS
     had_applications, had_logs = applications.exists(), logs.exists()
+    # Where an app keeps its own folder when it is told no other: the
+    # installer asks an app that runs to quit, with no word of the check's.
+    own, had_own = home / ".autogpt-local-executor", (home / ".autogpt-local-executor").exists()
     updaters = [home / log for log in UPDATER_LOGS if not (home / log).exists()]
     try:
         yield
@@ -500,6 +548,8 @@ def as_it_was(home: Path) -> Iterator[None]:
             log.unlink(missing_ok=True)
         if not had_logs:
             shutil.rmtree(logs, ignore_errors=True)
+        if not had_own:
+            shutil.rmtree(own, ignore_errors=True)
         if not had_applications:
             with contextlib.suppress(OSError):
                 applications.rmdir()
@@ -575,6 +625,7 @@ def main() -> None:
             check_install(app, setup, checked / MAC_APP, version, pictures)
             if app.program.is_file() and app.pid():
                 check_update(app, later, pictures)
+                check_a_second_install(app, setup, later)
                 check_removal(app, later)
             if failures:
                 say_the_logs(home)
