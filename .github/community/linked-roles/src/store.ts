@@ -1,0 +1,232 @@
+import { DAY, type Env } from "./env";
+import type { Tier } from "./tier";
+
+export interface LinkRow {
+  discord_id: string;
+  github_id: number;
+  github_login: string;
+  opened_prs: number;
+  merged_prs: number;
+  applied_role_id: string | null;
+  dirty_since: number | null;
+  apply_due_at: number | null;
+  linked_at: number;
+  synced_at: number;
+}
+
+export type Entry = "link" | "linked_role";
+
+export type JoinOutcome = "joined" | "already_member" | "banned" | "guild_limit" | "error" | "not_attempted";
+
+// "dirty": a webhook saw a new PR. "due": the role needs setting. "stale": not
+// recounted for a day.
+export type BatchKind = "dirty" | "due" | "stale";
+
+export interface BatchItem {
+  kind: BatchKind;
+  row: LinkRow;
+}
+
+export async function getTiers(env: Env): Promise<Tier[]> {
+  const { results } = await env.DB.prepare("SELECT role_id, name, min_opened, min_merged FROM tiers").all<Tier>();
+  return results;
+}
+
+export function getLinkByDiscord(env: Env, discordId: string): Promise<LinkRow | null> {
+  return env.DB.prepare("SELECT * FROM links WHERE discord_id = ?").bind(discordId).first<LinkRow>();
+}
+
+export function getLinkByGitHub(env: Env, githubId: number): Promise<LinkRow | null> {
+  return env.DB.prepare("SELECT * FROM links WHERE github_id = ?").bind(githubId).first<LinkRow>();
+}
+
+export interface NewLink {
+  discordId: string;
+  githubId: number;
+  githubLogin: string;
+  opened: number;
+  merged: number;
+  now: number;
+  // True when the PRs couldn't be counted, so the cron counts them first.
+  dirty: boolean;
+}
+
+// One GitHub account per Discord account, and the link follows GitHub: any
+// other Discord account's link to this GitHub account is deleted, and a link
+// this Discord account had to another GitHub account is replaced. Counts only
+// go down when the GitHub account changes. `applied_role_id` is kept so the
+// next apply can take off a role the old link earned.
+export async function saveLink(env: Env, link: NewLink): Promise<LinkRow> {
+  const [, upserted] = await env.DB.batch<LinkRow>([
+    env.DB.prepare("DELETE FROM links WHERE github_id = ?1 AND discord_id != ?2").bind(link.githubId, link.discordId),
+    env.DB.prepare(
+      `INSERT INTO links (discord_id, github_id, github_login, opened_prs, merged_prs,
+                          applied_role_id, dirty_since, apply_due_at, linked_at, synced_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, NULL, CASE WHEN ?7 THEN ?6 ELSE NULL END, ?6, ?6, ?6)
+       ON CONFLICT (discord_id) DO UPDATE SET
+         opened_prs = CASE WHEN links.github_id = excluded.github_id
+                           THEN MAX(links.opened_prs, excluded.opened_prs) ELSE excluded.opened_prs END,
+         merged_prs = CASE WHEN links.github_id = excluded.github_id
+                           THEN MAX(links.merged_prs, excluded.merged_prs) ELSE excluded.merged_prs END,
+         github_id = excluded.github_id,
+         github_login = excluded.github_login,
+         dirty_since = excluded.dirty_since,
+         apply_due_at = excluded.apply_due_at,
+         linked_at = excluded.linked_at,
+         synced_at = excluded.synced_at
+       RETURNING *`,
+    ).bind(link.discordId, link.githubId, link.githubLogin, link.opened, link.merged, link.now, link.dirty ? 1 : 0),
+  ]);
+  const row = upserted.results[0];
+  if (!row) throw new Error("saving the link returned no row");
+  return row;
+}
+
+export async function deleteLink(env: Env, discordId: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM links WHERE discord_id = ?").bind(discordId).run();
+}
+
+// Returns whether a linked member was marked. An unlinked author writes nothing.
+export async function markDirty(env: Env, githubId: number, now: number): Promise<boolean> {
+  const result = await env.DB.prepare("UPDATE links SET dirty_since = COALESCE(dirty_since, ?) WHERE github_id = ?")
+    .bind(now, githubId)
+    .run();
+  return result.meta.changes > 0;
+}
+
+export interface CountUpdate {
+  login: string;
+  opened: number;
+  merged: number;
+  syncedAt: number;
+  clearDirty: boolean;
+}
+
+// MAX here too: a recount that read the row before a relink saved higher
+// counts must not lower them.
+export async function saveCounts(env: Env, discordId: string, update: CountUpdate): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE links SET github_login = ?, opened_prs = MAX(opened_prs, ?), merged_prs = MAX(merged_prs, ?),
+       synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END
+     WHERE discord_id = ?`,
+  )
+    .bind(update.login, update.opened, update.merged, update.syncedAt, update.clearDirty ? 1 : 0, discordId)
+    .run();
+}
+
+// After a failed recount the member goes to the back of the queue, so a
+// recount that keeps failing can't take a batch slot every run.
+export async function deferRecount(env: Env, discordId: string, now: number, clearDirty: boolean): Promise<void> {
+  await env.DB.prepare(
+    "UPDATE links SET synced_at = ?, dirty_since = CASE WHEN ? THEN NULL ELSE dirty_since END WHERE discord_id = ?",
+  )
+    .bind(now, clearDirty ? 1 : 0, discordId)
+    .run();
+}
+
+export async function markApplied(env: Env, discordId: string, roleId: string | null): Promise<void> {
+  await env.DB.prepare("UPDATE links SET applied_role_id = ?, apply_due_at = NULL WHERE discord_id = ?")
+    .bind(roleId, discordId)
+    .run();
+}
+
+export async function scheduleApply(env: Env, discordId: string, dueAt: number): Promise<void> {
+  await env.DB.prepare("UPDATE links SET apply_due_at = ? WHERE discord_id = ?").bind(dueAt, discordId).run();
+}
+
+// Up to `size` rows: members with new PRs first (least recently synced
+// first), then roles that are due, then members not recounted for a day. One
+// slot is kept for a due role, so a busy day of new PRs can't hold every role
+// change back. Without a GitHub token nothing can be recounted, so only due
+// roles are taken, including those of members with new PRs.
+export async function selectBatch(
+  env: Env,
+  now: number,
+  size: number,
+  options: { recount: boolean },
+): Promise<BatchItem[]> {
+  const items: BatchItem[] = [];
+  const take = (kind: BatchKind, rows: LinkRow[], limit = size) => {
+    for (const row of rows) {
+      if (items.length >= limit) return;
+      if (!items.some((item) => item.row.discord_id === row.discord_id)) items.push({ kind, row });
+    }
+  };
+
+  if (!options.recount) {
+    const due = await env.DB.prepare("SELECT * FROM links WHERE apply_due_at <= ? ORDER BY apply_due_at LIMIT ?")
+      .bind(now, size)
+      .all<LinkRow>();
+    take("due", due.results);
+    return items;
+  }
+
+  const [dirty, due] = await env.DB.batch<LinkRow>([
+    env.DB.prepare("SELECT * FROM links WHERE dirty_since IS NOT NULL ORDER BY synced_at LIMIT ?").bind(size),
+    env.DB.prepare(
+      "SELECT * FROM links WHERE dirty_since IS NULL AND apply_due_at <= ? ORDER BY apply_due_at LIMIT ?",
+    ).bind(now, size),
+  ]);
+  const keepSlotForDue = size > 1 && (due?.results.length ?? 0) > 0;
+  take("dirty", dirty?.results ?? [], keepSlotForDue ? size - 1 : size);
+  take("due", due?.results ?? []);
+  if (items.length >= size) return items;
+
+  const stale = await env.DB.prepare(
+    `SELECT * FROM links
+     WHERE dirty_since IS NULL AND (apply_due_at IS NULL OR apply_due_at > ?) AND synced_at < ?
+     ORDER BY synced_at LIMIT ?`,
+  )
+    .bind(now, now - DAY, size - items.length)
+    .all<LinkRow>();
+  take("stale", stale.results);
+  return items;
+}
+
+export async function recordJoin(env: Env, at: number, entry: Entry, outcome: JoinOutcome): Promise<void> {
+  await env.DB.prepare("INSERT INTO join_events (at, entry, outcome) VALUES (?, ?, ?)").bind(at, entry, outcome).run();
+}
+
+export interface StoredAppToken {
+  value_enc: string;
+  expires_at: number;
+}
+
+export function getAppToken(env: Env, name: string): Promise<StoredAppToken | null> {
+  return env.DB.prepare("SELECT value_enc, expires_at FROM app_tokens WHERE name = ?").bind(name).first<StoredAppToken>();
+}
+
+export async function putAppToken(env: Env, name: string, valueEnc: string, expiresAt: number): Promise<void> {
+  await env.DB.prepare(
+    `INSERT INTO app_tokens (name, value_enc, expires_at) VALUES (?, ?, ?)
+     ON CONFLICT (name) DO UPDATE SET value_enc = excluded.value_enc, expires_at = excluded.expires_at`,
+  )
+    .bind(name, valueEnc, expiresAt)
+    .run();
+}
+
+export interface Stats {
+  linked_members: number;
+  members_by_role: { role_id: string | null; name: string | null; members: number }[];
+  joins_by_day: { day: string; entry: Entry; outcome: JoinOutcome; count: number }[];
+}
+
+export async function readStats(env: Env, since: number): Promise<Stats> {
+  const [linked, byRole, joins] = await env.DB.batch([
+    env.DB.prepare("SELECT COUNT(*) AS n FROM links"),
+    env.DB.prepare(
+      `SELECT links.applied_role_id AS role_id, tiers.name AS name, COUNT(*) AS members
+       FROM links LEFT JOIN tiers ON tiers.role_id = links.applied_role_id
+       GROUP BY links.applied_role_id ORDER BY members DESC`,
+    ),
+    env.DB.prepare(
+      `SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, entry, outcome, COUNT(*) AS count
+       FROM join_events WHERE at >= ? GROUP BY day, entry, outcome ORDER BY day, entry, outcome`,
+    ).bind(since),
+  ]);
+  return {
+    linked_members: (linked.results[0] as { n: number } | undefined)?.n ?? 0,
+    members_by_role: byRole.results as Stats["members_by_role"],
+    joins_by_day: joins.results as Stats["joins_by_day"],
+  };
+}
