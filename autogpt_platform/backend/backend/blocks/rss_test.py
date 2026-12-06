@@ -443,6 +443,8 @@ async def test_rss_feed_block_times_out_one_shot_fetch(monkeypatch):
         run_continuously=False,
     )
 
-    with pytest.raises(TimeoutError):
+    with pytest.raises(
+        TimeoutError, match="Fetching the RSS feed timed out after 0 seconds"
+    ):
         async for _ in block.run(input_data):
             pass
