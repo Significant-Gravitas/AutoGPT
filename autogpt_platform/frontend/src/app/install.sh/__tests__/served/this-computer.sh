@@ -12,8 +12,9 @@
 #
 # What follows "sh -s --" is handed on to the installer. With "install-only"
 # it installs and connects nothing. With an address of your own
-# (--platform-url, --platform-oauth-url) it is handed yours, and neither of
-# these.
+# (--platform-url, --platform-oauth-url) it is handed yours in place of the
+# one below, and where you give only one of the two, the other is still this
+# AutoGPT's.
 #
 # A deployment writes this text from its own settings
 # (autogpt_platform/frontend/src/app/install.sh/). Nothing of the request
@@ -24,6 +25,7 @@
 {
     set -eu
 
+    origin='http://localhost:3000'
     installer='http://localhost:3000/local-pc/install.sh'
     platform_url='http://localhost:8006'
     oauth_url='http://localhost:3000/auth'
@@ -36,19 +38,24 @@
         exit 1
     }
 
-    # What the person said themselves stands: an install and no more, or the
-    # address of an AutoGPT. Where they said neither, the installer is handed
-    # this AutoGPT's two.
+    # What the person said themselves stands: an install and no more, or an
+    # address of an AutoGPT. Each of the two addresses they did not give is
+    # this AutoGPT's, so the installer is always handed both: an address left
+    # out would be the program's own choice of one, which is the hosted
+    # AutoGPT's and may be neither theirs nor this one.
     install_only=no
-    their_own=no
+    their_platform_url=no
+    their_oauth_url=no
     for word in "$@"; do
         case "$word" in
             install-only) install_only=yes ;;
-            --platform-url | --platform-url=* | --platform-oauth-url | --platform-oauth-url=*) their_own=yes ;;
+            --platform-url | --platform-url=*) their_platform_url=yes ;;
+            --platform-oauth-url | --platform-oauth-url=*) their_oauth_url=yes ;;
         esac
     done
-    if [ "$install_only" = no ] && [ "$their_own" = no ]; then
-        set -- "$@" --platform-url "$platform_url" --platform-oauth-url "$oauth_url"
+    if [ "$install_only" = no ]; then
+        [ "$their_platform_url" = yes ] || set -- "$@" --platform-url "$platform_url"
+        [ "$their_oauth_url" = yes ] || set -- "$@" --platform-oauth-url "$oauth_url"
     fi
 
     folder=${TMPDIR:-/tmp}
@@ -79,7 +86,7 @@
         fail "this computer has neither curl nor wget to download with. Install one of them and run the command again."
     fi
     if [ ! -s "$fetched" ] || [ "$(tail -n 1 "$fetched")" != "$ends_with" ]; then
-        fail "could not download $installer. Check that this computer can reach http://localhost:3000, then run the command again."
+        fail "could not download $installer. Check that this computer can reach $origin, then run the command again."
     fi
 
     status=0

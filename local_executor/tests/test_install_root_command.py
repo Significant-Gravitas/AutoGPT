@@ -428,14 +428,44 @@ def test_an_address_of_the_persons_own_is_handed_on_in_the_deployments_place(
     over_https: _Deployment,
 ) -> None:
     """Whoever runs the command may say which AutoGPT. Then theirs reaches
-    the build, and neither of the deployment's two."""
+    the build in the deployment's place. The one of the two they left out
+    is still the deployment's: left out of what the build is handed, it
+    would be the program's own choice of one, the hosted AutoGPT's."""
     computer = over_https.computer
     _release(computer)
 
     run = over_https.paste(over_https.command("--platform-url", "https://theirs.example"))
 
     assert run.returncode == 0, run.stdout + run.stderr
-    assert _starts(computer)[-1] == ["--platform-url=https://theirs.example", "connect"]
+    assert _starts(computer)[-1] == [
+        "--platform-url=https://theirs.example",
+        f"--platform-oauth-url={SIGN_IN_PAGES}",
+        "connect",
+    ]
+
+    run = over_https.paste(over_https.command("--platform-oauth-url=https://theirs.example/auth"))
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert sorted(_starts(computer)[-1][:-1]) == [
+        "--platform-oauth-url=https://theirs.example/auth",
+        f"--platform-url={BACKEND}",
+    ]
+
+    # Given both, nothing of the deployment's reaches the build.
+    run = over_https.paste(
+        over_https.command(
+            "--platform-url=https://api.theirs.example",
+            "--platform-oauth-url",
+            "https://theirs.example/auth",
+        )
+    )
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert _starts(computer)[-1] == [
+        "--platform-url=https://api.theirs.example",
+        "--platform-oauth-url=https://theirs.example/auth",
+        "connect",
+    ]
 
 
 @posix

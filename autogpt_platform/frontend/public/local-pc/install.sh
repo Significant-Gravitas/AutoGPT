@@ -26,8 +26,7 @@
 # again to update.
 #
 # This script never chooses which AutoGPT a computer is connected to. With
-# nothing after it, it installs and does no more, which is what a setup card
-# that gives this file's own address expects of it. Handed an AutoGPT's
+# nothing after it, it installs and does no more. Handed an AutoGPT's
 # addresses, it goes on from the install and connects the computer to that
 # AutoGPT: the build signs it in, sets AutoGPT to start at login and starts
 # it (`autogpt-shim connect`).
@@ -778,7 +777,9 @@ still_the_version_it_had() {
 quoted() {
     # $1 as one word of a command a person may paste: as it is where every
     # character of it is plain, else in single quotes, with a single quote
-    # of its own written as '\''.
+    # of its own written as '\''. (What serves the one command quotes by the
+    # same rule, and every word, plain or not: nobody reads the script it
+    # writes. shellWord, src/app/install.sh/helpers.ts.)
     case "$1" in
         '' | *[!A-Za-z0-9@%+=:,./_-]*) ;;
         *)

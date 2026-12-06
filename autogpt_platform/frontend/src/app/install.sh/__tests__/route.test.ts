@@ -408,16 +408,41 @@ describe.skipIf(!posix)("the command, run", () => {
     expect(ended.stdout).toBe("the installer's own lines\n");
   });
 
+  // An address left out would be the program's own choice of one: the hosted
+  // AutoGPT's, beside an address of the person's own that is another's.
   it.each([
-    [["--platform-url", "https://theirs.example"]],
-    [["--platform-url=https://theirs.example"]],
-    [["--platform-oauth-url", "https://theirs.example/auth"]],
-    [["connect", "--platform-oauth-url=https://theirs.example/auth"]],
-  ])("handed an address by the person, adds none of its own: %j", (words) => {
-    const ended = run(installScriptFor(API, ORIGIN), { words });
+    [
+      ["--platform-url", "https://theirs.example"],
+      ["--platform-oauth-url", SIGN_IN_PAGES],
+    ],
+    [
+      ["--platform-url=https://theirs.example"],
+      ["--platform-oauth-url", SIGN_IN_PAGES],
+    ],
+    [
+      ["--platform-oauth-url", "https://theirs.example/auth"],
+      ["--platform-url", BACKEND],
+    ],
+    [
+      ["connect", "--platform-oauth-url=https://theirs.example/auth"],
+      ["--platform-url", BACKEND],
+    ],
+    [
+      [
+        "--platform-oauth-url=https://theirs.example/auth",
+        "--platform-url",
+        "https://api.theirs.example",
+      ],
+      [],
+    ],
+  ])(
+    "handed an address by the person, adds only the one they left out: %j",
+    (words, added) => {
+      const ended = run(installScriptFor(API, ORIGIN), { words });
 
-    expect(ended.installer).toEqual([words]);
-  });
+      expect(ended.installer).toEqual([[...words, ...added]]);
+    },
+  );
 
   it.each([78, 1, 130])("ends as the installer ended: %i", (status) => {
     const ended = run(installScriptFor(API, ORIGIN), { status });
@@ -558,25 +583,34 @@ describe.skipIf(!posix)("the command, run", () => {
     }
   });
 
-  it("over plain HTTP on this computer, follows no redirect", () => {
-    const ended = run(
-      installScriptFor("http://localhost:8006/api", "http://localhost:3000"),
-    );
+  // By each name a browser may have for this computer, the last of which
+  // has what a shell reads as a pattern in it.
+  it.each(["localhost", "127.0.0.1", "[::1]"])(
+    "over plain HTTP on this computer, as %s, follows no redirect",
+    (host) => {
+      const ended = run(
+        installScriptFor(`http://${host}:8006/api`, `http://${host}:3000`),
+      );
 
-    expect(ended.status).toBe(0);
-    expect(ended.curl?.[0].slice(0, 3)).toEqual(["-fsSL", "--max-redirs", "0"]);
-    expect(ended.curl?.[0].at(-1)).toBe(
-      "http://localhost:3000/local-pc/install.sh",
-    );
-    expect(ended.installer).toEqual([
-      [
-        "--platform-url",
-        "http://localhost:8006",
-        "--platform-oauth-url",
-        "http://localhost:3000/auth",
-      ],
-    ]);
-  });
+      expect(ended.status).toBe(0);
+      expect(ended.curl?.[0].slice(0, 3)).toEqual([
+        "-fsSL",
+        "--max-redirs",
+        "0",
+      ]);
+      expect(ended.curl?.[0].at(-1)).toBe(
+        `http://${host}:3000/local-pc/install.sh`,
+      );
+      expect(ended.installer).toEqual([
+        [
+          "--platform-url",
+          `http://${host}:8006`,
+          "--platform-oauth-url",
+          `http://${host}:3000/auth`,
+        ],
+      ]);
+    },
+  );
 
   it("an address with a quote in it reaches the installer as it is, and nothing in it is run", () => {
     const ended = run(installScriptFor(`${AWKWARD}/api`, ORIGIN));
@@ -584,6 +618,29 @@ describe.skipIf(!posix)("the command, run", () => {
     expect(ended.installer).toEqual([
       ["--platform-url", AWKWARD, "--platform-oauth-url", SIGN_IN_PAGES],
     ]);
+    expect(existsSync(join(folder, "RAN"))).toBe(false);
+  });
+
+  it("says the deployment's address as it is, and runs nothing in it", () => {
+    // A host may hold what a shell would run, where the address is read
+    // again inside double quotes. Here that is a program this computer has.
+    const programs = join(folder, "programs");
+    mkdirSync(programs, { recursive: true });
+    writeFileSync(join(programs, "mark"), "#!/bin/sh\n: > RAN\n", {
+      mode: 0o755,
+    });
+    const theirs = "https://a$(mark).example.com";
+
+    const ended = run(installScriptFor(API, theirs), { download: null });
+
+    expect(new URL(theirs).origin).toBe(theirs);
+    expect(ended.status).toBe(1);
+    // After whatever the program that fetches said of it.
+    expect(
+      ended.stderr.endsWith(
+        `\nAutoGPT install failed: could not download ${theirs}/local-pc/install.sh. Check that this computer can reach ${theirs}, then run the command again.\n`,
+      ),
+    ).toBe(true);
     expect(existsSync(join(folder, "RAN"))).toBe(false);
   });
 

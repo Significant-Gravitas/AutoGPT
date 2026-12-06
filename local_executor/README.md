@@ -176,7 +176,8 @@ two parts:
   says whether it can use it.
 
 To name the two addresses yourself, put them after the command. They are
-handed on in place of the deployment's own:
+handed on in place of the deployment's own. Give only one of the two, and
+the other is still the deployment's, never the shim's own default:
 
 ```bash
 curl -fsSL <your AutoGPT address>/install.sh | sh -s -- --platform-url <its backend> --platform-oauth-url <your AutoGPT address>/auth

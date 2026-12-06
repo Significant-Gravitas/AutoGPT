@@ -17,7 +17,13 @@ export const THEN_CONNECT =
 // does not end with it is not the whole installer.
 export const INSTALLER_ENDS_WITH = 'main "$@"';
 
-// `value` as one word of a POSIX shell, whatever it holds.
+// `value` as one word of a POSIX shell, whatever it holds: in single quotes,
+// with a quote of its own written as '\''. Two more helpers quote for a
+// shell, each for another reader. The setup card's shellArgument writes
+// addresses into a command a person copies, and writes a quote in one as %27,
+// which is the same address and nothing a shell has to read. The installer's
+// quoted() is this rule in sh, and leaves a plain word bare, since a person
+// reads the commands it prints.
 function shellWord(value: string) {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
@@ -65,8 +71,9 @@ export function installScriptFor(apiURL: string, frontendOrigin: string) {
 #
 # What follows "sh -s --" is handed on to the installer. With "install-only"
 # it installs and connects nothing. With an address of your own
-# (--platform-url, --platform-oauth-url) it is handed yours, and neither of
-# these.
+# (--platform-url, --platform-oauth-url) it is handed yours in place of the
+# one below, and where you give only one of the two, the other is still this
+# AutoGPT's.
 #
 # A deployment writes this text from its own settings
 # (autogpt_platform/frontend/src/app/install.sh/). Nothing of the request
@@ -77,6 +84,7 @@ export function installScriptFor(apiURL: string, frontendOrigin: string) {
 {
     set -eu
 
+    origin=${shellWord(origin)}
     installer=${shellWord(installer)}
     platform_url=${shellWord(deployment.platformURL)}
     oauth_url=${shellWord(deployment.oauthURL)}
@@ -89,19 +97,24 @@ export function installScriptFor(apiURL: string, frontendOrigin: string) {
         exit 1
     }
 
-    # What the person said themselves stands: an install and no more, or the
-    # address of an AutoGPT. Where they said neither, the installer is handed
-    # this AutoGPT's two.
+    # What the person said themselves stands: an install and no more, or an
+    # address of an AutoGPT. Each of the two addresses they did not give is
+    # this AutoGPT's, so the installer is always handed both: an address left
+    # out would be the program's own choice of one, which is the hosted
+    # AutoGPT's and may be neither theirs nor this one.
     install_only=no
-    their_own=no
+    their_platform_url=no
+    their_oauth_url=no
     for word in "$@"; do
         case "$word" in
             install-only) install_only=yes ;;
-            --platform-url | --platform-url=* | --platform-oauth-url | --platform-oauth-url=*) their_own=yes ;;
+            --platform-url | --platform-url=*) their_platform_url=yes ;;
+            --platform-oauth-url | --platform-oauth-url=*) their_oauth_url=yes ;;
         esac
     done
-    if [ "$install_only" = no ] && [ "$their_own" = no ]; then
-        set -- "$@" --platform-url "$platform_url" --platform-oauth-url "$oauth_url"
+    if [ "$install_only" = no ]; then
+        [ "$their_platform_url" = yes ] || set -- "$@" --platform-url "$platform_url"
+        [ "$their_oauth_url" = yes ] || set -- "$@" --platform-oauth-url "$oauth_url"
     fi
 
     folder=\${TMPDIR:-/tmp}
@@ -132,7 +145,7 @@ export function installScriptFor(apiURL: string, frontendOrigin: string) {
         fail "this computer has neither curl nor wget to download with. Install one of them and run the command again."
     fi
     if [ ! -s "$fetched" ] || [ "$(tail -n 1 "$fetched")" != "$ends_with" ]; then
-        fail "could not download $installer. Check that this computer can reach ${origin}, then run the command again."
+        fail "could not download $installer. Check that this computer can reach $origin, then run the command again."
     fi
 
     status=0
