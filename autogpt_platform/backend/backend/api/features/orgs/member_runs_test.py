@@ -30,14 +30,25 @@ def _admin_ctx() -> RequestContext:
 
 @pytest.fixture
 def steps(mocker):
-    """Patches removal, the run lookups and stopping a run, recording the order
-    they happen in. The member has two runs going in the org, and a third they
-    deleted from their history."""
+    """Patches the removal's other steps, the run lookups and stopping a run,
+    recording the order they happen in. The member has two runs going in the
+    org, and a third they deleted from their history."""
     order: list[str] = []
-    org_db = mocker.patch("backend.api.features.orgs.routes.org_db")
-    org_db.remove_org_member = AsyncMock(
-        side_effect=lambda *_, **__: order.append("removed")
-    )
+
+    def step(name: str) -> AsyncMock:
+        return AsyncMock(side_effect=lambda *_, **__: order.append(name))
+
+    removal = "backend.api.features.orgs.member_removal"
+    org_db = mocker.patch(f"{removal}.org_db")
+    org_db.start_org_member_removal = step("suspended")
+    org_db.finalize_org_member_removal = step("removed")
+    org_db.member_team_ids = AsyncMock(return_value=[])
+    org_db.assert_no_owned_schedules = AsyncMock()
+    org_db.restore_org_member = AsyncMock()
+    org_db.revoke_member_keys = AsyncMock()
+    mocker.patch(f"{removal}.stop_member_work_in_org", new=AsyncMock())
+    mocker.patch(f"{removal}.hand_over_in_org", new=AsyncMock())
+    mocker.patch(f"{removal}.delete_org_segment", new=step("deleted"))
     runs = {
         False: [SimpleNamespace(id="run-1"), SimpleNamespace(id="run-2")],
         True: [SimpleNamespace(id="deleted-run")],
@@ -53,7 +64,7 @@ def steps(mocker):
     )
     return SimpleNamespace(
         order=order,
-        remove=org_db.remove_org_member,
+        remove=org_db.start_org_member_removal,
         lookup=execution_db.get_graph_executions,
         stop=stop,
     )
@@ -67,10 +78,12 @@ def _waits(stop: AsyncMock) -> dict[str, float]:
 
 
 @pytest.mark.asyncio
-async def test_removing_a_member_stops_their_unfinished_runs_in_the_org(steps):
+async def test_removing_a_member_stops_their_runs_in_the_org_before_deleting_them(
+    steps,
+):
     await routes.remove_member(org_id=ORG_ID, uid=MEMBER_ID, ctx=_admin_ctx())
 
-    assert steps.order == ["removed", "looked up", "looked up"]
+    assert steps.order == ["suspended", "looked up", "looked up", "deleted", "removed"]
     for call in steps.lookup.await_args_list:
         lookup = call.kwargs
         assert (lookup["user_id"], lookup["organization_id"]) == (MEMBER_ID, ORG_ID)
@@ -99,8 +112,8 @@ async def test_a_run_deleted_from_history_is_stopped_too(steps):
 
 @pytest.mark.asyncio
 async def test_a_run_that_wont_stop_doesnt_fail_the_removal(steps, caplog):
-    """The member is already out of the org; the other runs are still stopped,
-    and the one that wasn't is logged."""
+    """The removal goes on: the other runs are still stopped, and the one
+    that wasn't is logged."""
 
     async def stop(user_id: str, graph_exec_id: str, wait_timeout: float) -> None:
         if graph_exec_id == "run-1":
@@ -111,6 +124,7 @@ async def test_a_run_that_wont_stop_doesnt_fail_the_removal(steps, caplog):
     with caplog.at_level(logging.WARNING, logger=member_runs.__name__):
         await routes.remove_member(org_id=ORG_ID, uid=MEMBER_ID, ctx=_admin_ctx())
 
+    assert steps.order[-1] == "removed"
     assert set(_waits(steps.stop)) == {"run-1", "run-2", "deleted-run"}
     assert [
         record.levelno for record in caplog.records if "run-1" in record.message
@@ -126,9 +140,8 @@ async def test_a_run_that_wont_stop_doesnt_fail_the_removal(steps, caplog):
 async def test_a_failed_lookup_doesnt_fail_the_removal(
     steps, caplog, failing: bool, still_stopped: set[str]
 ):
-    """The member is already out of the org, so the request succeeds, the
-    failure is logged, and the runs the other lookup found are still stopped.
-    Retrying the request would find no member to remove."""
+    """The removal goes on, the failure is logged, and the runs the other
+    lookup found are still stopped."""
     find = steps.lookup.side_effect
 
     def lookup(**kwargs):
@@ -141,7 +154,7 @@ async def test_a_failed_lookup_doesnt_fail_the_removal(
     with caplog.at_level(logging.WARNING, logger=member_runs.__name__):
         await routes.remove_member(org_id=ORG_ID, uid=MEMBER_ID, ctx=_admin_ctx())
 
-    steps.remove.assert_awaited_once()
+    assert steps.order[-1] == "removed"
     assert set(_waits(steps.stop)) == still_stopped
     assert [
         record.levelno for record in caplog.records if MEMBER_ID in record.message

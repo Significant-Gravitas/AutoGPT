@@ -946,6 +946,9 @@ async def assert_no_owned_resources(
 ) -> None:
     """Refuse removing a member who still owns what needs a new owner.
 
+    An organization removal has handed over or deleted what they had there
+    by now, so this catches only what slipped in meanwhile; a team removal
+    still asks for their things in the team to be moved or deleted first.
     API keys aren't counted: a key goes with the membership it was made in,
     and each removal revokes the member's keys for the organization or the
     team it ends.
@@ -997,10 +1000,13 @@ async def assert_no_owned_schedules(
         team_ids=team_ids,
         include_paused=True,
     )
+    # Listed with the organization's visibility, which takes in its members'
+    # org-home schedules too: only the member's own count.
     schedules = [
         schedule
         for schedule in schedules
-        if schedule.organization_id == org_id
+        if schedule.user_id == user_id
+        and schedule.organization_id == org_id
         and (team_id is None or schedule.team_id == team_id)
     ]
     if schedules:
@@ -1011,9 +1017,12 @@ async def assert_no_owned_schedules(
         )
 
 
-async def _start_org_member_removal(
+async def start_org_member_removal(
     org_id: str, user_id: str, requesting_user_id: str
 ) -> None:
+    """Check the member may be removed, and suspend their membership, so
+    nothing new of theirs starts or is made in the organization while their
+    part of it is cleared (`member_removal.py`)."""
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
         await _lock_authorized_org_action(
             tx,
@@ -1052,11 +1061,13 @@ async def _start_org_member_removal(
         )
 
 
-async def _finalize_org_member_removal(
+async def finalize_org_member_removal(
     org_id: str,
     user_id: str,
     requesting_user_id: str,
 ) -> None:
+    """End the suspended membership once nothing of theirs is left in the
+    organization: their invitations are revoked and their memberships go."""
     user = await prisma.user.find_unique(where={"id": user_id})
     async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
         await _lock_authorized_org_action(
@@ -1099,44 +1110,38 @@ async def _finalize_org_member_removal(
         )
 
 
-async def remove_org_member(org_id: str, user_id: str, requesting_user_id: str) -> None:
-    await _start_org_member_removal(org_id, user_id, requesting_user_id)
-    try:
-        await assert_no_owned_resources(prisma, org_id, user_id)
-        memberships = await prisma.teammember.find_many(
-            where={
-                "userId": user_id,
-                "status": "ACTIVE",
-                "Team": {"is": {"orgId": org_id}},
-            }
-        )
-        await assert_no_owned_schedules(
-            org_id, user_id, [membership.teamId for membership in memberships]
-        )
-        await _finalize_org_member_removal(org_id, user_id, requesting_user_id)
-    except Exception:
-        async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
-            await lock_live_org_membership_scopes(
-                tx, org_id, [requesting_user_id, user_id]
-            )
-            org = await tx.organization.find_first(
-                where={"id": org_id, "deletedAt": None}
-            )
-            if org is not None:
-                await tx.orgmember.update_many(
-                    where={
-                        "orgId": org_id,
-                        "userId": user_id,
-                        "status": "SUSPENDED",
-                    },
-                    data={"status": "ACTIVE"},
-                )
-        raise
+async def member_team_ids(org_id: str, user_id: str) -> list[str]:
+    """The organization's teams the member is active in."""
+    memberships = await prisma.teammember.find_many(
+        where={
+            "userId": user_id,
+            "status": "ACTIVE",
+            "Team": {"is": {"orgId": org_id}},
+        }
+    )
+    return [membership.teamId for membership in memberships]
 
-    # A key acts in the organization it was made in, so it goes with the
-    # membership. Revoked after the delete: from then on no key can be made
-    # here, so this catches every one that was. Keys for the member's other
-    # organizations are kept.
+
+async def restore_org_member(
+    org_id: str, user_id: str, requesting_user_id: str
+) -> None:
+    """Give back a membership whose removal failed part-way, unless the
+    organization went meanwhile."""
+    async with prisma.tx(timeout=TRANSACTION_TIMEOUT) as tx:
+        await lock_live_org_membership_scopes(tx, org_id, [requesting_user_id, user_id])
+        org = await tx.organization.find_first(where={"id": org_id, "deletedAt": None})
+        if org is not None:
+            await tx.orgmember.update_many(
+                where={"orgId": org_id, "userId": user_id, "status": "SUSPENDED"},
+                data={"status": "ACTIVE"},
+            )
+
+
+async def revoke_member_keys(org_id: str, user_id: str) -> None:
+    """A key acts in the organization it was made in, so it goes with the
+    membership. Revoked after the delete: from then on no key can be made
+    here, so this catches every one that was. Keys for the member's other
+    organizations are kept."""
     await revoke_api_keys(prisma, {"userId": user_id, "organizationId": org_id})
 
 

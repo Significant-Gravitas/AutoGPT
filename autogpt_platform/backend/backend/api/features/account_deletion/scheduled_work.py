@@ -3,7 +3,7 @@
 import asyncio
 import logging
 
-from prisma.models import AgentNode, AgentPreset
+from prisma.models import AgentNode, AgentPreset, ChatSession
 
 from backend.api.features.account_deletion.autopilot_work import (
     cancel_autopilot_turns,
@@ -74,6 +74,33 @@ async def stop_user_work(user_id: str) -> None:
     await _stop_unfinished_runs(user_id)
 
 
+async def stop_member_work_in_org(user_id: str, organization_id: str) -> None:
+    """Remove the schedules of a member leaving one organization, and stop
+    the Otto turns of their chats there. Their work in other organizations
+    goes on; their runs there are stopped by the removal
+    (`orgs.member_runs`).
+
+    Their webhook triggers and chat links need nothing: with the membership
+    suspended, no run or turn of theirs can start in the organization. Best
+    effort, as `stop_user_work`; the removal then refuses while a schedule of
+    theirs is left there.
+    """
+    try:
+        scheduler = get_scheduler_client()
+    except Exception as e:
+        log_step_failure("reach the scheduler", user_id, e)
+    else:
+        await _remove_listed_schedules(scheduler, user_id, organization_id)
+    chats = await attempt_step(
+        "list chats in the organization",
+        user_id,
+        ChatSession.prisma().find_many(
+            where={"userId": user_id, "organizationId": organization_id}
+        ),
+    )
+    await cancel_autopilot_turns(user_id, {chat.id for chat in chats or []})
+
+
 async def _remove_schedules(user_id: str) -> None:
     try:
         scheduler = get_scheduler_client()
@@ -94,13 +121,22 @@ async def _remove_schedules(user_id: str) -> None:
     # the hourly sweep, whose owner check refuses a closed account too.
 
 
-async def _remove_listed_schedules(scheduler: SchedulerClient, user_id: str) -> None:
-    """Graph and copilot-turn schedules, paused ones (a fired expert's) included."""
+async def _remove_listed_schedules(
+    scheduler: SchedulerClient, user_id: str, organization_id: str | None = None
+) -> None:
+    """Graph and copilot-turn schedules, paused ones (a fired expert's)
+    included; with *organization_id*, only those of that organization."""
     schedules = await attempt_step(
         "list schedules",
         user_id,
         scheduler.get_execution_schedules(user_id=user_id, include_paused=True),
     )
+    if organization_id is not None:
+        schedules = [
+            schedule
+            for schedule in schedules or []
+            if (schedule.organization_id or None) == organization_id
+        ]
     # By job id, not schedule_id: a legacy job has no schedule_id in its args.
     await asyncio.gather(
         *(

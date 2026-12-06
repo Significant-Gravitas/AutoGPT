@@ -116,7 +116,9 @@ async def test_disabled_rollout_still_allows_removing_existing_members(
     monkeypatch, mocker
 ):
     monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "false")
-    remove = mocker.patch.object(routes.org_db, "remove_org_member", AsyncMock())
+    remove = mocker.patch.object(
+        routes.member_removal, "remove_org_member", AsyncMock()
+    )
     await routes.remove_member("org", "recipient", owner_context())
     remove.assert_awaited_once_with("org", "recipient", requesting_user_id="owner")
 

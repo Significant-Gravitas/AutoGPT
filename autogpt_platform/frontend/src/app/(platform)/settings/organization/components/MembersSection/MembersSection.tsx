@@ -110,7 +110,9 @@ export function MembersSection({
         <Dialog.Content>
           <Text variant="body">
             Remove {memberToRemove?.name || memberToRemove?.email} from this
-            organization? They will lose access to all of its resources.
+            organization? Workflows others here use go to its owner or a
+            teammate. Everything else they have here, including their chats,
+            files, runs and experts, is deleted. This can&apos;t be undone.
           </Text>
           <div className="flex justify-end gap-2 pt-4">
             <Button

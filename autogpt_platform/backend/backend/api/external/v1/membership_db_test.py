@@ -33,8 +33,7 @@ from backend.api.external import middleware
 from backend.api.external.fastapi_app import external_api
 from backend.api.external.v1 import tools as v1_tools
 from backend.api.features.library import db as library_db
-from backend.api.features.orgs import db as org_db
-from backend.api.features.orgs import team_db
+from backend.api.features.orgs import member_removal, team_db
 from backend.copilot.tools.models import ErrorResponse
 from backend.data import db
 from backend.data.auth import api_key
@@ -166,8 +165,7 @@ async def test_a_removed_member_can_no_longer_create_in_the_former_organization(
     assert await _graphs(tenants.member, tenants.shared) == 1
     assert await _library_rows(tenants.member, tenants.shared) == 1
 
-    await _drop_what_they_made(tenants.member, tenants.shared)
-    await org_db.remove_org_member(
+    await member_removal.remove_org_member(
         tenants.shared, tenants.member, requesting_user_id=tenants.owner
     )
 
@@ -189,7 +187,9 @@ async def test_a_removed_member_can_no_longer_create_in_the_former_organization(
         assert (await _create(client, key)).status_code == 201
     # The pre-organization key creates in the personal organization too.
     assert await _graphs(tenants.member, tenants.personal) == 2
-    assert await _graphs(tenants.owner, tenants.shared) == 1
+    # The owner's own, and the member's, which every member could open: it
+    # went to the owner as the member was removed.
+    assert await _graphs(tenants.owner, tenants.shared) == 2
 
 
 @pytest.mark.parametrize("ended", ["organization", "team"])
@@ -341,9 +341,9 @@ async def _status(key: Key) -> APIKeyStatus:
 async def _drop_what_they_made(
     user_id: str, organization_id: str, team_id: str | None = None
 ) -> None:
-    """This fork refuses to remove a member who still owns workflows where
-    they are removed from, as an org resource's owner must be a member
-    there; upstream keeps them. So the member's go first."""
+    """This fork refuses to remove a member from a team while they own
+    workflows there, as an org resource's owner must be a member where it
+    is; upstream keeps them. So the member's go first."""
     graphs: AgentGraphWhereInput = {
         "userId": user_id,
         "organizationId": organization_id,

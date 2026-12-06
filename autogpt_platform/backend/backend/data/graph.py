@@ -3527,3 +3527,41 @@ async def hand_over_graphs(
     return await execute_raw_with_schema(
         _HAND_OVER_GRAPHS, to_user_id, from_user_id, graph_ids, client=tx
     )
+
+
+# $1 = who takes them, $2 = who has them, $3 = the graphs, $4 = their org,
+# $5 = their team or NULL, $6 = whether they leave that team for the org's home.
+_HAND_OVER_GRAPHS_IN_ORG = """
+    UPDATE {schema_prefix}"AgentGraph"
+       SET "userId" = $1,
+           "teamId" = CASE WHEN $6::boolean THEN NULL ELSE "teamId" END
+     WHERE "userId" = $2 AND "id" = ANY($3::text[])
+       AND "organizationId" = $4 AND "teamId" IS NOT DISTINCT FROM $5::text
+"""
+
+
+async def hand_over_graphs_in_org(
+    graph_ids: list[str],
+    *,
+    from_user_id: str,
+    to_user_id: str,
+    organization_id: str,
+    team_id: str | None,
+    to_org_home: bool,
+    tx: Prisma,
+) -> int:
+    """Give every version of these graphs in one org and team to someone
+    there, in the caller's transaction; with *to_org_home*, they move to the
+    org's home. Only rows `from_user_id` still owns move. Erasing an account
+    and removing a member hand the agents others in an org use to someone
+    there with this (`account_erasure/shared_agents.py`)."""
+    return await execute_raw_with_schema(
+        _HAND_OVER_GRAPHS_IN_ORG,
+        to_user_id,
+        from_user_id,
+        graph_ids,
+        organization_id,
+        team_id,
+        to_org_home,
+        client=tx,
+    )

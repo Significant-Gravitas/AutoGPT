@@ -17,6 +17,7 @@ from autogpt_libs.auth import get_request_context
 from autogpt_libs.auth.models import RequestContext
 
 from backend.api.features.orgs import db as orgs_db
+from backend.api.features.orgs import member_removal
 from backend.api.features.orgs.routes import router as orgs_router
 from backend.api.rest_api import app as rest_app
 from backend.data.user import get_or_create_user
@@ -126,7 +127,7 @@ async def test_a_removal_that_fails_part_way_keeps_the_membership(
     monkeypatch.setattr(prisma.actions.TeamMemberActions, "delete_many", fail)
 
     with pytest.raises(RuntimeError):
-        await orgs_db.remove_org_member(org.id, member, requesting_user_id=owner)
+        await member_removal.remove_org_member(org.id, member, requesting_user_id=owner)
 
     assert await prisma.models.OrgMember.prisma().find_unique(
         where={"orgId_userId": {"orgId": org.id, "userId": member}}
@@ -141,7 +142,7 @@ async def test_a_removal_that_fails_part_way_keeps_the_membership(
             id="made-owner",
         ),
         pytest.param(
-            lambda org, owner, member: orgs_db.remove_org_member(
+            lambda org, owner, member: member_removal.remove_org_member(
                 org, member, requesting_user_id=owner
             ),
             id="removed",
@@ -165,7 +166,7 @@ async def test_a_change_to_the_member_meanwhile_waits_for_the_removal_and_is_ref
         monkeypatch, member, lambda: change_meanwhile(org.id, owner, member)
     )
 
-    await orgs_db.remove_org_member(org.id, member, requesting_user_id=owner)
+    await member_removal.remove_org_member(org.id, member, requesting_user_id=owner)
 
     [change] = started
     with pytest.raises(NotFoundError):

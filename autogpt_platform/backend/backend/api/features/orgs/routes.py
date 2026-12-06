@@ -20,7 +20,7 @@ from backend.data.org_credit import get_org_spend_by_team
 from backend.data.tenancy import live_org_permission_barrier
 
 from . import db as org_db
-from .member_runs import stop_member_runs
+from . import member_removal
 from .model import (
     CreateAliasRequest,
     CreateOrgRequest,
@@ -411,8 +411,7 @@ async def remove_member(
             400, detail="You cannot remove yourself from the organization"
         )
     _verify_org_path(ctx, org_id)
-    await org_db.remove_org_member(org_id, uid, requesting_user_id=ctx.user_id)
-    await stop_member_runs(org_id, uid)
+    await member_removal.remove_org_member(org_id, uid, requesting_user_id=ctx.user_id)
 
 
 @router.post(

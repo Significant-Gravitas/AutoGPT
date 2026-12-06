@@ -3,14 +3,14 @@ deletion breaks nothing of theirs.
 
 An agent is shared when another account has it in its library or presets, has
 run it, lists it, or an expert of theirs (or a roster template) installed its
-listing. So is an agent in an org another member is active in, at the org's
-home or in one of its teams: every member of the org (or of the team) can
-open it (`tenancy.visibility_filter`) without a row of their own pointing at
-it. It keeps its org and team, unless that org goes with the account (its
-personal org, say): then it, and its listing, leave the org. Its own listing
-alone does not make it shared:
-closing the account took every listing of its own down, so nobody can add it
-any more.
+listing, or when it is granted to another team or person. So is an agent in an
+org another member is active in, at the org's home or in one of its teams:
+every member of the org (or of the team) can open it
+(`tenancy.visibility_filter`) without a row of their own pointing at it. It
+keeps its org and team, unless that org goes with the account (its personal
+org, say): then it, and its listing, leave the org. Its own listing alone
+does not make it shared: closing the account took every listing of its own
+down, so nobody can add it any more.
 
 An agent that stays in an org goes to someone there, since an org resource's
 owner must be an active member of its org and team: to the org's owner at the
@@ -33,6 +33,11 @@ The listings of shared agents go over with them, to whoever takes the agent,
 renamed to a free slug if they already have one, and stay taken down: closing
 the account took every listing of its own down (`close_account`), and nothing
 here puts one back up. Agents nobody else uses are deleted with the account.
+
+Removing a member from an org hands over the same way, in that org only
+(`hand_over_in_org`): what others there use goes to someone there, with the
+member's library entries and listings for it, which stay up or down as they
+were. The removal deletes the rest of what they had there (`org_segment.py`).
 """
 
 import logging
@@ -50,16 +55,18 @@ from backend.data.account_erasure.deleted_user import (
 )
 from backend.data.account_erasure.models import StepReport, StepStatus, Subject
 from backend.data.db import execute_raw_with_schema, query_raw_with_schema, transaction
-from backend.data.graph import hand_over_graphs
+from backend.data.graph import hand_over_graphs, hand_over_graphs_in_org
 
 logger = logging.getLogger(__name__)
 
-# $1 = the account, $2 = the sub-agent block's ID.
+# $1 = the account, $2 = the sub-agent block's ID, $3 = the one org to look
+# in, or NULL for all of the account's agents.
 _SHARED_GRAPHS = """
     WITH RECURSIVE shared("id") AS (
         SELECT g."id"
           FROM {schema_prefix}"AgentGraph" g
          WHERE g."userId" = $1
+           AND ($3::text IS NULL OR g."organizationId" = $3)
            AND (
              EXISTS (SELECT 1 FROM {schema_prefix}"LibraryAgent" la
                       WHERE la."agentGraphId" = g."id" AND la."userId" <> $1)
@@ -78,6 +85,11 @@ _SHARED_GRAPHS = """
                           JOIN {schema_prefix}"Expert" x ON x."id" = w."expertId"
                          WHERE v."agentGraphId" = g."id"
                            AND x."ownerUserId" IS DISTINCT FROM $1)
+             -- Granted to another team, or to someone else.
+             OR EXISTS (SELECT 1 FROM {schema_prefix}"AgentGraphGrant" gr
+                         WHERE gr."agentGraphId" = g."id"
+                           AND NOT (gr."principalType" = 'USER'
+                                    AND gr."principalId" = $1))
              -- Org-home and team agents: seen by the org's (or team's)
              -- members, so shared while anyone else is active in the org.
              -- Orgs nobody else is active in go with the account
@@ -103,6 +115,7 @@ _SHARED_GRAPHS = """
             ON n."agentGraphId" = s."id" AND n."agentBlockId" = $2
           JOIN {schema_prefix}"AgentGraph" sub
             ON sub."id" = n."constantInput"->>'graph_id' AND sub."userId" = $1
+           AND ($3::text IS NULL OR sub."organizationId" = $3)
     )
     SELECT DISTINCT "id" FROM shared ORDER BY "id"
 """
@@ -138,17 +151,11 @@ _GRAPHS_IN_ORGS = """
        AND "organizationId" IS NOT NULL
      ORDER BY "id"
 """
-# $1 = who takes them, $2 = the account, $3 = the graphs, $4 = their org,
-# $5 = their team or NULL, $6 = whether they leave that team for the org's
-# home. The account's own library entries for them go along, out of its
-# folders, unless the taker already has one for that version there.
-_GRAPHS_TO_HEIR = """
-    UPDATE {schema_prefix}"AgentGraph"
-       SET "userId" = $1,
-           "teamId" = CASE WHEN $6::boolean THEN NULL ELSE "teamId" END
-     WHERE "userId" = $2 AND "id" = ANY($3::text[])
-       AND "organizationId" = $4 AND "teamId" IS NOT DISTINCT FROM $5::text
-"""
+# The account's own library entries for the agents that go over in an org go
+# along, out of its folders, unless the taker already has one for that
+# version there. $1 = who takes them, $2 = the account, $3 = the graphs,
+# $4 = their org, $5 = their team or NULL, $6 = whether they leave that team
+# for the org's home.
 _LIBRARY_TO_HEIR = """
     UPDATE {schema_prefix}"LibraryAgent" AS la
        SET "userId" = $1, "folderId" = NULL,
@@ -165,8 +172,8 @@ _LIBRARY_TO_HEIR = """
                   CASE WHEN $6::boolean THEN NULL ELSE la."teamId" END, '__org__'))
 """
 # A submission still waiting for review would otherwise be published under
-# the placeholder after its author asked to be deleted. REJECTED still counts
-# as submitted, so nobody who has that version in their library loses it.
+# whoever took the listing, after its author left. REJECTED still counts as
+# submitted, so nobody who has that version in their library loses it.
 _WITHDRAW_PENDING = """
     UPDATE {schema_prefix}"StoreListingVersion" SET "submissionStatus" = 'REJECTED'
      WHERE "storeListingId" = ANY($1::text[]) AND "submissionStatus" = 'PENDING'
@@ -188,9 +195,14 @@ class TransferPlan(BaseModel):
     listing_ids: list[str] = []
 
 
-async def plan_transfer(user_id: str) -> TransferPlan:
-    """Read-only: which of the account's agents and listings go over."""
-    rows = await query_raw_with_schema(_SHARED_GRAPHS, user_id, AgentExecutorBlock().id)
+async def plan_transfer(
+    user_id: str, organization_id: str | None = None
+) -> TransferPlan:
+    """Read-only: which of the account's agents and listings go over (only
+    those in *organization_id*, when given)."""
+    rows = await query_raw_with_schema(
+        _SHARED_GRAPHS, user_id, AgentExecutorBlock().id, organization_id
+    )
     graph_ids = [row["id"] for row in rows]
     if not graph_ids:
         return TransferPlan()
@@ -244,31 +256,60 @@ async def _transfer(subject: Subject) -> None:
                 subject.sole_org_ids,
                 client=tx,
             )
-        heirs = await _hand_over_in_orgs(tx, subject)
+        heirs = await _hand_over_in_orgs(tx, uid, subject.shared_graph_ids)
         await hand_over_graphs(
             subject.shared_graph_ids,
             from_user_id=uid,
             to_user_id=DELETED_USER_ID,
             tx=tx,
         )
-        listings = await StoreListing.prisma(tx).find_many(
-            where={"id": {"in": subject.kept_listing_ids}, "owningUserId": uid}
+        await _transfer_listings(
+            tx, uid, subject.kept_listing_ids, heirs, others_to=DELETED_USER_ID
         )
-        for listing in listings:
-            owner = heirs.get(listing.agentGraphId, DELETED_USER_ID)
-            slug = await _free_slug(tx, listing.slug, listing.id, owner)
-            await execute_raw_with_schema(
-                _TRANSFER_LISTING, owner, slug, listing.id, uid, client=tx
-            )
-        if subject.kept_listing_ids:
-            await execute_raw_with_schema(
-                _WITHDRAW_PENDING, subject.kept_listing_ids, client=tx
-            )
         own_profile = await Profile.prisma(tx).find_unique(where={"userId": uid})
         if own_profile:
             await execute_raw_with_schema(
                 _RELABEL_LIBRARY, placeholder_profile, own_profile.id, uid, client=tx
             )
+
+
+async def hand_over_in_org(user_id: str, organization_id: str) -> TransferPlan:
+    """Give the agents others in the org use to someone there, as a member
+    is removed from it (see the module docstring). Returns what went over."""
+    plan = await plan_transfer(user_id, organization_id)
+    if not plan.graph_ids:
+        return plan
+    async with transaction(timeout=_TRANSACTION_TIMEOUT) as tx:
+        heirs = await _hand_over_in_orgs(tx, user_id, plan.graph_ids)
+        await _transfer_listings(tx, user_id, plan.listing_ids, heirs, others_to=None)
+    _clear_store_caches()
+    return plan
+
+
+async def _transfer_listings(
+    tx: Prisma,
+    user_id: str,
+    listing_ids: list[str],
+    heirs: dict[str, str],
+    *,
+    others_to: str | None,
+) -> None:
+    """Each listing to whoever took its agent, else to *others_to* (or kept,
+    when None), under a slug they have free; a submission still waiting for
+    review is withdrawn."""
+    listings = await StoreListing.prisma(tx).find_many(
+        where={"id": {"in": listing_ids}, "owningUserId": user_id}
+    )
+    for listing in listings:
+        owner = heirs.get(listing.agentGraphId, others_to)
+        if owner is None:
+            continue
+        slug = await _free_slug(tx, listing.slug, listing.id, owner)
+        await execute_raw_with_schema(
+            _TRANSFER_LISTING, owner, slug, listing.id, user_id, client=tx
+        )
+    if listing_ids:
+        await execute_raw_with_schema(_WITHDRAW_PENDING, listing_ids, client=tx)
 
 
 class _Heir(BaseModel):
@@ -281,14 +322,13 @@ class _Heir(BaseModel):
     leaves_team: bool = False
 
 
-async def _hand_over_in_orgs(tx: Prisma, subject: Subject) -> dict[str, str]:
+async def _hand_over_in_orgs(
+    tx: Prisma, uid: str, graph_ids: list[str]
+) -> dict[str, str]:
     """Give the shared agents that stay in an org to someone there (see the
     module docstring), with the account's library entries for them. Returns
     who took each agent."""
-    uid = subject.user_id
-    rows = await query_raw_with_schema(
-        _GRAPHS_IN_ORGS, uid, subject.shared_graph_ids, client=tx
-    )
+    rows = await query_raw_with_schema(_GRAPHS_IN_ORGS, uid, graph_ids, client=tx)
     scopes: dict[tuple[str, str | None], list[str]] = {}
     for row in rows:
         scopes.setdefault((row["organizationId"], row["teamId"]), []).append(row["id"])
@@ -303,17 +343,25 @@ async def _hand_over_in_orgs(tx: Prisma, subject: Subject) -> dict[str, str]:
                     "update": {"status": "ACTIVE"},
                 },
             )
-        for statement in (_GRAPHS_TO_HEIR, _LIBRARY_TO_HEIR):
-            await execute_raw_with_schema(
-                statement,
-                heir.user_id,
-                uid,
-                graph_ids,
-                organization_id,
-                team_id,
-                heir.leaves_team,
-                client=tx,
-            )
+        await hand_over_graphs_in_org(
+            graph_ids,
+            from_user_id=uid,
+            to_user_id=heir.user_id,
+            organization_id=organization_id,
+            team_id=team_id,
+            to_org_home=heir.leaves_team,
+            tx=tx,
+        )
+        await execute_raw_with_schema(
+            _LIBRARY_TO_HEIR,
+            heir.user_id,
+            uid,
+            graph_ids,
+            organization_id,
+            team_id,
+            heir.leaves_team,
+            client=tx,
+        )
         heirs.update(dict.fromkeys(graph_ids, heir.user_id))
     return heirs
 

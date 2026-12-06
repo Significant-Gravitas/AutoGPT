@@ -107,6 +107,17 @@ def _configure_member_removal_mocks(mocker, prisma):
     scheduler = MagicMock()
     scheduler.get_execution_schedules = AsyncMock(return_value=[])
     mocker.patch("backend.util.clients.get_scheduler_client", return_value=scheduler)
+    # Clearing the member's part of the org runs on a real database; its
+    # tests are in account_erasure/org_segment_db_test.py.
+    for step in (
+        "stop_member_work_in_org",
+        "stop_member_runs",
+        "hand_over_in_org",
+        "delete_org_segment",
+    ):
+        mocker.patch(
+            f"backend.api.features.orgs.member_removal.{step}", new_callable=AsyncMock
+        )
 
 
 def _configure_membership_lock(mocker):
@@ -763,7 +774,7 @@ class TestOrgDbMembers:
 
     @pytest.mark.asyncio
     async def test_remove_member_cascades_workspace_memberships(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
         suspended = _make_member(
@@ -808,7 +819,7 @@ class TestOrgDbMembers:
 
     @pytest.mark.asyncio
     async def test_remove_owner_raises_value_error(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         owner = _make_member(userId=USER_ID, isOwner=True)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=owner)
@@ -819,7 +830,7 @@ class TestOrgDbMembers:
     @pytest.mark.asyncio
     async def test_remove_member_made_owner_meanwhile_keeps_everything(self):
         """The owner check is repeated by the delete itself."""
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         self.prisma.organization.find_first = AsyncMock(return_value=_make_org())
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
@@ -840,7 +851,7 @@ class TestOrgDbMembers:
 
     @pytest.mark.asyncio
     async def test_remove_nonexistent_member_raises_not_found(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
 
@@ -3271,7 +3282,7 @@ class TestSelfRemovalPrevention:
 
     @pytest.mark.asyncio
     async def test_remove_self_blocked(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=USER_ID, isOwner=False, isAdmin=True)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
@@ -3281,7 +3292,7 @@ class TestSelfRemovalPrevention:
 
     @pytest.mark.asyncio
     async def test_remove_member_who_would_become_orgless_blocked(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
@@ -3293,7 +3304,7 @@ class TestSelfRemovalPrevention:
 
     @pytest.mark.asyncio
     async def test_remove_member_with_other_orgs_allowed(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
         suspended = _make_member(
@@ -3311,7 +3322,7 @@ class TestSelfRemovalPrevention:
 
     @pytest.mark.asyncio
     async def test_remove_owner_blocked(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=USER_ID, isOwner=True)
         self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
@@ -3321,7 +3332,7 @@ class TestSelfRemovalPrevention:
 
     @pytest.mark.asyncio
     async def test_remove_nonexistent_member_raises(self):
-        from backend.api.features.orgs.db import remove_org_member
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         self.prisma.orgmember.find_unique = AsyncMock(return_value=None)
 
@@ -3330,13 +3341,19 @@ class TestSelfRemovalPrevention:
 
     @pytest.mark.parametrize("resource", ["userworkspacefile", "userworkspacefolder"])
     @pytest.mark.asyncio
-    async def test_remove_member_with_workspace_storage_is_blocked_and_restored(
+    async def test_remove_member_with_workspace_storage_left_is_blocked_and_restored(
         self, resource
     ):
-        from backend.api.features.orgs.db import remove_org_member
+        """What the removal clears is patched out here, so the member still
+        has storage, as one who made it meanwhile would: the last step
+        refuses, and the membership comes back."""
+        from backend.api.features.orgs.member_removal import remove_org_member
 
         member = _make_member(userId=OTHER_USER_ID, isOwner=False)
-        self.prisma.orgmember.find_unique = AsyncMock(return_value=member)
+        suspended = _make_member(
+            userId=OTHER_USER_ID, isOwner=False, status="SUSPENDED"
+        )
+        self.prisma.orgmember.find_unique = AsyncMock(side_effect=[member, suspended])
         self.prisma.orgmember.count = AsyncMock(return_value=1)
         self.prisma.organization.find_first = AsyncMock(return_value=_make_org())
         getattr(self.prisma, resource).count = AsyncMock(return_value=1)

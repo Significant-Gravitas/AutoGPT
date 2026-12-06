@@ -22,12 +22,12 @@ UNFINISHED_STATUSES = [
 async def stop_member_runs(org_id: str, user_id: str) -> None:
     """Stop the runs ``user_id`` started in ``org_id`` that haven't finished.
 
-    Called once they've been removed from the org: a run they started while
-    they were a member is stopped there rather than left running, billed to
-    the org. That includes runs they deleted from their history, as deleting
-    a run doesn't stop it. The removal has already happened, so nothing here
-    fails it: a lookup or a stop that fails is logged, and the runs the other
-    lookup found are still stopped.
+    Called as they are removed from the org, before their runs there are
+    deleted: a run they started while they were a member is stopped rather
+    than left running, billed to the org. That includes runs they deleted
+    from their history, as deleting a run doesn't stop it. Nothing here
+    fails the removal: a lookup or a stop that fails is logged, and the runs
+    the other lookup found are still stopped.
     """
     visible, deleted = await asyncio.gather(
         _unfinished_runs(org_id, user_id, deleted=False),
