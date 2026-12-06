@@ -151,6 +151,8 @@ export interface HomeWorkingTaskView {
   id: string;
   title: string;
   line: string | null;
+  /** The chat it lives in, when known, so its row opens it. */
+  sessionId?: string;
 }
 
 export interface HomeScheduledTaskView {

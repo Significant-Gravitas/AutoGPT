@@ -17,14 +17,16 @@ import {
 } from "../components/HomeTasksFeed/__fixtures__/feeds";
 import { serveFeeds } from "./taskFeed";
 
+const push = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  useRouter: () => ({ push, replace: vi.fn(), prefetch: vi.fn() }),
   usePathname: () => "/home",
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({}),
 }));
 
 beforeEach(() => {
+  push.mockClear();
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
 });
 
@@ -137,6 +139,63 @@ describe("Home while someone works", () => {
     expect(within(sheet).getByText("Write this week's report")).toBeDefined();
     expect(within(sheet).getByText("Finished this week")).toBeDefined();
     expect(within(sheet).getByText("Plan the offsite")).toBeDefined();
+  });
+
+  test("each task in a teammate's sheet opens its chat at the task", async () => {
+    serveFeeds(
+      homeFeed({
+        team: [
+          member(max, "working", {
+            working: 1,
+            scheduled: 1,
+            working_tasks: [
+              {
+                id: "w1",
+                title: "Find 20 design studios",
+                session_id: "c-studios",
+                line: "Found 9 of 15",
+              },
+            ],
+          }),
+          member(null, "ready"),
+        ],
+        summary: { needs_you: 0, new_results: 0, working: 1 },
+        scheduled: [
+          taskView("t-rep", {
+            title: "Quote request follow-ups",
+            status: "SCHEDULED",
+            live_status: "SCHEDULED",
+          }),
+        ],
+        finished: [
+          taskView("t-fin", {
+            title: "Plan the offsite",
+            status: "DONE",
+            live_status: "DONE",
+            finished_at: hoursAgo(20),
+          }),
+        ],
+        finished_this_week: 1,
+      }),
+    );
+    renderTasksFeed();
+    const user = userEvent.setup();
+
+    await user.click(
+      await within(await teamRow()).findByRole("button", { name: /^Max, / }),
+    );
+    const sheet = await screen.findByRole("dialog", { name: "Max" });
+
+    for (const [title, href] of [
+      ["Find 20 design studios", "/copilot?sessionId=c-studios#task-w1"],
+      ["Quote request follow-ups", "/copilot?sessionId=chat-t-rep#task-t-rep"],
+      ["Plan the offsite", "/copilot?sessionId=chat-t-fin#task-t-fin"],
+    ]) {
+      await user.click(
+        within(sheet).getByRole("button", { name: new RegExp(title) }),
+      );
+      expect(push).toHaveBeenLastCalledWith(href);
+    }
   });
 
   test("the finished lists hold only what finished this week", async () => {

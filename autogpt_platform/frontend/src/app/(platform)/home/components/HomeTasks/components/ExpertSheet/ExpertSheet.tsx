@@ -12,6 +12,7 @@ import type {
   HomeScheduledTaskView,
   HomeTaskCardView,
   HomeTeamMemberView,
+  HomeWorkingTaskView,
 } from "../../types";
 import type { HomeTaskCardHandlers } from "../../handlerTypes";
 import { useSheetSide } from "../../useSheetSide";
@@ -26,6 +27,11 @@ interface Props {
   /** What they finished this week. */
   finished?: HomeFinishedTaskView[];
   handlers: HomeTaskCardHandlers;
+  /** Each listed task opens its chat; a row with nothing to open (a
+   *  working line whose task is not known) stays plain. */
+  onOpenWorking?: (task: HomeWorkingTaskView) => void;
+  onOpenScheduled?: (task: HomeScheduledTaskView) => void;
+  onOpenFinished?: (task: HomeFinishedTaskView) => void;
   onClose: () => void;
   onMessage: () => void;
   /** Where focus goes once the sheet has closed. */
@@ -39,6 +45,9 @@ export function ExpertSheet({
   scheduled,
   finished = [],
   handlers,
+  onOpenWorking,
+  onOpenScheduled,
+  onOpenFinished,
   onClose,
   onMessage,
   onCloseAutoFocus,
@@ -106,6 +115,11 @@ export function ExpertSheet({
                       expert={expert}
                       title={task.title}
                       line={task.line ?? WORKING}
+                      onOpen={
+                        onOpenWorking && task.sessionId
+                          ? () => onOpenWorking(task)
+                          : undefined
+                      }
                     />
                   ))}
                 </SheetSection>
@@ -119,6 +133,11 @@ export function ExpertSheet({
                       title={task.title}
                       line={task.line}
                       end={task.when}
+                      onOpen={
+                        onOpenScheduled
+                          ? () => onOpenScheduled(task)
+                          : undefined
+                      }
                     />
                   ))}
                 </SheetSection>
@@ -132,6 +151,9 @@ export function ExpertSheet({
                       title={task.title}
                       line={task.line}
                       end={task.when}
+                      onOpen={
+                        onOpenFinished ? () => onOpenFinished(task) : undefined
+                      }
                     />
                   ))}
                 </SheetSection>
@@ -163,7 +185,9 @@ const WORKING = "Working on it now";
 
 /** What a working teammate works on: each task with what it is doing;
  *  where the tasks are not known, their line, else how much they have. */
-function workingRows(member: HomeTeamMemberView | null) {
+function workingRows(
+  member: HomeTeamMemberView | null,
+): HomeWorkingTaskView[] {
   if (member?.working?.length) return member.working;
   const count = member?.counts?.working ?? 0;
   if (member?.state !== "working" && count === 0) return [];

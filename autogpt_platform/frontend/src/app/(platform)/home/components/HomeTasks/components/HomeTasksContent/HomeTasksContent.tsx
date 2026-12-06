@@ -121,6 +121,9 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
         scheduled={sheets.memberScheduled}
         finished={sheets.memberFinished}
         handlers={queue.sheetHandlers}
+        onOpenWorking={callbacks.onOpenWorkingTask}
+        onOpenScheduled={callbacks.onOpenScheduledTask}
+        onOpenFinished={callbacks.onOpenFinishedTask}
         onClose={sheets.closeMember}
         onMessage={sheets.messageMember}
         onCloseAutoFocus={sheets.giveFocusBack}

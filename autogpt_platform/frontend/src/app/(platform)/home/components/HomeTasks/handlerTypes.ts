@@ -8,6 +8,7 @@ import type {
   HomeTaskChoice,
   HomeTaskIdeaView,
   HomeTaskStarterView,
+  HomeWorkingTaskView,
 } from "./types";
 
 /** What became of an answer sent from a card: it landed, the card was
@@ -51,6 +52,8 @@ export interface HomeTasksCallbacks {
   onOpenFinished?: () => void;
   onOpenFinishedTask?: (task: HomeFinishedTaskView) => void;
   onOpenScheduledTask?: (task: HomeScheduledTaskView) => void;
+  /** A teammate's working task, from their sheet. */
+  onOpenWorkingTask?: (task: HomeWorkingTaskView) => void;
   onAcceptStarter: (starter: HomeTaskStarterView) => void;
 }
 

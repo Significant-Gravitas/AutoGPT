@@ -42,7 +42,7 @@ export function useFeedCallbacks({
   const events = useCardEvents(feed?.tasks_group);
 
   // The task's chat, opened at the task's card.
-  function openChat(task: TaskView) {
+  function openChat(task: Pick<TaskView, "id" | "session_id">) {
     router.push(taskChatHref(task));
   }
 
@@ -126,6 +126,10 @@ export function useFeedCallbacks({
         ...(feed?.receipt?.scheduled_tasks ?? []),
       ].find((item) => item.id === task.id);
       if (repeat) openChat(repeat);
+    },
+    onOpenWorkingTask(task) {
+      if (task.sessionId)
+        router.push(taskChatHref({ id: task.id, session_id: task.sessionId }));
     },
   } satisfies HomeTasksCallbacks;
 }

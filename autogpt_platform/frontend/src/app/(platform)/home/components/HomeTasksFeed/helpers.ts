@@ -105,7 +105,7 @@ function skippedSiblings(cards: FeedCard[], skippedHere: string[]) {
 
 /** The task's chat, opened at the task's card (the chat reads
  *  `#task-<id>`, as its own task links do). */
-export function taskChatHref(task: TaskView) {
+export function taskChatHref(task: Pick<TaskView, "id" | "session_id">) {
   return `${getChatHref(task.session_id)}#task-${task.id}`;
 }
 
@@ -173,6 +173,7 @@ function toTeamView(member: TeamMemberState, now: Date): HomeTeamMemberView {
       id: task.id,
       title: task.title,
       line: task.line ?? null,
+      sessionId: task.session_id,
     })),
   };
 }
