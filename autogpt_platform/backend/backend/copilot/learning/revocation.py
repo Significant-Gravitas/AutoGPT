@@ -9,7 +9,7 @@ from backend.copilot.tools.skills import invalidate_skills_index_cache
 from backend.data.db_accessors import skill_versions_db
 from backend.data.skill_learning import LearningSourceRecord
 
-from .owner_actions import restore_version
+from .owner_actions import _unavailable_sources, restore_version
 
 logger = logging.getLogger(__name__)
 
@@ -28,22 +28,56 @@ async def invalidate_versions_for_source(
         replaced = head.current_version_id if head is not None else None
         if head is None or replaced is None or replaced not in affected_ids:
             continue
-        fallback = await versions.latest_independent_version_id(user_id, head.id)
-        if fallback is None:
+        first_fallback = await versions.latest_independent_version_id(user_id, head.id)
+        candidate_ids = [first_fallback] if first_fallback is not None else []
+        loaded_all = False
+        attempted_restore = False
+        idx = 0
+        while idx < len(candidate_ids):
+            candidate_id = candidate_ids[idx]
+            idx += 1
+            candidate = await versions.get_version(user_id, candidate_id)
+            if (
+                candidate is None
+                or candidate.state != "ready"
+                or not candidate.content
+                or await _unavailable_sources(user_id, expert_id, candidate)
+            ):
+                if not loaded_all:
+                    loaded_all = True
+                    more_ids = await versions.list_independent_version_ids(
+                        user_id, head.id
+                    )
+                    candidate_ids.extend(
+                        vid for vid in more_ids if vid != first_fallback
+                    )
+                continue
+            attempted_restore = True
+            outcome = await restore_version(
+                user_id=user_id,
+                expert_id=expert_id,
+                skill_name=skill_name,
+                version_id=candidate_id,
+                actor_user_id=user_id,
+                reason="Restored after a source became unavailable",
+                suppress_behavior=False,
+                replacing_version_id=replaced,
+            )
+            if outcome.status == "stale_eligibility":
+                if not loaded_all:
+                    loaded_all = True
+                    more_ids = await versions.list_independent_version_ids(
+                        user_id, head.id
+                    )
+                    candidate_ids.extend(
+                        vid for vid in more_ids if vid != first_fallback
+                    )
+                continue
+            break
+
+        if not attempted_restore:
             # Conditional: a deletion (or a newer version) landing since the
             # head was read must not inherit this pause.
             await versions.pause_use_if_current(user_id, head.id, replaced)
-            await invalidate_skills_index_cache(user_id, expert_id)
-            continue
-        await restore_version(
-            user_id=user_id,
-            expert_id=expert_id,
-            skill_name=skill_name,
-            version_id=fallback,
-            actor_user_id=user_id,
-            reason="Restored after a source became unavailable",
-            suppress_behavior=False,
-            replacing_version_id=replaced,
-        )
         await invalidate_skills_index_cache(user_id, expert_id)
     return [v.id for v in affected]
