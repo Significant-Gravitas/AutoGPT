@@ -236,7 +236,6 @@ describe("readFormValues for cleared date defaults", () => {
       },
       nullableDue: {
         anyOf: [{ type: "string", format: "date" }, { type: "null" }],
-        default: "2026-01-01",
         title: "nullableDue",
       },
       optionalDay: {
