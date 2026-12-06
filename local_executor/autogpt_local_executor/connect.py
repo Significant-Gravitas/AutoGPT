@@ -66,6 +66,15 @@ commands off. ENTRY_OPTIONS says, for each option an entry's command can
 hold, what a run does about it, and where that is not sound the run ends
 before anything is done. Nothing an entry holds is dropped without a word.
 
+What a run says, it says by its options, by its terminal's settings, and
+by the config file it names. The entry fills in only what none of the
+three says: a word of the entry's, taken into the new entry, is an option
+there, and outranks the file. So an address in the file a run names is
+the AutoGPT that run connects to, whatever the entry was for
+(_said_in_its_file). A file the run takes from the entry is not something
+the run said: the entry's options outrank it for the service, and so they
+do for the run.
+
 Everything it reaches of the computer is handed to it (Computer, and the
 callables Connect takes), so the tests run it on every OS with stand-ins
 for systemctl and launchctl. Windows has the app, which does all this
@@ -385,7 +394,11 @@ def _ready(args: Any, platform: str, *, refuse: Callable[[str], None]) -> Ready 
     this run did not give is taken as this run's own before anything is
     made of the options (ENTRY_OPTIONS): the settings, the sign-in, the
     name of the start, the entry and every command the run prints go by
-    them. So a run that says nothing new wants the entry it finds."""
+    them. So a run that says nothing new wants the entry it finds.
+
+    What the run gave is what its options, its terminal and the config
+    file it names say (_said_in_its_file). Nothing of the entry's is put
+    in the place of any of them."""
     from . import cli
     from .config import ConfigFileError, environment_settings
 
@@ -394,12 +407,14 @@ def _ready(args: Any, platform: str, *, refuse: Callable[[str], None]) -> Ready 
     except ConfigFileError:
         # `_config` says why, below, in the order it reads things in.
         environment = {}
+    # Before anything is taken: a file taken from the entry is the entry's.
+    in_its_file = _said_in_its_file(args)
     in_place: InPlace | None = None
     not_read: EntryNotRead | None = None
     try:
         in_place = entry_in_place(platform)
         if in_place is not None:
-            args = taking_what_it_holds(args, in_place, environment)
+            args = taking_what_it_holds(args, in_place, {*environment, *in_its_file})
     except EntryNotRead as exc:
         # Not the end of the run by itself: one that says what it wants
         # for commands and for computer use sets the computer up again, as
@@ -416,7 +431,7 @@ def _ready(args: Any, platform: str, *, refuse: Callable[[str], None]) -> Ready 
     notes = _what_the_service_will_not_get(args, config, environment, config_file, refuse)
     if notes is None:
         return None
-    kept_before_start, kept_after_start = kept_as_they_stand(in_place)
+    kept_before_start, kept_after_start = kept_as_they_stand(in_place, in_its_file)
     global_args = (*cli._service_global_args(args, environment), *kept_before_start)
     given = cli_switches(args)
     # What this terminal turns off: `config` has each setting as the
@@ -429,40 +444,43 @@ def _ready(args: Any, platform: str, *, refuse: Callable[[str], None]) -> Ready 
         if setting in environment and not getattr(config, setting)
     }
 
+    # The switches this run and its terminal say nothing of.
+    unsaid = [
+        setting
+        for setting, _name, _what in cli._SWITCHES
+        if setting not in given and setting not in turned_off_here
+    ]
+
     def held() -> dict[str, bool]:
         if not_read is not None:
             raise not_read
         return {} if in_place is None else cli._switches_given(in_place.options)
 
-    def wanted(start_args: tuple[str, ...]) -> Entry:
+    def wanted(in_place_says: Callable[[], Mapping[str, bool]]) -> Entry:
         return wanted_entry(
             platform,
             args.config,
             global_args,
-            start_args=start_args,
+            start_args=switches_for_the_entry(given, turned_off_here, in_place_says),
             kept=kept_after_start,
             run=install.run_command,
         )
 
     try:
-        entry = wanted(switches_for_the_entry(given, turned_off_here, held))
+        entry = wanted(held)
+        # By here the entry was read, or nothing was left to ask it.
+        says = held() if not_read is None else {}
+        still = without_what_its_file_turns_off(
+            says, unsaid, in_its_file, lambda these: wanted(lambda: these)
+        )
+        if still != says:
+            says = still
+            entry = wanted(lambda: says)
         # Off stays off where the off was a line in a config file that the
         # new entry no longer names, as where it is a word in the entry.
-        left_behind = off_by_a_file_left_behind(
-            in_place,
-            entry,
-            [
-                setting
-                for setting, _name, _what in cli._SWITCHES
-                if setting not in given and setting not in turned_off_here
-            ],
-        )
+        left_behind = off_by_a_file_left_behind(in_place, entry, unsaid)
         if left_behind:
-            entry = wanted(
-                switches_for_the_entry(
-                    given, turned_off_here, lambda: {**held(), **dict.fromkeys(left_behind, False)}
-                )
-            )
+            entry = wanted(lambda: {**says, **dict.fromkeys(left_behind, False)})
     except EntryNotRead as exc:
         refuse(says_entry_not_read(exc))
         return None
@@ -902,17 +920,20 @@ class Held(enum.Enum):
 
     TAKEN = "taken as this run's own, for everything the run then does"
     ADDRESS = (
-        "taken as this run's own, the two together, where this run and its terminal give "
-        "neither. A run that gives one gets nothing of the entry's: that is how a computer "
-        "is moved to another AutoGPT on purpose"
+        "taken as this run's own, the two together, where this run's options, its terminal "
+        "and the config file it names give neither. A run that gives one gets nothing of the "
+        "entry's: that is how a computer is moved to another AutoGPT on purpose"
     )
     SWITCH = (
         "one that is off stays off, and one that was asked for stays asked for, through any "
-        "run that does not name it (switches_for_the_entry)"
+        "run that does not name it (switches_for_the_entry). A config file the run names "
+        "that turns one off is the run's word, as its terminal's is: the entry's ask is not "
+        "put over it (without_what_its_file_turns_off)"
     )
     KEPT = (
-        "written into the new entry as the entry in place has it: `connect` has no option "
-        "that sets it for the service"
+        "written into the new entry as the entry in place has it, unless the config file "
+        "the run names sets the same thing: `connect` has no option that sets it for the "
+        "service"
     )
     ONE_CHAT = "refused: the entry is for one chat, which `connect` is not for"
 
@@ -1003,12 +1024,39 @@ def entry_in_place(platform: str, home: Path | None = None) -> InPlace | None:
     return InPlace(where=where, arguments=tuple(arguments), options=options)
 
 
-def taking_what_it_holds(args: Any, in_place: InPlace, in_terminal: Collection[str]) -> Any:
+def _said_in_its_file(args: Any) -> frozenset[str]:
+    """The settings this run gives by the config file it names with
+    `--config`, by name: the ones that file sets. None where the run names
+    no file. A file it takes from the entry in place is not asked here: it
+    is the entry's own, and the entry's options outrank it.
+
+    A setting here is the run's own word, as an option of its or a setting
+    of its terminal is. A word of the entry's for the same thing, written
+    into the new entry, would be an option of the service's and outrank
+    the file: the run would go by the entry where it named a file that
+    says otherwise (`revoke --config <file>` names the file's AutoGPT, and
+    prints `connect` with that file and no address)."""
+    from .config import ConfigFileError, ShimConfig, file_settings
+
+    if args.config is None:
+        return frozenset()
+    try:
+        in_the_file = file_settings(args.config)
+    except ConfigFileError:
+        # `_config` says why, when the run comes to load it.
+        return frozenset()
+    # A name in the file that is no setting sets nothing: the program
+    # passes it over, and so it stands for nothing the run said.
+    return frozenset(in_the_file) & frozenset(ShimConfig.model_fields)
+
+
+def taking_what_it_holds(args: Any, in_place: InPlace, said: Collection[str]) -> Any:
     """This run's options, with each one that the entry in place holds and
     the run did not give (Held.TAKEN, Held.ADDRESS). `args` is left as it
-    is. `in_terminal` are the settings this terminal gives the program,
-    which the entry is given as options where `install` gives them
-    (Terminal.CARRIED), so they are the run's own as well.
+    is. `said` are the settings the run gives without an option: the ones
+    its terminal gives the program, which the entry is given as options
+    where `install` gives them (Terminal.CARRIED), and the ones the config
+    file it names sets (_said_in_its_file). They are the run's own as well.
 
     The config file comes first. A run that names none, as the setup
     card's command does, would otherwise write an entry without the file
@@ -1041,15 +1089,9 @@ def taking_what_it_holds(args: Any, in_place: InPlace, in_terminal: Collection[s
         # unsaid, so the commands this run prints are as short as they were.
         if held.config != install.default_config_path():
             taken.config = held.config
-    if (
-        args.allowed_root is None
-        and "allowed_root" not in in_terminal
-        and held.allowed_root is not None
-    ):
+    if args.allowed_root is None and "allowed_root" not in said and held.allowed_root is not None:
         taken.allowed_root = held.allowed_root
-    if all(
-        getattr(args, address) is None and address not in in_terminal for address in ADDRESS_OPTIONS
-    ):
+    if all(getattr(args, address) is None and address not in said for address in ADDRESS_OPTIONS):
         for address in ADDRESS_OPTIONS:
             setattr(taken, address, getattr(held, address))
     return taken
@@ -1068,12 +1110,19 @@ def _why_not_opened(file: Path) -> str | None:
         return f"can't be opened ({file}: {exc.strerror or exc})"
 
 
-def kept_as_they_stand(in_place: InPlace | None) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def kept_as_they_stand(
+    in_place: InPlace | None, in_its_file: Collection[str] = ()
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The words of the entry in place that the new entry holds as that
     one did (Held.KEPT): the ones before `start`, and the ones after it.
     No command this prints has them: each sets how the service runs, or
     turns something on, so a start by hand without one turns on nothing
-    that the entry holds off."""
+    that the entry holds off.
+
+    Not one after `start` for a setting that the config file this run
+    names sets too (`in_its_file`): there the file is the run's word, and
+    the entry's, written over it, would turn on what the file has off.
+    (No config file sets what the ones before `start` do.)"""
     if in_place is None:
         return (), ()
     from . import cli
@@ -1085,8 +1134,43 @@ def kept_as_they_stand(in_place: InPlace | None) -> tuple[tuple[str, ...], tuple
         value = getattr(held, setting)
         if value != parser.get_default(setting):
             before += [option, str(value)]
-    after = [option for setting, option in _KEPT_AFTER_START.items() if getattr(held, setting)]
+    after = [
+        option
+        for setting, option in _KEPT_AFTER_START.items()
+        if getattr(held, setting) and setting not in in_its_file
+    ]
     return tuple(before), tuple(after)
+
+
+def without_what_its_file_turns_off(
+    says: Mapping[str, bool],
+    unsaid: Collection[str],
+    in_its_file: Collection[str],
+    wanted: Callable[[Mapping[str, bool]], Entry],
+) -> dict[str, bool]:
+    """What the entry in place says of commands and computer use (`says`),
+    without each ask of it (`--enable-…`) for a switch that the config
+    file this run names turns off.
+
+    Such a file is the run's word, as its terminal's setting is: one that
+    turns a switch off does, and one that asks for it does not, since only
+    the option turns one on. The entry's ask, carried into the new entry,
+    would outrank the file and turn on what the run's own file has off.
+    Nothing is written in its place: the entry names the file, which holds
+    the off for as long as it has the line.
+
+    Asked only for a switch the run and its terminal leave `unsaid` and
+    that file sets (`in_its_file`). Whether the file turns it off is read
+    from what a start comes to without the ask (`wanted`, which makes the
+    entry for what an entry in place says), as the service will read it."""
+    asked = [setting for setting in unsaid if says.get(setting) and setting in in_its_file]
+    if not asked:
+        return dict(says)
+    without_them = {setting: word for setting, word in says.items() if setting not in asked}
+    off = wanted(without_them).without
+    return {
+        setting: word for setting, word in says.items() if not (setting in asked and setting in off)
+    }
 
 
 def off_by_a_file_left_behind(

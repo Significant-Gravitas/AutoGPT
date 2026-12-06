@@ -4849,6 +4849,266 @@ def test_what_a_config_file_turned_off_stays_off_under_another_file(
     assert (daemon.commands, daemon.computer_use) == (False, False)
 
 
+# ── What a run says by the config file it names ─────────────────────────────
+
+# Another AutoGPT than the one the entry in place is for.
+_ANOTHER = "https://autogpt.other.example"
+
+
+def _wanted_command(tmp_path: Path, *options: str) -> list[str]:
+    """What the entry a run of `autogpt-shim <options> connect` wants gives
+    the program."""
+    args = cli._build_parser().parse_args([*options, "connect"])
+    ready = connect._ready(args, "linux", refuse=pytest.fail)
+    assert ready is not None
+    return install._after_the_program(install._systemd_command(ready.entry.text.encode()))
+
+
+def test_the_command_revoke_prints_connects_to_the_autogpt_its_config_file_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A computer set up for one AutoGPT, and `revoke` with a config file
+    that names another. `revoke` says to run `connect` with that file. Run
+    as printed, it gives no address by an option: taking the entry's two
+    for its own, it would sign this computer in to the AutoGPT the entry
+    was for, where the person asked for the file's."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    assert _main(tmp_path, *_THE_CARDS, config=False) == connect.CONNECTED
+    assert _the_entrys_command(tmp_path) == [*_THE_CARDS[1:], "start"]
+    theirs = tmp_path / "another.toml"
+    theirs.write_text(
+        f'platform_url = "{_ANOTHER}"\nplatform_oauth_url = "{_ANOTHER}/auth"\n', encoding="utf-8"
+    )
+
+    async def ended(self: auth.OAuthFlow) -> bool:
+        return True
+
+    monkeypatch.setattr(auth.OAuthFlow, "revoke_tokens", ended)
+    capsys.readouterr()
+    assert _the_command("--config", str(theirs), "revoke") == 0
+    said = capsys.readouterr().out.rstrip("\n").splitlines()[-1]
+    printed = re.fullmatch(r"Tokens revoked\. Run `(.+)` to sign in and connect again\.", said)
+    assert printed is not None, said
+    words = shlex.split(printed.group(1))
+    assert words == ["autogpt-shim", "--config", str(theirs), "connect"]
+
+    # Run as it was printed.
+    _OPENED.clear()
+    systemd.calls.clear()
+    assert _the_command(*words[1:]) == connect.CONNECTED
+
+    # The sign-in was at the AutoGPT the file names,
+    (opened,) = _OPENED
+    assert opened.startswith(f"{_ANOTHER}/auth/authorize?"), opened
+    # the entry is written for it: the file, and no address of the other's,
+    assert _the_entrys_command(tmp_path) == ["--config", str(theirs), "start"]
+    # and the service was started for it, and says it is connected.
+    assert systemd.did() == _THE_WHOLE_OF_IT
+    for_the_files = cli._build_config(
+        cli._build_parser().parse_args(["--config", str(theirs), "start"])
+    )
+    assert for_the_files.platform_url == _ANOTHER
+    assert _STARTED[-1].where == local_state.folder(for_the_files)
+    assert _the_services_daemon().connected
+    assert capsys.readouterr().out.splitlines()[-1] == connect.SAYS_CONNECTED
+
+
+def test_an_address_in_the_config_file_a_run_names_is_the_runs_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run says which AutoGPT by an option, by its terminal, or by the
+    config file it names. The entry in place fills in only where none of
+    the three does: an address of the entry's, taken as an option, would
+    outrank the file the run named."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    _an_entry_in_place(
+        tmp_path, before=["--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES]
+    )
+    mine = tmp_path / "config.toml"
+    named = ["--config", str(mine)]
+
+    # The file says nothing of it, so nothing of the run does: the entry's stand.
+    assert _wanted_command(tmp_path, *named) == [
+        *named,
+        "--platform-url",
+        BACKEND,
+        "--platform-oauth-url",
+        SIGN_IN_PAGES,
+        "start",
+    ]
+    # Both in the file: the run goes by the file, and the entry is written for it.
+    mine.write_text(
+        f'platform_url = "{_ANOTHER}"\nplatform_oauth_url = "{_ANOTHER}/auth"\n', encoding="utf-8"
+    )
+    assert _wanted_command(tmp_path, *named) == [*named, "start"]
+    # One of the two in the file is as one by an option: neither of the entry's is taken.
+    for one in (f'platform_url = "{_ANOTHER}"\n', f'platform_oauth_url = "{_ANOTHER}/auth"\n'):
+        mine.write_text(one, encoding="utf-8")
+        assert _wanted_command(tmp_path, *named) == [*named, "start"]
+
+
+def test_the_entrys_own_file_is_outranked_by_the_entrys_options_as_for_the_service(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that names no config file takes the entry's. That file is not
+    something the run said: the entry's options outrank it for the service,
+    and so they do for the run, which wants the entry it finds."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    mine = tmp_path / "mine.toml"
+    mine.write_text(
+        f'platform_url = "{_ANOTHER}"\nplatform_oauth_url = "{_ANOTHER}/auth"\n'
+        f"allowed_root = '{tmp_path / 'the-files'}'\n"
+        "enable_shell = false\nenable_clipboard = false\n",
+        encoding="utf-8",
+    )
+    held = [
+        "--config",
+        str(mine),
+        "--platform-url",
+        BACKEND,
+        "--platform-oauth-url",
+        SIGN_IN_PAGES,
+        "--allowed-root",
+        str(tmp_path / "only-here"),
+        "start",
+        "--enable-shell",
+        "--enable-clipboard",
+    ]
+    unit = _an_entry_in_place(tmp_path, config=mine, before=held[2:8], after=held[9:])
+    assert _the_entrys_command(tmp_path) == held
+
+    args = cli._build_parser().parse_args(["connect"])
+    ready = connect._ready(args, "linux", refuse=pytest.fail)
+
+    assert ready is not None and ready.entry.text == unit.read_text(encoding="utf-8")
+    assert ready.entry.without == ()
+
+
+def test_a_folder_in_the_config_file_a_run_names_is_the_runs_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _through_the_command_line(tmp_path, monkeypatch)
+    _an_entry_in_place(tmp_path, before=["--allowed-root", str(tmp_path / "only-here")])
+    mine = tmp_path / "config.toml"
+    named = ["--config", str(mine)]
+
+    # The file says nothing of it: the entry's folder stands.
+    assert _wanted_command(tmp_path, *named) == [
+        *named,
+        "--allowed-root",
+        str(tmp_path / "only-here"),
+        "start",
+    ]
+    # The file names a folder: the entry's, taken as an option, would outrank it.
+    mine.write_text(f"allowed_root = '{tmp_path / 'the-files'}'\n", encoding="utf-8")
+    args = cli._build_parser().parse_args([*named, "connect"])
+    ready = connect._ready(args, "linux", refuse=pytest.fail)
+    assert ready is not None
+    assert _wanted_command(tmp_path, *named) == [*named, "start"]
+    assert ready.config.allowed_root == tmp_path / "the-files"
+
+
+@pytest.mark.parametrize("switch", sorted(_OFF))
+def test_an_off_in_the_config_file_a_run_names_is_not_outranked_by_the_entrys_ask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, switch: str
+) -> None:
+    """The entry in place asks for commands (`--enable-shell`, from an
+    earlier run), and this run names a config file that turns them off.
+    Carried into the new entry, the entry's word would outrank the file,
+    and commands would be on where the run's own file says off. As with
+    the terminal, a file that turns one off is the run's word; one that
+    asks for it is not, and only the option turns it on."""
+    systemd = _through_the_command_line(tmp_path, monkeypatch)
+    setting = _OFF[switch]
+    other = next(name for name in sorted(_OFF) if name != switch)
+    _an_entry_in_place(tmp_path, after=[f"--enable-{switch}", f"--enable-{other}"])
+    mine = tmp_path / "config.toml"
+    mine.write_text(f"{setting} = false\n", encoding="utf-8")
+
+    ready, refused = _ready_for(tmp_path)
+
+    assert ready is not None and refused == []
+    # Nothing is written for it: the file the entry names holds the off.
+    # What the file says nothing of stays as the entry had it.
+    assert ready[1].start_args == (f"--enable-{other}",)
+    assert ready[1].without == (setting,)
+
+    # The option turns it on over the file, as it does for `start`.
+    ready, refused = _ready_for(tmp_path, f"--enable-{switch}")
+    assert ready is not None and refused == []
+    assert ready[1].without == ()
+
+    # A file that asks for one the entry holds off does not turn it on.
+    _an_entry_in_place(tmp_path, after=[f"--disable-{switch}"])
+    mine.write_text(f"{setting} = true\n", encoding="utf-8")
+    ready, refused = _ready_for(tmp_path)
+    assert ready is not None and refused == []
+    assert ready[1].start_args == (f"--disable-{switch}",)
+    assert ready[1].without == (setting,)
+    # And where both ask for it, the entry is left as it was: only an off
+    # in the file takes the entry's word away.
+    _an_entry_in_place(tmp_path, after=[f"--enable-{switch}"])
+    ready, refused = _ready_for(tmp_path)
+    assert ready is not None and refused == []
+    assert (ready[1].start_args, ready[1].without) == ((f"--enable-{switch}",), ())
+
+    # And the service is started so.
+    _an_entry_in_place(tmp_path, after=[f"--enable-{switch}"])
+    mine.write_text(f"{setting} = false\n", encoding="utf-8")
+    assert _main(tmp_path, "connect") == connect.CONNECTED
+    assert _the_entrys_command(tmp_path) == ["--config", str(mine), "start"]
+    assert systemd.did() == _THE_WHOLE_OF_IT
+    daemon = _the_services_daemon()
+    assert {"enable_shell": daemon.commands, "enable_computer_use": daemon.computer_use}[
+        setting
+    ] is False
+
+
+@pytest.mark.parametrize(
+    "setting", ["enable_clipboard", "enable_clipboard_read_foreign", "enable_recording"]
+)
+def test_a_word_kept_from_the_entry_does_not_outrank_the_config_file_a_run_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, setting: str
+) -> None:
+    """What `connect` has no option for is written into the new entry as
+    the one in place had it. Where the config file the run names sets the
+    same thing, the file is the run's word, and the entry's is left out."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    _config, _before, after = _held_as(tmp_path, setting)
+    _an_entry_in_place(tmp_path, after=after)
+    mine = tmp_path / "config.toml"
+    named = ["--config", str(mine)]
+    word = connect._KEPT_AFTER_START[setting]
+
+    # The file says nothing of it: kept, as the entry had it.
+    assert _wanted_command(tmp_path, *named) == [*named, "start", *after]
+    # The file says it is off: the entry's word is not written over it.
+    mine.write_text(f"{setting} = false\n", encoding="utf-8")
+    assert word not in _wanted_command(tmp_path, *named)
+
+
+def test_a_name_in_the_config_file_that_is_no_setting_says_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The program passes over a name in a config file that it has no
+    setting for. Two of the words an entry can hold have names no setting
+    has (`--log-level`, `--supervise`): a line by such a name in the file
+    a run names is nothing the run said, and the entry's word stands."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    _an_entry_in_place(tmp_path, before=["--log-level", "DEBUG"], after=["--supervise"])
+    mine = tmp_path / "config.toml"
+    mine.write_text('log_level = "WARNING"\nsupervise = false\n', encoding="utf-8")
+    named = ["--config", str(mine)]
+
+    assert _wanted_command(tmp_path, *named) == [
+        *named,
+        "--log-level",
+        "DEBUG",
+        "start",
+        "--supervise",
+    ]
+
+
 def test_on_a_mac_what_an_earlier_versions_entry_holds_is_taken_over(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

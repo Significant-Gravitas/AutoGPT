@@ -368,7 +368,12 @@ nothing back. Only choosing the entry in the menu turns it on again.
   it can't take the entry over (the file is gone or can't be opened, or
   the entry is for one chat) it changes nothing and says why. A run that
   names another config file leaves the first one's lines behind, so each
-  off among them is written into the new entry as an option. On a Mac all
+  off among them is written into the new entry as an option. A config
+  file the run names is the run's own word, as an option or a setting of
+  its terminal is, and nothing of the entry's is put over it: not the
+  entry's addresses (the run connects to the AutoGPT its file names), not
+  its folder, and not an `--enable-...` or `--enable-clipboard` it held
+  where that file has the same thing off. On a Mac all
   of this holds for an earlier version's LaunchAgent as well, which this
   version's entry replaces. So the card's command, pasted again to
   update, keeps an off, where `install` run again would not. Only

@@ -952,6 +952,19 @@ A run that names another config file leaves the first one's lines behind,
 so each off among them is written into the entry as `--disable-shell` or
 `--disable-computer-use`, unless the run says `--enable-...` for it.
 
+What a run gives, it gives by its options, by its terminal's settings or
+by the config file it names with `--config`, and the entry fills in only
+what none of the three says. So `autogpt-shim --config <file> connect`
+connects the computer to the AutoGPT that file names, whatever the entry
+was for, and takes its folder from the file where the file names one:
+that is the command `revoke --config <file>` prints. A file a run names
+that turns commands or computer use off is not outranked by an
+`--enable-...` the entry held from an earlier run: say the option again to
+have it on over that file. (A file that asks for one does not turn on what
+the entry has off: only the option does.) A run that names no config file
+takes the entry's, and that file is the entry's own, which the entry's
+options outrank as they do each time the service starts.
+
 Where `connect` can't take the entry over, it changes nothing and says
 why: the config file the entry names is gone or can't be opened, or the
 entry is for one chat (`install --session-id`). Put the file back, or
