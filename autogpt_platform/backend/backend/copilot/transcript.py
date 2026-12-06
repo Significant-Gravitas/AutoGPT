@@ -48,6 +48,12 @@ _MATCHED_SKILLS_RE = re.compile(
     r"(?:(?!<matched_skills>).)*?</matched_skills>",
     re.DOTALL,
 )
+# The opener is page_suggestion.render_page_suggestion's; its transcript test builds the real block.
+_PAGE_SUGGESTION_RE = re.compile(
+    r"<page_suggestion>\nIn the last 14 days the user has read the results of, or run, "
+    r"(?:(?!<page_suggestion>).)*?</page_suggestion>\n\n",
+    re.DOTALL,
+)
 
 # Entry types that can be safely removed from the transcript without breaking
 # the parentUuid conversation tree that ``--resume`` relies on.
@@ -275,7 +281,7 @@ def strip_stale_thinking_blocks(content: str) -> str:
 
 def strip_for_upload(content: str) -> str:
     """Strip progress, mention attachments, stale thinking, matched-skill
-    hints and sandbox replacement notices in a single parse.
+    hints, page suggestions and sandbox replacement notices in a single parse.
 
     Like ``strip_stale_thinking_blocks(strip_progress_entries(content))``, but
     it also drops ``MENTION_ATTACHMENT_TYPES`` attachments and parses the JSONL
@@ -379,10 +385,8 @@ def strip_for_upload(content: str) -> str:
                     entry = {**entry, "message": {**msg, "content": filtered}}
                     needs_reserialize = True
 
-        if "matched_skills" in line:
-            rewritten = rewrite_user_entry(
-                entry, lambda text: _MATCHED_SKILLS_RE.sub("", text)
-            )
+        if "matched_skills" in line or "page_suggestion" in line:
+            rewritten = rewrite_user_entry(entry, _strip_turn_hints)
             if rewritten is not None:
                 entry = rewritten
                 needs_reserialize = True
@@ -404,6 +408,10 @@ def strip_for_upload(content: str) -> str:
         )
 
     return "\n".join(result_lines) + "\n"
+
+
+def _strip_turn_hints(text: str) -> str:
+    return _PAGE_SUGGESTION_RE.sub("", _MATCHED_SKILLS_RE.sub("", text))
 
 
 def _is_dropped_entry(entry: dict) -> bool:

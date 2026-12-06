@@ -1,11 +1,13 @@
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from backend.api.features.pages.db import RepeatedWorkflow
+from backend.copilot.model import ChatSession
 from backend.copilot.sdk import service
-from backend.copilot.tools import skill_matching, skill_matching_test
+from backend.copilot.tools import page_suggestion, skill_matching, skill_matching_test
 from backend.copilot.transcript import TranscriptDownload, cli_session_path
 
 available_skills = skill_matching_test.available_skills
@@ -45,6 +47,55 @@ async def test_matched_skills_do_not_replay_from_cli_history(
     expected = _session_rows(query, "", content_blocks)
     assert [json.loads(line) for line in cleaned.splitlines()] == expected
     assert path.read_bytes() == cleaned
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["upload", "restore", "retry"])
+@pytest.mark.parametrize("content_blocks", [False, True])
+async def test_a_page_suggestion_does_not_replay_from_cli_history(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    boundary: str,
+    content_blocks: bool,
+) -> None:
+    store = AsyncMock(
+        return_value=[
+            RepeatedWorkflow(
+                library_agent_id="lib-1", name="Invoice intake", reads=3, runs=0
+            )
+        ]
+    )
+    monkeypatch.setattr(
+        page_suggestion,
+        "pages_db",
+        lambda: MagicMock(repeated_workflows=store),
+    )
+    monkeypatch.setattr(
+        page_suggestion, "pages_disabled_tools", AsyncMock(return_value=frozenset())
+    )
+    notice = await page_suggestion.build_page_suggestion_notice(
+        "user-1", ChatSession.new(user_id="user-1", dry_run=False)
+    )
+    assert notice.startswith("<page_suggestion>")
+    task = "What did the invoice intake do today?"
+    raw = (
+        "\n".join(
+            json.dumps(row) for row in _page_rows(notice + task, content_blocks)
+        ).encode()
+        + b"\n"
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    cwd = str(tmp_path / "work")
+    session_id = "11111111-1111-1111-1111-111111111111"
+    path = Path(cli_session_path(cwd, session_id))
+    path.parent.mkdir(parents=True)
+    path.write_bytes(raw)
+
+    cleaned = _cross_boundary(boundary, raw, cwd, session_id, path)
+
+    assert [json.loads(line) for line in cleaned.splitlines()] == _page_rows(
+        task, content_blocks
+    )
 
 
 def _cross_boundary(
@@ -125,3 +176,9 @@ def _session_rows(query: str, notice: str, content_blocks: bool) -> list[dict]:
             },
         },
     ]
+
+
+def _page_rows(query: str, content_blocks: bool) -> list[dict]:
+    # Quote the page block, not the skills one, outside user entries: those stay as written.
+    rows = json.dumps(_session_rows(query, "", content_blocks))
+    return json.loads(rows.replace("matched_skills", "page_suggestion"))
