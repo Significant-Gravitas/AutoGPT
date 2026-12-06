@@ -21,7 +21,7 @@ export function TeamMemberButton({ member, onOpen }: Props) {
     <button
       type="button"
       onClick={(event) => onOpen(event.currentTarget)}
-      aria-label={`${member.expert.name}: ${line}`}
+      aria-label={`${member.expert.name}, ${line}`}
       className={TEAM_CELL_CLASS}
     >
       <span className="relative mb-1.5 inline-flex">
@@ -52,7 +52,7 @@ export function TeamMemberButton({ member, onOpen }: Props) {
         variant="body-sm"
         weight={needsYou ? "medium" : undefined}
         tone={needsYou ? "warning" : "secondary"}
-        className="max-w-full truncate"
+        className="line-clamp-2 max-w-full break-words"
       >
         {line}
       </Text>

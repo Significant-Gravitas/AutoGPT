@@ -23,16 +23,20 @@ export function noneTickedReason(group: HomeTaskApprovalGroup) {
   return `Tick at least one ${group.noun.one} to ${lower(group.verb)}, or pick "${declineLabel(group)}".`;
 }
 
+/** Said the moment the button is pressed: the approvals are given, and the
+ *  Expert's next turn runs them, so the result card says what came of them. */
 export function approveConfirmation(
   group: HomeTaskApprovalGroup,
   ticked: number,
+  name: string,
 ) {
+  const onIt = `${name} is on it.`;
   if (group.parts.length === 1) {
     const noun = group.noun.one;
-    return `${noun.charAt(0).toUpperCase()}${noun.slice(1)} ${group.pastVerb}.`;
+    return `${noun.charAt(0).toUpperCase()}${noun.slice(1)} approved. ${onIt}`;
   }
   const noun = ticked === 1 ? group.noun.one : group.noun.many;
-  return `${ticked} ${noun} ${group.pastVerb}.`;
+  return `${ticked} ${noun} approved. ${onIt}`;
 }
 
 export function declineConfirmation(group: HomeTaskApprovalGroup) {

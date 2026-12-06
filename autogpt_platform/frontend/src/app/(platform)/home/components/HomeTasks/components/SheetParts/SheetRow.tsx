@@ -27,7 +27,7 @@ export function SheetRow({ expert, title, line, end, onOpen, dense }: Props) {
           variant="body-md"
           weight="medium"
           tone="primary"
-          className={dense ? "line-clamp-2 break-words" : "truncate"}
+          className="line-clamp-2 break-words"
         >
           {title}
         </Text>
@@ -41,12 +41,7 @@ export function SheetRow({ expert, title, line, end, onOpen, dense }: Props) {
         </Text>
       </span>
       {end ? (
-        <Text
-          as="span"
-          variant="body-sm"
-          tone={dense ? "secondary" : "muted"}
-          className="shrink-0"
-        >
+        <Text as="span" variant="body-sm" tone="secondary" className="shrink-0">
           {end}
         </Text>
       ) : null}
@@ -83,7 +78,7 @@ export function SheetSection({
         as="h3"
         variant="body-sm"
         weight="medium"
-        tone="muted"
+        tone="secondary"
         className="mx-1 mb-1"
       >
         {title}

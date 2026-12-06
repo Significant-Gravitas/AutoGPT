@@ -19,6 +19,9 @@ export type HomeTaskCardKind =
 export interface HomeTaskFact {
   label: string;
   value: string;
+  /** It names the task the card's buttons act on, so they are described by
+   *  it ("Connect it in the chat", for "Export last year's invoices"). */
+  names?: boolean;
 }
 
 /** A button on a card. `approve` answers the card's approvals (the ticked
@@ -96,6 +99,8 @@ export interface HomeTaskCardView {
   kind: HomeTaskCardKind;
   /** Short label for the card stepper: "10 emails", "Refund". */
   label: string;
+  /** The task the card is for, named in full where the label is short. */
+  title?: string;
   expert: HomeTaskExpertView;
   /** The ask, in the Expert's own words. A result card's title. */
   ask: string;
@@ -137,6 +142,15 @@ export interface HomeTeamMemberView {
   /** Everything the member has, when known: the row then counts needs and
    *  results from the cards still open here, so it moves with each answer. */
   counts?: { working: number; scheduled: number };
+  /** The tasks they work on now, newest first, when known. */
+  working?: HomeWorkingTaskView[];
+}
+
+/** A task a teammate works on now: its title and what it is doing. */
+export interface HomeWorkingTaskView {
+  id: string;
+  title: string;
+  line: string | null;
 }
 
 export interface HomeScheduledTaskView {

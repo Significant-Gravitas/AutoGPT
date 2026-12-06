@@ -71,6 +71,7 @@ export function useHomeSheets(
     member,
     memberCards: ofMember(open),
     memberScheduled: ofMember(view.scheduled),
+    memberFinished: ofMember(view.finished),
     openMember,
     closeMember: () => setMemberKey(null),
     messageMember,

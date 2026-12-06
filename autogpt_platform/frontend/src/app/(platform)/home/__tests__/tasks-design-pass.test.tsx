@@ -1,0 +1,252 @@
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { act, screen, within } from "@/tests/integrations/test-utils";
+import { renderTasksFeed } from "./renderTasksFeed";
+import {
+  NOW,
+  approvalsCard,
+  askCard,
+  emailPart,
+  frankie,
+  homeFeed,
+  hoursAgo,
+  idea,
+  max,
+  member,
+  taskView,
+} from "../components/HomeTasksFeed/__fixtures__/feeds";
+import { serveFeeds } from "./taskFeed";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
+  usePathname: () => "/home",
+  useSearchParams: () => new URLSearchParams(),
+  useParams: () => ({}),
+}));
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+function teamRow() {
+  return screen.findByRole("region", { name: "Your team" });
+}
+
+const invoices = taskView("t-inv", {
+  title: "Export last year's invoices",
+  expert: frankie,
+});
+const books = taskView("t-books", {
+  title: "Close the November books",
+  expert: frankie,
+});
+
+describe("Home while someone works", () => {
+  test("says who works, and offers no idea until the work is done", async () => {
+    serveFeeds(
+      homeFeed({
+        team: [
+          member(max, "working", { working: 1, line: "Found 9 of 15" }),
+          member(null, "ready"),
+        ],
+        summary: { needs_you: 0, new_results: 0, working: 1 },
+        idea: idea("idea-1", "Find 20 design studios", max),
+      }),
+    );
+    renderTasksFeed();
+
+    expect(
+      await screen.findByText(
+        "Max is working. You'll get a message when something needs you.",
+      ),
+    ).toBeDefined();
+    expect(screen.queryByText("Want me to find 20 design studios?")).toBeNull();
+  });
+
+  test("a teammate with a new result and a working task reads as a new result", async () => {
+    const done = taskView("t-done", { status: "DONE", live_status: "DONE" });
+    serveFeeds(
+      homeFeed({
+        cards: [askCard("result", done, "I finished “Quote follow-ups”.")],
+        team: [
+          member(max, "new_result", { new_results: 1, working: 1 }),
+          member(null, "ready"),
+        ],
+      }),
+    );
+    renderTasksFeed();
+
+    expect(
+      await within(await teamRow()).findByRole("button", {
+        name: "Max, New result",
+      }),
+    ).toBeDefined();
+  });
+
+  test("the teammate sheet lists each working task by its title, then what it is doing", async () => {
+    serveFeeds(
+      homeFeed({
+        team: [
+          member(max, "working", {
+            working: 2,
+            line: "Found 9 of 15",
+            working_tasks: [
+              {
+                id: "w1",
+                title: "Find 20 design studios",
+                session_id: "c1",
+                line: "Found 9 of 15",
+              },
+              {
+                id: "w2",
+                title: "Write this week's report",
+                session_id: "c2",
+                line: null,
+              },
+            ],
+          }),
+          member(null, "ready"),
+        ],
+        summary: { needs_you: 0, new_results: 0, working: 2 },
+        finished: [
+          taskView("t-fin", {
+            title: "Plan the offsite",
+            status: "DONE",
+            live_status: "DONE",
+            finished_at: hoursAgo(20),
+            result: { summary: "Booked the venue", files: [] },
+          }),
+        ],
+        finished_this_week: 1,
+      }),
+    );
+    renderTasksFeed();
+    const user = userEvent.setup();
+
+    await user.click(
+      await within(await teamRow()).findByRole("button", { name: /^Max, / }),
+    );
+
+    const sheet = await screen.findByRole("dialog", { name: "Max" });
+    expect(within(sheet).getByText("Find 20 design studios")).toBeDefined();
+    expect(within(sheet).getByText("Found 9 of 15")).toBeDefined();
+    expect(within(sheet).getByText("Write this week's report")).toBeDefined();
+    expect(within(sheet).getByText("Finished this week")).toBeDefined();
+    expect(within(sheet).getByText("Plan the offsite")).toBeDefined();
+  });
+});
+
+describe("Names and labels on Home", () => {
+  test("an Expert's byline shows the title the rest of the product shows", async () => {
+    const task = taskView("t-q", {
+      expert: { ...max, role: "finance", job_title: "Financial Analyst" },
+    });
+    serveFeeds(
+      homeFeed({
+        cards: [askCard("question", task, "Which supplier should I use?")],
+      }),
+    );
+    renderTasksFeed();
+
+    expect(await screen.findByText("Financial Analyst")).toBeDefined();
+  });
+
+  test("a step is tagged by whose card and what kind, and named by its task", async () => {
+    serveFeeds(
+      homeFeed({
+        cards: [
+          askCard("setup", invoices, "Can you connect the account I need?"),
+          askCard("question", books, "Which month should I close first?"),
+        ],
+      }),
+    );
+    renderTasksFeed();
+
+    const steps = await screen.findByRole("group", { name: "Cards" });
+    expect(
+      within(steps).getByRole("button", {
+        name: "Frankie's sign-in: Export last year's invoices, card 1 of 2",
+      }),
+    ).toBeDefined();
+    expect(within(steps).getByText("Frankie's question")).toBeDefined();
+  });
+
+  test("a generic ask names the task it is for, and its button is described by it", async () => {
+    serveFeeds(
+      homeFeed({
+        cards: [
+          askCard("setup", invoices, "Can you connect the account I need?"),
+        ],
+      }),
+    );
+    renderTasksFeed();
+
+    const article = await screen.findByRole("article", {
+      name: "Can you connect the account I need?",
+    });
+    expect(within(article).getByText("For")).toBeDefined();
+    const button = within(article).getByRole("button", {
+      name: "Connect it in the chat",
+    });
+    const describedBy = button.getAttribute("aria-describedby") ?? "";
+    expect(document.getElementById(describedBy)?.textContent).toBe(
+      "Export last year's invoices",
+    );
+  });
+
+  test("the list of every card is named and says what it holds", async () => {
+    const cards = Array.from({ length: 6 }, (_, index) =>
+      approvalsCard(
+        taskView(`t-${index}`, { title: `Follow up with lead ${index + 1}` }),
+        [emailPart(`p-${index}`, `lead${index}@example.com`)],
+        { id: `approvals-t-${index}-g1` },
+      ),
+    );
+    serveFeeds(homeFeed({ cards }));
+    renderTasksFeed();
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "3 more cards. See all" }),
+    );
+
+    const list = await screen.findByRole("dialog", { name: "Needs you: 6" });
+    expect(
+      within(list).getByRole("button", {
+        name: "Follow up with lead 6, card 6 of 6",
+      }),
+    ).toBeDefined();
+  });
+});
+
+describe("An answer given offline", () => {
+  test("says it goes once the person is back online", async () => {
+    const task = taskView("t-one");
+    serveFeeds(
+      homeFeed({
+        cards: [approvalsCard(task, [emailPart("p1", "ana@example.com")])],
+      }),
+    );
+    renderTasksFeed();
+    const user = userEvent.setup();
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+    });
+
+    await user.click(
+      await screen.findByRole("button", { name: /^Send it$|^Approve it$/ }),
+    );
+
+    expect(
+      await screen.findByText(
+        "You're offline. Your answer goes when you're back online.",
+      ),
+    ).toBeDefined();
+    online.mockRestore();
+  });
+});

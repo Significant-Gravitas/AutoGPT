@@ -18,8 +18,25 @@ export function getStepNumber(
   return doneCount + open.indexOf(card) + 1;
 }
 
-export function getStepName(number: number, total: number, label: string) {
-  return `Card ${number} of ${total}: ${label}`;
+/** A step's name: its visible label first, then the task it is for and its
+ *  place, so a screen reader hears the words on screen first. */
+export function getStepName(
+  number: number,
+  total: number,
+  label: string,
+  title?: string,
+) {
+  const what = title && title !== label ? `${label}: ${title}` : label;
+  return `${what}, card ${number} of ${total}`;
+}
+
+/** A row of the list of every card: its visible first line, then its place. */
+export function getListName(
+  number: number,
+  total: number,
+  card: HomeTaskCardView,
+) {
+  return `${card.title || card.label}, card ${number} of ${total}`;
 }
 
 /** Left and right arrows move between the steps, Home and End to the ends. */

@@ -35,8 +35,8 @@ export function liveTeam(
     const results = mine.length - needs;
     const { working, scheduled } = member.counts;
     if (needs) return { ...member, state: "needs_you", count: needs };
-    if (working) return { ...member, state: "working", count: undefined };
     if (results) return { ...member, state: "new_result", count: results };
+    if (working) return { ...member, state: "working", count: undefined };
     if (scheduled) return { ...member, state: "scheduled", count: undefined };
     return { ...member, state: "ready", count: undefined };
   });

@@ -47,7 +47,7 @@ export function CardStepper({
             key={card.id}
             number={number}
             label={card.label}
-            name={getStepName(number, total, card.label)}
+            name={getStepName(number, total, card.label, card.title)}
             isCurrent={card.id === currentId}
             onClick={() => onSelect(card.id)}
           />

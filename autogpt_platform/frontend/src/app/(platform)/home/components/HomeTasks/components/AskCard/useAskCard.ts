@@ -7,6 +7,7 @@ import type {
 import type { HomeTaskCardHandlers } from "../../handlerTypes";
 import { noneTickedReason } from "../GroupedApprovals/helpers";
 import { useApprovalTicks } from "../GroupedApprovals/useApprovalTicks";
+import { useIsOffline } from "../../useIsOffline";
 import {
   getActionConfirmation,
   getActionLabel,
@@ -20,6 +21,10 @@ function choiceKey(choice: HomeTaskChoice) {
   return `${CHOICE}${choice.id}`;
 }
 
+/** An answer given offline waits: the buttons stay busy until it goes. */
+export const OFFLINE_REASON =
+  "You're offline. Your answer goes when you're back online.";
+
 export function useAskCard(
   card: HomeTaskCardView,
   handlers: HomeTaskCardHandlers,
@@ -28,6 +33,7 @@ export function useAskCard(
   const reasonId = useId();
   const { busyKey, error, unticked } = handlers.stateOf(card);
   const isBusy = busyKey !== null;
+  const isOffline = useIsOffline();
   const ticks = useApprovalTicks(card.approvals ?? null, {
     unticked,
     onChange: (ids) => handlers.setUnticked(card, ids),
@@ -102,6 +108,10 @@ export function useAskCard(
     isBusy,
     error,
     reason:
-      noneTicked && card.approvals ? noneTickedReason(card.approvals) : null,
+      isBusy && isOffline
+        ? OFFLINE_REASON
+        : noneTicked && card.approvals
+          ? noneTickedReason(card.approvals)
+          : null,
   };
 }

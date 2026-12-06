@@ -18,7 +18,7 @@ export function StarterList({ starters, onPick }: Props) {
         as="h3"
         variant="body-sm"
         weight="medium"
-        tone="muted"
+        tone="secondary"
         className="mx-1"
       >
         Or start with
@@ -38,7 +38,7 @@ export function StarterList({ starters, onPick }: Props) {
                   variant="body-md"
                   weight="medium"
                   tone="primary"
-                  className="truncate"
+                  className="line-clamp-2 break-words"
                 >
                   {starter.title}
                 </Text>
@@ -46,7 +46,7 @@ export function StarterList({ starters, onPick }: Props) {
                   as="span"
                   variant="body-sm"
                   tone="secondary"
-                  className="truncate"
+                  className="line-clamp-2 break-words"
                 >
                   {`${starter.expert.name}, ${starter.expert.role}`}
                 </Text>

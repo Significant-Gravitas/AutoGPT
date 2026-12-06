@@ -4,11 +4,11 @@ import {
   PopoverTrigger,
 } from "@/components/molecules/Popover/Popover";
 import { Text } from "@/components/atoms/Text/Text";
-import { useRef, useState, type ReactElement } from "react";
+import { useId, useRef, useState, type ReactElement } from "react";
 import type { HomeTaskCardView } from "../../types";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertFace } from "../ExpertByline/ExpertByline";
-import { getStepName, getStepNumber } from "./helpers";
+import { getListName, getStepNumber } from "./helpers";
 
 interface Props {
   trigger: ReactElement;
@@ -29,6 +29,7 @@ export function CardList({
   onSelect,
 }: Props) {
   const [isOpen, setIsOpen] = useState(false);
+  const headingId = useId();
   const movedCard = useRef(false);
   const total = doneCount + open.length;
 
@@ -55,17 +56,19 @@ export function CardList({
         variant="menu"
         onCloseAutoFocus={onCloseAutoFocus}
         align="end"
+        aria-labelledby={headingId}
         className="w-80 max-w-[calc(100vw-2rem)]"
       >
         <div className="p-1.5">
           <Text
+            id={headingId}
             as="h2"
             variant="body-sm"
             weight="medium"
-            tone="muted"
+            tone="secondary"
             className="mx-2.5 mt-1.5 mb-1"
           >
-            {`Waiting for you: ${open.length}`}
+            {`Needs you: ${open.length}`}
           </Text>
           <ul className="flex max-h-[min(24rem,60vh)] flex-col overflow-y-auto">
             {open.map((card) => {
@@ -76,7 +79,7 @@ export function CardList({
                     type="button"
                     onClick={() => pick(card.id)}
                     aria-current={card.id === currentId ? "step" : undefined}
-                    aria-label={getStepName(number, total, card.label)}
+                    aria-label={getListName(number, total, card)}
                     className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-2.5 py-2 text-left hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none aria-[current=step]:bg-surface-muted"
                   >
                     <Text
@@ -84,7 +87,7 @@ export function CardList({
                       variant="small"
                       weight="semibold"
                       tabular
-                      tone="muted"
+                      tone="secondary"
                       className="w-5 shrink-0 text-right"
                     >
                       {number}
@@ -96,15 +99,15 @@ export function CardList({
                         variant="body"
                         weight="medium"
                         tone="primary"
-                        className="truncate"
+                        className="line-clamp-2 break-words"
                       >
-                        {card.label}
+                        {card.title || card.label}
                       </Text>
                       <Text
                         as="span"
                         variant="small"
-                        tone="muted"
-                        className="truncate"
+                        tone="secondary"
+                        className="line-clamp-2 break-words"
                       >
                         {card.ask}
                       </Text>

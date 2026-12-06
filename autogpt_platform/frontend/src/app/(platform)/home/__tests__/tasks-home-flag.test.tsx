@@ -144,7 +144,7 @@ describe("Home with tasks on", () => {
     renderHome();
 
     const team = await screen.findByRole("region", { name: "Your team" });
-    await user.click(within(team).getByRole("button", { name: /^Max:/ }));
+    await user.click(within(team).getByRole("button", { name: /^Max,/ }));
     const sheet = await screen.findByRole("dialog", { name: /Max/ });
     await user.click(
       within(sheet).getByRole("button", { name: "Message Max" }),

@@ -21,14 +21,14 @@ describe("The card stepper", () => {
     expect(
       steps.map((step) => step.getAttribute("aria-label") ?? step.textContent),
     ).toEqual([
-      "Card 1 of 5: 10 emails",
-      "Card 2 of 5: Refund",
-      "Card 3 of 5: Headline",
+      "10 emails, card 1 of 5",
+      "Refund, card 2 of 5",
+      "Headline, card 3 of 5",
       "2 more cards. See all",
     ]);
     expect(
       screen
-        .getByRole("button", { name: "Card 1 of 5: 10 emails" })
+        .getByRole("button", { name: "10 emails, card 1 of 5" })
         .getAttribute("aria-current"),
     ).toBe("step");
   });
@@ -53,7 +53,7 @@ describe("The card stepper", () => {
     expect(within(list).getAllByRole("button")).toHaveLength(5);
 
     await user.click(
-      within(list).getByRole("button", { name: "Card 5 of 5: Blog post" }),
+      within(list).getByRole("button", { name: "Blog post, card 5 of 5" }),
     );
 
     expect(
@@ -63,7 +63,7 @@ describe("The card stepper", () => {
     ).toBeDefined();
     expect(
       screen
-        .getByRole("button", { name: "Card 5 of 5: Blog post" })
+        .getByRole("button", { name: "Blog post, card 5 of 5" })
         .getAttribute("aria-current"),
     ).toBe("step");
   });
@@ -72,10 +72,10 @@ describe("The card stepper", () => {
     const user = userEvent.setup();
     renderHomeTasks(lotsWaiting);
 
-    screen.getByRole("button", { name: "Card 1 of 5: 10 emails" }).focus();
+    screen.getByRole("button", { name: "10 emails, card 1 of 5" }).focus();
     await user.keyboard("{ArrowRight}");
     expect(document.activeElement?.getAttribute("aria-label")).toBe(
-      "Card 2 of 5: Refund",
+      "Refund, card 2 of 5",
     );
     await user.keyboard("{Enter}");
 
@@ -115,7 +115,7 @@ describe("The card stepper", () => {
       screen.getByRole("button", { name: "47 more cards. See all" }),
     ).toBeDefined();
     expect(
-      screen.getByRole("button", { name: "Card 1 of 50. See all" }),
+      screen.getByRole("button", { name: "1 of 50. See all cards" }),
     ).toBeDefined();
   });
 });

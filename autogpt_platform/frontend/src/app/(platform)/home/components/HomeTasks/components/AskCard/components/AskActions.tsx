@@ -16,12 +16,20 @@ interface Props {
   buttons: ActionButton[];
   reason: string | null;
   reasonId: string;
+  /** The fact naming the task the buttons act on, which describes them. */
+  namedBy?: string;
   /** Why the last answer did not land; the card stays for another try. */
   error?: string | null;
 }
 
 /** The card's one or two buttons, each saying what will happen. */
-export function AskActions({ buttons, reason, reasonId, error }: Props) {
+export function AskActions({
+  buttons,
+  reason,
+  reasonId,
+  namedBy,
+  error,
+}: Props) {
   if (!buttons.length && !error) return null;
   return (
     <div className="mt-auto flex flex-col gap-2 pt-4">
@@ -33,20 +41,27 @@ export function AskActions({ buttons, reason, reasonId, error }: Props) {
             variant={button.isPrimary ? "primary" : "secondary"}
             disabled={button.disabled}
             loading={button.isBusy}
-            aria-describedby={button.disabled && reason ? reasonId : undefined}
+            aria-describedby={describedBy(
+              namedBy,
+              button.disabled && reason ? reasonId : undefined,
+            )}
             onClick={button.onClick}
-            className="min-w-0 flex-1 basis-32"
+            className="flex-auto"
           >
             {button.label}
           </Button>
         ))}
       </div>
       {reason ? (
-        <Text id={reasonId} variant="body-sm" tone="muted" align="center">
+        <Text id={reasonId} variant="body-sm" tone="secondary" align="center">
           {reason}
         </Text>
       ) : null}
       <CardError message={error ?? null} />
     </div>
   );
+}
+
+function describedBy(...ids: (string | undefined)[]) {
+  return ids.filter(Boolean).join(" ") || undefined;
 }

@@ -36,7 +36,7 @@ export function StepDots({
       trigger={
         <button
           type="button"
-          aria-label={`Card ${position} of ${total}. See all`}
+          aria-label={`${position} of ${total}. See all cards`}
           className="-mr-1 flex shrink-0 items-center gap-1.5 self-stretch rounded-xl py-4 pr-1 pl-3 focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none @min-[580px]:hidden"
         >
           {total > MAX_DOTS ? (

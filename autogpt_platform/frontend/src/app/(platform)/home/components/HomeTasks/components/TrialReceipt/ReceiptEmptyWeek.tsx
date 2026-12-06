@@ -57,12 +57,12 @@ export function ReceiptEmptyWeek({
           ) : null}
           <div className="mt-auto flex flex-wrap gap-2 pt-5">
             {isUnderWay ? (
-              <Button className="min-w-0 flex-1 basis-40" onClick={onKeep}>
+              <Button className="flex-auto" onClick={onKeep}>
                 Keep my team
               </Button>
             ) : starter ? (
               <Button
-                className="min-w-0 flex-1 basis-40"
+                className="flex-auto"
                 loading={isStarting}
                 disabled={!canStart}
                 onClick={() => onStart(starter)}
@@ -70,10 +70,7 @@ export function ReceiptEmptyWeek({
                 {`Give ${starter.expert.name} this task`}
               </Button>
             ) : (
-              <Button
-                className="min-w-0 flex-1 basis-40"
-                onClick={onMessageOtto}
-              >
+              <Button className="flex-auto" onClick={onMessageOtto}>
                 {`Tell ${receipt.from.name} what to work on`}
               </Button>
             )}
@@ -81,7 +78,7 @@ export function ReceiptEmptyWeek({
               as="NextLink"
               href={receipt.billingHref}
               variant="secondary"
-              className="min-w-0 flex-1 basis-40"
+              className="flex-auto"
             >
               Change plan or cancel
             </Button>

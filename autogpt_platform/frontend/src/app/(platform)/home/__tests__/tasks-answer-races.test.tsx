@@ -113,7 +113,7 @@ describe("An answer that meets one given elsewhere", () => {
     const said = new Set<string>();
     await waitFor(() => {
       said.add(liveText());
-      expect(liveText()).toContain("3 emails sent.");
+      expect(liveText()).toContain("3 emails approved. Max is on it.");
     });
     expect([...said].some((text) => text.includes("Answered elsewhere"))).toBe(
       false,
@@ -153,13 +153,13 @@ describe("An answer that meets one given elsewhere", () => {
     await user.click(await screen.findByRole("button", { name: "Send all 3" }));
     const steps = screen.getByRole("group", { name: "Cards" });
     await user.click(
-      within(steps).getByRole("button", { name: /^Card 2 of 2/ }),
+      within(steps).getByRole("button", { name: /card 2 of 2$/ }),
     );
     await screen.findByRole("article", {
       name: "Should the refund go back to the card?",
     });
     await user.click(
-      within(steps).getByRole("button", { name: /^Card 1 of 2/ }),
+      within(steps).getByRole("button", { name: /card 1 of 2$/ }),
     );
     const back = await screen.findByRole("article", {
       name: "OK to send these 3 emails?",
@@ -169,7 +169,9 @@ describe("An answer that meets one given elsewhere", () => {
     expect((send as HTMLButtonElement).disabled).toBe(true);
 
     expect(
-      await screen.findByText("3 emails sent.", undefined, { timeout: 4_000 }),
+      await screen.findByText("3 emails approved. Max is on it.", undefined, {
+        timeout: 4_000,
+      }),
     ).toBeDefined();
     expect(bodies).toHaveLength(1);
   });
@@ -201,17 +203,21 @@ describe("An answer that meets one given elsewhere", () => {
     await user.click(await screen.findByRole("button", { name: "Send all 3" }));
     await user.click(
       within(screen.getByRole("group", { name: "Cards" })).getByRole("button", {
-        name: /^Card 3 of 3/,
+        name: /card 3 of 3$/,
       }),
     );
     await screen.findByRole("article", { name: "OK to send the intro email?" });
     expect(
-      await screen.findByText("3 emails sent.", undefined, { timeout: 3_000 }),
+      await screen.findByText("3 emails approved. Max is on it.", undefined, {
+        timeout: 3_000,
+      }),
     ).toBeDefined();
     const inFront = within(
       screen.getByRole("group", { name: "Cards" }),
     ).getByRole("button", { current: "step" });
-    expect(inFront.getAttribute("aria-label")).toMatch(/: Intro$/);
+    expect(inFront.getAttribute("aria-label")).toMatch(
+      /: Intro, card \d+ of \d+$/,
+    );
   });
 });
 
@@ -400,7 +406,7 @@ describe("Trying a stuck step again", () => {
 
     expect(await screen.findByText(cap)).toBeDefined();
     // Home has no composer: the server picks the model.
-    expect(posts.bodies).toEqual([null]);
+    expect(posts.bodies).toEqual([{ reason: "try_again" }]);
     expect(
       screen.getByRole("button", { name: "Try that step again" }),
     ).toBeDefined();

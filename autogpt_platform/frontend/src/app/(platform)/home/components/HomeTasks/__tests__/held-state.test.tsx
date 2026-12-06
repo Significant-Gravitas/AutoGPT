@@ -45,13 +45,13 @@ describe("What the person did on a card stays with it", () => {
     ).toBeDefined();
 
     await user.click(
-      screen.getByRole("button", { name: "Card 2 of 5: Refund" }),
+      screen.getByRole("button", { name: "Refund, card 2 of 5" }),
     );
     await screen.findByRole("heading", {
       name: "OK to refund Brightline Studio $240?",
     });
     await user.click(
-      screen.getByRole("button", { name: "Card 1 of 5: 10 emails" }),
+      screen.getByRole("button", { name: "10 emails, card 1 of 5" }),
     );
 
     const back = await screen.findByRole("article", {
@@ -76,7 +76,7 @@ describe("What the person did on a card stays with it", () => {
     await user.click(
       within(front()).getByRole("checkbox", { name: /^Include Tom/ }),
     );
-    await user.click(teamCell(/^Max:/));
+    await user.click(teamCell(/^Max,/));
     const sheet = await screen.findByRole("dialog", { name: /Max/ });
     await user.click(
       within(sheet).getByRole("button", { name: "Send 9 of 10" }),
@@ -91,7 +91,7 @@ describe("What the person did on a card stays with it", () => {
     const user = userEvent.setup();
     renderHomeTasks(lotsWaiting);
 
-    await user.click(teamCell(/^Frankie:/));
+    await user.click(teamCell(/^Frankie,/));
     const sheet = await screen.findByRole("dialog", { name: /Frankie/ });
     await user.click(
       within(sheet).getByRole("button", { name: "Refund $240" }),
@@ -103,7 +103,7 @@ describe("What the person did on a card stays with it", () => {
     const inFront = within(
       screen.getByRole("group", { name: "Cards" }),
     ).getByRole("button", { current: "step" });
-    expect(inFront.getAttribute("aria-label")).toMatch(/: 10 emails$/);
+    expect(inFront.getAttribute("aria-label")).toMatch(/^10 emails, card/);
   });
 });
 
@@ -151,11 +151,11 @@ describe("Focus follows the person's step", () => {
     renderHomeTasks(lotsWaiting);
 
     await user.click(
-      screen.getByRole("button", { name: "Card 1 of 5. See all" }),
+      screen.getByRole("button", { name: "1 of 5. See all cards" }),
     );
     const list = await screen.findByRole("dialog");
     await user.click(
-      within(list).getByRole("button", { name: "Card 2 of 5: Refund" }),
+      within(list).getByRole("button", { name: "Refund, card 2 of 5" }),
     );
 
     const heading = await screen.findByRole("heading", {
@@ -173,7 +173,7 @@ describe("Focus follows the person's step", () => {
     );
     await user.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Card 5 of 5: Blog post",
+        name: "Blog post, card 5 of 5",
       }),
     );
 
@@ -188,11 +188,11 @@ describe("Focus follows the person's step", () => {
     renderHomeTasks(lotsWaiting);
 
     await user.click(
-      screen.getByRole("button", { name: "Card 1 of 5. See all" }),
+      screen.getByRole("button", { name: "1 of 5. See all cards" }),
     );
     await user.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Card 2 of 5: Refund",
+        name: "Refund, card 2 of 5",
       }),
     );
     const heading = await screen.findByRole("heading", {
@@ -200,11 +200,11 @@ describe("Focus follows the person's step", () => {
     });
     await waitFor(() => expect(document.activeElement).toBe(heading));
 
-    const dots = screen.getByRole("button", { name: "Card 2 of 5. See all" });
+    const dots = screen.getByRole("button", { name: "2 of 5. See all cards" });
     await user.click(dots);
     await user.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
-        name: "Card 2 of 5: Refund",
+        name: "Refund, card 2 of 5",
       }),
     );
 
@@ -226,7 +226,7 @@ describe("Focus follows the person's step", () => {
     await user.click(more);
     await user.click(
       within(await screen.findByRole("dialog")).getByRole("button", {
-        name: /: Refund$/,
+        name: /^Refund, card/,
       }),
     );
 

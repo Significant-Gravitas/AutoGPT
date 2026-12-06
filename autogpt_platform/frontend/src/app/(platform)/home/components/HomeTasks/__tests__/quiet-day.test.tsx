@@ -95,7 +95,7 @@ describe("A quiet day", () => {
 
     expect(screen.getByRole("heading", { name: "You're clear" })).toBeDefined();
     expect(
-      screen.getByRole("button", { name: "Frankie: Next tomorrow 9:00 AM" }),
+      screen.getByRole("button", { name: "Frankie, Next tomorrow 9:00 AM" }),
     ).toBeDefined();
   });
 

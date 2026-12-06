@@ -51,6 +51,7 @@ export function TaskListSheet<T extends Row>({
     <Sheet open={isOpen} onOpenChange={onOpenChange}>
       <SheetContent
         side={sheet.side}
+        motion="still"
         onCloseAutoFocus={onCloseAutoFocus}
         className={
           sheet.isPhone

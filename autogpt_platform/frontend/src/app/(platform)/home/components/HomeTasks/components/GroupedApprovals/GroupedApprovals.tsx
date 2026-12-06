@@ -97,7 +97,7 @@ function PartRow({
           {part.title}
         </Text>
         {part.subtitle ? (
-          <Text as="span" variant="small" tone="muted" className="truncate">
+          <Text as="span" variant="small" tone="secondary" className="truncate">
             {part.subtitle}
           </Text>
         ) : null}

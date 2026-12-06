@@ -25,11 +25,11 @@ describe("Skip for now", () => {
       screen.getByText("Moved to the back. It still needs you."),
     ).toBeDefined();
     expect(
-      screen.getByRole("button", { name: "Card 3 of 3: QuickBooks" }),
+      screen.getByRole("button", { name: "QuickBooks, card 3 of 3" }),
     ).toBeDefined();
 
     await user.click(
-      screen.getByRole("button", { name: "Card 3 of 3: QuickBooks" }),
+      screen.getByRole("button", { name: "QuickBooks, card 3 of 3" }),
     );
     const card = await screen.findByRole("article", {
       name: "Can you connect QuickBooks?",

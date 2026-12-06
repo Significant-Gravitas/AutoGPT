@@ -31,7 +31,7 @@ export function TeamRow({ team, onOpenMember }: Props) {
         <Text id={headingId} as="h2" variant="h5" tone="primary">
           Your team
         </Text>
-        <Text as="span" variant="body-sm" tone="muted">
+        <Text as="span" variant="body-sm" tone="secondary">
           {getTeamSummary(team)}
         </Text>
       </div>
@@ -62,7 +62,7 @@ export function TeamRow({ team, onOpenMember }: Props) {
                 <Text as="span" variant="body" weight="medium" tone="secondary">
                   Add an Expert
                 </Text>
-                <Text as="span" variant="body-sm" tone="muted">
+                <Text as="span" variant="body-sm" tone="secondary">
                   From the Team page
                 </Text>
               </NextLink>

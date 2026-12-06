@@ -40,12 +40,12 @@ describe("Your team", () => {
     renderHomeTasks(busyDay);
 
     expect(memberNames()).toEqual([
-      "Frankie: Needs you, 2 things",
-      "Remy: Needs you",
-      "Otto: New result",
-      "Max: New result",
-      "Maria: New result",
-      "Jules: Ready",
+      "Frankie, Needs you, 2 things",
+      "Remy, Needs you",
+      "Otto, New result",
+      "Max, New result",
+      "Maria, New result",
+      "Jules, Ready",
     ]);
     const dots = within(teamRow()).getAllByTestId("team-dot");
     expect(dots.map((dot) => dot.getAttribute("data-state"))).toEqual([
@@ -60,8 +60,8 @@ describe("Your team", () => {
   test("shows the next run of a scheduled teammate", () => {
     renderHomeTasks(quietDay);
 
-    expect(memberNames()).toContain("Frankie: Next tomorrow 9:00 AM");
-    expect(memberNames()).toContain("Remy: Next Friday 10:00 AM");
+    expect(memberNames()).toContain("Frankie, Next tomorrow 9:00 AM");
+    expect(memberNames()).toContain("Remy, Next Friday 10:00 AM");
     expect(within(teamRow()).queryByText("Add an Expert")).toBeNull();
   });
 
@@ -78,7 +78,7 @@ describe("Your team", () => {
 
     await user.click(
       within(teamRow()).getByRole("button", {
-        name: "Frankie: Needs you, 2 things",
+        name: "Frankie, Needs you, 2 things",
       }),
     );
 
@@ -110,7 +110,7 @@ describe("Your team", () => {
 
     await user.click(
       within(teamRow()).getByRole("button", {
-        name: "Frankie: Needs you, 2 things",
+        name: "Frankie, Needs you, 2 things",
       }),
     );
     const sheet = await screen.findByRole("dialog", { name: /Frankie/ });

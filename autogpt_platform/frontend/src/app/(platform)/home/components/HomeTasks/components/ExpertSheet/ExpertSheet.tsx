@@ -8,6 +8,7 @@ import {
   SheetTitle,
 } from "@/components/molecules/Sheet/Sheet";
 import type {
+  HomeFinishedTaskView,
   HomeScheduledTaskView,
   HomeTaskCardView,
   HomeTeamMemberView,
@@ -22,6 +23,8 @@ interface Props {
   member: HomeTeamMemberView | null;
   cards: HomeTaskCardView[];
   scheduled: HomeScheduledTaskView[];
+  /** What they finished this week. */
+  finished?: HomeFinishedTaskView[];
   handlers: HomeTaskCardHandlers;
   onClose: () => void;
   onMessage: () => void;
@@ -34,6 +37,7 @@ export function ExpertSheet({
   member,
   cards,
   scheduled,
+  finished = [],
   handlers,
   onClose,
   onMessage,
@@ -42,15 +46,20 @@ export function ExpertSheet({
   const expert = member?.expert;
   const asks = cards.filter((card) => card.kind !== "result");
   const results = cards.filter((card) => card.kind === "result");
-  const working = workingLine(member);
+  const working = workingRows(member);
   const isFree =
-    !asks.length && !results.length && !scheduled.length && !working;
+    !asks.length &&
+    !results.length &&
+    !scheduled.length &&
+    !working.length &&
+    !finished.length;
   const sheet = useSheetSide();
 
   return (
     <Sheet open={Boolean(member)} onOpenChange={(open) => !open && onClose()}>
       <SheetContent
         side={sheet.side}
+        motion="still"
         onCloseAutoFocus={onCloseAutoFocus}
         className={
           sheet.isPhone
@@ -89,14 +98,34 @@ export function ExpertSheet({
                   ))}
                 </SheetSection>
               ) : null}
-              {working ? (
+              {working.length ? (
                 <SheetSection title="Working now">
-                  <SheetRow expert={expert} title={working} line={WORKING} />
+                  {working.map((task) => (
+                    <SheetRow
+                      key={task.id}
+                      expert={expert}
+                      title={task.title}
+                      line={task.line ?? WORKING}
+                    />
+                  ))}
                 </SheetSection>
               ) : null}
               {scheduled.length ? (
                 <SheetSection title="Always on">
                   {scheduled.map((task) => (
+                    <SheetRow
+                      key={task.id}
+                      expert={task.expert}
+                      title={task.title}
+                      line={task.line}
+                      end={task.when}
+                    />
+                  ))}
+                </SheetSection>
+              ) : null}
+              {finished.length ? (
+                <SheetSection title="Finished this week">
+                  {finished.map((task) => (
                     <SheetRow
                       key={task.id}
                       expert={task.expert}
@@ -117,9 +146,10 @@ export function ExpertSheet({
               <Button
                 className="w-full"
                 leadingIcon={BubbleChatIcon}
+                aria-label={`Message ${expert.name}`}
                 onClick={onMessage}
               >
-                {`Message ${expert.name}`}
+                <span className="min-w-0 truncate">{`Message ${expert.name}`}</span>
               </Button>
             </div>
           </>
@@ -131,10 +161,14 @@ export function ExpertSheet({
 
 const WORKING = "Working on it now";
 
-/** What a working teammate is doing: their line, else how much they have. */
-function workingLine(member: HomeTeamMemberView | null) {
+/** What a working teammate works on: each task with what it is doing;
+ *  where the tasks are not known, their line, else how much they have. */
+function workingRows(member: HomeTeamMemberView | null) {
+  if (member?.working?.length) return member.working;
   const count = member?.counts?.working ?? 0;
-  if (member?.state !== "working" && count === 0) return null;
-  if (member?.line) return member.line;
-  return count > 1 ? `Working on ${count} tasks` : "Working on a task";
+  if (member?.state !== "working" && count === 0) return [];
+  const title =
+    member?.line ||
+    (count > 1 ? `Working on ${count} tasks` : "Working on a task");
+  return [{ id: "working", title, line: null }];
 }

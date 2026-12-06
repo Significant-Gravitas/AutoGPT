@@ -54,7 +54,12 @@ export function toHomeTasksView(
       (feed.team ?? []).map((member) => toTeamView(member, now)),
       views,
     ),
-    idea: firstVisit || !ideas.length ? null : ideas[ideaIndex % ideas.length],
+    // No idea while someone works: Home says who works, and ideas come
+    // back once the work is done.
+    idea:
+      firstVisit || !ideas.length || (feed.summary?.working ?? 0) > 0
+        ? null
+        : ideas[ideaIndex % ideas.length],
     hasAnotherIdea: ideas.length > 1,
     finishedThisWeek: feed.finished_this_week ?? 0,
     finished: (feed.finished ?? []).map((task) => toFinishedView(task, now)),
@@ -157,6 +162,11 @@ function toTeamView(member: TeamMemberState, now: Date): HomeTeamMemberView {
       member.line || (working > 1 ? `Working on ${working} tasks` : undefined),
     nextRun: nextRunText(member.next_run_at, now),
     counts: { working, scheduled: member.scheduled ?? 0 },
+    working: (member.working_tasks ?? []).map((task) => ({
+      id: task.id,
+      title: task.title,
+      line: task.line ?? null,
+    })),
   };
 }
 

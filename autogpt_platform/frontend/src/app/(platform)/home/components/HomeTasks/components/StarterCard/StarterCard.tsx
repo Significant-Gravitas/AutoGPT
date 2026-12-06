@@ -71,7 +71,7 @@ export function StarterCard({
           {starter.eta ? (
             <Text
               variant="body-sm"
-              tone="muted"
+              tone="secondary"
               align="center"
               className="mt-3 mb-1"
             >
