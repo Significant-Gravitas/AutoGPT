@@ -47,7 +47,7 @@ jobs:
   validate-required:
     name: Validate required frontend checks and shard reports
     if: ${{ always() && !cancelled() }}
-    needs: [lint, tooltip-browser, integration_test]
+    needs: [lint, dependency-trust, knip, tooltip-browser, integration_test]
     permissions:
       contents: read
       actions: read
@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github
       - name: Reject skipped or failed required checks
-        run: python3 .github/scripts/ci_affected.py jobs --required-jobs lint tooltip-browser integration_test
+        run: python3 .github/scripts/ci_affected.py jobs --required-jobs lint dependency-trust knip tooltip-browser integration_test
         env:
           CI_RESULTS: ${{ toJSON(needs) }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

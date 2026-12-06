@@ -16,6 +16,10 @@ import pytest
 import pytest_asyncio
 import redis.asyncio.cluster
 import sentry_sdk
+from dotenv import load_dotenv
+from sentry_sdk.envelope import Envelope
+from sentry_sdk.transport import Transport
+
 from backend.data import redis_client, versioned_cache
 from backend.data.subscription_lookup_cache import ACTIVE_SUBSCRIPTIONS
 from backend.data.subscription_lookup_unconfirmed import UnconfirmedInvalidations
@@ -31,9 +35,6 @@ from backend.util.redis_client_guard import left_open_report as redis_left_open_
 from backend.util.settings import Settings
 from backend.util.testing import unreachable_tcp_endpoints
 from backend.util.tracing import traces_sampler
-from dotenv import load_dotenv
-from sentry_sdk.envelope import Envelope
-from sentry_sdk.transport import Transport
 
 load_dotenv()
 
@@ -149,8 +150,9 @@ async def no_leaked_db_transaction(request: pytest.FixtureRequest):
     # and checking that keeps Prisma out of unit-only runs.
     if "backend.data.db" not in sys.modules:
         return
-    from backend.data.db_transaction_guard import end_leaked_transactions
     from prisma import get_client
+
+    from backend.data.db_transaction_guard import end_leaked_transactions
 
     # The registered client, not backend.data.db.prisma: a test's patch of that
     # attribute can still be in place while this teardown runs.

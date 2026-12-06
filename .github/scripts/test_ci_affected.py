@@ -114,6 +114,17 @@ class AffectedWorkflowTests(unittest.TestCase):
         )
         self.assertIn("Affected projects incorrectly skipped", result.stderr)
 
+    def test_hidden_cross_project_dependency_cannot_skip_frontend(self):
+        self.write("autogpt_platform/backend/backend/copilot/expert_kickoff.py")
+        self.commit()
+        config = json.loads(self.config.read_text())
+        config["frontend"] = []
+        self.config.write_text(json.dumps(config))
+        self.invoke("plan")
+        self.assertFalse(json.loads(self.plan.read_text())["frontend"])
+        result = self.invoke("verify", expected=1)
+        self.assertIn("Affected projects incorrectly skipped: frontend", result.stderr)
+
     def test_selected_project_requires_success_not_missing_cancelled_or_skipped(self):
         self.write("autogpt_platform/frontend/src/page.tsx")
         self.commit()
@@ -178,6 +189,10 @@ class AffectedWorkflowTests(unittest.TestCase):
         for path, required in (
             (
                 "autogpt_platform/backend/schema.prisma",
+                {"backend", "frontend", "fullstack"},
+            ),
+            (
+                "autogpt_platform/backend/backend/copilot/expert_kickoff.py",
                 {"backend", "frontend", "fullstack"},
             ),
             ("autogpt_platform/autogpt_libs/changed.py", {"backend", "fullstack"}),

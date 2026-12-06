@@ -68,6 +68,7 @@ def required_projects(files: list[str]) -> set[str]:
             required.add("backend")
             if path in {
                 "autogpt_platform/backend/schema.prisma",
+                "autogpt_platform/backend/backend/copilot/expert_kickoff.py",
                 "autogpt_platform/backend/Dockerfile",
             }:
                 required.add("frontend")

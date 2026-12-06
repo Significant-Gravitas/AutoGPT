@@ -3,6 +3,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from pydantic import SecretStr
+
 from backend.blocks.autopilot import AutoPilotBlock, AutoPilotTransport
 from backend.blocks.basic import StoreValueBlock
 from backend.blocks.google.sheets import GoogleSheetsReadBlock
@@ -16,7 +18,6 @@ from backend.integrations.webhooks.graph_lifecycle_hooks import (
     before_graph_activate,
     on_graph_deactivate,
 )
-from pydantic import SecretStr
 
 
 def _make_node(

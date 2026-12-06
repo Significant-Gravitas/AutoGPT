@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+
 from backend.util import architecture_test as rules
 
 

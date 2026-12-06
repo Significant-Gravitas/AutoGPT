@@ -17,6 +17,28 @@ class FrontendCoverageContractTests(unittest.TestCase):
             len(matrix["shard"]),
         )
 
+    def test_required_gate_includes_every_frontend_job(self):
+        workflow = yaml.safe_load(
+            (
+                Path(__file__).resolve().parents[1]
+                / "workflows/platform-frontend-ci.yml"
+            ).read_text(encoding="utf-8")
+        )
+        jobs = workflow["jobs"]
+        required = jobs["validate-required"]
+        expected = {
+            name
+            for name, job in jobs.items()
+            if name != "validate-required" and job.get("if") is not False
+        }
+        self.assertCountEqual(required["needs"], expected)
+        command = next(
+            step["run"]
+            for step in required["steps"]
+            if "--required-jobs" in step.get("run", "")
+        )
+        self.assertCountEqual(command.split("--required-jobs", 1)[1].split(), expected)
+
     def test_codecov_requires_validated_coverage(self):
         workflow = (
             Path(__file__).resolve().parents[1] / "workflows/platform-frontend-ci.yml"

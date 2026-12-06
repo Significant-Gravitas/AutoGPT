@@ -2,6 +2,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
 from backend.util import architecture_loop_bound_clients_test as loop_rules
 from backend.util import architecture_test as rules
 

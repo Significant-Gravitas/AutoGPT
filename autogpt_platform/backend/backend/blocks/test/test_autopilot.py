@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
 from backend.blocks.autopilot import (
     AUTOPILOT_BLOCK_ID,
     AutoPilotBlock,
@@ -167,7 +168,11 @@ class TestRunValidation:
         assert outputs["session_id"] == "sess-fail"
         assert "boom" in outputs.get("error", "")
         enqueue.assert_awaited_once_with(
-            "sess-fail", ctx.user_id, "do something", False
+            "sess-fail",
+            ctx.user_id,
+            "do something",
+            False,
+            permissions=CopilotPermissions(),
         )
 
     @pytest.mark.asyncio
