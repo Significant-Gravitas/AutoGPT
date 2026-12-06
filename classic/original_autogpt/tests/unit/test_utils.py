@@ -2,7 +2,7 @@ import json
 import os
 import socket
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import autogpt.app.utils
 import pytest
@@ -348,3 +348,21 @@ def test_is_port_free_drops_ipv6_brackets_like_hypercorn():
     socket_class.assert_called_once_with(socket.AF_INET6, socket.SOCK_STREAM)
     probe = socket_class.return_value.__enter__.return_value
     probe.bind.assert_called_once_with(("::1", 8000))
+
+
+@pytest.mark.parametrize(
+    "platform, reuses_address", [("linux", True), ("win32", False)]
+)
+def test_is_port_free_sets_so_reuseaddr_except_on_windows(
+    platform: str, reuses_address: bool
+):
+    # On Windows, SO_REUSEADDR would let the probe bind over a live listener
+    with (
+        patch("autogpt.app.utils.sys.platform", platform),
+        patch("autogpt.app.utils.socket.socket") as socket_class,
+    ):
+        assert is_port_free(8000)
+
+    probe = socket_class.return_value.__enter__.return_value
+    reuse = call(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    assert (reuse in probe.setsockopt.call_args_list) == reuses_address
