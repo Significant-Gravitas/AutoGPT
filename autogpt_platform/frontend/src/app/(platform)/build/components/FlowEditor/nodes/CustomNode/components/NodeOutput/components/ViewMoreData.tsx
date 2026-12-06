@@ -1,7 +1,8 @@
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { Button } from "@/components/atoms/Button/Button";
 import { Text } from "@/components/atoms/Text/Text";
-import { beautifyString } from "@/lib/utils";
+import { HIDDEN_FROM_REPLAY } from "@/lib/replay-privacy";
+import { beautifyString, cn } from "@/lib/utils";
 import { ContentRenderer } from "./ContentRenderer";
 import { ScrollArea } from "@/components/molecules/ScrollArea/ScrollArea";
 import { useState } from "react";
@@ -74,7 +75,7 @@ export const ViewMoreData = ({
         </Button>
       </Dialog.Trigger>
       <Dialog.Content>
-        <div className="flex flex-col gap-4">
+        <div className={cn("flex flex-col gap-4", HIDDEN_FROM_REPLAY)}>
           <Text variant="h4" tone="primary">
             Complete {dataType === "input" ? "Input" : "Output"} Data
           </Text>

@@ -381,7 +381,7 @@ async def _team_context(
         not any(e.id != exclude_expert_id for e in experts)
         and exclude_expert_id is None
     ):
-        hiring_roster = await experts_db().list_templates()
+        hiring_roster = await experts_db().list_templates(user_id=user_id)
     return render_team_context(
         experts,
         exclude_expert_id=exclude_expert_id,

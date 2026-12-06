@@ -844,7 +844,7 @@ async def _run_expert_recommendations(
         transcript,
         user_role=user_role,
         pain_points=pain_points,
-        templates=await safe_templates(),
+        templates=await safe_templates(user_id),
         context=context,
     )
     logger.info(
@@ -933,9 +933,9 @@ def _saved_wizard_answers(stored: object) -> tuple[str, list[str]] | None:
     return role, list(progress.painPoints)
 
 
-async def safe_templates() -> list[Expert]:
+async def safe_templates(user_id: str) -> list[Expert]:
     try:
-        return await list_templates()
+        return await list_templates(user_id=user_id)
     except Exception as e:
         logger.warning("Brain dump team: roster read failed: %s", e)
         return []
@@ -990,7 +990,7 @@ async def team_for_dump(
 async def _fallback_team(user_id: str) -> ExpertRecommendations:
     user_role, pain_points = await wizard_answers(user_id)
     return recommend_experts.fallback_expert_recommendations(
-        user_role, pain_points, await safe_templates()
+        user_role, pain_points, await safe_templates(user_id)
     )
 
 

@@ -162,6 +162,18 @@ describe("auth config", () => {
     expect(jwtPlugin?.opts?.jwt.expirationTime).toBe("1h");
   });
 
+  it("signs user tokens with the rotating RSA-3072 key that service tokens use", async () => {
+    const options = await loadAuthOptions();
+    const jwtPlugin = options.plugins.find((plugin) => plugin.id === "jwt");
+    const { SIGNING_KEY_OPTIONS } = await import("../signing-keys");
+
+    expect(SIGNING_KEY_OPTIONS.jwks.keyPairConfig).toEqual({
+      alg: "RS256",
+      modulusLength: 3072,
+    });
+    expect(jwtPlugin?.opts).toMatchObject(SIGNING_KEY_OPTIONS);
+  });
+
   it("maps admin users to the admin role and everyone else to authenticated in the JWT payload", async () => {
     const options = await loadAuthOptions();
     const jwtPlugin = options.plugins.find((plugin) => plugin.id === "jwt");

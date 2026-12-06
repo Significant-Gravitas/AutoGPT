@@ -1,15 +1,15 @@
-"""Dynamic client registration (RFC 7591), off unless the instance enables it.
+"""Dynamic client registration (RFC 7591), on unless the instance turns it off.
 
 MCP clients register themselves when they aren't given a client ID. Anyone can
-call this, so it registers public clients only: no secret, PKCE with S256,
-redirect URIs on the loopback interface, and the MCP server's permissions. The
-consent page marks such a client as unreviewed and names where it sends the
-user.
+call this, so it registers public clients only: no secret, PKCE with S256, and
+the MCP server's permissions. A client may send users to an https site, the
+loopback interface or a desktop app, so its name is only a claim: the consent
+page marks it as unreviewed and names where it sends the user.
+`oauth_client_policy` holds where it may send users and what it may call itself.
 """
 
 import logging
 from typing import Literal, Optional
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import JSONResponse
@@ -17,9 +17,10 @@ from prisma.enums import APIKeyPermission
 from pydantic import BaseModel, Field
 
 from backend.api.external.v2.mcp_scopes import mcp_scopes
+from backend.api.features.oauth_client_policy import redirect_problem, unbacked_claim
 from backend.api.utils.client_ip import ClientIP
 from backend.api.utils.rate_limit import RateLimiter
-from backend.data.auth.oauth import is_safe_oauth_redirect_uri, register_public_client
+from backend.data.auth.oauth import register_public_client
 from backend.util.settings import Settings
 from backend.util.text_limits import (
     MAX_DESCRIPTION_LENGTH,
@@ -35,10 +36,8 @@ router = APIRouter()
 
 SUPPORTED_GRANT_TYPES = ("authorization_code", "refresh_token")
 MAX_REDIRECT_URIS = 5
-MAX_REDIRECT_URI_LENGTH = 2000
 MAX_CLIENT_NAME_LENGTH = 100
 DEFAULT_CLIENT_NAME = "Unnamed application"
-LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 # Per caller, then across everyone, so a spread of addresses is bounded too.
 _per_ip_limiter = RateLimiter("oauth:register:ip", max_requests=10, window_seconds=3600)
@@ -156,8 +155,9 @@ def registration_problem(
     """Why this metadata can't be registered, or None if it can."""
     if not 1 <= len(metadata.redirect_uris) <= MAX_REDIRECT_URIS:
         return _invalid_redirect(f"Register 1 to {MAX_REDIRECT_URIS} redirect URIs")
-    if bad := [uri for uri in metadata.redirect_uris if not _allowed_redirect(uri)]:
-        return _invalid_redirect(f"Not a loopback http redirect URI: {', '.join(bad)}")
+    for uri in metadata.redirect_uris:
+        if reason := redirect_problem(uri):
+            return _invalid_redirect(f"{uri} can't be a redirect URI: {reason}")
     if metadata.token_endpoint_auth_method != "none":
         return _invalid_metadata(
             "Only public clients can register: token_endpoint_auth_method must be "
@@ -175,6 +175,11 @@ def registration_problem(
         return _invalid_metadata(
             f"client_name is longer than {MAX_CLIENT_NAME_LENGTH} characters"
         )
+    if claimed := unbacked_claim(metadata.client_name or "", metadata.redirect_uris):
+        return _invalid_metadata(
+            f"client_name claims to be {claimed}, but a redirect URI sends users "
+            f"to a site that isn't {claimed}'s"
+        )
     registrable = set(mcp_scopes())
     if outside := [
         s for s in _requested_scopes(metadata.scope) if s not in registrable
@@ -183,15 +188,6 @@ def registration_problem(
             f"Not a permission the MCP server uses: {', '.join(outside)}"
         )
     return None
-
-
-def _allowed_redirect(uri: str) -> bool:
-    """A redirect `/authorize` accepts, as http on the loopback interface
-    (RFC 8252 §7.3)."""
-    if len(uri) > MAX_REDIRECT_URI_LENGTH or not is_safe_oauth_redirect_uri(uri):
-        return False
-    parsed = urlparse(uri)
-    return parsed.scheme == "http" and parsed.hostname in LOOPBACK_HOSTS
 
 
 def _requested_scopes(scope: Optional[str]) -> list[str]:
