@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from backend.api import rest_api
-from backend.executor import Scheduler
+from backend.executor.scheduler import Scheduler
 from backend.util.process import AppProcess
 from backend.util.test import SpinTestServer
 

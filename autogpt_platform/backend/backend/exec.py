@@ -1,5 +1,5 @@
 from backend.app import run_processes
-from backend.executor import ExecutionManager
+from backend.executor.manager import ExecutionManager
 
 
 def main():

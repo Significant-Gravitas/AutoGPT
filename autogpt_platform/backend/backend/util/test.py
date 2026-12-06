@@ -22,7 +22,8 @@ from backend.data.execution import (
 )
 from backend.data.model import _BaseCredentials
 from backend.data.user import create_default_user
-from backend.executor import ExecutionManager, Scheduler
+from backend.executor.manager import ExecutionManager
+from backend.executor.scheduler import Scheduler
 from backend.notifications.notifications import NotificationManager
 from backend.util.process import AppProcess
 

@@ -42,8 +42,9 @@ def main(**kwargs):
     from backend.copilot.executor.manager import CoPilotExecutor
     from backend.copilot.swap_service import SwapCredentialService
     from backend.data.db_manager import DatabaseManager
-    from backend.executor import ExecutionManager, Scheduler
     from backend.executor.batch_executor import BatchExecutor
+    from backend.executor.manager import ExecutionManager
+    from backend.executor.scheduler import Scheduler
     from backend.notifications.notifications import NotificationManager
     from backend.platform_linking.manager import PlatformLinkingManager
 
