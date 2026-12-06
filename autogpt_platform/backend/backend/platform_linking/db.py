@@ -391,16 +391,19 @@ async def get_link_token_info(token: str) -> LinkTokenInfoResponse:
 
 
 def _enforce_verified_identity(
-    token_platform: str,
-    token_platform_user_id: str,
-    verified_platform_user_id: str | None,
+    token_platform_user_id: str, verified_platform_user_id: str | None
 ) -> None:
     """When the caller carries a platform-verified identity (Telegram
     login_url payload), the token must have been minted for that same
     platform user — a forwarded/leaked link URL then fails instead of
-    binding to whoever opened it."""
-    if token_platform == Platform.TELEGRAM.value and verified_platform_user_id is None:
-        raise NotAuthorizedError("Telegram identity verification is required.")
+    binding to whoever opened it.
+
+    A DM link may come without one: the bot falls back to a plain URL button
+    when Telegram refuses the sign-in button (its domain isn't registered with
+    @BotFather, or the link isn't HTTPS). Requiring one there would not stop
+    an attacker, who can send on the URL their own tap opened, signed identity
+    and all, and it would break DM linking. A group's link does need it
+    (`confirm_server_link`)."""
     if verified_platform_user_id is not None and (
         token_platform_user_id != verified_platform_user_id
     ):
@@ -433,11 +436,7 @@ async def confirm_server_link(
             "Open this link with the button in your Telegram group, so "
             "Telegram can confirm it's you."
         )
-    _enforce_verified_identity(
-        link_token.platform,
-        link_token.platformUserId,
-        verified_platform_user_id,
-    )
+    _enforce_verified_identity(link_token.platformUserId, verified_platform_user_id)
 
     owner = await find_server_link_owner(
         link_token.platform, link_token.platformServerId
@@ -502,11 +501,7 @@ async def confirm_user_link(
         raise LinkTokenExpiredError("This link has already been used.")
     if link_token.expiresAt.replace(tzinfo=timezone.utc) < datetime.now(timezone.utc):
         raise LinkTokenExpiredError("This link has expired.")
-    _enforce_verified_identity(
-        link_token.platform,
-        link_token.platformUserId,
-        verified_platform_user_id,
-    )
+    _enforce_verified_identity(link_token.platformUserId, verified_platform_user_id)
 
     owner = await find_user_link_owner(link_token.platform, link_token.platformUserId)
     if owner:

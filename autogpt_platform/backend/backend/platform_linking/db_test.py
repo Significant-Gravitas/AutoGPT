@@ -627,8 +627,9 @@ class TestConfirmUserLink:
                 await confirm_user_link("abc", "u1")
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("verified_id", [None, "different-user"])
-    async def test_telegram_requires_matching_verified_identity(self, verified_id):
+    async def test_telegram_refuses_a_link_opened_by_another_telegram_user(self):
+        # Without a signed identity a DM link still confirms (upstream's rule):
+        # `test_telegram_dm_link_still_confirms_without_a_telegram_identity`.
         fake_token = MagicMock(
             linkType=LinkType.USER.value,
             usedAt=None,
@@ -644,7 +645,7 @@ class TestConfirmUserLink:
                 await confirm_user_link(
                     "abc",
                     "u1",
-                    verified_platform_user_id=verified_id,
+                    verified_platform_user_id="different-user",
                 )
 
     @pytest.mark.asyncio
