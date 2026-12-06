@@ -55,7 +55,7 @@ function windowsSettingsCommand(lines: string[]) {
 
 // A script piped to a shell is only as sound as the connection it came over,
 // and the executor refuses to sign in over plain HTTP to another computer.
-function installCommandsFrom(frontendOrigin: string, deployment: string) {
+function installCommandsFrom(frontendOrigin: string) {
   const page = new URL(frontendOrigin);
   if (page.protocol !== "https:" && !LOOPBACK_HOSTS.includes(page.hostname)) {
     return null;
@@ -66,12 +66,10 @@ function installCommandsFrom(frontendOrigin: string, deployment: string) {
   // redirect's empty body to sh and say nothing.
   const curl =
     page.protocol === "https:" ? "curl -fsSL" : "curl -fsSL --max-redirs 0";
-  // The script installs, then signs in, starts, and sets itself to start at
-  // login.
-  const install = `${curl} ${shellArgument(script)} | sh`;
   return {
-    // `sh -s --` hands the script what follows it.
-    unix: deployment ? `${install} -s -- ${deployment}` : install,
+    // Nothing follows `sh`: the deployment writes the script at its root,
+    // which installs, then connects the computer to that deployment.
+    unix: `${curl} ${shellArgument(script)} | sh`,
   };
 }
 
@@ -87,9 +85,8 @@ export function localExecutorDeployment(
   backend.hash = "";
   const platformURL = backend.toString().replace(/\/$/, "");
   const oauthURL = new URL("/auth", frontendOrigin).toString();
-  // With no address named, AutoGPT on a computer connects to the hosted one:
-  // only there does the app find this deployment by itself, and the command
-  // need not name it.
+  // The Windows app is given no address, and with none it connects to the
+  // hosted AutoGPT: only there does it find this deployment by itself.
   const isWhereTheAppConnects =
     platformURL === HOSTED_PLATFORM_URL && oauthURL === HOSTED_OAUTH_URL;
 
@@ -100,12 +97,7 @@ export function localExecutorDeployment(
       `platform_url = ${JSON.stringify(platformURL)}`,
       `platform_oauth_url = ${JSON.stringify(oauthURL)}`,
     ]),
-    installCommands: installCommandsFrom(
-      frontendOrigin,
-      isWhereTheAppConnects
-        ? ""
-        : `--platform-url ${shellArgument(platformURL)} --platform-oauth-url ${shellArgument(oauthURL)}`,
-    ),
+    installCommands: installCommandsFrom(frontendOrigin),
   };
 }
 
