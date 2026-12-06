@@ -182,16 +182,18 @@ class TestSearchMarketplaceAgentsForGeneration:
     @pytest.mark.asyncio
     async def test_handles_marketplace_error_gracefully(self):
         """Test that marketplace errors don't crash the function."""
-        with patch(
-            "backend.api.features.store.db.get_store_agents",
-            new_callable=AsyncMock,
-            side_effect=Exception("Marketplace unavailable"),
-        ):
+        mock_store_db = MagicMock()
+        mock_store_db.get_store_agents = AsyncMock(
+            side_effect=Exception("Marketplace unavailable")
+        )
+        with patch.object(core, "store_db", return_value=mock_store_db):
             result = await core.search_marketplace_agents_for_generation(
                 search_query="test"
             )
 
-        # Should return empty list, not raise exception
+        mock_store_db.get_store_agents.assert_awaited_once_with(
+            search_query="test", page=1, page_size=10
+        )
         assert result == []
 
 
