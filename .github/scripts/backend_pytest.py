@@ -1,3 +1,4 @@
+import gc
 import importlib
 import sys
 
@@ -11,9 +12,14 @@ def main() -> int:
             "Prisma preload imported backend code before coverage started"
         )
 
-    import pytest
+    gc.collect()
+    gc.freeze()
+    try:
+        import pytest
 
-    return int(pytest.main(sys.argv[1:]))
+        return int(pytest.main(sys.argv[1:]))
+    finally:
+        gc.unfreeze()
 
 
 if __name__ == "__main__":
