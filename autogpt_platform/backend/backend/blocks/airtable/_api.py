@@ -4,8 +4,6 @@ from logging import getLogger
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from pydantic import ValidationError
-
 from backend.sdk import BaseModel, Credentials, Requests
 
 logger = getLogger(__name__)
@@ -1111,30 +1109,13 @@ async def list_webhook_payloads(
             might_have_more=data.get("might_have_more") == "True",
             payloadFormat=data.get("payloadFormat", "v0"),
         )
-        logger.info(
-            "Retrieved Airtable webhook payloads for base_id=%s webhook_id=%s "
-            "(payload_count=%d, has_cursor=%s, might_have_more=%s)",
-            base_id,
-            webhook_id,
-            len(result.payloads),
-            result.cursor is not None,
-            result.might_have_more,
-        )
-        return result
-    except ValidationError as e:
-        error_details = "; ".join(
-            f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
-            for err in e.errors(include_input=False)
-        )
-        raise ValueError(
-            f"Failed to validate webhook payloads response for webhook {webhook_id}: "
-            f"{error_details}"
-        ) from None
-    except Exception as e:
-        raise ValueError(
-            f"Failed to validate webhook payloads response for webhook {webhook_id}: "
-            f"{type(e).__name__}"
-        ) from None
+    except Exception:
+        raise ValueError("Invalid Airtable webhook payload response") from None
+
+    logger.debug(
+        "Retrieved Airtable webhook payloads (payload_count=%d)", len(result.payloads)
+    )
+    return result
 
 
 class OAuthAuthorizeRequest(BaseModel):

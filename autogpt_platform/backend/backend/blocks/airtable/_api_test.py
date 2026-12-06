@@ -1,3 +1,4 @@
+import logging
 from os import getenv
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import quote
@@ -433,7 +434,7 @@ async def test_list_webhook_payloads_does_not_log_record_values(
     mock_requests.get = AsyncMock(return_value=mock_response)
 
     with (
-        caplog.at_level("INFO", logger="backend.blocks.airtable._api"),
+        caplog.at_level("DEBUG", logger="backend.blocks.airtable._api"),
         patch("backend.blocks.airtable._api.Requests", return_value=mock_requests),
     ):
         result = await list_webhook_payloads(credentials, "appBase1", "achWebhook1")
@@ -444,7 +445,14 @@ async def test_list_webhook_payloads_does_not_log_record_values(
     assert "123-45-6789" not in log_text
     assert "4111-1111-1111-1111" not in log_text
     assert "Alice Example" not in log_text
+    assert "achWebhook1" not in log_text
+    assert "appBase1" not in log_text
     assert "payload_count=1" in log_text
+    assert all(
+        record.levelno < logging.INFO
+        for record in caplog.records
+        if record.name == "backend.blocks.airtable._api"
+    )
 
 
 @pytest.mark.asyncio
@@ -473,7 +481,8 @@ async def test_list_webhook_payloads_validation_error_omits_response_body(
         await list_webhook_payloads(credentials, "appBase1", "achWebhook1")
 
     error_text = str(exc_info.value)
-    assert "achWebhook1" in error_text
+    assert "Airtable" in error_text
+    assert "achWebhook1" not in error_text
     assert "123-45-6789" not in error_text
     assert "Alice-Example" not in error_text
     log_text = "\n".join(caplog.messages)
