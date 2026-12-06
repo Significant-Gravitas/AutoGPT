@@ -26,6 +26,7 @@ import hmac
 import logging
 import time
 from enum import Enum
+from typing import cast
 
 from fastapi import HTTPException, Request
 from pydantic import SecretStr, TypeAdapter, ValidationError
@@ -35,6 +36,7 @@ from backend.blocks._platform_credentials import is_platform_credential
 from backend.data.integrations import WebhookWithRelations
 from backend.data.model import Credentials
 from backend.sdk import APIKeyCredentials, BaseWebhooksManager, ProviderName, Webhook
+from backend.util.url_redaction import mask_credential
 
 from ._exa_rest import WEBSETS_API_BASE, ExaApiError, exa_request, path_segment
 
@@ -142,11 +144,14 @@ class ExaWebhookManager(BaseWebhooksManager):
         SEARCH_MONITOR = "search_monitor"
 
     @classmethod
-    async def verify_signature(
-        cls, webhook: WebhookWithRelations, request: Request
-    ) -> None:
+    def signature_needs_triggers(cls, webhook: Webhook) -> bool:
+        # A monitor's secret is pasted into its block; a webset's is in `config`.
+        return webhook.webhook_type == cls.WebhookType.SEARCH_MONITOR
+
+    @classmethod
+    async def verify_signature(cls, webhook: Webhook, request: Request) -> None:
         if webhook.webhook_type == cls.WebhookType.SEARCH_MONITOR:
-            secrets = _search_monitor_secrets(webhook)
+            secrets = _search_monitor_secrets(cast(WebhookWithRelations, webhook))
             if not secrets:
                 # The secret only exists once the monitor has been created, so
                 # until it is pasted into the block the URL is the only
@@ -324,7 +329,7 @@ def _reject_stale_timestamp(timestamp: str, webhook_id: str) -> None:
         age = time.time() - int(timestamp)
     except (ValueError, OverflowError) as exc:
         logger.warning(
-            f"Refused a signed Exa delivery to webhook #{webhook_id}: its "
+            f"Refused a signed Exa delivery to webhook #{mask_credential(webhook_id)}: its "
             f"timestamp {timestamp[:32]!r} isn't whole Unix seconds"
         )
         raise HTTPException(
@@ -333,7 +338,7 @@ def _reject_stale_timestamp(timestamp: str, webhook_id: str) -> None:
     if abs(age) > SIGNATURE_TOLERANCE_SECONDS:
         when = f"{age:.0f}s ago" if age >= 0 else f"{-age:.0f}s ahead of now"
         logger.warning(
-            f"Refused a signed Exa delivery to webhook #{webhook_id}: signed "
+            f"Refused a signed Exa delivery to webhook #{mask_credential(webhook_id)}: signed "
             f"{when}, outside the {SIGNATURE_TOLERANCE_SECONDS}s window"
         )
         raise HTTPException(

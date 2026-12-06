@@ -19,12 +19,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
-from openai import AsyncOpenAI
 from pydantic import SecretStr
 
 from backend.copilot.budget_gate import AutoContinueGate
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatSession
+from backend.copilot.response_model import StreamBaseResponse
 from backend.copilot.sdk import env as sdk_env
 from backend.copilot.sdk import openrouter_cost
 from backend.copilot.sdk import service as sdk_service
@@ -66,6 +66,8 @@ class SdkTurns:
         # The turn of each launch, and the CLI session it resumed (None for a
         # fresh one).
         self.resumed: list[tuple[int, str | None]] = []
+        # Everything the turns streamed, in order: what the person was shown.
+        self.events: list[StreamBaseResponse] = []
         self._governors: list[tuple[int, TurnGovernor]] = []
         self._turn = -1
         # The CLI inherits these, and the platform reads the CLI's session
@@ -101,7 +103,7 @@ class SdkTurns:
         with ExitStack() as stack:
             for name, value in self._stubs(session).items():
                 stack.enter_context(patch.object(sdk_service, name, value))
-            async for _ in sdk_service.stream_chat_completion_sdk(
+            async for event in sdk_service.stream_chat_completion_sdk(
                 session_id=session.session_id,
                 message=prompt,
                 is_user_message=True,
@@ -112,7 +114,7 @@ class SdkTurns:
                 ),
                 credential_lease=self._lease,
             ):
-                pass
+                self.events.append(event)
 
     @property
     def metered(self) -> dict[int, float]:
@@ -237,7 +239,7 @@ class _CodexAccount(CodexAgentSession):
 
 def _codex_lease(provider: FakeProvider) -> CodexCredentialLease:
     credentials = _codex_credentials()
-    client = AsyncOpenAI(api_key="codex-billing-e2e", base_url=f"{provider.url}/codex")
+    client = provider.openai_client("/codex", api_key="codex-billing-e2e")
     session = CodexHttpSession(
         credentials,
         turn_timeout_seconds=120,

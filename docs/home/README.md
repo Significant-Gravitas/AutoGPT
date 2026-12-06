@@ -1,5 +1,5 @@
 ---
-description: Welcome to your team’s developer platform
+description: Guides and reference for building and running AI agents with AutoGPT, connecting the tools they use, calling the API or MCP server, and self-hosting with Docker.
 cover: .gitbook/assets/Banner_image.png
 coverY: 56.53835084561286
 layout:
@@ -21,7 +21,7 @@ layout:
     visible: true
 ---
 
-# Developer Platform
+# Documentation
 
 <h2 align="center">AutoGPT Documentation</h2>
 

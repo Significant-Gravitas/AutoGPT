@@ -135,6 +135,17 @@ def get_session_lock_key(session_id: str) -> str:
     return f"copilot:session:{session_id}:lock"
 
 
+# Outlasts any wait on it: a Stop's hold ends within seconds.
+SESSION_RELEASED_TTL_SECONDS = 60
+
+
+def get_session_released_key(session_id: str) -> str:
+    """Redis key naming the last turn an executor let go of for this chat. The
+    lock key is no such signal: completing a turn deletes it while the pod
+    still holds the chat, and a later turn sent to that pod is dropped."""
+    return f"copilot:session:{session_id}:released"
+
+
 # CoPilot operations can include extended thinking and agent generation
 # which may take several hours to complete. Matches the pod's
 # terminationGracePeriodSeconds in the helm chart so a rolling deploy can let
@@ -884,8 +895,8 @@ def _narrow_permissions(
     if permissions is None:
         return narrowed
     providers, providers_exclude = permissions.flattened_providers()
-    # The caller's ``_parent`` is dropped on purpose: it belongs to the
-    # spawner's turn, and the envelope is already the narrower bound.
+    # The caller's ``_parent`` is dropped on purpose: the envelope bounds the
+    # tools, and the block and provider ceilings are written out below.
     #
     # ``tools_exclude`` is carried, never hardcoded: an empty envelope encodes
     # deny-all as a blacklist of every tool, and forcing ``False`` here would
@@ -896,6 +907,7 @@ def _narrow_permissions(
         tools_exclude=narrowed.tools_exclude,
         blocks=permissions.blocks,
         blocks_exclude=permissions.blocks_exclude,
+        block_ceilings=permissions.block_ceilings,
         # The effective ceiling, parents included: this instance crosses the
         # queue, where ``_parent`` does not.
         providers=providers,
