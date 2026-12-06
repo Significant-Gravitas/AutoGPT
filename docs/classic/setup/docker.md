@@ -55,7 +55,7 @@ services:
 version: "3.9"
 services:
   auto-gpt:
-    image: significantgravitas/auto-gpt
+    image: significantgravitas/auto-gpt:latest-dev
     env_file:
       - .env
     ports:
@@ -82,10 +82,12 @@ services:
 4. Download [`.env.template`](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/original_autogpt/.env.template) and save it as `.env` in the AutoGPT folder.
 5. Follow the standard [configuration instructions](autogpt-classic-agent-setup.md#completing-the-setup),
    from step 3 onwards and excluding `poetry install` steps.
-6. Pull the latest image from [Docker Hub](https://hub.docker.com/r/significantgravitas/auto-gpt)
+6. Pull the image from [Docker Hub](https://hub.docker.com/r/significantgravitas/auto-gpt).
+   The `latest-dev` tag is built from `master`, the code these pages describe. The `latest` tag
+   is v0.5.1 from April 2024, which lacks newer options such as `--workspace`.
 
     ```shell
-    docker pull significantgravitas/auto-gpt
+    docker pull significantgravitas/auto-gpt:latest-dev
     ```
 7. _Optional: mount configuration file._
       If you have a component configuration file, for example `config.json`, place it next to `docker-compose.yml`, uncomment the lines in `docker-compose.yml` that mount it, and set `COMPONENT_CONFIG_FILE=/app/config.json` in `.env`.
@@ -106,7 +108,7 @@ Use this setup if you have cloned the repository and have made (or want to make)
 changes to the codebase.
 {% endhint %}
 
-1. Copy `.env.template` to `.env`.
+1. In `classic/original_autogpt`, copy `.env.template` to `.env`.
 2. Follow the standard [configuration instructions](autogpt-classic-agent-setup.md#completing-the-setup),
    from step 3 onwards and excluding `poetry install` steps.
 3. To keep agent state between runs, add `- ./.autogpt:/app/.autogpt` under `volumes`
