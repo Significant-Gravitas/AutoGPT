@@ -30,6 +30,7 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
     env:
+      CODEQL_BUNDLE_SHA256: ebdb5704296af9751b378a03b24fe1f7ede5727455905bb64a9a82939beb1b4b
       CODEQL_BUNDLE_URL: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux64.tar.zst
     # Runner size impacts CodeQL analysis time. To learn more, please see:
     #   - https://gh.io/recommended-hardware-resources-for-running-codeql
@@ -77,21 +78,27 @@ jobs:
           python3 -m unittest discover -s .github/scripts -p test_codeql_cache.py
           python3 .github/scripts/codeql_cache.py plan
 
-      - name: Set up the pinned cache reader
-        if: steps.cache-plan.outputs.consumer == 'true'
-        id: cache-reader
-        uses: github/codeql-action/setup-codeql@33d7b85da1a04171e211befe2c739303b9a4c066
-        with:
-          languages: python
-          tools: ${{ env.CODEQL_BUNDLE_URL }}
-
       - name: Restore the dev Python database
+        id: cache-database
         if: steps.cache-plan.outputs.consumer == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ${{ runner.temp }}/codeql_databases
           key: ${{ steps.cache-plan.outputs.prefix }}${{ steps.cache-plan.outputs.commit }}
           restore-keys: ${{ steps.cache-plan.outputs.prefix }}
+
+      - name: Prepare the pinned cache reader
+        if: steps.cache-plan.outputs.consumer == 'true' && steps.cache-database.outputs.cache-matched-key != ''
+        id: cache-reader
+        run: |
+          archive="$RUNNER_TEMP/codeql-bundle.tar.zst"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 180 \
+            "$CODEQL_BUNDLE_URL" --output "$archive"
+          printf '%s  %s\n' "$CODEQL_BUNDLE_SHA256" "$archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/codeql-reader"
+          tar -I zstd -xf "$archive" -C "$RUNNER_TEMP/codeql-reader"
+          echo "codeql-path=$RUNNER_TEMP/codeql-reader/codeql/codeql" >> "$GITHUB_OUTPUT"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
 
       - name: Select cached or full Python analysis
         if: steps.cache-plan.outputs.consumer == 'true'
@@ -113,7 +120,7 @@ jobs:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
           db-location: ${{ runner.temp }}/codeql_databases
-          tools: ${{ matrix.language == 'python' && env.CODEQL_BUNDLE_URL || '' }}
+          tools: ${{ matrix.language == 'python' && (steps.cache-reader.outputs.archive || env.CODEQL_BUNDLE_URL) || '' }}
           # If you wish to specify custom queries, you can do so here or in a config file.
           # By default, queries listed here will override any specified in a config file.
           # Prefix the list here with "+" to use these queries and those in the config file.
