@@ -221,6 +221,65 @@ describe("Names and labels on Home", () => {
       }),
     ).toBeDefined();
   });
+
+  test("the list counts asks and new results apart, as the heading does", async () => {
+    const asks = Array.from({ length: 3 }, (_, index) =>
+      askCard(
+        "question",
+        taskView(`t-q${index}`, { title: `Pick a supplier ${index + 1}` }),
+        "Which supplier should I use?",
+      ),
+    );
+    const done = taskView("t-done", {
+      title: "Blog post ideas for December",
+      status: "DONE",
+      live_status: "DONE",
+    });
+    serveFeeds(
+      homeFeed({
+        cards: [...asks, askCard("result", done, "I finished the ideas.")],
+      }),
+    );
+    renderTasksFeed();
+    const user = userEvent.setup();
+
+    expect(await screen.findByText("3 things need you")).toBeDefined();
+    await user.click(
+      await screen.findByRole("button", { name: "1 more card. See all" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", {
+        name: "Needs you: 3. New results: 1",
+      }),
+    ).toBeDefined();
+  });
+
+  test("a list of new results only is not titled as needing you", async () => {
+    const results = Array.from({ length: 3 }, (_, index) =>
+      askCard(
+        "result",
+        taskView(`t-r${index}`, {
+          title: `Write post ${index + 1}`,
+          status: "DONE",
+          live_status: "DONE",
+        }),
+        `I finished post ${index + 1}.`,
+      ),
+    );
+    serveFeeds(homeFeed({ cards: results }));
+    renderTasksFeed();
+    const user = userEvent.setup();
+
+    await user.click(
+      await screen.findByRole("button", { name: "1 of 3. See all cards" }),
+    );
+
+    expect(
+      await screen.findByRole("dialog", { name: "New results: 3" }),
+    ).toBeDefined();
+    expect(screen.queryByRole("dialog", { name: /Needs you/ })).toBeNull();
+  });
 });
 
 describe("An answer given offline", () => {

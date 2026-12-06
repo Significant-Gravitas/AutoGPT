@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from "react";
 import { isKey } from "@/lib/keyboard";
 import type { HomeTaskCardView } from "../../types";
-import { VISIBLE_STEPS } from "../../helpers";
+import { needsAnswer, VISIBLE_STEPS } from "../../helpers";
 
 /** Three steps show; the current one always among them. */
 export function getVisibleSteps(open: HomeTaskCardView[], currentId: string) {
@@ -37,6 +37,18 @@ export function getListName(
   card: HomeTaskCardView,
 ) {
   return `${card.title || card.label}, card ${number} of ${total}`;
+}
+
+/** The list's title says what it holds, counted as the heading counts:
+ *  asks need you, results are new to look at. */
+export function getListTitle(open: HomeTaskCardView[]) {
+  const needs = open.filter(needsAnswer).length;
+  const results = open.length - needs;
+  const parts = [
+    needs > 0 ? `Needs you: ${needs}` : null,
+    results > 0 ? `New results: ${results}` : null,
+  ].filter(Boolean);
+  return parts.join(". ");
 }
 
 /** Left and right arrows move between the steps, Home and End to the ends. */

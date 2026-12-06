@@ -8,7 +8,7 @@ import { useId, useRef, useState, type ReactElement } from "react";
 import type { HomeTaskCardView } from "../../types";
 import { CardTag } from "../CardTag/CardTag";
 import { ExpertFace } from "../ExpertByline/ExpertByline";
-import { getListName, getStepNumber } from "./helpers";
+import { getListName, getListTitle, getStepNumber } from "./helpers";
 
 interface Props {
   trigger: ReactElement;
@@ -68,7 +68,7 @@ export function CardList({
             tone="secondary"
             className="mx-2.5 mt-1.5 mb-1"
           >
-            {`Needs you: ${open.length}`}
+            {getListTitle(open)}
           </Text>
           <ul className="flex max-h-[min(24rem,60vh)] flex-col overflow-y-auto">
             {open.map((card) => {
