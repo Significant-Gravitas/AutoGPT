@@ -70,13 +70,13 @@ describe("The trial's buttons that name an Expert", () => {
   });
 
   test("show a long name by its first word, and say it whole after the words on screen", () => {
-    expect(
-      giveTaskButton("Maximiliana Alexandrova-Featherstonehaugh"),
-    ).toEqual({
-      label: "Give Maximiliana this task",
-      ariaLabel:
-        "Give Maximiliana this task, Maximiliana Alexandrova-Featherstonehaugh",
-    });
+    expect(giveTaskButton("Maximiliana Alexandrova-Featherstonehaugh")).toEqual(
+      {
+        label: "Give Maximiliana this task",
+        ariaLabel:
+          "Give Maximiliana this task, Maximiliana Alexandrova-Featherstonehaugh",
+      },
+    );
     expect(tellWhatToWorkOnButton("Otto  Pilot ")).toEqual({
       label: "Tell Otto what to work on",
       ariaLabel: "Tell Otto what to work on, Otto Pilot",

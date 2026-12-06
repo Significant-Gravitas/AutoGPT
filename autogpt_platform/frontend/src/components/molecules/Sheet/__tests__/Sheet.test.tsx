@@ -1,12 +1,7 @@
 import { render } from "@/tests/integrations/test-utils";
 import { describe, expect, it } from "vitest";
 
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetTitle,
-} from "../Sheet";
+import { Sheet, SheetContent, SheetDescription, SheetTitle } from "../Sheet";
 
 function popupOf(motion?: "slide" | "still") {
   render(

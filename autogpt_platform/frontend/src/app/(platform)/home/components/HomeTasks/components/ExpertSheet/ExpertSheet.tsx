@@ -185,9 +185,7 @@ const WORKING = "Working on it now";
 
 /** What a working teammate works on: each task with what it is doing;
  *  where the tasks are not known, their line, else how much they have. */
-function workingRows(
-  member: HomeTeamMemberView | null,
-): HomeWorkingTaskView[] {
+function workingRows(member: HomeTeamMemberView | null): HomeWorkingTaskView[] {
   if (member?.working?.length) return member.working;
   const count = member?.counts?.working ?? 0;
   if (member?.state !== "working" && count === 0) return [];
