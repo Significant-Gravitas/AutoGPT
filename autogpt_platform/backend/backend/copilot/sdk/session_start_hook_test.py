@@ -235,12 +235,42 @@ async def test_a_rebuild_nobody_waits_for_any_more_is_stopped():
     callbacks = [
         asyncio.create_task(handout.part(i)) for i in range(AFTER_COMPACTION_MAX_PARTS)
     ]
-    await asyncio.wait_for(started.wait(), _HANG_SECONDS)
-    for callback in callbacks:
-        callback.cancel()
-    await asyncio.gather(*callbacks, return_exceptions=True)
+    try:
+        await asyncio.wait_for(started.wait(), _HANG_SECONDS)
+    finally:
+        # The stopped turn: every callback goes, even if the wait failed.
+        for callback in callbacks:
+            callback.cancel()
+        await asyncio.gather(*callbacks, return_exceptions=True)
 
     await asyncio.wait_for(cancelled.wait(), _HANG_SECONDS)
+
+
+@pytest.mark.asyncio
+async def test_a_callback_racing_a_stopped_rebuild_starts_a_fresh_one():
+    """The last waiter cancels the rebuild, but the task reports cancelled only
+    once it runs again; a callback that joins in between gets its own
+    rebuild rather than the one being stopped."""
+    calls = 0
+
+    async def rebuild() -> list[str]:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await asyncio.Event().wait()
+        return ["", "fresh"]
+
+    handout = AfterCompactionHandout(rebuild, order_wait_s=0.05)
+    stopped = asyncio.create_task(handout.part(0))
+    await asyncio.sleep(0)
+    # The late callback runs right after the stopped one cancels the rebuild,
+    # before the rebuild task has run again to finish cancelling.
+    stopped.cancel()
+    late = asyncio.create_task(handout.part(1))
+
+    assert await asyncio.wait_for(late, _HANG_SECONDS) == "fresh"
+    assert calls == 2
+    assert stopped.cancelled()
 
 
 @pytest.mark.asyncio

@@ -135,8 +135,12 @@ class AfterCompactionHandout:
             current.waiting -= 1
             if not current.waiting and not current.parts.done():
                 # Every callback of this compaction is gone (the turn was
-                # stopped), so nothing will read the rebuild: stop it.
+                # stopped), so nothing will read the rebuild: stop it. The
+                # task only reports cancelled once it has run again, so drop
+                # the round now; a callback that comes later starts afresh.
                 current.parts.cancel()
+                if self._round is current:
+                    self._round = None
             # Set right before returning: the SDK takes its write lock for
             # this answer without yielding first, so the next part, which
             # wakes after that, queues its own answer behind this one.
@@ -144,7 +148,7 @@ class AfterCompactionHandout:
 
     def _join(self, index: int) -> "_Round":
         current = self._round
-        if current is None or index in current.joined or current.parts.cancelled():
+        if current is None or index in current.joined:
             current = _Round(
                 asyncio.ensure_future(self._rebuild()),
                 [asyncio.Event() for _ in range(self._max_parts)],
