@@ -17,7 +17,7 @@ import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
-  emptyRequiredNumbers,
+  emptyRequiredInputs,
   missingInputsToast,
   readFormValues,
   withCalendarDates,
@@ -135,12 +135,12 @@ export function useSelectedTemplateView({
   });
 
   // The inputs to store or send, read as `readFormValues` reads a form's;
-  // null, once the user is asked for it, if a required number was left
-  // empty. `mergedOver` is what they are merged over, if anything.
+  // null, once the user is asked for it, if a required number or date was
+  // left empty. `mergedOver` is what they are merged over, if anything.
   function readInputs(mergedOver?: Record<string, unknown>) {
     const missing = [
-      ...emptyRequiredNumbers(inputSchema, inputs),
-      ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+      ...emptyRequiredInputs(inputSchema, inputs),
+      ...emptyRequiredInputs(triggerConfigSchema, triggerConfig),
     ];
     if (missing.length > 0) {
       toast(missingInputsToast(missing));

@@ -21,7 +21,9 @@ import {
   getPostV1CreateExecutionScheduleResponseMock,
 } from "@/app/api/__generated__/endpoints/schedules/schedules.msw";
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
+import { Toaster } from "@/components/molecules/Toast/toaster";
 import { server } from "@/mocks/mock-server";
+import { QueryClient } from "@tanstack/react-query";
 import {
   fireEvent,
   render,
@@ -105,10 +107,12 @@ const EMPTY_PAGE = {
 
 function mockLibrary({
   dateRequired = false,
+  dateDefault = null,
   presets = [],
   dateInTriggerConfig = false,
 }: {
   dateRequired?: boolean;
+  dateDefault?: string | null;
   presets?: LibraryAgentPreset[];
   // The date is the trigger block's config, not a graph input.
   dateInTriggerConfig?: boolean;
@@ -121,7 +125,7 @@ function mockLibrary({
   };
   const withDate = {
     type: "object",
-    properties: { date: DATE_INPUT },
+    properties: { date: { ...DATE_INPUT, default: dateDefault } },
     required: dateRequired ? ["date"] : [],
   };
   server.use(
@@ -220,9 +224,17 @@ function makePreset(
 function renderPage(searchParams = "") {
   const user = userEvent.setup();
   render(
-    <NuqsTestingAdapter hasMemory searchParams={searchParams}>
-      <AgentLibraryPage />
-    </NuqsTestingAdapter>,
+    <>
+      <NuqsTestingAdapter hasMemory searchParams={searchParams}>
+        <AgentLibraryPage />
+      </NuqsTestingAdapter>
+      <Toaster />
+    </>,
+    {
+      queryClient: new QueryClient({
+        defaultOptions: { queries: { retry: false, staleTime: 60_000 } },
+      }),
+    },
   );
   return user;
 }
@@ -495,4 +507,93 @@ test("a date in a trigger's own config stored as a timestamp shows as the day pi
       [TRIGGER_MASK]: { date: PICKED },
     }),
   );
+});
+
+test("emptying a defaulted Date input keeps it empty, and starting with it empty sends its default", async () => {
+  const sent = mockLibrary({ dateDefault: PICKED });
+  const user = renderPage();
+  const dialog = await openNewTaskForm(user);
+  const field =
+    await within(dialog).findByTestId<HTMLInputElement>("agent-input-date");
+  expect(field.value).toBe(PICKED);
+
+  fireEvent.change(field, { target: { value: "" } });
+  expect(field.value).toBe("");
+
+  await user.click(within(dialog).getByRole("button", { name: "Start Task" }));
+  await waitFor(() => expect(sent.task).toHaveBeenCalledWith({ date: PICKED }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("picking a new date after emptying a defaulted Date input sends the new date", async () => {
+  const updatedDate = "2026-04-01";
+  const sent = mockLibrary({ dateDefault: PICKED });
+  const user = renderPage();
+  const dialog = await openNewTaskForm(user);
+  const field =
+    await within(dialog).findByTestId<HTMLInputElement>("agent-input-date");
+
+  fireEvent.change(field, { target: { value: "" } });
+  expect(field.value).toBe("");
+  fireEvent.change(field, { target: { value: updatedDate } });
+  expect(field.value).toBe(updatedDate);
+
+  await user.click(within(dialog).getByRole("button", { name: "Start Task" }));
+  await waitFor(() =>
+    expect(sent.task).toHaveBeenCalledWith({ date: updatedDate }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+test("a template whose required Date input was emptied asks for it, and starts no task until a date is picked", async () => {
+  const updatedDate = "2026-04-01";
+  const sent = mockLibrary({
+    dateRequired: true,
+    presets: [makePreset({ date: PICKED })],
+  });
+  const user = renderPage("activeTab=templates&activeItem=tpl-1");
+  const field = await screen.findByDisplayValue<HTMLInputElement>(PICKED);
+  const start = screen.getByRole("button", {
+    name: "Start task from template",
+  });
+
+  fireEvent.change(field, { target: { value: "" } });
+  expect(field.value).toBe("");
+  await user.click(start);
+  expect(await screen.findByText('Please provide: "date"')).toBeDefined();
+
+  fireEvent.change(field, { target: { value: updatedDate } });
+  await user.click(start);
+  await waitFor(() =>
+    expect(sent.templateTask).toHaveBeenCalledWith({ date: updatedDate }),
+  );
+  expect(sent.templateTask).toHaveBeenCalledTimes(1);
+});
+
+test("a trigger whose required Date input in its config was emptied asks for it, and saves nothing until a date is picked", async () => {
+  const updatedDate = "2026-04-01";
+  const sent = mockLibrary({
+    dateRequired: true,
+    dateInTriggerConfig: true,
+    presets: [
+      makePreset({ [TRIGGER_MASK]: { date: PICKED } }, { webhook: true }),
+    ],
+  });
+  const user = renderPage("activeTab=triggers&activeItem=preset:trg-1");
+  const field = await screen.findByDisplayValue<HTMLInputElement>(PICKED);
+  const save = screen.getByRole("button", { name: "Save changes" });
+
+  fireEvent.change(field, { target: { value: "" } });
+  expect(field.value).toBe("");
+  await user.click(save);
+  expect(await screen.findByText('Please provide: "date"')).toBeDefined();
+
+  fireEvent.change(field, { target: { value: updatedDate } });
+  await user.click(save);
+  await waitFor(() =>
+    expect(sent.savedPreset).toHaveBeenCalledWith({
+      [TRIGGER_MASK]: { date: updatedDate },
+    }),
+  );
+  expect(sent.savedPreset).toHaveBeenCalledTimes(1);
 });
