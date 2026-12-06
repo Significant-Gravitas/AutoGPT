@@ -60,6 +60,9 @@ class _Launchd:
             if target in self.loaded:
                 return _result(0, f"{target} = {{\n\tstate = running\n}}\n")
             return _result(113, f'Could not find service "{target}"\n')
+        if verb == "print-disabled":
+            # What `status` asks as well: nothing is kept off.
+            return _result(0, "disabled services = {\n}\n")
         assert verb == "bootout"
         if target not in self.loaded:
             return _result(3, "Boot-out failed: 3: No such process\n")
@@ -177,6 +180,7 @@ def test_install_and_status_print_the_file_under_the_label(
     assert f"Wrote autostart entry: {plist}" in out
     assert f"  launchctl load {shlex.quote(str(plist))}" in out
 
+    # launchd has nothing of it loaded: the step that loads it is offered.
     cli._print_autostart_status()
 
     assert f"  enable: launchctl load {shlex.quote(str(plist))}" in capsys.readouterr().out

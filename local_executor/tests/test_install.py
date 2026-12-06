@@ -291,16 +291,128 @@ def test_no_registered_task_is_no_service_and_one_that_cant_be_read_is_said(
         read(home=tmp_path, platform_name="windows", run=not_asked)
 
 
-def test_an_entry_of_an_os_whose_command_is_not_read_yet_is_said_not_guessed(
-    tmp_path: Path,
-) -> None:
-    unit = install_mod.linux_systemd_unit_path(tmp_path)
-    assert install_mod.autostart_arguments(home=tmp_path, platform_name="linux") is None
-    unit.parent.mkdir(parents=True)
-    unit.write_text("[Service]\nExecStart=autogpt-shim start\n", encoding="utf-8")
+# Words that each entry has to quote its own way: a space, a percent sign
+# and a dollar (systemd fills both in), both kinds of quote, a backslash, an
+# ampersand and angle brackets (a property list is XML), and another alphabet.
+_AWKWARD_OPTIONS = (
+    "--config",
+    '/home/a b/50% of $HOME/it\'s "here"/back\\slash/<&>/é.toml',
+    "--platform-url",
+    "https://autogpt.example",
+)
 
-    with pytest.raises(ValueError):
+
+def _an_entry_with(
+    tmp_path: Path,
+    platform: str,
+    *start_args: str,
+    program: tuple[str, ...] = ("/opt/autogpt-shim",),
+) -> Path:
+    context = install_mod.AutostartContext(
+        shim_command=program,
+        config_path=None,
+        stdout_log=str(tmp_path / "out.log"),
+        stderr_log=str(tmp_path / "err.log"),
+        global_args=_AWKWARD_OPTIONS,
+        start_args=start_args,
+    )
+    target = install_mod.target_path_for(platform, tmp_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    write = (
+        install_mod.write_macos_launchagent
+        if platform == "darwin"
+        else install_mod.write_linux_systemd_unit
+    )
+    return write(context, target)
+
+
+@pytest.mark.parametrize("platform", ["linux", "wsl2", "darwin"])
+@pytest.mark.parametrize(
+    "program", [("/opt/autogpt-shim",), ("/usr/bin/python3", "-m", "autogpt_local_executor")]
+)
+def test_the_command_of_a_unit_and_of_a_launchagent_is_read_back_as_it_was_written(
+    tmp_path: Path, platform: str, program: tuple[str, ...]
+) -> None:
+    """What the next login starts, after the program itself, each word as
+    `install` was given it: the options that say which AutoGPT, and after
+    `start` the ones that turn commands or computer use off."""
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name=platform) is None
+    _an_entry_with(tmp_path, platform, "--disable-shell", "--enable-computer-use", program=program)
+
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name=platform) == [
+        *_AWKWARD_OPTIONS,
+        "start",
+        "--disable-shell",
+        "--enable-computer-use",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("exec_start", "why"),
+    [
+        ("ExecStart=/bin/sh -c 'exec autogpt-shim start'", "a word that `install` would not write"),
+        ('ExecStart=/opt/autogpt-shim "--config" "/home/%h/c.toml" start', "a % that systemd"),
+        ('ExecStart=/opt/autogpt-shim "$OPTIONS" start', "a $ that systemd"),
+        ('ExecStart=/opt/autogpt-shim "--allowed-root" "/a\\tb" start', "an escape"),
+        ('ExecStart=/opt/autogpt-shim "start', "a quote that is not closed"),
+        ('ExecStart=/opt/autogpt-shim "st"art', "goes on after its quote"),
+        ("ExecStart=/opt/autogpt-shim \\\n  start", "goes on in the next line"),
+        ("ExecStart=/opt/autogpt-shim start\nExecStart=/opt/autogpt-shim status", "2 ExecStart"),
+        ("Description=no command at all", "0 ExecStart"),
+    ],
+)
+def test_a_unit_this_program_did_not_write_is_not_guessed_at(
+    tmp_path: Path, exec_start: str, why: str
+) -> None:
+    """systemd takes more than `install` writes: single quotes, escapes,
+    specifiers and variables it fills in, a line that goes on. A command
+    read without them would be another command than the one systemd runs,
+    so such a unit can't be read, which is neither "no service" nor "a
+    service with no options"."""
+    unit = install_mod.linux_systemd_unit_path(tmp_path)
+    unit.parent.mkdir(parents=True)
+    unit.write_text(f"[Service]\n{exec_start}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError) as not_read:
         install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+    assert str(not_read.value).startswith(f"{unit} is not as `autogpt-shim install` writes it: ")
+    assert why in str(not_read.value)
+
+
+@pytest.mark.parametrize(
+    ("held", "why"),
+    [
+        (b"not a property list", "it is not a property list"),
+        (b"<plist><array><string>start</string></array></plist>", "no ProgramArguments"),
+        (
+            b"<plist><dict><key>ProgramArguments</key><string>start</string></dict></plist>",
+            "no ProgramArguments",
+        ),
+        (b"<plist><dict><key>ProgramArguments</key><array/></dict></plist>", "names no command"),
+    ],
+)
+def test_a_launchagent_this_program_did_not_write_is_not_guessed_at(
+    tmp_path: Path, held: bytes, why: str
+) -> None:
+    entry = install_mod.macos_launchagent_path(tmp_path)
+    entry.parent.mkdir(parents=True)
+    entry.write_bytes(held)
+
+    with pytest.raises(ValueError) as not_read:
+        install_mod.autostart_arguments(home=tmp_path, platform_name="darwin")
+
+    assert why in str(not_read.value)
+
+
+def test_an_entry_that_is_there_and_cannot_be_opened_is_not_no_service(tmp_path: Path) -> None:
+    unit = install_mod.linux_systemd_unit_path(tmp_path)
+    unit.mkdir(parents=True)
+
+    with pytest.raises(ValueError) as not_read:
+        install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+    assert str(not_read.value).startswith(f"{unit} can't be opened (")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="asks the real Task Scheduler")
