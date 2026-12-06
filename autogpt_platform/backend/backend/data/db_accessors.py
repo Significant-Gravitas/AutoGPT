@@ -34,6 +34,12 @@ def chat_db():
     return chat_db
 
 
+def chat_db_is_local() -> bool:
+    """Whether ``chat_db()`` is this process's own Prisma client, not the
+    database manager's RPC."""
+    return db.is_connected()
+
+
 def experts_db():
     if db.is_connected():
         from backend.api.features.experts import experts_db as _experts_db
@@ -45,6 +51,19 @@ def experts_db():
         experts_db = get_database_manager_async_client()
 
     return experts_db
+
+
+def expert_kickoff_db():
+    if db.is_connected():
+        from backend.api.features.experts import kickoff as _kickoff
+
+        expert_kickoff_db = _kickoff
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        expert_kickoff_db = get_database_manager_async_client()
+
+    return expert_kickoff_db
 
 
 def expert_check_db():
@@ -279,6 +298,19 @@ def review_db():
         review_db = get_database_manager_async_client()
 
     return review_db
+
+
+def auth_ip_events_db():
+    if db.is_connected():
+        from backend.data import auth_ip_events as _auth_ip_events_db
+
+        auth_ip_events_db = _auth_ip_events_db
+    else:
+        from backend.util.clients import get_database_manager_async_client
+
+        auth_ip_events_db = get_database_manager_async_client()
+
+    return auth_ip_events_db
 
 
 def credit_db():

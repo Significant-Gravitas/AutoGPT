@@ -1,7 +1,16 @@
+---
+description: Create Exa Search Monitors that re-run a search on a schedule and post new results to a webhook.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Search Monitors
 <!-- MANUAL: file_description -->
 Blocks for creating Exa Search Monitors that re-run a search on a schedule and post new results to a webhook.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Create Search Monitor
 

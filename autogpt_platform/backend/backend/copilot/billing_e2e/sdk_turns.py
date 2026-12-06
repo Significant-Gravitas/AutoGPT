@@ -2,9 +2,9 @@
 
 The CLI really runs and really talks to the fake provider, directly or
 through the Codex gateway. Stubbed: persistence, locks, transcript storage,
-the copilot's own tools and hooks, and per-user flag lookups. Model
-resolution, the CLI environment, retries, resume and every cost decision run
-as in production.
+memory, skill learning, the copilot's own tools and hooks, and per-user flag
+lookups. Model resolution, the CLI environment, retries, resume and every cost
+decision run as in production.
 """
 
 import base64
@@ -19,12 +19,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
-from openai import AsyncOpenAI
 from pydantic import SecretStr
 
 from backend.copilot.budget_gate import AutoContinueGate
 from backend.copilot.config import ChatConfig
 from backend.copilot.model import ChatSession
+from backend.copilot.response_model import StreamBaseResponse
 from backend.copilot.sdk import env as sdk_env
 from backend.copilot.sdk import openrouter_cost
 from backend.copilot.sdk import service as sdk_service
@@ -66,6 +66,8 @@ class SdkTurns:
         # The turn of each launch, and the CLI session it resumed (None for a
         # fresh one).
         self.resumed: list[tuple[int, str | None]] = []
+        # Everything the turns streamed, in order: what the person was shown.
+        self.events: list[StreamBaseResponse] = []
         self._governors: list[tuple[int, TurnGovernor]] = []
         self._turn = -1
         # The CLI inherits these, and the platform reads the CLI's session
@@ -101,7 +103,7 @@ class SdkTurns:
         with ExitStack() as stack:
             for name, value in self._stubs(session).items():
                 stack.enter_context(patch.object(sdk_service, name, value))
-            async for _ in sdk_service.stream_chat_completion_sdk(
+            async for event in sdk_service.stream_chat_completion_sdk(
                 session_id=session.session_id,
                 message=prompt,
                 is_user_message=True,
@@ -112,7 +114,7 @@ class SdkTurns:
                 ),
                 credential_lease=self._lease,
             ):
-                pass
+                self.events.append(event)
 
     @property
     def metered(self) -> dict[int, float]:
@@ -142,7 +144,12 @@ class SdkTurns:
             "build_skills_context": AsyncMock(return_value=""),
             "build_skills_update_notice": AsyncMock(return_value=None),
             "build_session_context": AsyncMock(return_value=""),
+            # A first turn reads the user's team from the database manager,
+            # which these tests don't run.
+            "first_message_expert_context": AsyncMock(return_value=""),
             "inject_user_context": AsyncMock(return_value=None),
+            "_graphiti_enabled": MagicMock(return_value=False),
+            "capture_chat_turn": AsyncMock(),
             "create_copilot_mcp_server": MagicMock(),
             "create_security_hooks": MagicMock(),
             "get_copilot_tool_names": MagicMock(return_value=[]),
@@ -232,7 +239,7 @@ class _CodexAccount(CodexAgentSession):
 
 def _codex_lease(provider: FakeProvider) -> CodexCredentialLease:
     credentials = _codex_credentials()
-    client = AsyncOpenAI(api_key="codex-billing-e2e", base_url=f"{provider.url}/codex")
+    client = provider.openai_client("/codex", api_key="codex-billing-e2e")
     session = CodexHttpSession(
         credentials,
         turn_timeout_seconds=120,

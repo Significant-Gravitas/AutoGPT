@@ -1,3 +1,10 @@
+---
+description: Create and test an AutoGPT Platform block in Python, from schemas and test mocks to API key or OAuth credentials, webhook triggers and regenerated docs.
+layout:
+  description:
+    visible: false
+---
+
 # Contributing to AutoGPT Agent Server: Creating and Testing Blocks
 
 This guide will walk you through the process of creating and testing a new block for the AutoGPT Agent Server, using the WikipediaSummaryBlock as an example.
@@ -138,7 +145,7 @@ from backend.util.type import MediaFileType
 
 | Format | Use When | Returns |
 |--------|----------|---------|
-| `"for_local_processing"` | Processing with local tools (ffmpeg, MoviePy, PIL) | Local file path (e.g., `"image.png"`) |
+| `"for_local_processing"` | Processing with local tools (ffmpeg, MoviePy, PIL) | Local file path, in a folder of its own (e.g., `"3f2a…/image.png"`) |
 | `"for_external_api"` | Sending content to external APIs (Replicate, OpenAI) | Data URI (e.g., `"data:image/png;base64,..."`) |
 | `"for_block_output"` | Returning output from your block | Smart: `workspace://` in CoPilot, data URI in graphs |
 
@@ -158,7 +165,7 @@ async def run(
         execution_context=execution_context,
         return_format="for_local_processing",
     )
-    # local_path = "video.mp4" - use with Path, ffmpeg, subprocess, etc.
+    # local_path = "3f2a…/video.mp4" - the file keeps its own name; use with Path, ffmpeg, subprocess, etc.
     full_path = get_exec_file_path(execution_context.graph_exec_id, local_path)
 
     # EXTERNAL API: Need to send content to an API like Replicate
@@ -736,20 +743,17 @@ When creating blocks that handle external URL inputs or make network requests, i
 ### Using the Secure Requests Wrapper
 
 ```python
-from backend.util.request import requests
+from backend.util.request import Requests
 
 class MyNetworkBlock(Block):
-    def run(self, input_data: Input, **kwargs) -> BlockOutput:
+    async def run(self, input_data: Input, **kwargs) -> BlockOutput:
         try:
-            # The requests wrapper automatically validates URLs and blocks dangerous requests
-            response = requests.get(input_data.url)
-            yield "result", response.text
+            # Requests validates the URL, and every redirect, before it connects
+            response = await Requests().get(input_data.url)
+            yield "result", response.text()
         except ValueError as e:
             # URL validation failed
             raise RuntimeError(f"Invalid URL provided: {e}")
-        except requests.exceptions.RequestException as e:
-            # Request failed
-            raise RuntimeError(f"Request failed: {e}")
 ```
 
 The `Requests` wrapper provides these security features:
@@ -759,7 +763,10 @@ The `Requests` wrapper provides these security features:
    - Blocks requests to private IP ranges (RFC 1918)
    - Validates URL format and protocol
    - Resolves DNS and checks IP addresses
-   - Supports whitelisting trusted origins
+   - Trusts the hosts a client names in `trusted_origins`. A client that
+     names none trusts the operator's `TRUST_ENDPOINTS_FOR_REQUESTS`: hosts
+     on their own network, such as an MCP server, which is empty unless they
+     set it
 
 2. **Secure Defaults**:
 
