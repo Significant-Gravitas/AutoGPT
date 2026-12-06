@@ -22,7 +22,7 @@ export function ChangePlanDialog({
   return (
     <Dialog
       title={`Change plan to ${planName}?`}
-      styling={{ maxWidth: "480px" }}
+      size="md"
       controlled={{
         isOpen,
         set: (open) => {

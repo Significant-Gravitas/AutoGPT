@@ -67,7 +67,8 @@ export function RecordingReview({
   return (
     <Dialog
       title="Review what you recorded"
-      styling={{ maxWidth: "40rem", minWidth: "auto" }}
+      size="2xl"
+      styling={{ minWidth: "auto" }}
       controlled={{
         isOpen,
         set: async (open) => {

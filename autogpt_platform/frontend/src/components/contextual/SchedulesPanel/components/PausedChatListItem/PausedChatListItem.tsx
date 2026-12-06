@@ -87,7 +87,7 @@ export function PausedChatListItem({ paused }: Props) {
 
       <Dialog
         controlled={{ isOpen: isDeleteOpen, set: setIsDeleteOpen }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete scheduled chat"
       >
         <Dialog.Content>

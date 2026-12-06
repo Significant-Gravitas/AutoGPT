@@ -219,7 +219,7 @@ export function AgentActionsDropdown({
           isOpen: showDeleteRunDialog,
           set: setShowDeleteRunDialog,
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete task"
       >
         <Dialog.Content>
@@ -253,7 +253,7 @@ export function AgentActionsDropdown({
           isOpen: showDeleteDialog,
           set: setShowDeleteDialog,
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete workflow"
       >
         <Dialog.Content>
@@ -287,7 +287,7 @@ export function AgentActionsDropdown({
           isOpen: showDeleteScheduleDialog,
           set: setShowDeleteScheduleDialog,
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete schedule"
       >
         <Dialog.Content>

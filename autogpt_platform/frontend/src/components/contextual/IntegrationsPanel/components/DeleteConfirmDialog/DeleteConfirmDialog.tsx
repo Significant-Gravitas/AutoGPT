@@ -47,7 +47,7 @@ export function DeleteConfirmDialog({
   return (
     <Dialog
       title={title}
-      styling={{ maxWidth: "28rem" }}
+      size="sm"
       controlled={{ isOpen: open, set: onOpenChange }}
     >
       <Dialog.Content>

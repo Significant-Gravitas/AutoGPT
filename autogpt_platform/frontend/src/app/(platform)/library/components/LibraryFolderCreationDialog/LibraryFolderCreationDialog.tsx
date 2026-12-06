@@ -93,7 +93,7 @@ export default function LibraryFolderCreationDialog() {
   return (
     <Dialog
       title="Create Folder"
-      styling={{ maxWidth: "30rem" }}
+      size="md"
       controlled={{
         isOpen,
         set: setIsOpen,

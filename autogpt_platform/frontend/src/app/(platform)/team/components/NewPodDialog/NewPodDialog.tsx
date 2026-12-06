@@ -31,7 +31,7 @@ export function NewPodDialog({ open, onClose, onCreate, isCreating }: Props) {
     <Dialog
       variant="compact"
       title="New pod"
-      styling={{ maxWidth: "28rem" }}
+      size="sm"
       controlled={{
         isOpen: open,
         set: (next) => {

@@ -46,7 +46,7 @@ export function GenerateTestDataButton() {
             if (!open) closeDialog();
           },
         }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
       >
         <Dialog.Content>
           <Text variant="body" className="mb-4" tone="secondary">

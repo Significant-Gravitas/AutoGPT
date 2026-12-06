@@ -121,7 +121,7 @@ export function FollowupListItem({ followup }: Props) {
 
       <Dialog
         controlled={{ isOpen: isViewOpen, set: closeView }}
-        styling={{ maxWidth: "40rem" }}
+        size="2xl"
         title="Follow-up details"
       >
         <Dialog.Content>
@@ -149,7 +149,7 @@ export function FollowupListItem({ followup }: Props) {
 
       <Dialog
         controlled={{ isOpen: isDeleteOpen, set: closeDelete }}
-        styling={{ maxWidth: "32rem" }}
+        size="lg"
         title="Delete follow-up"
       >
         <Dialog.Content>

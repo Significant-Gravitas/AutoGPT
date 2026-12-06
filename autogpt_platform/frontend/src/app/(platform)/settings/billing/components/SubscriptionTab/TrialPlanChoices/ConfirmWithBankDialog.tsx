@@ -14,7 +14,8 @@ export function ConfirmWithBankDialog({ page, onClose }: Props) {
   return (
     <Dialog
       title="Confirm with your bank"
-      styling={{ maxWidth: "28rem", minWidth: "auto" }}
+      size="sm"
+      styling={{ minWidth: "auto" }}
       controlled={{
         isOpen: page !== null,
         set: (open) => {

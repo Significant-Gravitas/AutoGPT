@@ -26,7 +26,7 @@ export function DeleteFolderDialog({
   return (
     <Dialog
       controlled={{ isOpen, set: setIsOpen }}
-      styling={{ maxWidth: "28rem" }}
+      size="sm"
       title="Delete folder"
     >
       <Dialog.Content>

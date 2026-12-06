@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { DialogCtx, DialogVariant } from "../useDialogCtx";
-import { compactStyles, modalStyles } from "./styles";
+import { compactStyles, modalSizes, modalStyles } from "./styles";
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { Icon } from "@/components/atoms/Icon/Icon";
 
@@ -37,6 +37,7 @@ export function DialogWrap({
   children,
   title,
   variant,
+  size,
   styling = {},
   className,
   isForceOpen,
@@ -119,6 +120,7 @@ export function DialogWrap({
         className={cn(
           modalStyles.content,
           isCompact && compactStyles.content,
+          size && modalSizes[size],
           className,
         )}
         // oxlint-disable-next-line design-system/no-inline-styles -- the public `styling` prop, passed through from callers
