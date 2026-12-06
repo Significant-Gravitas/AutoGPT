@@ -1,7 +1,11 @@
 import ast
 import pathlib
 
-from backend.util.architecture_test import BACKEND_ROOT, _iter_backend_py_files
+from backend.util.architecture_test import (
+    BACKEND_ROOT,
+    _iter_backend_py_files,
+    _parsed,
+)
 
 # ---------------------------------------------------------------------------
 # Rule: every caller of HostScopedCredentials.get_headers_dict is known
@@ -41,7 +45,7 @@ def _is_test_module(path: pathlib.Path) -> bool:
 
 def _calls_get_headers_dict(path: pathlib.Path) -> bool:
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        tree = _parsed(path)
     except SyntaxError:
         return False
     # The credential's own methods (``auth_header``) call it on ``self``.

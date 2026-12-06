@@ -13,10 +13,10 @@ from verify_smoke_shards import SHARD_COUNT, verify, verify_directory, verify_se
 def reports():
     inventory = valid_report()
     inventory["config"]["projects"][0]["repeatEach"] = 1
-    inventory["stats"]["expected"] = 32
+    inventory["stats"]["expected"] = 40
     template = inventory["suites"][0]["specs"][0]
     specs = []
-    for number in range(32):
+    for number in range(40):
         spec = copy.deepcopy(template)
         spec["id"] = f"test-{number}"
         spec["tests"][0]["projectName"] = "chromium"
@@ -34,7 +34,7 @@ def reports():
 
 class SmokeShardTests(unittest.TestCase):
     def test_complete_shards_pass(self):
-        self.assertEqual(verify(*reports()), 32)
+        self.assertEqual(verify(*reports()), 40)
 
     def test_silently_omitted_passing_test_fails(self):
         inventory, shards = reports()
@@ -89,7 +89,7 @@ class SmokeShardTests(unittest.TestCase):
                 (folder / "smoke-inventory.json").write_text(
                     json.dumps(inventory), encoding="utf-8"
                 )
-            self.assertEqual(verify_directory(root), 32)
+            self.assertEqual(verify_directory(root), 40)
             path = root / "playwright-test-results-smoke-4" / "smoke-inventory.json"
             path.unlink()
             with self.assertRaises(ValueError):
@@ -101,7 +101,7 @@ class SmokeShardTests(unittest.TestCase):
 
     def test_seed_requires_the_complete_suite_on_the_database_being_published(self):
         inventory, shards = reports()
-        self.assertEqual(verify_seed(inventory, inventory), 32)
+        self.assertEqual(verify_seed(inventory, inventory), 40)
         with self.assertRaises(ValueError):
             verify_seed(inventory, shards[1])
         partial = copy.deepcopy(inventory)
@@ -118,12 +118,11 @@ class SmokeShardTests(unittest.TestCase):
         workflow = yaml.safe_load(text)
         legs = json.loads(re.findall(r"'(\[\{[^\n]+\}\])'", text)[0])
         self.assertEqual(
-            {leg["partition"] for leg in legs}, set(range(1, SHARD_COUNT + 1))
+            {leg["shard_index"] for leg in legs}, set(range(1, SHARD_COUNT + 1))
         )
         for leg in legs:
-            self.assertEqual(
-                leg["playwright_args"], f"--shard={leg['partition']}/{SHARD_COUNT}"
-            )
+            self.assertEqual(leg["shard_total"], SHARD_COUNT)
+            self.assertEqual(leg["playwright_args"], "")
         gate = workflow["jobs"]["validate-smoke-shards"]
         self.assertEqual(gate["needs"], "e2e_test")
         self.assertIn("always()", gate["if"])
@@ -131,6 +130,8 @@ class SmokeShardTests(unittest.TestCase):
         steps = workflow["jobs"]["e2e_test"]["steps"]
         seed = next(step for step in steps if step.get("id") == "e2e-seed-suite")
         shard = next(step for step in steps if step.get("id") == "e2e-playwright")
+        self.assertIn("--shard={0}/{1}", shard["run"])
+        self.assertIn("matrix.shard_index, matrix.shard_total", shard["run"])
         self.assertLess(steps.index(seed), steps.index(shard))
         self.assertNotIn("--shard", seed["run"])
         self.assertIn("verify_smoke_shards.py seed", seed["run"])

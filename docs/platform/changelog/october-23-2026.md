@@ -1,3 +1,10 @@
+---
+description: "AutoGPT Platform updates for 23 October 2026: redesigned Team and Expert pages with an Overview tab, an app reworked for phones and a lighter login page."
+layout:
+  description:
+    visible: false
+---
+
 # Expert pages with an Overview, an app that fits your phone, and a lighter login
 
 *October 23, 2026*

@@ -1,19 +1,22 @@
 import { Pressable, Text, View } from "react-native";
 
-import { prefetchSession } from "@/lib/api/chat";
+import { prefetchSession, type SessionSummary } from "@/lib/api/chat";
 import { queryClient } from "@/lib/session";
 import { ExpertAvatar } from "@/components/ExpertAvatar";
 import { chatTitle, type ChatGroup } from "@/features/drawer/helpers";
 import { createStyles, radius, spacing, type } from "@/lib/theme";
 import { shortTime } from "@/lib/time";
 
+import { ROW_INSET } from "../DrawerRow";
+
 interface Props {
   group: ChatGroup;
   isActive: boolean;
   onOpenChat: (sessionID: string) => void;
+  onLongPress: (session: SessionSummary) => void;
 }
 
-export function ExpertRecentRow({ group, isActive, onOpenChat }: Props) {
+export function ExpertRecentRow({ group, isActive, onOpenChat, onLongPress }: Props) {
   const styles = useStyles();
   const { latest } = group;
 
@@ -25,12 +28,19 @@ export function ExpertRecentRow({ group, isActive, onOpenChat }: Props) {
     onOpenChat(latest.id);
   }
 
+  function handleLongPress() {
+    onLongPress(latest);
+  }
+
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityHint="Hold for options"
       accessibilityState={{ selected: isActive }}
       onPressIn={handlePressIn}
       onPress={handlePress}
+      onLongPress={handleLongPress}
+      delayLongPress={350}
       style={({ pressed }) => [
         styles.row,
         isActive && styles.active,
@@ -41,7 +51,7 @@ export function ExpertRecentRow({ group, isActive, onOpenChat }: Props) {
         name={group.label}
         source={group.avatar}
         tint={group.tint}
-        size={44}
+        size={28}
       />
       <View style={styles.body}>
         <View style={styles.line}>
@@ -64,18 +74,18 @@ const useStyles = createStyles((colors) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: spacing.md,
-    minHeight: 64,
-    paddingHorizontal: spacing.md,
+    minHeight: 56,
+    paddingHorizontal: ROW_INSET - 3,
     paddingVertical: spacing.sm,
     borderRadius: radius.md,
   },
-  active: { backgroundColor: colors.surfaceRaised },
+  active: { backgroundColor: colors.menuRowActive },
   pressed: { backgroundColor: colors.surfacePressed },
-  body: { flex: 1, minWidth: 0, gap: 2 },
+  body: { flex: 1, minWidth: 0 },
   line: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
-  name: { ...type.label, flex: 1, color: colors.text },
-  time: { ...type.small, color: colors.textTertiary },
-  title: { ...type.small, color: colors.textSecondary },
+  name: { ...type.body, fontSize: 17, lineHeight: 22, flex: 1, color: colors.text },
+  time: { ...type.small, color: colors.textSecondary },
+  title: { ...type.small, fontSize: 14, color: colors.textSecondary },
   dot: {
     width: 8,
     height: 8,

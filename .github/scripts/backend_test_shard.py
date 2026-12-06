@@ -37,6 +37,20 @@ def report_shards(partitioned: bool = False) -> list[str]:
     ]
 
 
+# The source checks read the code and start nothing, so they give the same
+# answer on every Python version and gain nothing from coverage. The "static"
+# job runs them once, on one Python, without coverage, and every shard leaves
+# them out. Both sides use the same list of files, so none runs twice or
+# never.
+STATIC = "static"
+STATIC_TESTS = "backend/util/architecture*_test.py"
+
+
+def static_tests(root: Path) -> list[str]:
+    """The source check files under *root*, the backend folder."""
+    return sorted(path.relative_to(root).as_posix() for path in root.glob(STATIC_TESTS))
+
+
 # The docker-backed e2e tests a shard turns on; elsewhere they skip unless asked.
 SHARD_E2E_FLAGS = {
     "data": "E2E_REDIS_CLUSTER_RESTART",
@@ -47,7 +61,15 @@ SHARD_E2E_FLAGS = {
 SHARDS_WITHOUT_DATABASE_MANAGER = {"sdk-billing"}
 
 
-def shard_args(shard: str) -> list[str]:
+def shard_args(shard: str, root: Path = Path()) -> list[str]:
+    """pytest's arguments for *shard*, run from *root*, the backend folder."""
+    static = static_tests(root)
+    if shard == STATIC:
+        # With no paths, pytest would run every test under the folder.
+        if not static:
+            raise ValueError(f"No source checks match {STATIC_TESTS} in {root}")
+        return ["-c", "pyproject.toml", *static]
+    skip_static = [f"--ignore={path}" for path in static]
     if shard in SHARDS:
         paths = SHARDS[shard]
         # Nested groups own their subtrees, including individually split files.
@@ -68,6 +90,7 @@ def shard_args(shard: str) -> list[str]:
         "pyproject.toml",
         *paths,
         *(f"--ignore={path}" for path in ignored),
+        *skip_static,
     ]
 
 
@@ -75,14 +98,21 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--layout", choices=["paths", "weighted"], default="paths")
     parser.add_argument("--partition", type=int, default=0)
-    parser.add_argument("shard", choices=[*SHARDS, "remainder"])
+    parser.add_argument("shard", choices=[*SHARDS, "remainder", STATIC])
     parser.add_argument("pytest_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if not 0 <= args.partition <= PARTITIONS[args.shard]:
+    if not 0 <= args.partition <= PARTITIONS.get(args.shard, 0):
         parser.error("partition is outside the configured shard range")
     pytest_args = args.pytest_args
     if pytest_args[:1] == ["--"]:
         pytest_args = pytest_args[1:]
+    if args.shard == STATIC:
+        if args.layout != "paths":
+            parser.error("source checks run independently of the weighted layout")
+        return subprocess.run(
+            ["poetry", "run", "pytest", *shard_args(STATIC), *pytest_args],
+            check=False,
+        ).returncode
     for shard, flag in SHARD_E2E_FLAGS.items():
         if args.layout == "weighted" or args.shard == shard:
             os.environ[flag] = "1"
@@ -98,7 +128,13 @@ def main() -> int:
     selected = (
         shard_args(args.shard)
         if args.layout == "paths"
-        else ["-c", "pyproject.toml", ".", "../../.github/scripts"]
+        else [
+            "-c",
+            "pyproject.toml",
+            ".",
+            "../../.github/scripts",
+            *(f"--ignore={path}" for path in static_tests(Path())),
+        ]
     )
     os.environ["BACKEND_TEST_LAUNCH_TIME"] = str(time.perf_counter())
     return subprocess.run(

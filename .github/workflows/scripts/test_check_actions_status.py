@@ -1,14 +1,9 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, call, patch
 
 import requests
-
-from check_actions_status import (
-    get_paginated_items,
-    make_api_request,
-    process_check_runs,
-)
-
+from check_actions_status import get_paginated_items, process_check_runs
 
 PASSING_RUN = {
     "id": 102,
@@ -153,16 +148,17 @@ class ProcessCheckRunsTests(unittest.TestCase):
         }
         self.assertEqual(process_check_runs([copilot, failed]), (False, False))
 
-    def test_a_failing_journeys_leg_is_advisory_but_smoke_still_blocks(self):
-        journeys = {
+    def test_failing_journeys_shards_are_advisory_but_smoke_still_blocks(self):
+        first = {
             "id": 9,
-            "name": "end-to-end tests (journeys)",
+            "name": "end-to-end tests (journeys 1/2)",
             "status": "completed",
             "conclusion": "failure",
         }
-        smoke = {**journeys, "id": 10, "name": "end-to-end tests (smoke)"}
-        self.assertEqual(process_check_runs([journeys]), (False, True))
-        self.assertEqual(process_check_runs([journeys, smoke]), (False, False))
+        second = {**first, "id": 11, "name": "end-to-end tests (journeys 2/2)"}
+        smoke = {**first, "id": 10, "name": "end-to-end tests (smoke)"}
+        self.assertEqual(process_check_runs([first, second]), (False, True))
+        self.assertEqual(process_check_runs([first, second, smoke]), (False, False))
 
     def test_reusable_workflow_keeps_only_journeys_advisory(self):
         journeys = {
@@ -179,6 +175,121 @@ class ProcessCheckRunsTests(unittest.TestCase):
         failed_check = {**CANCELED_CHECK, "conclusion": "failure"}
 
         self.assertEqual(process_check_runs([failed_check]), (False, False))
+
+
+NOW = datetime(2026, 11, 14, 8, 0, tzinfo=timezone.utc)
+
+# The two check runs Codecov left unfinished on #16679's head, as the API
+# returned them.
+ABANDONED_CODECOV_CHECKS = [
+    {
+        "id": 131368114474,
+        "name": "codecov/project/Platform Frontend",
+        "app": {"slug": "codecov"},
+        "status": "in_progress",
+        "conclusion": None,
+        "started_at": "2026-11-12T17:36:41Z",
+    },
+    {
+        "id": 131368077377,
+        "name": "codecov/patch/classic",
+        "app": {"slug": "codecov"},
+        "status": "in_progress",
+        "conclusion": None,
+        "started_at": "2026-11-12T17:36:38Z",
+    },
+]
+
+PASSING_CHECK = {
+    "id": 1002,
+    "name": "test (3.12, data)",
+    "app": {"slug": "github-actions"},
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": "2026-11-12T17:00:00Z",
+}
+
+
+def started(minutes_ago: int) -> str:
+    return (NOW - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class CodecovCheckRunTests(unittest.TestCase):
+    def test_ignores_codecov_runs_left_in_progress(self):
+        self.assertEqual(
+            process_check_runs([PASSING_CHECK, *ABANDONED_CODECOV_CHECKS], now=NOW),
+            (False, True),
+        )
+
+    def test_still_waits_on_a_codecov_run_that_just_started(self):
+        fresh = {**ABANDONED_CODECOV_CHECKS[0], "started_at": started(2)}
+
+        self.assertEqual(
+            process_check_runs([PASSING_CHECK, fresh], now=NOW), (True, False)
+        )
+
+    def test_a_finished_codecov_failure_still_fails(self):
+        failed = {
+            **ABANDONED_CODECOV_CHECKS[0],
+            "status": "completed",
+            "conclusion": "failure",
+            "started_at": started(120),
+        }
+
+        self.assertEqual(
+            process_check_runs([PASSING_CHECK, failed], now=NOW), (False, False)
+        )
+
+    def test_other_apps_runs_in_progress_still_hold_the_check(self):
+        slow = {
+            **PASSING_CHECK,
+            "status": "in_progress",
+            "conclusion": None,
+            "started_at": started(120),
+        }
+
+        self.assertEqual(process_check_runs([slow], now=NOW), (True, False))
+
+    @patch("check_actions_status.time.sleep")
+    @patch("check_actions_status.get_paginated_items")
+    @patch("check_actions_status.get_environment_variables")
+    def test_main_does_not_wait_on_abandoned_codecov_runs(
+        self, environment, get_items, sleep
+    ):
+        from check_actions_status import main
+
+        environment.return_value = ("api", "repo", "sha", "", "1")
+        get_items.side_effect = [[PASSING_CHECK, *ABANDONED_CODECOV_CHECKS], []]
+        sleep.side_effect = AssertionError("waited on an abandoned Codecov run")
+
+        with self.assertRaises(SystemExit) as raised:
+            main()
+
+        self.assertEqual(raised.exception.code, 0)
+        sleep.assert_not_called()
+
+    @patch("check_actions_status.time.sleep")
+    @patch("check_actions_status.get_paginated_items")
+    @patch("check_actions_status.get_environment_variables")
+    def test_main_waits_for_a_fresh_codecov_run_and_judges_it(
+        self, environment, get_items, sleep
+    ):
+        from check_actions_status import main
+
+        now = datetime.now(timezone.utc)
+        fresh = {
+            **ABANDONED_CODECOV_CHECKS[0],
+            "started_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        failed = {**fresh, "status": "completed", "conclusion": "failure"}
+        environment.return_value = ("api", "repo", "sha", "", "1")
+        get_items.side_effect = [[PASSING_CHECK, fresh], [PASSING_CHECK, failed], []]
+
+        with self.assertRaises(SystemExit) as raised:
+            main()
+
+        self.assertEqual(raised.exception.code, 1)
+        sleep.assert_called_once()
 
 
 class PaginationTests(unittest.TestCase):
@@ -198,96 +309,95 @@ class PaginationTests(unittest.TestCase):
         self.assertEqual(get.call_count, 2)
 
 
-class ApiRequestTests(unittest.TestCase):
-    @staticmethod
-    def response(status: int = 200) -> requests.Response:
-        response = requests.Response()
-        response.status_code = status
-        response.url = "https://api.github.com/repos/example/repo/check-runs"
-        response._content = b'{"check_runs": [{"id": 1}]}'
-        return response
+def answering(status: int) -> MagicMock:
+    response = MagicMock(status_code=status)
+    response.raise_for_status.side_effect = requests.HTTPError(
+        f"{status} Error", response=response
+    )
+    return response
 
-    @patch("check_actions_status.time.sleep")
-    @patch("check_actions_status.requests.get")
-    def test_recovers_from_transient_server_errors(self, get, sleep):
-        for status in (500, 502, 503, 504):
-            with self.subTest(status=status):
-                get.reset_mock()
-                sleep.reset_mock()
-                get.side_effect = [self.response(status), self.response()]
 
-                self.assertEqual(
-                    make_api_request("check-runs", {"Accept": "application/json"}),
-                    ({"check_runs": [{"id": 1}]}, None),
-                )
-                self.assertEqual(get.call_count, 2)
-                sleep.assert_called_once_with(2)
+def page(items: list) -> MagicMock:
+    response = MagicMock()
+    response.json.return_value = {"check_runs": items}
+    response.links = {}
+    return response
 
-    @patch("check_actions_status.time.sleep")
-    @patch("check_actions_status.requests.get")
-    def test_recovers_from_connection_errors_and_timeouts(self, get, sleep):
+
+@patch("check_actions_status.time.sleep")
+@patch("check_actions_status.requests.get")
+class TransientErrorTests(unittest.TestCase):
+    def test_tries_a_server_error_again(self, get: MagicMock, sleep: MagicMock):
+        get.side_effect = [answering(502), page([{"id": 1}])]
+
+        self.assertEqual(get_paginated_items("url", {}, "check_runs"), [{"id": 1}])
+        self.assertEqual(get.call_count, 2)
+        sleep.assert_called_once_with(5)
+
+    def test_tries_a_dropped_or_slow_request_again(
+        self, get: MagicMock, sleep: MagicMock
+    ):
         get.side_effect = [
             requests.ConnectionError("connection reset"),
-            requests.Timeout("read timeout"),
-            self.response(),
+            requests.Timeout("read timed out"),
+            page([{"id": 1}]),
         ]
 
-        self.assertEqual(
-            make_api_request("check-runs", {}),
-            ({"check_runs": [{"id": 1}]}, None),
-        )
-        self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+        self.assertEqual(get_paginated_items("url", {}, "check_runs"), [{"id": 1}])
+        self.assertEqual([call.args for call in sleep.call_args_list], [(5,), (10,)])
 
-    @patch("check_actions_status.time.sleep")
-    @patch("check_actions_status.requests.get")
-    def test_persistent_server_errors_fail_closed_after_bounded_retries(
-        self, get, sleep
+    def test_tries_an_answer_cut_off_mid_body_again(
+        self, get: MagicMock, sleep: MagicMock
     ):
-        get.return_value = self.response(500)
+        get.side_effect = [
+            requests.exceptions.ChunkedEncodingError("connection broken"),
+            requests.exceptions.ContentDecodingError("incomplete gzip"),
+            page([{"id": 1}]),
+        ]
+
+        self.assertEqual(get_paginated_items("url", {}, "check_runs"), [{"id": 1}])
+        self.assertEqual([call.args for call in sleep.call_args_list], [(5,), (10,)])
+
+    def test_tries_a_rate_limited_request_again(self, get: MagicMock, sleep: MagicMock):
+        get.side_effect = [answering(429), page([])]
+
+        self.assertEqual(get_paginated_items("url", {}, "check_runs"), [])
+        sleep.assert_called_once_with(5)
+
+    def test_fails_at_once_on_a_client_error(self, get: MagicMock, sleep: MagicMock):
+        get.side_effect = [answering(404)]
 
         with self.assertRaises(SystemExit) as raised:
-            make_api_request("check-runs", {})
+            get_paginated_items("url", {}, "check_runs")
 
         self.assertEqual(raised.exception.code, 1)
-        self.assertEqual(get.call_count, 3)
-        self.assertEqual(sleep.call_args_list, [call(2), call(4)])
+        self.assertEqual(get.call_count, 1)
+        sleep.assert_not_called()
 
-    @patch("check_actions_status.time.sleep")
-    @patch("check_actions_status.requests.get")
-    def test_client_errors_fail_closed_without_retrying(self, get, sleep):
-        for status in (401, 403, 404, 422, 429):
-            with self.subTest(status=status):
-                get.reset_mock()
-                get.return_value = self.response(status)
+    def test_fails_once_its_retries_run_out(self, get: MagicMock, sleep: MagicMock):
+        get.side_effect = [answering(503) for _ in range(5)]
 
-                with self.assertRaises(SystemExit) as raised:
-                    make_api_request("check-runs", {})
+        with self.assertRaises(SystemExit) as raised:
+            get_paginated_items("url", {}, "check_runs")
 
-                self.assertEqual(raised.exception.code, 1)
-                get.assert_called_once_with("check-runs", headers={}, timeout=10)
-                sleep.assert_not_called()
-
-    @patch("check_actions_status.time.sleep")
-    @patch("check_actions_status.requests.get")
-    def test_pagination_keeps_results_when_a_later_page_needs_retry(self, get, sleep):
-        first_page = self.response()
-        first_page.headers["Link"] = '<page-2>; rel="next"'
-        second_page = self.response()
-        second_page._content = b'{"check_runs": [{"id": 2}]}'
-        get.side_effect = [first_page, self.response(503), second_page]
-
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(get.call_count, 5)
         self.assertEqual(
-            get_paginated_items("page-1", {}, "check_runs"),
-            [{"id": 1}, {"id": 2}],
+            [call.args for call in sleep.call_args_list], [(5,), (10,), (20,), (40,)]
         )
-        self.assertEqual(
-            get.call_args_list,
-            [
-                call("page-1", headers={}, timeout=10),
-                call("page-2", headers={}, timeout=10),
-                call("page-2", headers={}, timeout=10),
-            ],
-        )
+
+    def test_retries_start_afresh_for_each_request(
+        self, get: MagicMock, sleep: MagicMock
+    ):
+        first = MagicMock()
+        first.json.return_value = {"check_runs": [{"id": 1}]}
+        first.links = {"next": {"url": "page-2"}}
+        get.side_effect = [answering(502), first, answering(502), page([{"id": 2}])]
+
+        result = get_paginated_items("page-1", {}, "check_runs")
+
+        self.assertEqual(result, [{"id": 1}, {"id": 2}])
+        self.assertEqual([call.args for call in sleep.call_args_list], [(5,), (5,)])
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ from backend_shard_weights import (
     path_shard,
     relative_file,
 )
-from backend_test_shard import PARTITIONS, SHARDS
+from backend_test_shard import PARTITIONS, SHARDS, static_tests
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -34,6 +34,7 @@ class ShardMetrics:
         self.root = config.rootpath
         self.shard = shard
         self.layout = layout
+        self.source_checks = set(static_tests(self.root))
         self.started = time.perf_counter()
         self.phases: dict[str, float] = {}
         self.tests_finished: float | None = None
@@ -59,6 +60,7 @@ class ShardMetrics:
             files = discover_files(
                 self.root, config.getini("python_files"), config.getini("norecursedirs")
             )
+            files = [path for path in files if path not in self.source_checks]
             if layout == "weighted":
                 self.assignments = assign_files(files, weights)
             if self.partition:
@@ -94,6 +96,8 @@ class ShardMetrics:
         if collection_path.is_dir():
             return None
         path = relative_file(collection_path, self.root)
+        if path in self.source_checks:
+            return True
         if self.partition and path in self.partitions:
             return True if self.partitions[path] != self.partition else None
         if self.layout == "weighted":

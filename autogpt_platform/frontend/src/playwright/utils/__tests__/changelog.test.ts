@@ -2,14 +2,17 @@ import type { BrowserContext, Route } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { STORAGE_KEY } from "../../../components/molecules/ChangelogPopup/changelog-constants";
+import {
+  CHANGELOG_INDEX_MD_URL,
+  STORAGE_KEY,
+} from "../../../components/molecules/ChangelogPopup/changelog-constants";
 import { markChangelogSeen } from "../changelog";
 
 async function requestChangelog(markdown?: string) {
   let handler: ((route: Route) => Promise<void>) | undefined;
   const context = {
-    async route(_url: string, callback: typeof handler) {
-      handler = callback;
+    async route(url: string, callback: typeof handler) {
+      if (url === `**${CHANGELOG_INDEX_MD_URL}`) handler = callback;
     },
   } as unknown as BrowserContext;
   const upstream = { ok: () => false, status: () => 502 };
@@ -42,7 +45,6 @@ describe("Playwright changelog input", () => {
     const { fetch, fulfill } = await requestChangelog(markdown);
     expect(fetch).not.toHaveBeenCalled();
     expect(fulfill).toHaveBeenCalledWith({
-      status: 200,
       contentType: "text/markdown; charset=utf-8",
       body: markdown,
     });
@@ -51,10 +53,15 @@ describe("Playwright changelog input", () => {
     );
   });
 
-  it("preserves upstream failures when no fixture was requested", async () => {
-    const { fetch, fulfill, upstream } = await requestChangelog();
-    expect(fetch).toHaveBeenCalledOnce();
-    expect(fulfill).toHaveBeenCalledWith({ response: upstream });
-    expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
+  it("uses the default fixture without contacting the publisher", async () => {
+    const { fetch, fulfill } = await requestChangelog();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(fulfill).toHaveBeenCalledWith({
+      contentType: "text/markdown; charset=utf-8",
+      body: expect.stringContaining("june-18-july-9-2026.md"),
+    });
+    expect(window.localStorage.getItem(STORAGE_KEY)).toBe(
+      "june-18-july-9-2026",
+    );
   });
 });

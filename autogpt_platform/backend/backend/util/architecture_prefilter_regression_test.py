@@ -1,7 +1,6 @@
 from pathlib import Path
 
 import pytest
-
 from backend.util import architecture_test as rules
 
 
@@ -72,6 +71,9 @@ def test_rules_read_added_changed_and_deleted_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rule: str, source: str
 ):
     monkeypatch.setattr(rules, "BACKEND_ROOT", tmp_path)
+    monkeypatch.setattr(
+        rules, "_backend_py_files", lambda: tuple(sorted(tmp_path.rglob("*.py")))
+    )
     monkeypatch.setattr(rules, "_ORG_LEDGER_CALL_SITES", {})
     path = tmp_path / "blocks/example.py"
     path.parent.mkdir()

@@ -2,13 +2,17 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-
+from backend.util import architecture_loop_bound_clients_test as loop_rules
 from backend.util import architecture_test as rules
 
 
 @pytest.fixture
 def isolated_backend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(rules, "BACKEND_ROOT", tmp_path)
+    monkeypatch.setattr(loop_rules, "BACKEND_ROOT", tmp_path)
+    monkeypatch.setattr(
+        rules, "_backend_py_files", lambda: tuple(sorted(tmp_path.rglob("*.py")))
+    )
     rules._global_clock_patches.cache_clear()
     try:
         yield tmp_path
@@ -45,8 +49,8 @@ def test_cached_client_rule_reads_unicode_names(isolated_backend: Path, name: st
     (isolated_backend / "example.py").write_text(
         f"@{name}()\ndef client() -> AsyncClient: pass\n", encoding="utf-8"
     )
-    with pytest.raises(AssertionError, match="Process-wide @cached"):
-        rules.test_no_process_cached_loop_bound_clients()
+    with pytest.raises(AssertionError, match="shared by every event loop"):
+        loop_rules.test_no_async_client_is_shared_by_the_process()
 
 
 @pytest.mark.parametrize(

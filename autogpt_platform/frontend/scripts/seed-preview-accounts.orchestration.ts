@@ -32,6 +32,7 @@ interface SeedOptions {
 
 interface SeedDependencies {
   hashPassword(password: string): Promise<string>;
+  verifyPassword(password: string, storedHash: string): Promise<boolean>;
   seedRoster?: typeof seedRosterDefault;
   reportLog?: (message: string) => void;
   reportError?: (message: string) => void;
@@ -144,11 +145,19 @@ export async function seedPreviewAccounts(
   const client = await pool.connect();
   try {
     const seed = dependencies.seedRoster ?? seedRosterDefault;
-    const { createdIdentities, createdAccounts } = await runInTransaction(
-      client,
-      () => seed(client, { identityTable, accountTable, passwordHash }),
-      reportError,
-    );
+    const { createdIdentities, createdAccounts, refused } =
+      await runInTransaction(
+        client,
+        () =>
+          seed(client, {
+            identityTable,
+            accountTable,
+            passwordHash,
+            passwordMatches: (storedHash) =>
+              dependencies.verifyPassword(password, storedHash),
+          }),
+        reportError,
+      );
     if (createdIdentities === 0 && createdAccounts === 0) {
       reportLog(
         "Preview accounts are now up to date; no new identities or credential accounts created.",
@@ -159,7 +168,14 @@ export async function seedPreviewAccounts(
           `${createdAccounts} credential accounts created.`,
       );
     }
-    return SEEDED_EXIT_CODE;
+    for (const { email, reason } of refused) {
+      reportError(
+        `REFUSED to seed ${email}: an identity with this address already ` +
+          `exists and ${reason}, so it may not be an earlier seed. It was ` +
+          "not given its roster role. Delete that identity and re-run.",
+      );
+    }
+    return refused.length > 0 ? FAILURE_EXIT_CODE : SEEDED_EXIT_CODE;
   } finally {
     client.release();
   }

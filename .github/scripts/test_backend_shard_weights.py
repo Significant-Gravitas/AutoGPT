@@ -13,7 +13,7 @@ from backend_shard_weights import (
     partition_files,
     path_shard,
 )
-from backend_test_shard import PARTITIONS, SHARDS, shard_args
+from backend_test_shard import PARTITIONS, SHARDS, STATIC, shard_args
 from update_backend_test_durations import weights_from_reports
 
 
@@ -76,6 +76,7 @@ class WeightedShardTests(unittest.TestCase):
                     "backend/another_area/second_check.py": "remainder",
                 }
             )
+            files["backend/util/architecture_static_test.py"] = STATIC
             for index, name in enumerate(files):
                 target = backend / name
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -100,7 +101,7 @@ class WeightedShardTests(unittest.TestCase):
                             "-p",
                             "backend_shard_plugin",
                             "--import-mode=importlib",
-                            *shard_args(shard),
+                            *shard_args(shard, backend),
                             "-q",
                         ],
                         cwd=backend,
@@ -129,6 +130,28 @@ class WeightedShardTests(unittest.TestCase):
                     for path, values in metrics["files"].items():
                         if values["cases"]:
                             self.assertEqual(files[path], shard)
+            static_report = root / "static.xml"
+            static_result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    *shard_args(STATIC, backend),
+                    f"--junitxml={static_report}",
+                    "-q",
+                ],
+                cwd=backend,
+                env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                static_result.returncode, 0, static_result.stdout + static_result.stderr
+            )
+            cases.extend(
+                row.get("name")
+                for row in ElementTree.parse(static_report).iter("testcase")
+            )
             self.assertCountEqual(
                 cases,
                 [

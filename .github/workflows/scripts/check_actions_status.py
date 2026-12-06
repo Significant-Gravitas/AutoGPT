@@ -1,13 +1,13 @@
 import json
 import os
-import requests
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
 
+import requests
+
 CHECK_INTERVAL = 30
-API_REQUEST_ATTEMPTS = 3
-RETRYABLE_STATUS_CODES = {500, 502, 503, 504}
 PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
 # Check runs whose outcome says nothing about the code: they post review
 # comments, and they conclude "failure" when the reviewer itself could not
@@ -16,17 +16,44 @@ PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
 # through this check. Other review bots report "neutral" in that case, which
 # PASSING_CONCLUSIONS already accepts; this is the same treatment for one
 # that does not.
-# The journeys e2e leg is advisory while it beds in: its failures show on the
-# PR but don't block merging. Drop it from here once it has proven stable.
 ADVISORY_CHECK_RUNS = {
     "copilot-pull-request-reviewer",
     "end-to-end tests (journeys)",
     "journeys / end-to-end tests (journeys)",
 }
+# The journeys e2e legs, one per Playwright shard ("end-to-end tests
+# (journeys 1/2)"), are advisory while they bed in: their failures show on the
+# PR but don't block merging. Matched by prefix, because a shard's name holds
+# the shard count and adding a shard renames every leg. This check runs the
+# base branch's copy, so a list of exact names would leave a renamed leg
+# blocking until the rename reached the base. Drop this once they have proven
+# stable.
+ADVISORY_CHECK_RUN_PREFIXES = (
+    "end-to-end tests (journeys",
+    "journeys / end-to-end tests (journeys",
+)
 
 
 def is_advisory(check_run: Dict) -> bool:
-    return str(check_run.get("name")) in ADVISORY_CHECK_RUNS
+    name = str(check_run.get("name"))
+    return name in ADVISORY_CHECK_RUNS or name.startswith(ADVISORY_CHECK_RUN_PREFIXES)
+
+
+# Codecov finishes its runs within seconds but now and then abandons one
+# in_progress for good; one this old will never post a verdict.
+ABANDONED_CODECOV_RUN_AFTER = timedelta(minutes=10)
+
+
+def is_abandoned_codecov_run(check_run: Dict, now: datetime) -> bool:
+    if check_run.get("status") == "completed":
+        return False
+    if (check_run.get("app") or {}).get("slug") != "codecov":
+        return False
+    started_at = check_run.get("started_at")
+    if not started_at:
+        return False
+    started = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+    return now - started > ABANDONED_CODECOV_RUN_AFTER
 
 
 def get_environment_variables() -> Tuple[str, str, str, str, str]:
@@ -53,9 +80,36 @@ def get_environment_variables() -> Tuple[str, str, str, str, str]:
         sys.exit(1)
 
 
+# A request that fails for a reason that passes on its own is tried again
+# after each of these delays, in seconds: a 5xx, a 429, or a connection that
+# fails, times out or drops while the answer is read. Any other 4xx means the
+# request itself is wrong, so it fails at once. The check polls for as long as
+# the slowest check runs, often over half an hour, so one such failure among
+# its hundred or more requests would otherwise fail a merge group whose checks
+# all passed, as a single 502 did on 2026-11-29.
+RETRY_DELAYS = (5, 10, 20, 40)
+
+TRANSIENT_ERRORS = (
+    requests.ConnectionError,
+    requests.Timeout,
+    requests.exceptions.ChunkedEncodingError,
+    requests.exceptions.ContentDecodingError,
+)
+
+
+def is_transient(error: requests.RequestException) -> bool:
+    if isinstance(error, TRANSIENT_ERRORS):
+        return True
+    response = error.response
+    return response is not None and (
+        response.status_code >= 500 or response.status_code == 429
+    )
+
+
 def make_api_request(url: str, headers: Dict[str, str]) -> Tuple[Dict, Optional[str]]:
     """Make an API request and return its JSON and next-page URL."""
-    for attempt in range(API_REQUEST_ATTEMPTS):
+    retries = iter(RETRY_DELAYS)
+    while True:
         try:
             print("Making API request to:", url)
             response = requests.get(url, headers=headers, timeout=10)
@@ -63,17 +117,12 @@ def make_api_request(url: str, headers: Dict[str, str]) -> Tuple[Dict, Optional[
             next_url = response.links.get("next", {}).get("url")
             return response.json(), next_url
         except requests.RequestException as e:
-            retryable = isinstance(e, (requests.ConnectionError, requests.Timeout)) or (
-                e.response is not None
-                and e.response.status_code in RETRYABLE_STATUS_CODES
-            )
-            if not retryable or attempt == API_REQUEST_ATTEMPTS - 1:
+            delay = next(retries, None) if is_transient(e) else None
+            if delay is None:
                 print(f"Error: API request failed. {e}")
                 sys.exit(1)
-            delay = 2 ** (attempt + 1)
-            print(f"Transient API error: {e}. Retrying in {delay} seconds...")
+            print(f"API request failed ({e}). Trying again in {delay} seconds...")
             time.sleep(delay)
-    raise AssertionError("API request attempts exhausted without a result")
 
 
 def get_paginated_items(url: str, headers: Dict[str, str], item_key: str) -> List[Dict]:
@@ -146,10 +195,13 @@ def is_superseded_cancellation(check_run: Dict, workflow_runs: List[Dict]) -> bo
 
 
 def process_check_runs(
-    check_runs: List[Dict], workflow_runs: Optional[List[Dict]] = None
+    check_runs: List[Dict],
+    workflow_runs: Optional[List[Dict]] = None,
+    now: Optional[datetime] = None,
 ) -> Tuple[bool, bool]:
     """Process check runs and return their status."""
     workflow_runs = workflow_runs or []
+    now = now or datetime.now(timezone.utc)
     runs_in_progress = False
     all_others_passed = True
 
@@ -158,6 +210,13 @@ def process_check_runs(
             print(
                 f"Ignoring advisory check run {run['name']} (ID: {run['id']}): "
                 "its result never gates a merge."
+            )
+            continue
+        if is_abandoned_codecov_run(run, now):
+            print(
+                f"Ignoring Codecov check run {run['name']} (ID: {run['id']}): "
+                f"still {run['status']} since {run['started_at']}, so Codecov "
+                "abandoned it."
             )
             continue
         if str(run["name"]) != "Check PR Status":
@@ -211,10 +270,12 @@ def main():
     while True:
         check_runs = get_paginated_items(check_runs_endpoint, headers, "check_runs")
         print(f"Processing {len(check_runs)} check runs...")
+        now = datetime.now(timezone.utc)
 
         runs_in_progress = any(
             str(run["name"]) != "Check PR Status"
             and not is_advisory(run)
+            and not is_abandoned_codecov_run(run, now)
             and run["status"] != "completed"
             for run in check_runs
         )
@@ -223,7 +284,7 @@ def main():
             workflow_runs = get_paginated_items(
                 workflow_runs_endpoint, headers, "workflow_runs"
             )
-            _, all_others_passed = process_check_runs(check_runs, workflow_runs)
+            _, all_others_passed = process_check_runs(check_runs, workflow_runs, now)
             break
 
         print(

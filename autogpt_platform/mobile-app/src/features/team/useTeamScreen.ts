@@ -3,10 +3,13 @@ import { router, useNavigation } from "expo-router";
 import { useRef, useState } from "react";
 
 import { PLAN_REQUIRED_MESSAGE } from "@/features/chat/chatErrors";
+import { chooseAction } from "@/lib/actionMenu";
+import { tapMenu } from "@/lib/haptics";
 import { latestOrNewSession } from "@/features/marketplace/openExpertChat";
 import { ApiError } from "@/lib/api/client";
 import { type Expert, expertKeys, listExperts } from "@/lib/api/experts";
 import { isSessionGone, signOut } from "@/lib/session";
+import { openHome } from "@/features/home/openHome";
 
 export function useTeamScreen() {
   const experts = useQuery({ queryKey: expertKeys.list, queryFn: listExperts });
@@ -51,8 +54,22 @@ export function useTeamScreen() {
     }
   }
 
+  async function openExpertMenu(expert: Expert) {
+    tapMenu();
+    const action = await chooseAction(expert.name, [
+      { id: "chat", label: "Chat" },
+      { id: "manage", label: "Manage" },
+    ]);
+    if (action === "chat") void openExpert(expert);
+    if (action === "manage") manageExpert(expert);
+  }
+
+  function manageExpert(expert: Expert) {
+    router.push(`/expert/${expert.id}`);
+  }
+
   function openOtto() {
-    router.navigate("/");
+    openHome(null);
   }
 
   function createExpert() {
@@ -72,6 +89,8 @@ export function useTeamScreen() {
     openingID,
     openError,
     openExpert,
+    openExpertMenu,
+    manageExpert,
     openOtto,
     createExpert,
     browseMarketplace,

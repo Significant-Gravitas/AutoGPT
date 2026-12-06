@@ -2,6 +2,11 @@ import { Text, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { FLOATING_HEADER_HEIGHT } from "@/components/FloatingHeader";
+import { Toast } from "@/components/Toast";
+import { useToast } from "@/components/useToast";
+import { PushPrimer } from "@/features/push/PushPrimer";
+import { usePushPrimer } from "@/features/push/usePushPrimer";
 import type { SessionDetail } from "@/lib/api/chat";
 import { tapSend, tapStop } from "@/lib/haptics";
 import { createStyles, spacing, type } from "@/lib/theme";
@@ -22,6 +27,7 @@ interface Props {
 }
 
 export function ChatThread({ sessionID, detail, isCached }: Props) {
+  const primer = usePushPrimer();
   const {
     messages,
     status,
@@ -32,10 +38,13 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
     hasEarlier,
     isLoadingEarlier,
     loadEarlier,
-  } = useChatThread({ sessionID, detail, isCached });
+  } = useChatThread({ sessionID, detail, isCached, onFirstSend: handleFirstSend });
   const files = useAttachments(sessionID);
-  const list = useMessageList();
+  const { toast, show: showToast } = useToast();
   const insets = useSafeAreaInsets();
+  // The chat's header floats over the thread, which starts below it.
+  const topInset = insets.top + FLOATING_HEADER_HEIGHT;
+  const list = useMessageList(topInset);
   const styles = useStyles();
   const line = files.message ?? errorMessage;
 
@@ -59,6 +68,10 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
     return isSent;
   }
 
+  function handleFirstSend() {
+    void primer.offer();
+  }
+
   function handleAttach() {
     void files.attach();
   }
@@ -76,12 +89,15 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
     <View style={styles.thread}>
       <MessageList
         sessionID={sessionID}
+        expertID={detail.expert_id}
         messages={messages}
         status={status}
         hasEarlier={hasEarlier}
         isLoadingEarlier={isLoadingEarlier}
         onLoadEarlier={handleLoadEarlier}
         onSend={handleAnswer}
+        onToast={showToast}
+        topInset={topInset}
         listRef={list.listRef}
         blankSpace={list.blankSpace}
         composerHeight={list.composerHeight}
@@ -112,6 +128,8 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
           />
         </View>
       </KeyboardStickyView>
+      {toast ? <Toast toast={toast} /> : null}
+      <PushPrimer isVisible={primer.isVisible} onDone={primer.close} />
     </View>
   );
 }

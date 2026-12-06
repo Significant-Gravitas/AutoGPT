@@ -795,7 +795,7 @@ class TestDoTransientBackoff:
         state.usage = MagicMock()
 
         events = []
-        with patch("asyncio.sleep", new=AsyncMock()):
+        with patch("backend.copilot.sdk.service.sleep", new=AsyncMock()):
             async for evt in _do_transient_backoff(5, state, _backoff_ctx()):
                 events.append(evt)
 
@@ -813,7 +813,7 @@ class TestDoTransientBackoff:
         state.usage = MagicMock()
 
         mock_sleep = AsyncMock()
-        with patch("asyncio.sleep", new=mock_sleep):
+        with patch("backend.copilot.sdk.service.sleep", new=mock_sleep):
             async for _ in _do_transient_backoff(7, state, _backoff_ctx()):
                 pass
 
@@ -831,7 +831,7 @@ class TestDoTransientBackoff:
         state.usage = MagicMock()
 
         with (
-            patch("asyncio.sleep", new=AsyncMock()),
+            patch("backend.copilot.sdk.service.sleep", new=AsyncMock()),
             patch("backend.copilot.sdk.service.SDKResponseAdapter") as mock_cls,
         ):
             new_adapter = MagicMock()
@@ -863,7 +863,7 @@ class TestDoTransientBackoff:
             cli_session_total_usd=1.1,
         )
 
-        with patch("asyncio.sleep", new=AsyncMock()):
+        with patch("backend.copilot.sdk.service.sleep", new=AsyncMock()):
             async for _ in _do_transient_backoff(2, state, _backoff_ctx()):
                 pass
 
@@ -1255,7 +1255,9 @@ class TestHandledStreamErrorTransientRetry:
                         events_yielded, transient_retries, max_transient_retries
                     )
                     if backoff is not None:
-                        with patch("asyncio.sleep", new=AsyncMock()):
+                        with patch(
+                            "backend.copilot.sdk.service.sleep", new=AsyncMock()
+                        ):
                             async for evt in _do_transient_backoff(
                                 backoff, state, _backoff_ctx()
                             ):
@@ -1337,7 +1339,9 @@ class TestHandledStreamErrorTransientRetry:
                         events_yielded, transient_retries, max_transient_retries
                     )
                     if backoff is not None:
-                        with patch("asyncio.sleep", new=AsyncMock()):
+                        with patch(
+                            "backend.copilot.sdk.service.sleep", new=AsyncMock()
+                        ):
                             async for evt in _do_transient_backoff(
                                 backoff, state, _backoff_ctx()
                             ):
@@ -1443,7 +1447,9 @@ class TestGenericExceptionTransientRetry:
                         events_yielded, transient_retries, max_transient_retries
                     )
                     if backoff is not None:
-                        with patch("asyncio.sleep", new=AsyncMock()):
+                        with patch(
+                            "backend.copilot.sdk.service.sleep", new=AsyncMock()
+                        ):
                             async for evt in _do_transient_backoff(
                                 backoff, state, _backoff_ctx()
                             ):

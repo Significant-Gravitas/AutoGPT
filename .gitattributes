@@ -16,3 +16,6 @@ autogpt_platform/single-container/*.sh text eol=lf
 # Bind-mounted into the Compose `db` container, so a Windows checkout must not
 # give it CRLF line endings either.
 autogpt_platform/db/*.sh text eol=lf
+# Served to people's computers and piped to `sh`, which reads a carriage
+# return as part of the command.
+autogpt_platform/frontend/public/local-pc/*.sh text eol=lf
