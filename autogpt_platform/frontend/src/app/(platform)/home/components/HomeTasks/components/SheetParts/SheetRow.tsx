@@ -58,7 +58,9 @@ export function SheetRow({ expert, title, line, end, onOpen, dense }: Props) {
         rowClass,
         // A dense row sits on a muted pane, so its hover is a step darker.
         dense ? "hover:bg-surface-hover" : "hover:bg-surface-muted",
-        "transition-colors duration-fast focus-visible:ring-2 focus-visible:ring-focus focus-visible:outline-none motion-reduce:transition-none",
+        // The ring is drawn inside the row: a sheet's list scrolls, and a
+        // scroller clips what is drawn outside the first and last rows.
+        "transition-colors duration-fast focus-visible:ring-2 focus-visible:ring-focus focus-visible:ring-inset focus-visible:outline-none motion-reduce:transition-none",
       )}
     >
       {content}
