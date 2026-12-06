@@ -50,8 +50,12 @@ for every change to the companion, on each OS and processor. On a Mac
 with Apple silicon the build script also writes the app, as
 `AutoGPT-macos-arm64.zip` beside the archive, and
 `scripts/check_macos_app.py` opens it on that Mac's desktop, reads it as
-VoiceOver does and takes pictures of it. The app is attached to no release
-yet.
+VoiceOver does and takes pictures of it. `scripts/pack_macos_app.py` then
+makes the app into what a person installs (an installer for macOS's own
+Installer, the package an installed app updates from and the feed that
+names it), and `scripts/check_macos_install.py` installs, updates and
+removes it on that Mac, in the account it runs as. None of it is attached
+to a release yet.
 `scripts/prove_install_script.py` then installs a build with the setup
 card's own command, on Linux, macOS and Windows.
 `scripts/pack_windows_setup.py` makes the Windows build into the app a

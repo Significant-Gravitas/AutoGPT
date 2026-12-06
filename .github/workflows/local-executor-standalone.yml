@@ -17,7 +17,12 @@ name: Local Executor - Standalone build
 # `AutoGPT.app`, which lives in the menu bar. It is opened on the machine
 # that made it, read as VoiceOver reads it, and photographed
 # (local_executor/scripts/check_macos_app.py): the app and the pictures are
-# kept with the run. It has no installer yet and is attached to no release.
+# kept with the run. The app is then made into the one file a person
+# installs it from, with the files an installed app updates itself from
+# (local_executor/scripts/pack_macos_app.py), and the installer is run in
+# the machine's own account: installed, updated from one version to the
+# next, and removed (local_executor/scripts/check_macos_install.py). None
+# of it is attached to a release yet.
 # Linux keeps the command.
 #
 # This file only builds. The CI workflow calls it for every change to the

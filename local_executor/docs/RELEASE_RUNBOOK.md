@@ -363,8 +363,8 @@ installs for one account, with no administrator, in
 `%LOCALAPPDATA%\AutoGPTLocalPC`, and the installed app then keeps itself
 up to date from the newest release's feed
 ([README](../README.md#the-windows-app)). Linux keeps the command. The
-Mac's app is built and checked with every change and attached to no
-release yet ([CROSS_PLATFORM.md](CROSS_PLATFORM.md#the-app-in-the-menu-bar-macos)).
+Mac's app, its installer and its update files are built and checked with
+every change and attached to no release yet ([The Mac app](#the-mac-app)).
 
 - **Its ID is `AutoGPTLocalPC` and never changes.** Windows finds an
   install by it (the folder, the entry in the list of installed apps), and
@@ -480,6 +480,60 @@ using the computer, the app has already started again as the later
 version. `tray.log` (the menu's **Open logs**) says which.
 
 ---
+
+## The Mac app
+
+On a Mac with Apple silicon the build is also the app in the menu bar,
+and `scripts/pack_macos_app.py` makes it into what a person installs, with
+the same packer at the same version as Windows:
+
+| File | What it is |
+|---|---|
+| `AutoGPTLocalPC-osx-arm64-Setup.pkg` | The one file a person opens. macOS's Installer puts `AutoGPT.app` into the account's `Applications` folder, with no administrator, and opens it. |
+| `AutoGPTLocalPC-<version>-osx-arm64-full.nupkg` | The same app as a package, which an installed app fetches to update itself. |
+| `releases.osx-arm64.json` | The feed: the package's name, size and SHA-256. |
+
+`scripts/check_macos_install.py` proves them on the build machine, in the
+machine's own account, so run it only on an account that doesn't have the
+app: macOS's Installer installs the app, the app starts, fetches a later
+version from a folder laid out as a release is, waits for its first
+window to be answered, updates itself, comes back as the later version in
+the same place, and is removed. It takes pictures as it goes. CI runs both
+scripts on every change and keeps the three files
+(`local-executor-app-installer-macos-arm64`) and the pictures
+(`local-executor-app-installer-pictures-macos-arm64`) with the run.
+
+- **A release's build takes the release's version**, and any other is
+  `0.0.1-dev.<run number>`, as for Windows.
+- **The channel is `osx-arm64`**, so the Mac's feed and package stand
+  beside Windows' on a release, and neither app reads the other's.
+- **Nothing is signed.** The identities are settings the packer takes
+  (`AUTOGPT_SHIM_MAC_SIGN_APP_IDENTITY`, `AUTOGPT_SHIM_MAC_SIGN_INSTALLER_IDENTITY`)
+  and the workflow gives no build.
+- **The app's ID and its bundle identifier never change.** Velopack finds
+  what it fetched by the ID (`AutoGPTLocalPC`), and macOS's Installer keeps
+  its receipt by the bundle identifier.
+
+### Not attached to a release yet
+
+The three files are kept under a name the release's job does not fetch.
+An installed app that was built for a release looks for
+`releases.osx-arm64.json` among the newest release's files, finds none,
+says so in `tray.log` and looks again later. Attaching them is a change of
+its own:
+
+1. `local-executor-standalone.yml` keeps the three files under a name the
+   release's fetch takes (`local-executor-standalone-macos-arm64-setup`),
+   and gives their hashes to the workflow that called, as the Windows
+   build's step does (`macos-arm64-setup`, `macos-arm64-package`,
+   `macos-arm64-feed`).
+2. `local-executor-release.yml` takes those three lines into the check
+   that writes `autogpt-shim-SHA256SUMS`, so each file is held to the hash
+   its build job gave.
+3. `scripts/attach_release_downloads.py` attaches the Mac's feed after the
+   Mac's package, as it does Windows', and keeps both at a second run.
+4. The setup card offers the installer, and this page's steps for trying a
+   release's download and for attaching by hand name the Mac's files.
 
 ## Signing (not set up yet)
 

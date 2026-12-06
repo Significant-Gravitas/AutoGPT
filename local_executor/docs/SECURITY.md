@@ -451,10 +451,30 @@ An off can still be lost in these ways, which this version does not close:
 ## The Mac app
 
 A Mac with Apple silicon has an app in the making, `AutoGPT.app`
-([README](../README.md#the-mac-app)): built with every change, attached
-to no release, with no installer and no updates. What it changes for
-trust is little, and is said here so that it is not looked for:
+([README](../README.md#the-mac-app)): built with every change, with the
+file that installs it and the files it updates itself from, and attached
+to no release yet. What it changes for trust is said here so that it is
+not looked for:
 
+- **It is installed for one account, with no administrator.** The
+  installer puts the app into the account's own `Applications` folder and
+  runs one script, as that account: it deletes the versions an earlier
+  install had fetched and opens the app. Nothing is installed for the
+  whole Mac.
+- **An update is checked as the Windows app's is**, by the same code:
+  the feed is asked of github.com over https, the feed's entry is held to
+  the Mac packer's own name for its package before anything is fetched,
+  and Velopack checks the fetched file against the size and the SHA-256
+  the feed gives ([the Windows app's updates](#how-the-windows-app-is-installed-and-updated)).
+  Neither the feed nor the package carries a signature of ours.
+- **Nothing is signed.** Not the app, not its installer, not the update
+  package. macOS blocks the installer a browser downloaded until a person
+  allows it, which is the one moment anything of macOS's stands between a
+  download and the account. An update is not looked at by macOS at all:
+  what holds it is the https address it comes from and the feed's hash.
+- **An update replaces the app with the account's own rights.** The
+  updater asks for no password. An app the account can't replace is not
+  updated.
 - **Its menu is the Windows app's.** **Computer use** and **Commands** are
   on from the start and ask nothing either way, they are kept in the same
   `tray.json`, and what this page says of the Windows app's menu holds for
