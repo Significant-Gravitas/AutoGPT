@@ -45,9 +45,7 @@ describe("TaskPointerCard", () => {
     expect(screen.getByText("Reading the 8 requests")).toBeDefined();
     expect(screen.getByText("Status: Working, step 2 of 4")).toBeDefined();
     expect(screen.getByText("It runs in Max's chat.")).toBeDefined();
-    expect(
-      screen.queryByText("You can leave. I'll email you when it's ready."),
-    ).toBeNull();
+    expect(screen.queryByText(/^You can leave/)).toBeNull();
   });
 
   test("links to the Expert's chat", () => {

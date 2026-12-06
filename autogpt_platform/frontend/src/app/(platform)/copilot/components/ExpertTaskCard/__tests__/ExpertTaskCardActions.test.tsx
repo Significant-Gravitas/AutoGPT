@@ -43,9 +43,7 @@ describe("ExpertTaskCard when it needs the customer", () => {
       ask: <button type="button">Send all 10</button>,
     });
     expect(screen.getByRole("button", { name: "Send all 10" })).toBeDefined();
-    expect(
-      screen.queryByText("You can leave. I'll email you when it's ready."),
-    ).toBeNull();
+    expect(screen.queryByText(/^You can leave/)).toBeNull();
   });
 
   test.each([
