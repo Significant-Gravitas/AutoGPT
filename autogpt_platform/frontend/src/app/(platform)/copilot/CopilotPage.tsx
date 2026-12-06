@@ -3,15 +3,18 @@
 import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
 import { SidebarProvider } from "@/components/molecules/Sidebar/Sidebar";
 import { useAuth } from "@/lib/auth/hooks/useAuth";
+import { cn } from "@/lib/utils";
 import dynamic from "next/dynamic";
 import { parseAsString, useQueryState } from "nuqs";
 import { useState } from "react";
 import { CopilotChatHost } from "./CopilotChatHost";
+import { ChatFrame } from "./components/ChatFrame/ChatFrame";
+import { ChatFrameHandoffContext } from "./components/ChatFrame/chatFrameHandoff";
+import { useChatFrameHandoff } from "./components/ChatFrame/useChatFrameHandoff";
 import { ContextPanelAutoOpen } from "./components/ContextPanel/ContextPanelAutoOpen";
 import { CopilotModals } from "./components/CopilotModals/CopilotModals";
 import { FileDropZone } from "./components/FileDropZone/FileDropZone";
 import { NotificationBanner } from "./components/NotificationBanner/NotificationBanner";
-import { ScaleLoader } from "./components/ScaleLoader/ScaleLoader";
 import { useIsMobile } from "./useIsMobile";
 
 const ArtifactPanel = dynamic(
@@ -40,14 +43,18 @@ export function CopilotPage() {
   // lives in a per-session registry so live streams can continue in
   // background JS state while another chat is on screen.
   const [sessionId] = useQueryState("sessionId", parseAsString);
+  const [kickoffParam] = useQueryState("kickoff", parseAsString);
+  const [expertIdParam] = useQueryState("expertId", parseAsString);
 
-  if (isUserLoading || !isLoggedIn) {
-    return (
-      <div className="fixed inset-0 z-overlay flex items-center justify-center bg-canvas">
-        <ScaleLoader className="text-foreground-subtle" />
-      </div>
-    );
-  }
+  const isChatReady = !isUserLoading && isLoggedIn;
+  const frame = useChatFrameHandoff(isChatReady, sessionId);
+  const isFrameShown = frame.isShown || !isChatReady;
+  const handoff = {
+    isFrameShown,
+    takeSnapshot: frame.takeSnapshot,
+    reportChatLoaded: frame.reportChatLoaded,
+    reportChatWaiting: frame.reportChatWaiting,
+  };
 
   return (
     <SidebarProvider
@@ -64,16 +71,52 @@ export function CopilotPage() {
       // visible when mobile browser chrome is shown.
       className="h-svh min-h-0"
     >
-      <MainArea
-        isMobile={isMobile}
-        sessionId={sessionId}
-        droppedFiles={droppedFiles}
-        setDroppedFiles={setDroppedFiles}
-      />
-      {isMobile && sessionId && <ContextPanel sessionId={sessionId} mobile />}
-      {isMobile && <ArtifactPanel mobile />}
-
-      <CopilotModals />
+      <ChatFrameHandoffContext value={handoff}>
+        {/* The chat loads under the frame, kept out of reach until the frame
+            hands it the message box, so typing never lands in a box that is
+            about to be replaced. */}
+        <div className="relative flex h-full w-full min-w-0">
+          {isChatReady && (
+            <div
+              inert={isFrameShown}
+              className={cn(
+                "isolate flex h-full w-full min-w-0",
+                isFrameShown && "invisible",
+              )}
+            >
+              <MainArea
+                isMobile={isMobile}
+                sessionId={sessionId}
+                droppedFiles={droppedFiles}
+                setDroppedFiles={setDroppedFiles}
+              />
+            </div>
+          )}
+          {isFrameShown && (
+            <ChatFrame
+              // A frame per conversation, so what is typed for one never
+              // reaches another's composer.
+              key={sessionId ?? "new"}
+              onUnmount={(snapshot) => frame.keepSnapshot(snapshot, sessionId)}
+              onBusyChange={frame.reportFrameBusy}
+              hasSession={!!sessionId}
+              // An expert's kickoff opens its chat itself and hides the
+              // composer meanwhile, so text typed here would have nowhere to go.
+              hasComposer={!(kickoffParam === "1" && expertIdParam)}
+              className="absolute inset-0 z-raised"
+            />
+          )}
+        </div>
+        {isChatReady && (
+          <>
+            {isMobile && sessionId && (
+              <ContextPanel sessionId={sessionId} mobile />
+            )}
+            {isMobile && <ArtifactPanel mobile />}
+            <CopilotModals />
+          </>
+        )}
+      </ChatFrameHandoffContext>
     </SidebarProvider>
   );
 }
