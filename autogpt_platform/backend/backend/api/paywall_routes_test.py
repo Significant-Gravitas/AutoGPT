@@ -278,8 +278,6 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/store/submissions",
     "GET /api/store/submissions/live/{graph_id}",
     "GET /api/store/submissions/media/{owner_user_id}/{media_type}/{filename}",
-    "GET /api/store/media/orgs/{organization_id}/{media_type}/{filename}",
-    "GET /api/store/media/orgs/{organization_id}/teams/{team_id}/{media_type}/{filename}",
     "GET /api/workspace/files",
     "GET /api/workspace/files/{file_id}/download",
     "GET /api/workspace/folders",

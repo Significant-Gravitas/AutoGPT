@@ -951,18 +951,11 @@ async def add_generated_agent_image(
         if current is None:
             return None
 
-        # A thumbnail lives in the user's media like a submission's
-        # (`local_store_media`), not on the organization-avatar path, so the
+        # A thumbnail lives in the user's media like a submission's, so the
         # existence check finds it and a re-add doesn't spend another
         # generation from the user's daily allowance.
         filename = f"agent_{graph.id}.jpeg"
-        image_url = await store_media.check_media_exists(
-            user_id,
-            filename,
-            organization_id=organization_id,
-            team_id=team_id,
-            local_store_media=True,
-        )
+        image_url = await store_media.check_media_exists(user_id, filename)
         if image_url is None:
             image = await store_image_gen.generate_agent_image(graph, user_id)
 
@@ -974,12 +967,7 @@ async def add_generated_agent_image(
             )
 
             image_url = await store_media.upload_media(
-                user_id=user_id,
-                file=image_file,
-                use_file_name=True,
-                organization_id=organization_id,
-                team_id=team_id,
-                local_store_media=True,
+                user_id=user_id, file=image_file, use_file_name=True
             )
 
         updated = await prisma.models.LibraryAgent.prisma().update_many(

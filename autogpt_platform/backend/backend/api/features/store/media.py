@@ -1,8 +1,7 @@
 import logging
-import mimetypes
 import os
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import quote
 
 import aiofiles
 import fastapi
@@ -47,93 +46,7 @@ def _safe_path_segment(value: str) -> str:
     return safe_value
 
 
-def _platform_path_prefix(platform_base_url: str) -> str:
-    if not platform_base_url:
-        return ""
-    raw_path = urlsplit(platform_base_url).path.replace("\\", "/")
-    parts: list[str] = []
-    for raw_part in raw_path.split("/"):
-        part = unquote(raw_part)
-        if not part or part == ".":
-            continue
-        if part == "..":
-            if parts:
-                parts.pop()
-            continue
-        parts.append(quote(part, safe=":@-._~!$&'()*+,;="))
-    return f"/{'/'.join(parts)}" if parts else ""
-
-
-def _url_path_segment(value: str) -> str:
-    return quote(_safe_path_segment(value), safe="")
-
-
-def _local_store_media_storage_path(
-    organization_id: str,
-    team_id: str | None,
-    media_type: str,
-    filename: str,
-) -> str:
-    safe_org_id = _safe_path_segment(organization_id)
-    safe_media_type = _safe_path_segment(media_type)
-    safe_filename = _safe_path_segment(filename)
-    if safe_media_type not in {"images", "videos"}:
-        raise ValueError("Invalid media type")
-    if team_id:
-        safe_team_id = _safe_path_segment(team_id)
-        owner_path = f"orgs/{safe_org_id}/teams/{safe_team_id}"
-    else:
-        owner_path = f"orgs/{safe_org_id}/home"
-    return f"store/{owner_path}/{safe_media_type}/{safe_filename}"
-
-
-def get_local_store_media_path(
-    organization_id: str,
-    team_id: str | None,
-    media_type: str,
-    filename: str,
-) -> Path:
-    return get_local_media_path(
-        _local_store_media_storage_path(organization_id, team_id, media_type, filename)
-    )
-
-
-def get_local_store_media_url(
-    organization_id: str,
-    team_id: str | None,
-    media_type: str,
-    filename: str,
-) -> str:
-    public_path_prefix = _platform_path_prefix(Settings().config.platform_base_url)
-    api_path = f"{public_path_prefix}/api"
-    safe_org_id = _url_path_segment(organization_id)
-    safe_media_type = _url_path_segment(media_type)
-    safe_filename = _url_path_segment(filename)
-    if team_id:
-        safe_team_id = _url_path_segment(team_id)
-        return (
-            f"{api_path}/store/media/orgs/{safe_org_id}/teams/{safe_team_id}/"
-            f"{safe_media_type}/{safe_filename}"
-        )
-    return (
-        f"{api_path}/store/media/orgs/{safe_org_id}/{safe_media_type}/{safe_filename}"
-    )
-
-
-def get_local_store_media_type(filename: str) -> str | None:
-    content_type = mimetypes.guess_type(filename)[0]
-    if content_type in ALLOWED_IMAGE_TYPES | ALLOWED_VIDEO_TYPES:
-        return content_type
-    return None
-
-
-async def check_media_exists(
-    user_id: str,
-    filename: str,
-    organization_id: str | None = None,
-    team_id: str | None = None,
-    local_store_media: bool = False,
-) -> str | None:
+async def check_media_exists(user_id: str, filename: str) -> str | None:
     """
     Check if a media file exists in storage for the given user.
     Tries both images and videos directories.
@@ -196,14 +109,13 @@ async def upload_media(
     file: fastapi.UploadFile,
     use_file_name: bool = False,
     organization_id: str | None = None,
-    team_id: str | None = None,
-    local_store_media: bool = False,
     is_avatar: bool = False,
 ) -> str:
     """Validate, virus-scan, and upload a media file to GCS.
 
-    Organization avatars use the authenticated organization avatar endpoint.
-    Submission media follows the private user-storage and publication flow.
+    With `organization_id` it is that organization's avatar, served by the
+    authenticated organization avatar endpoint. Anything else, submission
+    media included, goes to the user's own storage, as upstream keeps it.
     """
     # Get file content for deeper validation
     try:
@@ -291,7 +203,7 @@ async def upload_media(
             file.filename or "", content_type, use_file_name and not is_avatar
         )
 
-        if organization_id and not local_store_media:
+        if organization_id:
             safe_org_id = _safe_path_segment(organization_id)
             storage_path = f"orgs/{safe_org_id}/{media_type}/{unique_filename}"
             file_bytes = await file.read()

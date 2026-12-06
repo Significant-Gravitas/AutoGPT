@@ -4,7 +4,7 @@ import io
 import json
 import uuid
 from contextlib import asynccontextmanager
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import fastapi
 import fastapi.testclient
@@ -106,9 +106,8 @@ async def test_submission_media_holds_live_workspace_through_upload(
 
     async def upload(**kwargs):
         assert active is True
-        assert kwargs["organization_id"] == TEST_ORG_ID
-        assert kwargs["team_id"] == team_id
-        assert kwargs["local_store_media"] is True
+        # The uploader's own storage, as upstream keeps submission media.
+        assert kwargs == {"user_id": "test-user-id", "file": ANY, "is_avatar": False}
         return "https://example.test/media.png"
 
     monkeypatch.setattr(store_routes, "live_resource_lease", lease)
@@ -126,110 +125,31 @@ async def test_submission_media_holds_live_workspace_through_upload(
     assert active is False
 
 
-@pytest.mark.asyncio
-async def test_submission_media_personal_context_uses_personal_org_scope(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    @asynccontextmanager
-    async def lease(user_id, organization_id, team_id, access):
-        assert (user_id, organization_id, team_id, access) == (
-            "test-user-id",
-            "personal-org-id",
-            None,
-            "create",
-        )
-        yield True
-
-    async def upload(**kwargs):
-        assert kwargs["organization_id"] == "personal-org-id"
-        assert kwargs["team_id"] is None
-        assert kwargs["local_store_media"] is True
-        return "/api/store/media/orgs/personal-org-id/images/personal.png"
-
-    monkeypatch.setattr(store_routes, "live_resource_lease", lease)
-    monkeypatch.setattr(
-        store_routes.store_media, "upload_media", AsyncMock(side_effect=upload)
-    )
-
-    result = await store_routes.upload_submission_media(
-        file=MagicMock(),
-        user_id="test-user-id",
-        ctx=_test_request_context(org_id="personal-org-id"),
-    )
-
-    assert result == "/api/store/media/orgs/personal-org-id/images/personal.png"
-
-
 @pytest.mark.parametrize(
-    ("team_id", "request_path", "storage_parts"),
+    "request_path",
     [
-        (
-            None,
-            "/media/orgs/test-org-id/images/listing.png",
-            ("store", "orgs", "test-org-id", "home", "images", "listing.png"),
-        ),
-        (
-            "team-id",
-            "/media/orgs/test-org-id/teams/team-id/images/listing.png",
-            (
-                "store",
-                "orgs",
-                "test-org-id",
-                "teams",
-                "team-id",
-                "images",
-                "listing.png",
-            ),
-        ),
+        "/media/orgs/test-org-id/images/listing.png",
+        "/media/orgs/test-org-id/teams/team-id/images/listing.png",
     ],
 )
-def test_local_submission_media_is_publicly_served_from_exact_scope(
-    tmp_path,
-    monkeypatch: pytest.MonkeyPatch,
-    team_id: str | None,
-    request_path: str,
-    storage_parts: tuple[str, ...],
+def test_no_public_route_serves_org_folders(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, request_path: str
 ) -> None:
+    """The fork once kept listing media in org and team folders, served to
+    anyone; submission media is private until approval, as upstream has it."""
     monkeypatch.setattr(
         store_routes.store_media, "get_local_media_root", lambda: str(tmp_path)
     )
-    path = tmp_path.joinpath(*storage_parts)
+    path = tmp_path / "store" / request_path.removeprefix("/media/")
     path.parent.mkdir(parents=True)
     path.write_bytes(b"\x89PNG\r\n\x1a\nlocal")
 
-    response = client.get(request_path)
-
-    assert response.status_code == 200
-    assert response.content == b"\x89PNG\r\n\x1a\nlocal"
-    assert response.headers["content-type"] == "image/png"
-    assert response.headers["cache-control"] == "public, max-age=86400"
-
-    other_scope_path = (
-        "/media/orgs/test-org-id/teams/other-team/images/listing.png"
-        if team_id
-        else "/media/orgs/other-org/images/listing.png"
-    )
-    assert client.get(other_scope_path).status_code == 404
-
-
-def test_local_submission_media_rejects_non_media_files(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(
-        store_routes.store_media, "get_local_media_root", lambda: str(tmp_path)
-    )
-    path = tmp_path / "store" / "orgs" / TEST_ORG_ID / "home" / "images" / "x.txt"
-    path.parent.mkdir(parents=True)
-    path.write_text("not public", encoding="utf-8")
-
-    response = client.get(f"/media/orgs/{TEST_ORG_ID}/images/x.txt")
-
-    assert response.status_code == 404
+    assert client.get(request_path).status_code == 404
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("team_id", [None, "team-456"])
-async def test_generate_image_uses_exact_local_store_scope(
+async def test_generate_image_reads_the_workflow_in_scope_and_stores_it_as_the_users(
     monkeypatch: pytest.MonkeyPatch,
     team_id: str | None,
 ) -> None:
@@ -272,17 +192,13 @@ async def test_generate_image_uses_exact_local_store_scope(
         organization_id=TEST_ORG_ID,
         team_id=team_id,
     )
-    check_media_exists.assert_awaited_once_with(
-        "test-user-id",
-        "agent_graph-123.jpeg",
-        organization_id=TEST_ORG_ID,
-        team_id=team_id,
-        local_store_media=True,
-    )
+    check_media_exists.assert_awaited_once_with("test-user-id", "agent_graph-123.jpeg")
     upload_media.assert_awaited_once()
-    assert upload_media.await_args.kwargs["organization_id"] == TEST_ORG_ID
-    assert upload_media.await_args.kwargs["team_id"] == team_id
-    assert upload_media.await_args.kwargs["local_store_media"] is True
+    assert upload_media.await_args.kwargs == {
+        "user_id": "test-user-id",
+        "file": ANY,
+        "use_file_name": True,
+    }
 
 
 @pytest.mark.parametrize(

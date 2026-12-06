@@ -693,12 +693,7 @@ async def upload_submission_media(
 
     async with _live_store_media_action(user_id, ctx.org_id, ctx.team_id):
         return await store_media.upload_media(
-            user_id=user_id,
-            file=file,
-            organization_id=ctx.org_id,
-            team_id=ctx.team_id,
-            local_store_media=True,
-            is_avatar=purpose == "expert-avatar",
+            user_id=user_id, file=file, is_avatar=purpose == "expert-avatar"
         )
 
 
@@ -836,57 +831,6 @@ def _parse_private_media_range(value: str, total_size: int) -> tuple[int, int]:
     return max(0, total_size - suffix_length), total_size - 1
 
 
-def _local_submission_media_response(
-    organization_id: str,
-    team_id: str | None,
-    media_type: str,
-    filename: str,
-) -> fastapi.responses.FileResponse:
-    try:
-        path = store_media.get_local_store_media_path(
-            organization_id, team_id, media_type, filename
-        )
-        content_type = store_media.get_local_store_media_type(filename)
-    except ValueError as error:
-        raise fastapi.HTTPException(404, detail="Media not found") from error
-    if content_type is None or not path.is_file():
-        raise fastapi.HTTPException(404, detail="Media not found")
-    return fastapi.responses.FileResponse(
-        path,
-        media_type=content_type,
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
-
-
-@router.get(
-    "/media/orgs/{organization_id}/{media_type}/{filename}",
-    summary="Get local organization marketplace media",
-    tags=["store", "public"],
-)
-async def get_local_org_submission_media(
-    organization_id: str,
-    media_type: str,
-    filename: str,
-) -> fastapi.responses.FileResponse:
-    return _local_submission_media_response(organization_id, None, media_type, filename)
-
-
-@router.get(
-    "/media/orgs/{organization_id}/teams/{team_id}/{media_type}/{filename}",
-    summary="Get local workspace marketplace media",
-    tags=["store", "public"],
-)
-async def get_local_team_submission_media(
-    organization_id: str,
-    team_id: str,
-    media_type: str,
-    filename: str,
-) -> fastapi.responses.FileResponse:
-    return _local_submission_media_response(
-        organization_id, team_id, media_type, filename
-    )
-
-
 class ImageURLResponse(BaseModel):
     image_url: str
 
@@ -925,13 +869,7 @@ async def generate_image(
         filename = f"agent_{graph_id}.jpeg"
 
         try:
-            existing_url = await store_media.check_media_exists(
-                user_id,
-                filename,
-                organization_id=ctx.org_id,
-                team_id=ctx.team_id,
-                local_store_media=True,
-            )
+            existing_url = await store_media.check_media_exists(user_id, filename)
         except Exception:
             logger.exception(
                 f"Could not check for an existing image of graph {graph_id}"
@@ -950,12 +888,7 @@ async def generate_image(
             headers=Headers({"content-type": "image/jpeg"}),
         )
         image_url = await store_media.upload_media(
-            user_id=user_id,
-            file=image_file,
-            use_file_name=True,
-            organization_id=ctx.org_id,
-            team_id=ctx.team_id,
-            local_store_media=True,
+            user_id=user_id, file=image_file, use_file_name=True
         )
 
         return ImageURLResponse(image_url=image_url)
