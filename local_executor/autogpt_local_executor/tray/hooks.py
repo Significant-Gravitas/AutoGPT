@@ -86,6 +86,9 @@ RESTARTED_VARIABLE = "VELOPACK_RESTART"
 # first after an install, and where the sign-in of each address the program
 # was started for is kept and revoked.
 FIRST_START = "first-start"
+# The note that the app has started on this account before, where its
+# first start is the one that says it is here (first_on_this_account).
+STARTED = "started"
 SIGN_INS = "sign-ins.json"
 # What a list that holds something else than a list is set aside as, its
 # name with this after it (remember).
@@ -191,6 +194,28 @@ def take_first_start(own: Path, environ: Any = None) -> bool:
         # Can't be taken away, so it would be there at every start.
         logger.warning("The note of a first start could not be removed: %s", exc)
         return by_setup
+    return True
+
+
+def first_on_this_account(own: Path) -> bool:
+    """Whether the app has never started on this account before, by a note
+    this leaves the first time it is asked. For a Mac, where no installer
+    leaves a note of an install (note_first_start): the app is opened from
+    wherever it was put, and the first time is the one that says it is
+    here.
+
+    False where the note can't be written: it would be a first start every
+    time, and the window that says the app is here would come up at each."""
+    from .. import local_state
+
+    note = own / STARTED
+    if note.exists():
+        return False
+    try:
+        local_state.write_file(note, b"")
+    except OSError as exc:
+        logger.warning("The note that the app has started here could not be kept: %s", exc)
+        return False
     return True
 
 
@@ -584,8 +609,10 @@ __all__ = [
     "RESTARTED_VARIABLE",
     "SIGN_INS",
     "SIGN_OUT_SECONDS",
+    "STARTED",
     "UNREADABLE",
     "answer",
+    "first_on_this_account",
     "note_first_start",
     "remember",
     "remembered",

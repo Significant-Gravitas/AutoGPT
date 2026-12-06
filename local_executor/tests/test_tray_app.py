@@ -3730,8 +3730,8 @@ def test_an_os_with_no_tray_yet_says_so(
     assert program.programs.started == []
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has a tray")
-def test_only_windows_has_a_tray_so_far() -> None:
+@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason="Windows and macOS have a tray")
+def test_an_os_with_no_tray_written_yet_gets_none() -> None:
     assert app._shell([]) is None
 
 

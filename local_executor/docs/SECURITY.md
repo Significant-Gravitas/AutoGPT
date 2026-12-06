@@ -397,6 +397,35 @@ An off can still be lost in these ways, which this version does not close:
 
 ---
 
+## The Mac app
+
+A Mac with Apple silicon has an app in the making, `AutoGPT.app`
+([README](../README.md#the-mac-app)): built with every change, attached
+to no release, with no installer and no updates. What it changes for
+trust is little, and is said here so that it is not looked for:
+
+- **Its menu is the Windows app's.** **Computer use** and **Commands** are
+  on from the start and ask nothing either way, they are kept in the same
+  `tray.json`, and everything this page says of the Windows app's menu and
+  of an off that can be lost holds for it.
+- **It is not signed** with an Apple Developer ID, and not notarized. Its
+  signature is ad hoc, made by the build, which says nothing of who built
+  it: macOS refuses a copy a browser downloaded until a person allows it.
+  macOS takes each build for a new program, so the keychain asks again
+  before a new build reads a sign-in an earlier one stored.
+- **Start at login is a file in the account's own folder**,
+  `~/Library/LaunchAgents/co.agpt.autogpt.localpc.plist`, which any program
+  of the account can write, as it can the Windows entry in the registry.
+  It names the app's program by its path: whoever can replace the app
+  where it is decides what a login starts.
+- **The app's end is the connection's end.** macOS ends nothing with the
+  program that started it, so the app has a watcher ask its daemon to
+  stop once the app is gone, however it went. A daemon left behind would
+  keep the Mac connected, with commands and computer use on, and no icon
+  to say so.
+
+---
+
 ## How the Windows app is installed and updated
 
 On Windows the shim can be installed as an app, by a Setup file from a

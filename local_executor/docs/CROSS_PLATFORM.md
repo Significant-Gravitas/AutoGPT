@@ -354,9 +354,13 @@ is the driver's child, and Windows can't tell it from the rest.
 
 The tray program's menu and icon for each state are decided in
 `tray/model.py`, with no OS code, and what the program does in
-`tray/app.py`. `tray/windows.py` is the layer that draws them, through
-`Shell_NotifyIconW` and `TrackPopupMenu`, with no package added. A macOS
-menu bar and a Linux tray are each such a layer, not yet written.
+`tray/app.py`. `tray/windows.py` is the layer that draws them on Windows,
+through `Shell_NotifyIconW` and `TrackPopupMenu`, with no package added,
+and `tray/macos.py` the one for a Mac's menu bar, through AppKit
+([below](#the-app-in-the-menu-bar-macos)). A Linux tray is such a layer,
+not yet written. Each OS has its own manner, which `tray/model.py` holds
+as well (`Manner`): where its menu keeps what, and its words for where
+things are. The states, the entries and what each does are the same.
 
 #### The app that Setup installs (Windows)
 
@@ -381,7 +385,29 @@ when (`tray/updates.py`) and answers Velopack's own starts of it
 | An update that fails half way | `Update.exe` unpacks the new version beside `current\`, renames `current\` aside, and renames the new folder to `current\`. Where that second rename still fails after 30 tries a second apart, it removes the folder it set aside as well as the new one and reports that the app "was left in a broken state" (Velopack 1.2.161, `src/bins/src/commands/apply_windows_impl.rs`: the renames at lines 162 and 175, the removals at 276 to 278). Its start of the app again then names a `current\` that is gone (`apply.rs`, lines 57 to 62) | The install's folder then holds no program, and the Start menu's entry and the start-at-login entry start nothing. A new version that starts and then fails is not put back either: `Update.exe` checks nothing of the program it starts. Velopack is used as released, so nothing in this repository changes either. Setup, opened again, installs over the folder after asking, and everything in the row above is as it was ([README](../README.md#the-windows-app)). |
 | Removal | Windows' list of installed apps, which runs `Update.exe --uninstall` | The app's start for it removes the start-at-login entry, ends the sign-in of each address the app was started for (by `tray/sign-ins.json`, with no config file read: asked of AutoGPT, then deleted from the keychain either way; where another program had that sign-in's turn, the keychain is looked at again once the turn is had, within the same 25 s, and `tray.log` says where it never was) and clears `~/.autogpt-local-executor/tray` and, under `state`, the folder of each address the app was started for (by the same list). A state folder for any other address is another program's daemon's, and stays, with its pause. Where the app's log can't be opened, all of this is done just the same. The logs, the config file, the rest of `~/.autogpt-local-executor` and Velopack's own log (`%LOCALAPPDATA%\velopack\velopack_AutoGPTLocalPC.log`) stay. |
 
-Linux keeps the command. macOS has no app yet.
+Linux keeps the command.
+
+#### The app in the menu bar (macOS)
+
+On a Mac with Apple silicon the same build is also made into an app,
+`AutoGPT.app` ([README](../README.md#the-mac-app)). It is built and
+checked with every change and attached to no release: it has no installer
+and no updates yet. Its own program is the tray program, under the app's
+name, and `autogpt-shim` is beside it in the app.
+
+| Dimension | macOS | Notes |
+|---|---|---|
+| What it is drawn with | AppKit, through pyobjc: an `NSStatusItem` and its `NSMenu`, `NSAlert` for what the app says and asks, and a window of the app's own for the first start | The standalone build holds pyobjc already. A run from source needs the package's `computer-use` extra; without AppKit the program says so and ends. VoiceOver reads the icon as the app's name and its state, the menu as any menu, and the window's labels and buttons in the order they are drawn. |
+| The menu | The state, then **Computer use**, **Commands**, **Start at login** (each ticked when on), then **Pause** or **Resume**, **Sign in…** or **Sign out**, **Open logs**, then **Quit AutoGPT** | The Windows menu's entries in a Mac's order (`tray/model.py`, `Manner.MAC`). A line that is only text and is long (computer use that can't work) is broken into lines and stays one row. The rows are not changed while the menu is open. |
+| The first start | The first start of the app on an account, by a note it leaves: `~/.autogpt-local-executor/tray/started` | No installer leaves a note on a Mac yet. Start at login is turned on, and a window says what a connected Mac lets AutoGPT do and offers the sign-in. |
+| Start at login | `~/Library/LaunchAgents/co.agpt.autogpt.localpc.plist`: the app's program and its options, `RunAtLoad`, no `KeepAlive` | A LaunchAgent and not the app's own login item (`SMAppService`): it works for an app that is not signed, it carries the options that say which platform, and it is a file, which says what it starts. macOS keeps a login item under the identity an app is signed with, and gives it no options. launchd is asked nothing: it reads the folder at the next login, and an entry it loaded at this one is the app that runs. Not kept running: Quit quits. An entry that names another copy of the app, or other options, is not this app's, and reads as off. An app macOS runs from a path of its own making (App Translocation, for a copy opened where a browser downloaded it) can't be set to start at login, and says to move it to the Applications folder. |
+| Taking the command's service's place | As on Windows: turning Start at login on, and the first start, stop and remove `co.agpt.shim` if it is for the same address | Until `install.autostart_arguments` reads a LaunchAgent's command, the app can't tell which address a service is for, and leaves one it finds in place: the service keeps the connection, and the app shows it as one it did not start. |
+| What ends with the app | Its daemon, however the app ends | macOS ends nothing with the program that started it. A watcher (`/bin/sh`, reading a pipe whose other end only the app holds) asks the daemon to stop with SIGTERM once the app is gone: a daemon left behind would keep the Mac connected with no icon to say so. What a daemon that has ended left running (an app that computer use opened) runs on. |
+| One for an account, its logs, what it shows | As on Windows: the lock and `status.json` in `~/.autogpt-local-executor/tray/`, and `tray.log` beside the daemon's logs in `~/Library/Logs/autogpt-local-executor/` | **Open logs** opens that folder in the Finder. |
+| How macOS knows it | Bundle identifier `co.agpt.autogpt.localpc`, name AutoGPT, `LSUIElement` (no icon in the Dock), Apple silicon alone, from macOS 11 | The identifier never changes: macOS keeps what a person allowed the app, and what it lists the app under, by it. |
+| Inside the app | `Contents/MacOS/AutoGPT` and `autogpt-shim`; libraries, and computer use's driver, in `Contents/Frameworks`; everything else, the licences among it, in `Contents/Resources` | PyInstaller's own layout for an app (`BUNDLE` in `packaging/standalone/autogpt-shim.spec`). The command-line download, `autogpt-shim-macos-arm64.tar.gz`, is made from the same description and holds none of this. |
+| Its signature | Ad hoc, by PyInstaller and again by the build once the driver and the licences are added. The driver's program keeps its maker's signature | Not signed with a Developer ID and not notarized. macOS refuses a copy that a browser downloaded until a person allows it, and takes each build for a new program: the keychain asks again, and what a person allows one build is not the next build's. |
+| Not there yet | An installer and updates; asking for the permissions computer use needs; a download on the setup card; an Intel build | The menu's update entry is never shown on a Mac (`tray/updates.py` looks only where Setup installed the app). |
 
 ### The daemon's state on this computer
 

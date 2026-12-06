@@ -69,6 +69,11 @@ _RELEASE_TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,199}")
 # windowed program, with no command line of the shim's: for a command it
 # starts the shim beside it.
 TRAY_NAME = "autogpt-tray"
+# The same program in the macOS build's app (AutoGPT.app), under the app's
+# own name: where macOS shows a program and not its app, it shows the
+# file's name. `autogpt-shim` is beside it there, in the app's
+# Contents/MacOS (packaging/standalone/autogpt-shim.spec).
+MAC_APP_PROGRAM = "AutoGPT"
 
 # Kept for as long as the process runs (_keep_bundled_libraries_findable).
 _dll_directories: list[Any] = []
@@ -116,14 +121,38 @@ def tray_command() -> list[str]:
     """The command that starts the tray program, for its arguments to
     follow: what an entry that starts it at login names."""
     if is_packaged():
-        return [sys.executable if _is_the_tray() else _beside(TRAY_NAME)]
+        return [sys.executable if _is_the_tray() else _beside(_tray_name())]
     return [sys.executable, "-m", "autogpt_local_executor.tray"]
+
+
+def _tray_name() -> str:
+    """What the tray program's file is called in the build this process
+    runs from: the app's own name inside a Mac's app, where the program is
+    in `<the app>/Contents/MacOS`."""
+    return MAC_APP_PROGRAM if in_a_mac_app() else TRAY_NAME
+
+
+def in_a_mac_app() -> bool:
+    """Whether this process's program is inside a macOS app: the build's
+    `AutoGPT.app`, whose programs are in its `Contents/MacOS`."""
+    return is_packaged() and mac_app_of(sys.executable) is not None
+
+
+def mac_app_of(program: str) -> str | None:
+    """The macOS app the file `program` is a program of, as that app's
+    folder (`<somewhere>/AutoGPT.app`), or None for a file that is not in
+    an app's `Contents/MacOS`."""
+    macos = os.path.dirname(program)
+    contents = os.path.dirname(macos)
+    app = os.path.dirname(contents)
+    inside = (os.path.basename(macos), os.path.basename(contents)) == ("MacOS", "Contents")
+    return app if inside and app.endswith(".app") else None
 
 
 def _is_the_tray() -> bool:
     """Whether this process is the build's tray program."""
     name = os.path.splitext(os.path.basename(sys.executable))[0]
-    return is_packaged() and name.lower() == TRAY_NAME
+    return is_packaged() and name.lower() == _tray_name().lower()
 
 
 def _beside(name: str) -> str:
@@ -470,12 +499,15 @@ def _macos_frameworks() -> list[str]:
 __all__ = [
     "DRIVER_START",
     "HELPER_OPTION",
+    "MAC_APP_PROGRAM",
     "RELEASE_FILE",
     "SCRIPTS",
     "SELF_CHECK",
     "TRAY_NAME",
+    "in_a_mac_app",
     "installed_in",
     "is_packaged",
+    "mac_app_of",
     "main",
     "release",
     "restore_environment_for_children",

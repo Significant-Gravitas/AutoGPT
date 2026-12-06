@@ -34,7 +34,7 @@ from typing import Any
 
 from .. import packaged, windows_jobs
 from .app import CantStartAtLogin
-from .model import LISTED_AS, NAME, Action, Asked, Icon, View
+from .model import LISTED_AS, NAME, Action, Asked, Icon, Manner, View
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +265,8 @@ class _NotifyIconData(ctypes.Structure):
 class WindowsShell:
     """app.Shell for Windows. Everything but `quit`, the dialogs and the
     start-at-login setting runs on the thread that called `run`."""
+
+    manner = Manner.WINDOWS
 
     def __init__(self, arguments: Sequence[str] = ()) -> None:
         self._arguments = list(arguments)

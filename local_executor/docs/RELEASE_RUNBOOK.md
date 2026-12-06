@@ -362,8 +362,9 @@ packer (`vpk`, MIT), which makes Setup, the package and the feed. Setup
 installs for one account, with no administrator, in
 `%LOCALAPPDATA%\AutoGPTLocalPC`, and the installed app then keeps itself
 up to date from the newest release's feed
-([README](../README.md#the-windows-app)). Linux keeps the command, and
-macOS has no app yet.
+([README](../README.md#the-windows-app)). Linux keeps the command. The
+Mac's app is built and checked with every change and attached to no
+release yet ([CROSS_PLATFORM.md](CROSS_PLATFORM.md#the-app-in-the-menu-bar-macos)).
 
 - **Its ID is `AutoGPTLocalPC` and never changes.** Windows finds an
   install by it (the folder, the entry in the list of installed apps), and

@@ -12,7 +12,11 @@ release ([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)).
 - `standalone/entry.py` — the program's entry point.
 - `standalone/tray_entry.py` — the entry point of the tray program, which
   the Windows build holds as a second, windowed program in the same
-  folder (`autogpt-tray.exe`). The other builds hold none.
+  folder (`autogpt-tray.exe`). On a Mac with Apple silicon it is the
+  program of the app, `AutoGPT.app`, which the build makes beside the
+  folder. The folders of the other builds hold none.
+- `standalone/macos/AutoGPT.icns` — the Mac app's icon: a stand-in, which
+  `scripts/make_macos_icon.py` packs from pictures given to it.
 - `standalone/requirements.in` and `requirements.txt` — everything that
   goes into a build or makes it, pinned by hash. The command that
   resolves the pins again is at the top of `requirements.in`.
@@ -42,7 +46,12 @@ release ([RELEASE_RUNBOOK.md](../docs/RELEASE_RUNBOOK.md)).
 
 `scripts/build_standalone.py` makes a build for the computer it runs on,
 and `scripts/check_standalone.py` unpacks one and runs it. CI does both
-for every change to the companion, on each OS and processor.
+for every change to the companion, on each OS and processor. On a Mac
+with Apple silicon the build script also writes the app, as
+`AutoGPT-macos-arm64.zip` beside the archive, and
+`scripts/check_macos_app.py` opens it on that Mac's desktop, reads it as
+VoiceOver does and takes pictures of it. The app is attached to no release
+yet.
 `scripts/prove_install_script.py` then installs a build with the setup
 card's own command, on Linux, macOS and Windows.
 `scripts/pack_windows_setup.py` makes the Windows build into the app a
