@@ -85,12 +85,13 @@ import webbrowser
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 import keyring.errors
 from pydantic import ValidationError
 
 from . import install, local_state
+from .auth import CALLBACK_TIMEOUT_SECONDS
 
 if TYPE_CHECKING:
     from .config import ShimConfig
@@ -180,7 +181,13 @@ SAYS_UNDER_ANOTHER_SIGN_IN = (
     "started by hand. Stop that one, then run this again."
 )
 SAYS_SIGNED_IN = "Signed in."
-SAYS_WAITING_FOR_SIGN_IN = "Waiting for you to sign in there, for up to 5 minutes..."
+# How long a sign-in is waited for, as a sentence gives it. The wait is
+# the sign-in's own to set (auth), in whole minutes.
+SIGN_IN_MINUTES = round(CALLBACK_TIMEOUT_SECONDS / 60)
+SAYS_WAITING_FOR_SIGN_IN = (
+    f"Waiting for you to sign in there, for up to {SIGN_IN_MINUTES} minutes..."
+)
+SAYS_NOBODY_SIGNED_IN = f"Nobody signed in within {SIGN_IN_MINUTES} minutes."
 SAYS_WAITING_FOR_KEYCHAIN = (
     "Waiting for this computer's keychain, which may be asking for your password on its screen..."
 )
@@ -1093,15 +1100,21 @@ class Systemd:
         time: none of them is skipped for what a file or an earlier run
         suggests was done, and each can be done again. Returns why it
         didn't, or None."""
-        for told, seconds, did_not in (
-            (["daemon-reload"], ASK_SECONDS, "systemd did not read the new entry"),
-            (["enable", self.unit], START_SECONDS, "systemd did not turn it on"),
-            (["restart", self.unit], START_AGAIN_SECONDS, "systemd did not start it"),
-        ):
+        for told in install.SYSTEMD_ACTIVATE_STEPS:
+            seconds, did_not = self._STEPS[told[0]]
             done = self._run(["systemctl", "--user", *told], seconds)
             if not done.succeeded:
                 return f"{did_not}. It said: {done.said()}"
         return None
+
+    # For each step systemd is told (install.SYSTEMD_ACTIVATE_STEPS, which
+    # is also what `install` prints): how long it is given, and what is said
+    # where it fails.
+    _STEPS: ClassVar[dict[str, tuple[float, str]]] = {
+        "daemon-reload": (ASK_SECONDS, "systemd did not read the new entry"),
+        "enable": (START_SECONDS, "systemd did not turn it on"),
+        "restart": (START_AGAIN_SECONDS, "systemd did not start it"),
+    }
 
 
 class Launchd:
@@ -1301,23 +1314,29 @@ class Launchd:
         return None if took.succeeded else f"launchd said: {took.said()}"
 
 
-def is_on(platform: str, *, run: install.CommandRunner, uid: int, home: Path | None = None) -> bool:
-    """Whether the service manager says, now, that it starts AutoGPT at
-    each login and runs it: for `status`, which then doesn't offer the
-    step that turns it on. False where it says otherwise, and where it
-    could not be asked."""
-    return runs_and_is_on(platform, run=run, uid=uid, home=home)[1]
+def says_no_port_is_free(first: int, last: int) -> str:
+    """What is said where the sign-in found none of its ports free: the
+    ports it tried, which begin at the one the settings name
+    (`oauth_redirect_port`) and are that one alone where it is outside
+    the ones AutoGPT lets a sign-in come back to."""
+    if first == last:
+        return f"The sign-in comes back to port {first} on this computer, and it is in use."
+    return (
+        f"The sign-in comes back to one of the ports {first} to {last} on this computer, "
+        "and every one of them is in use."
+    )
 
 
 def runs_and_is_on(
     platform: str, *, run: install.CommandRunner, uid: int, home: Path | None = None
 ) -> tuple[bool, bool]:
     """What the service manager says of AutoGPT, now, from one look: that
-    it runs it, and that it also starts it at each login (is_on). False
-    for either where it says otherwise, and where it could not be asked.
+    it runs it, and that it also starts it at each login. False for either
+    where it says otherwise, and where it could not be asked.
 
-    The first is for `status` as well: a service that runs, whose daemon
-    has said nothing, is not "not running"."""
+    Both are for `status`: a service that runs, whose daemon has said
+    nothing, is not "not running", and one that is on is not offered the
+    step that turns it on."""
 
     def never() -> install.AutostartStatus:
         raise AssertionError("the service manager is only asked here")
@@ -1685,12 +1704,9 @@ class Connect:
                 # AutoGPT's own reason, kept to printable text (auth).
                 say(f"AutoGPT refused the sign-in: {exc}")
         except SignInTimedOut:
-            say("Nobody signed in within 5 minutes.")
-        except CallbackPortsBusy:
-            say(
-                "The sign-in comes back to one of the ports 41899 to 41910 on this computer, "
-                "and every one of them is in use."
-            )
+            say(SAYS_NOBODY_SIGNED_IN)
+        except CallbackPortsBusy as busy:
+            say(says_no_port_is_free(busy.first, busy.last))
         except SignInBusyError as exc:
             say(f"You signed in, but the sign-in could not be kept. {exc}")
         except keyring.errors.KeyringError as exc:

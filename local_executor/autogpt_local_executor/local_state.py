@@ -843,15 +843,17 @@ class DaemonState:
         the person takes. Nothing wrote the state meanwhile, so ten seconds
         into a question on the screen every reader took a daemon that ran
         for one that did not. The writes here are made by a thread of their
-        own, which the read does not hold: it waits outside Python."""
+        own, which the read does not hold: it waits outside Python. They
+        go through the one writer (_write), so none lands beside another's
+        or after the last word of a daemon that has closed."""
         before = self._fields["why"]
         self._fields["why"] = KEYCHAIN
-        self._put(self._payload())
+        self._write(self._payload())
         over = threading.Event()
 
         def keep_it_young() -> None:
             while not over.wait(HEARTBEAT_SECONDS):
-                self._put(self._payload())
+                self._write(self._payload())
 
         keeping = threading.Thread(
             target=keep_it_young, name="autogpt-shim-keychain-wait", daemon=True
@@ -864,7 +866,7 @@ class DaemonState:
             keeping.join(CLOSE_WAIT_SECONDS)
             if self._fields["why"] == KEYCHAIN:
                 self._fields["why"] = before
-            self._put(self._payload())
+            self._write(self._payload())
 
     def waits_for_the_keychain(self, waiting: bool) -> None:
         """Say that a read of the keychain is what the daemon waits for, or

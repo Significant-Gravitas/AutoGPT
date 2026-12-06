@@ -141,6 +141,52 @@ def _unit(world: World) -> str:
     return (world.home / ".config" / "systemd" / "user" / UNIT).read_text(encoding="utf-8")
 
 
+def test_what_install_prints_for_systemd_is_what_connect_tells_it(linux: World) -> None:
+    """One list of steps (install.SYSTEMD_ACTIVATE_STEPS). `install` prints
+    it as one line for a person to run, and `connect` tells systemd each
+    step itself, in that order: a step added to one is added to both."""
+    assert install.SYSTEMD_ACTIVATE == " && ".join(_THE_WHOLE_OF_IT)
+    assert [
+        " ".join(["systemctl", "--user", *step]) for step in install.SYSTEMD_ACTIVATE_STEPS
+    ] == _THE_WHOLE_OF_IT
+    # Each has its time and its sentence where it fails.
+    assert [step[0] for step in install.SYSTEMD_ACTIVATE_STEPS] == list(connect.Systemd._STEPS)
+
+    assert linux.connect() == connect.CONNECTED
+
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT
+
+
+def test_the_minutes_a_sign_in_is_waited_for_are_the_waits_own() -> None:
+    """The two sentences that give the time give the time the sign-in
+    waits (auth.CALLBACK_TIMEOUT_SECONDS). With another wait, in a process
+    of its own, they give that one."""
+    assert connect.SIGN_IN_MINUTES * 60 == auth.CALLBACK_TIMEOUT_SECONDS
+    assert f"for up to {connect.SIGN_IN_MINUTES} minutes..." in connect.SAYS_WAITING_FOR_SIGN_IN
+    assert connect.SAYS_NOBODY_SIGNED_IN == (
+        f"Nobody signed in within {connect.SIGN_IN_MINUTES} minutes."
+    )
+    with_another_wait = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import autogpt_local_executor.auth as auth\n"
+            "auth.CALLBACK_TIMEOUT_SECONDS = 600.0\n"
+            "from autogpt_local_executor import connect\n"
+            "print(connect.SAYS_WAITING_FOR_SIGN_IN)\n"
+            "print(connect.SAYS_NOBODY_SIGNED_IN)\n",
+        ],
+        cwd=Path(__file__).resolve().parent.parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert with_another_wait.stdout.splitlines() == [
+        "Waiting for you to sign in there, for up to 10 minutes...",
+        "Nobody signed in within 10 minutes.",
+    ]
+
+
 def _plist(world: World) -> Path:
     return world.home / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
@@ -525,9 +571,21 @@ _TRY_AGAIN = [connect.SAYS_NOT_SIGNED_IN, "To try again:", "  autogpt-shim conne
         ),
         (auth.SignInTimedOut("OAuth callback timed out"), "Nobody signed in within 5 minutes."),
         (
-            auth.CallbackPortsBusy("Could not bind OAuth callback on ports 41899-41910"),
+            auth.CallbackPortsBusy(41899, 41910),
             "The sign-in comes back to one of the ports 41899 to 41910 on this computer, and "
             "every one of them is in use.",
+        ),
+        # With `oauth_redirect_port` set, the ports that were tried: from
+        # that one up, and that one alone where it is outside the ones
+        # AutoGPT lets a sign-in come back to.
+        (
+            auth.CallbackPortsBusy(41905, 41910),
+            "The sign-in comes back to one of the ports 41905 to 41910 on this computer, and "
+            "every one of them is in use.",
+        ),
+        (
+            auth.CallbackPortsBusy(42050, 42050),
+            "The sign-in comes back to port 42050 on this computer, and it is in use.",
         ),
         (
             auth.SignInBusyError(auth._BUSY),
@@ -538,7 +596,15 @@ _TRY_AGAIN = [connect.SAYS_NOT_SIGNED_IN, "To try again:", "  autogpt-shim conne
             "The sign-in did not finish. Check that this computer can reach AutoGPT.",
         ),
     ],
-    ids=["refused", "nobody signed in", "ports in use", "busy", "anything else"],
+    ids=[
+        "refused",
+        "nobody signed in",
+        "ports in use",
+        "ports in use, from a port of the settings",
+        "the settings' one port in use",
+        "busy",
+        "anything else",
+    ],
 )
 def test_a_sign_in_that_does_not_go_through_leaves_the_computer_as_it_was_and_says_so(
     linux: World, ends_with: BaseException, says: str
@@ -3169,6 +3235,105 @@ def test_a_setting_the_service_would_not_get_ends_it_before_the_sign_in(
         f"AutoGPT's sign-in. Set it in {tmp_path / 'config.toml'} instead.\n"
     )
     assert signed_in == [] and systemd.calls == []
+
+
+# Every way a run's settings are ones it can't go by: what the config file
+# holds, what the terminal has set, what follows the program's name, and a
+# start-at-login entry that is already there.
+_CANNOT_GO_BY: dict[str, tuple[str, dict[str, str], list[str], str | None]] = {
+    "an address it can't connect to": (
+        "",
+        {},
+        ["connect", "--platform-url", "http://platform.example.com"],
+        None,
+    ),
+    "an address it can't sign in at": (
+        "",
+        {},
+        ["connect", "--platform-oauth-url", "ftp://platform.example.com"],
+        None,
+    ),
+    "the config file's address": (
+        'platform_url = "http://platform.example.com"\n',
+        {},
+        ["connect"],
+        None,
+    ),
+    "a session of one chat": ("", {}, ["--session-id", "chat-1", "connect"], None),
+    "a root that is not absolute": ('allowed_root = "work"\n', {}, ["connect"], None),
+    "another AutoGPT's sign-in, in the terminal": (
+        "",
+        {"AUTOGPT_SHIM_OAUTH_CLIENT_ID": "another-client"},
+        ["connect"],
+        None,
+    ),
+    "a state folder only the terminal names": (
+        "",
+        {"AUTOGPT_SHIM_FALLBACK_DIR": "another-folder"},
+        ["connect"],
+        None,
+    ),
+    "settings the service can't load": (
+        "max_concurrent = 0\n",
+        {"AUTOGPT_SHIM_MAX_CONCURRENT": "3"},
+        ["connect"],
+        None,
+    ),
+    "an entry that can't be read": (
+        "",
+        {},
+        ["connect"],
+        "[Service]\nExecStart=/bin/sh -c 'exec autogpt-shim start --disable-shell'\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("why", list(_CANNOT_GO_BY))
+def test_a_run_that_ends_78_has_reached_nothing_of_the_computer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], why: str
+) -> None:
+    """78 is `connect`'s status for a setting it can't go by. The install
+    script goes by that: after 78 it says that an AutoGPT that was running
+    runs on as the version it had (tests/test_install_script_connect.py),
+    which is true only if nothing was signed in, written or started.
+
+    So here, for each such setting, everything a run can reach of the
+    computer writes down that it was reached: the keychain, the sign-in,
+    the browser and the service manager."""
+    config_file, terminal, arguments, entry_in_place = _CANNOT_GO_BY[why]
+    reached: list[str] = []
+    systemd = _through_the_command_line(
+        tmp_path, monkeypatch, sign_in=lambda flow, ask=None: reached.append("the sign-in")
+    )
+    monkeypatch.setattr(
+        auth.KeychainTokenStore,
+        "signed_in",
+        lambda self: bool(reached.append("the keychain")),
+    )
+    (tmp_path / "config.toml").write_text(config_file, encoding="utf-8")
+    for name, value in terminal.items():
+        folder = name == "AUTOGPT_SHIM_FALLBACK_DIR"
+        monkeypatch.setenv(name, str(tmp_path / value) if folder else value)
+    unit = install.linux_systemd_unit_path(tmp_path / "home")
+    if entry_in_place is not None:
+        unit.parent.mkdir(parents=True)
+        unit.write_text(entry_in_place, encoding="utf-8")
+    home_before = sorted(path.as_posix() for path in (tmp_path / "home").rglob("*"))
+
+    assert _main(tmp_path, *arguments) == connect.SETTING == 78
+
+    said = capsys.readouterr()
+    # Why, on the stream for what went wrong, and nothing else.
+    assert said.out == "" and said.err.strip()
+    assert "Traceback" not in said.err
+    assert reached == []
+    assert _OPENED == [] and systemd.calls == []
+    # Nothing was written: no entry, and no folder a daemon would say
+    # anything of itself in.
+    assert sorted(path.as_posix() for path in (tmp_path / "home").rglob("*")) == home_before
+    if entry_in_place is not None:
+        assert unit.read_text(encoding="utf-8") == entry_in_place
+    assert not (tmp_path / "another-folder").exists()
 
 
 def test_a_relative_root_from_the_config_file_ends_it_before_the_sign_in(

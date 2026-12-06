@@ -26,11 +26,12 @@ import signal
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
+    from . import local_state
     from .config import ShimConfig
 
 
@@ -45,10 +46,8 @@ def main() -> None:
         # started and however it ends: the page a person approves its
         # sign-in on says what they are giving access to, and what it
         # prints is read by people who were shown one command and no part
-        # of the program. (Before, and not around: the warning's lines
-        # stay one statement after another, as another branch's change to
-        # their words finds them.) It loads the config itself, and says
-        # what it can't do in its own words (connect).
+        # of the program. It loads the config itself, and says what it
+        # can't do in its own words (connect).
         from . import connect
 
         sys.exit(connect.run(args))
@@ -644,14 +643,15 @@ def _cmd_status(config, args) -> None:
         described = local_state.describe(state)
         if described == local_state.NOT_RUNNING and runs and not others:
             # The daemon has said nothing that stands, and the service
-            # manager says it runs: two lines down this said so, under
-            # "Not running." (Not where one runs for another address,
-            # which the service may be the one of.)
+            # manager says it runs: the first line never says "Not
+            # running." over an entry's line that says it runs. (Unless
+            # one runs for another address, which the service may be the
+            # one of.)
             described = _RUNS_AND_HAS_NOT_SAID
         if others and described == local_state.NOT_RUNNING:
-            # Of this address alone, which is said: after `connect` for
-            # another AutoGPT, a plain `status` asks about the hosted one,
-            # and "Not running." read as the computer's.
+            # "Not running" is of the address that was asked about, and
+            # says so: a plain `status` asks about the hosted AutoGPT, on
+            # a computer that may be connected to another.
             described = f"Not running for {config.platform_url}, the AutoGPT this was asked about."
         print(f"This computer: {described}")
         if others:
@@ -772,9 +772,9 @@ def _running_for_another_address(where: Path) -> int:
     return len(_running_for_other_addresses(where))
 
 
-def _running_for_other_addresses(where: Path) -> list[Any]:
+def _running_for_other_addresses(where: Path) -> list[local_state.State]:
     """What each daemon says of itself that runs for another address than
-    `where`'s (local_state.State)."""
+    `where`'s."""
     from . import local_state
 
     try:

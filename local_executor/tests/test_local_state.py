@@ -4205,6 +4205,45 @@ def test_a_read_of_the_keychain_on_the_daemons_own_thread_is_said_and_the_state_
         state.close("stopped")
 
 
+def test_what_keeps_the_state_young_writes_nothing_after_the_daemons_last_word(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A daemon that is told to stop while its first read of the keychain
+    lasts says its last word. What keeps the state young meanwhile goes
+    through the state's one writer, which writes nothing once the daemon
+    has closed: a write of its own could land on top of that word, or
+    beside the one that wrote it."""
+    monkeypatch.setattr(local_state, "HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setenv("AUTOGPT_SHIM_FALLBACK_DIR", str(tmp_path / "own"))
+    state = DaemonState.open(_config(tmp_path))
+    written: list[bytes] = []
+    asked: list[bytes] = []
+    through = state._write
+
+    def one_writer(payload: bytes) -> None:
+        asked.append(payload)
+        through(payload)
+
+    with state.reading_the_keychain():
+        state.close("stopped")
+        last_word = (state.where / "status.json").read_bytes()
+        monkeypatch.setattr(state, "_put", written.append)
+        monkeypatch.setattr(state, "_write", one_writer)
+        # Until what keeps it young has come round again, at least once.
+        deadline = time.monotonic() + 30
+        while not asked and not written:
+            assert time.monotonic() < deadline, "nothing came round to write the state again"
+            time.sleep(0.01)
+
+    # It asked to write, while the read lasted and once more at its end,
+    # and nothing was written.
+    assert len(asked) >= 2
+    assert written == []
+    assert (state.where / "status.json").read_bytes() == last_word
+    said = local_state.read(state.where)
+    assert said is not None and said.phase == STOPPED
+
+
 def test_the_keychain_is_given_as_the_reason_only_while_starting_or_connecting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

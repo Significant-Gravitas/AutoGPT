@@ -148,7 +148,13 @@ class SignInTimedOut(ValueError):
 
 
 class CallbackPortsBusy(RuntimeError):
-    """Every port the sign-in may come back to on this computer is taken."""
+    """Every port the sign-in may come back to on this computer is taken:
+    `first` to `last`, the ones that were tried."""
+
+    def __init__(self, first: int, last: int) -> None:
+        super().__init__(f"Could not bind OAuth callback on ports {first}-{last}")
+        self.first = first
+        self.last = last
 
 
 @dataclass(frozen=True)
@@ -1197,7 +1203,7 @@ class OAuthFlow:
                     server.server_close()
                     continue
             return server, auth_code, oauth_error, port
-        raise CallbackPortsBusy(f"Could not bind OAuth callback on ports {first_port}-{last_port}")
+        raise CallbackPortsBusy(first_port, last_port)
 
     @staticmethod
     def _wait_for_callback(

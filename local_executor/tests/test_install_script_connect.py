@@ -24,7 +24,6 @@ what it was started with, and ends as the test says.
 
 from __future__ import annotations
 
-import inspect
 import os
 import re
 import subprocess
@@ -962,16 +961,13 @@ def test_any_other_end_of_connect_says_nothing_of_a_version_that_goes_on(
     assert "goes on with the version it had" not in run.stdout + run.stderr
 
 
-def test_the_program_ends_78_only_before_it_signs_anything_in_or_starts_anything() -> None:
+def test_the_status_the_script_reads_that_from_is_the_programs_for_a_setting() -> None:
     """What the script goes by when it says, after 78, that an AutoGPT
     that was running runs on: 78 is the program's status for a setting it
-    can't go by, and every place it ends with it comes before the run is
-    made that reaches the keychain, the browser or the service manager."""
-    source = inspect.getsource(connect)
-    run_is_made = source.index("    connect = Connect(\n")
-    ends = [found.start() for found in re.finditer(r"\breturn SETTING\b", source)]
-    assert ends and all(end < run_is_made for end in ends), ends
-    assert "SETTING" not in inspect.getsource(connect.Connect)
+    can't go by. That a run which ends with it has signed nothing in and
+    started nothing is held by what such a run does, for each such
+    setting (tests/test_connect.py,
+    test_a_run_that_ends_78_has_reached_nothing_of_the_computer)."""
     assert connect.SETTING == 78
     assert '    if [ "$status" = 78 ]; then\n' in _text(INSTALL_SH)
 

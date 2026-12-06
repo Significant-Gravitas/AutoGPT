@@ -621,10 +621,18 @@ def target_path_for(platform_name: str, home: Path | None = None) -> Path:
 # wasn't running and leave one that was as it was, so a person who set the
 # service up again to turn commands off went on running them. Each OS's
 # steps now say how a running one is started again.
-SYSTEMD_ACTIVATE = (
-    "systemctl --user daemon-reload && "
-    f"systemctl --user enable {SYSTEMD_UNIT_NAME} && "
-    f"systemctl --user restart {SYSTEMD_UNIT_NAME}"
+#
+# What systemd is told, in order, each after `systemctl --user`: read the
+# entry, start the service at each login, and start it now in place of
+# whatever it runs. `install` prints them as one line for a person to run,
+# and `connect` runs them itself (connect.Systemd.start): the one list.
+SYSTEMD_ACTIVATE_STEPS: tuple[tuple[str, ...], ...] = (
+    ("daemon-reload",),
+    ("enable", SYSTEMD_UNIT_NAME),
+    ("restart", SYSTEMD_UNIT_NAME),
+)
+SYSTEMD_ACTIVATE = " && ".join(
+    shlex.join(["systemctl", "--user", *step]) for step in SYSTEMD_ACTIVATE_STEPS
 )
 
 
