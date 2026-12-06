@@ -14,7 +14,6 @@ import argparse
 
 import yaml
 
-
 CACHE_BUILDS_FOR_COMPONENTS = ["backend", "frontend"]
 CACHE_TO_OPTIONS = "mode=max,oci-mediatypes=true,image-manifest=false,ignore-error=true"
 
@@ -38,7 +37,17 @@ def main():
         action="store_true",
         help="Also export the build cache to the registry (mode=max)",
     )
+    parser.add_argument(
+        "--gha-cache", action="store_true", help="Read the branch-scoped Actions cache"
+    )
+    parser.add_argument(
+        "--write-gha-cache",
+        action="store_true",
+        help="Also write the branch-scoped Actions cache",
+    )
     args = parser.parse_args()
+    if args.write_gha_cache and not args.gha_cache:
+        parser.error("--write-gha-cache requires --gha-cache")
 
     with open(args.source, "r") as f:
         compose = yaml.safe_load(f)
@@ -116,8 +125,14 @@ def main():
         # Example: ghcr.io/significant-gravitas/autogpt-platform-e2e-buildcache:backend-server
         cache_ref = f"type=registry,ref={args.cache_image}:{component}-{target}"
         build_config["cache_from"] = [cache_ref]
-        if args.write_cache:
-            build_config["cache_to"] = [f"{cache_ref},{CACHE_TO_OPTIONS}"]
+        cache_to = [f"{cache_ref},{CACHE_TO_OPTIONS}"] if args.write_cache else []
+        if args.gha_cache:
+            gha_ref = f"type=gha,version=2,scope=platform-e2e-v1-{component}-{target}"
+            build_config["cache_from"].append(gha_ref)
+            if args.write_gha_cache:
+                cache_to.append(f"{gha_ref},mode=max,ignore-error=true,timeout=1m")
+        if cache_to:
+            build_config["cache_to"] = cache_to
         else:
             build_config.pop("cache_to", None)
         modified_services.append(service_name)

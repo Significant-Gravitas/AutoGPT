@@ -18,6 +18,7 @@ on:
       - ".github/scripts/check_frontend_server_errors.py"
       - ".github/scripts/test_check_frontend_server_errors.py"
       - ".github/scripts/test_e2e_seed_cache_contract.py"
+      - ".github/scripts/test_docker_build_cache.py"
       - ".github/scripts/test_frontend_build_context.py"
       - ".github/scripts/hosted_journeys_env.py"
       - ".github/scripts/test_hosted_journeys_env.py"
@@ -123,6 +124,7 @@ jobs:
             ../../.github/scripts/test_validate_cobertura.py \
             ../../.github/scripts/test_check_frontend_server_errors.py \
             ../../.github/scripts/test_e2e_seed_cache_contract.py \
+            ../../.github/scripts/test_docker_build_cache.py \
             ../../.github/scripts/test_frontend_build_context.py \
             ../../.github/scripts/test_hosted_journeys_env.py \
             ../../.github/scripts/test_frontend_typecheck.py \
@@ -233,6 +235,7 @@ jobs:
       E2E_SEED_IMAGE: ghcr.io/significant-gravitas/autogpt-platform-e2e-seed
       # Every leg builds the same images; only the first smoke shard writes them.
       WRITE_BUILD_CACHE: ${{ matrix.suite == 'smoke' && matrix.shard_index == 1 && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish_build_cache)) }}
+      WRITE_GHA_BUILD_CACHE: ${{ matrix.suite == 'smoke' && matrix.shard_index == 1 && contains(fromJSON('["pull_request", "push", "merge_group", "schedule", "workflow_dispatch"]'), github.event_name) }}
       BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.32.0@sha256:1f8167fcb0eca5b7126353d35299386945cbb8949cc516c592a49f80cfce4fa2
       # Names the leg's artifacts and coverage upload: smoke, journeys-1 to journeys-3.
       E2E_LEG: ${{ matrix.suite }}${{ matrix.shard_index && format('-{0}', matrix.shard_index) || '' }}
@@ -390,15 +393,18 @@ jobs:
           python ../.github/scripts/frontend_ci_env.py \
             --compose docker-compose.resolved.yml --env frontend/.env
 
-          # Pull requests read the cache and never write it
+          # Shared registry writes remain restricted; Actions enforces branch cache scope.
           write_cache=()
           if [[ "$WRITE_BUILD_CACHE" == "true" ]]; then
-            write_cache=(--write-cache)
+            write_cache+=(--write-cache)
+          fi
+          if [[ "$WRITE_GHA_BUILD_CACHE" == "true" ]]; then
+            write_cache+=(--write-gha-cache)
           fi
 
           python ../.github/workflows/scripts/docker-ci-fix-compose-build-cache.py \
             --source docker-compose.resolved.yml \
-            --cache-image "$BUILD_CACHE_IMAGE" \
+            --gha-cache --cache-image "$BUILD_CACHE_IMAGE" \
             "${write_cache[@]}"
 
       - name: Set up Platform - Wait for BuildKit image
@@ -413,6 +419,17 @@ jobs:
           driver-opts: |
             image=${{ env.BUILDKIT_IMAGE }}
             network=host
+
+      - name: Set up Platform - Authenticate branch-scoped build cache
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7.1.0
+        with:
+          script: |
+            for (const name of ["ACTIONS_RESULTS_URL", "ACTIONS_RUNTIME_TOKEN"]) {
+              const value = process.env[name];
+              if (!value) throw new Error(`Missing ${name}`);
+              if (name === "ACTIONS_RUNTIME_TOKEN") core.setSecret(value);
+              core.exportVariable(name, value);
+            }
 
       # The runner has 15.6 GiB and a cold `next build` peaks near 8 GiB; a runner
       # that runs out leaves no other memory readings (SECRT-3254).
