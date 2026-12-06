@@ -3855,6 +3855,40 @@ def test_the_start_the_updater_makes_doesnt_hand_the_same_version_over_again(
     assert seen["environment"] is None, "what the program starts is not told"
 
 
+def test_a_macs_updater_says_that_it_started_the_app_with_a_word_after_its_options(
+    program: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """macOS gives an app that is opened none of what the opener had, so
+    the variable never reaches a Mac's app. The word does, and is the
+    updater's to the app alone: the connection is started without it."""
+    install_, _sources = _installed_as(monkeypatch, program, waiting="0.12.2")
+    monkeypatch.delenv("VELOPACK_RESTART", raising=False)
+    seen: dict[str, Any] = {}
+
+    def run(tick: Callable[[], None], chosen: Callable[[Action], None]) -> None:
+        seen["daemon"] = program.programs.daemon(1).command
+        program.settled()
+        tick()
+        seen["menu"] = [entry.label for entry in program.shell.shown[-1].menu]
+
+    program.shell.run = run  # type: ignore[method-assign]
+
+    assert app.main([*ARGUMENTS, updates.RESTARTED_OPTION]) == 0
+
+    assert install_.handed_over == []
+    assert "An update is ready: install now" in seen["menu"]
+    assert seen["daemon"] == [*packaged.shim_command(), *ARGUMENTS, "start"]
+
+
+def test_the_updaters_word_is_no_option_the_help_offers(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit):
+        app.main(["--help"])
+
+    assert updates.RESTARTED_OPTION not in capsys.readouterr().out
+
+
 def test_a_version_fetched_earlier_waits_at_the_start_while_a_daemon_runs(
     program: _Desk, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

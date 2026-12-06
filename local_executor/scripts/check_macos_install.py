@@ -107,6 +107,12 @@ UPDATER_LOGS = (
     Path("Library", "Logs", f"velopack_{PACK_ID}.log"),
     Path("Library", "Logs", "velopack.log"),
 )
+# What the folder of pictures says of itself.
+TAKEN_BY = (
+    "Taken by scripts/check_macos_install.py, with nobody at the machine: macOS's own "
+    "Installer, and the app it installed in the machine's account, which is started for "
+    "a platform nothing answers at and looks for a newer version in a folder the check made."
+)
 # How long the app has for each thing it does by itself.
 PATIENCE = 180.0
 
@@ -543,7 +549,7 @@ def main() -> None:
                 f"{there} is there already. This check installs the app for real, and is run "
                 "only on an account that doesn't have it."
             )
-    pictures = Pictures(args.pictures.resolve() if args.pictures else None)
+    pictures = Pictures(args.pictures.resolve() if args.pictures else None, TAKEN_BY)
     scratch = Path(tempfile.mkdtemp(prefix="autogpt-install-check-")).resolve()
     try:
         checked = scratch / "checked"

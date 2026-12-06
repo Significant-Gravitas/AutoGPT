@@ -3455,3 +3455,78 @@ def test_a_button_of_the_window_answers_its_question() -> None:
     shell._open(closed)
     closed.window.close()
     assert closed.answered.is_set() and closed.answer is None
+
+
+# ── The programs that run from the app ───────────────────────────────────────
+
+
+def test_the_programs_that_run_from_the_app_are_told_from_every_other(tmp_path: Path) -> None:
+    """Before an update: by the file each process's program is, under the
+    app or not. A path with a space in it is one path, an app beside this
+    one whose name begins the same is another app, and the process that
+    asks is left out."""
+    app = tmp_path / "Applications" / "AutoGPT.app"
+    beside = tmp_path / "Applications" / "AutoGPT.app.old" / "Contents" / "MacOS" / "AutoGPT"
+    spaced = tmp_path / "My Apps" / "AutoGPT.app"
+    listing = "\n".join(
+        [
+            f"  101 {app}/Contents/MacOS/AutoGPT",
+            f"  102 {app}/Contents/MacOS/autogpt-shim",
+            f" 4242 {app}/Contents/Frameworks/cua_driver/bin/cua-driver",
+            f"  103 {beside}",
+            "  104 /usr/sbin/cfprefsd",
+            f"  105 {spaced}/Contents/MacOS/autogpt-shim",
+            "not a process's line",
+            "",
+        ]
+    )
+
+    found = macos.programs_running_from(str(app), but=101, listed=lambda: listing)
+
+    assert found == [
+        f"{app}/Contents/MacOS/autogpt-shim (process 102)",
+        f"{app}/Contents/Frameworks/cua_driver/bin/cua-driver (process 4242)",
+    ]
+    assert macos.programs_running_from(str(spaced), but=1, listed=lambda: listing) == [
+        f"{spaced}/Contents/MacOS/autogpt-shim (process 105)"
+    ]
+    assert macos.programs_running_from(str(app) + "/", but=102, listed=lambda: listing)[0] == (
+        f"{app}/Contents/MacOS/AutoGPT (process 101)"
+    )
+
+
+def test_processes_that_cant_be_listed_are_an_error_and_never_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Taken for "nothing runs from the app", a version would go in under
+    a connection that a chat is using."""
+
+    def no_list() -> str:
+        raise OSError("ps ended with 1")
+
+    with pytest.raises(OSError, match="ps ended with 1"):
+        macos.programs_running_from(str(tmp_path), but=1, listed=no_list)
+
+    ran: list[tuple[list[str], dict[str, Any]]] = []
+
+    def ps(command: list[str], **how: Any) -> subprocess.CompletedProcess[str]:
+        ran.append((command, how))
+        return subprocess.CompletedProcess(command, 1, "", "ps: no")
+
+    monkeypatch.setattr(macos.subprocess, "run", ps)
+    with pytest.raises(OSError, match="ps ended with 1: ps: no"):
+        macos.programs_running_from(str(tmp_path), but=1)
+    ((command, how),) = ran
+    # By its whole path, every process, each with the file its program is.
+    assert command == ["/bin/ps", "-axo", "pid=,comm="]
+    assert how["stdin"] is subprocess.DEVNULL and how["timeout"] == 30
+
+
+def test_the_list_of_processes_is_what_ps_printed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        macos.subprocess,
+        "run",
+        lambda command, **how: subprocess.CompletedProcess(command, 0, "  7 /bin/zsh\n", ""),
+    )
+
+    assert macos.programs_running_from("/bin", but=1) == ["/bin/zsh (process 7)"]

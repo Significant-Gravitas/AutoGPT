@@ -659,12 +659,20 @@ class App:
 # ── Pictures ─────────────────────────────────────────────────────────────────
 
 
+# What the folder of pictures says of itself, above the list of them.
+TAKEN_BY = (
+    "Taken by scripts/check_macos_app.py, with nobody at the machine. The app is "
+    "started for a platform nothing answers at. The pictures of a connection are "
+    "made with a stand-in for the connection, which the check writes the state of."
+)
+
+
 class Pictures:
     """The pictures the check takes, into one folder, each with a line of
-    what it shows."""
+    what it shows, under what the folder says of itself (`says`)."""
 
-    def __init__(self, folder: Path | None) -> None:
-        self.folder = folder
+    def __init__(self, folder: Path | None, says: str = TAKEN_BY) -> None:
+        self.folder, self.says = folder, says
         self.taken: list[tuple[str, str]] = []
         if folder is not None:
             folder.mkdir(parents=True, exist_ok=True)
@@ -690,11 +698,7 @@ class Pictures:
             return
         listed = "".join(f"- `{name}`: {shows}\n" for name, shows in self.taken)
         (self.folder / "README.md").write_text(
-            "# The Mac app, on the build machine's desktop\n\n"
-            "Taken by scripts/check_macos_app.py, with nobody at the machine. The app is "
-            "started for a platform nothing answers at. The pictures of a connection are "
-            "made with a stand-in for the connection, which the check writes the state of.\n\n"
-            + listed,
+            f"# The Mac app, on the build machine's desktop\n\n{self.says}\n\n{listed}",
             encoding="utf-8",
         )
 

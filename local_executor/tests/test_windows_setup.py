@@ -116,13 +116,16 @@ def test_the_files_are_named_for_the_processor(pack: ModuleType) -> None:
 
 
 def test_the_installed_app_takes_only_packages_named_as_the_packer_names_them(
-    pack: ModuleType,
+    pack: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The app holds a feed's entry to the packer's own name for its
     package before it fetches anything (tray.updates.unlike_ours). The
     packer runs on a build machine without this package, so each has the
-    id and the channel written out: here they are held to each other."""
-    assert (updates.APP_ID, updates.CHANNEL) == (pack.PACK_ID, pack.CHANNEL)
+    id and the channel written out: here they are held to each other.
+    The app's channel is the one of the OS it runs on, so the test is of
+    the app as Windows runs it."""
+    assert (updates.APP_ID, updates.CHANNELS["win32"]) == (pack.PACK_ID, pack.CHANNEL)
+    monkeypatch.setattr(updates, "CHANNEL", updates.CHANNELS["win32"])
     for version in ("0.12.1", pack.version_of_no_release(7), "0.0.2-check.3"):
         assert updates.package_name(version) == pack.package_name(version)
         assert updates.is_version(version)
