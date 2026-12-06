@@ -1634,6 +1634,7 @@ class ChatConfig(BaseSettings):
         env_prefix="CHAT_",
         env_file=".env",
         env_file_encoding="utf-8",
+        dotenv_filtering="only_existing",
         extra="ignore",  # Ignore extra environment variables
         # Accept both the Python attribute name and the validation_alias when
         # constructing a ``ChatConfig`` directly (e.g. in tests passing
