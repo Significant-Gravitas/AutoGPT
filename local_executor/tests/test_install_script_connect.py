@@ -1111,6 +1111,12 @@ def test_the_readme_gives_the_command_that_connects_and_what_it_says() -> None:
     assert "connects the computer to the AutoGPT that served it" in told
     assert "to none without them" in told
     assert "to the hosted AutoGPT unless" not in told
+    # The card's command has nothing after `sh`: the two options are what
+    # the deployment's answer hands on, not what the card shows.
+    readme = " ".join(_README.read_text(encoding="utf-8").split())
+    assert "as the setup card's one command has them" not in readme
+    assert "the command itself has nothing after `sh`" in readme
+    assert "the platform's setup card passes" not in readme
     # The two lines it ends with, as the program says them, and the one for
     # a computer that somebody connected by hand under another sign-in.
     for said in (

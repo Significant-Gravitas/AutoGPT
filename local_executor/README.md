@@ -159,7 +159,10 @@ two parts:
   another AutoGPT, and it is never stored (`Cache-Control: no-store`). It
   downloads the deployment's installer to a file, runs it only once all of
   it is there, and hands it the two addresses. Over HTTPS that download is
-  held to HTTPS, redirects included. The command itself is `curl -fsSL`,
+  held to HTTPS, redirects included. On a computer with no curl it is made
+  with wget, told to follow no redirect at all; a wget that can't be told
+  so (BusyBox's) is not used, and the command says to install curl. The
+  command itself is `curl -fsSL`,
   which follows a redirect: it relies on the deployment answering
   `/install.sh` itself, as this route does, and not with a redirect to
   plain HTTP. A deployment over plain HTTP that is not this computer
@@ -1073,9 +1076,10 @@ virtual environment with the test tools.
 
 With nothing configured, the shim connects to the hosted AutoGPT platform:
 its backend at `https://backend.agpt.co`, and its sign-in pages at
-`https://platform.agpt.co/auth`. Those are the two URLs the platform's setup
-card passes as `--platform-url` and `--platform-oauth-url`, so the card's
-commands and the bare ones above use the same sign-in.
+`https://platform.agpt.co/auth`. Those are the two URLs the hosted
+platform's one command hands on as `--platform-url` and
+`--platform-oauth-url`, so a computer set up from its setup card and the
+bare commands above use the same sign-in.
 
 For a platform you host yourself, give its backend as `--platform-url` (or
 `platform_url` in the config file) to every command. Its sign-in pages are
@@ -1084,10 +1088,14 @@ give their base as `--platform-oauth-url` too. The hosted platform's sign-in
 pages are only ever the default for the hosted backend.
 
 `autogpt-shim connect` takes the two options as well, before the command
-or after it (`autogpt-shim connect --platform-url ...`, as the setup card's
-one command has them), and writes them into the autostart entry: with it
-there is no config file to write and no service to enable by hand. It
-refuses what `install` refuses below, before it signs anything in.
+or after it (`autogpt-shim connect --platform-url ...`). That is how the
+setup card's one command runs it: the command itself has nothing after
+`sh`, and what the deployment answers at `/install.sh` hands the
+deployment's two addresses on
+([One command that also connects the computer](#one-command-that-also-connects-the-computer)).
+`connect` writes them into the autostart entry: with it there is no config
+file to write and no service to enable by hand. It refuses what `install`
+refuses below, before it signs anything in.
 
 For autostart, run `autogpt-shim install`, enable the generated per-user service,
 and omit `session_id` from the TOML configuration. The service maintains the
