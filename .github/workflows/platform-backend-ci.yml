@@ -65,6 +65,9 @@ defaults:
     shell: bash
     working-directory: autogpt_platform/backend
 
+env:
+  POETRY_REQUESTS_MAX_RETRIES: "2"
+
 jobs:
   lint:
     permissions:
