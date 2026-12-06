@@ -12,65 +12,37 @@ const RELEASED_WINDOWS_APP =
   "https://github.com/Significant-Gravitas/AutoGPT/releases/download/autogpt-platform-beta-v0.12.3/AutoGPTLocalPC-win-x64-Setup.exe";
 
 describe("localExecutorDeployment", () => {
-  it("gives the hosted AutoGPT's command with nothing after sh, since the script connects there by itself", () => {
-    expect(
-      localExecutorDeployment(
-        "https://backend.agpt.co/api",
-        "https://platform.agpt.co",
-      ).installCommands,
-    ).toEqual({ unix: "curl -fsSL https://platform.agpt.co/install.sh | sh" });
-  });
-
-  it("names the backend, and this frontend for authorization, for any other AutoGPT", () => {
-    expect(
-      localExecutorDeployment(
-        "https://api.autogpt.example.com/api",
-        "https://autogpt.example.com",
-      ).installCommands,
-    ).toEqual({
-      unix: "curl -fsSL https://autogpt.example.com/install.sh | sh -s -- --platform-url https://api.autogpt.example.com --platform-oauth-url https://autogpt.example.com/auth",
-    });
-  });
-
   it.each([
     [
-      "another backend",
-      "https://dev-server.agpt.co/api",
+      "the hosted AutoGPT",
+      "https://backend.agpt.co/api",
       "https://platform.agpt.co",
-      "--platform-url https://dev-server.agpt.co --platform-oauth-url https://platform.agpt.co/auth",
     ],
     [
-      "another frontend",
+      "a self-hosted AutoGPT",
+      "https://api.autogpt.example.com/api",
+      "https://autogpt.example.com",
+    ],
+    [
+      "the hosted pages before another backend",
+      "https://dev-server.agpt.co/api",
+      "https://platform.agpt.co",
+    ],
+    [
+      "the hosted backend behind other pages",
       "https://backend.agpt.co/api",
       "https://dev-builder.agpt.co",
-      "--platform-url https://backend.agpt.co --platform-oauth-url https://dev-builder.agpt.co/auth",
     ],
+    ["a backend under a path", "/backend/api/", "https://my-autogpt.example"],
+    ["this computer over HTTPS", "/api", "https://localhost:3000"],
   ])(
-    "names both addresses on a deployment with %s",
-    (_case, apiURL, origin, addresses) => {
+    "gives %s the one command, from the address its pages are at, with nothing after sh",
+    (_case, apiURL, origin) => {
       expect(localExecutorDeployment(apiURL, origin).installCommands).toEqual({
-        unix: `curl -fsSL ${origin}/install.sh | sh -s -- ${addresses}`,
+        unix: `curl -fsSL ${origin}/install.sh | sh`,
       });
     },
   );
-
-  it("installs with the script this frontend serves, whatever the backend", () => {
-    expect(
-      localExecutorDeployment(
-        "https://api.example.com/api",
-        "https://app.example.com",
-      ).installCommands?.unix,
-    ).toMatch(/^curl -fsSL https:\/\/app\.example\.com\/install\.sh \| sh /);
-  });
-
-  it("follows redirects with -fsSL over HTTPS, this computer's too", () => {
-    expect(
-      localExecutorDeployment("/api", "https://localhost:3000").installCommands
-        ?.unix,
-    ).toBe(
-      "curl -fsSL https://localhost:3000/install.sh | sh -s -- --platform-url https://localhost:3000 --platform-oauth-url https://localhost:3000/auth",
-    );
-  });
 
   it.each(["http://localhost:3000", "http://127.0.0.1:3000"])(
     "installs over plain HTTP from this computer's own address %s, following no redirect",
@@ -79,7 +51,7 @@ describe("localExecutorDeployment", () => {
         localExecutorDeployment("http://localhost:8006/api", origin)
           .installCommands,
       ).toEqual({
-        unix: `curl -fsSL --max-redirs 0 ${origin}/install.sh | sh -s -- --platform-url http://localhost:8006 --platform-oauth-url ${origin}/auth`,
+        unix: `curl -fsSL --max-redirs 0 ${origin}/install.sh | sh`,
       });
     },
   );
@@ -89,7 +61,7 @@ describe("localExecutorDeployment", () => {
       localExecutorDeployment("http://localhost:8006/api", "http://[::1]:3000")
         .installCommands,
     ).toEqual({
-      unix: "curl -fsSL --max-redirs 0 'http://[::1]:3000/install.sh' | sh -s -- --platform-url http://localhost:8006 --platform-oauth-url 'http://[::1]:3000/auth'",
+      unix: "curl -fsSL --max-redirs 0 'http://[::1]:3000/install.sh' | sh",
     });
   });
 
@@ -105,55 +77,32 @@ describe("localExecutorDeployment", () => {
     expect(deployment.platformURL).toBe(origin);
   });
 
-  it("preserves a self-hosted backend path prefix", () => {
-    const deployment = localExecutorDeployment(
-      "/backend/api/",
-      "https://my-autogpt.example",
-    );
-
-    expect(deployment.platformURL).toBe("https://my-autogpt.example/backend");
-    expect(deployment.installCommands?.unix).toBe(
-      "curl -fsSL https://my-autogpt.example/install.sh | sh -s -- --platform-url https://my-autogpt.example/backend --platform-oauth-url https://my-autogpt.example/auth",
-    );
-  });
-
-  it("leaves an address bare when every character of it is plain to a shell", () => {
+  it("leaves the script's address bare when every character of it is plain to a shell", () => {
     expect(
-      localExecutorDeployment(
-        "https://user@api.example.com:8443/a_b-c.d,e+f=g%20h/api",
-        "https://app.example.com:8443",
-      ).installCommands?.unix,
-    ).toBe(
-      "curl -fsSL https://app.example.com:8443/install.sh | sh -s -- --platform-url https://user@api.example.com:8443/a_b-c.d,e+f=g%20h --platform-oauth-url https://app.example.com:8443/auth",
-    );
+      localExecutorDeployment("/api", "https://my_auto-gpt.example.com:8443")
+        .installCommands?.unix,
+    ).toBe("curl -fsSL https://my_auto-gpt.example.com:8443/install.sh | sh");
   });
 
-  it.each(["~", "&", "$", "!", "*", "(", ")", ";", "|"])(
-    "puts an address that holds %s in quotes, so a shell reads nothing into it",
+  it.each(["~", "&", "$", "!", "*", "(", ")", ";"])(
+    "puts the script's address in quotes when it holds %s, so a shell reads nothing into it",
     (character) => {
+      const origin = `https://a${character}b.example.com`;
+
       expect(
-        localExecutorDeployment(
-          `https://api.example.com/a${character}b/api`,
-          "https://app.example.com",
-        ).installCommands?.unix,
-      ).toBe(
-        `curl -fsSL https://app.example.com/install.sh | sh -s -- --platform-url 'https://api.example.com/a${character}b' --platform-oauth-url https://app.example.com/auth`,
-      );
+        localExecutorDeployment("/api", origin).installCommands?.unix,
+      ).toBe(`curl -fsSL '${origin}/install.sh' | sh`);
     },
   );
 
-  it("quotes command arguments without exposing URL shell metacharacters", () => {
+  it("writes a quote in the script's address as %27, inside the quotes", () => {
     expect(
-      localExecutorDeployment(
-        "https://api.example.com/it's/api",
-        "https://app.example.com",
-      ).installCommands?.unix,
-    ).toBe(
-      "curl -fsSL https://app.example.com/install.sh | sh -s -- --platform-url 'https://api.example.com/it%27s' --platform-oauth-url https://app.example.com/auth",
-    );
+      localExecutorDeployment("/api", "https://it's.example.com")
+        .installCommands?.unix,
+    ).toBe("curl -fsSL 'https://it%27s.example.com/install.sh' | sh");
   });
 
-  it("hands the script no word, holds curl with no HTTPS options, and quotes no plain address", () => {
+  it("names no address after sh, no word for the script, and no HTTPS options for curl", () => {
     for (const [apiURL, origin] of [
       ["https://backend.agpt.co/api", "https://platform.agpt.co"],
       ["https://api.example.com/api", "https://app.example.com"],
@@ -161,8 +110,22 @@ describe("localExecutorDeployment", () => {
     ]) {
       expect(
         localExecutorDeployment(apiURL, origin).installCommands?.unix,
-      ).not.toMatch(/connect|--proto|--tlsv1\.2|local-pc|'/);
+      ).not.toMatch(
+        /connect|--proto|--tlsv1\.2|local-pc|sh -s|--platform-|api\.|8006|'/,
+      );
     }
+  });
+
+  it("preserves a self-hosted backend path prefix, for the Windows app's settings", () => {
+    const deployment = localExecutorDeployment(
+      "/backend/api/",
+      "https://my-autogpt.example",
+    );
+
+    expect(deployment.platformURL).toBe("https://my-autogpt.example/backend");
+    expect(deployment.windowsSettingsCommand).toContain(
+      `'platform_url = "https://my-autogpt.example/backend"'`,
+    );
   });
 });
 
@@ -284,6 +247,17 @@ describe("the PowerShell line that points the Windows app at a deployment", () =
       ).windowsSettingsCommand,
     ).toBe(
       String.raw`New-Item -ItemType Directory -Force "$env:APPDATA\autogpt-local-executor" | Out-Null; Set-Content -LiteralPath "$env:APPDATA\autogpt-local-executor\config.toml" -Value 'platform_url = "https://api.example.com"', 'platform_oauth_url = "https://app.example.com/auth"'`,
+    );
+  });
+
+  it("keeps what PowerShell would read into an address inside single quotes", () => {
+    expect(
+      localExecutorDeployment(
+        "https://user@api.example.com:8443/a$b;c&d|e,f+g=h/api",
+        "https://app.example.com",
+      ).windowsSettingsCommand,
+    ).toContain(
+      `-Value 'platform_url = "https://user@api.example.com:8443/a$b;c&d|e,f+g=h"', 'platform_oauth_url = "https://app.example.com/auth"'`,
     );
   });
 

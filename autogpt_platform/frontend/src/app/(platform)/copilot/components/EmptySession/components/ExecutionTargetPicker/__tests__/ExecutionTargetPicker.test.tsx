@@ -394,7 +394,7 @@ describe("ExecutionTargetPicker", () => {
     expect(screen.getByText("Paste this into a terminal:")).toBeDefined();
     expect(
       screen.getByText(
-        "curl -fsSL --max-redirs 0 http://localhost:3000/install.sh | sh -s -- --platform-url http://localhost:8006 --platform-oauth-url http://localhost:3000/auth",
+        "curl -fsSL --max-redirs 0 http://localhost:3000/install.sh | sh",
       ),
     ).toBeDefined();
     expect(screen.getByText(WHAT_THE_COMMAND_DOES)).toBeDefined();
@@ -421,45 +421,38 @@ describe("ExecutionTargetPicker", () => {
     expect(screen.getByRole("button", { name: "Check Again" })).toBeDefined();
   });
 
-  it("gives the one-line install on a deployment reached over HTTPS", async () => {
-    const user = userEvent.setup();
-    mockMachines([]);
-    servedAt("https://autogpt.example.com", "https://api.example.com/api");
+  it.each([
+    [
+      "the hosted AutoGPT",
+      "https://platform.agpt.co",
+      "https://backend.agpt.co/api",
+    ],
+    [
+      "a self-hosted AutoGPT",
+      "https://autogpt.example.com",
+      "https://api.example.com/api",
+    ],
+  ])(
+    "gives %s the one command over HTTPS, with nothing after sh",
+    async (_case, origin, apiURL) => {
+      const user = userEvent.setup();
+      mockMachines([]);
+      servedAt(origin, apiURL);
 
-    render(<ExecutionTargetPicker />);
-    await openTheSetupSteps(user);
+      render(<ExecutionTargetPicker />);
+      await openTheSetupSteps(user);
 
-    for (const system of ["Linux", "macOS"]) {
-      await showTheCommandFor(user, system);
+      for (const system of ["Linux", "macOS"]) {
+        await showTheCommandFor(user, system);
 
-      expect(
-        screen.getByText(
-          "curl -fsSL https://autogpt.example.com/install.sh | sh -s -- --platform-url https://api.example.com --platform-oauth-url https://autogpt.example.com/auth",
-        ),
-      ).toBeDefined();
-      expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
-      expect(screen.queryByText(/reached over plain HTTP/)).toBeNull();
-    }
-  });
-
-  it("names no address in the command on the hosted AutoGPT, which is where it connects by itself", async () => {
-    const user = userEvent.setup();
-    mockMachines([]);
-    readOn(MAC);
-    servedAt("https://platform.agpt.co", "https://backend.agpt.co/api");
-
-    render(<ExecutionTargetPicker />);
-    await openTheSetupSteps(user);
-
-    for (const system of ["macOS", "Linux"]) {
-      await showTheCommandFor(user, system);
-
-      expect(
-        screen.getByText("curl -fsSL https://platform.agpt.co/install.sh | sh"),
-      ).toBeDefined();
-      expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
-    }
-  });
+        expect(
+          screen.getByText(`curl -fsSL ${origin}/install.sh | sh`),
+        ).toBeDefined();
+        expect(actionsOnTheTab()).toEqual({ commands: 1, links: [] });
+        expect(screen.queryByText(/reached over plain HTTP/)).toBeNull();
+      }
+    },
+  );
 
   it("offers nothing on a deployment reached over plain HTTP, which a computer refuses to connect to", async () => {
     const user = userEvent.setup();
@@ -761,8 +754,7 @@ describe("ExecutionTargetPicker", () => {
       state: "available",
       url: RELEASED_WINDOWS_APP,
     });
-    const command =
-      "curl -fsSL https://app.example.com/install.sh | sh -s -- --platform-url https://api.example.com --platform-oauth-url https://app.example.com/auth";
+    const command = "curl -fsSL https://app.example.com/install.sh | sh";
 
     render(<ExecutionTargetPicker />);
     await openTheSetupSteps(user);
@@ -909,9 +901,9 @@ describe("ExecutionTargetPicker", () => {
       const copy = screen.getByRole("button", { name: COPY_COMMAND });
       await user.click(copy);
 
-      // Its end is off the edge of its box, and comes along all the same.
+      // All of it, whatever of it the box has room to show.
       expect(await navigator.clipboard.readText()).toBe(
-        "curl -fsSL https://app.example.com/install.sh | sh -s -- --platform-url https://api.example.com --platform-oauth-url https://app.example.com/auth",
+        "curl -fsSL https://app.example.com/install.sh | sh",
       );
       await waitFor(() => expect(shows(copy, Tick02Icon)).toBe(true));
       // The button is the one that was pressed, under the name it had.
@@ -1060,11 +1052,11 @@ describe("ExecutionTargetPicker", () => {
         );
         expect(wordsOfTheCard()).not.toMatch(/config\.toml/);
         expect(card.querySelector("details")).toBeNull();
-        // The script connects by itself and is served at the address's
-        // root, so no command names a word for it or the folder it was in.
+        // The script at the address's root is the deployment's own and
+        // connects to it, so no command names a word or an address for it.
         for (const command of Array.from(card.querySelectorAll("code"))) {
           expect(command.textContent).not.toMatch(
-            /\bconnect\b|--proto|--tlsv1|local-pc/,
+            /\bconnect\b|--proto|--tlsv1|local-pc|sh -s|--platform-/,
           );
         }
       }
