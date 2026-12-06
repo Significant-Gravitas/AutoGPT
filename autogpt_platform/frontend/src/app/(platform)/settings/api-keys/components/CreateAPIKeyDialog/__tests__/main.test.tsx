@@ -18,10 +18,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CreateAPIKeyDialog } from "../CreateAPIKeyDialog";
 
-vi.mock("@/lib/supabase/hooks/useSupabase", () => ({
-  useSupabase: () => ({ user: { id: "user-owner" } }),
-}));
-
 const TEAM = {
   id: "team-a",
   name: "Growth",
@@ -29,6 +25,14 @@ const TEAM = {
   isDefault: false,
   joinPolicy: "closed",
   orgId: "org-team",
+};
+
+const DEFAULT_TEAM = {
+  ...TEAM,
+  id: "team-default",
+  name: "General",
+  slug: "general",
+  isDefault: true,
 };
 
 const CREATED: CreateAPIKeyResponse = {
@@ -52,7 +56,7 @@ beforeEach(() => {
     activeOrgID: "org-team",
     activeTeamID: TEAM.id,
     orgs: [],
-    teams: [TEAM],
+    teams: [DEFAULT_TEAM, TEAM],
     isLoaded: true,
   });
 });
@@ -80,24 +84,31 @@ async function createKey() {
 }
 
 describe("CreateAPIKeyDialog scope", () => {
-  it.each([true, false])(
-    "creates the key in your personal organization with rollout=%s",
-    async (enabled) => {
-      vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", String(enabled));
-      setLastUsedTeam("org-team", CreateSurface.ApiKey, TEAM.id);
-      const sent = captureCreate();
+  it("creates the key at the active organization's home", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
+    setLastUsedTeam("org-team", CreateSurface.ApiKey, TEAM.id);
+    const sent = captureCreate();
 
-      render(<CreateAPIKeyDialog open onOpenChange={() => {}} />);
-      await createKey();
+    render(<CreateAPIKeyDialog open onOpenChange={() => {}} />);
+    await createKey();
 
-      // No scope headers: the server picks your personal organization and its
-      // default team, whichever organization is active here.
-      await waitFor(() => expect(sent).toHaveLength(1));
-      expect(sent[0]).toEqual({ org: null, team: null });
-    },
-  );
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ org: "org-team", team: null });
+  });
 
-  it("offers no team to restrict the key to", async () => {
+  it("creates the key in the default team with organizations off", async () => {
+    vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "false");
+    setLastUsedTeam("org-team", CreateSurface.ApiKey, TEAM.id);
+    const sent = captureCreate();
+
+    render(<CreateAPIKeyDialog open onOpenChange={() => {}} />);
+    await createKey();
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({ org: "org-team", team: DEFAULT_TEAM.id });
+  });
+
+  it("offers no team to restrict the key to while teams are hidden", async () => {
     vi.stubEnv("NEXT_PUBLIC_FORCE_FLAG_SHOW_ORG_SETTINGS", "true");
 
     render(<CreateAPIKeyDialog open onOpenChange={() => {}} />);

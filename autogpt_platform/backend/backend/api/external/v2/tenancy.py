@@ -1,15 +1,16 @@
 """
 V2 External API - Tenancy resolution
 
-Every v2 request acts inside exactly one organization and team. The tenant is
-bound to the credential: an API key is minted in an org (`organizationId`) and
-pinned to a team (`teamIdRestriction`), the same pair v1 external honours.
+Every v2 request acts inside exactly one organization, and optionally inside one
+team within it. The tenant is bound to the credential: an API key is minted in
+an org (`organizationId`) and may be pinned to a team (`teamIdRestriction`),
+which is the same pair v1 external honours. A key with no org — every key
+minted before orgs existed — acts in the caller's personal org, as does one
+naming that org but no team, in its default team, where personal rows live.
 
-For now a credential acts only in its owner's personal organization and that
-organization's default team, where its rows live, whatever the org rollout
-says, until credentials get a design for shared organizations. A key with no
-org, or no team, acts there; a key minted elsewhere, or an `X-Team-Id` naming
-another team, is refused.
+A key that is not pinned to a team may select one per request with `X-Team-Id`,
+matching the header the internal API uses. Without it, a key minted in a shared
+org runs at org-home, which is what the web app does when no team is selected.
 
 Handlers depend on `require_permission`/`require_auth` from this module rather
 than from `..middleware`, so no v2 endpoint can reach the database without a
@@ -27,7 +28,7 @@ from pydantic import BaseModel
 from starlette import status
 
 from backend.api.external import middleware
-from backend.api.org_rollout import require_personal_scope
+from backend.api.org_rollout import credential_scope
 from backend.data.auth.base import APIAuthorizationInfo
 from backend.data.db import prisma
 from backend.data.entitlement import enforce_entitlement
@@ -222,9 +223,7 @@ async def resolve_tenant(
                 f"These credentials are restricted to team {auth.team_id_restriction}"
             )
         await _assert_active_team_member(auth.user_id, organization_id, requested_team)
-        if requested_team != team_id:
-            # Credentials act only in the personal default team: refused.
-            await _require_rollout_scope(auth, organization_id, requested_team)
+        team_id = requested_team
 
     return TenantContext(
         user_id=auth.user_id,
@@ -279,7 +278,7 @@ def owned_by_caller(resource: OwnedT, auth: TenantContext, what: str) -> OwnedT:
 
 async def resolve_credential_tenancy(
     auth: APIAuthorizationInfo,
-) -> tuple[str, str]:
+) -> tuple[str, Optional[str]]:
     """The org and team a credential is bound to, independent of any request.
 
     Also used by the MCP server, which authenticates outside the dependency
@@ -291,18 +290,10 @@ async def resolve_credential_tenancy(
             await _assert_active_team_member(
                 auth.user_id, auth.organization_id, auth.team_id_restriction
             )
-    return await _require_rollout_scope(
-        auth, auth.organization_id, auth.team_id_restriction
-    )
-
-
-async def _require_rollout_scope(
-    auth: APIAuthorizationInfo, organization_id: Optional[str], team_id: Optional[str]
-) -> tuple[str, str]:
-    """The caller's personal org and default team, which credentials act in
-    whatever the org rollout says; any other scope is refused."""
     try:
-        return await require_personal_scope(auth.user_id, organization_id, team_id)
+        return await credential_scope(
+            auth.user_id, auth.organization_id, auth.team_id_restriction
+        )
     except HTTPException as e:
         raise NotAuthorizedError(str(e.detail)) from e
 

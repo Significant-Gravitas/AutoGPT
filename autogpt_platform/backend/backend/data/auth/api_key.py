@@ -14,7 +14,6 @@ from pydantic import Field
 
 from backend.data.db import prisma
 from backend.data.includes import MAX_USER_API_KEYS_FETCH
-from backend.data.tenancy import has_live_tenancy
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
 
 from .base import APIAuthorizationInfo
@@ -188,13 +187,9 @@ async def _verify_api_key_candidates(
                 plaintext_key, matched_api_key
             )
 
-        if not await has_live_tenancy(
-            matched_api_key.user_id,
-            matched_api_key.organization_id,
-            matched_api_key.team_id_restriction,
-        ):
-            return None
-
+        # Whether the owner is still a member where the key acts is checked
+        # where it is used (v1's `require_auth`, v2's tenancy, the MCP
+        # verifier), which refuse a former member's key with a 403 saying so.
         await _record_use(matched_api_key)
         return matched_api_key.without_hash()
     except Exception as e:

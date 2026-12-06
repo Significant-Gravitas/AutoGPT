@@ -1939,10 +1939,6 @@ class TestPR14APIKeyTenancy:
             "backend.data.auth.api_key.PrismaAPIKey.prisma",
             return_value=self.mock_prisma_actions,
         )
-        mocker.patch(
-            "backend.data.auth.api_key.has_live_tenancy",
-            new=AsyncMock(return_value=True),
-        )
 
     @pytest.mark.asyncio
     async def test_create_api_key_with_org_context(self):

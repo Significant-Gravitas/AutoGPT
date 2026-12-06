@@ -38,16 +38,9 @@ PERSONAL_ORG = "personal-org"
 
 
 @pytest.fixture(autouse=True)
-def _org_collaboration_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """These tests are about membership; the org rollout gate in front of an
-    explicit scope is tested in `orgs/external_scope_rollout_test.py`."""
-    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
-
-
-@pytest.fixture(autouse=True)
 def _org_a_is_the_callers_personal_org(mocker: pytest_mock.MockFixture) -> AsyncMock:
-    """Credentials act only in their owner's personal org and its default
-    team, so the membership tests below run in that org."""
+    """A credential naming its owner's personal org but no team acts in that
+    org's default team, where personal rows live (`credential_scope`)."""
     return mocker.patch(
         "backend.api.org_rollout.get_user_default_team",
         new_callable=AsyncMock,
@@ -254,26 +247,27 @@ async def test_org_key_resolves_to_its_own_orgs_default_team(
 
 
 @pytest.mark.asyncio
-async def test_a_team_organizations_key_is_refused(
+async def test_a_team_organizations_key_acts_at_its_home(
     mocker: pytest_mock.MockFixture,
 ) -> None:
-    """Until credentials have their own design, only personal ones act."""
     _mock_membership(mocker, org_id=ORG_B)
 
-    with pytest.raises(NotAuthorizedError, match="not enabled"):
-        await resolve_tenant(_credential(organization_id=ORG_B))
+    tenant = await resolve_tenant(_credential(organization_id=ORG_B))
+
+    assert (tenant.organization_id, tenant.team_id) == (ORG_B, None)
 
 
 @pytest.mark.asyncio
-async def test_a_team_header_outside_the_default_team_is_refused(
+async def test_a_team_header_selects_another_team_its_owner_is_in(
     mocker: pytest_mock.MockFixture,
 ) -> None:
     _mock_membership(mocker, org_id=ORG_A)
 
-    with pytest.raises(NotAuthorizedError, match="not enabled"):
-        await resolve_tenant(
-            _credential(organization_id=ORG_A), requested_team="team-other"
-        )
+    tenant = await resolve_tenant(
+        _credential(organization_id=ORG_A), requested_team="team-other"
+    )
+
+    assert (tenant.organization_id, tenant.team_id) == (ORG_A, "team-other")
 
 
 @pytest.mark.asyncio

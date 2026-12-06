@@ -836,8 +836,8 @@ def _api_key_info(user_id: str):
 
 @pytest.fixture
 def personal_default_team(mocker: pytest_mock.MockFixture) -> AsyncMock:
-    """The request's "test-org" is the caller's personal org. Keys act there
-    only, in its default team, until credentials get their own design."""
+    """The request's "test-org" is the caller's personal org, where a key
+    naming no team acts in the default team (`credential_scope`)."""
     return mocker.patch(
         "backend.api.org_rollout.get_user_default_team",
         new=AsyncMock(return_value=("test-org", "test-workspace")),
@@ -885,28 +885,32 @@ def test_create_api_key_omitted_team_lands_in_the_default_team(
     assert create_mock.await_args.kwargs["team_id_restriction"] == "test-workspace"
 
 
-def test_create_api_key_refuses_a_team_organization(
-    mocker: pytest_mock.MockFixture, personal_default_team: AsyncMock
+def test_create_api_key_in_a_team_organization_acts_at_its_home(
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+    personal_default_team: AsyncMock,
 ) -> None:
     personal_default_team.return_value = ("personal-org", "personal-team")
     create_mock = mocker.patch(
         "backend.api.features.api_keys.routes.api_key_db.create_api_key",
-        new=AsyncMock(),
+        new=AsyncMock(return_value=(_api_key_info(test_user_id), "agpt_plaintext")),
     )
 
     response = client.post("/api-keys", json={"name": "k", "permissions": []})
 
-    assert response.status_code == 403
-    assert "not enabled" in response.json()["detail"]
-    create_mock.assert_not_awaited()
+    assert response.status_code == 200
+    assert create_mock.await_args.kwargs["organization_id"] == "test-org"
+    assert create_mock.await_args.kwargs["team_id_restriction"] is None
 
 
-def test_create_api_key_refuses_another_team_of_the_personal_org(
-    mocker: pytest_mock.MockFixture, personal_default_team: AsyncMock
+def test_create_api_key_is_pinned_to_any_team_the_caller_is_in(
+    mocker: pytest_mock.MockFixture,
+    test_user_id: str,
+    personal_default_team: AsyncMock,
 ) -> None:
     create_mock = mocker.patch(
         "backend.api.features.api_keys.routes.api_key_db.create_api_key",
-        new=AsyncMock(),
+        new=AsyncMock(return_value=(_api_key_info(test_user_id), "agpt_plaintext")),
     )
     mocker.patch(
         "backend.api.live_auth.get_user_team_ids",
@@ -917,8 +921,9 @@ def test_create_api_key_refuses_another_team_of_the_personal_org(
         "/api-keys", json={"name": "k", "permissions": [], "team_id": TEAM_ID}
     )
 
-    assert response.status_code == 403
-    create_mock.assert_not_awaited()
+    assert response.status_code == 200
+    assert create_mock.await_args.kwargs["organization_id"] == "test-org"
+    assert create_mock.await_args.kwargs["team_id_restriction"] == TEAM_ID
 
 
 def test_create_api_key_rejects_non_member_team(

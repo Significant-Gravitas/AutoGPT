@@ -26,6 +26,7 @@ from prisma.models import (
     TeamMember,
     User,
 )
+from prisma.types import AgentGraphWhereInput, LibraryAgentWhereInput
 from pydantic import BaseModel
 
 from backend.api.external import middleware
@@ -159,10 +160,13 @@ async def test_a_removed_member_can_no_longer_create_in_the_former_organization(
 
     assert created.status_code == 201, created.text
     assert scheduled.status_code == 200, scheduled.text
-    assert scheduler.await_args.kwargs["session"].organization_id == tenants.shared
+    # The tool hands _execute the user and the session in that order.
+    _, session = scheduler.await_args.args
+    assert session.organization_id == tenants.shared
     assert await _graphs(tenants.member, tenants.shared) == 1
     assert await _library_rows(tenants.member, tenants.shared) == 1
 
+    await _drop_what_they_made(tenants.member, tenants.shared)
     await org_db.remove_org_member(
         tenants.shared, tenants.member, requesting_user_id=tenants.owner
     )
@@ -176,8 +180,8 @@ async def test_a_removed_member_can_no_longer_create_in_the_former_organization(
     ):
         assert refused.status_code == 401
     assert scheduler.await_count == 1
-    assert await _graphs(tenants.member, tenants.shared) == 1
-    assert await _library_rows(tenants.member, tenants.shared) == 1
+    assert await _graphs(tenants.member, tenants.shared) == 0
+    assert await _library_rows(tenants.member, tenants.shared) == 0
 
     # Keys for anywhere else, and the colleagues' keys, are untouched.
     for key in (personal_key, pre_org_key, owner_key):
@@ -226,6 +230,7 @@ async def test_a_team_key_ends_with_the_team_membership(
     assert graph is not None
     assert (graph.organizationId, graph.teamId) == (tenants.shared, tenants.squad)
 
+    await _drop_what_they_made(tenants.member, tenants.shared, tenants.squad)
     await team_db.remove_team_member(tenants.squad, tenants.member)
 
     assert await _status(team_key) == APIKeyStatus.REVOKED
@@ -331,6 +336,27 @@ async def _row(key: Key) -> APIKey:
 
 async def _status(key: Key) -> APIKeyStatus:
     return (await _row(key)).status
+
+
+async def _drop_what_they_made(
+    user_id: str, organization_id: str, team_id: str | None = None
+) -> None:
+    """This fork refuses to remove a member who still owns workflows where
+    they are removed from, as an org resource's owner must be a member
+    there; upstream keeps them. So the member's go first."""
+    graphs: AgentGraphWhereInput = {
+        "userId": user_id,
+        "organizationId": organization_id,
+    }
+    entries: LibraryAgentWhereInput = {
+        "userId": user_id,
+        "organizationId": organization_id,
+    }
+    if team_id is not None:
+        graphs["teamId"] = team_id
+        entries["teamId"] = team_id
+    await LibraryAgent.prisma().delete_many(where=entries)
+    await AgentGraph.prisma().delete_many(where=graphs)
 
 
 async def _graphs(user_id: str, organization_id: str) -> int:

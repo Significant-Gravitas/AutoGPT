@@ -1,8 +1,8 @@
 """A v1 key reads and starts runs only of workflows in the organization it names.
 
 Against Postgres, through the real External API app: real keys, organizations,
-workflows, runs and a marketplace submission. The fork admits only personal-default-team credentials; other organization keys
-are refused at admission. Only the rate limiter, paywall and queue are stubbed.
+workflows, runs and a marketplace submission. Only the rate limiter's counter,
+the paywall and the executor's queue are stubbed.
 """
 
 import uuid
@@ -25,6 +25,7 @@ from prisma.models import (
     TeamMember,
     User,
 )
+from prisma.types import AgentGraphExecutionCreateInput, LibraryAgentCreateInput
 from pydantic import BaseModel
 
 from backend.api.external import middleware
@@ -121,11 +122,11 @@ async def client(v1_counter) -> AsyncIterator[AsyncClient]:
         yield client
 
 
-KEYS_AND_STATUSES = [("home", 200), ("elsewhere", 403), ("no organization", 200)]
+KEYS_AND_STATUSES = [("home", 200), ("elsewhere", 404), ("no organization", 200)]
 # A key that names no organization acts in its owner's personal one, ``home``.
 ELSEWHERE_KEYS_AND_STATUSES = [
     ("home", 404),
-    ("elsewhere", 403),
+    ("elsewhere", 200),
     ("no organization", 404),
 ]
 
@@ -186,7 +187,7 @@ async def test_a_run_is_not_read_in_its_organization_if_its_workflow_is_elsewher
         headers={"X-API-Key": setup.keys["elsewhere"]},
     )
 
-    assert response.status_code == 403
+    assert response.status_code == 404
 
 
 async def test_a_key_does_not_read_a_teammates_run_in_its_organization(
@@ -198,7 +199,7 @@ async def test_a_key_does_not_read_a_teammates_run_in_its_organization(
         headers={"X-API-Key": setup.keys["elsewhere"]},
     )
 
-    assert response.status_code == 403
+    assert response.status_code == 404
 
 
 @pytest.mark.parametrize("key, status", KEYS_AND_STATUSES)
@@ -225,41 +226,44 @@ async def test_a_workflow_is_run_only_through_a_key_for_its_organization(
 async def _workflow_with_run(
     user_id: str, graph_org: str | None, run_org: str
 ) -> tuple[str, str]:
-    graph_team = (
-        await Team.prisma().find_first(where={"orgId": graph_org, "isDefault": True})
-        if graph_org
-        else None
-    )
-    run_team = await Team.prisma().find_first(
-        where={"orgId": run_org, "isDefault": True}
-    )
+    graph_team = await _personal_team(graph_org) if graph_org else None
     graph = await graph_db.create_graph(
         graph_db.Graph(name="Weekly report", description=""),
         user_id,
         organization_id=graph_org,
-        team_id=graph_team.id if graph_team else None,
+        team_id=graph_team,
     )
-    if graph_org and graph_team:
-        await LibraryAgent.prisma().create(
-            data={
-                "userId": user_id,
-                "agentGraphId": graph.id,
-                "agentGraphVersion": graph.version,
-                "organizationId": graph_org,
-                "teamId": graph_team.id,
-            }
-        )
-    run = await AgentGraphExecution.prisma().create(
-        data={
+    if graph_org:
+        library_entry: LibraryAgentCreateInput = {
+            "userId": user_id,
             "agentGraphId": graph.id,
             "agentGraphVersion": graph.version,
-            "userId": user_id,
-            "organizationId": run_org,
-            "teamId": run_team.id if run_team else None,
-            "executionStatus": AgentExecutionStatus.COMPLETED,
+            "organizationId": graph_org,
         }
-    )
-    return graph.id, run.id
+        if graph_team:
+            library_entry["teamId"] = graph_team
+        await LibraryAgent.prisma().create(data=library_entry)
+    run: AgentGraphExecutionCreateInput = {
+        "agentGraphId": graph.id,
+        "agentGraphVersion": graph.version,
+        "userId": user_id,
+        "organizationId": run_org,
+        "executionStatus": AgentExecutionStatus.COMPLETED,
+    }
+    if run_team := await _personal_team(run_org):
+        run["teamId"] = run_team
+    created = await AgentGraphExecution.prisma().create(data=run)
+    return graph.id, created.id
+
+
+async def _personal_team(org_id: str) -> str | None:
+    """Where an org's rows live: a personal org's in its default team (as this
+    fork keeps them), a shared org's at its home, as upstream's test has them."""
+    org = await Organization.prisma().find_unique(where={"id": org_id})
+    if org is None or not org.isPersonal:
+        return None
+    team = await Team.prisma().find_first(where={"orgId": org_id, "isDefault": True})
+    return team.id if team else None
 
 
 async def _submit_to_marketplace(user_id: str, graph_id: str, org_id: str) -> None:

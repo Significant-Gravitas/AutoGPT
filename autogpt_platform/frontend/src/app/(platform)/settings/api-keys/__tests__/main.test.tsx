@@ -192,7 +192,7 @@ describe("SettingsApiKeysPage - list rendering", () => {
     expect(screen.getByText("Gamma Key")).toBeDefined();
   });
 
-  test("lists your personal keys whichever organization is active", async () => {
+  test("lists the keys of the active organization and team", async () => {
     useOrgTeamStore.setState({
       activeOrgID: "org-team",
       activeTeamID: "team-a",
@@ -205,15 +205,13 @@ describe("SettingsApiKeysPage - list rendering", () => {
           org: info.request.headers.get(ORG_HEADER_NAME),
           team: info.request.headers.get(TEAM_HEADER_NAME),
         });
-        return [makeKey({ id: "p", name: "Personal Key" })];
+        return [makeKey({ id: "t", name: "Team Key" })];
       }),
     );
 
     render(<SettingsApiKeysPage />);
 
-    // No scope headers: the server answers for your personal organization's
-    // default team, where every key lives for now.
-    expect(await screen.findByText("Personal Key")).toBeDefined();
-    expect(sent[0]).toEqual({ org: null, team: null });
+    expect(await screen.findByText("Team Key")).toBeDefined();
+    expect(sent[0]).toEqual({ org: "org-team", team: "team-a" });
   });
 });

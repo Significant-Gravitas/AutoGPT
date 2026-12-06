@@ -3793,7 +3793,7 @@
       "post": {
         "tags": ["v1", "api-keys"],
         "summary": "Create new API key",
-        "description": "Create a new API key in your personal organization's default team.\n\nKeys act there only for now; one for any other organization or team is\nrefused with a 403.",
+        "description": "Create a new API key in the active organization, pinned to the\nrequested team or acting at the organization's home.\n\nIn the personal organization a key without a team acts in its default\nteam, where personal rows live (`credential_scope`).",
         "operationId": "postV1Create new api key",
         "requestBody": {
           "content": {

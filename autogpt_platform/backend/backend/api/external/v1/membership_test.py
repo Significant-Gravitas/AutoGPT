@@ -198,10 +198,9 @@ async def test_a_members_key_creates_where_it_was_issued(
     # _execute the user and the session in that order.
     _, session = writes["schedule"].await_args.args
     assert (session.user_id, session.organization_id) == (owner, acts_in)
-    if organization_id:
-        membership.assert_awaited_with(owner, organization_id, team_id)
-    else:
-        membership.assert_not_awaited()
+    # A key naming no organization is bound to its owner's personal default
+    # team before the check, so the check reads that membership.
+    membership.assert_awaited_with(owner, acts_in, acts_in_team)
 
 
 async def test_the_membership_is_read_once_per_request_and_then_reused(

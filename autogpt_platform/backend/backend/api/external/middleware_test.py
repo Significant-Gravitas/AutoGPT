@@ -274,15 +274,18 @@ async def test_oauth_without_app_scope_uses_live_default_context(mocker) -> None
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "app_org, app_team, allowed",
-    [("personal-org", None, True), ("org-2", "team-2", False)],
-    ids=["callers-personal-org", "team-org"],
+    "app_org, app_team, acts_in",
+    [
+        ("personal-org", None, ("personal-org", "default-team")),
+        ("org-2", "team-2", ("org-2", "team-2")),
+        ("org-2", None, ("org-2", None)),
+    ],
+    ids=["callers-personal-org", "team-of-an-org", "org-home"],
 )
-async def test_an_oauth_app_in_an_organization_acts_only_in_a_personal_one(
-    mocker, monkeypatch, app_org: str, app_team: str | None, allowed: bool
+async def test_an_oauth_app_in_an_organization_acts_there(
+    mocker, app_org: str, app_team: str | None, acts_in: tuple[str, str | None]
 ) -> None:
-    """Personal-only credentials until credentials get their own design."""
-    monkeypatch.setenv("FORCE_FLAG_SHOW_ORG_SETTINGS", "true")
+    """Whether the owner is still a member there is `require_auth`'s check."""
     token = OAuthAccessTokenInfo(
         id="token-1",
         user_id="user-1",
@@ -311,15 +314,9 @@ async def test_an_oauth_app_in_an_organization_acts_only_in_a_personal_one(
         new=AsyncMock(return_value=("personal-org", "default-team")),
     )
 
-    if not allowed:
-        with pytest.raises(HTTPException) as refused:
-            await middleware._scope_oauth_token(token, application)
-        assert refused.value.status_code == 403
-        return
     scoped = await middleware._scope_oauth_token(token, application)
 
-    assert scoped.organization_id == "personal-org"
-    assert scoped.team_id_restriction == "default-team"
+    assert (scoped.organization_id, scoped.team_id_restriction) == acts_in
 
 
 EVERY_CREDENTIAL = pytest.mark.parametrize(

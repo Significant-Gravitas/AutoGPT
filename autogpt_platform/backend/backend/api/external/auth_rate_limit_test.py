@@ -265,7 +265,7 @@ async def test_success_refunds_after_the_owner_check(
     # is read from the database, as is the owner's membership there.
     mocker.patch.object(
         middleware,
-        "require_personal_scope",
+        "credential_scope",
         return_value=("personal-org", "personal-team"),
     )
     mocker.patch.object(middleware, "holds_membership", return_value=True)

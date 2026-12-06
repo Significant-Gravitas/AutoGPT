@@ -16,7 +16,7 @@ from backend.api.live_auth import (
     requires_live_resource_permission as requires_resource_permission,
 )
 from backend.api.live_auth import resolve_write_team_id
-from backend.api.org_rollout import require_personal_scope
+from backend.api.org_rollout import credential_scope
 from backend.data.account_deletion import refuse_closed_account
 from backend.data.auth import api_key as api_key_db
 from backend.data.tenancy import get_user_team_ids, live_resource_permission_barrier
@@ -72,10 +72,11 @@ async def create_api_key(
         ),
     ],
 ) -> CreateAPIKeyResponse:
-    """Create a new API key in your personal organization's default team.
+    """Create a new API key in the active organization, pinned to the
+    requested team or acting at the organization's home.
 
-    Keys act there only for now; one for any other organization or team is
-    refused with a 403.
+    In the personal organization a key without a team acts in its default
+    team, where personal rows live (`credential_scope`).
     """
     if (
         ctx.team_id is not None
@@ -92,7 +93,7 @@ async def create_api_key(
         ctx.org_id,
         request.team_id if request.team_id is not None else ctx.team_id,
     )
-    organization_id, team_id_restriction = await require_personal_scope(
+    organization_id, team_id_restriction = await credential_scope(
         user_id, ctx.org_id, requested_team_id
     )
     async with live_resource_permission_barrier(

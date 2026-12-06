@@ -23,7 +23,7 @@ from backend.api.external.auth_rate_limit import (
 )
 from backend.api.features.orgs.db import get_user_default_team, is_active_member
 from backend.api.live_auth import live_dependency
-from backend.api.org_rollout import require_personal_scope
+from backend.api.org_rollout import credential_scope
 from backend.data.api_activity import record_api_request
 from backend.data.auth.api_key import APIKeyInfo, validate_api_key
 from backend.data.auth.base import APIAuthorizationInfo
@@ -164,7 +164,7 @@ async def _scope_api_key(api_key: APIAuthorizationInfo) -> APIAuthorizationInfo:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="API key has an invalid workspace scope",
         )
-    return await _in_personal_scope(
+    return await _in_credential_scope(
         api_key, api_key.organization_id, api_key.team_id_restriction
     )
 
@@ -180,17 +180,19 @@ async def _scope_oauth_token(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="OAuth application has an invalid workspace scope",
         )
-    return await _in_personal_scope(
+    return await _in_credential_scope(
         token, application.organization_id, application.team_id_restriction
     )
 
 
-async def _in_personal_scope(
+async def _in_credential_scope(
     auth: APIAuthorizationInfo, organization_id: str | None, team_id: str | None
 ) -> APIAuthorizationInfo:
-    """Pin a credential to the caller's personal default team, the only scope
-    a credential acts in for now; any other scope it names is refused."""
-    organization_id, team_id = await require_personal_scope(
+    """Bind a credential to the scope it acts in (`credential_scope`): where
+    it was issued, or its owner's personal default team for one issued in no
+    organization. `require_auth` then refuses it unless its owner is still an
+    active member there."""
+    organization_id, team_id = await credential_scope(
         auth.user_id, organization_id, team_id
     )
     return auth.model_copy(
@@ -269,7 +271,7 @@ async def _verify_principal(
     return None
 
 
-async def _resolve_personal_auth_info(
+async def _resolve_scoped_auth_info(
     api_key: str | None,
     bearer: HTTPAuthorizationCredentials | None,
     *,
@@ -290,7 +292,7 @@ async def resolve_request_auth(
     api_key: str | None,
     bearer: HTTPAuthorizationCredentials | None,
     *,
-    personal_only: bool = False,
+    scoped: bool = False,
     before_api_key_verify: Callable[[], Awaitable[None]] | None = None,
 ) -> APIAuthorizationInfo | None:
     """`resolve_auth_info`, verified at most once per request.
@@ -300,12 +302,14 @@ async def resolve_request_auth(
     key costs one hash, not two; an error that isn't a rejection (the database
     unreachable) is not, so the route's own check tries again. The result is
     kept with the credential it was for, and only reused for that credential.
+    With ``scoped`` (v1) it comes back bound to the scope the credential acts
+    in (`_in_credential_scope`); v2 binds it in its own tenancy resolution.
     """
     credential = (
         api_key if api_key is not None else bearer.credentials if bearer else None
     )
     state = scope.setdefault("state", {})
-    cache_key = _REQUEST_AUTH + (":personal" if personal_only else "")
+    cache_key = _REQUEST_AUTH + (":scoped" if scoped else "")
     verified = state.get(cache_key)
     if not isinstance(verified, VerifiedCredential) or (
         verified.credential != credential
@@ -314,10 +318,10 @@ async def resolve_request_auth(
             verified = VerifiedCredential(
                 credential=credential,
                 auth=await (
-                    _resolve_personal_auth_info(
+                    _resolve_scoped_auth_info(
                         api_key, bearer, before_api_key_verify=before_api_key_verify
                     )
-                    if personal_only
+                    if scoped
                     else resolve_auth_info(
                         api_key=api_key,
                         bearer=bearer,
@@ -376,7 +380,7 @@ async def require_auth(
         api_key=api_key,
         bearer=bearer,
         before_api_key_verify=reserve,
-        personal_only=True,
+        scoped=True,
     )
     if auth is None:
         raise HTTPException(
@@ -499,9 +503,15 @@ def permission_dependency(
             else:
                 has_access = True
             if auth.organization_id is None or not has_access:
+                # A billing-only role is the usual reason; say so, as
+                # `require_resource_permission` does.
+                reason = auth.organization_id and await resource_role_refusal(
+                    auth.user_id, auth.organization_id, auth.team_id_restriction
+                )
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail="The principal no longer has access to this resource scope",
+                    detail=reason
+                    or "The principal no longer has access to this resource scope",
                 )
             yield auth
 

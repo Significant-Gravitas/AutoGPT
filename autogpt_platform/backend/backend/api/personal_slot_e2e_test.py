@@ -180,10 +180,11 @@ async def test_personal_work_in_both_slots_is_one_slot_after_the_migration(
     )
     assert saved_v2.status_code == 200, saved_v2.text
 
-    # 4. A team organization's key acts nowhere for now.
+    # 4. A team organization's key acts there, its owner being a member: the
+    # org rollout gates the web app's scopes, not a key's.
     for path in ("/external-api/v1/me", "/api/v2/me"):
-        refused = await client.get(path, headers={"X-API-Key": seeded.team_org_key})
-        assert refused.status_code == 403, (path, refused.text)
+        answered = await client.get(path, headers={"X-API-Key": seeded.team_org_key})
+        assert answered.status_code == 200, (path, answered.text)
 
     # 5. Nothing of the personal organization is left at its org-home.
     assert await _org_home_rows(owner.personal_org) == {}

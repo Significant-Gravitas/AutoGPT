@@ -4,9 +4,10 @@ The flag is not retroactive data revocation: own-personal requests without a
 team keep their normal authorized access, and persisted background execution
 keeps its recorded scope. Explicit shared scopes are rejected, never rewritten.
 
-API keys and OAuth tokens get a stricter gate, ``require_personal_scope``: they
-act only in the caller's personal organization and its default team, whatever
-the flag says, until credentials get a design for shared organizations.
+API keys and OAuth tokens are persisted with their scope too, so the flag does
+not gate them: ``credential_scope`` says where one acts, which is where it was
+issued, as upstream's organization-scoped credentials do. Whether its owner is
+still a member there is checked where the credential is verified.
 """
 
 from collections.abc import Awaitable, Callable
@@ -83,31 +84,34 @@ async def require_personal_scope_without_collaboration(
     )
 
 
-async def require_personal_scope(
+async def credential_scope(
     user_id: str, organization_id: str | None, team_id: str | None
-) -> tuple[str, str]:
-    """The scope an API key or OAuth token acts in: always personal.
+) -> tuple[str, str | None]:
+    """The organization and team an API key or OAuth token acts in.
 
-    Credentials act only in the caller's own personal organization and its
-    default team, whatever the org rollout says, until they get a design for
-    shared organizations. A credential naming no organization or no team acts
-    there; one naming anything else is refused, never rewritten.
+    One issued in an organization acts there, in the team it is pinned to or
+    at the organization's home, as upstream's credentials do. The exceptions
+    are the personal organization's: a credential naming none (one made
+    before organizations existed), or naming the personal organization but no
+    team, acts in its default team, where personal rows live. The caller
+    checks that the owner is still an active member of the scope returned.
     """
     personal_org_id, default_team_id = await get_user_default_team(user_id)
-    if personal_org_id is None or default_team_id is None:
-        raise HTTPException(
-            status_code=403,
-            detail=(
-                "No organization context available. Your account may be in an "
-                "inconsistent state — please contact support."
-            ),
-        )
-    if organization_id not in (None, personal_org_id) or team_id not in (
+    if organization_id in (None, personal_org_id) and team_id in (
         None,
         default_team_id,
     ):
+        if personal_org_id is None or default_team_id is None:
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "No organization context available. Your account may be in "
+                    "an inconsistent state — please contact support."
+                ),
+            )
+        return personal_org_id, default_team_id
+    if organization_id is None:
         raise HTTPException(
-            status_code=403,
-            detail="API access outside your personal organization is not enabled yet",
+            status_code=403, detail="These credentials have an invalid workspace scope"
         )
-    return personal_org_id, default_team_id
+    return organization_id, team_id

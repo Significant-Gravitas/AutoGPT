@@ -123,9 +123,11 @@ def v1_clock(mocker):
 
 @pytest.fixture
 def v1_personal_scope(mocker):
-    """A credential acts in its owner's personal organization and default team,
-    re-checked live against the database. These tests have neither the rows
-    nor a database, so the lookups are stubbed; the refusal rules stay real."""
+    """A credential acts where it was issued, or in its owner's personal
+    organization and default team, re-checked live against the database.
+    These tests have neither the rows nor a database, so the lookups are
+    stubbed: the owner is an active member unless a test stubs
+    `is_active_member` itself. The refusal rules stay real."""
 
     async def default_team(user_id: str) -> tuple[str, str]:
         return f"org-{user_id}", f"team-{user_id}"
@@ -138,7 +140,8 @@ def v1_personal_scope(mocker):
     mocker.patch.object(middleware, "_live_authorization_principal", allow)
     mocker.patch.object(middleware, "has_live_resource_access", return_value=True)
     mocker.patch.object(middleware, "has_live_resource_permission", return_value=True)
-    mocker.patch.object(middleware, "holds_membership", AsyncMock(return_value=True))
+    mocker.patch.object(middleware, "is_active_member", AsyncMock(return_value=True))
+    middleware.holds_membership.cache_clear()
     mocker.patch.object(routes, "live_resource_access_barrier", allow)
 
 
