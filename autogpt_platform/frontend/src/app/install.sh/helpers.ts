@@ -117,7 +117,17 @@ export function installScriptFor(apiURL: string, frontendOrigin: string) {
     if command -v curl >/dev/null 2>&1; then
         ${curl} --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$fetched" "$installer" || rm -f "$fetched"
     elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$fetched" "$installer" || rm -f "$fetched"
+        # Held as curl is: no redirect is followed. The deployment serves the
+        # installer itself, so none is needed, and one could lead to plain
+        # HTTP, where what arrives is anybody's to change before it is run.
+        # A wget that can't be told so (BusyBox's follows every redirect, and
+        # has no option for it) is not used: nothing checks what was fetched
+        # but its last line.
+        if wget --help 2>&1 | grep -e '--max-redirect' >/dev/null; then
+            wget -q --max-redirect=0 --connect-timeout=30 --read-timeout=60 --tries=3 -O "$fetched" "$installer" || rm -f "$fetched"
+        else
+            fail "this computer has no curl, and the wget it has can't be kept from following a redirect. Install curl and run the command again."
+        fi
     else
         fail "this computer has neither curl nor wget to download with. Install one of them and run the command again."
     fi

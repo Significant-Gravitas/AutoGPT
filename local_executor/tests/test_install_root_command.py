@@ -34,6 +34,9 @@ from tests.test_install_script_connect import (
     _starts,
 )
 from tests.test_install_scripts import (
+    _STAND_IN_WGET,
+    _TO_INSTALL,
+    _WGETS,
     BACK_TO_AUTOGPT,
     FAILED,
     FRONTEND,
@@ -42,7 +45,9 @@ from tests.test_install_scripts import (
     VERSION,
     Computer,
     _archive,
+    _only,
     _text,
+    _wget_calls,
     posix,
     proof,
 )
@@ -475,6 +480,109 @@ def test_the_command_ends_as_the_build_ended(over_https: _Deployment, status: in
     run = over_https.paste(over_https.command(), STAND_IN_CONNECT_STATUS=str(status))
 
     assert run.returncode == status
+
+
+# ── A computer with no curl ──────────────────────────────────────────────────
+
+# wget for the deployment's installer, which is answered from the file
+# $STAND_IN_INSTALLER names and written down like any other call. Any other
+# call is the installer's own, for a release's files.
+_SERVES_THE_INSTALLER = (
+    r"""for url in "$@"; do :; done
+if [ "$url" = "ADDRESS" ]; then
+    { printf '%s\037' "$@"; printf '\n'; } >> "$STAND_IN_LOG.wget"
+    while [ $# -gt 1 ]; do if [ "$1" = -O ]; then to=$2; fi; shift; done
+    cat "$STAND_IN_INSTALLER" > "$to"
+    exit 0
+fi
+"""
+    + _STAND_IN_WGET
+)
+
+
+def _with_wget_alone(computer: Computer, which: str) -> dict[str, str]:
+    """Take curl away, and give the computer that wget, which also answers
+    for the installer of OVER_HTTPS's deployment. Returns the settings a
+    run on that computer takes."""
+    version, usage, not_there, _options = _WGETS[which]
+    (computer.stand_ins / "curl").unlink()
+    computer.stand_in(
+        "wget",
+        _SERVES_THE_INSTALLER.replace("ADDRESS", f"{ORIGIN}/local-pc/install.sh")
+        .replace("ABOUT_VERSION", version)
+        .replace("ABOUT_HELP", usage)
+        .replace("NOT_THERE", not_there),
+    )
+    temporary = computer.folder / "tmp"
+    temporary.mkdir()
+    return {
+        "PATH": _only(computer, *_TO_INSTALL, "sh", "tail"),
+        "STAND_IN_INSTALLER": str(INSTALL_SH),
+        "TMPDIR": str(temporary),
+    }
+
+
+@posix
+def test_with_no_curl_the_command_has_wget_follow_no_redirect(tmp_path: Path) -> None:
+    """curl is held to HTTPS past every redirect, or follows none on this
+    computer. wget has no such hold, but it can be told to follow no
+    redirect at all, and none is needed: the deployment serves the
+    installer itself. A redirect could lead to plain HTTP, where what
+    arrives is anybody's to change before it is run."""
+    computer = Computer(tmp_path)
+    settings = _with_wget_alone(computer, "GNU wget")
+    _release(computer)
+
+    run = computer.install(SCRIPT=str(OVER_HTTPS), **settings)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    fetched, *for_the_release = _wget_calls(computer)
+    assert fetched[:5] == [
+        "-q",
+        "--max-redirect=0",
+        "--connect-timeout=30",
+        "--read-timeout=60",
+        "--tries=3",
+    ]
+    assert fetched[5] == "-O" and fetched[-1] == f"{ORIGIN}/local-pc/install.sh"
+    # What it fetched was run, and handed the deployment's two addresses.
+    assert _starts(computer)[-1] == [
+        f"--platform-url={BACKEND}",
+        f"--platform-oauth-url={SIGN_IN_PAGES}",
+        "connect",
+    ]
+    # The installer's own downloads, from GitHub, go on as they did: a
+    # release's files are held to their checksums, and GitHub's own
+    # redirect is how they arrive.
+    assert for_the_release and all("--max-redirect=0" not in call for call in for_the_release)
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
+@posix
+@pytest.mark.parametrize("which", ["BusyBox wget", "a wget with no time limit to set"])
+def test_a_wget_that_cannot_be_kept_from_following_a_redirect_is_not_used(
+    tmp_path: Path, which: str
+) -> None:
+    """BusyBox's wget follows every redirect and has no option for it. What
+    the command fetches it runs, and nothing checks that but its last
+    line: so with such a wget and no curl it fetches nothing, and says
+    what to install."""
+    computer = Computer(tmp_path)
+    settings = _with_wget_alone(computer, which)
+    _release(computer)
+
+    run = computer.install(SCRIPT=str(OVER_HTTPS), **settings)
+
+    assert (run.returncode, run.stdout) == (1, "")
+    assert run.stderr == (
+        f"\n{FAILED} this computer has no curl, and the wget it has can't be kept from "
+        "following a redirect. Install curl and run the command again.\n"
+    )
+    # It was asked what it can do, and never for a file.
+    assert _wget_calls(computer) == []
+    assert not computer.base.exists()
+    assert _starts(computer) == []
+    assert list((tmp_path / "tmp").iterdir()) == []
 
 
 # ── A fetch that fails, and a deployment that gives no command ───────────────

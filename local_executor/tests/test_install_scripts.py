@@ -1287,7 +1287,8 @@ _NO_SUCH_OPTION = "echo \"wget: unrecognized option '$1'\" >&2; exit 1"
 _WGETS = {
     "GNU wget": (
         "echo 'GNU Wget 1.21.4 built on linux-gnu.'; exit 0",
-        "echo 'Usage: wget [OPTION]... [URL]...'; exit 0",
+        "echo 'Usage: wget [OPTION]... [URL]...'; "
+        "echo '       --max-redirect              maximum redirections allowed per page'; exit 0",
         "2026-11-30 06:09:37 ERROR 404: Not Found.",
         ["-nv", "--connect-timeout=30", "--read-timeout=60", "--tries=3"],
     ),

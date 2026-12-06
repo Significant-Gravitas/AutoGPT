@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -86,18 +87,87 @@ done
 exit 2
 `;
 
+// wget, the two kinds a computer with no curl may have. Each writes down
+// what it was started with. Asked for its help, GNU Wget names the option
+// that keeps it from following a redirect, and BusyBox's wget has none
+// (measured: GNU Wget 1.21.4, BusyBox 1.36.1). Asked for a file, each
+// writes STAND_IN_DOWNLOAD where -O says; GNU Wget ends as
+// STAND_IN_WGET_STATUS says where that is set, having written nothing, as
+// it does at a redirect it was told not to follow (8).
+const STAND_IN_WGETS = {
+  "GNU wget": `#!/bin/sh
+{ printf '%s\\037' "$@"; printf '\\n'; } >> "$STAND_IN_LOG.wget"
+if [ "$1" = --help ]; then
+    echo "GNU Wget 1.21.4, a non-interactive network retriever."
+    echo "       --max-redirect              maximum redirections allowed per page"
+    exit 0
+fi
+while [ $# -gt 1 ]; do if [ "$1" = -O ]; then to=$2; fi; shift; done
+if [ -n "\${STAND_IN_WGET_STATUS:-}" ]; then
+    : > "$to"
+    exit "$STAND_IN_WGET_STATUS"
+fi
+cat "$STAND_IN_DOWNLOAD" > "$to"
+`,
+  "BusyBox wget": `#!/bin/sh
+{ printf '%s\\037' "$@"; printf '\\n'; } >> "$STAND_IN_LOG.wget"
+if [ "$1" = --help ]; then
+    echo "BusyBox v1.36.1 (Ubuntu 1:1.36.1-6ubuntu3.1) multi-call binary." >&2
+    echo "Usage: wget [-cqS] [--spider] [-O FILE] [-o LOGFILE] [--header STR]" >&2
+    echo "        [--no-check-certificate] [-P DIR] [-U AGENT] [-T SEC] URL..." >&2
+    exit 1
+fi
+while [ $# -gt 1 ]; do if [ "$1" = -O ]; then to=$2; fi; shift; done
+cat "$STAND_IN_DOWNLOAD" > "$to"
+`,
+};
+
+// What the script runs besides the program it downloads with.
+const BESIDES = ["sh", "mktemp", "rm", "tail", "grep", "cat"];
+
 interface Run {
   words?: string[];
   download?: string | null;
   status?: number;
+  with?: "curl" | keyof typeof STAND_IN_WGETS | "neither";
+  wgetStatus?: number;
 }
 
 // The script, piped to a shell as the command pipes it.
-function run(script: string, { words = [], download, status = 0 }: Run = {}) {
+function run(
+  script: string,
+  {
+    words = [],
+    download,
+    status = 0,
+    with: fetcher = "curl",
+    wgetStatus,
+  }: Run = {},
+) {
   const programs = join(folder, "programs");
   mkdirSync(programs, { recursive: true });
   mkdirSync(join(folder, "tmp"), { recursive: true });
-  writeFileSync(join(programs, "curl"), STAND_IN_CURL, { mode: 0o755 });
+  // With curl, the rest of the computer's programs as they are. Without
+  // it, only what the script runs: this computer's own curl is no part of
+  // a computer that has none.
+  let path = `${programs}:/usr/bin:/bin`;
+  if (fetcher === "curl") {
+    writeFileSync(join(programs, "curl"), STAND_IN_CURL, { mode: 0o755 });
+  } else {
+    path = programs;
+    for (const name of BESIDES) {
+      const found = ["/usr/bin", "/bin"]
+        .map((where) => join(where, name))
+        .find((candidate) => existsSync(candidate));
+      if (!found) throw new Error(`this computer has no ${name}`);
+      symlinkSync(found, join(programs, name));
+    }
+    if (fetcher !== "neither") {
+      writeFileSync(join(programs, "wget"), STAND_IN_WGETS[fetcher], {
+        mode: 0o755,
+      });
+    }
+  }
   const downloaded = join(folder, "downloaded.sh");
   if (download !== null) {
     writeFileSync(downloaded, download ?? STAND_IN_INSTALLER);
@@ -110,11 +180,14 @@ function run(script: string, { words = [], download, status = 0 }: Run = {}) {
     env: {
       // Next types a process's environment as one that has this.
       NODE_ENV: "test",
-      PATH: `${programs}:/usr/bin:/bin`,
+      PATH: path,
       TMPDIR: join(folder, "tmp"),
       STAND_IN_LOG: log,
       STAND_IN_STATUS: String(status),
       ...(download === null ? {} : { STAND_IN_DOWNLOAD: downloaded }),
+      ...(wgetStatus === undefined
+        ? {}
+        : { STAND_IN_WGET_STATUS: String(wgetStatus) }),
     },
   });
   function written(name: string) {
@@ -130,6 +203,7 @@ function run(script: string, { words = [], download, status = 0 }: Run = {}) {
     stdout: ended.stdout,
     stderr: ended.stderr,
     curl: written("curl"),
+    wget: written("wget"),
     installer: written("installer"),
     left: readdirSync(join(folder, "tmp")),
   };
@@ -371,6 +445,72 @@ describe.skipIf(!posix)("the command, run", () => {
         `AutoGPT install failed: could not download ${INSTALLER}. Check that this computer can reach ${ORIGIN}, then run the command again.\n`,
     );
     expect(ended.stdout).toBe("");
+    expect(ended.left).toEqual([]);
+  });
+
+  it("with no curl, has wget follow no redirect either", () => {
+    const ended = run(installScriptFor(API, ORIGIN), { with: "GNU wget" });
+
+    expect(ended.status).toBe(0);
+    // Asked first whether it can be told so, then told.
+    expect(ended.wget).toEqual([
+      ["--help"],
+      [
+        "-q",
+        "--max-redirect=0",
+        "--connect-timeout=30",
+        "--read-timeout=60",
+        "--tries=3",
+        "-O",
+        expect.stringMatching(/\/tmp\/autogpt-install\.[^/]+\/install\.sh$/),
+        INSTALLER,
+      ],
+    ]);
+    expect(ended.installer).toEqual([
+      ["--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES],
+    ]);
+    expect(ended.left).toEqual([]);
+  });
+
+  it("runs nothing where wget was sent on by a redirect it does not follow", () => {
+    // GNU Wget ends 8 there, and leaves the file it was to write empty.
+    const ended = run(installScriptFor(API, ORIGIN), {
+      with: "GNU wget",
+      wgetStatus: 8,
+    });
+
+    expect(ended.status).toBe(1);
+    expect(ended.installer).toBeNull();
+    expect(ended.stderr).toBe(
+      `\nAutoGPT install failed: could not download ${INSTALLER}. Check that this computer can reach ${ORIGIN}, then run the command again.\n`,
+    );
+    expect(ended.left).toEqual([]);
+  });
+
+  it("does not use a wget that can't be kept from following a redirect", () => {
+    // BusyBox's follows every redirect and has no option for it. What it
+    // fetched would be run, and nothing but its last line is checked.
+    const ended = run(installScriptFor(API, ORIGIN), { with: "BusyBox wget" });
+
+    expect(ended.status).toBe(1);
+    expect(ended.stderr).toBe(
+      "\nAutoGPT install failed: this computer has no curl, and the wget it has can't be kept from following a redirect. Install curl and run the command again.\n",
+    );
+    expect(ended.stdout).toBe("");
+    // It was asked what it can do, and never for the installer.
+    expect(ended.wget).toEqual([["--help"]]);
+    expect(ended.installer).toBeNull();
+    expect(ended.left).toEqual([]);
+  });
+
+  it("says so where there is neither curl nor wget", () => {
+    const ended = run(installScriptFor(API, ORIGIN), { with: "neither" });
+
+    expect(ended.status).toBe(1);
+    expect(ended.stderr).toBe(
+      "\nAutoGPT install failed: this computer has neither curl nor wget to download with. Install one of them and run the command again.\n",
+    );
+    expect(ended.installer).toBeNull();
     expect(ended.left).toEqual([]);
   });
 
