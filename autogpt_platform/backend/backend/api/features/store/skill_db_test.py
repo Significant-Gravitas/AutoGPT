@@ -233,6 +233,24 @@ async def test_install_stores_under_the_listing_slug_and_counts(mocker, expert_i
     assert refreshed.installCount == 1
 
 
+async def test_install_succeeds_when_the_install_count_write_fails(mocker):
+    listing = await _make_listing("install-count-failure")
+    stored = _patch_store(mocker)
+    listing_db = MagicMock()
+    listing_db.find_many = AsyncMock(return_value=[listing])
+    listing_db.update_many = AsyncMock(side_effect=RuntimeError("counter unavailable"))
+    mocker.patch.object(prisma.models.SkillListing, "prisma", return_value=listing_db)
+
+    result = await skill_db.install_marketplace_skill("user-1", listing.slug)
+
+    assert result.name == listing.slug
+    stored.assert_awaited_once()
+    listing_db.update_many.assert_awaited_once_with(
+        where={"id": {"in": [listing.id]}},
+        data={"installCount": {"increment": 1}},
+    )
+
+
 @pytest.mark.parametrize(
     "expert_id, folder",
     [(None, "/skills"), ("expert-a", "/experts/expert-a/skills")],
