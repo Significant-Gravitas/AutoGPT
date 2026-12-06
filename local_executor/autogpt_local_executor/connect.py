@@ -68,6 +68,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -266,9 +267,10 @@ def run(args: Any) -> int:
         # whatever stdout's encoding carries.
         print(_printable(text), flush=True)
 
-    # What the program has said so far (its warning) goes out before
-    # anything this says on the other stream: into a pipe or a file, a
-    # refusal would otherwise come out ahead of it.
+    # What was said so far goes out before anything this says on the
+    # other stream: into a pipe or a file, a refusal would otherwise come
+    # out ahead of it. (The program's own warning is not among it: a run
+    # of `connect` prints none, cli._prints_the_warning.)
     sys.stdout.flush()
     platform = install._current_platform_for_install()
     typed = typed_with(args)
@@ -401,9 +403,13 @@ def typed_with(args: Any) -> Callable[[str], str]:
     if args.config is not None:
         options += ["--config", str(args.config)]
     options += cli._service_global_args(args, {})
+    # As the shell of this kind of computer takes it: `sh` reads single
+    # quotes, and to Windows they are part of the word.
+    windows = install._current_platform_for_install() == "windows"
 
     def typed(command: str) -> str:
-        return shlex.join([*program, *options, command])
+        words = [*program, *options, command]
+        return subprocess.list2cmdline(words) if windows else shlex.join(words)
 
     return typed
 

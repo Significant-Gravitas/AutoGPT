@@ -39,10 +39,15 @@ def main() -> None:
     args = parser.parse_args()
     _configure_logging(args.log_level)
 
-    print("WARNING: This is experimental, untested software.")
-    print("   It can give the AutoGPT platform access to local files and optional capabilities.")
-    print("   Shell access, when explicitly enabled, is unrestricted at your user account level.")
-    print("   Read docs/SECURITY.md before continuing.\n")
+    if _prints_the_warning(args.command):
+        print("WARNING: This is experimental, untested software.")
+        print(
+            "   It can give the AutoGPT platform access to local files and optional capabilities."
+        )
+        print(
+            "   Shell access, when explicitly enabled, is unrestricted at your user account level."
+        )
+        print("   Read docs/SECURITY.md before continuing.\n")
 
     # install / uninstall don't need a full config load — they only need the
     # config path so the rendered autostart file points at the right file.
@@ -315,6 +320,16 @@ def _print_launchagent_stopped(fix: str) -> None:
         file=sys.stderr,
         flush=True,
     )
+
+
+def _prints_the_warning(command: str) -> bool:
+    """Whether a run of `command` begins with the warning that this is
+    experimental software. Every command does but `connect`, and a run of
+    `connect` prints none however it is started: it is the one command the
+    setup card gives, the page a person approves its sign-in on says what
+    they are giving access to, and what it prints is read by people who
+    were shown one command and no part of the program."""
+    return command != "connect"
 
 
 def _build_config(args, *, environment: bool = True):
@@ -695,18 +710,21 @@ async def _cmd_revoke(config, args=None) -> int:
         )
         return 0
     from . import connect
+    from .doctor import _printable
 
-    if args is not None and connect.takes(args):
-        # `connect` signs in and starts it again, in one step. Typed as
-        # `connect` types its own commands, with the options this `revoke`
-        # was given: a bare `connect` is for the hosted AutoGPT, and would
-        # set this computer to start for that one.
-        again = connect.typed_with(args)("connect")
-        print(f"Tokens revoked. Run `{again}` to sign in and connect again.")
-    else:
-        # Where `connect` would only refuse (a session_id, a setting the
-        # service would not get) or does nothing (Windows).
-        print("Tokens revoked. Run `autogpt-shim auth` to re-authenticate.")
+    # `connect` signs in and starts it again, in one step. `auth` where
+    # `connect` would only refuse (a session_id, a setting the service
+    # would not get) or does nothing (Windows).
+    command = "connect" if args is not None and connect.takes(args) else "auth"
+    # Typed as `connect` types its own commands, with the options this
+    # `revoke` was given: a bare command is for the hosted AutoGPT.
+    # `connect` would set this computer to start for that one, and `auth`
+    # sign in to it, where the sign-in just ended was another's.
+    again = connect.typed_with(args)(command) if args is not None else f"autogpt-shim {command}"
+    then = "to sign in and connect again" if command == "connect" else "to re-authenticate"
+    # The sign-in is ended by now: a config file's name that this output
+    # can't carry must not end the command before it says how to go on.
+    print(_printable(f"Tokens revoked. Run `{again}` {then}."))
     return 0
 
 

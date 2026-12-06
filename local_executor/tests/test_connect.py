@@ -17,6 +17,7 @@ tests run on Linux, macOS and Windows.
 from __future__ import annotations
 
 import argparse
+import io
 import logging
 import os
 import plistlib
@@ -2792,10 +2793,11 @@ def test_a_passphrase_only_this_terminal_has_is_noted_with_no_file_to_put_it_in(
     assert _main(tmp_path, "connect") == connect.NOT_CONNECTED
 
     said = capsys.readouterr().out
-    assert (
-        "\nNote: AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE is set in this terminal, but AutoGPT started "
+    # The first thing it says: no warning of the program's comes before it.
+    assert said.startswith(
+        "Note: AUTOGPT_SHIM_KEYCHAIN_PASSPHRASE is set in this terminal, but AutoGPT started "
         "at login doesn't get this terminal's settings.\n"
-    ) in said
+    )
     assert "not-to-be-shown" not in said
     assert "AUTOGPT_SHIM_SUPERVISOR" not in said
 
@@ -2925,10 +2927,12 @@ def test_the_command_connects_the_computer_for_the_addresses_it_is_given(
     )
     assert systemd.did() == _THE_WHOLE_OF_IT
     said = capsys.readouterr().out
-    # After the program's own warning, which every command prints, and
-    # which ends with an empty line whatever it says.
-    assert said.startswith("WARNING: ")
-    lines = said.split("\n\n", 1)[1].splitlines()
+    # With none of the program's warning before them, which every other
+    # command prints: the approval page a person signs in at is where
+    # they are told what they are giving access to.
+    assert "WARNING" not in said and "experimental" not in said
+    lines = said.splitlines()
+    assert lines[0].startswith("Opening your browser to sign this computer in to AutoGPT.")
     assert lines[-3:] == [
         connect.SAYS_SIGNED_IN,
         connect.SAYS_WAITING_TO_CONNECT,
@@ -2945,7 +2949,7 @@ def test_the_command_connects_the_computer_for_the_addresses_it_is_given(
     assert _main(
         tmp_path, "connect", "--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES
     ) == (connect.CONNECTED)
-    assert capsys.readouterr().out.endswith(f"\n\n{connect.SAYS_ALREADY_CONNECTED}\n")
+    assert capsys.readouterr().out == f"{connect.SAYS_ALREADY_CONNECTED}\n"
     assert systemd.calls == [_ASKED]
 
 
@@ -3209,7 +3213,10 @@ def test_revoke_names_auth_where_connect_would_not_take_it_from_there(
 ) -> None:
     """`connect` ends 78 for a session_id, and for a setting the service
     would not get, and on Windows it only says that AutoGPT is an app
-    there. `auth` is what signs in again in each, as it did before."""
+    there. `auth` is what signs in again in each, as it did before. It
+    is typed with the options the `revoke` was given, as `connect` is: a
+    bare `auth` signs in to the hosted AutoGPT, and not to the one whose
+    sign-in was just ended."""
     if why == "a setting only this terminal has":
         monkeypatch.setenv("AUTOGPT_SHIM_OAUTH_CLIENT_ID", "another-client")
 
@@ -3221,9 +3228,115 @@ def test_revoke_names_auth_where_connect_would_not_take_it_from_there(
         platform="windows" if why == "windows" else "linux",
     )
 
-    assert said == "Tokens revoked. Run `autogpt-shim auth` to re-authenticate."
+    typed = "autogpt-shim auth"
+    if why == "a session of one chat":
+        typed = shlex.join(["autogpt-shim", "--config", str(tmp_path / "config.toml"), "auth"])
+    assert said == f"Tokens revoked. Run `{typed}` to re-authenticate."
     # And nothing of why `connect` would not: that is asked, not said.
     assert "Configuration error" not in err and "session_id" not in err
+
+
+def test_revoke_names_auth_for_the_autogpt_it_was_run_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for_another = ("--platform-url", BACKEND, "--platform-oauth-url", SIGN_IN_PAGES)
+    monkeypatch.setenv("AUTOGPT_SHIM_OAUTH_CLIENT_ID", "another-client")
+
+    said, _err = _revoked(tmp_path, monkeypatch, capsys, *for_another)
+
+    assert said == (
+        f"Tokens revoked. Run `autogpt-shim --platform-url {BACKEND} --platform-oauth-url "
+        f"{SIGN_IN_PAGES} auth` to re-authenticate."
+    )
+
+
+def test_on_windows_revoke_types_the_command_as_windows_takes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A path with a space in it is in double quotes there: single quotes,
+    which `sh` takes, are part of the word to `cmd`."""
+    folder = tmp_path / "my folder"
+    folder.mkdir()
+    (folder / "settings.toml").write_text("", encoding="utf-8")
+    monkeypatch.setattr(
+        sys, "argv", ["autogpt-shim", "--config", str(folder / "settings.toml"), "revoke"]
+    )
+    _through_the_command_line(tmp_path, monkeypatch, platform="windows")
+
+    async def ended(self: auth.OAuthFlow) -> bool:
+        return True
+
+    monkeypatch.setattr(auth.OAuthFlow, "revoke_tokens", ended)
+    capsys.readouterr()
+    cli.main()
+
+    said = capsys.readouterr().out.rstrip("\n").splitlines()[-1]
+    typed = subprocess.list2cmdline(
+        ["autogpt-shim", "--config", str(folder / "settings.toml"), "auth"]
+    )
+    assert f'"{folder / "settings.toml"}"' in typed and "'" not in typed
+    assert said == f"Tokens revoked. Run `{typed}` to re-authenticate."
+
+
+@pytest.mark.parametrize("why", ["connect", "auth"])
+def test_revoke_says_how_to_sign_in_again_on_an_output_that_cannot_carry_the_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """The sign-in is ended by then. A config file named in another
+    alphabet, on an output that takes ASCII and nothing else, ended the
+    command with a traceback and status 1 in place of the line that says
+    how to sign in again."""
+    _through_the_command_line(tmp_path, monkeypatch)
+    settings = tmp_path / "café.toml"
+    settings.write_text('session_id = "chat-1"\n' if why == "auth" else "", encoding="utf-8")
+
+    async def ended(self: auth.OAuthFlow) -> bool:
+        return True
+
+    monkeypatch.setattr(auth.OAuthFlow, "revoke_tokens", ended)
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", "--config", str(settings), "revoke"])
+    written = io.BytesIO()
+    strict = io.TextIOWrapper(written, encoding="ascii", errors="strict", write_through=True)
+    monkeypatch.setattr(sys, "stdout", strict)
+
+    cli.main()  # ends 0, by returning
+
+    said = written.getvalue().decode("ascii").rstrip("\n").splitlines()[-1]
+    assert said.startswith("Tokens revoked. Run `")
+    # The name as an escape, which is what that output can show of it.
+    assert "caf\\xe9.toml" in said and f" {why}` to " in said
+
+
+@pytest.mark.parametrize("command", ["status", "revoke", "pause"])
+def test_every_other_command_still_prints_the_warning(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+) -> None:
+    """Left out of `connect`, and of `connect` alone."""
+    _through_the_command_line(tmp_path, monkeypatch)
+
+    async def ended(self: auth.OAuthFlow) -> bool:
+        return True
+
+    monkeypatch.setattr(auth.OAuthFlow, "revoke_tokens", ended)
+    monkeypatch.setattr(sys, "argv", ["autogpt-shim", command])
+    capsys.readouterr()
+    try:
+        cli.main()
+    except SystemExit:
+        pass
+
+    assert capsys.readouterr().out.startswith("WARNING: This is experimental, untested software.\n")
+
+
+def test_the_warning_is_left_out_of_connect_and_of_no_other_command() -> None:
+    parser = cli._build_parser()
+    (commands,) = (action.choices for action in parser._actions if isinstance(action.choices, dict))
+    assert "connect" in commands and len(commands) > 8
+
+    assert [name for name in commands if not cli._prints_the_warning(name)] == ["connect"]
 
 
 def test_on_windows_it_says_that_autogpt_is_an_app_there_and_does_nothing(
@@ -3239,8 +3352,9 @@ def test_on_windows_it_says_that_autogpt_is_an_app_there_and_does_nothing(
 
     assert _main(tmp_path, "connect") == connect.NOT_CONNECTED
 
-    assert capsys.readouterr().out.endswith(
-        "\nOn Windows, AutoGPT is an app, which signs this computer in and starts at login by "
+    # All it says, there too: a run of `connect` prints no warning.
+    assert capsys.readouterr().out == (
+        "On Windows, AutoGPT is an app, which signs this computer in and starts at login by "
         "itself. Download it from the Local PC setup in AutoGPT. This command is for a Mac or a "
         "Linux computer.\n"
     )
@@ -3254,8 +3368,8 @@ def test_on_a_computer_it_has_no_start_at_login_for_it_gives_the_two_commands(
 
     assert _main(tmp_path, "connect", config=False) == connect.NOT_CONNECTED
 
-    assert capsys.readouterr().out.endswith(
-        "\nAutoGPT can't set itself to start at login on this kind of computer (freebsd). Sign "
+    assert capsys.readouterr().out == (
+        "AutoGPT can't set itself to start at login on this kind of computer (freebsd). Sign "
         "this computer in, then start it:\n  autogpt-shim auth\n  autogpt-shim start\n"
     )
     assert systemd.calls == []
