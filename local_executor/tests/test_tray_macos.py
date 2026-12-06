@@ -2239,6 +2239,25 @@ def test_the_checks_stand_in_for_the_terminals_daemon_holds_the_lock_a_daemon_ta
     held.close()
 
 
+def test_the_checks_stand_in_connection_is_connected_since_one_time(
+    scripts: dict[str, ModuleType], tmp_path: Path
+) -> None:
+    """A daemon says since when it is connected, and that does not move.
+    Taken anew at each write, the app's "Connected since 16:23." turned
+    16:24 between two looks at one menu, and the check failed for it."""
+    check = scripts["check_macos_app"]
+    says = check.Connection(tmp_path, 4321)
+
+    says.say()
+    first = json.loads((tmp_path / "status.json").read_bytes())
+    says.say(busy=True)
+    second = json.loads((tmp_path / "status.json").read_bytes())
+
+    assert first["since"] == second["since"] == says.since
+    assert second["busy"] is True and second["written_at"] >= first["written_at"]
+    assert not (tmp_path / "status.json.check").exists()
+
+
 def test_the_check_puts_its_stand_ins_where_the_app_looks(
     scripts: dict[str, ModuleType], tmp_path: Path
 ) -> None:

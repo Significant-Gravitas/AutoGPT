@@ -1510,6 +1510,10 @@ class Connection:
     def __init__(self, where: Path, pid: int) -> None:
         self.where, self.pid = where, pid
         self.more: dict[str, Any] = {}
+        # Since when it is connected: one time for as long as it stands,
+        # as a daemon's is. Taken anew at each write, the app's "Connected
+        # since 16:23." became 16:24 between two looks at one menu.
+        self.since = time.time() - 600
         self._closed = threading.Event()
         self._thread = threading.Thread(target=self._keep, name="stand-in-state", daemon=True)
         # One write at a time: the check says something new while the
@@ -1523,7 +1527,8 @@ class Connection:
 
     def _write(self) -> None:
         with self._writing:
-            held = json.dumps(connection(self.pid, time.time(), **self.more)).encode("utf-8")
+            said = connection(self.pid, time.time(), **{"since": self.since, **self.more})
+            held = json.dumps(said).encode("utf-8")
             temp = self.where / "status.json.check"
             temp.write_bytes(held)
             os.replace(temp, self.where / "status.json")
