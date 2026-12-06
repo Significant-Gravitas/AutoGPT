@@ -16,6 +16,8 @@ on:
       - ".github/workflows/scripts/test_check_actions_status.py"
       - ".github/workflows/scripts/install_poetry.sh"
       - ".github/actions/generate-prisma-client/**"
+      - ".github/scripts/cache_prisma_client.py"
+      - ".github/scripts/test_prisma_client_cache.py"
       - ".github/scripts/docker-pull-with-retry.sh"
       - ".github/scripts/install-prisma-cli-with-retry.sh"
       - ".github/scripts/validate_junit.py"
@@ -146,6 +148,14 @@ jobs:
         run: >-
           poetry run python -m unittest discover
           -s ../../.github/scripts -p 'test_validate_backend_skips.py'
+
+      - name: Test generated Prisma cache validation
+        run: |
+          poetry run ruff check --select E4,E7,E9,F,I \
+            ../../.github/scripts/cache_prisma_client.py \
+            ../../.github/scripts/test_prisma_client_cache.py
+          poetry run python -m unittest discover \
+            -s ../../.github/scripts -p 'test_prisma_client_cache.py'
 
       - name: Test backend Poetry selection against pinned Git revisions
         run: >-

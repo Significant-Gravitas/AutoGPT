@@ -30,6 +30,8 @@ on:
       - ".github/scripts/test_rabbitmq_healthcheck_contract.py"
       - ".github/workflows/platform-backend-ci.yml"
       - ".github/actions/generate-prisma-client/**"
+      - ".github/scripts/cache_prisma_client.py"
+      - ".github/scripts/test_prisma_client_cache.py"
       - ".github/scripts/docker-pull-with-retry.sh"
       - ".github/scripts/install-prisma-cli-with-retry.sh"
       - ".github/workflows/scripts/docker-ci-fix-compose-build-cache.py"
