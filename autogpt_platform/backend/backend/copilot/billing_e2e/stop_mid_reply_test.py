@@ -16,6 +16,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import psutil
@@ -27,21 +28,29 @@ from backend.copilot import rate_limit, usage_activation
 from backend.copilot.config import ChatConfig
 from backend.copilot.executor import processor
 from backend.copilot.executor.utils import CoPilotExecutionEntry
+from backend.copilot.gate import policy as gate_policy
+from backend.copilot.gate.policy import Effect
 from backend.copilot.model import ChatMessage, ChatSession
 from backend.copilot.rate_limit import SubscriptionTier
 from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.cli_environment_e2e_test import _config, _require_cli
+from backend.copilot.sdk.cost_tracking import read_cli_session_usage
+from backend.copilot.sdk.tool_adapter import MCP_TOOL_PREFIX
 from backend.copilot.stream_registry import CANCELLED_MESSAGE
+from backend.copilot.tools.base import BaseTool
+from backend.copilot.tools.models import NoResultsResponse, ToolResponseBase
 from backend.copilot.tree import root_envelope
 from backend.copilot.turn_budget import TurnBudget
 from backend.data import db_accessors
+from backend.data.platform_cost import usd_to_microdollars
 
 from .executor_turns import Executor, SdkTurnsViaExecutor
 from .invoice import Route
 from .ledger import PlatformLedger
 from .provider import FakeProvider
-from .replies import GREETING
+from .replies import GREETING, TOOL_MARKER, anthropic_reply
 from .trial_account import usage_state_of
+from .wire import TOOL_NAME
 
 
 @pytest.fixture(autouse=True)
@@ -132,6 +141,60 @@ async def test_a_message_sent_right_after_a_stop_mid_reply_is_answered(
     assert list(executor.outcomes.values()) == [CANCELLED_MESSAGE, None]
     assert session.messages[-1].role == "assistant"
     assert session.messages[-1].content == GREETING
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_a_turn_stopped_after_a_tool_call_is_charged_for_that_call_once(
+    ledger: PlatformLedger,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    execution_loop: asyncio.AbstractEventLoop,
+):
+    """The Stop lands in the reply to the tool's result, after the CLI has
+    finished the call that asked for the tool."""
+    _require_cli()
+    session = ChatSession.new("stop-mid-reply-e2e-user", dry_run=False)
+    session.title = "Stop after a tool call"
+    cwd = tmp_path / "copilot-cwd"
+    monkeypatch.setitem(gate_policy._EFFECTS, TOOL_NAME, Effect.READ)
+    async with _SlowReplyToTheTool() as provider:
+        provider.tool_name = f"{MCP_TOOL_PREFIX}{TOOL_NAME}"
+        executor = _StoppedExecutor(
+            monkeypatch, _config(), session, execution_loop, cwd
+        )
+        turns = SdkTurnsViaExecutor(
+            tmp_path,
+            monkeypatch,
+            provider,
+            _config(),
+            executor,
+            served_tools={TOOL_NAME: _Lookup()},
+        )
+        try:
+            executor.stop_when = provider.replying
+            provider.turn = ledger.turn = 1
+            await _send(turns, session, f"look it up {TOOL_MARKER}")
+            await ledger.settle()
+            executor.stop_when = None
+            provider.turn = ledger.turn = 2
+            await _send(turns, session, "never mind, just say hi")
+            await ledger.settle()
+        finally:
+            for process in _clis_in(cwd):
+                with contextlib.suppress(psutil.Error):
+                    process.kill()
+
+    assert executor.stopped_mid_reply, "the CLI never started its reply"
+    assert len(provider.calls_in(1)) == 1, "the stopped turn never called the tool"
+    stopped = sum(charge.microdollars for charge in ledger.spend_in(1))
+    assert stopped > 0, "the stopped turn was charged nothing"
+    assert sum(charge.microdollars for charge in ledger.tree_in(1)) == stopped
+    assert sum(row.cost_microdollars or 0 for row in ledger.rows_in(1)) == stopped
+    # Both turns ran on one CLI session, so together they owe what it totals.
+    cli_total = read_cli_session_usage(str(cwd), session.session_id, "").cost_usd
+    charged = sum(charge.microdollars for charge in ledger.spend)
+    assert cli_total > 0
+    assert charged == usd_to_microdollars(cli_total)
 
 
 async def _send(turns: SdkTurnsViaExecutor, session: ChatSession, text: str) -> None:
@@ -231,6 +294,38 @@ class _SlowFirstReply(FakeProvider):
         except ConnectionResetError:
             pass
         return response
+
+
+class _SlowReplyToTheTool(_SlowFirstReply):
+    """The fake provider, answering with its tool call as usual and streaming
+    the first reply after it slowly."""
+
+    async def _messages(self, request: web.Request, route: Route) -> web.StreamResponse:
+        body = await request.json()
+        if anthropic_reply(body["messages"]).kind == "tool":
+            return await FakeProvider._messages(self, request, route)
+        return await super()._messages(request, route)
+
+
+class _Lookup(BaseTool):
+    @property
+    def name(self) -> str:
+        return TOOL_NAME
+
+    @property
+    def description(self) -> str:
+        return "Look a fact up."
+
+    @property
+    def parameters(self) -> dict[str, Any]:
+        return {"type": "object", "properties": {"query": {"type": "string"}}}
+
+    async def _execute(
+        self, user_id: str | None, session: ChatSession, **kwargs: Any
+    ) -> ToolResponseBase:
+        return NoResultsResponse(
+            message="The fact is 42.", session_id=session.session_id
+        )
 
 
 def _message_start(model: str) -> dict:
