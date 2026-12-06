@@ -1402,7 +1402,7 @@ class TestPrivateBrowserNavigation:
             patch(
                 _VALIDATE_URL,
                 new_callable=AsyncMock,
-                return_value=(object(), False, ["1.2.3.4"]),
+                side_effect=_checked_as_given,
             ),
             patch(
                 "backend.copilot.tools.agent_browser._snapshot",
