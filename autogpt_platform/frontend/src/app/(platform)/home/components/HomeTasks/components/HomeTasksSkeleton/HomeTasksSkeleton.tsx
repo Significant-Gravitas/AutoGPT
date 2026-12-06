@@ -31,7 +31,9 @@ export function HomeTasksSkeleton() {
         </div>
       </div>
       <Skeleton motion="still" className="mb-3 h-5 w-56" />
-      <div className="flex gap-4">
+      {/* Four cells are wider than a phone's column: the rest is cut, as
+          the team row's own cells scroll, never the page. */}
+      <div className="flex gap-4 overflow-hidden">
         {Array.from({ length: 4 }, (_, index) => (
           <div key={index} className="flex w-24 flex-col gap-2">
             <Skeleton motion="still" className="size-11 rounded-full" />
