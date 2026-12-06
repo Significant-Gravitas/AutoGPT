@@ -19,6 +19,7 @@ from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
 from backend.api.rest_api import app as rest_app
+from backend.data.user import is_user_banned
 
 
 @pytest.mark.parametrize(
@@ -35,6 +36,20 @@ def test_a_route_answers_by_the_tokens_ban_state(auth_row, state, status):
         assert response.json() == {"detail": ACCOUNT_BANNED_DETAIL}
     else:
         assert response.json() == {"user_id": user_id}
+
+
+def test_invalidating_a_cached_ban_lets_the_unbanned_user_back_in(auth_row):
+    user_id = auth_row("banned")
+    client = _client({"sub": user_id, "role": "user"})
+    assert client.get("/user-id").status_code == 403
+
+    auth_row("unbanned", user_id=user_id)
+    assert client.get("/user-id").status_code == 403
+
+    assert is_user_banned.cache_delete(user_id)
+    response = client.get("/user-id")
+    assert response.status_code == 200
+    assert response.json() == {"user_id": user_id}
 
 
 @pytest.mark.parametrize("path", ["/user-id", "/user", "/admin", "/context"])
