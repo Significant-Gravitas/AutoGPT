@@ -1061,6 +1061,8 @@ _PREP_SESSION = "prep-session"
 def _make_prep_session(session_id: str = _PREP_SESSION) -> MagicMock:
     session = MagicMock()
     session.session_id = session_id
+    # A personal chat: MagicMock's own expert_id would run every test as an expert's.
+    session.expert_id = None
     return session
 
 
@@ -1194,6 +1196,10 @@ async def test_prepare_block_missing_credentials() -> None:
         patch(
             "backend.copilot.tools.helpers.build_missing_credentials_from_field_info",
             return_value={"cred_key": mock_cred},
+        ),
+        patch(
+            "backend.copilot.tools.helpers.credentials_for_gaps",
+            AsyncMock(return_value=[]),
         ),
     ):
         result = await prepare_block_for_execution(
