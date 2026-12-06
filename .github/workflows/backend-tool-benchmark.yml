@@ -1,11 +1,11 @@
-name: Backend tool benchmark
+name: Prisma import profile
 
 on:
   workflow_dispatch:
     inputs:
       python_versions:
         description: Python versions to probe as a JSON array
-        default: '["3.13", "3.14", "3.15"]'
+        default: '["3.13", "3.14"]'
         required: true
 
 permissions:
@@ -60,7 +60,7 @@ jobs:
           if-no-files-found: error
 
   compatibility:
-    name: Runtime probe (${{ matrix.python-version }})
+    name: Prisma import profile (${{ matrix.python-version }})
     needs: resolve
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -113,9 +113,9 @@ jobs:
           bash ../../.github/scripts/install_backend_ci.sh
       - name: Generate Prisma Client
         uses: ./.github/actions/generate-prisma-client
-      - name: Check streaming decoding and measure module imports
+      - name: Profile generated Prisma imports
         run: >-
-          poetry run python ../../.github/scripts/probe_backend_python.py
+          timeout 300 poetry run python ../../.github/scripts/profile_prisma_import.py
           --output "$RUNNER_TEMP/python-runtime-probe"
       - name: Upload runtime probe evidence
         if: ${{ always() }}
