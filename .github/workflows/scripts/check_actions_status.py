@@ -1,10 +1,11 @@
 import json
 import os
-import requests
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
+
+import requests
 
 CHECK_INTERVAL = 30
 PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
@@ -17,6 +18,8 @@ PASSING_CONCLUSIONS = {"success", "skipped", "neutral"}
 # that does not.
 ADVISORY_CHECK_RUNS = {
     "copilot-pull-request-reviewer",
+    "end-to-end tests (journeys)",
+    "journeys / end-to-end tests (journeys)",
 }
 # The journeys e2e legs, one per Playwright shard ("end-to-end tests
 # (journeys 1/2)"), are advisory while they bed in: their failures show on the
@@ -25,7 +28,10 @@ ADVISORY_CHECK_RUNS = {
 # base branch's copy, so a list of exact names would leave a renamed leg
 # blocking until the rename reached the base. Drop this once they have proven
 # stable.
-ADVISORY_CHECK_RUN_PREFIXES = ("end-to-end tests (journeys",)
+ADVISORY_CHECK_RUN_PREFIXES = (
+    "end-to-end tests (journeys",
+    "journeys / end-to-end tests (journeys",
+)
 
 
 def is_advisory(check_run: Dict) -> bool:

@@ -6,6 +6,8 @@ export default defineConfig({
   plugins: [tsconfigPaths(), react()],
   test: {
     environment: "happy-dom",
+    // Avoid Vitest 4's console RPC teardown race; CI still prints stdout/stderr.
+    disableConsoleIntercept: process.env.CI === "true",
     // Every machine runs the tests in UTC, as CI does. A fixture such as
     // "2099-10-12T00:00:00Z" reads back as Oct 11 in Chicago, so a test that
     // checks the date passed on CI and failed elsewhere. A test about a time

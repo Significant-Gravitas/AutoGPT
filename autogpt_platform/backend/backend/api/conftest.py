@@ -238,6 +238,7 @@ def auth_row(mocker, real_ban_lookup):
     import uuid
     from datetime import datetime, timedelta, timezone
 
+    from fakeredis import FakeRedis
     from prisma.models import AuthUser
 
     from backend.data import db
@@ -257,12 +258,11 @@ def auth_row(mocker, real_ban_lookup):
 
     # Connected, so the lookup reads the row here rather than over the RPC.
     mocker.patch.object(db, "is_connected", return_value=True)
-    mocker.patch.object(user_module, "AuthUser").prisma.return_value.find_unique = (
-        find_unique
-    )
+    auth_user = mocker.patch.object(user_module, "AuthUser")
+    auth_user.prisma.return_value.find_unique = find_unique
 
-    def make(state: str) -> str:
-        user_id = str(uuid.uuid4())
+    def make(state: str, *, user_id: str | None = None) -> str:
+        user_id = user_id or str(uuid.uuid4())
         banned, ban_expires = states[state]
         rows[user_id] = AuthUser(
             id=user_id,
@@ -276,6 +276,13 @@ def auth_row(mocker, real_ban_lookup):
         )
         return user_id
 
-    yield make
-    for user_id in rows:
-        _REAL_IS_USER_BANNED.cache_delete(user_id)
+    with FakeRedis() as cache:
+        mocker.patch("backend.util.cache._get_redis", return_value=cache)
+        mocker.patch(
+            "backend.util.cache._get_async_redis",
+            return_value=SimpleNamespace(
+                get=mocker.AsyncMock(side_effect=cache.get),
+                set=mocker.AsyncMock(side_effect=cache.set),
+            ),
+        )
+        yield make
