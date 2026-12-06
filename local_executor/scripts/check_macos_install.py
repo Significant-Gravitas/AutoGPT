@@ -37,9 +37,9 @@ person's is: macOS opens an app with none of the environment of whoever
 opened it, so what the app is to be told (where it keeps its own folder,
 which platform, where it looks for a newer version, a keychain that
 keeps nothing) is told to the account's session itself (`launchctl
-setenv`), and taken back at the end. So the check is run only on an
-account that doesn't have the app, and removes what it installed
-whatever happens.
+setenv`), and taken back however the check ends, short of being killed
+outright. So the check is run only on an account that doesn't have the
+app, and removes what it installed whatever happens.
 
 Each step is also a picture, as in scripts/check_macos_app.py.
 
@@ -55,6 +55,7 @@ import os
 import plistlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -179,25 +180,79 @@ def version_noted(app: Path) -> str | None:
     return found[1] if found else None
 
 
+# What the account's session is told with.
+LAUNCHCTL = "/bin/launchctl"
+
+
 class Session:
     """What the account's session tells the apps it opens, for as long as
-    the check runs."""
+    the check runs and not a moment longer: every app the account opens
+    meanwhile is told the same, a keychain that keeps nothing among it. So
+    each thing is taken back however the check ends: at its end, where its
+    set-up fails part of the way, and where it is interrupted or told to
+    end (end_as_one_interrupted)."""
 
     def __init__(self, told: dict[str, str]) -> None:
         self.told = dict(told)
-
-    def tell(self, name: str, value: str) -> None:
-        self.told[name] = value
-        subprocess.run(["/bin/launchctl", "setenv", name, value], check=True)
+        self._telling: list[str] = []
 
     def __enter__(self) -> Session:
-        for name, value in self.told.items():
-            subprocess.run(["/bin/launchctl", "setenv", name, value], check=True)
+        try:
+            for name, value in self.told.items():
+                # Noted before it is told: a telling that was cut short
+                # may have been heard.
+                self._telling.append(name)
+                subprocess.run([LAUNCHCTL, "setenv", name, value], check=True)
+        except BaseException:
+            self.take_back()
+            raise
         return self
 
+    def take_back(self) -> None:
+        """Take back each thing that was told, the last first. Whatever
+        becomes of one, the others are still taken back, and a second
+        call has nothing left to do."""
+        while self._telling:
+            name = self._telling.pop()
+            with contextlib.suppress(OSError):
+                subprocess.run([LAUNCHCTL, "unsetenv", name], check=False)
+
     def __exit__(self, *_exc: object) -> None:
-        for name in self.told:
-            subprocess.run(["/bin/launchctl", "unsetenv", name], check=False)
+        self.take_back()
+
+
+def end_as_one_interrupted() -> None:
+    """Have a check that is told to end (its job is cancelled, its
+    terminal is closed) end as one that is interrupted at the keyboard
+    does: with an exception, on whose way out everything the check set up
+    is taken back, what it told the session and what it installed. A
+    check that is killed outright has no way out: what it told the
+    session then stays until the account logs out (`launchctl unsetenv`
+    takes each back by hand)."""
+
+    def ended(number: int, _frame: object) -> None:
+        raise SystemExit(128 + number)
+
+    for number in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, ended)
+
+
+def end_what_runs_from(app: Path | str) -> None:
+    """Ask each process whose program is a file of the app to stop: told
+    by that file's path as `ps` writes it, held to the app's letter for
+    letter. A path is no pattern (scripts/pack_macos_app.py, PREINSTALL)."""
+    listed = subprocess.run(
+        ["/bin/ps", "-axo", "pid=,comm="],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    for line in listed.stdout.splitlines():
+        number, _blank, program = line.strip().partition(" ")
+        if number.isdigit() and program.strip().startswith(f"{app}/"):
+            with contextlib.suppress(OSError):
+                os.kill(int(number), signal.SIGTERM)
 
 
 class Installed(App):
@@ -581,9 +636,7 @@ def as_it_was(home: Path) -> Iterator[None]:
     finally:
         for process in ("Installer",):
             subprocess.run(["/usr/bin/pkill", "-x", process], check=False)
-        # What still runs from the app, by the start of its command line:
-        # never this check, whose own names no such path first.
-        subprocess.run(["/usr/bin/pkill", "-f", f"^{applications / MAC_APP}/"], check=False)
+        end_what_runs_from(applications / MAC_APP)
         shutil.rmtree(applications / MAC_APP, ignore_errors=True)
         (home / LOGIN_AGENT).unlink(missing_ok=True)
         shutil.rmtree(home / FETCHED, ignore_errors=True)
@@ -648,6 +701,8 @@ def main() -> None:
                 f"{there} is there already. This check installs the app for real, and is run "
                 "only on an account that doesn't have it."
             )
+    # From here on the check sets things up on the account.
+    end_as_one_interrupted()
     pictures = Pictures(args.pictures.resolve() if args.pictures else None, TAKEN_BY)
     scratch = Path(tempfile.mkdtemp(prefix="autogpt-install-check-")).resolve()
     try:

@@ -104,27 +104,80 @@ INSTALL_LOCATION = "/Applications"
 DOMAINS = (
     '<domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>'
 )
+# How long what runs from an app has to stop once it was asked to, before
+# the Installer's script ends it: as long as the app's own watcher gives a
+# connection (STOP_GRACE_SECONDS in tray/macos.py, which a test holds this
+# to), in looks half a second apart.
+STOP_GRACE_SECONDS = 20
+STOP_LOOKS = STOP_GRACE_SECONDS * 2
 # What the Installer runs before it puts the app in place, as the account
 # it installs for: an app that runs from where this one goes is asked to
 # quit, as its menu's Quit does, and what still runs from it afterwards is
-# ended. The Installer would otherwise change the files under a running
-# app, which would run on from a mix of two versions, and the app it opens
-# afterwards would find one running and end. The pattern is held to the
-# start of a command line, so it is never the script's own.
+# asked to stop, and ended if it has not stopped in time. The Installer
+# would otherwise change the files under a running app, which would run on
+# from a mix of two versions, and the app it opens afterwards would find
+# one running and end.
+#
+# What runs from the app is told by the file each process's program is
+# (`ps`, as tray/macos.py asks it), held to the app's folder as it is
+# written and as it resolves, letter for letter: never as a pattern, which
+# a home folder's name with a bracket or a star in it is a broken or a wide
+# one. Where the processes can't be listed, or something still runs from
+# the app at the end, the script ends with 1 and the Installer changes
+# nothing: "could not tell" is never "nothing runs". `$2` is where the
+# Installer installs to.
 PREINSTALL = f"""#!/bin/sh
 app="$2/{MAC_APP}"
+[ -d "$app" ] || exit 0
+real=$(cd "$app" 2>/dev/null && pwd -P) || real="$app"
+
+running() {{
+    listed=$(/bin/ps -axo pid=,comm=) || return 1
+    while read -r pid program; do
+        case "$pid" in
+            "" | *[!0-9]*) continue ;;
+        esac
+        case "$program" in
+            "$app"/* | "$real"/*) echo "$pid" ;;
+        esac
+    done <<LISTED
+$listed
+LISTED
+}}
+
 if [ -x "$app/Contents/MacOS/{MAC_APP_PROGRAM}" ]; then
     "$app/Contents/MacOS/{MAC_APP_PROGRAM}" --quit >/dev/null 2>&1
-    /usr/bin/pkill -f "^$app/Contents/MacOS/" >/dev/null 2>&1
 fi
+left=$(running) || exit 1
+if [ -n "$left" ]; then
+    kill $left 2>/dev/null
+    looks={STOP_LOOKS}
+    while [ -n "$left" ] && [ "$looks" -gt 0 ]; do
+        /bin/sleep 0.5
+        looks=$((looks - 1))
+        left=$(running) || exit 1
+    done
+fi
+if [ -n "$left" ]; then
+    kill -KILL $left 2>/dev/null
+    /bin/sleep 1
+    left=$(running) || exit 1
+fi
+[ -z "$left" ] || exit 1
 exit 0
 """
 # What the Installer runs once the app is in place, as the account it
 # installed for: an earlier install's fetched packages are taken away (a
 # version fetched for that one must not go in over this one), and the app
-# is opened, as a person would open it next. `$2` is where it installed to.
+# is opened, as a person would open it next. `$2` is where it installed to,
+# and the account's home is that without the folder the app goes into
+# (INSTALL_LOCATION): not `$HOME`, which is whatever the Installer's
+# script was started with. Where `$2` is anything else, nothing is deleted.
 POSTINSTALL = f"""#!/bin/sh
-rm -rf "$HOME/Library/Caches/velopack/{PACK_ID}"
+home="${{2%{INSTALL_LOCATION}}}"
+if [ -n "$home" ] && [ "$home" != "$2" ]; then
+    rm -rf "$home/Library/Caches/velopack/{PACK_ID}"
+fi
 /usr/bin/open "$2/{MAC_APP}"
 exit 0
 """

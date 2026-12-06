@@ -3524,6 +3524,67 @@ def test_processes_that_cant_be_listed_are_an_error_and_never_none(
 
 
 @not_on_windows
+def test_only_a_path_that_could_be_the_apps_is_resolved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Asked several times a second of every process there is, while the
+    app waits to be alone. A program whose path is under the app as it is
+    written is the app's with nothing looked up, one whose path holds the
+    app's name is looked up (a home reached through a link), and no other
+    path is."""
+    real = tmp_path / "the home" / "Applications"
+    (real / "AutoGPT.app" / "Contents" / "MacOS").mkdir(parents=True)
+    (tmp_path / "home").symlink_to(tmp_path / "the home")
+    app = tmp_path / "home" / "Applications" / "AutoGPT.app"
+    another = tmp_path / "another home" / "Applications" / "AutoGPT.app" / "Contents" / "MacOS"
+    another.mkdir(parents=True)
+    listing = "\n".join(
+        [
+            f"  101 {app}/Contents/MacOS/AutoGPT",
+            f"  102 {real}/AutoGPT.app/Contents/MacOS/autogpt-shim",
+            f"  103 {another}/AutoGPT",
+            "  104 /usr/sbin/cfprefsd",
+            "  105 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+        ]
+    )
+    looked_up: list[str] = []
+    resolve = os.path.realpath
+
+    def realpath(path: str) -> str:
+        looked_up.append(path)
+        return resolve(path)
+
+    monkeypatch.setattr(macos.os.path, "realpath", realpath)
+
+    found = macos.programs_running_from(str(app), but=1, listed=lambda: listing)
+
+    assert found == [
+        f"{app}/Contents/MacOS/AutoGPT (process 101)",
+        f"{real}/AutoGPT.app/Contents/MacOS/autogpt-shim (process 102)",
+    ]
+    # The folder itself, and the one program that is in an app of the same
+    # name somewhere else.
+    assert looked_up == [str(app), f"{another}/AutoGPT"]
+
+
+@not_on_windows
+def test_an_app_reached_through_a_link_is_found_by_its_name(tmp_path: Path) -> None:
+    """The app is asked for as it resolves, and its connection's program
+    is listed by the link: neither path begins with the other, and the
+    app's name in it has it looked up."""
+    real = tmp_path / "the home" / "Applications" / "AutoGPT.app"
+    (real / "Contents" / "MacOS").mkdir(parents=True)
+    (real / "Contents" / "MacOS" / "autogpt-shim").write_bytes(b"")
+    (tmp_path / "home").symlink_to(tmp_path / "the home")
+    by_the_link = tmp_path / "home" / "Applications" / "AutoGPT.app" / "Contents" / "MacOS"
+    listing = f"  102 {by_the_link}/autogpt-shim\n"
+
+    assert macos.programs_running_from(str(real), but=1, listed=lambda: listing) == [
+        f"{by_the_link}/autogpt-shim (process 102)"
+    ]
+
+
+@not_on_windows
 def test_the_list_of_processes_is_what_ps_printed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         macos.subprocess,

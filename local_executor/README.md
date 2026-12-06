@@ -300,7 +300,9 @@ What it is today:
   (`~/Applications/AutoGPT.app`), and opens the app. Open it again at any
   time, also while the app runs: it has the app quit, replaces it and
   opens it. That is also what to do if AutoGPT doesn't start after an
-  update.
+  update. Where it can't tell whether the app still runs, or can't stop
+  it, macOS's Installer says that the installation failed, and nothing was
+  changed: quit AutoGPT and open the installer again.
 - **It keeps itself up to date**, as [the Windows app](#the-windows-app)
   does and by the same rules: it looks for a newer version when it starts
   and about every six hours, fetches it, and puts it in place once nothing
@@ -319,9 +321,11 @@ What it is today:
   ~/Applications/AutoGPT.app/Contents/MacOS/AutoGPT --veloapp-uninstall 0.0.0
   ```
 
-  It takes away the entry that starts the app at login, the versions it
-  fetched (`~/Library/Caches/velopack/AutoGPTLocalPC`), this Mac's
-  sign-ins and what the app kept for itself, as
+  The app takes that start only with a version after it, as the Windows
+  updater makes it, so that the option alone removes nothing: any version
+  will do. It takes away the entry that starts the app at login, the
+  versions it fetched (`~/Library/Caches/velopack/AutoGPTLocalPC`), this
+  Mac's sign-ins and what the app kept for itself, as
   [removing the Windows app](#the-windows-app) does. Then drag the app to
   the Trash. The logs stay, in `~/Library/Logs`.
 - Its icon in the menu bar shows whether this Mac is connected, and when a

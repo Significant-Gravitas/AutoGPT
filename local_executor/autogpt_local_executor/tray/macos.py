@@ -266,16 +266,30 @@ def programs_running_from(
     that still ran from it would run on from files that are gone.
 
     Where the processes can't be listed that is an error, and never
-    "none"."""
+    "none".
+
+    A program is the app's where its file, as `ps` writes it, is under the
+    folder as it was given or as it resolves. Any other is resolved, and
+    held to the folder again, only where its path holds the folder's own
+    name (`AutoGPT.app`): a home reached by another way, through a link.
+    This is asked several times a second while the app waits to be alone,
+    of every process there is, and the rest could be the app's only by a
+    link that someone made to the inside of the app or to the app under
+    another name."""
     listing = (listed or _every_program)()
+    given = folder.rstrip("/") + "/"
     under = os.path.realpath(folder).rstrip("/") + "/"
+    named = "/" + os.path.basename(under.rstrip("/")) + "/"
     found = []
     for line in listing.splitlines():
         number, _blank, program = line.strip().partition(" ")
         if not number.isdigit() or int(number) == but:
             continue
         program = program.strip()
-        if os.path.realpath(program).startswith(under):
+        the_apps = program.startswith((given, under)) or (
+            named in program and os.path.realpath(program).startswith(under)
+        )
+        if the_apps:
             found.append(f"{program} (process {number})")
     return found
 

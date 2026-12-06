@@ -460,9 +460,14 @@ not looked for:
   installer puts the app into the account's own `Applications` folder and
   runs two scripts, as that account. Before: an app that is installed
   there already is asked to quit, and what still runs from that app's
-  folder is ended (by the start of its command line, so nothing else is).
-  After: the versions an earlier install had fetched are deleted, and the
-  app is opened. Nothing is installed for the whole Mac.
+  folder is asked to stop, and ended if it has not. Which processes those
+  are is told by the file each one's program is, held to the app's folder
+  letter for letter and never as a pattern, so nothing else is signalled
+  whatever the home folder is called. Where that can't be told, the
+  install stops with nothing changed. After: the versions an earlier
+  install had fetched are deleted, in the home that was installed for and
+  nowhere else, and the app is opened. Nothing is installed for the whole
+  Mac.
 - **An update is checked as the Windows app's is**, by the same code:
   the feed is asked of github.com over https, the feed's entry is held to
   the Mac packer's own name for its package before anything is fetched,

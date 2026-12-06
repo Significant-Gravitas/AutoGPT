@@ -96,7 +96,9 @@ FETCH_SECONDS = 30 * 60
 # side: `releases.win-x64.json`, `releases.osx-arm64.json`.
 APP_ID = "AutoGPTLocalPC"
 CHANNELS = {"win32": "win-x64", "darwin": "osx-arm64"}
-CHANNEL = CHANNELS.get(sys.platform, CHANNELS["win32"])
+# This system's, or None where no installer puts the app (Linux): there is
+# no feed to read there, and nothing here reads one (`installed`).
+CHANNEL = CHANNELS.get(sys.platform)
 # What the Mac's updater is told to start the app with, after the app's own
 # options, so that the app knows the updater started it. On Windows the
 # updater says so in the app's environment (hooks.RESTARTED_VARIABLE). A
@@ -136,7 +138,10 @@ def is_version(text: str) -> bool:
 
 def package_name(version: str) -> str:
     """The file a release's whole package for `version` is, as the packer
-    names it."""
+    names it. On a system that has no installed app there is no such
+    file, and asking for its name is a mistake of the caller's."""
+    if CHANNEL is None:
+        raise RuntimeError(f"No app is installed on {sys.platform}, so it has no package to name")
     return f"{APP_ID}-{version}-{CHANNEL}-full.nupkg"
 
 

@@ -461,9 +461,6 @@ def _stop_starting_at_login() -> None:
         logger.info("Removed the entry that started AutoGPT at login")
 
 
-# What the log says where another program kept a stored sign-in's turn for
-# as long as the removal could wait: whose sign-in may be left, and what
-# ends it. With the address AutoGPT is asked at to end that sign-in.
 def fetched_folder(home: Path | None = None) -> Path:
     """Where Velopack keeps the versions a Mac's app fetched, with what it
     notes of them: outside the app, under the app's ID (Velopack 1.2.161,
@@ -485,6 +482,9 @@ def _forget_what_was_fetched() -> None:
         logger.info("Removed the versions AutoGPT had fetched, in %s", fetched)
 
 
+# What the log says where another program kept a stored sign-in's turn for
+# as long as the removal could wait: whose sign-in may be left, and what
+# ends it. With the address AutoGPT is asked at to end that sign-in.
 MAY_BE_LEFT = (
     "A sign-in for %s may be left on this computer. Another AutoGPT Local PC program was "
     "signing in, or refreshing its sign-in, for all the time the removal had: a copy of "

@@ -14,10 +14,13 @@ import json
 import os
 import plistlib
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 import zipfile
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -69,11 +72,11 @@ def test_a_macs_files_are_named_for_its_processor_beside_windows(pack: ModuleTyp
 def test_the_app_reads_the_feed_of_the_os_it_runs_on(
     pack: ModuleType, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Windows' on Windows and a Mac's on a Mac. Any other OS has no
-    installed app, and keeps the name there was before there were two.
+    """Windows' on Windows and a Mac's on a Mac, and none on a system no
+    installer puts the app on (the test after this one).
     On a Mac the app takes only packages named as the Mac's packer names
     them (tray.updates.unlike_ours)."""
-    assert updates.CHANNEL == updates.CHANNELS.get(sys.platform, updates.CHANNELS["win32"])
+    assert updates.CHANNEL == updates.CHANNELS.get(sys.platform)
     monkeypatch.setattr(updates, "CHANNEL", updates.CHANNELS["darwin"])
     for version in ("0.12.1", "0.0.1-dev.7", "0.0.2-check.3"):
         assert updates.package_name(version) == pack.package_name(version)
@@ -89,6 +92,23 @@ def test_the_app_reads_the_feed_of_the_os_it_runs_on(
     assert updates.unlike_ours(SimpleNamespace(**entry)) is None
     windows = {**entry, "FileName": "AutoGPTLocalPC-0.12.3-win-x64-full.nupkg"}
     assert "its file is named" in (updates.unlike_ours(SimpleNamespace(**windows)) or "")
+
+
+def test_a_system_with_no_installed_app_has_no_feed_and_names_no_package(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Linux has no installer, so it has no channel: not Windows' for
+    want of another. Nothing there reads a feed (`installed` gives None
+    first), and a package's name asked for all the same is refused and
+    not made up."""
+    assert set(updates.CHANNELS) == {"win32", "darwin"}
+    assert updates.CHANNELS.get("linux") is None
+    if sys.platform not in updates.CHANNELS:
+        assert updates.CHANNEL is None
+    monkeypatch.setattr(updates, "CHANNEL", None)
+
+    with pytest.raises(RuntimeError, match="no package to name"):
+        updates.package_name("1.2.3")
 
 
 def test_one_id_on_every_os_and_the_app_is_installed_as_autogpt_app(pack: ModuleType) -> None:
@@ -396,46 +416,373 @@ def test_the_installer_puts_the_packed_app_in_applications_and_opens_it(
         # As a Mac's shell reads it, whatever OS wrote it.
         assert b"\r" not in script.read_bytes()
         text = script.read_text(encoding="utf-8")
-        # Whatever became of what it ran, the install goes on.
         assert text.startswith("#!/bin/sh\n") and text.rstrip().endswith("exit 0")
     assert (scripts / "postinstall").read_text(encoding="utf-8") == pack.POSTINSTALL
     assert (scripts / "preinstall").read_text(encoding="utf-8") == pack.PREINSTALL
     assert '/usr/bin/open "$2/AutoGPT.app"\n' in pack.POSTINSTALL
 
 
-def test_an_install_takes_away_what_an_earlier_install_had_fetched(pack: ModuleType) -> None:
-    """A version that was fetched for an install that is gone must not go
-    in over the one a person just installed. The folder is the one the
-    app's removal takes away."""
-    home = Path("/Users/someone")
-    fetched = hooks.fetched_folder(home).relative_to(home).as_posix()
+# ── The Installer's two scripts, by what they do ─────────────────────────────
 
-    assert fetched == "Library/Caches/velopack/AutoGPTLocalPC"
-    assert f'rm -rf "$HOME/{fetched}"\n' in pack.POSTINSTALL
-    assert pack.POSTINSTALL.index("rm -rf") < pack.POSTINSTALL.index("/usr/bin/open")
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="a Mac's shell and its processes")
+
+_WAITS = "import time; print('ready', flush=True); time.sleep(120)"
+_IGNORES_STOP = (
+    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+    "print('ready', flush=True); time.sleep(120)"
+)
+# No process has this number, on a Mac or on Linux: it is above the highest
+# either gives one. A signal to it reaches nothing.
+_NO_PROCESS = 4_194_306
 
 
-def test_an_app_that_runs_is_made_to_quit_before_the_installer_replaces_it(
-    pack: ModuleType,
+class _Processes:
+    """Stand-ins for what runs on a Mac, and for the `ps` the Installer's
+    script asks. Each is a real process of the test's own, said to be the
+    program at whatever path the test names, and `ps` lists those that
+    still run."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.table, self.asked = folder / "processes", folder / "ps-was-asked"
+        self.fails = folder / "ps-fails"
+        self.table.write_text("", encoding="utf-8")
+        self.ps = folder / "ps"
+        self.ps.write_text(
+            "#!/bin/sh\n"
+            f'echo asked >> "{self.asked}"\n'
+            f'[ -e "{self.fails}" ] && exit 1\n'
+            "while read -r always pid program; do\n"
+            '    if [ "$always" = always ] || kill -0 "$pid" 2>/dev/null; then\n'
+            '        echo "  $pid $program"\n'
+            "    fi\n"
+            f'done < "{self.table}"\n',
+            encoding="utf-8",
+        )
+        self.ps.chmod(0o755)
+        self.started: list[subprocess.Popen[bytes]] = []
+
+    def start(self, program: Path | str, does: str = _WAITS) -> subprocess.Popen[bytes]:
+        process = subprocess.Popen([sys.executable, "-c", does], stdout=subprocess.PIPE)
+        assert process.stdout is not None and process.stdout.readline().strip() == b"ready"
+        self.started.append(process)
+        # Waited for as it ends: one that has ended is then gone to
+        # `kill -0`, as it is gone to a Mac's `ps`.
+        threading.Thread(target=process.wait, daemon=True).start()
+        self.say(process.pid, program)
+        return process
+
+    def say(self, pid: int, program: Path | str, *, always: bool = False) -> None:
+        with self.table.open("a", encoding="utf-8") as table:
+            table.write(f"{'always' if always else 'while-it-runs'} {pid} {program}\n")
+
+    def times_asked(self) -> int:
+        return (
+            len(self.asked.read_text(encoding="utf-8").splitlines()) if self.asked.exists() else 0
+        )
+
+    def ended_with(self, process: subprocess.Popen[bytes]) -> int | None:
+        """What `process` ended with, once it has, or None for one that
+        still runs a moment later."""
+        deadline = time.monotonic() + 30
+        while process.returncode is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return process.returncode
+
+    def runs(self, process: subprocess.Popen[bytes]) -> bool:
+        time.sleep(0.2)
+        return process.returncode is None
+
+    def end(self) -> None:
+        for process in self.started:
+            if process.returncode is None:
+                process.kill()
+            process.wait(30)
+            if process.stdout is not None:
+                process.stdout.close()
+
+
+@pytest.fixture
+def processes(tmp_path: Path) -> Iterator[_Processes]:
+    stand_ins = _Processes(tmp_path)
+    try:
+        yield stand_ins
+    finally:
+        stand_ins.end()
+
+
+def _an_app_at(target: Path, record: Path, tray: int = 0) -> Path:
+    """An app where the Installer installs to, whose own program writes
+    down what it was started with, and whether process `tray` ran then."""
+    app = target / "AutoGPT.app"
+    program = app / "Contents" / "MacOS" / "AutoGPT"
+    program.parent.mkdir(parents=True)
+    program.write_text(
+        "#!/bin/sh\n"
+        f"ran=no; kill -0 {tray or _NO_PROCESS} 2>/dev/null && ran=yes\n"
+        f'echo "$* (the app ran: $ran)" >> "{record}"\n',
+        encoding="utf-8",
+    )
+    program.chmod(0o755)
+    return app
+
+
+def _before_an_install(
+    pack: ModuleType, processes: _Processes, target: Path | str
+) -> subprocess.CompletedProcess[str]:
+    """Run the script the Installer runs before it puts the app in place,
+    as the Installer does, with the stand-in for `ps` and shorter waits."""
+    asks = "/bin/ps -axo pid=,comm="
+    assert pack.PREINSTALL.count(asks) == 1
+    script = pack.PREINSTALL.replace(asks, f'"{processes.ps}" -axo pid=,comm=')
+    for wait, shorter in (
+        ("/bin/sleep 0.5\n", "/bin/sleep 0.02\n"),
+        ("/bin/sleep 1\n", "/bin/sleep 0.05\n"),
+    ):
+        assert script.count(wait) == 1
+        script = script.replace(wait, shorter)
+    file = processes.folder / "preinstall"
+    file.write_text(script, encoding="utf-8")
+    return subprocess.run(
+        ["/bin/sh", str(file), "AutoGPT.pkg", str(target), "/", "/"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+
+
+@posix_only
+def test_what_runs_from_the_app_is_ended_whatever_its_folder_is_called(
+    pack: ModuleType, processes: _Processes, tmp_path: Path
 ) -> None:
     """The Installer would otherwise change the files under a running
     app, and the app it opens afterwards would find one running and end.
-    The app is asked as its menu's Quit asks, and what still runs from it
-    is ended. Only what runs from the app: the pattern is held to the
-    start of a command line, so it matches neither the script itself,
-    whose command line names the folder further on, nor another program
-    that was given the app's path."""
-    lines = pack.PREINSTALL.splitlines()
 
-    assert lines[1] == 'app="$2/AutoGPT.app"'
-    assert lines[2] == 'if [ -x "$app/Contents/MacOS/AutoGPT" ]; then'
-    asked, ended = lines[3].strip(), lines[4].strip()
-    assert asked == '"$app/Contents/MacOS/AutoGPT" --quit >/dev/null 2>&1'
-    assert ended == '/usr/bin/pkill -f "^$app/Contents/MacOS/" >/dev/null 2>&1'
-    assert lines[5:] == ["fi", "exit 0"]
-    # `--quit` is the option the app takes for it.
+    A home folder's name is no pattern. Read as one, a bracket in it stops
+    the look with an error, which went unseen, and a star or a `[x]`
+    matches another folder's programs. So every process is told by the
+    file its program is, letter for letter: what runs from the app is
+    ended, the driver in its own folder among it, and what runs from a
+    folder that only reads like the app's is left alone."""
+    home = tmp_path / "ho(me [x] a.b*"
+    target, record = home / "Applications", tmp_path / "asked"
+    like_it = tmp_path / "ho(me x a.b and more" / "Applications" / "AutoGPT.app"
+    tray = processes.start(target / "AutoGPT.app" / "Contents" / "MacOS" / "AutoGPT")
+    app = _an_app_at(target, record, tray.pid)
+    driver = processes.start(app / "Contents" / "Frameworks" / "cua_driver" / "bin" / "cua-driver")
+    others = [
+        processes.start("/usr/sbin/cfprefsd"),
+        # An app beside it whose name begins the same.
+        processes.start(target / "AutoGPT.app.old" / "Contents" / "MacOS" / "AutoGPT"),
+        # One the app's path matches where it is read as a pattern.
+        processes.start(like_it / "Contents" / "MacOS" / "AutoGPT"),
+        # One that was only given the app's path.
+        processes.start(f"/usr/bin/open {app}/Contents/MacOS/AutoGPT"),
+    ]
+
+    done = _before_an_install(pack, processes, target)
+
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    # Asked to quit first, as the menu's Quit asks, while it still ran.
+    assert record.read_text(encoding="utf-8") == "--quit (the app ran: yes)\n"
+    assert processes.ended_with(tray) == -signal.SIGTERM
+    assert processes.ended_with(driver) == -signal.SIGTERM
+    assert [processes.runs(other) for other in others] == [True] * 4
+
+
+@posix_only
+def test_an_app_reached_by_a_link_is_the_same_app(
+    pack: ModuleType, processes: _Processes, tmp_path: Path
+) -> None:
+    """A home folder that is a link to another place: a program is listed
+    by either way to it, and both are the app's."""
+    real = tmp_path / "the home"
+    (real / "Applications").mkdir(parents=True)
+    (tmp_path / "home").symlink_to(real)
+    target = tmp_path / "home" / "Applications"
+    app = _an_app_at(target, tmp_path / "asked")
+    by_the_link = processes.start(app / "Contents" / "MacOS" / "AutoGPT")
+    as_it_resolves = processes.start(
+        real / "Applications" / "AutoGPT.app" / "Contents" / "MacOS" / "autogpt-shim"
+    )
+
+    done = _before_an_install(pack, processes, target)
+
+    assert done.returncode == 0
+    assert processes.ended_with(by_the_link) == -signal.SIGTERM
+    assert processes.ended_with(as_it_resolves) == -signal.SIGTERM
+
+
+@posix_only
+def test_what_does_not_stop_when_asked_is_ended_once_it_had_its_time(
+    pack: ModuleType, processes: _Processes, tmp_path: Path
+) -> None:
+    """As long as the app's own watcher gives a connection, in looks half
+    a second apart: then it is ended, and the install goes on."""
+    target = tmp_path / "Applications"
+    app = _an_app_at(target, tmp_path / "asked")
+    stubborn = processes.start(app / "Contents" / "MacOS" / "autogpt-shim", _IGNORES_STOP)
+
+    done = _before_an_install(pack, processes, target)
+
+    assert done.returncode == 0
+    assert processes.ended_with(stubborn) == -signal.SIGKILL
+    # One look to find it, one after each wait, and one to see it gone.
+    assert processes.times_asked() == pack.STOP_LOOKS + 2
+    assert pack.STOP_GRACE_SECONDS == macos.STOP_GRACE_SECONDS
+    assert pack.STOP_LOOKS * 0.5 == pack.STOP_GRACE_SECONDS
+
+
+@posix_only
+def test_where_the_processes_cant_be_listed_the_install_stops(
+    pack: ModuleType, processes: _Processes, tmp_path: Path
+) -> None:
+    """ "Could not tell" is never "nothing runs": the script ends with 1,
+    macOS's Installer stops, and no file of the app that runs is changed.
+    Nothing is signalled on a guess."""
+    target = tmp_path / "Applications"
+    tray = processes.start(target / "AutoGPT.app" / "Contents" / "MacOS" / "AutoGPT")
+    _an_app_at(target, tmp_path / "asked", tray.pid)
+    processes.fails.write_bytes(b"")
+
+    done = _before_an_install(pack, processes, target)
+
+    assert done.returncode == 1
+    assert processes.runs(tray)
+
+
+@posix_only
+def test_where_something_still_runs_from_the_app_the_install_stops(
+    pack: ModuleType, processes: _Processes, tmp_path: Path
+) -> None:
+    """Something this account can't end (another account's program): the
+    script has asked it, waited and tried to end it, and it is still
+    there."""
+    target = tmp_path / "Applications"
+    app = _an_app_at(target, tmp_path / "asked")
+    processes.say(_NO_PROCESS, app / "Contents" / "MacOS" / "autogpt-shim", always=True)
+
+    done = _before_an_install(pack, processes, target)
+
+    assert done.returncode == 1
+    assert processes.times_asked() == pack.STOP_LOOKS + 2
+
+
+@posix_only
+def test_a_first_install_asks_nothing_of_anything(
+    pack: ModuleType, processes: _Processes, tmp_path: Path
+) -> None:
+    """No app is where this one goes, so nothing can run from it."""
+    done = _before_an_install(pack, processes, tmp_path / "Applications")
+
+    assert done.returncode == 0 and processes.times_asked() == 0
+
+
+def test_the_installers_script_asks_ps_as_the_app_does(pack: ModuleType) -> None:
+    """Every process, each with the file its program is: `comm`, which on
+    a Mac is that file's whole path."""
+    assert " ".join(macos._EVERY_PROGRAM) == "/bin/ps -axo pid=,comm="
+    assert pack.PREINSTALL.count(" ".join(macos._EVERY_PROGRAM)) == 1
+    # And asks the app to quit by the option the app takes for it.
+    assert '"$app/Contents/MacOS/AutoGPT" --quit >/dev/null 2>&1\n' in pack.PREINSTALL
     said = (ROOT / "autogpt_local_executor" / "tray" / "app.py").read_text(encoding="utf-8")
     assert '"--quit", action="store_true"' in said
+
+
+def _after_an_install(
+    pack: ModuleType, folder: Path, target: Path | str, home_said: Path, *, deletes: bool = True
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run the script the Installer runs once the app is in place, with a
+    stand-in for `open`, in an environment whose HOME is `home_said`. The
+    script's end, and what `open` was given. Without `deletes`, what the
+    script would delete is only written down, in `would-delete`."""
+    opened, stand_in = folder / "opened", folder / "open"
+    stand_in.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{opened}"\n', encoding="utf-8")
+    stand_in.chmod(0o755)
+    assert pack.POSTINSTALL.count("/usr/bin/open") == 1
+    script = pack.POSTINSTALL.replace("/usr/bin/open", f'"{stand_in}"')
+    if not deletes:
+        noted, notes = folder / "would-delete", folder / "rm"
+        notes.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" >> "{noted}"\n', encoding="utf-8")
+        notes.chmod(0o755)
+        assert script.count("    rm -rf ") == 1
+        script = script.replace("    rm -rf ", f'    "{notes}" -rf ')
+    file = folder / "postinstall"
+    file.write_text(script, encoding="utf-8")
+    done = subprocess.run(
+        ["/bin/sh", str(file), "AutoGPT.pkg", str(target), "/", "/"],
+        env={"HOME": str(home_said), "PATH": "/usr/bin:/bin"},
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return done, opened.read_text(encoding="utf-8").splitlines() if opened.exists() else []
+
+
+def _fetched(home: Path, app: str = "AutoGPTLocalPC") -> Path:
+    """A version an app fetched, kept where Velopack keeps one on a Mac."""
+    package = hooks.fetched_folder(home).parent / app / "packages" / "a-version.nupkg"
+    package.parent.mkdir(parents=True, exist_ok=True)
+    package.write_bytes(b"fetched")
+    return package
+
+
+@posix_only
+def test_an_install_takes_away_what_an_earlier_install_had_fetched(
+    pack: ModuleType, tmp_path: Path
+) -> None:
+    """A version that was fetched for an install that is gone must not go
+    in over the one a person just installed. The folder is the one the
+    app's removal takes away, in the home the Installer installed for:
+    by where it installed to, not by whatever HOME its script was started
+    with. Another app's stay, and then the app is opened."""
+    home, said = tmp_path / "the home", tmp_path / "another home"
+    target = home / "Applications"
+    ours, theirs, elsewhere = _fetched(home), _fetched(home, "AnotherApp"), _fetched(said)
+    assert ours.parent.parent == hooks.fetched_folder(home)
+
+    done, opened = _after_an_install(pack, tmp_path, target, said)
+
+    assert (done.returncode, done.stdout, done.stderr) == (0, "", "")
+    assert not hooks.fetched_folder(home).exists()
+    assert theirs.is_file() and elsewhere.is_file()
+    assert opened == [f"{target}/AutoGPT.app"]
+
+
+@posix_only
+@pytest.mark.parametrize("target", ["somewhere/else", "Applications", "", "/Applications", "/"])
+def test_where_it_was_installed_to_is_no_applications_folder_of_a_home_nothing_is_deleted(
+    pack: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """The home is known only by the folder the app goes into. Any other
+    place the script is given, or none, names no home: nothing is deleted
+    there, under it, or at the top of the disk, which is what is left of
+    `/Applications` once that folder's name is taken off."""
+    monkeypatch.chdir(tmp_path)
+
+    done, opened = _after_an_install(pack, tmp_path, target, tmp_path, deletes=False)
+
+    assert done.returncode == 0
+    assert not (tmp_path / "would-delete").exists()
+    assert opened == [f"{target}/AutoGPT.app"]
+
+
+@posix_only
+def test_what_an_install_deletes_is_the_one_folder_of_the_home_it_installed_for(
+    pack: ModuleType, tmp_path: Path
+) -> None:
+    home = tmp_path / "the home"
+
+    _after_an_install(pack, tmp_path, home / "Applications", tmp_path / "another", deletes=False)
+
+    assert (tmp_path / "would-delete").read_text(encoding="utf-8").splitlines() == [
+        "-rf",
+        str(hooks.fetched_folder(home)),
+    ]
 
 
 def test_the_installer_is_signed_only_with_an_identity_it_is_given(
@@ -794,24 +1141,25 @@ def test_only_the_app_holds_what_it_updates_itself_with(monkeypatch: pytest.Monk
         assert build.without_the_apps_own(licences, target) == licences
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a Mac's processes and paths")
 def test_the_check_gives_each_connection_a_new_audit_log(
     check: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """The check's keychain keeps nothing, so a connection that found the
     log of the one before would say that a setting keeps AutoGPT from
     starting, which is the check's doing and not the app's. The log goes
-    once a connection has said its last word and has ended: not while it
+    once the connection that last said anything has ended: not while it
     runs, not while it is still ending, and never the next one's."""
     monkeypatch.setenv("HOME", str(tmp_path))
     session = check.Session({check.OWN: str(tmp_path / "own")})
     app = check.Installed(tmp_path / "Applications" / "AutoGPT.app", tmp_path, session, tmp_path)
+    # Which processes run is the test's to say, by numbers of its own: a
+    # real one's number can be given out again once it has ended.
+    running = {11}
+    monkeypatch.setattr(app, "runs", lambda pid: pid in running)
     logs = tmp_path / check.LOGS
     logs.mkdir(parents=True)
     state = tmp_path / "own" / "state" / "0123456789abcdef"
     state.mkdir(parents=True)
-    ended = subprocess.Popen([sys.executable, "-c", "pass"])
-    ended.wait(30)
 
     def says(phase: str, pid: int, at: float) -> None:
         word = {"phase": phase, "pid": pid, "written_at": at}
@@ -829,18 +1177,194 @@ def test_the_check_gives_each_connection_a_new_audit_log(
     with check.a_new_audit_log_for_each_connection(app):
         for name in ("audit.log", "audit.log.1", "tray.log"):
             (logs / name).write_text("kept", encoding="utf-8")
-        says("running", os.getpid(), 1.0)
+        says("running", 11, 1.0)
         time.sleep(0.4)
         assert kept() == ["audit.log", "audit.log.1", "tray.log"]
         # Its last word is written, and it has not ended yet.
-        says("stopped", os.getpid(), 2.0)
+        says("stopped", 11, 2.0)
         time.sleep(0.4)
         assert kept() == ["audit.log", "audit.log.1", "tray.log"]
-        says("stopped", ended.pid, 3.0)
+        running.clear()
         assert gone()
         # The next connection's log, while that last word still stands.
         (logs / "audit.log").write_text("the next one's", encoding="utf-8")
         time.sleep(0.4)
         assert kept() == ["audit.log", "tray.log"]
-        says("stopped", ended.pid, 4.0)
+        says("stopped", 12, 4.0)
         assert gone()
+
+
+# ── What the check tells the session, and takes back ─────────────────────────
+
+
+def _told(check: ModuleType, monkeypatch: pytest.MonkeyPatch, fails_at: int = 0) -> list[str]:
+    """`launchctl` as the check calls it, written down, failing at call
+    number `fails_at`."""
+    told: list[str] = []
+
+    def launchctl(command: list[str], *, check: bool) -> subprocess.CompletedProcess[bytes]:
+        assert command[0] == "/bin/launchctl"
+        told.append(" ".join(command[1:]))
+        if len(told) == fails_at:
+            if check:
+                raise subprocess.CalledProcessError(1, command)
+            raise OSError("launchctl could not be run")
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(check.subprocess, "run", launchctl)
+    return told
+
+
+def test_what_the_session_was_told_is_taken_back_at_the_end(
+    check: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every app the account opens meanwhile is told the same, a keychain
+    that keeps nothing among it: none of it may outlast the check."""
+    told = _told(check, monkeypatch)
+    session = check.Session({"A": "1", "B": "2"})
+
+    with session:
+        assert told == ["setenv A 1", "setenv B 2"]
+    assert told[2:] == ["unsetenv B", "unsetenv A"]
+    session.take_back()
+    assert len(told) == 4, "taken back once"
+
+
+def test_a_set_up_that_fails_part_of_the_way_takes_back_what_it_had_told(
+    check: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one that failed as well: a telling that was cut short may have
+    been heard."""
+    told = _told(check, monkeypatch, fails_at=2)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        with check.Session({"A": "1", "B": "2", "C": "3"}):
+            pytest.fail("the check went on with a session that was told half")
+    assert told == ["setenv A 1", "setenv B 2", "unsetenv B", "unsetenv A"]
+
+
+def test_one_that_cant_be_taken_back_does_not_keep_the_others(
+    check: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    told = _told(check, monkeypatch, fails_at=3)
+
+    with check.Session({"A": "1", "B": "2"}):
+        pass
+    assert told == ["setenv A 1", "setenv B 2", "unsetenv B", "unsetenv A"]
+
+
+@posix_only
+@pytest.mark.parametrize("told_to_end_by", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_a_check_that_is_told_to_end_takes_back_what_it_told_the_session(
+    tmp_path: Path, told_to_end_by: str
+) -> None:
+    """A job that is cancelled, a terminal that is closed, Ctrl+C: the
+    check ends with an exception, and everything it set up is taken back
+    on the way out. Left to the signal's own way, it would end at once
+    and leave a person's Mac telling every app it opens to keep nothing
+    in the keychain."""
+    record, stand_in = tmp_path / "told", tmp_path / "launchctl"
+    stand_in.write_text(f'#!/bin/sh\necho "$*" >> "{record}"\n', encoding="utf-8")
+    stand_in.chmod(0o755)
+    runs = (
+        "import sys, time\n"
+        f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+        "import check_macos_install as check\n"
+        f"check.LAUNCHCTL = {str(stand_in)!r}\n"
+        "check.end_as_one_interrupted()\n"
+        "with check.Session({'A': '1', 'B': '2'}):\n"
+        "    print('ready', flush=True)\n"
+        "    time.sleep(120)\n"
+    )
+    running = subprocess.Popen([sys.executable, "-c", runs], stdout=subprocess.PIPE)
+    try:
+        assert running.stdout is not None and running.stdout.readline().strip() == b"ready"
+        running.send_signal(getattr(signal, told_to_end_by))
+        ended = running.wait(60)
+    finally:
+        if running.poll() is None:
+            running.kill()
+            running.wait(30)
+        if running.stdout is not None:
+            running.stdout.close()
+
+    assert record.read_text(encoding="utf-8").splitlines() == [
+        "setenv A 1",
+        "setenv B 2",
+        "unsetenv B",
+        "unsetenv A",
+    ]
+    # By an exception, and not by the signal's own way. For the two the
+    # check takes it is the check's own, and it ends with the number a
+    # shell gives such an end. Python makes Ctrl+C an exception itself,
+    # and once that is through ends the program as the signal would have.
+    number = int(getattr(signal, told_to_end_by))
+    assert ended == (-number if told_to_end_by == "SIGINT" else 128 + number)
+
+
+class _Reached(Exception):
+    pass
+
+
+def test_the_check_ends_as_one_interrupted_from_before_it_sets_anything_up(
+    check: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Once the check has refused what it refuses, and before its first
+    folder is made."""
+    setup = tmp_path / "setup"
+    setup.mkdir()
+    version = check.version_of_no_release(0)
+    for name in (check.SETUP, check.package_name(version)):
+        (setup / name).write_bytes(b"x")
+    (setup / check.FEED).write_text(
+        json.dumps({"Assets": [{"FileName": check.package_name(version)}]}), encoding="utf-8"
+    )
+    home = tmp_path / "home"
+    home.mkdir()
+
+    def reached() -> None:
+        raise _Reached
+
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "argv", ["check_macos_install.py", "app.zip", "--setup", str(setup)])
+    monkeypatch.setattr(check, "failures", [])
+    monkeypatch.setattr(check, "end_as_one_interrupted", reached)
+    monkeypatch.setattr(check.tempfile, "mkdtemp", lambda **_how: pytest.fail("set up first"))
+    monkeypatch.setattr(check, "Pictures", lambda *_given: pytest.fail("set up first"))
+
+    with pytest.raises(_Reached):
+        check.main()
+    assert sorted(path.name for path in home.iterdir()) == []
+
+
+def test_the_checks_clean_up_ends_what_runs_from_the_app_and_nothing_else(
+    check: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """By the file each process's program is, as it is written: a folder's
+    name is no pattern here either."""
+    app = Path("/Users/ho(me [x]*/Applications/AutoGPT.app")
+    listing = "\n".join(
+        [
+            f"  101 {app.as_posix()}/Contents/MacOS/AutoGPT",
+            f"  102 {app.as_posix()}/Contents/Frameworks/cua_driver/bin/cua-driver",
+            "  103 /Users/ho(me x and more/Applications/AutoGPT.app/Contents/MacOS/AutoGPT",
+            f"  104 {app.as_posix()}.old/Contents/MacOS/AutoGPT",
+            "  105 /usr/sbin/cfprefsd",
+            "not a process's line",
+        ]
+    )
+    asked: list[list[str]] = []
+    signalled: list[tuple[int, int]] = []
+
+    def ps(command: list[str], **_how: Any) -> subprocess.CompletedProcess[str]:
+        asked.append(command)
+        return subprocess.CompletedProcess(command, 0, listing, "")
+
+    monkeypatch.setattr(check.subprocess, "run", ps)
+    monkeypatch.setattr(check.os, "kill", lambda pid, number: signalled.append((pid, number)))
+
+    check.end_what_runs_from(app.as_posix())
+
+    assert asked == [["/bin/ps", "-axo", "pid=,comm="]]
+    assert signalled == [(101, signal.SIGTERM), (102, signal.SIGTERM)]
