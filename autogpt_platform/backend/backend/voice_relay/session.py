@@ -61,10 +61,12 @@ import json
 import logging
 import time
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from datetime import UTC, datetime
 from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict
 
+from backend.api.features.onboarding_dump.plan_context import answer_counts, call_turns
 from backend.copilot.onboarding_interview import MAX_FIRST_TASK_CHARS
 from backend.copilot.onboarding_interview_details import (
     InterviewDetails,
@@ -78,6 +80,13 @@ from backend.copilot.onboarding_interview_voice import (
     language_name,
     voice_interview_kickoff,
 )
+from backend.data.onboarding_interview_takes import (
+    AnswerCounts,
+    TakeEndReason,
+    TakeMode,
+    take_end_reason,
+)
+from backend.util.background import spawn_background_task
 from backend.voice_relay import tokens, vad
 from backend.voice_relay.config import (
     BURST_S,
@@ -299,6 +308,25 @@ _LEAVE_AT_ONCE: frozenset[str] = frozenset(
 )
 
 
+@runtime_checkable
+class EndTake(Protocol):
+    """Records how a take ended on its row
+    (``onboarding_interview_takes.end_take``)."""
+
+    async def __call__(
+        self,
+        user_id: str,
+        take_id: str,
+        *,
+        mode: TakeMode,
+        started_at: datetime,
+        ended_at: datetime,
+        end_reason: TakeEndReason,
+        counts: AnswerCounts,
+        first_task_agreed: bool,
+    ) -> None: ...
+
+
 class _StartFailed(Exception):
     """The call could not open: its room, or its model session."""
 
@@ -354,7 +382,12 @@ class Session:
         recording: CallRecording | None = None,
         reaper: RoomCloser | None = None,
         clock: Callable[[], float] = time.monotonic,
+        record_take_end: EndTake | None = None,
     ) -> None:
+        # Records the call on its take's row as it ends, once it went live.
+        self.record_take_end = record_take_end
+        # When the call went live, in seconds since the epoch.
+        self.live_at: float | None = None
         # The call's monotonic clock: every moment the call keeps or compares
         # is read from it.
         self.clock = clock
@@ -670,6 +703,7 @@ class Session:
                 return
             self.meter.cap_usd = min(SPEND_CAP_USD, left)
         self.t0 = ready_at
+        self.live_at = time.time()
         self.bucket_at = self.t0
         await self.store.advance(
             LIVE,
@@ -752,6 +786,7 @@ class Session:
                     self.details.model_dump(mode="json") if self.details else None
                 ),
             )
+            self._record_take_end(reason)
             if self.off_language_turns:
                 logger.info(
                     f"Voice call {self.call_id}: {self.off_language_turns} of "
@@ -790,6 +825,28 @@ class Session:
             finally:
                 self.closed.set()
                 self._socket_done.set()
+
+    def _record_take_end(self, reason: EndReason) -> None:
+        """Record the call on its take's row, in the background so its end
+        waits on nothing: when it went live and ended, why, its first task,
+        and the person's answers counted from the captions, which its
+        transcript of record later replaces (``postcall``). A call that
+        never went live has no row."""
+        if self.record_take_end is None or self.live_at is None:
+            return
+        spawn_background_task(
+            self.record_take_end(
+                self.user_id,
+                self.call_id,
+                mode="voice",
+                started_at=datetime.fromtimestamp(self.live_at, UTC),
+                ended_at=datetime.now(UTC),
+                end_reason=take_end_reason("voice", reason),
+                counts=answer_counts(call_turns(self.transcript())),
+                first_task_agreed=bool(self.first_task),
+            ),
+            name=f"voice-take-end-{self.call_id[:12]}",
+        )
 
     def _duplex_stats(self) -> dict[str, object]:
         """The call's echo gate as its record keeps it (``DuplexStats``)."""

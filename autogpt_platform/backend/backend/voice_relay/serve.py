@@ -34,6 +34,7 @@ from backend.copilot.onboarding_interview_voice import (
 from backend.copilot.token_tracking import drain_pending_cost_logs
 from backend.data import db, redis_client
 from backend.data.onboarding import record_onboarding_voice_call
+from backend.data.onboarding_interview_takes import end_take, settle_call_take
 from backend.data.user import get_user_by_id
 from backend.monitoring.instrumentation import start_metrics_server
 from backend.util.process import AppProcess, freeze_startup_heap
@@ -154,6 +155,7 @@ async def production_deps() -> AsyncIterator[RelayDeps]:
         redis=redis_client.get_redis_async,
         account_name=_account_name,
         record_call=record_onboarding_voice_call,
+        record_take_end=end_take,
         live_model=model,
         max_concurrent=settings.config.voice_interview_max_concurrent,
         postcall=PostCall(
@@ -166,6 +168,7 @@ async def production_deps() -> AsyncIterator[RelayDeps]:
             live_model=model,
             pod=holder,
             running_window_s=CAPS.max_call_s + drain_s + LIVE_CALL_STALE_S,
+            settle_take=settle_call_take,
         ),
         spool_dir=settings.config.voice_interview_spool_dir,
         spool_stale_s=CAPS.max_call_s + drain_s,

@@ -6,10 +6,11 @@ pipeline tests use, so these assert what reaches the understanding and the
 three background jobs, not just that a function was called.
 """
 
+import asyncio
 import logging
 import time
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 from fakeredis import FakeServer
@@ -64,6 +65,7 @@ from backend.copilot.onboarding_interview import (
 )
 from backend.copilot.prompting import VOICE_TURN_PREFIX
 from backend.data.experiments import Experiment, ExperimentAssignment
+from backend.data.onboarding_interview_takes import AnswerCounts
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag
 from backend.voice_relay import locks
@@ -3065,3 +3067,189 @@ async def test_a_page_otto_read_never_reaches_the_take_or_memory(
     written = memory.await_args.args[2]
     assert PAGE_TEXT not in written
     assert written.startswith(SAID)
+
+
+# ---------- the take's row ----------
+
+# Bound before the API tests' fixture replaces it with a fake.
+COUNT_TYPED_TAKE = interview._count_typed_take
+SAID_COUNTS = AnswerCounts(answers=3, words=16, answer_words=[7, 6, 3])
+
+
+async def _takes_written() -> None:
+    """Wait for the take writes the code started in the background."""
+    await asyncio.gather(
+        *(
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith("interview-take-")
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_opening_the_interview_creates_its_take(
+    opening: dict[str, MagicMock], allowance: AsyncMock, interview_takes
+):
+    session = opening["session"]
+
+    await interview.start_onboarding_interview(USER_ID)
+    await _takes_written()
+
+    interview_takes.open_take.assert_awaited_once_with(
+        USER_ID, session.session_id, mode="typed", started_at=session.started_at
+    )
+
+
+@pytest.mark.asyncio
+async def test_each_dispatched_turn_sets_the_take_s_counts_now_and_once_it_ends(
+    stored: StoredInterview, mocker: MockerFixture, interview_takes
+):
+    mocker.patch.object(interview, "interview_scope_classifier", return_value=None)
+    close = mocker.patch.object(interview, "close_after_turn", new=AsyncMock())
+    session_id = stored.session.session_id
+
+    await interview.record_onboarding_interview_turn_started(
+        USER_ID, session_id, InterviewTurnPlan(reply=2)
+    )
+    await asyncio.gather(
+        *(
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith(("interview-take-", "interview-settle-"))
+        )
+    )
+
+    close.assert_awaited_once()
+    assert interview_takes.count_typed_take.await_args_list == [
+        mocker.call(USER_ID, session_id),
+        mocker.call(USER_ID, session_id),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_take_s_counts_are_the_person_s_answers_as_they_stand(
+    stored: StoredInterview, interview_takes
+):
+    await COUNT_TYPED_TAKE(USER_ID, stored.session.session_id)
+
+    interview_takes.set_take_counts.assert_awaited_once_with(
+        USER_ID,
+        stored.session.session_id,
+        mode="typed",
+        started_at=stored.session.started_at,
+        counts=SAID_COUNTS,
+    )
+
+
+@pytest.mark.asyncio
+async def test_counts_that_cannot_be_read_are_logged_and_never_raised(
+    mocker: MockerFixture, interview_takes, caplog: pytest.LogCaptureFixture
+):
+    session_id = "0f9d311b-79a4-4c43-9d1e-5f1c2b9e0a77"
+    mocker.patch.object(
+        interview, "get_chat_session", new=AsyncMock(side_effect=ConnectionError())
+    )
+
+    with caplog.at_level(logging.WARNING):
+        await COUNT_TYPED_TAKE(USER_ID, session_id)
+
+    interview_takes.set_take_counts.assert_not_awaited()
+    assert f"take {session_id[:12]}: counts not read: ConnectionError" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason, recorded",
+    [
+        ("confirmed", "otto"),
+        ("cap", "turn_cap"),
+        ("scope", "scope"),
+        ("user", "user_done"),
+    ],
+)
+async def test_closing_records_the_take_s_end_its_counts_and_first_task(
+    stored: StoredInterview,
+    dumps: DumpStore,
+    interview_takes,
+    reason: str,
+    recorded: str,
+):
+    stored.session.metadata.onboarding_interview_first_task = "Answer order emails"
+
+    await interview.close_onboarding_interview(
+        USER_ID,
+        stored.session.session_id,
+        reason=reason,
+        corrections="Not right: a bakery\nAlso: a bakery and cafe",
+    )
+    await _takes_written()
+
+    interview_takes.end_take.assert_awaited_once_with(
+        USER_ID,
+        stored.session.session_id,
+        mode="typed",
+        started_at=stored.session.started_at,
+        ended_at=ANY,
+        end_reason=recorded,
+        # The profile card's corrections are no answers of the interview's.
+        counts=SAID_COUNTS,
+        first_task_agreed=True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_close_with_no_first_task_records_none_agreed(
+    stored: StoredInterview, dumps: DumpStore, interview_takes
+):
+    await _close(stored.session.session_id)
+    await _takes_written()
+
+    assert interview_takes.end_take.await_args.kwargs["first_task_agreed"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_typed_interview_a_call_took_ends_superseded(
+    stored: StoredInterview, voice_calls: VoiceCalls, interview_takes
+):
+    voice_calls.took("call-1")
+
+    await interview.close_onboarding_interview(
+        USER_ID, stored.session.session_id, reason="user"
+    )
+    await _takes_written()
+
+    assert interview_takes.end_take.await_args.kwargs["end_reason"] == "superseded"
+
+
+@pytest.mark.asyncio
+async def test_closing_an_interview_already_handed_off_records_nothing_again(
+    stored: StoredInterview, dumps: DumpStore, interview_takes
+):
+    await _close(stored.session.session_id)
+    await _takes_written()
+
+    await _close(stored.session.session_id)
+    await _takes_written()
+
+    interview_takes.end_take.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_take_write_that_fails_never_fails_the_close(
+    stored: StoredInterview, dumps: DumpStore, interview_takes
+):
+    interview_takes.end_take.side_effect = ConnectionError("database is down")
+
+    closure = await _close(stored.session.session_id)
+    await asyncio.gather(
+        *(
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith("interview-take-")
+        ),
+        return_exceptions=True,
+    )
+
+    assert closure.hand_off.status != BrainDumpStatus.failed
+    assert stored.stages == [INTERVIEW_STAGE_CLOSED, INTERVIEW_STAGE_HANDED_OFF]

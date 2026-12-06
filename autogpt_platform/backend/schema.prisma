@@ -242,6 +242,7 @@ model User {
   UserOnboarding        UserOnboarding?
   CoPilotUnderstanding  CoPilotUnderstanding?
   OnboardingBrainDump   OnboardingBrainDump?
+  InterviewTakes        OnboardingInterviewTake[]
   BuilderSearchHistory  BuilderSearchHistory[]
   StoreListings         StoreListing[]
   StoreListingReviews   StoreListingReview[]
@@ -541,6 +542,50 @@ model UserOnboarding {
 
   userId String @unique
   User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+// One row per take of the onboarding interview: a typed interview (one chat
+// session) or a voice call that went live. Holds what the take showed, as
+// counts and outcomes only: no text of what anyone said is stored here
+// (backend/data/onboarding_interview_takes.py). Every write is best-effort
+// and keyed on takeId, so a write that lands before the row exists still
+// lands.
+model OnboardingInterviewTake {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  User   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // The typed interview's chat session id, or the call's id. Not a relation:
+  // the session or the call's record can go while the row stays.
+  takeId String @unique
+  // "typed" or "voice".
+  mode   String
+
+  // When the typed interview was first opened, or when the call went live.
+  startedAt DateTime
+  endedAt   DateTime?
+  // Null while under way or abandoned; else otto, turn_cap, clock,
+  // spend_cap, user_done, hangup, scope, idle, cut_off, superseded or other.
+  endReason String?
+
+  // The person's own answers, and their words in total and per answer,
+  // split on whitespace.
+  answers     Int   @default(0)
+  words       Int   @default(0)
+  answerWords Int[] @default([])
+
+  // Whether a first task was agreed; null until the take ends.
+  firstTaskAgreed Boolean?
+
+  // "unchanged" or "edited" once the person confirmed the profile card,
+  // and when they first did; "edited" never goes back to "unchanged".
+  profile            String?
+  profileConfirmedAt DateTime?
+
+  @@index([userId])
 }
 
 model CoPilotUnderstanding {

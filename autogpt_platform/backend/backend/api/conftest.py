@@ -240,6 +240,35 @@ def onboarding_interview_arm(mocker):
     )
 
 
+@pytest.fixture(autouse=True)
+def interview_takes(mocker):
+    """The onboarding interview's takes are recorded on fakes in every API
+    test, so no test writes their rows; the tests of the takes read what was
+    written from here."""
+    from types import SimpleNamespace
+
+    from backend.data import onboarding_interview_takes as real
+
+    fake = SimpleNamespace(
+        open_take=mocker.AsyncMock(),
+        set_take_counts=mocker.AsyncMock(),
+        end_take=mocker.AsyncMock(),
+        confirm_take_profile=mocker.AsyncMock(),
+        take_end_reason=real.take_end_reason,
+    )
+    mocker.patch("backend.api.features.onboarding_dump.interview.takes", new=fake)
+    # Counting reads the interview back, which these tests' sessions are not.
+    fake.count_typed_take = mocker.patch(
+        "backend.api.features.onboarding_dump.interview._count_typed_take",
+        new=mocker.AsyncMock(),
+    )
+    mocker.patch(
+        "backend.api.features.onboarding_dump.routes.confirm_take_profile",
+        new=fake.confirm_take_profile,
+    )
+    return fake
+
+
 @pytest.fixture
 def real_ban_lookup(mocker):
     """Undoes ``_no_bans``."""

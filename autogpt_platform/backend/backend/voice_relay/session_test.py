@@ -4,6 +4,7 @@ import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 from google.genai import errors
@@ -19,6 +20,7 @@ from backend.copilot.onboarding_interview_details import (
     ProfileRows,
 )
 from backend.copilot.onboarding_interview_scope import ScopeLabel
+from backend.data.onboarding_interview_takes import AnswerCounts
 from backend.voice_relay import locks, tokens
 from backend.voice_relay.config import (
     DETAILS_MODEL,
@@ -43,7 +45,13 @@ from backend.voice_relay.locks import CallStore
 from backend.voice_relay.metering import CallMeter, Row
 from backend.voice_relay.record import CallRecording
 from backend.voice_relay.scope import ScopeJudgement
-from backend.voice_relay.session import GOODBYES, NUDGES, SERVER_NOTE, Session
+from backend.voice_relay.session import (
+    GOODBYES,
+    NUDGES,
+    SERVER_NOTE,
+    Session,
+    UserTurn,
+)
 from backend.voice_relay.vendor import AgentText, GoingAway, Usage
 
 USER = "user-1"
@@ -1565,3 +1573,49 @@ async def test_a_call_with_every_turn_in_its_language_logs_no_count(redis, caplo
     await call.ended()
     assert call.session.off_language_turns == 0
     assert not [r for r in caplog.records if "call's language" in r.getMessage()]
+
+
+async def test_a_call_that_never_went_live_records_no_take(redis):
+    recorded = AsyncMock()
+    session = _session(redis, FakeVendor([]), FakeSocket(), [])
+    session.record_take_end = recorded
+
+    session._record_take_end("client_gone")
+    await asyncio.sleep(0)
+
+    recorded.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "reason, recorded_as",
+    [("user_hangup", "hangup"), ("wall_clock", "clock"), ("room_error", "cut_off")],
+)
+async def test_a_call_that_went_live_records_its_take_as_it_ends(
+    redis, reason, recorded_as
+):
+    recorded = AsyncMock()
+    session = _session(redis, FakeVendor([]), FakeSocket(), [])
+    session.record_take_end = recorded
+    session.live_at = time.time()
+    session.user_turns = [
+        UserTurn(after=-1, text="We bake bread"),
+        UserTurn(after=0, text="  "),
+    ]
+
+    session._record_take_end(reason)
+    await asyncio.gather(
+        *(
+            task
+            for task in asyncio.all_tasks()
+            if task.get_name().startswith("voice-take-end-")
+        )
+    )
+
+    recorded.assert_awaited_once()
+    args, kwargs = recorded.await_args
+    assert args == (USER, session.call_id)
+    assert kwargs["mode"] == "voice"
+    assert kwargs["end_reason"] == recorded_as
+    assert kwargs["counts"] == AnswerCounts(answers=1, words=3, answer_words=[3])
+    assert kwargs["first_task_agreed"] is False
+    assert kwargs["started_at"] <= kwargs["ended_at"]

@@ -50,6 +50,7 @@ from backend.copilot.onboarding_interview import (
     MAX_FIRST_TASK_CHARS,
     ONBOARDING_INTERVIEW_KICKOFF_MESSAGE,
 )
+from backend.data.onboarding_interview_takes import AnswerCounts
 from backend.voice_relay.locks import CallRecord
 
 USER_ID = "user-wren"
@@ -123,6 +124,74 @@ def test_a_typed_interview_reads_as_labelled_lines_in_order():
         f"Otto: {PROPOSAL}",
         "Person: Yes, that sounds right",
     ]
+
+
+# --- The person's answers, counted ----------------------------------------
+
+
+def test_a_typed_interview_counts_only_the_person_s_own_messages():
+    messages = [
+        _message(
+            "user", ONBOARDING_INTERVIEW_KICKOFF_MESSAGE, metadata={"hidden": True}
+        ),
+        _message("assistant", "Hi, I'm Otto. What does your week look like?"),
+        _message(
+            "user",
+            "<user_context>Plan: pro</user_context>\n\nI run Wren & Fern, a plant shop.",
+        ),
+        _message(
+            "user",
+            "**Here are my answers:**\n\n> Who buys from you?\nCafes\n\nPlease proceed.",
+        ),
+        _message("user", "A note from another chat", metadata={"from_session_id": "s"}),
+        _message("assistant", PROPOSAL),
+        _message("user", "Yes, that sounds right"),
+    ]
+
+    counts = plan_context.answer_counts(plan_context.typed_turns(messages))
+
+    assert counts == AnswerCounts(answers=3, words=13, answer_words=[8, 1, 4])
+
+
+def test_an_answer_over_several_lines_is_one_answer():
+    counts = plan_context.answer_counts(
+        [(PERSON, "We sell plants.\nAnd pots,\n  and soil")]
+    )
+
+    assert counts == AnswerCounts(answers=1, words=7, answer_words=[7])
+
+
+def test_empty_and_whitespace_only_turns_are_no_answers():
+    counts = plan_context.answer_counts(
+        [(PERSON, ""), (PERSON, "   \n\t"), (OTTO, "Anything else?"), (PERSON, "No")]
+    )
+
+    assert counts == AnswerCounts(answers=1, words=1, answer_words=[1])
+
+
+def test_an_interview_with_no_answers_counts_none():
+    assert plan_context.answer_counts([(OTTO, "Hi, I'm Otto.")]) == AnswerCounts()
+
+
+def test_a_call_counts_the_person_s_captions_and_not_otto_s():
+    transcript = [
+        {"who": "otto", "text": "Hi, I'm Otto. What do you do?"},
+        {"who": "user", "text": "I run a plant shop"},
+        {"who": "otto", "text": PROPOSAL},
+        {"who": "user", "text": "yes"},
+        {"who": "someone", "text": "not a speaker"},
+    ]
+
+    counts = plan_context.answer_counts(plan_context.call_turns(transcript))
+
+    assert counts == AnswerCounts(answers=2, words=6, answer_words=[5, 1])
+
+
+def test_a_call_s_transcript_of_record_counts_one_answer_a_line():
+    counts = plan_context.answer_counts(plan_context.record_turns(TRANSCRIPT))
+
+    assert counts == AnswerCounts(answers=2, words=12, answer_words=[8, 4])
+    assert plan_context.answer_counts(plan_context.record_turns("")) == (AnswerCounts())
 
 
 def test_otto_s_lines_lose_server_tags_and_cannot_close_the_block():

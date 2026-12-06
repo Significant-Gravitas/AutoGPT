@@ -52,7 +52,7 @@ import asyncio
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 
@@ -70,6 +70,10 @@ from backend.api.features.onboarding_dump.models import (
     MAX_TYPED_CHARS,
     ConfirmedProfile,
     FinalizeResponse,
+)
+from backend.api.features.onboarding_dump.plan_context import (
+    answer_counts,
+    typed_turns,
 )
 from backend.api.features.onboarding_dump.rate_limit import (
     check_interview_turn_budget,
@@ -123,6 +127,7 @@ from backend.copilot.service import (
     strip_injected_context_for_display,
     strip_server_injected_tags,
 )
+from backend.data import onboarding_interview_takes as takes
 from backend.data.db_accessors import chat_db
 from backend.data.experiments import Experiment, ExperimentAssignment
 from backend.data.experiments import assign as assign_experiment
@@ -134,6 +139,7 @@ from backend.data.onboarding import (
 )
 from backend.data.redis_client import AsyncRedisClient, get_redis_async
 from backend.data.redis_helpers import as_str
+from backend.util import background
 from backend.util.background import spawn_background_task
 from backend.util.exceptions import NotFoundError
 from backend.util.feature_flag import Flag, evaluate_feature_flag
@@ -250,6 +256,12 @@ async def start_onboarding_interview(
             await apply_start_over(user_id, plan)
     await refuse_while_a_call_holds_the_interview(user_id)
     session = await get_or_create_onboarding_interview_session(user_id)
+    record_take(
+        takes.open_take(
+            user_id, session.session_id, mode="typed", started_at=session.started_at
+        ),
+        session.session_id,
+    )
     if interview_is_over(session):
         _hand_off_in_background(user_id, session)
         return StartedInterview(session=session, turn_id=None)
@@ -876,8 +888,10 @@ async def record_onboarding_interview_turn_started(
 ) -> None:
     """Record what a dispatched interview turn is for, and settle the
     interview once that turn is over, in one background task per turn
-    (:func:`_settle_turn`). Called once the turn is dispatched or queued,
-    never for a message that rides a running turn."""
+    (:func:`_settle_turn`). The take's answer counts are set from the
+    interview as it stands now and again once the turn ends, so an
+    abandoned interview shows how far it got. Called once the turn is
+    dispatched or queued, never for a message that rides a running turn."""
     if plan.wraps_up:
         try:
             await update_session_interview_stage(
@@ -888,9 +902,38 @@ async def record_onboarding_interview_turn_started(
                 f"Onboarding interview {session_id[:12]}: wrap-up not recorded",
                 exc_info=True,
             )
+    record_take(_count_typed_take(user_id, session_id), session_id)
     spawn_background_task(
         _settle_turn(user_id, session_id, plan),
         name=f"interview-settle-{session_id[:12]}",
+    )
+
+
+def record_take(write: Coroutine[Any, Any, None], take_id: str) -> None:
+    """Run a write to the take's row (``onboarding_interview_takes``) in the
+    background, so it never holds up the request that made it."""
+    background.spawn_background_task(write, name=f"interview-take-{take_id[:12]}")
+
+
+async def _count_typed_take(user_id: str, session_id: str) -> None:
+    """Set the typed take's answer counts from the interview as it stands,
+    while it has not ended. Never raises."""
+    try:
+        session = await get_chat_session(session_id, user_id)
+    except Exception as exc:
+        logger.warning(
+            f"Onboarding interview take {session_id[:12]}: counts not read: "
+            f"{type(exc).__name__}"
+        )
+        return
+    if session is None:
+        return
+    await takes.set_take_counts(
+        user_id,
+        session_id,
+        mode="typed",
+        started_at=session.started_at,
+        counts=answer_counts(typed_turns(session.messages)),
     )
 
 
@@ -908,6 +951,8 @@ async def _settle_turn(user_id: str, session_id: str, plan: InterviewTurnPlan) -
     if reason is None and interview_scope_classifier() is not None:
         reason = await _scope_verdict(user_id, session_id)
     await close_after_turn(user_id, session_id, reason)
+    # Messages queued on the turn are in the interview once it has ended.
+    await _count_typed_take(user_id, session_id)
 
 
 async def _scope_verdict(user_id: str, session_id: str) -> InterviewEndReason | None:
@@ -1044,6 +1089,9 @@ async def close_onboarding_interview(
     the session once (:func:`_stamp_ending`), and hands the interview off,
     whatever the ending. A
     finish's *corrections* reach the hand-off as the person's own words.
+    The take's row (``onboarding_interview_takes``) records the end, its
+    final counts and whether a first task was agreed, in the background; the
+    first close recorded wins.
 
     Safe to call again: an interview closes and is handed off once, and a
     call on one already handed off describes its take as it stands. It is
@@ -1084,6 +1132,23 @@ async def close_onboarding_interview(
             f"{type(exc).__name__}"
         )
         raise _voice_calls_unreadable() from exc
+    record_take(
+        takes.end_take(
+            user_id,
+            session_id,
+            mode="typed",
+            started_at=session.started_at,
+            ended_at=datetime.now(UTC),
+            end_reason=(
+                "superseded"
+                if taken_by is not None
+                else takes.take_end_reason("typed", reason)
+            ),
+            counts=answer_counts(typed_turns(session.messages)),
+            first_task_agreed=bool(stored.metadata.onboarding_interview_first_task),
+        ),
+        session_id,
+    )
     if taken_by is not None:
         logger.info(
             f"Onboarding interview {session_id[:12]}: voice call "

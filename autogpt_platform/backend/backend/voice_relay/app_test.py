@@ -11,6 +11,7 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from backend.api.utils.cors import build_cors_params
+from backend.data.onboarding_interview_takes import AnswerCounts
 from backend.util.settings import AppEnvironment
 from backend.voice_relay import app as relay_app
 from backend.voice_relay import locks, tokens
@@ -709,6 +710,53 @@ async def test_a_calls_transcript_is_made_from_its_recording_once_it_ends(redis)
         # The relay is done with the call: the REST API hands it off.
         assert await redis.get(locks.postcall_claim_key(ready["call_id"])) is None
         assert await locks.postcall_pending(redis) == [ready["call_id"]]
+
+
+async def test_a_call_is_recorded_on_its_take_as_it_ends_and_again_at_its_transcript(
+    redis,
+):
+    vendor = FakeVendor(
+        [
+            Reply(text="Hi, what do you do?", audio_s=0.1),
+            Reply(text="Got it. Bye!", heard="I bake", first_task="Bake bread"),
+        ]
+    )
+    transcriber = ScriptedTranscriber(["I bake bread for three cafes."])
+    async with running_relay(redis, vendor, transcriber=transcriber) as running:
+        ws = await open_socket(running.url)
+        await ws.send(json.dumps(start()))
+        ready = await read_until(ws, "ready")
+        await read_until(ws, "turn_complete")
+        await running.answer(ready["call_id"], speech(0.4))
+        await read_until(ws, "ended")
+        await running.postcalls_done()
+        await until(lambda: bool(running.take_ends))
+
+    [ended] = running.take_ends
+    assert ended == {
+        "user_id": USER,
+        "take_id": ready["call_id"],
+        "mode": "voice",
+        "started_at": ended["started_at"],
+        "ended_at": ended["ended_at"],
+        "end_reason": "otto",
+        # Counted from the captions, which the transcript later replaces.
+        "counts": AnswerCounts(answers=1, words=2, answer_words=[2]),
+        "first_task_agreed": True,
+    }
+    assert ended["started_at"] <= ended["ended_at"]
+    [settled] = running.take_settles
+    assert settled == {
+        "user_id": USER,
+        "take_id": ready["call_id"],
+        "started_at": settled["started_at"],
+        "counts": AnswerCounts(answers=1, words=6, answer_words=[6]),
+        "first_task_agreed": True,
+        "end_reason": "otto",
+    }
+    # Both name when the call went live: the transcript's read from the
+    # record, to the millisecond it keeps.
+    assert settled["started_at"] <= ended["ended_at"]
 
 
 async def test_a_call_carries_the_ending_its_token_named_onto_its_record(redis):

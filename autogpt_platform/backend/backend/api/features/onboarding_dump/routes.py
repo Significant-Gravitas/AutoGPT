@@ -1,6 +1,7 @@
 """Authenticated, user-scoped onboarding brain-dump endpoints."""
 
 import logging
+from datetime import UTC, datetime
 from typing import Annotated
 
 import autogpt_libs.auth as autogpt_auth_lib
@@ -58,6 +59,7 @@ from backend.api.features.onboarding_dump.plan_models import (
 from backend.api.features.store.exceptions import VirusDetectedError, VirusScanError
 from backend.copilot.onboarding_interview import find_onboarding_interview_session
 from backend.copilot.rate_limit import enforce_payment_paywall
+from backend.data.onboarding_interview_takes import TakeMode, confirm_take_profile
 from backend.util.exceptions import NotFoundError
 
 logger = logging.getLogger(__name__)
@@ -494,7 +496,7 @@ async def finish_onboarding_voice_call(
     body (``retry_after_seconds``).
     """
     try:
-        return await voice.finish_call(
+        response = await voice.finish_call(
             user_id,
             call_id,
             background_tasks,
@@ -505,6 +507,11 @@ async def finish_onboarding_voice_call(
         if e.status_code in (429, 503):
             raise _with_wait_in_body(e) from e
         raise
+    if request is not None and request.confirmed:
+        # The call's row is the relay's from when the call went live; this
+        # time stands in only for a row its end never wrote.
+        _record_profile(user_id, call_id, "voice", datetime.now(UTC), request)
+    return response
 
 
 @router.post(
@@ -558,7 +565,7 @@ async def finish_onboarding_interview(
     if opened is None:
         raise fastapi.HTTPException(status_code=404, detail="No onboarding interview")
     try:
-        return await interview.finalize_onboarding_interview(
+        response = await interview.finalize_onboarding_interview(
             user_id,
             opened.session_id,
             background_tasks,
@@ -573,6 +580,30 @@ async def finish_onboarding_interview(
         if e.status_code == 429:
             raise _with_wait_in_body(e) from e
         raise
+    if request is not None and request.confirmed:
+        _record_profile(user_id, opened.session_id, "typed", opened.started_at, request)
+    return response
+
+
+def _record_profile(
+    user_id: str,
+    take_id: str,
+    mode: TakeMode,
+    started_at: datetime,
+    request: InterviewFinishRequest | VoiceCallFinishRequest,
+) -> None:
+    """Record on the take's row that the person confirmed its profile, once
+    their finish went through: ``edited`` when this finish carried
+    corrections or a changed profile."""
+    edited = bool((request.corrections or "").strip()) or (
+        request.profile is not None and not request.profile.is_empty()
+    )
+    interview.record_take(
+        confirm_take_profile(
+            user_id, take_id, mode=mode, started_at=started_at, edited=edited
+        ),
+        take_id,
+    )
 
 
 @router.get("/status", operation_id="get_brain_dump_status")

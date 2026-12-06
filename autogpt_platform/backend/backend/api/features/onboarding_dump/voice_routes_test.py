@@ -878,6 +878,72 @@ async def test_finishing_a_call_passes_on_the_rows_the_person_confirmed(
     assert finish.await_args.kwargs["profile"] == ConfirmedProfile(tools="Square")
 
 
+@pytest.mark.parametrize(
+    "body, edited",
+    [
+        ({"confirmed": True}, False),
+        (
+            {
+                "confirmed": True,
+                "corrections": "Also: Your tools: Square",
+                "profile": {"tools": "Square"},
+            },
+            True,
+        ),
+    ],
+    ids=["unchanged", "edited"],
+)
+async def test_that_s_me_on_a_call_records_the_confirmed_profile_on_its_take(
+    redis, test_user_id, mocker: MockerFixture, interview_takes, body, edited
+):
+    mocker.patch.object(voice, "finish_call", new=AsyncMock(return_value=_take()))
+    take_writes = mocker.patch.object(interview, "record_take")
+
+    response = await request("POST", f"/{CALL}/finish", json=body)
+
+    assert response.status_code == 200
+    take_writes.assert_called_once()
+    take_writes.call_args.args[0].close()
+    interview_takes.confirm_take_profile.assert_called_once_with(
+        test_user_id,
+        CALL,
+        mode="voice",
+        started_at=mocker.ANY,
+        edited=edited,
+    )
+
+
+@pytest.mark.parametrize(
+    "body", [None, {"corrections": "Also: Eight staff"}], ids=["hang_up", "edits"]
+)
+async def test_any_other_way_on_from_a_call_records_no_profile(
+    redis, test_user_id, mocker: MockerFixture, body
+):
+    mocker.patch.object(voice, "finish_call", new=AsyncMock(return_value=_take()))
+    take_writes = mocker.patch.object(interview, "record_take")
+
+    response = await request("POST", f"/{CALL}/finish", json=body)
+
+    assert response.status_code == 200
+    take_writes.assert_not_called()
+
+
+async def test_a_call_finish_that_is_refused_records_no_profile(
+    redis, test_user_id, mocker: MockerFixture
+):
+    mocker.patch.object(
+        voice,
+        "finish_call",
+        new=AsyncMock(side_effect=fastapi.HTTPException(status_code=404)),
+    )
+    take_writes = mocker.patch.object(interview, "record_take")
+
+    response = await request("POST", f"/{CALL}/finish", json={"confirmed": True})
+
+    assert response.status_code == 404
+    take_writes.assert_not_called()
+
+
 async def test_finishing_a_call_whose_words_were_turned_away_answers_the_verdict(
     redis, test_user_id, hand_off: AsyncMock
 ):

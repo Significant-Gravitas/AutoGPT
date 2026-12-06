@@ -172,9 +172,12 @@ the client.
 2. Add the flag's key to `Experiment` in `backend/data/experiments.py` and run
    `pnpm generate:api`, so the frontend gets it as a generated enum.
 3. In the frontend, read it through `useExperiment(Experiment.YOUR_KEY)` from
-   `src/services/experiments/useExperiment.ts`. It returns `{ variant, isResolved }`:
+   `src/services/experiments/useExperiment.ts`. It returns `{ variant, isResolved, isError }`:
    render the control experience until `isResolved`, and do not fire one-shot
    side effects before then, or a late variant is mis-recorded as control.
+   `isError` says the read failed, which is not "not enrolled". Pass
+   `{ enabled: false }` to hold the read until it is wanted: reading the arm
+   enrols the user.
    The hook reads `GET /api/experiments/assignments/{experiment}`, which returns
    the user's stored arm, or buckets the signed-in user by id and stores that
    arm; the **first** arm stored is kept. `variant` is `null` while the user is
@@ -188,6 +191,28 @@ the client.
 
 The onboarding paywall experiment (`subscription-pricing-page-initial-state`)
 is already wired this way.
+
+The onboarding interview experiment (`onboarding-interview-experiment`, arms
+`control` for the brain dump and `interview` for the interview with Otto) is
+read by both sides. Only people the `onboarding-interview` flag lets have the
+interview are enrolled, since the arm is read once that flag is on: they get
+the interview on the `interview` arm or when not enrolled, and the brain dump
+on any other arm. The wizard reads the arm with
+`useExperiment(experiment, { enabled })`, held until the flag answers, and
+every interview and call route checks it through
+`onboarding_dump.interview.interview_enabled`. Two places record what each
+person actually got and did:
+
+- `UserOnboarding.replyStepShown` (`interview` or `brain_dump`) and
+  `replyStepShownAt`: the reply step the wizard showed when the person first
+  reached it, set once from the wizard's own progress save.
+- `OnboardingInterviewTake`: one row per take, a typed interview or a voice
+  call that went live, with when it started and ended, why it ended
+  (`otto`, `turn_cap`, `clock`, `spend_cap`, `user_done`, `hangup`, `scope`,
+  `idle`, `cut_off`, `superseded` or `other`; null while under way or
+  abandoned), how many answers the person gave and their words in total and
+  per answer, whether a first task was agreed, and whether they confirmed the
+  profile card unchanged or edited. Counts only: no text of what was said.
 
 ## Deploying this change
 

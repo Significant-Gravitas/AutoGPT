@@ -600,6 +600,11 @@ class InterviewFinishRequest(BaseModel):
     """The profile's rows as they confirmed them, kept with the take once it
     stands on these corrections; absent, nothing is kept."""
 
+    confirmed: bool = False
+    """The person checked the profile and said it is right ("That's me"),
+    with or without edits; every other way on sends nothing. Recorded on the
+    take's row, never changing what the finish does."""
+
 
 class VoiceCallFinishRequest(BaseModel):
     """The person's finish of a voice call."""
@@ -611,3 +616,8 @@ class VoiceCallFinishRequest(BaseModel):
     profile: ConfirmedProfile | None = None
     """The profile's rows as they confirmed them, kept with the call's take
     once it stands on these corrections; absent, nothing is kept."""
+
+    confirmed: bool = False
+    """The person checked the profile and said it is right ("That's me"),
+    with or without edits; every other way on sends nothing. Recorded on the
+    take's row, never changing what the finish does."""

@@ -60,7 +60,7 @@ from backend.voice_relay.record import (
 )
 from backend.voice_relay.room_reaper import RoomReaper
 from backend.voice_relay.scope import ScopeClassifier
-from backend.voice_relay.session import CLOSE_POLICY, RoomEdge, Session
+from backend.voice_relay.session import CLOSE_POLICY, EndTake, RoomEdge, Session
 from backend.voice_relay.vendor import VendorConnector
 from backend.voice_relay.waits import bounded, stop
 
@@ -98,6 +98,9 @@ class RelayDeps(BaseModel):
     # Records a started call on the user's onboarding row: (user id, call id).
     # Returns the call it replaced there, or None.
     record_call: Callable[[str, str], Awaitable[str | None]]
+    # Records a call that went live on its take's row as it ends
+    # (``onboarding_interview_takes``); None records nothing.
+    record_take_end: EndTake | None = None
     live_model: str
     # Live calls the whole platform takes at once.
     max_concurrent: int
@@ -434,6 +437,7 @@ async def _start_call(
             started=started,
             on_end=lambda: _hand_over(deps, slot, session),
             reaper=deps.reaper,
+            record_take_end=deps.record_take_end,
         )
         if not slot.hold(session):
             # The call already runs here, so the lock and the place this

@@ -41,6 +41,7 @@ from backend.copilot.service import (
     strip_injected_context_for_display,
     strip_server_injected_tags,
 )
+from backend.data.onboarding_interview_takes import AnswerCounts
 from backend.data.redis_client import get_redis_async
 from backend.voice_relay import locks
 
@@ -261,6 +262,29 @@ def call_turns(transcript: Iterable[object]) -> Iterator[tuple[str, str]]:
         speaker = speakers.get(who) if isinstance(who, str) else None
         if speaker and isinstance(text, str):
             yield speaker, text
+
+
+def record_turns(transcript_of_record: str) -> Iterator[tuple[str, str]]:
+    """A call's turns of the person's from its transcript of record, which
+    holds their words alone, one turn per line."""
+    for line in transcript_of_record.splitlines():
+        yield PERSON, line
+
+
+def answer_counts(turns: Iterable[tuple[str, str]]) -> AnswerCounts:
+    """The person's answers among *turns*, ``(speaker, text)`` as
+    :func:`typed_turns`, :func:`call_turns` and :func:`record_turns` read
+    them: how many, and their words in total and per answer, split on
+    whitespace. Otto's lines are not counted, nor is a turn of the person's
+    with no words in it."""
+    per_answer = [
+        words
+        for speaker, text in turns
+        if speaker == PERSON and (words := len(text.split()))
+    ]
+    return AnswerCounts(
+        answers=len(per_answer), words=sum(per_answer), answer_words=per_answer
+    )
 
 
 async def read_plan_context(user_id: str, recording_id: str) -> PlanContext | None:
