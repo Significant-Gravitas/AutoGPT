@@ -371,3 +371,25 @@ it("opens a fresh Home visit on Otto after choosing another recipient", async ()
     screen.queryByPlaceholderText("What should Maria work on?"),
   ).toBeNull();
 });
+
+it("scopes the onboarding composer bleed to md+ so mobile viewports do not clip its edges", async () => {
+  server.use(
+    getGetBrainDumpIntroMockHandler200({
+      path: "A",
+      greeting: "You have an invoicing problem and a sales problem.",
+      prompts: [],
+      greeting_done: false,
+      greeting_pending: false,
+      team: null,
+      team_pending: false,
+    }),
+  );
+  const { container } = renderEmptySession("");
+  await screen.findByTestId("onboarding-intro-card");
+
+  const composerWrapper = container.querySelector('[data-tour-target="composer"]');
+  expect(composerWrapper).not.toBeNull();
+  const classes = (composerWrapper?.className ?? "").split(/\s+/);
+  expect(classes).not.toContain("-mx-5");
+  expect(classes).toContain("md:-mx-5");
+});
