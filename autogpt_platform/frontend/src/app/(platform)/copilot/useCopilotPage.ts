@@ -56,6 +56,7 @@ import { useReplyTiming } from "./useReplyTiming";
 import { recoverFailedDeferredSend, useSendMessage } from "./useSendMessage";
 import { useSessionTitlePoll } from "./useSessionTitlePoll";
 import { useSettleGate } from "./useSettleGate";
+import { useTaskEmailLanding } from "./useTaskEmailLanding";
 import { useWorkflowImportAutoSubmit } from "./useWorkflowImportAutoSubmit";
 
 function trimVisibleMessagesForActiveRestore(messages: UIMessage[]) {
@@ -634,6 +635,7 @@ function useCopilotPageChat(
     setPendingFileParts,
     isSendLocked: isExpertSendLocked,
   });
+  useTaskEmailLanding();
 
   const { isKickoffStarting } = useExpertKickoff({
     userId: user?.id ?? null,

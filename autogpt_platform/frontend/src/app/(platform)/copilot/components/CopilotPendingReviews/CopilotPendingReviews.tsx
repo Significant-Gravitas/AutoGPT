@@ -8,6 +8,7 @@ import type { ExpertIdentity } from "../../useExpertMap";
 import type { RunReviewTarget } from "../ChatMessagesContainer/helpers";
 import { ApprovalQueue } from "../ApprovalQueue/ApprovalQueue";
 import { isGateReview, toApprovalItem } from "../ApprovalQueue/helpers";
+import { isOnTaskCard, useChatTasks } from "../ChatTasks/ChatTasksContext";
 import { useCopilotPendingReviews } from "./useCopilotPendingReviews";
 
 type Props =
@@ -33,10 +34,25 @@ export function CopilotPendingReviews(props: Props) {
   const expert = ("expert" in props ? props.expert : null) ?? null;
   const { pendingReviews, answeredReviews, refetch } =
     useCopilotPendingReviews(props);
+  // With tasks on, a task card asks for its own approvals; the chat's queue
+  // keeps the rest, and waits for the task list so none starts here and
+  // then moves. A run's reviews never sit on a card.
+  const tasks = useChatTasks();
+  const onCards = runs ? undefined : tasks?.onCards;
+  const waitForCards = !runs && tasks !== null && !tasks.isLoaded;
+  function shownHere(review: PendingHumanReviewModel) {
+    return !isOnTaskCard(onCards, review);
+  }
 
-  const heldReviews = pendingReviews
-    .filter(isGateReview)
+  const gateReviews = waitForCards ? [] : pendingReviews.filter(isGateReview);
+  const heldReviews = gateReviews
+    .filter(shownHere)
     .sort((a, b) => +new Date(a.created_at) - +new Date(b.created_at));
+  const movedAway = new Set(
+    gateReviews
+      .filter((review) => !shownHere(review))
+      .map((review) => review.node_exec_id),
+  );
   const otherReviews = pendingReviews.filter(
     (r) => !r.node_exec_id.startsWith(COPILOT_GATE_NODE_PREFIX),
   );
@@ -81,7 +97,15 @@ export function CopilotPendingReviews(props: Props) {
       <ApprovalQueue
         items={heldReviews.map(toApprovalItem)}
         reviews={heldReviews}
-        answered={answeredReviews}
+        answered={
+          waitForCards
+            ? undefined
+            : onCards?.size
+              ? answeredReviews?.filter(shownHere)
+              : answeredReviews
+        }
+        movedAway={movedAway}
+        waiting={waitForCards}
         expertName={expertName}
         expert={
           expert

@@ -6,6 +6,7 @@ import pytest
 from pytest_mock import MockerFixture
 
 from backend.api.features.onboarding_dump import otto_reply, plan
+from backend.copilot.tasks import gating
 
 
 @pytest.fixture(autouse=True)
@@ -39,3 +40,16 @@ def no_jev_key(mocker: MockerFixture) -> None:
     """
     mocker.patch.object(plan, "_api_key", "")
     mocker.patch.object(otto_reply, "_api_key", "")
+
+
+@pytest.fixture(autouse=True)
+def tasks_off(mocker: MockerFixture) -> AsyncMock:
+    """Tasks are off unless a test says so, as they are for most users.
+
+    Starting a suggested task asks the tasks switch first, and the switch
+    reads the user's stored test arm through a DatabaseManager these tests
+    don't run. The switch itself is tested in ``copilot/tasks/gating_test.py``.
+    """
+    return mocker.patch.object(
+        gating, "tasks_enabled", new=AsyncMock(return_value=False)
+    )

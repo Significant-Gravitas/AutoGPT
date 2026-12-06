@@ -102,3 +102,25 @@ def test_reviews_at_the_cap_pass():
     reviews = [{"node_exec_id": f"exec-{i}", "approved": True} for i in range(1000)]
 
     assert len(ReviewRequest.model_validate({"reviews": reviews}).reviews) == 1000
+
+
+@pytest.mark.parametrize("surface", ["home", "chat", "email", None])
+def test_an_answer_says_where_it_was_given(surface):
+    request = ReviewRequest.model_validate(
+        {"reviews": [{"node_exec_id": "a", "approved": True}], "surface": surface}
+    )
+
+    assert request.surface == surface
+
+
+def test_an_answer_from_an_unknown_place_is_refused():
+    with pytest.raises(ValidationError):
+        ReviewRequest.model_validate(
+            {"reviews": [{"node_exec_id": "a", "approved": True}], "surface": "fax"}
+        )
+
+
+def test_an_answer_that_names_no_place_reads_as_before():
+    request = ReviewRequest(reviews=[ReviewItem(node_exec_id="a", approved=True)])
+
+    assert request.surface is None

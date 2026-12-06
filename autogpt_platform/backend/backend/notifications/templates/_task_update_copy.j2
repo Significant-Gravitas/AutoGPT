@@ -1,0 +1,78 @@
+{#- Otto's words for the task email, shared by the subject, HTML and text.
+    Otto writes in the first person: a task with no Expert is his own, so it
+    reads "I", and every other task names the Expert who has it. -#}
+{%- set needs_count = (tasks | selectattr('kind', 'equalto', 'needs_you') | list | length) + (more_needs_you | default(0)) -%}
+{%- set ready_count = (tasks | selectattr('kind', 'equalto', 'ready') | list | length) + (more_ready | default(0)) -%}
+{%- set more_count = (more_needs_you | default(0)) + (more_ready | default(0)) -%}
+{%- set single = (needs_count + ready_count) == 1 -%}
+{%- set first = tasks[0] -%}
+
+{%- macro quoted(t) -%}“{{ t.title }}”{%- endmacro -%}
+
+{#- One sentence: who has the task and what happened. -#}
+{%- macro line(t) -%}
+{%- if t.kind == 'needs_you' -%}{{ t.expert ~ ' needs' if t.expert else 'I need' }} you to carry on with {{ quoted(t) }}.
+{%- else -%}{{ t.expert if t.expert else 'I' }} finished {{ quoted(t) }}.
+{%- endif -%}
+{%- endmacro -%}
+
+{#- A task's heading in a list of several. -#}
+{%- macro heading(t) -%}
+{%- if t.kind == 'needs_you' -%}{{ t.expert ~ ' needs' if t.expert else 'I need' }} you: {{ t.title }}
+{%- else -%}Ready from {{ t.expert if t.expert else 'me' }}: {{ t.title }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- What a task waits on, or what it produced. -#}
+{%- macro detail(t) -%}
+{%- if t.kind == 'needs_you' -%}{{ ('Waiting on: ' ~ t.waiting_on) if t.waiting_on else '' }}
+{%- else -%}{{ t.summary if t.summary else '' }}
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro needs_label(t) -%}What {{ t.expert ~ ' needs' if t.expert else 'I need' }} from you{%- endmacro -%}
+
+{%- macro files_line(t) -%}
+{%- set count = (t.files | length) + (t.more_files | default(0)) -%}
+{%- if count == 1 -%}It comes with {{ t.files[0] }}.
+{%- elif count > 1 and t.more_files -%}It comes with {{ count }} files: {{ t.files | join(', ') }} and {{ t.more_files }} more.
+{%- elif count > 1 -%}It comes with {{ count }} files: {{ t.files[:-1] | join(', ') }} and {{ t.files[-1] }}.
+{%- endif -%}
+{%- endmacro -%}
+
+{#- Every button and link says what will happen. -#}
+{%- macro action(t) -%}
+{%- if t.kind == 'needs_you' -%}See what {{ t.expert ~ ' needs' if t.expert else 'I need' }}
+{%- else -%}See the result
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro subject_line() -%}
+{%- if single and first.kind == 'needs_you' -%}{{ heading(first) }}
+{%- elif single -%}Your result is ready: {{ first.title }}
+{%- elif needs_count and ready_count -%}{{ needs_count }} {{ 'task needs' if needs_count == 1 else 'tasks need' }} you and {{ ready_count }} {{ 'result is' if ready_count == 1 else 'results are' }} ready
+{%- elif needs_count -%}{{ needs_count }} tasks need you
+{%- else -%}{{ ready_count }} results are ready
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro preheader_line() -%}
+{%- if single and detail(first) -%}{{ detail(first) }}
+{%- else -%}{{ line(first) }}
+{%- endif -%}
+{%- endmacro -%}
+
+{#- What a list of several tasks holds, before the list. -#}
+{%- macro intro_line() -%}
+{%- if needs_count and ready_count -%}here's what needs you and what's ready, most urgent first:
+{%- elif needs_count -%}here's what needs you, most urgent first:
+{%- else -%}here's what's ready:
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro more_line() -%}
+{%- if more_count -%}And {{ more_count }} more on Home.{%- endif -%}
+{%- endmacro -%}
+
+{%- macro footer_line() -%}I only write when something needs you or is ready.{%- endmacro -%}
+{%- macro footer_link() -%}Change what I send{%- endmacro -%}

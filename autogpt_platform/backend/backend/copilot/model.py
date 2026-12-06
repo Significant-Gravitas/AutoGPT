@@ -129,11 +129,30 @@ PublicExecutionTargetMetadata = Annotated[
 ]
 
 
-class PendingQuestion(BaseModel):
-    """The last unanswered question a session asked the user."""
+class PublicPendingQuestion(BaseModel):
+    """The last unanswered question a session asked the user, as the chat
+    session response sends it."""
 
     text: str
     asked_at: datetime
+
+    @classmethod
+    def of(cls, question: "PublicPendingQuestion | None") -> Self | None:
+        """*question* with only what the chat session response sends."""
+        if question is None:
+            return None
+        return cls(text=question.text, asked_at=question.asked_at)
+
+
+class PendingQuestion(PublicPendingQuestion):
+    """The last unanswered question a session asked the user. The choices
+    stay server-side: the tasks API reads them for Home."""
+
+    options: list[str] = Field(default_factory=list)
+    """The choices the question offered, when it was one question with
+    choices; empty otherwise. Home offers them as buttons."""
+    allow_multiple: bool = False
+    """Several of ``options`` may be picked."""
 
 
 class ChatSessionMetadata(BaseModel):
@@ -198,6 +217,7 @@ class ChatSessionMetadata(BaseModel):
     # Set by ``handoff_to_expert`` alongside the delegation fields: a handoff
     # transfers ownership rather than borrowing a teammate, so the receiving
     # expert can tell "this is now mine" from "report back to whoever asked".
+    # ``"otto"`` (``OTTO_HANDOFF_SENDER``) when Otto handed it over.
     handed_off_from_expert_id: str | None = None
 
     # What this session is for, set by the session itself so a teammate can
@@ -248,7 +268,7 @@ class PublicChatSessionMetadata(BaseModel):
     delegated_by_session_id: str | None = None
     handed_off_from_expert_id: str | None = None
     purpose: str | None = None
-    pending_question: PendingQuestion | None = None
+    pending_question: PublicPendingQuestion | None = None
 
     @classmethod
     def from_internal(cls, metadata: ChatSessionMetadata) -> Self:
@@ -279,7 +299,7 @@ class PublicChatSessionMetadata(BaseModel):
             delegated_by_session_id=metadata.delegated_by_session_id,
             handed_off_from_expert_id=metadata.handed_off_from_expert_id,
             purpose=metadata.purpose,
-            pending_question=metadata.pending_question,
+            pending_question=PublicPendingQuestion.of(metadata.pending_question),
         )
 
 

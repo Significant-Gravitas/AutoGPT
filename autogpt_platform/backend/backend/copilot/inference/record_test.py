@@ -129,6 +129,8 @@ async def test_account_scope_leaves_the_expert_empty(persist):
         ("consult", (None, "corr-1"), False, "copilot", "sync"),
         # The admin view would read a briefing's graphExecId as a chat.
         ("briefing_narrative", (None, None), True, "morning_briefing", "sync"),
+        # The keeper's words join the chat they keep, off the daily budget.
+        ("task_keeper", (None, "corr-1"), True, "task_keeper", "sync"),
     ],
 )
 @pytest.mark.asyncio
@@ -215,7 +217,15 @@ _NO_TOKENS = {
 
 
 @pytest.mark.parametrize(
-    "kind", ["dream", "briefing_narrative", "consult", "eval_judge", "skill_learning"]
+    "kind",
+    [
+        "dream",
+        "briefing_narrative",
+        "consult",
+        "eval_judge",
+        "skill_learning",
+        "task_keeper",
+    ],
 )
 @pytest.mark.asyncio
 async def test_a_call_that_reported_no_usage_writes_no_row(persist, kind):

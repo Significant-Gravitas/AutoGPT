@@ -116,6 +116,7 @@ from backend.copilot.prompting import (
     get_expert_oversight_supplement,
     get_graphiti_supplement,
     get_provider_ceiling_supplement,
+    get_task_supplement,
     get_team_building_supplement,
 )
 from backend.copilot.provider_failure import classify as classify_provider_failure
@@ -156,6 +157,8 @@ from backend.copilot.skill_invocation import (
     inject_skill_invocation,
 )
 from backend.copilot.stream_checkpoint import turn_checkpoint
+from backend.copilot.tasks.context import build_task_block
+from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.thinking_stripper import ThinkingStripper as _ThinkingStripper
 from backend.copilot.token_tracking import (
     _extract_cache_creation_tokens,
@@ -2059,11 +2062,14 @@ async def stream_chat_completion_baseline(
         )
         return
 
+    # Off (and the prompt and tools as they were) unless tasks are on.
+    tasks_on = await tasks_enabled(user_id)
     expert_session_suffix = await build_expert_identity_suffix(
         session.user_id,
         session.expert_id,
         organization_id=session.organization_id,
         team_id=session.team_id,
+        tasks_on=tasks_on,
     )
 
     # The session row is the tenancy anchor; the turn entry's org/team only
@@ -2346,6 +2352,7 @@ async def stream_chat_completion_baseline(
         chat_platform_supplement = get_chat_platform_supplement(
             session.metadata.source_platform
         )
+        task_supplement = get_task_supplement(tasks_on, otto=session.expert_id is None)
         # Append the builder-session block (graph id+name + full building guide)
         # AFTER the shared supplements so the system prompt is byte-identical
         # across turns of the same builder session — Claude's prompt cache keeps
@@ -2363,6 +2370,7 @@ async def stream_chat_completion_baseline(
             + chat_platform_supplement
             + graphiti_supplement
             + auto_mode_supplement
+            + task_supplement
             + builder_session_suffix
             + expert_session_suffix
         )
@@ -2583,6 +2591,9 @@ async def stream_chat_completion_baseline(
     budget_status = await build_turn_budget_block(envelope, user_id)
     if e2b_sandbox is not None:
         budget_status += await build_sandbox_replaced_notice(session_id)
+    # The chat's open task, every turn while tasks are on ("" otherwise), so a
+    # compaction never costs the Expert its place. Same rule as the budget.
+    budget_status += await build_task_block(user_id, session_id)
     if budget_status:
         for msg in reversed(openai_messages):
             if msg["role"] == "user":
@@ -2765,7 +2776,9 @@ async def stream_chat_completion_baseline(
     # above; the role split lives in the shared helper.
     disabled_tool_groups.extend(
         expert_tool_disabled_groups(
-            experts_enabled=experts_enabled, expert_id=session.expert_id
+            experts_enabled=experts_enabled,
+            expert_id=session.expert_id,
+            tasks_enabled=tasks_on,
         )
     )
     # A hire's kickoff turn is a server-sent control message, so nothing on

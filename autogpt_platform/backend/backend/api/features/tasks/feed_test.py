@@ -1,0 +1,270 @@
+"""The Home feed from task records: which cards, in which order, and what a
+quiet day offers. Pure: no database, no clock."""
+
+from datetime import timedelta
+
+import pytest
+
+from backend.data.expert_task_models import ExpertTaskResult
+from backend.data.expert_task_reads import AskingText
+
+from . import card_copy
+from .feed_fixtures import (
+    MAX,
+    NOW,
+    S,
+    approval_link,
+    chat_row,
+    compose,
+    idea,
+    task_row,
+    waiting_card,
+)
+
+
+def test_needs_you_first_by_what_it_holds_up_then_oldest_then_results():
+    question = task_row(
+        "q", S.NEEDS_YOU, session_id="shared", waiting_on="Your answer", age_hours=1
+    )
+    blocked = task_row("a", S.NEEDS_YOU, session_id="shared", age_hours=1)
+    stuck_old = task_row("s1", S.STUCK, age_hours=30)
+    stuck_new = task_row("s2", S.STUCK, age_hours=2)
+    done = task_row(
+        "d", S.DONE, finished_at=NOW, result=ExpertTaskResult(summary="All set")
+    )
+
+    feed = compose(
+        [stuck_new, blocked, stuck_old, question],
+        finished=[done],
+        links={"a": [approval_link("a", "r1"), approval_link("a", "r2")]},
+        reviews=[waiting_card("r1", 1), waiting_card("r2", 1)],
+        chats={
+            "shared": chat_row(
+                "shared",
+                question="Which list?",
+                question_asked_at=NOW - timedelta(hours=1),
+            )
+        },
+    )
+
+    assert [card.task.id for card in feed.cards] == ["q", "s1", "s2", "a", "d"]
+    assert feed.cards[0].kind == "question"
+    assert feed.cards[0].ask == "Which list?"
+    assert feed.cards[0].holds == 2
+    assert feed.cards[-1].kind == "result"
+    assert feed.idea is None
+
+
+def test_approvals_of_one_kind_and_park_are_one_card_never_across_tasks():
+    first = task_row("t1", S.NEEDS_YOU)
+    second = task_row("t2", S.NEEDS_YOU)
+    links = {
+        "t1": [
+            approval_link("t1", "r1"),
+            approval_link("t1", "r2"),
+            approval_link("t1", "r3", turn="t2"),
+            approval_link("t1", "r4", subject="calendar"),
+        ],
+        "t2": [approval_link("t2", "r5")],
+    }
+
+    feed = compose(
+        [first, second],
+        links=links,
+        reviews=[waiting_card(f"r{n}") for n in range(1, 6)],
+    )
+
+    parts = sorted(
+        sorted(part.review_id for part in card.approvals) for card in feed.cards
+    )
+    assert parts == [["r1", "r2"], ["r3"], ["r4"], ["r5"]]
+    assert all(card.kind == "approvals" for card in feed.cards)
+    assert {card.task.id for card in feed.cards if len(card.approvals) == 2} == {"t1"}
+    assert len({card.id for card in feed.cards}) == 4
+
+
+def test_an_answered_approval_is_not_a_part():
+    task = task_row("t1", S.NEEDS_YOU)
+    feed = compose(
+        [task],
+        links={"t1": [approval_link("t1", "r1"), approval_link("t1", "gone")]},
+        reviews=[waiting_card("r1")],
+    )
+    assert [p.review_id for card in feed.cards for p in card.approvals] == ["r1"]
+
+
+def test_a_skipped_card_goes_behind_the_others_that_need_you_and_stays_marked():
+    """Skipped still needs the customer: behind the other asks, ahead of new
+    results."""
+    skipped = task_row("old", S.STUCK, age_hours=40, skipped_at=NOW)
+    other = task_row("new", S.STUCK, age_hours=1)
+    done = task_row("d", S.DONE, finished_at=NOW)
+
+    feed = compose([skipped, other], finished=[done])
+
+    assert [card.task.id for card in feed.cards] == ["new", "old", "d"]
+    assert feed.cards[1].skipped and feed.cards[1].task.skipped
+
+
+def test_a_turn_after_the_skip_brings_the_card_back():
+    task = task_row(
+        "t",
+        S.STUCK,
+        age_hours=40,
+        skipped_at=NOW - timedelta(hours=2),
+        last_turn_at=NOW - timedelta(hours=1),
+    )
+    other = task_row("new", S.STUCK, age_hours=0)
+
+    feed = compose([task, other])
+
+    assert [card.task.id for card in feed.cards] == ["t", "new"]
+    assert not feed.cards[0].skipped
+
+
+def test_a_running_chat_shows_working_and_asks_nothing():
+    task = task_row("t", S.NEEDS_YOU, waiting_on="Your answer")
+    feed = compose([task], chats={"chat-t": chat_row("chat-t", "running")})
+
+    assert feed.cards == []
+    assert feed.summary.working == 1
+    max_row = next(row for row in feed.team if row.expert == MAX)
+    assert max_row.state == "working"
+
+
+def test_an_archived_chat_cancels_and_leaves_home():
+    task = task_row("t", S.STUCK)
+    feed = compose([task], chats={"chat-t": chat_row("chat-t", archived=True)})
+    assert feed.cards == []
+
+
+def test_seen_results_are_not_cards_but_stay_in_the_finished_list():
+    seen = task_row("seen", S.DONE, finished_at=NOW, seen_at=NOW)
+    new = task_row("new", S.DONE, finished_at=NOW - timedelta(hours=1))
+    feed = compose([], finished=[seen, new])
+
+    assert [card.task.id for card in feed.cards] == ["new"]
+    assert [view.id for view in feed.finished] == ["seen", "new"]
+    assert feed.finished_this_week == 2
+
+
+def test_a_quiet_day_offers_one_idea_and_three_more():
+    ideas = [idea(n) for n in range(5)]
+    feed = compose([], ideas=ideas)
+    assert feed.idea == ideas[0]
+    assert feed.other_ideas == ideas[1:4]
+
+
+def test_a_day_with_a_card_offers_no_idea():
+    feed = compose([task_row("s", S.STUCK)], ideas=[idea(n) for n in range(5)])
+    assert feed.idea is None and feed.other_ideas == []
+
+
+def test_an_expert_whose_name_did_not_load_still_owns_their_cards():
+    """A failed team read must not turn every Expert's card into Otto's."""
+    feed = compose(
+        [
+            task_row("m", S.STUCK, expert_id="max"),
+            task_row("o", S.STUCK, expert_id=None),
+        ],
+        experts={},
+    )
+    owners = {card.task.id: card.expert for card in feed.cards}
+    assert owners["m"] is not None and owners["m"].id == "max"
+    assert owners["o"] is None
+    rows = {row.expert.id if row.expert else "otto": row for row in feed.team}
+    assert rows["max"].needs_you == 1 and rows["otto"].needs_you == 1
+
+
+@pytest.mark.parametrize("allow_multiple", [False, True])
+def test_a_question_card_offers_the_options_the_chat_asked_with(allow_multiple):
+    task = task_row("q", S.NEEDS_YOU, waiting_on="Your answer")
+    feed = compose(
+        [task],
+        chats={
+            "chat-q": chat_row(
+                "chat-q",
+                question="Which headline?",
+                question_options=["Deadlines", "Thank you"],
+                question_allow_multiple=allow_multiple,
+            )
+        },
+    )
+
+    [card] = feed.cards
+    assert card.kind == "question" and card.ask == "Which headline?"
+    assert card.options == ["Deadlines", "Thank you"]
+    assert card.allow_multiple is allow_multiple
+
+
+def _asking(**chat_fields):
+    task = task_row("q", S.NEEDS_YOU, waiting_on="Your answer")
+    chat = chat_row(
+        "chat-q",
+        question="OK to send this to the 12 people on the list?",
+        question_options=["Yes, send it", "No, change it"],
+        **chat_fields,
+    )
+    return task, {"chat-q": chat}
+
+
+def test_a_question_card_shows_what_the_pick_decides():
+    """The choices sit next to what the Expert wrote when it asked (the
+    draft a "Yes, send it" sends), so a pick is never made blind."""
+    task, chats = _asking()
+    draft = "Hi Lena,\n\nThanks for your order. It ships Monday."
+
+    [card] = compose(
+        [task], chats=chats, asking_texts={"chat-q": AskingText(text=draft)}
+    ).cards
+
+    assert card.options == ["Yes, send it", "No, change it"]
+    assert card.context == draft
+
+
+def test_a_question_whose_turn_wrote_nothing_offers_its_choices_alone():
+    task, chats = _asking()
+
+    [card] = compose([task], chats=chats).cards
+
+    assert card.options == ["Yes, send it", "No, change it"]
+    assert card.context is None
+
+
+_NOT_ALL_SHOWN = {
+    "too_long": AskingText(text="x" * (card_copy.ASKING_TEXT_MAX_CHARS + 1)),
+    "not_whole": AskingText(text="Checked contact 13.", whole=False),
+}
+
+
+@pytest.mark.parametrize("asking_texts", ["too_long", "not_whole", "unread"])
+def test_a_question_whose_subject_cannot_all_be_shown_is_answered_in_the_chat(
+    asking_texts,
+):
+    """Too long for the card, more than was read (short as what is left
+    may be), or not read: a pick on Home would decide something the person
+    cannot see there, so the chat answers it."""
+    task, chats = _asking()
+    written = _NOT_ALL_SHOWN.get(asking_texts)
+
+    [card] = compose(
+        [task],
+        chats=chats,
+        asking_texts={"chat-q": written} if written else None,
+        asking_unread=asking_texts == "unread",
+    ).cards
+
+    assert card.kind == "question"
+    assert card.options == [] and card.allow_multiple is False
+    assert card.context is None
+
+
+def test_an_ask_in_words_offers_no_options():
+    """Only the chat's own question has options; a pause or a plain wait
+    is answered in the chat."""
+    task = task_row("w", S.NEEDS_YOU, waiting_on="The client's reply")
+
+    [card] = compose([task]).cards
+
+    assert card.kind == "question"
+    assert card.options == [] and card.allow_multiple is False

@@ -77,6 +77,8 @@ from backend.data import bot_analytics as bot_analytics_db
 from backend.data import bot_installs as bot_installs_db
 from backend.data import db
 from backend.data import dream_pass as dream_pass_db
+from backend.data import experiments as experiments_data
+from backend.data import expert_tasks as expert_tasks_data
 from backend.data import memory_schedule as memory_schedule_db
 from backend.data import skill_deletion as skill_deletion_data
 from backend.data import skill_learning as skill_learning_data
@@ -263,6 +265,7 @@ from backend.data.workspace_skill import (
     publish_workspace_skill_file,
     skill_root_has_room,
 )
+from backend.notifications import review_alerts
 from backend.notifications.trial import send_trial_last_calls
 from backend.platform_linking import db as platform_linking_db
 from backend.util.service import (
@@ -621,6 +624,43 @@ class DatabaseManager(AppService):
 
     # ============ Activity Events ============ #
     create_activity_event = _(create_activity_event)
+
+    # ============ Experiments ============ #
+    # The copilot executor reads a user's stored tasks test arm here, and
+    # enrols them on the first read (``copilot.tasks.gating``); it keeps no
+    # Prisma connection.
+    get_experiment_assignment = _(experiments_data.get_experiment_assignment)
+    assign = _(experiments_data.assign)
+    # A test account's arm for a flag, on a stack with no PostHog
+    # (``util/feature_flag/account_arms.py``).
+    get_stored_arm = _(experiments_data.get_stored_arm)
+
+    # ============ Expert Tasks ============ #
+    # The task keeper runs in the copilot executor, which keeps no Prisma
+    # connection; it reads and writes tasks here via db_accessors.expert_tasks_db().
+    create_expert_task = _(expert_tasks_data.create_expert_task)
+    get_expert_task = _(expert_tasks_data.get_expert_task)
+    list_expert_tasks = _(expert_tasks_data.list_expert_tasks)
+    list_chat_tasks = _(expert_tasks_data.list_chat_tasks)
+    list_pointer_tasks = _(expert_tasks_data.list_pointer_tasks)
+    chat_task_watermark = _(expert_tasks_data.chat_task_watermark)
+    update_expert_task = _(expert_tasks_data.update_expert_task)
+    list_task_events = _(expert_tasks_data.list_task_events)
+    cancel_chat_tasks = _(expert_tasks_data.cancel_chat_tasks)
+    link_task = _(expert_tasks_data.link_task)
+    update_task_link_state = _(expert_tasks_data.update_task_link_state)
+    list_task_links = _(expert_tasks_data.list_task_links)
+    find_task_by_link = _(expert_tasks_data.find_task_by_link)
+    find_tasks_by_approvals = _(expert_tasks_data.find_tasks_by_approvals)
+    read_task_asks = _(expert_tasks_data.read_task_asks)
+    # Otto's task email: the notification service keeps no Prisma connection.
+    list_task_email_users = _(expert_tasks_data.list_task_email_users)
+    list_due_task_emails = _(expert_tasks_data.list_due_task_emails)
+    record_task_emails_sent = _(expert_tasks_data.record_task_emails_sent)
+    sent_chat_message_since = _(expert_tasks_data.sent_chat_message_since)
+    # Before an alert email: a chat review alert leaves out task-held approvals,
+    # and says when to hold it back for the keeper.
+    sync_chat_review_alert = _(review_alerts.sync_chat_review_alert)
 
     # ============ Feedback Prompts ============ #
     claim_feedback_prompt = _(claim_feedback_prompt)
@@ -1260,6 +1300,33 @@ class DatabaseManagerAsyncClient(AppServiceClient):
 
     # ============ Activity Events ============ #
     create_activity_event = d.create_activity_event
+
+    # ============ Experiments ============ #
+    get_experiment_assignment = d.get_experiment_assignment
+    assign = d.assign
+    get_stored_arm = d.get_stored_arm
+
+    # ============ Expert Tasks ============ #
+    create_expert_task = d.create_expert_task
+    get_expert_task = d.get_expert_task
+    list_expert_tasks = d.list_expert_tasks
+    list_chat_tasks = d.list_chat_tasks
+    list_pointer_tasks = d.list_pointer_tasks
+    chat_task_watermark = d.chat_task_watermark
+    update_expert_task = d.update_expert_task
+    list_task_events = d.list_task_events
+    cancel_chat_tasks = d.cancel_chat_tasks
+    link_task = d.link_task
+    update_task_link_state = d.update_task_link_state
+    list_task_links = d.list_task_links
+    find_task_by_link = d.find_task_by_link
+    find_tasks_by_approvals = d.find_tasks_by_approvals
+    read_task_asks = d.read_task_asks
+    list_task_email_users = d.list_task_email_users
+    list_due_task_emails = d.list_due_task_emails
+    record_task_emails_sent = d.record_task_emails_sent
+    sent_chat_message_since = d.sent_chat_message_since
+    sync_chat_review_alert = d.sync_chat_review_alert
 
     # ============ Feedback Prompts ============ #
     claim_feedback_prompt = d.claim_feedback_prompt

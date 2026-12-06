@@ -50,6 +50,8 @@ const LIVE_EVENT_NAMES = [
   "home_suggestion_dismissed",
   "home_suggestions_collapsed",
   "home_suggestions_expanded",
+  "home_task_card_shown",
+  "home_task_card_skipped",
   "home_team_member_clicked",
   "home_viewed",
   "intro_followup_sent",

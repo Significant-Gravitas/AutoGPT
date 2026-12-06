@@ -15,7 +15,7 @@ from typing_extensions import ParamSpec
 from backend.util.cache import cached
 from backend.util.settings import AppEnvironment, Settings
 
-from . import posthog
+from . import account_arms, posthog
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +190,13 @@ class Flag(str, Enum):
     # locked offer is never routable.  Off by default so the upsell reaches
     # a cohort before it reaches everyone.
     CHAT_CONNECTION_UPSELL = "chat-connection-upsell"
+
+    # Tasks and the new Home (``copilot/tasks``): the task record, the keeper
+    # that runs after each turn, the task card and the Home feed. A ROLLOUT
+    # control, off by default; off leaves chat and Home exactly as before.
+    # Read it through ``copilot.tasks.gating.tasks_enabled``, which also
+    # counts the ``expert-tasks-test`` arm "on".
+    EXPERT_TASKS = "expert-tasks"
 
     # Shows roster experts the catalog ships as `status: draft`, so the team
     # can hire and try one before it launches. Default off; target it at staff.
@@ -378,6 +385,14 @@ def evaluate_flags_in_memory(flag_keys: list[str], key: str) -> dict[str, Any]:
     }
 
 
+def flags_configured() -> bool:
+    """Whether PostHog has the key a flag read needs. Without it no flag is
+    on for anyone and nobody is in a test group; only an environment
+    override turns a flag on, or a test account's own arm for a flag the
+    stack lists in ``TEST_ACCOUNT_FLAGS`` (``account_arms``)."""
+    return posthog.is_configured()
+
+
 def defined_flag_keys() -> frozenset[str] | None:
     """Every flag PostHog has a definition of, or None if it cannot tell yet.
 
@@ -552,6 +567,12 @@ def _force_all_flags_enabled() -> bool:
     return True
 
 
+def is_forced_on(flag_key: Flag) -> bool:
+    """Whether the environment forces *flag_key* on for everyone
+    (``FORCE_FLAG_<NAME>=true`` or the local ``FORCE_ALL_FLAGS``)."""
+    return _env_flag_override(flag_key) is True
+
+
 def _env_flag_override(flag_key: Flag | str) -> bool | None:
     """Return a local override for ``flag_key`` from the environment.
 
@@ -682,6 +703,10 @@ async def _evaluate_boolean_flag(
     if override is not None:
         logger.debug(f"Feature flag {flag_key} overridden by env: {override}")
         return override, True
+
+    # A test stack with no PostHog: this account turned the flag on for itself.
+    if await account_arms.turned_on_by_arm(flag_key, user_id):
+        return True, True
 
     result, evaluated = await _evaluate_flag_value(flag_key, user_id, default)
 

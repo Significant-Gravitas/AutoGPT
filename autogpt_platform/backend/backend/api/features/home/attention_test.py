@@ -384,6 +384,28 @@ def test_pending_question_becomes_an_item_linking_back_to_the_chat() -> None:
     assert items[0].primary_action.href == "/copilot?sessionId=sess-1"
 
 
+def test_a_question_with_choices_is_the_same_row_as_today() -> None:
+    """The choices a question keeps for the tasks Home change nothing in
+    today's row: it still links back to the chat to answer there."""
+    plain = _asking_session(text="Monday or Friday?")
+    with_choices = plain.model_copy(deep=True)
+    question = with_choices.metadata.pending_question
+    assert question is not None
+    question.options = ["Monday", "Friday"]
+
+    def items(session: ChatSessionInfo):
+        return compose_attention_items(
+            now=NOW,
+            experts=[],
+            reviews=[],
+            schedules=[],
+            credits_balance=None,
+            questions=[session],
+        )
+
+    assert items(with_choices) == items(plain)
+
+
 def test_answered_question_leaves_nothing_behind() -> None:
     """Answering clears ``pending_question``. The session is still a recent
     chat and can still be handed to the composer, but it must no longer

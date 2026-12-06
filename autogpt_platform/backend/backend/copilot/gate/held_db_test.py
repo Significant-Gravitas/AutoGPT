@@ -73,6 +73,34 @@ class _Post(BaseTool):
         )
 
 
+class _Sent(_Post):
+    """Posts and says so: a call that worked."""
+
+    async def _execute(self, user_id, session, **kwargs) -> ToolResponseBase:
+        self.runs.append(kwargs)
+        return ToolResponseBase(
+            type=ResponseType.EXECUTION_STARTED, message=f"posted {kwargs.get('text')}"
+        )
+
+
+class _SignIn(_Post):
+    """Approved, but asks for a sign-in first: nothing went out."""
+
+    async def _execute(self, user_id, session, **kwargs) -> ToolResponseBase:
+        self.runs.append(kwargs)
+        return ToolResponseBase(type=ResponseType.NEED_LOGIN, message="sign in first")
+
+
+class _Setup(_Post):
+    """Approved, but needs an account connected first: nothing went out."""
+
+    async def _execute(self, user_id, session, **kwargs) -> ToolResponseBase:
+        self.runs.append(kwargs)
+        return ToolResponseBase(
+            type=ResponseType.SETUP_REQUIREMENTS, message="connect an account first"
+        )
+
+
 @pytest.fixture
 def gate_on():
     with patch("backend.copilot.gate.is_feature_enabled", AsyncMock(return_value=True)):
@@ -255,6 +283,45 @@ async def test_an_approval_runs_the_call_with_its_stored_arguments(
     assert 'tool_call_id="call-1"' in delivered[0].content
     assert delivered[0].metadata["held_call"]["outcome"] == "approved"
     assert await _row(review_id, test_user_id) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "tool, succeeded",
+    [(_Sent, True), (_Post, False), (_SignIn, False), (_Setup, False)],
+    ids=["worked", "error", "sign-in needed", "setup needed"],
+)
+async def test_a_result_row_says_whether_the_approved_call_worked(
+    setup_test_user, test_user_id, gate_on, tool, succeeded
+):
+    """An error response, or one asking for a sign-in first, is still an
+    approved run; the row says it did not work, so the task never counts it
+    as sent."""
+    session = await _new_session(test_user_id)
+    review_id = await _hold(session, test_user_id, "hello")
+    await _answer(review_id, ReviewStatus.APPROVED)
+
+    with patch("backend.copilot.tools.get_tool", return_value=tool()):
+        [delivered] = await _resolved(test_user_id, session)
+
+    held_call = delivered.metadata["held_call"]
+    assert held_call["outcome"] == "approved"
+    assert held_call["succeeded"] is succeeded
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_call_that_never_ran_says_nothing_of_success(
+    setup_test_user, test_user_id, gate_on, post_tool
+):
+    session = await _new_session(test_user_id)
+    review_id = await _hold(session, test_user_id, "declined")
+    await _answer(review_id, ReviewStatus.REJECTED)
+
+    [delivered] = await _resolved(test_user_id, session)
+
+    assert delivered.metadata["held_call"]["outcome"] == "rejected"
+    assert "succeeded" not in delivered.metadata["held_call"]
+    assert post_tool.runs == []
 
 
 @pytest.mark.asyncio(loop_scope="session")

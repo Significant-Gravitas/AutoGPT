@@ -151,6 +151,7 @@ ToolName = Literal[
     "list_schedules",
     "list_skills",
     "list_team",
+    "list_team_tasks",
     "list_workspace_files",
     "memory_forget_confirm",
     "memory_forget_search",
@@ -159,6 +160,7 @@ ToolName = Literal[
     "message_session",
     "move_agents_to_folder",
     "move_folder",
+    "offer_next_step",
     "pause_schedule",
     "post_to_chat_platform",
     "raise_expert",
@@ -275,11 +277,14 @@ UNGRANTED_ROUTINE_DENIED_TOOLS: frozenset[str] = frozenset(
 # schedule they never agreed to.  Standing work is created where somebody is
 # present to refuse it. ``run_agent`` with a cron answers to
 # ``schedule_followup`` (``RunAgentTool._execute``), so its immediate runs stay.
+# ``offer_next_step`` words a step that becomes a routine, or a message sent as
+# the owner's, at one click on a card that does not show what will run.
 ROUTINE_SELF_ESCALATION_TOOLS: frozenset[str] = frozenset(
     {
         "schedule_routine",
         "schedule_followup",
         "setup_agent_webhook_trigger",
+        "offer_next_step",
     }
 )
 

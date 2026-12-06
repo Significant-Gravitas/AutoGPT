@@ -225,10 +225,13 @@ export function modeLabel(mode: string | null) {
   return null;
 }
 
-export function modeLine(mode: string | null) {
-  if (mode === "ask_first")
+// Who asks is Otto, unless an Expert's task card names its Expert.
+export function modeLine(mode: string | null, asker: string = AUTOPILOT_NAME) {
+  if (mode === "ask_first" && asker === AUTOPILOT_NAME)
     return `Ask First is on, so ${AUTOPILOT_NAME} asks before he changes anything outside his workspace.`;
-  return `${AUTOPILOT_NAME} asks before anything that reaches outside the platform.`;
+  if (mode === "ask_first")
+    return `Ask First is on, so ${asker} asks before changing anything outside the workspace.`;
+  return `${asker} asks before anything that reaches outside the platform.`;
 }
 
 export function shownFieldKeys(item: ApprovalItem) {

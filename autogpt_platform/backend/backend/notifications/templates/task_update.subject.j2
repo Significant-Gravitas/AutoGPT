@@ -1,0 +1,4 @@
+{#- Renders two lines: line 1 = subject, line 2 = preheader. -#}
+{%- import "_task_update_copy.j2" as copy with context -%}
+{{ copy.subject_line() }}
+{{ copy.preheader_line() }}

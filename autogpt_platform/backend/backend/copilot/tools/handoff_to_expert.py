@@ -40,6 +40,7 @@ from backend.copilot.sdk.session_waiter import (
     SessionResult,
     run_copilot_turn_via_queue,
 )
+from backend.copilot.tasks.gating import tasks_enabled
 from backend.copilot.tree import SpawnRequest
 from backend.data.db_accessors import experts_db
 
@@ -51,6 +52,7 @@ from .expert_delegation import (
     sent_from_metadata,
     unknown_target_message,
 )
+from .handoff_rules import OTTO_HANDOFF_SENDER, handoff_refusal
 from .models import (
     DelegatedExpertInfo,
     ErrorResponse,
@@ -144,7 +146,14 @@ class HandoffToExpertTool(BaseTool):
         if user_id is None:
             return self._error("Authentication required", session)
         target_id = expert_id.strip()
-        refusal = _request_refusal(target_id, prompt, session.expert_id)
+        refusal = handoff_refusal(
+            target_id,
+            prompt,
+            session.expert_id,
+            otto_may_hand_off=(
+                session.expert_id is None and await tasks_enabled(user_id)
+            ),
+        )
         if refusal is not None:
             return self._error(refusal, session)
         try:
@@ -153,7 +162,7 @@ class HandoffToExpertTool(BaseTool):
             return self._error(refused.message, session)
         if target.id == session.expert_id:
             # A name reference can resolve back to the caller even though the
-            # raw-id self check in _request_refusal passed.
+            # raw-id self check in handoff_refusal passed.
             return self._error(
                 "You are that expert — the task is already yours. Do it, or "
                 "use run_sub_session to isolate it in a fresh context.",
@@ -181,7 +190,7 @@ class HandoffToExpertTool(BaseTool):
             expert_id=target.id,
             delegated_by_expert_id=session.expert_id,
             delegated_by_session_id=session.session_id,
-            handed_off_from_expert_id=session.expert_id,
+            handed_off_from_expert_id=session.expert_id or OTTO_HANDOFF_SENDER,
             origin=child_session_origin(session.metadata),
             # Same cap delegation applies: an Ask-first chat cannot hand its
             # work to a thread that runs it unsupervised.
@@ -289,35 +298,6 @@ class HandoffToExpertTool(BaseTool):
             logger.warning(f"Handing-off expert lookup failed: {e}")
             return "a teammate"
         return caller.name if caller else "a teammate"
-
-
-def _request_refusal(
-    target_id: str, prompt: str, caller_expert_id: str | None
-) -> str | None:
-    """Why this handoff can't even be attempted, or ``None`` if it can."""
-    if not target_id:
-        return "expert_id is required"
-    if not prompt.strip():
-        return "prompt is required"
-    if caller_expert_id is None:
-        # The ``experts`` tool group already hides and refuses this tool for a
-        # plain Otto session, so this is defence in depth — but the
-        # failure it prevents is silent rather than loud: ``_transfer`` would
-        # persist ``handed_off_from_expert_id`` as JSON null while still
-        # setting ``delegated_by_session_id``, and the Home pending-question
-        # predicate (``copilot/db.py``) reads the first with ``->>``, whose
-        # NULL then fails the ``IS NOT NULL`` re-admit arm. The receiving
-        # expert's question would vanish from Home with nothing logged.
-        return (
-            "Only an expert can hand a task over. Delegate it with "
-            "delegate_to_expert, or tell the user which expert should own it."
-        )
-    if target_id == caller_expert_id:
-        return (
-            "You are that expert — the task is already yours. Do it, or "
-            "use run_sub_session to isolate it in a fresh context."
-        )
-    return None
 
 
 def _transferred_response(

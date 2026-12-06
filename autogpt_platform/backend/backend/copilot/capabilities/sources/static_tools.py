@@ -72,6 +72,11 @@ EAGER_CORE: frozenset[str] = frozenset(
         # tool row instead of its card.
         "request_work_check",
         "flag_mistake",
+        # The task notes name both, and a deferred tool named directly is
+        # refused. Declared only while tasks are on, so eager costs nothing
+        # while they are off.
+        "offer_next_step",
+        "list_team_tasks",
     }
 )
 

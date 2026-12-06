@@ -31,6 +31,7 @@ from backend.copilot.expert_context import (
     OWNED_BLOCK_TAGS,
     ExpertSessionUnavailableError,
     build_expert_identity_suffix,
+    render_expert_identity_suffix,
 )
 from backend.copilot.rate_limit import SubscriptionTier
 
@@ -137,6 +138,40 @@ class TestBuildExpertIdentitySuffix:
         assert "never present yourself as Otto" in result
         assert "call `expert_onboarding` exactly once" in result
         assert "Do not use `ask_question` for it" in result
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tasks_on", [False, True])
+    async def test_with_tasks_on_a_finished_tasks_repeat_is_offered_as_its_next_step(
+        self, tasks_on
+    ):
+        """One way to propose a repeat: while tasks are on, a finished task's
+        repeat goes through ``offer_next_step``; with tasks off the block reads
+        as it always has, byte for byte."""
+        mock_db = MagicMock()
+        mock_db.get_expert = AsyncMock(return_value=_expert())
+        mock_db.resolve_private_expert_tenancy = AsyncMock(
+            return_value=("personal-org", "personal-team")
+        )
+        with patch(f"{_EC}.experts_db", MagicMock(return_value=mock_db)):
+            result = await build_expert_identity_suffix(
+                "user-1",
+                "exp-1",
+                organization_id="personal-org",
+                team_id="personal-team",
+                tasks_on=tasks_on,
+            )
+
+        standing_work = result.split("<standing_work>")[1].split("</standing_work>")[0]
+        if tasks_on:
+            assert "`offer_next_step`" in standing_work
+            assert "`cron`" in standing_work
+            assert "offer to take it on" not in standing_work
+        else:
+            assert result == render_expert_identity_suffix(_expert())
+            assert "offer_next_step" not in result
+            assert hashlib.sha256(result.encode()).hexdigest() == (
+                "e6fc43ec5981b3c876f0c7a2e7c97489edd5cd3af96028ead6d20ed128f8e04c"
+            )
 
     @pytest.mark.asyncio
     async def test_in_a_turn_it_is_built_from_the_expert_the_turn_checked(self):

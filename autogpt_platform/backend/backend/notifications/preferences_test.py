@@ -42,3 +42,9 @@ def test_alerts_only_means_alerts_survive_the_digest_being_off():
 def test_store_verdicts_have_their_own_switch():
     assert wants_notification(EVERYTHING_ON, NotificationType.VERDICT)
     assert not wants_notification(EVERYTHING_OFF, NotificationType.VERDICT)
+
+
+def test_ottos_task_email_follows_the_alerts_switch():
+    alerts_only = EVERYTHING_OFF.model_copy(update={"alerts_enabled": True})
+    assert wants_notification(alerts_only, NotificationType.TASK_UPDATE)
+    assert not wants_notification(EVERYTHING_OFF, NotificationType.TASK_UPDATE)

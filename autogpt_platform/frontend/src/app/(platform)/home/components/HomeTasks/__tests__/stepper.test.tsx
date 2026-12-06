@@ -1,0 +1,135 @@
+import { screen, waitFor, within } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, test } from "vitest";
+import { fiftyCards } from "../__fixtures__/edges";
+import { busyDay, lotsWaiting } from "../__fixtures__/moments";
+import { renderHomeTasks } from "./renderHomeTasks";
+
+function stepper() {
+  return screen.getByRole("group", { name: "Cards" });
+}
+
+function cardHeading() {
+  return screen.getByRole("heading", { level: 2, name: /\?$/ });
+}
+
+describe("The card stepper", () => {
+  test("shows three steps and the rest behind +N", () => {
+    renderHomeTasks(lotsWaiting);
+
+    const steps = within(stepper()).getAllByRole("button");
+    expect(
+      steps.map((step) => step.getAttribute("aria-label") ?? step.textContent),
+    ).toEqual([
+      "Card 1 of 5: 10 emails",
+      "Card 2 of 5: Refund",
+      "Card 3 of 5: Headline",
+      "2 more cards. See all",
+    ]);
+    expect(
+      screen
+        .getByRole("button", { name: "Card 1 of 5: 10 emails" })
+        .getAttribute("aria-current"),
+    ).toBe("step");
+  });
+
+  test("shows every step when there are three", () => {
+    renderHomeTasks(busyDay);
+
+    expect(within(stepper()).getAllByRole("button")).toHaveLength(3);
+    expect(
+      screen.queryByRole("button", { name: /more cards?\. See all/ }),
+    ).toBeNull();
+  });
+
+  test("+N opens the full list, and picking a card shows it", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    await user.click(
+      screen.getByRole("button", { name: "2 more cards. See all" }),
+    );
+    const list = await screen.findByRole("dialog");
+    expect(within(list).getAllByRole("button")).toHaveLength(5);
+
+    await user.click(
+      within(list).getByRole("button", { name: "Card 5 of 5: Blog post" }),
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "OK to publish the December gift guide on your blog?",
+      }),
+    ).toBeDefined();
+    expect(
+      screen
+        .getByRole("button", { name: "Card 5 of 5: Blog post" })
+        .getAttribute("aria-current"),
+    ).toBe("step");
+  });
+
+  test("moves between steps with the arrow keys", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    screen.getByRole("button", { name: "Card 1 of 5: 10 emails" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement?.getAttribute("aria-label")).toBe(
+      "Card 2 of 5: Refund",
+    );
+    await user.keyboard("{Enter}");
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "OK to refund Brightline Studio $240?",
+      }),
+    ).toBeDefined();
+    await user.keyboard("{End}");
+    expect(document.activeElement?.textContent).toBe("+2");
+  });
+
+  test("an answered card counts as done and the next one comes in", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    await user.click(screen.getByRole("button", { name: "Send all 10" }));
+
+    expect(
+      await screen.findByRole("heading", { name: "4 things need you" }),
+    ).toBeDefined();
+    expect(within(stepper()).getByText("1 done")).toBeDefined();
+    expect(
+      await screen.findByRole("heading", {
+        name: "OK to refund Brightline Studio $240?",
+      }),
+    ).toBeDefined();
+    expect(cardHeading().textContent).toBe(
+      "OK to refund Brightline Studio $240?",
+    );
+  });
+
+  test("50 cards keep three steps and put 47 in the list", () => {
+    renderHomeTasks(fiftyCards);
+
+    expect(
+      screen.getByRole("button", { name: "47 more cards. See all" }),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("button", { name: "Card 1 of 50. See all" }),
+    ).toBeDefined();
+  });
+});
+
+describe("Focus after an answer", () => {
+  test("lands on the next card's question", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(lotsWaiting);
+
+    await user.click(screen.getByRole("button", { name: "Don't send any" }));
+
+    const next = await screen.findByRole("heading", {
+      name: "OK to refund Brightline Studio $240?",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(next));
+  });
+});

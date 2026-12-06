@@ -13,15 +13,21 @@ const SCRIPTED_MODEL_URL =
 
 export interface ModelScript {
   title?: string;
+  compaction_summary?: string;
   turns: {
     text?: string;
     tool_calls?: { name: string; input: Record<string, unknown> }[];
     expect_user_text?: string;
+    expect_user_text_absent?: string;
+    expect_tools_offered?: string[];
+    expect_tools_not_offered?: string[];
+    expect_system_text?: string;
+    expect_system_text_absent?: string;
   }[];
 }
 
 export interface JournalEntry {
-  kind: "turn" | "side_call" | "error" | "unexpected";
+  kind: "turn" | "side_call" | "compaction" | "error" | "unexpected";
   /** "anthropic" from the SDK engine's CLI, "openai" from the baseline
    *  engine and side calls. */
   dialect?: string;
@@ -141,7 +147,9 @@ export function expectEachTurnOnce(
  * title): every request once, none missed, none twice. Each ledger row may be
  * off by rounding, as the backend's billing audit allows. The journal and the
  * ledger are re-read until they agree, and only once every run has asked for
- * its title, which happens in the background.
+ * its title, which happens in the background. `followUps` are runs sent later
+ * in a chat another run started: a chat asks for its title once, so they ask
+ * for none. A compaction the agent asked for is billed like a turn.
  *
  * The ledger is the user's whole copilot ledger, so it needs a brand-new user;
  * an existing account (PLAYWRIGHT_JOURNEY_EMAIL) carries earlier chats'
@@ -150,6 +158,7 @@ export function expectEachTurnOnce(
 export async function expectChargedWhatWasBilled(
   userID: string,
   nonces: string[],
+  { followUps = [] }: { followUps?: string[] } = {},
 ) {
   test.skip(
     Boolean(process.env.PLAYWRIGHT_JOURNEY_EMAIL),
@@ -160,13 +169,17 @@ export async function expectChargedWhatWasBilled(
     // Compared before a title went out, the totals would agree without it.
     expect(
       nonces.filter(
-        (_, run) => !journals[run].some((entry) => entry.kind === "side_call"),
+        (nonce, run) =>
+          !followUps.includes(nonce) &&
+          !journals[run].some((entry) => entry.kind === "side_call"),
       ),
       "every chat should have asked for its title",
     ).toEqual([]);
     const billed = journals
       .flat()
-      .filter((entry) => entry.kind === "turn" || entry.kind === "side_call")
+      .filter((entry) =>
+        ["turn", "side_call", "compaction"].includes(entry.kind),
+      )
       .reduce(
         (sum, entry) => sum + Math.round((entry.cost_usd ?? 0) * 1_000_000),
         0,

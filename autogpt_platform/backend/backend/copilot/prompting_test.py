@@ -766,3 +766,46 @@ class TestSandboxLifetime:
         result = prompting.get_sdk_supplement(use_e2b=True)
         assert "only `~/workspace` carries over" in result
         assert "`<sandbox_status>`" in result
+
+
+class TestTaskNotes:
+    """Task rules ride the system prompt only while tasks are on, so with
+    them off the prompt is the one every user had before."""
+
+    def test_tasks_off_adds_nothing(self):
+        assert prompting.get_task_supplement(False) == ""
+
+    def test_tasks_on_asks_for_a_to_do_list_before_leaving_work_running(self):
+        notes = prompting.get_task_supplement(True)
+
+        assert notes == prompting.TASK_NOTES
+        assert "If you will keep working after this reply, start a to-do list" in notes
+
+    def test_the_shared_notes_do_not_carry_the_task_rules(self):
+        assert "keep working after this reply" not in prompting.SHARED_TOOL_NOTES
+
+    def test_task_notes_say_task_never_job(self):
+        for notes in (prompting.TASK_NOTES, prompting.OTTO_TASK_NOTES):
+            assert "job" not in notes.lower()
+
+    def test_tasks_off_adds_nothing_in_otto_chats_either(self):
+        assert prompting.get_task_supplement(False, otto=True) == ""
+
+    def test_the_notes_explain_the_task_block_and_the_next_step(self):
+        notes = prompting.get_task_supplement(True)
+
+        assert "`<expert_task>`" in notes
+        assert "`offer_next_step`" in notes
+        assert "never set or report a status yourself" in notes
+        assert "without asking them to repeat anything" in notes
+
+    def test_only_otto_is_told_to_hand_out_work_and_read_the_teams_tasks(self):
+        expert = prompting.get_task_supplement(True, otto=False)
+        otto = prompting.get_task_supplement(True, otto=True)
+
+        assert otto == prompting.TASK_NOTES + prompting.OTTO_TASK_NOTES
+        for line in ("`list_team_tasks`", "`handoff_to_expert`"):
+            assert line in otto and line not in expert
+
+    def test_the_task_block_tag_is_never_described_while_tasks_are_off(self):
+        assert "expert_task" not in prompting.SHARED_TOOL_NOTES

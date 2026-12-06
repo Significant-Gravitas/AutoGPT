@@ -80,6 +80,7 @@ _READ = frozenset(
         "list_schedules",
         "list_skills",
         "list_team",
+        "list_team_tasks",
         "list_workspace_files",
         "memory_forget_search",
         "memory_search",
@@ -159,6 +160,8 @@ _EXTERNAL_JUDGED = frozenset({"edit_chat_platform_message", "post_to_chat_platfo
 _UNGATED = frozenset(
     {
         "connect_integration",
+        # Puts a next step to the user on a card; nothing runs until they click.
+        "offer_next_step",
         "request_credential_grant",
         "resume_capability",
         # Previews: they only park a proposal and put it to the user on its own

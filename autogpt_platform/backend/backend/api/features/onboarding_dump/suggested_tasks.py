@@ -21,7 +21,13 @@ from pydantic import ValidationError
 from backend.api.features.experts import experts_db
 from backend.api.features.experts.experts_db import list_templates
 from backend.api.features.experts.models import Expert
-from backend.api.features.onboarding_dump import db, intro, role_tasks, service
+from backend.api.features.onboarding_dump import (
+    db,
+    intro,
+    role_tasks,
+    service,
+    starter_tasks,
+)
 from backend.api.features.onboarding_dump.models import (
     SuggestedPrompt,
     SuggestedTask,
@@ -65,6 +71,8 @@ async def update_suggested_tasks(
     are stored here so the change has somewhere to live. A transition the
     row does not allow (reopening a sent task, say) is skipped rather than
     refused, so a stale tab gets the current list back instead of an error.
+    A row the change newly sends with a chat becomes a task while tasks are
+    on (``starter_tasks``), which never changes the answer.
     """
     for _ in range(_WRITE_ATTEMPTS):
         dump = await db.get_dump(user_id) or await db.ensure_dump(user_id)
@@ -80,6 +88,7 @@ async def update_suggested_tasks(
         if await db.replace_suggested_prompts(
             user_id, dump.updatedAt, [storable(task) for task in changed]
         ):
+            await starter_tasks.start_newly_sent(user_id, update, tasks, changed)
             return SuggestedTasksResponse(
                 tasks=await with_expert_ids(user_id, changed), stored=True
             )

@@ -1,0 +1,64 @@
+import type { HomeTaskAction, HomeTaskCardView } from "../../types";
+import {
+  approveConfirmation,
+  approveLabel,
+  declineConfirmation,
+  declineLabel,
+} from "../GroupedApprovals/helpers";
+
+export function getCardActions(card: HomeTaskCardView): HomeTaskAction[] {
+  if (card.actions) return card.actions;
+  if (card.approvals) return [{ kind: "approve" }, { kind: "decline" }];
+  return [];
+}
+
+/** A group of more than one part always takes the label from its ticks, so
+ *  the button says exactly what will happen. */
+export function getActionLabel(
+  card: HomeTaskCardView,
+  action: HomeTaskAction,
+  ticked: number,
+) {
+  const group = card.approvals;
+  if (action.kind === "approve") {
+    if (group && (group.parts.length > 1 || !action.label)) {
+      return approveLabel(group, ticked);
+    }
+    return action.label ?? "Approve";
+  }
+  if (action.kind === "decline") {
+    if (action.label) return action.label;
+    return group ? declineLabel(group) : "Decline";
+  }
+  return action.label;
+}
+
+export function getActionConfirmation(
+  card: HomeTaskCardView,
+  action: HomeTaskAction,
+  ticked: number,
+) {
+  const group = card.approvals;
+  if (action.kind === "approve") {
+    if (action.confirmation) return action.confirmation;
+    return group ? approveConfirmation(group, ticked) : "Approved.";
+  }
+  if (action.kind === "decline") {
+    if (action.confirmation) return action.confirmation;
+    return group ? declineConfirmation(group) : "Declined.";
+  }
+  if (action.kind === "custom") return action.confirmation ?? "";
+  return "";
+}
+
+export function hasWorkPane(card: HomeTaskCardView) {
+  return Boolean(
+    (card.approvals && card.approvals.parts.length > 1) || card.work,
+  );
+}
+
+/** A card whose one button opens the chat needs no quiet "Open in chat". */
+export function opensChat(card: HomeTaskCardView) {
+  const actions = getCardActions(card);
+  return actions.length === 1 && actions[0].kind === "open_chat";
+}

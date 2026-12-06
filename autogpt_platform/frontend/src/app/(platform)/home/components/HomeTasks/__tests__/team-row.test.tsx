@@ -1,0 +1,132 @@
+import { screen, within } from "@/tests/integrations/test-utils";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, test } from "vitest";
+import { longWords } from "../__fixtures__/edges";
+import {
+  busyDay,
+  firstVisit,
+  lotsWaiting,
+  nextMorning,
+  quietDay,
+} from "../__fixtures__/moments";
+import type { HomeTasksView } from "../types";
+import { renderHomeTasks } from "./renderHomeTasks";
+
+function teamRow() {
+  return screen.getByRole("region", { name: "Your team" });
+}
+
+function memberNames() {
+  return within(teamRow())
+    .getAllByRole("button")
+    .map((button) => button.getAttribute("aria-label"));
+}
+
+describe("Your team", () => {
+  test.each<[string, HomeTasksView, string]>([
+    ["busy day", busyDay, "2 need you, 3 with a new result"],
+    ["lots waiting", lotsWaiting, "5 need you, 1 with a new result"],
+    ["next morning", nextMorning, "1 needs you"],
+    ["quiet day", quietDay, "6 ready for work"],
+    ["first visit", firstVisit, "4 ready for work"],
+    ["one working", longWords, "2 need you, 1 working"],
+  ])("sums up the %s", (_, view, summary) => {
+    renderHomeTasks(view);
+
+    expect(within(teamRow()).getByText(summary)).toBeDefined();
+  });
+
+  test("puts who needs you first, with one state line each", () => {
+    renderHomeTasks(busyDay);
+
+    expect(memberNames()).toEqual([
+      "Frankie: Needs you, 2 things",
+      "Remy: Needs you",
+      "Otto: New result",
+      "Max: New result",
+      "Maria: New result",
+      "Jules: Ready",
+    ]);
+    const dots = within(teamRow()).getAllByTestId("team-dot");
+    expect(dots.map((dot) => dot.getAttribute("data-state"))).toEqual([
+      "needs_you",
+      "needs_you",
+      "new_result",
+      "new_result",
+      "new_result",
+    ]);
+  });
+
+  test("shows the next run of a scheduled teammate", () => {
+    renderHomeTasks(quietDay);
+
+    expect(memberNames()).toContain("Frankie: Next tomorrow 9:00 AM");
+    expect(memberNames()).toContain("Remy: Next Friday 10:00 AM");
+    expect(within(teamRow()).queryByText("Add an Expert")).toBeNull();
+  });
+
+  test("offers to add an Expert when there is room", () => {
+    renderHomeTasks(firstVisit);
+
+    const add = within(teamRow()).getByRole("link", { name: /Add an Expert/ });
+    expect(add.getAttribute("href")).toBe("/team");
+  });
+
+  test("picking a teammate opens their tasks", async () => {
+    const user = userEvent.setup();
+    const { callbacks } = renderHomeTasks(busyDay);
+
+    await user.click(
+      within(teamRow()).getByRole("button", {
+        name: "Frankie: Needs you, 2 things",
+      }),
+    );
+
+    const sheet = await screen.findByRole("dialog", { name: /Frankie/ });
+    expect(callbacks.onOpenExpert).toHaveBeenCalledWith("frankie");
+    expect(
+      within(sheet).getByRole("heading", {
+        name: "Can you connect QuickBooks?",
+      }),
+    ).toBeDefined();
+    expect(
+      within(sheet).getByRole("heading", {
+        name: "OK to refund Brightline Studio $240?",
+      }),
+    ).toBeDefined();
+    expect(
+      within(sheet).getByText("Reminders for unpaid invoices"),
+    ).toBeDefined();
+
+    await user.click(
+      within(sheet).getByRole("button", { name: "Message Frankie" }),
+    );
+    expect(callbacks.onMessageExpert).toHaveBeenCalledWith("frankie");
+  });
+
+  test("answering from a teammate's sheet answers the card", async () => {
+    const user = userEvent.setup();
+    const { callbacks } = renderHomeTasks(busyDay);
+
+    await user.click(
+      within(teamRow()).getByRole("button", {
+        name: "Frankie: Needs you, 2 things",
+      }),
+    );
+    const sheet = await screen.findByRole("dialog", { name: /Frankie/ });
+    await user.click(
+      within(sheet).getByRole("button", { name: "Refund $240" }),
+    );
+
+    expect(callbacks.onAnswerApprovals).toHaveBeenCalledWith(
+      "n1",
+      ["n1-r1"],
+      [],
+    );
+    expect(
+      within(sheet).queryByRole("heading", {
+        name: "OK to refund Brightline Studio $240?",
+      }),
+    ).toBeNull();
+  });
+});

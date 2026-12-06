@@ -26,6 +26,7 @@ from backend.notifications.alert_causes import SEVERITY, parse_cause
 from backend.notifications.alerts import still_current
 from backend.notifications.briefing_period import period_window
 from backend.notifications.gist import build_gist, fallback_gist
+from backend.notifications.task_review_alerts import without_task_held_reviews
 from backend.util.clients import get_database_manager_async_client
 from backend.util.logging import TruncatedLogger
 from backend.util.settings import Settings
@@ -65,6 +66,10 @@ async def build_briefing(
     window = period_window(frequency, timezone_name, now)
     agents = await _db().get_agent_period_stats(user_id, window.start, window.end)
     conditions = await _db().get_briefing_alert_conditions(user_id)
+    # An approval a task holds, or may soon hold, is the task email's to tell.
+    conditions = await without_task_held_reviews(
+        user_id, conditions, lambda: _db().get_briefing_alert_conditions(user_id)
+    )
 
     if not agents and not conditions:
         # Never send empty — but a period with no runs can still carry an

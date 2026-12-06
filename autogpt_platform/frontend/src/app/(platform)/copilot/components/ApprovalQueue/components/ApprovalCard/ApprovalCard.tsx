@@ -13,6 +13,7 @@ import {
   reasonLine,
   ruleSubjectName,
 } from "../../helpers";
+import { approveOneLabel, rejectOneLabel } from "../../actionWords";
 import { ApprovalHeadline } from "../ApprovalHeadline";
 import { ApproveSplitButton } from "./ApproveSplitButton";
 import { ChangePreview } from "./ChangePreview";
@@ -34,6 +35,8 @@ interface Props {
   note?: string | null;
   // Home's dialog pins them in its own footer.
   hideActions?: boolean;
+  // The action its buttons name; null says Approve and Reject.
+  verb?: string | null;
 }
 
 export function ApprovalCard({
@@ -45,6 +48,7 @@ export function ApprovalCard({
   onReject,
   note = null,
   hideActions = false,
+  verb = null,
 }: Props) {
   const fields = useApprovalFields(item);
   const reason = reasonLine(item) ?? note;
@@ -56,6 +60,7 @@ export function ApprovalCard({
       item={item}
       status={status}
       expertName={expertName}
+      verb={verb}
       onApprove={onApprove}
       onReject={onReject}
     />
@@ -121,6 +126,7 @@ interface ActionsProps {
   onApprove: (rule?: ChatRule, scope?: RuleScope) => void;
   onReject: () => void;
   aside?: ReactNode;
+  verb?: string | null;
 }
 
 export function ApprovalActions({
@@ -130,13 +136,14 @@ export function ApprovalActions({
   onApprove,
   onReject,
   aside = null,
+  verb = null,
 }: ActionsProps) {
   const read = isHeldRead(item);
   const busy = status !== "idle";
   return (
     <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:flex-wrap">
       <ApproveSplitButton
-        label={read ? `Release to ${item.reader}` : "Approve"}
+        label={read ? `Release to ${item.reader}` : approveOneLabel(verb)}
         subjectName={ruleSubjectName(item.subject)}
         expertName={expertName}
         rules={read || item.spend ? [] : item.chatRulesAllowed}
@@ -156,7 +163,7 @@ export function ApprovalActions({
           ? "Rejecting…"
           : read
             ? "Keep it out"
-            : "Reject"}
+            : rejectOneLabel(verb)}
       </Button>
       {aside && (
         <div className="col-span-2 flex justify-end sm:ml-auto sm:self-center">

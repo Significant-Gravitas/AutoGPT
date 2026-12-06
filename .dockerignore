@@ -80,6 +80,7 @@
 # with autogpt_platform/single-container/Dockerfile.dockerignore;
 # .github/scripts/test_frontend_build_context.py checks both.
 autogpt_platform/frontend/**/__tests__/
+autogpt_platform/frontend/**/__fixtures__/
 autogpt_platform/frontend/**/*.test.*
 autogpt_platform/frontend/**/*.spec.*
 autogpt_platform/frontend/**/*.stories.*

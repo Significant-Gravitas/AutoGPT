@@ -225,6 +225,12 @@ MATCHED_SKILLS_TAG = "matched_skills"
 # turn's model input only, never persisted. Server-injected only.
 SEEN_CAPABILITIES_TAG = "seen_capabilities"
 
+# Tag name for the chat's open task record (``backend.copilot.tasks.context``),
+# prepended to every turn's model input while tasks are on for the user, never
+# persisted. Described in ``prompting.TASK_NOTES`` rather than here, so the
+# system prompt is unchanged while tasks are off. Server-injected only.
+EXPERT_TASK_TAG = "expert_task"
+
 # Tag name for a skill the user ran as a slash command (``/fix-issue 123``).
 # The engines prepend the skill's instructions, with the arguments filled in,
 # to that user message and persist them, so the skill stays in context for
@@ -335,6 +341,7 @@ SERVER_INJECTED_BLOCK_TAGS: tuple[str, ...] = (
     SKILL_INVOCATION_TAG,
     MATCHED_SKILLS_TAG,
     SEEN_CAPABILITIES_TAG,
+    EXPERT_TASK_TAG,
     VOICE_TURN_TAG,
     SANDBOX_STATUS_TAG,
     *_EXPERT_BLOCK_TAGS,

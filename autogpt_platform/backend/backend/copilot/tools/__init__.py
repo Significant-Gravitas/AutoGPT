@@ -63,6 +63,7 @@ from .handoff_to_expert import HandoffToExpertTool
 from .hire_expert import HireExpertTool
 from .list_agent_triggers import ListAgentTriggersTool
 from .list_team import ListTeamTool
+from .list_team_tasks import ListTeamTasksTool
 from .manage_folders import (
     CreateFolderTool,
     DeleteFolderTool,
@@ -80,6 +81,7 @@ from .manage_schedules import (
 )
 from .message_session import MessageSessionTool
 from .models import ErrorResponse
+from .offer_next_step import OfferNextStepTool
 from .platform_info import PlatformInfoTool
 from .raise_expert import RaiseExpertTool
 from .render_ui import RenderUITool
@@ -238,6 +240,10 @@ TOOL_REGISTRY: dict[str, BaseTool] = {
     "grant_expert_credential": GrantExpertCredentialTool(),
     "revoke_expert_credential": RevokeExpertCredentialTool(),
     "request_credential_grant": RequestCredentialGrantTool(),
+    # Tasks, declared only while tasks are on for the user: the one next step
+    # a finished task offers, and Otto's read of the team's task records.
+    "offer_next_step": OfferNextStepTool(),
+    "list_team_tasks": ListTeamTasksTool(),
 }
 
 # Export individual tool instances for backwards compatibility
@@ -257,7 +263,14 @@ DEFERRED_TOOL_NAMES: frozenset[str] = frozenset(TOOL_REGISTRY) - EAGER_CORE
 # a new group by extending ``ToolGroup`` and registering its members in
 # ``TOOL_GROUPS`` below.
 ToolGroup = Literal[
-    "graphiti", "experts", "expert_admin", "delegation", "expert_resources"
+    "graphiti",
+    "experts",
+    "expert_admin",
+    "delegation",
+    "expert_resources",
+    "handoff",
+    "tasks",
+    "team_tasks",
 ]
 
 TOOL_GROUPS: dict[str, ToolGroup] = {
@@ -271,9 +284,10 @@ TOOL_GROUPS: dict[str, ToolGroup] = {
     # The intake card names the expert it belongs to, so it needs one.
     "expert_onboarding": "experts",
     "confirm_expert_soul_update": "experts",
-    # A handoff transfers a task between experts, so it needs a caller with
-    # an expert identity to hand it off from.
-    "handoff_to_expert": "experts",
+    # A handoff transfers a task to an expert. An expert session always may;
+    # a plain Otto session only while tasks are on, which is how Otto gives
+    # work to an expert so it runs in their chat.
+    "handoff_to_expert": "handoff",
     # Oversight of the team is the user's, exercised in the Otto chat:
     # an expert must not hire its own teammates, and must not read another
     # expert's chats.  The engines disable this group whenever the session
@@ -312,27 +326,63 @@ TOOL_GROUPS: dict[str, ToolGroup] = {
     "request_credential_grant": "experts",
     # Team reads require an authenticated owner.
     "list_team": "delegation",
+    # Only while tasks are on for the user; the team's task records are the
+    # owner's view, so only Otto reads them.
+    "offer_next_step": "tasks",
+    "list_team_tasks": "team_tasks",
 }
 
+# Groups declared only while tasks are on for the user.
+TASK_TOOL_GROUPS: tuple[ToolGroup, ...] = ("tasks", "team_tasks")
+
+
+# The groups the catalog files tools under. A tool's group is one of its
+# search tags, so the handoff tool keeps the group it had before tasks: turns
+# hide it by its own ``handoff`` group, while the catalog ranks it as before.
+_CATALOG_GROUPS: dict[str, str] = {**TOOL_GROUPS, "handoff_to_expert": "experts"}
 
 # The capability registry indexes this registry; hand it over now that both
-# exist (the registry package cannot import them without a cycle).
-configure_tools(TOOL_REGISTRY, TOOL_GROUPS)
+# exist (the registry package cannot import them without a cycle). The task
+# tools stay out of it: they are declared directly while tasks are on, and a
+# catalog every session searches must read as it did while they are off.
+configure_tools(
+    {
+        name: tool
+        for name, tool in TOOL_REGISTRY.items()
+        if TOOL_GROUPS.get(name) not in TASK_TOOL_GROUPS
+    },
+    _CATALOG_GROUPS,
+)
 
 
 def expert_tool_disabled_groups(
-    *, experts_enabled: bool, expert_id: str | None
+    *, experts_enabled: bool, expert_id: str | None, tasks_enabled: bool = False
 ) -> list[ToolGroup]:
     """Expert-team groups to disable for a turn — shared by both engines.
 
     For unauthenticated turns every team tool is hidden. Otherwise, the
     split follows the session role: an expert session loses the staffing
     tools (``expert_admin``), a plain Otto session loses the
-    expert-session tools (``experts``).
+    expert-session tools (``experts``) and, unless tasks are on for the
+    user, ``handoff``. The task tools are hidden while tasks are off, and
+    the team's task records (``team_tasks``) from an expert session.
     """
     if not experts_enabled:
-        return ["experts", "expert_admin", "delegation", "expert_resources"]
-    return ["expert_admin"] if expert_id else ["experts"]
+        return [
+            "experts",
+            "expert_admin",
+            "delegation",
+            "expert_resources",
+            "handoff",
+            *TASK_TOOL_GROUPS,
+        ]
+    if not tasks_enabled:
+        task_groups: list[ToolGroup] = list(TASK_TOOL_GROUPS)
+        return [
+            *(["expert_admin"] if expert_id else ["experts", "handoff"]),
+            *task_groups,
+        ]
+    return ["expert_admin", "team_tasks"] if expert_id else ["experts"]
 
 
 # The tools ``autopilot_session_guard`` refuses off an interactive origin:

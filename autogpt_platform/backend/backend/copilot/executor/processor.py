@@ -14,6 +14,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Callable, cast
 
 from autogpt_libs.auth.closed_accounts import ACCOUNT_CLOSED_DETAIL
@@ -78,6 +79,7 @@ from backend.copilot.sdk import service as sdk_service
 from backend.copilot.sdk.dummy import stream_chat_completion_dummy
 from backend.copilot.service import strip_user_context_tags
 from backend.copilot.stream_heartbeat import wrap_stream_with_heartbeat
+from backend.copilot.tasks.keeper import TurnEnd, keep_tasks_after_turn
 from backend.copilot.tools.agent_browser import (
     browser_daemon_may_run,
     close_browser_daemon,
@@ -444,6 +446,45 @@ async def _refuse_turn(
             scheduled_watch.observe(chunk)
 
 
+async def _keep_tasks_after(
+    entry: CoPilotExecutionEntry,
+    log: CoPilotLogMetadata,
+    *,
+    started_at: datetime,
+    outcome: str,
+    error_message: str | None,
+    error_code: str | None,
+    paused: bool,
+) -> None:
+    """Hand the task keeper how the turn ended, to run once the turn has left
+    this executor (``after_turn``). Never raises: the keeper never fails a
+    turn, and an anonymous turn has no tasks to keep."""
+    if not entry.user_id:
+        return
+    try:
+        turn_end = TurnEnd.model_validate(
+            {
+                "user_id": entry.user_id,
+                "session_id": entry.session_id,
+                "turn_id": entry.turn_id,
+                "started_at": started_at,
+                # The turn's rows are all saved by now; later ones are the
+                # next turn's, which its own keeper run reads.
+                "ended_at": datetime.now(UTC),
+                "outcome": outcome,
+                "error_message": error_message,
+                "error_code": error_code,
+                "paused": paused,
+                "scheduled": entry.scheduled is not None,
+            }
+        )
+        await after_turn.run_after_turn(
+            entry.turn_id, lambda: keep_tasks_after_turn(turn_end)
+        )
+    except Exception as keeper_err:
+        log.error(f"Task keeper was not handed the turn: {keeper_err}")
+
+
 def _track_paused_part(
     user_id: str | None,
     chunk: StreamTurnPaused,
@@ -796,6 +837,9 @@ class CoPilotProcessor:
         cost_context_stack = AsyncExitStack()
         scheduled_watch = ScheduledTurnWatch.for_entry(entry)
         credit_turn: CreditBilledTurn | None = None
+        # For the task keeper: when the turn began, and whether it paused.
+        started_at = datetime.now(UTC)
+        paused = False
 
         try:
             from backend.copilot.model import get_chat_session
@@ -909,6 +953,8 @@ class CoPilotProcessor:
                     return
                 if pause is not None and credit_turn is None:
                     log.info(f"Turn not started: the {pause.reason} limit is used up")
+                    # The task keeper reads the chat's task as paused, too.
+                    paused = True
                     await _refuse_turn(entry, session, pause, scheduled_watch, surface)
                     if (entry.message_metadata or {}).get("background_task_id"):
                         # The finally block persists this as the subtask's failure.
@@ -1152,6 +1198,7 @@ class CoPilotProcessor:
                 async for chunk in published_stream:
                     turn.observe(chunk)
                     if isinstance(chunk, StreamTurnPaused):
+                        paused = True
                         _track_paused_part(entry.user_id, chunk, surface, paused_on)
                     if cancel.is_set():
                         log.info("Cancel requested, breaking stream")
@@ -1248,6 +1295,19 @@ class CoPilotProcessor:
                 except Exception as mark_err:
                     log.error(f"Failed to mark session completed: {mark_err}")
                 finally:
+                    # After the turn is marked done, and run once it has left
+                    # this executor: the keeper never holds or fails the turn.
+                    await deferred.finish(
+                        _keep_tasks_after(
+                            entry,
+                            log,
+                            started_at=started_at,
+                            outcome=turn.outcome,
+                            error_message=error_msg,
+                            error_code=error_code,
+                            paused=paused,
+                        )
+                    )
                     try:
                         # After the turn is marked done, so the owner never
                         # waits on it: counts the run toward its schedule's

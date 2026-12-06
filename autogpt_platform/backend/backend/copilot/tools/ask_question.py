@@ -114,7 +114,7 @@ class AskQuestionTool(BaseTool):
 
         text = "; ".join(q.question for q in questions)
         if session:
-            await _mark_pending(session, text)
+            await _mark_pending(session, text, questions)
         return ClarificationNeededResponse(
             message=text,
             session_id=session.session_id if session else None,
@@ -122,17 +122,37 @@ class AskQuestionTool(BaseTool):
         )
 
 
-async def _mark_pending(session: ChatSession, text: str) -> None:
-    """Park the question on the session so Home can surface it.
+async def _mark_pending(
+    session: ChatSession, text: str, questions: list[ClarifyingQuestion]
+) -> None:
+    """Park the question on the session so Home can surface it, with its
+    options when it is one question with choices (one pick on Home cannot
+    answer several questions, nor a question asked after another that is
+    still open).
 
     Best-effort: a failure here costs the user a "Needs You" row, and must
     never cost them the answer they were about to be asked for.
     """
     asked_at = datetime.now(UTC)
-    session.metadata.pending_question = PendingQuestion(text=text, asked_at=asked_at)
+    only = questions[0] if len(questions) == 1 else None
+    options = list(only.options) if only else []
+    allow_multiple = bool(options) and only is not None and only.allow_multiple
+    if session.metadata.pending_question is not None:
+        # Asked again before the user answered (in this turn, or a turn the
+        # user did not start): the chat's card answers every ask together,
+        # so no choices are kept that one pick on Home could take for all.
+        options, allow_multiple = [], False
+    session.metadata.pending_question = PendingQuestion(
+        text=text, asked_at=asked_at, options=options, allow_multiple=allow_multiple
+    )
     try:
         await chat_db().set_session_pending_question(
-            session.session_id, session.user_id, text, asked_at
+            session.session_id,
+            session.user_id,
+            text,
+            asked_at,
+            options=options,
+            allow_multiple=allow_multiple,
         )
     except Exception as e:
         logger.warning(

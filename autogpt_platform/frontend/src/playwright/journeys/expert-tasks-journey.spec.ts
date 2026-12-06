@@ -1,0 +1,1544 @@
+import type { Page } from "@playwright/test";
+import { currentSessionID, expectChatSettled, startChat } from "./copilot-chat";
+import {
+  type Expert,
+  hireThroughAPI,
+  listTemplates,
+  MODEL_TURN_TIMEOUT,
+  waitForSetup,
+} from "./experts";
+import {
+  approvalLinks,
+  chatReviews,
+  chatTasks,
+  createChat,
+  heldResults,
+  type HomeCard,
+  homeFeed,
+  routineRow,
+  servedFlags,
+  type Task,
+  taskDetail,
+  taskRows,
+  taskVersion,
+  waitForKeeper,
+  waitForTask,
+} from "./expert-tasks";
+import {
+  CAPTURED_EMAIL_DOMAIN,
+  type CapturedEmail,
+  capturedEmails,
+  emailLink,
+  QUEUED_EMAIL_TIMEOUT_MS,
+  requireCapturedEmail,
+  verifyAddress,
+  waitForEmails,
+} from "./fake-postmark";
+import { expect, test as journeyTest } from "./fixtures";
+import {
+  type JourneyUser,
+  provisionNewJourneyUser,
+  signUpForOnboarding,
+} from "./journey-user";
+import smallAnswer from "./model-scripts/small-answer.json";
+import smallAnswerAgain from "./model-scripts/small-answer-again.json";
+import compactionMid from "./model-scripts/task-compaction-mid.json";
+import compactionNext from "./model-scripts/task-compaction-next.json";
+import compactionStart from "./model-scripts/task-compaction-start.json";
+import handoffExpert from "./model-scripts/task-handoff-expert.json";
+import handoffOtto from "./model-scripts/task-handoff-otto.json";
+import quickAnswer from "./model-scripts/task-quick-answer.json";
+import starterOn from "./model-scripts/task-starter-on.json";
+import ottoTodo from "./model-scripts/task-otto-todo.json";
+import todoStart from "./model-scripts/task-todo-start.json";
+import todoFinish from "./model-scripts/task-todo-finish.json";
+import todoHeld from "./model-scripts/task-todo-held.json";
+import unrelatedQuestion from "./model-scripts/task-unrelated-question.json";
+import approvalAside from "./model-scripts/task-approval-aside.json";
+import approvalFails from "./model-scripts/task-approval-fails.json";
+import approvalOne from "./model-scripts/task-approval-one.json";
+import approvalsTen from "./model-scripts/task-approvals-ten.json";
+import {
+  approveButton,
+  includeToggle,
+  includeToggles,
+  isReviewAction,
+  openTasksHome,
+  reviewActionBody,
+  teamMember,
+  teamMemberLine,
+  yourTasks,
+} from "./home-tasks";
+import {
+  seedSuggestedTask,
+  skipHomeTour,
+  startSuggestion,
+  walkOnboardingWizard,
+} from "./onboarding-suggestions";
+import {
+  expectChargedWhatWasBilled,
+  type ModelScript,
+  expectEachTurnOnce,
+  readJournal,
+  releaseHeldReply,
+  requireScriptedModel,
+  scriptedRun,
+} from "./scripted-model";
+import {
+  doneSteps,
+  expectDrawnAbove,
+  nextStepOffer,
+  openChat,
+  pointerCards,
+  recordDoneSteps,
+  recordedDoneSteps,
+  scheduledNotice,
+  sendMessage,
+  stuckNotice,
+  taskCard,
+  taskCards,
+  taskQuotes,
+  taskResult,
+} from "./task-card";
+
+// Tasks and the new Home (docs/engineering/tasks-and-home.md), end to end
+// against the scripted model, with tasks on for each journey's own account
+// (the journeys stack's per-account switch, README "Tasks"). Each journey is
+// a chain of numbered steps, so a failure names the journey and the step.
+// The flag-off journeys are in expert-tasks-flag-off-journey.spec.ts.
+
+// Several model turns, the keeper after each and Home's reads: longer than a
+// plain journey, as the other chat journeys are.
+const JOURNEY_TIMEOUT = 180_000;
+// The keeper writes after the turn has left the executor.
+const KEEPER_TIMEOUT = 30_000;
+
+const TASKS_ON = {
+  accountFlags: ["expert-tasks"],
+  flagOverrides: { "expert-tasks": true },
+};
+// Approval cards park only with copilot-auto-mode on; its chats are made in
+// Ask first, where platform tools always ask.
+const APPROVALS_ON = {
+  accountFlags: ["expert-tasks", "copilot-auto-mode"],
+  flagOverrides: { "expert-tasks": true, "copilot-auto-mode": true },
+};
+
+/** A journey's held replies: `hold` before sending the message whose reply
+ *  the scripted model holds, `release` once the journey has done what it held
+ *  it for. */
+interface HeldReplies {
+  hold: (nonce: string) => void;
+  release: (nonce: string) => Promise<void>;
+}
+
+// A yes to a repeat sets up a routine for the expert. A journey that makes
+// one lists its expert in `lettingGo`; letting the expert go in the teardown
+// pauses the routine, so nothing a journey scheduled outlives it, even when
+// the journey times out.
+//
+// A held reply keeps its chat's turn running until it is released (or the
+// scripted model gives up on it after two minutes). The teardown of
+// `heldReplies` releases any the journey held and did not release, so a
+// journey that fails before its release leaves no turn running.
+const test = journeyTest.extend<{
+  lettingGo: string[];
+  heldReplies: HeldReplies;
+}>({
+  heldReplies: async ({}, provide) => {
+    const unreleased = new Set<string>();
+    try {
+      await provide({
+        hold: (nonce) => {
+          unreleased.add(nonce);
+        },
+        release: async (nonce) => {
+          await releaseHeldReply(nonce);
+          unreleased.delete(nonce);
+        },
+      });
+    } finally {
+      for (const nonce of unreleased) {
+        await releaseHeldReply(nonce).catch(() => undefined);
+      }
+    }
+  },
+  lettingGo: async ({ page }, provide) => {
+    const expertIDs: string[] = [];
+    try {
+      await provide(expertIDs);
+    } finally {
+      for (const id of expertIDs) {
+        const response = await page.request.delete(
+          `/api/proxy/api/experts/${id}`,
+        );
+        expect
+          .soft(
+            [204, 404].includes(response.status()),
+            `letting expert ${id} go: ${response.status()}`,
+          )
+          .toBe(true);
+      }
+    }
+  },
+});
+
+test.describe("tasks, flag on", () => {
+  test.beforeAll(requireScriptedModel);
+  test.use(TASKS_ON);
+
+  test("J1. a question that finishes in the reply stays a chat", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const answer = scriptedRun("task-quick-answer");
+    const work = scriptedRun("task-otto-todo");
+    let sessionID = "";
+
+    await test.step("J1.1 tasks are on for the account", async () => {
+      await expectTasksOn(page);
+    });
+
+    await test.step("J1.2 Otto answers the question in the reply", async () => {
+      await startChat(page, `What are two and two? ${answer.marker}`);
+      await expect(
+        page.getByText(quickAnswer.turns[0].text, { exact: true }),
+        "Otto's answer should show",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      sessionID = await currentSessionID(page);
+      await expectChatSettled(page, sessionID);
+    });
+
+    await test.step("J1.3 the chat has no task, on the page or the record", async () => {
+      await expect(
+        taskCards(page),
+        "the chat should show no task card",
+      ).toHaveCount(0);
+      expect(await chatTasks(page, sessionID)).toEqual({
+        tasks: [],
+        pointers: [],
+      });
+      expect(await taskRows(journeyUser.id!), "no task row").toEqual([]);
+      const feed = await homeFeed(page);
+      expect(
+        [...feed.cards.map((card) => card.task), ...feed.finished].filter(
+          (task) => task.session_id === sessionID,
+        ),
+        "Home should hold nothing from the chat",
+      ).toEqual([]);
+    });
+
+    await test.step("J1.4 real work later in the chat starts its first task from that message", async () => {
+      // The sign that the keeper ran past the answer: a task it starts now
+      // must start from this message, not from the question.
+      const ask = `Now put this week's numbers together. ${work.marker}`;
+      await sendMessage(page, ask);
+      const task = await waitForTask(
+        page,
+        sessionID,
+        () => true,
+        "the to-do list should start a task",
+        KEEPER_TIMEOUT,
+      );
+      const { tasks } = await chatTasks(page, sessionID);
+      expect(tasks, "one task in the chat").toHaveLength(1);
+      expect(task.origin).toBe("TODO_LIST");
+      expect(
+        task.start_text,
+        "the task starts from the work, not the question",
+      ).toBe(ask);
+      await expect(taskCards(page), "one task card").toHaveCount(1);
+    });
+
+    await test.step("J1.5 each model turn ran once and was charged as billed", async () => {
+      await expectChatSettled(page, sessionID);
+      expectEachTurnOnce(await readJournal(answer.nonce), quickAnswer);
+      expectEachTurnOnce(await readJournal(work.nonce), ottoTodo);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [answer.nonce, work.nonce],
+        { followUps: [work.nonce] },
+      );
+    });
+  });
+
+  test("J2. a to-do list becomes a task card whose steps tick and which finishes with a result and a next step", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const chat = await startReportTask(page, "J2");
+    const finish = scriptedRun("task-todo-finish");
+    let taskID = "";
+
+    await test.step("J2.3 the card's steps only move forward while the expert works", async () => {
+      taskID = chat.taskID;
+      const card = taskCard(page, taskID);
+      await recordDoneSteps(page);
+      await sendMessage(page, `Go on and finish it. ${finish.marker}`);
+      await expect(card, "the card should say Done").toHaveAttribute(
+        "data-status",
+        "done",
+        { timeout: MODEL_TURN_TIMEOUT },
+      );
+      const seen = await recordedDoneSteps(page);
+      expect(seen, "the done count should only go up").toEqual(
+        [...seen].sort((a, b) => a - b),
+      );
+      expect(seen.at(-1), "every step should end done").toBe(3);
+      expect(await doneSteps(card)).toEqual([3, 3]);
+      await expect(taskCards(page), "still one card").toHaveCount(1);
+    });
+
+    await test.step("J2.4 the card shows the result and the next step", async () => {
+      const card = taskCard(page, taskID);
+      await expect(
+        taskResult(card).getByRole("button", { name: "Open report.md" }),
+        "the result should list report.md",
+      ).toBeVisible();
+      const offer = nextStepOffer(card);
+      const offered = (todoFinish as ModelScript).turns[2].tool_calls![0].input;
+      await expect(
+        offer,
+        "the card should ask about the next step",
+      ).toContainText(offered.ask as string);
+    });
+
+    await test.step("J2.5 the record agrees: done, three of three, the file, the step offered", async () => {
+      await expectChatSettled(page, chat.sessionID);
+      const task = await waitForTask(
+        page,
+        chat.sessionID,
+        (t) => t.status === "DONE",
+        "the task should be done",
+        KEEPER_TIMEOUT,
+      );
+      expect(task.origin).toBe("TODO_LIST");
+      expect([task.steps_done, task.steps_total]).toEqual([3, 3]);
+      expect(task.next_step?.state).toBe("offered");
+      expect(task.result?.files.map((file) => file.name)).toEqual([
+        "report.md",
+      ]);
+      await expect(
+        nextStepOffer(taskCard(page, taskID)).getByRole("button", {
+          name: task.next_step!.button,
+          exact: true,
+        }),
+        "the card's button should be the server's words for the repeat",
+      ).toBeVisible();
+      const detail = await taskDetail(page, taskID);
+      expect(
+        detail.events.filter((event) => event.kind === "finished"),
+        "it finished once",
+      ).toHaveLength(1);
+    });
+
+    await test.step("J2.6 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(chat.nonce), todoStart);
+      expectEachTurnOnce(await readJournal(finish.nonce), todoFinish);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [chat.nonce, finish.nonce],
+        { followUps: [finish.nonce] },
+      );
+    });
+  });
+
+  test("J3. yes to the next step sets up a routine and the task shows Scheduled", async ({
+    page,
+    journeyUser,
+    lettingGo,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const chat = await startReportTask(page, "J3");
+    lettingGo.push(chat.expert.id);
+    const finish = scriptedRun("task-todo-finish");
+    let scheduledID = "";
+
+    await test.step("J3.3 the task finishes and offers a repeat", async () => {
+      await sendMessage(page, `Go on and finish it. ${finish.marker}`);
+      await expectChatSettled(page, chat.sessionID);
+      await waitForTask(
+        page,
+        chat.sessionID,
+        (t) => t.status === "DONE" && t.next_step?.state === "offered",
+        "the task should be done with its next step offered",
+        KEEPER_TIMEOUT,
+      );
+    });
+
+    await test.step("J3.4 clicking yes answers the step and sets up the routine", async () => {
+      const task = (await chatTasks(page, chat.sessionID)).tasks[0];
+      const offer = nextStepOffer(taskCard(page, chat.taskID));
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.request().method() === "POST" &&
+            new URL(r.url()).pathname ===
+              `/api/proxy/api/tasks/${chat.taskID}/next-step`,
+        ),
+        offer
+          .getByRole("button", { name: task.next_step!.button, exact: true })
+          .click(),
+      ]);
+      expect(response.status(), "the answer should land").toBe(200);
+      const body = (await response.json()) as {
+        next_task: { id: string; status: string } | null;
+        routine_id: string | null;
+      };
+      expect(body.routine_id, "a routine should be set up").toBeTruthy();
+      expect(body.next_task?.status).toBe("SCHEDULED");
+      scheduledID = body.next_task!.id;
+      expect(
+        await routineRow(body.routine_id!),
+        "the expert's routine is on, repeats as offered and runs in this chat",
+      ).toEqual({
+        expertId: chat.expert.id,
+        crons: [task.next_step!.cron],
+        on: true,
+        sessionMode: "PINNED",
+        sessionId: chat.sessionID,
+      });
+    });
+
+    await test.step("J3.5 the chat shows the scheduled task with its next run", async () => {
+      await expect(
+        scheduledNotice(taskCard(page, scheduledID)),
+        "the new task's card should say when it runs",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      const { tasks } = await chatTasks(page, chat.sessionID);
+      expect(
+        tasks.map((t) => [t.id === chat.taskID ? "first" : t.id, t.status]),
+      ).toEqual([
+        ["first", "DONE"],
+        [scheduledID, "SCHEDULED"],
+      ]);
+      const first = tasks.find((t) => t.id === chat.taskID)!;
+      expect(first.next_step?.state).toBe("accepted");
+    });
+
+    await test.step("J3.6 Home lists it as scheduled and the team row shows the expert scheduled", async () => {
+      const feed = await homeFeed(page);
+      expect(feed.scheduled.map((t) => t.id)).toContain(scheduledID);
+      const member = feed.team.find((m) => m.expert?.id === chat.expert.id);
+      expect(member?.state, "the expert should read as scheduled").toBe(
+        "scheduled",
+      );
+      expect(member?.next_run_at).toBeTruthy();
+      await openTasksHome(page);
+      await expect
+        .poll(() => teamMemberLine(page, chat.expert.name), {
+          message: "Home's team row should say when the expert runs next",
+        })
+        .toMatch(/^Next ./);
+    });
+
+    await test.step("J3.7 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(chat.nonce), todoStart);
+      expectEachTurnOnce(await readJournal(finish.nonce), todoFinish);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [chat.nonce, finish.nonce],
+        { followUps: [finish.nonce] },
+      );
+    });
+  });
+
+  test("J7. leaving mid-task and coming back: Home shows the result, and its chat opens on the same task", async ({
+    page,
+    journeyUser,
+    heldReplies,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const chat = await startReportTask(page, "J7");
+    const held = scriptedRun("task-todo-held");
+
+    await test.step("J7.3 the expert works on, and its card shows the step in progress", async () => {
+      heldReplies.hold(held.nonce);
+      await sendMessage(page, `Go on and finish it. ${held.marker}`);
+      const card = taskCard(page, chat.taskID);
+      await expect
+        .poll(() => doneSteps(card), {
+          message:
+            "the card should tick the first step while the reply is held",
+          timeout: MODEL_TURN_TIMEOUT,
+        })
+        .toEqual([1, 3]);
+      await expect(
+        page.getByText(/^Nearly there/),
+        "the held reply should have started",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+    });
+
+    await test.step("J7.4 the person leaves for Home while the expert works, and the reply finishes", async () => {
+      await openTasksHome(page);
+      await heldReplies.release(held.nonce);
+      await expectChatSettled(page, chat.sessionID);
+    });
+
+    await test.step("J7.5 Home shows the task's result, and marks it seen once shown", async () => {
+      let resultCard: HomeCard | undefined;
+      await expect
+        .poll(
+          async () => {
+            resultCard = (await homeFeed(page)).cards.find(
+              (card) => card.task.id === chat.taskID,
+            );
+            return resultCard
+              ? [resultCard.kind, resultCard.task.status]
+              : null;
+          },
+          {
+            message: "Home's feed should hold the result",
+            timeout: KEEPER_TIMEOUT,
+          },
+        )
+        .toEqual(["result", "DONE"]);
+      const seen = page.waitForRequest(
+        (request) =>
+          request.method() === "POST" &&
+          new URL(request.url()).pathname ===
+            `/api/proxy/api/tasks/${chat.taskID}/seen`,
+        { timeout: KEEPER_TIMEOUT },
+      );
+      // Handled now, so a reload or a card check that fails first is the
+      // step's one error, not followed by this wait's own later.
+      void seen.catch(() => undefined);
+      await page.reload();
+      await expect(
+        yourTasks(page).getByRole("button", { name: "Open report.md" }),
+        "Home's result card lists the file",
+      ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await seen;
+      await expect
+        .poll(async () => (await taskDetail(page, chat.taskID)).seen, {
+          message: "the result should read as seen",
+        })
+        .toBe(true);
+    });
+
+    await test.step("J7.6 from Home's card, the chat opens on the same task", async () => {
+      await yourTasks(page)
+        .getByRole("button", { name: "Open in chat", exact: true })
+        .click();
+      await page.waitForURL(
+        (url) =>
+          url.pathname === "/copilot" &&
+          url.searchParams.get("sessionId") === chat.sessionID,
+      );
+      expect(new URL(page.url()).hash, "the chat opens at the card").toBe(
+        `#task-${chat.taskID}`,
+      );
+      const card = taskCard(page, chat.taskID);
+      await expect(card).toHaveAttribute("data-status", "done", {
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(card).toBeInViewport();
+      await expect(taskCards(page), "the same one task").toHaveCount(1);
+      const { tasks } = await chatTasks(page, chat.sessionID);
+      expect(
+        tasks.map((t) => t.id),
+        "one task in the chat",
+      ).toEqual([chat.taskID]);
+    });
+
+    await test.step("J7.7 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(chat.nonce), todoStart);
+      expectEachTurnOnce(await readJournal(held.nonce), todoHeld);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [chat.nonce, held.nonce],
+        { followUps: [held.nonce] },
+      );
+    });
+  });
+
+  test("J8. a compaction in the middle of a task carries on from the right step", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const start = scriptedRun("task-compaction-start");
+    const asides = [
+      scriptedRun("small-answer"),
+      scriptedRun("small-answer-again"),
+    ];
+    const asideScripts = [smallAnswer, smallAnswerAgain];
+    const mid = scriptedRun("task-compaction-mid");
+    const next = scriptedRun("task-compaction-next");
+    let expert = {} as Expert;
+    let sessionID = "";
+    let taskID = "";
+
+    await test.step("J8.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+    });
+
+    await test.step("J8.2 the expert plans the update and drafts it: a task one step in", async () => {
+      sessionID = await createChat(page, { expertID: expert.id });
+      await openChat(page, sessionID);
+      await sendMessage(page, `Write the client update. ${start.marker}`);
+      await expect(
+        page.getByText(compactionStart.turns[1].text!, { exact: true }),
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, sessionID);
+      const task = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.steps_done === 1 && t.steps_total === 3,
+        "the to-do list should start a task with the draft done",
+        KEEPER_TIMEOUT,
+      );
+      taskID = task.id;
+    });
+
+    await test.step("J8.3 two short exchanges give the chat enough history to compact", async () => {
+      for (const [index, aside] of asides.entries()) {
+        await sendMessage(
+          page,
+          `${["Thanks.", "Good."][index]} ${aside.marker}`,
+        );
+        await expect(
+          page.getByText(asideScripts[index].turns[0].text, { exact: true }),
+          "the expert should answer",
+        ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+        await expectChatSettled(page, sessionID);
+      }
+    });
+
+    await test.step("J8.4 a reply over the context limit makes the agent compact mid-task, and the turn still finishes", async () => {
+      await sendMessage(page, `Check it now. ${mid.marker}`);
+      await expect(
+        page.getByText(compactionMid.turns[1].text!, { exact: true }),
+        "the expert's reply after the compaction should show",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, sessionID);
+      const journal = await readJournal(mid.nonce);
+      expect(
+        journal
+          .filter((entry) => ["turn", "compaction"].includes(entry.kind))
+          .map((entry) => entry.kind),
+        "one turn, the compaction, then the next turn, in that order",
+      ).toEqual(["turn", "compaction", "turn"]);
+      await expect(
+        page.getByText("Summarized our earlier messages so I can keep going"),
+        "the chat shows the compaction",
+      ).toBeVisible();
+      const task = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.steps_done === 2,
+        "the check's tick should be kept across the compaction",
+        KEEPER_TIMEOUT,
+      );
+      expect(task.id, "still the same task").toBe(taskID);
+      expect(task.steps.map((step) => step.state)).toEqual([
+        "done",
+        "done",
+        "doing",
+      ]);
+      await expect
+        .poll(() => doneSteps(taskCard(page, taskID)), {
+          message:
+            "the card should show two of three done after the compaction",
+          timeout: KEEPER_TIMEOUT,
+        })
+        .toEqual([2, 3]);
+    });
+
+    await test.step("J8.5 told to carry on, the expert picks up at the step in progress and finishes", async () => {
+      await sendMessage(page, `Carry on. ${next.marker}`);
+      await expect(
+        page.getByText(compactionNext.turns[1].text!, { exact: true }),
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, sessionID);
+      const task = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.status === "DONE",
+        "the task should finish",
+        KEEPER_TIMEOUT,
+      );
+      expect(task.id).toBe(taskID);
+      const { tasks } = await chatTasks(page, sessionID);
+      expect(tasks, "one task all along").toHaveLength(1);
+      const detail = await taskDetail(page, taskID);
+      // Oldest first.
+      const doneCounts = detail.events
+        .filter((event) => event.kind === "step_changed")
+        .map((event) => Number(event.data.done));
+      expect(doneCounts, "the steps only moved forward").toEqual([2, 3]);
+      const card = taskCard(page, taskID);
+      await expect(card, "the card should say Done").toHaveAttribute(
+        "data-status",
+        "done",
+        { timeout: KEEPER_TIMEOUT },
+      );
+      expect(await doneSteps(card), "the card shows every step done").toEqual([
+        3, 3,
+      ]);
+    });
+
+    await test.step("J8.6 each model turn ran once, the compaction once, and all were charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(start.nonce), compactionStart);
+      for (const [index, aside] of asides.entries()) {
+        expectEachTurnOnce(await readJournal(aside.nonce), asideScripts[index]);
+      }
+      expectEachTurnOnce(await readJournal(mid.nonce), compactionMid);
+      expectEachTurnOnce(await readJournal(next.nonce), compactionNext);
+      const later = [
+        ...asides.map((aside) => aside.nonce),
+        mid.nonce,
+        next.nonce,
+      ];
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [start.nonce, ...later],
+        { followUps: later },
+      );
+    });
+  });
+
+  test("J9. Otto hands a task to an expert: a pointer in Otto's chat, the task in the expert's chat", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const otto = scriptedRun("task-handoff-otto");
+    const child = scriptedRun("task-handoff-expert");
+    let expert = {} as Expert;
+    let ottoChat = "";
+    let task = {} as Task;
+
+    await test.step("J9.1 tasks are on and an expert is hired", async () => {
+      await expectTasksOn(page);
+      expert = await hireExpert(page);
+    });
+
+    await test.step("J9.2 Otto hands the work to the expert", async () => {
+      await startChat(
+        page,
+        `Give this to ${expert.id}: Draft the weekly update ${child.marker} ${otto.marker}`,
+      );
+      await expect(
+        page.getByText(handoffOtto.turns[1].text!, { exact: true }),
+        "Otto should say the expert has it",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      ottoChat = await currentSessionID(page);
+      await expectChatSettled(page, ottoChat);
+    });
+
+    await test.step("J9.3 the task lives in the expert's chat, handed over from Otto's", async () => {
+      await expect
+        .poll(
+          async () => {
+            const { tasks, pointers } = await chatTasks(page, ottoChat);
+            task = pointers[0];
+            return [tasks.length, pointers.length, task?.status ?? null];
+          },
+          {
+            message: "Otto's chat should point at the expert's finished task",
+            timeout: MODEL_TURN_TIMEOUT,
+          },
+        )
+        .toEqual([0, 1, "DONE"]);
+      expect(task.origin).toBe("HANDOFF");
+      expect(task.from_session_id, "handed over from Otto's chat").toBe(
+        ottoChat,
+      );
+      expect(task.expert?.id, "the expert owns it").toBe(expert.id);
+      expect(task.session_id, "in a chat of its own").not.toBe(ottoChat);
+      const { tasks } = await chatTasks(page, task.session_id);
+      expect(
+        tasks.map((t) => t.id),
+        "the expert's chat holds the task",
+      ).toEqual([task.id]);
+    });
+
+    await test.step("J9.4 Otto's chat shows a pointer card naming the expert", async () => {
+      const pointer = pointerCards(page);
+      await expect(pointer, "one pointer card").toHaveCount(1, {
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(pointer).toContainText(expert.name);
+      await expect(taskCards(page), "no task card in Otto's chat").toHaveCount(
+        0,
+      );
+    });
+
+    await test.step("J9.5 the pointer card's link opens the expert's chat at the task's card", async () => {
+      await pointerCards(page)
+        .getByRole("link", { name: `Open ${expert.name}'s chat`, exact: true })
+        .click();
+      await page.waitForURL(
+        (url) =>
+          url.pathname === "/copilot" &&
+          url.searchParams.get("sessionId") === task.session_id,
+      );
+      expect(new URL(page.url()).hash, "the link points at the card").toBe(
+        `#task-${task.id}`,
+      );
+      const card = taskCard(page, task.id);
+      await expect(card).toHaveAttribute("data-status", "done", {
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(card, "the chat opens at the card").toBeInViewport();
+      await expect(
+        pointerCards(page),
+        "the expert's chat shows the task, not a pointer",
+      ).toHaveCount(0);
+    });
+
+    await test.step("J9.6 Home lists the expert's finished task and shows the expert", async () => {
+      const feed = await homeFeed(page);
+      expect(
+        feed.finished
+          .filter((finished) => finished.id === task.id)
+          .map((finished) => finished.expert?.id),
+        "Home lists the finished task as the expert's",
+      ).toEqual([expert.id]);
+      await openTasksHome(page);
+      await expect(
+        teamMember(page, expert.name),
+        "Home's team row shows the expert",
+      ).toBeVisible();
+    });
+
+    await test.step("J9.7 each model turn ran once and was charged as billed", async () => {
+      await expectChatSettled(page, task.session_id);
+      expectEachTurnOnce(await readJournal(otto.nonce), handoffOtto);
+      expectEachTurnOnce(await readJournal(child.nonce), handoffExpert);
+      // Otto's title request quotes its message, whose first marker is the
+      // expert's, so both chats' titles are journaled under the expert's run.
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [otto.nonce, child.nonce],
+        { followUps: [otto.nonce] },
+      );
+    });
+  });
+
+  test("J11. Otto emails about a finished task once, and the email's link opens its card", async ({
+    page,
+    heldReplies,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    await requireCapturedEmail();
+    let user = {} as JourneyUser;
+
+    await test.step("J11.0 a person with a verified address and tasks on", async () => {
+      user = await provisionNewJourneyUser(page, {
+        emailDomain: CAPTURED_EMAIL_DOMAIN,
+        accountFlags: TASKS_ON.accountFlags,
+      });
+      await verifyAddress(page, user.email);
+    });
+    const chat = await startReportTask(page, "J11");
+    const held = scriptedRun("task-todo-held");
+
+    await test.step("J11.3 the expert finishes while the person is elsewhere in the app", async () => {
+      heldReplies.hold(held.nonce);
+      await sendMessage(page, `Go on and finish it. ${held.marker}`);
+      await expect(page.getByText(/^Nearly there/)).toBeVisible({
+        timeout: MODEL_TURN_TIMEOUT,
+      });
+      // Away from the chat and Home, so nothing marks the result seen.
+      await page.goto("/library");
+      await heldReplies.release(held.nonce);
+      await expectChatSettled(page, chat.sessionID);
+      await waitForTask(
+        page,
+        chat.sessionID,
+        (t) => t.status === "DONE" && !t.seen,
+        "the task should finish, its result unseen",
+        KEEPER_TIMEOUT,
+      );
+    });
+
+    let email = {} as CapturedEmail;
+    await test.step("J11.4 Otto's email for the finished task arrives", async () => {
+      [email] = await waitForEmails(user.email, 1, {
+        matching: (sent) => sent.tag === "task_update",
+        timeout: QUEUED_EMAIL_TIMEOUT_MS,
+      });
+      const { title } = await taskDetail(page, chat.taskID);
+      expect(email.subject).toBe(`Your result is ready: ${title}`);
+      expect(email.to).toEqual([user.email]);
+    });
+
+    await test.step("J11.5 the email's link opens the chat at the task's card", async () => {
+      const link = emailLink(email, /\/copilot\?sessionId=/);
+      const url = new URL(link);
+      expect(url.searchParams.get("sessionId")).toBe(chat.sessionID);
+      expect(url.hash, "the link points at the card").toBe(
+        `#task-${chat.taskID}`,
+      );
+      await page.goto(link);
+      const card = taskCard(page, chat.taskID);
+      await expect(card).toHaveAttribute("data-status", "done", {
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(card).toBeInViewport();
+    });
+
+    await test.step("J11.6 one email for the finished task, never two", async () => {
+      await expect
+        .poll(async () => (await taskDetail(page, chat.taskID)).seen, {
+          message: "the chat should mark the result seen",
+        })
+        .toBe(true);
+      const detail = await taskDetail(page, chat.taskID);
+      expect(
+        detail.events.filter((event) => event.kind === "email_sent"),
+        "the task's state was told once",
+      ).toHaveLength(1);
+      expect(
+        (await capturedEmails(user.email)).filter(
+          (sent) => sent.tag === "task_update",
+        ),
+        "one task email",
+      ).toHaveLength(1);
+    });
+
+    await test.step("J11.7 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(chat.nonce), todoStart);
+      expectEachTurnOnce(await readJournal(held.nonce), todoHeld);
+      await expectChargedWhatWasBilled(user.id!, [chat.nonce, held.nonce], {
+        followUps: [held.nonce],
+      });
+    });
+  });
+
+  test("J10. an unrelated question in the chat while a task is open does not change the task", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const chat = await startReportTask(page, "J10");
+    const question = scriptedRun("task-unrelated-question");
+
+    await test.step("J10.3 the person asks something else and gets an answer", async () => {
+      const versionBefore = await waitForKeeper(
+        chat.taskID,
+        "the keeper should have kept the task after its first turn",
+      );
+      const before = await taskDetail(page, chat.taskID);
+      await sendMessage(
+        page,
+        `By the way, what is the capital of France? ${question.marker}`,
+      );
+      await expect(
+        page.getByText(unrelatedQuestion.turns[0].text, { exact: true }),
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, chat.sessionID);
+      await waitForKeeper(
+        chat.taskID,
+        "the keeper should read the chat past the answer",
+      );
+      const after = await taskDetail(page, chat.taskID);
+      expect(
+        await taskVersion(chat.taskID),
+        "the keeper should make one write, of how far it read",
+      ).toBe(versionBefore + 1);
+      expect(
+        pick(after),
+        "the task should read the same: title, status, steps, standing",
+      ).toEqual(pick(before));
+      expect(
+        after.events.filter(
+          (event) =>
+            !before.events.some((old) => old.id === event.id) &&
+            ["status_changed", "step_changed"].includes(event.kind),
+        ),
+        "no status or step change after the question",
+      ).toEqual([]);
+      const { tasks } = await chatTasks(page, chat.sessionID);
+      expect(
+        tasks.map((t) => t.id),
+        "no new task",
+      ).toEqual([chat.taskID]);
+      await expect(taskCards(page)).toHaveCount(1);
+    });
+
+    await test.step("J10.4 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(chat.nonce), todoStart);
+      expectEachTurnOnce(await readJournal(question.nonce), unrelatedQuestion);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [chat.nonce, question.nonce],
+        { followUps: [question.nonce] },
+      );
+    });
+  });
+});
+
+test.describe("onboarding with tasks on", () => {
+  test.beforeAll(requireScriptedModel);
+  test.use({ flagOverrides: TASKS_ON.flagOverrides });
+
+  test("J13. with tasks on, the suggested first task picked on Home becomes a real task", async ({
+    page,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const run = scriptedRun("task-starter-on");
+    const title = "Plan my week";
+    const ask = `Plan my week. ${run.marker}`;
+    let user = {} as JourneyUser;
+    let sessionID = "";
+    let task = {} as Task;
+
+    await test.step("J13.1 a new user with tasks on walks the onboarding wizard to Home", async () => {
+      user = await signUpForOnboarding(page, {
+        accountFlags: TASKS_ON.accountFlags,
+      });
+      await expectTasksOn(page);
+      await walkOnboardingWizard(page);
+    });
+
+    await test.step("J13.2 Home greets them with their suggested first task", async () => {
+      await seedSuggestedTask(user.id!, { title, prompt: ask });
+      await page.reload();
+      await skipHomeTour(page);
+      await expect(startSuggestion(page, title)).toBeVisible({
+        timeout: 30_000,
+      });
+    });
+
+    await test.step("J13.3 picking it sends it, marks it sent with its chat, and Otto starts on it", async () => {
+      const [update] = await Promise.all([
+        page.waitForRequest(
+          (request) =>
+            request.method() === "POST" &&
+            new URL(request.url()).pathname ===
+              "/api/proxy/api/onboarding/brain-dump/suggested-tasks" &&
+            (request.postDataJSON() as { state?: string }).state === "sent",
+          { timeout: MODEL_TURN_TIMEOUT },
+        ),
+        startSuggestion(page, title).click(),
+      ]);
+      await expect(
+        page.getByText(starterOn.turns[1].text!, { exact: true }),
+        "Otto should start on the task",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      sessionID = await currentSessionID(page);
+      expect(
+        (update.postDataJSON() as { session_id?: string }).session_id,
+        "the suggestion is marked sent with its chat",
+      ).toBe(sessionID);
+      await expectChatSettled(page, sessionID);
+    });
+
+    await test.step("J13.4 the chat has one starter task, titled as picked, which Otto's to-do list fills in", async () => {
+      task = await waitForTask(
+        page,
+        sessionID,
+        (t) => t.steps_total === 3,
+        "the starter task should take Otto's to-do list",
+        KEEPER_TIMEOUT,
+      );
+      expect(task.origin).toBe("STARTER");
+      expect(task.title).toBe(title);
+      expect(task.expert, "Otto's task").toBeNull();
+      const { tasks } = await chatTasks(page, sessionID);
+      expect(
+        tasks.map((t) => t.id),
+        "one task",
+      ).toEqual([task.id]);
+      const card = taskCard(page, task.id);
+      await expect(card).toBeVisible({ timeout: KEEPER_TIMEOUT });
+      await expectDrawnAbove(
+        page.getByText(ask, { exact: true }).first(),
+        card,
+        "the card should follow the start message",
+      );
+    });
+
+    await test.step("J13.5 Home now shows Your tasks, with Otto working on it", async () => {
+      await openTasksHome(page);
+      const feed = await homeFeed(page);
+      const otto = feed.team.find((member) => member.expert === null);
+      expect(otto?.state, "Otto reads as working").toBe("working");
+      await expect(teamMember(page, "Otto")).toBeVisible();
+    });
+
+    await test.step("J13.6 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(run.nonce), starterOn);
+      await expectChargedWhatWasBilled(user.id!, [run.nonce]);
+    });
+  });
+});
+
+test.describe("tasks with approvals, flag on", () => {
+  test.beforeAll(requireScriptedModel);
+  test.use(APPROVALS_ON);
+
+  test("J4. an approval asked in the chat, answered on Home, gets a reply in the chat that quotes where the task started", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const folder = `Journey ${Date.now()}`;
+    const run = scriptedRun("task-approval-one");
+    const ask = `Make a folder named "${folder}" for this. ${run.marker}`;
+    const chat = await startApprovalTask(page, "J4", ask, approvalOne, 1);
+    const aside = scriptedRun("task-approval-aside");
+
+    await test.step("J4.3 the person writes in the chat meanwhile, and the task still waits", async () => {
+      await sendMessage(page, `Where do I say yes? ${aside.marker}`);
+      await expect(
+        page.getByText(approvalAside.turns[0].text!, { exact: true }),
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, chat.sessionID);
+      await waitForKeeper(chat.taskID, "the keeper should read past the aside");
+      const { tasks } = await chatTasks(page, chat.sessionID);
+      expect(tasks.map((t) => [t.id, t.status])).toEqual([
+        [chat.taskID, "NEEDS_YOU"],
+      ]);
+    });
+
+    await test.step("J4.4 Home shows the approval on the task's card, and the person approves it there", async () => {
+      const region = await openTasksHome(page);
+      await expect(region, "Home should name the task").toContainText(
+        chat.title,
+      );
+      const button = approveButton(region);
+      await expect(button, "the card should offer to approve it").toBeVisible();
+      const [request] = await Promise.all([
+        page.waitForRequest(isReviewAction),
+        button.click(),
+      ]);
+      const body = reviewActionBody(request);
+      expect(body.surface, "answered from Home").toBe("home");
+      expect(body.reviews.map((review) => review.approved)).toEqual([true]);
+    });
+
+    await test.step("J4.5 the expert is woken, the folder is made and the task is done", async () => {
+      const task = await waitForTask(
+        page,
+        chat.sessionID,
+        (t) => t.status === "DONE",
+        "the task should finish once the approved folder is made",
+        MODEL_TURN_TIMEOUT,
+      );
+      expect(task.result?.sent, "one action sent").toBe(1);
+      expect(await folderNames(page), "the folder should exist").toContain(
+        folder,
+      );
+    });
+
+    await test.step("J4.6 in the chat, the update quotes the message the task started from", async () => {
+      await openChat(page, chat.sessionID);
+      const update = page.getByText(approvalAside.turns[1].text!, {
+        exact: true,
+      });
+      await expect(update, "the expert's update should show").toBeVisible({
+        timeout: MODEL_TURN_TIMEOUT,
+      });
+      const quote = taskQuotes(page);
+      await expect(quote, "one quote, above the update").toHaveCount(1);
+      await expect(quote).toHaveAccessibleName(
+        `Jump to where this task started: ${ask}`,
+      );
+      await expectDrawnAbove(
+        quote,
+        update,
+        "the quote should sit above the update",
+      );
+      await expect(taskCard(page, chat.taskID)).toHaveAttribute(
+        "data-status",
+        "done",
+      );
+    });
+
+    await test.step("J4.7 each model turn ran once and was charged as billed", async () => {
+      await expectChatSettled(page, chat.sessionID);
+      expectEachTurnOnce(await readJournal(run.nonce), approvalOne);
+      expectEachTurnOnce(await readJournal(aside.nonce), approvalAside);
+      await expectChargedWhatWasBilled(
+        journeyUser.id!,
+        [run.nonce, aside.nonce],
+        { followUps: [aside.nonce] },
+      );
+    });
+  });
+  test("J5. ten approvals in one task make one card; two left out read as 8 sent, 2 not sent, and the expert names them", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const run = scriptedRun("task-approvals-ten");
+    const clients = Array.from({ length: 10 }, (_, i) => `Client ${i + 1}`);
+    const leftOut = ["Client 3", "Client 7"];
+    const chat = await startApprovalTask(
+      page,
+      "J5",
+      `Make a folder for each of my ten clients. ${run.marker}`,
+      approvalsTen,
+      10,
+    );
+
+    await test.step("J5.3 Home shows the ten as one card, and the person sends eight", async () => {
+      const region = await openTasksHome(page);
+      const feed = await homeFeed(page);
+      const cards = feed.cards.filter((card) => card.task.id === chat.taskID);
+      expect(cards, "one card for the task").toHaveLength(1);
+      expect(cards[0].approvals, "holding all ten").toHaveLength(10);
+      await expect(includeToggles(region), "a tick for each").toHaveCount(10);
+      for (const name of leftOut) {
+        await includeToggle(region, name).click();
+        await expect(includeToggle(region, name)).not.toBeChecked();
+      }
+      const button = approveButton(region);
+      await expect(button, "the button counts what is ticked").toHaveText(
+        / 8 of 10$/,
+      );
+      const [response] = await Promise.all([
+        page.waitForResponse((r) => isReviewAction(r.request())),
+        button.click(),
+      ]);
+      expect(response.status(), "the answers should land").toBe(200);
+      const body = reviewActionBody(response.request());
+      expect(body.surface).toBe("home");
+      expect(
+        body.reviews.map((review) => review.approved).sort(),
+        "one request: eight approved and two declined",
+      ).toEqual([...Array(2).fill(false), ...Array(8).fill(true)]);
+      // Off Home until J5.5: Home refetches its feed every minute, and a
+      // result card it shows reads as seen, which takes it off Home.
+      await page.goto("/library");
+    });
+
+    await test.step("J5.4 eight folders are made, the two left out are not, and the task is done", async () => {
+      const task = await waitForTask(
+        page,
+        chat.sessionID,
+        (t) => t.status === "DONE",
+        "the task should finish once the answers are in",
+        MODEL_TURN_TIMEOUT,
+      );
+      expect([task.result?.sent, task.result?.not_sent]).toEqual([8, 2]);
+      const names = await folderNames(page);
+      expect(
+        clients.filter((client) => names.includes(client)),
+        "the eight ticked folders exist",
+      ).toEqual(clients.filter((client) => !leftOut.includes(client)));
+      const links = await approvalLinks(chat.taskID);
+      expect(
+        links
+          .filter((link) => link.state === "rejected")
+          .map((link) =>
+            leftOut.find((name) => link.headline.endsWith(`“${name}”`)),
+          )
+          .sort(),
+        "the two declined are the two left out",
+      ).toEqual(leftOut);
+      expect(
+        links.filter((link) => link.state === "approved"),
+        "the other eight approved",
+      ).toHaveLength(8);
+      // What the expert was told: a declined result for each of the two
+      // left out, and only for them. The scripted model checks the wake turn
+      // carried the decline (task-approvals-ten.json).
+      const leftOutCalls = links
+        .filter((link) =>
+          leftOut.some((name) => link.headline.endsWith(`“${name}”`)),
+        )
+        .map((link) => link.tool_call_id)
+        .sort();
+      expect(
+        new Set(leftOutCalls.filter(Boolean)).size,
+        "the two left out are two calls, each with its id",
+      ).toBe(2);
+      const told = await heldResults(chat.sessionID);
+      expect(
+        told
+          .filter((row) => row.outcome === "rejected")
+          .map((row) => row.tool_call_id)
+          .sort(),
+        "the expert is told the two left out were declined, and nothing else",
+      ).toEqual(leftOutCalls);
+      expect(
+        told.filter((row) => row.outcome === "approved"),
+        "and told the eight ran",
+      ).toHaveLength(8);
+    });
+
+    await test.step("J5.5 Home's result card says 8 sent, 2 not sent", async () => {
+      // Before the chat shows the result, which marks it seen.
+      await openTasksHome(page);
+      await expect(
+        yourTasks(page),
+        "Home's result card counts the answers",
+      ).toContainText("8 sent, 2 not sent");
+    });
+
+    await test.step("J5.6 the chat's card says 8 sent, 2 not sent, and the expert names the two", async () => {
+      await openChat(page, chat.sessionID);
+      const card = taskCard(page, chat.taskID);
+      await expect(card).toHaveAttribute("data-status", "done", {
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(card, "the card counts the answers").toContainText(
+        "8 sent, 2 not sent",
+      );
+      await expect(
+        page.getByText(approvalsTen.turns[2].text!, { exact: true }),
+        "the expert's reply names the two left out",
+      ).toBeVisible();
+    });
+
+    await test.step("J5.7 each model turn ran once and was charged as billed", async () => {
+      await expectChatSettled(page, chat.sessionID);
+      expectEachTurnOnce(await readJournal(run.nonce), approvalsTen);
+      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
+    });
+  });
+  test("J6. an approved action that fails leaves the task Stuck with a way to try again, never Done", async ({
+    page,
+    journeyUser,
+  }) => {
+    test.setTimeout(JOURNEY_TIMEOUT);
+    const run = scriptedRun("task-approval-fails");
+    let folderID = "";
+    await test.step("J6.0 the person has a folder", async () => {
+      folderID = await createFolder(page, `Old journey ${Date.now()}`);
+    });
+    const chat = await startApprovalTask(
+      page,
+      "J6",
+      `Delete the folder ${folderID} please. ${run.marker}`,
+      approvalFails,
+      1,
+    );
+
+    await test.step("J6.3 the folder goes before the person approves, and they approve in the chat", async () => {
+      const gone = await page.request.delete(
+        `/api/proxy/api/library/folders/${folderID}`,
+      );
+      expect(gone.status(), "the folder should be deleted first").toBe(204);
+      const card = taskCard(page, chat.taskID);
+      const approve = card.getByRole("button", {
+        name: /^Delete it$|^Approve$/,
+      });
+      await expect(approve, "the card should ask for the OK").toBeVisible();
+      const [request] = await Promise.all([
+        page.waitForRequest(isReviewAction),
+        approve.click(),
+      ]);
+      expect(reviewActionBody(request).surface, "answered in the chat").toBe(
+        "chat",
+      );
+    });
+
+    await test.step("J6.4 the approved call fails: the task is Stuck, its step failed, never finished", async () => {
+      const task = await waitForTask(
+        page,
+        chat.sessionID,
+        (t) => t.status === "STUCK",
+        "the task should be stuck once the approved call fails",
+        MODEL_TURN_TIMEOUT,
+      );
+      expect(task.result?.failed, "one action failed").toBe(1);
+      expect(
+        task.steps.map((step) => step.state),
+        "the step in progress is marked failed",
+      ).toEqual(["failed", "todo"]);
+      const links = await approvalLinks(chat.taskID);
+      expect(links.map((link) => link.state)).toEqual(["failed"]);
+      const detail = await taskDetail(page, chat.taskID);
+      expect(
+        detail.events.map((event) => event.kind),
+        "the task never finished",
+      ).not.toContain("finished");
+    });
+
+    await test.step("J6.5 the chat's card says Stuck and offers to try again", async () => {
+      await expectChatSettled(page, chat.sessionID);
+      const card = taskCard(page, chat.taskID);
+      await expect(card).toHaveAttribute("data-status", "stuck", {
+        timeout: KEEPER_TIMEOUT,
+      });
+      await expect(
+        stuckNotice(card).getByRole("button", {
+          name: `Ask ${chat.expert.name} to try again`,
+        }),
+        "the stuck card offers a retry",
+      ).toBeEnabled();
+    });
+
+    await test.step("J6.6 trying again starts the expert's turn, and the task is still not Done", async () => {
+      const card = taskCard(page, chat.taskID);
+      await stuckNotice(card)
+        .getByRole("button", { name: `Ask ${chat.expert.name} to try again` })
+        .click();
+      await expect(
+        page.getByText(approvalFails.turns[3].text!, { exact: true }),
+        "the expert should answer the retry",
+      ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+      await expectChatSettled(page, chat.sessionID);
+      await waitForKeeper(chat.taskID, "the keeper should read past the retry");
+      const detail = await taskDetail(page, chat.taskID);
+      expect(detail.status, "a failed action never reads as Done").not.toBe(
+        "DONE",
+      );
+      expect(detail.events.map((event) => event.kind)).not.toContain(
+        "finished",
+      );
+    });
+
+    await test.step("J6.7 each model turn ran once and was charged as billed", async () => {
+      expectEachTurnOnce(await readJournal(run.nonce), approvalFails);
+      await expectChargedWhatWasBilled(journeyUser.id!, [run.nonce]);
+    });
+  });
+});
+
+// ── Steps several journeys share ──────────────────────────────────────
+
+async function expectTasksOn(page: Page) {
+  const flags = await servedFlags(page);
+  expect(flags["expert-tasks"], "the backend should serve tasks on").toBe(true);
+  const home = await page.request.get("/api/proxy/api/tasks/home");
+  expect(home.status(), "the tasks API should answer").toBe(200);
+}
+
+/** Hires the first roster expert by name, through the API, set up. */
+async function hireExpert(page: Page): Promise<Expert> {
+  const templates = (await listTemplates(page)).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  expect(templates.length, "the roster should be published").toBeGreaterThan(0);
+  const expert = await hireThroughAPI(page, templates[0].id);
+  return waitForSetup(page, expert.id);
+}
+
+/**
+ * Steps 1 and 2 of the report journeys: tasks on, an expert hired, and in a
+ * new chat with them the expert writes a three-step to-do list, which starts
+ * a task the chat shows.
+ */
+async function startReportTask(page: Page, journey: string) {
+  const run = scriptedRun("task-todo-start");
+  let expert = {} as Expert;
+  let sessionID = "";
+  let taskID = "";
+  await test.step(`${journey}.1 tasks are on and an expert is hired`, async () => {
+    await expectTasksOn(page);
+    expert = await hireExpert(page);
+  });
+  await test.step(`${journey}.2 asked for the report, the expert writes a to-do list and the chat shows its task`, async () => {
+    sessionID = await createChat(page, { expertID: expert.id });
+    await openChat(page, sessionID);
+    const ask = `Write the weekly report. ${run.marker}`;
+    await sendMessage(page, ask);
+    await expect(
+      page.getByText(todoStart.turns[1].text!, { exact: true }),
+      "the expert should say it started",
+    ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+    await expectChatSettled(page, sessionID);
+    const task = await waitForTask(
+      page,
+      sessionID,
+      (t) => t.status === "WORKING" && t.steps_total === 3,
+      "the to-do list should start a working task with three steps",
+      KEEPER_TIMEOUT,
+    );
+    expect(task.origin).toBe("TODO_LIST");
+    expect(task.expert?.id, "the task is the expert's").toBe(expert.id);
+    expect(task.start_text).toBe(ask);
+    taskID = task.id;
+    await expect(
+      taskCard(page, taskID),
+      "the chat should show the task's card",
+    ).toBeVisible({ timeout: KEEPER_TIMEOUT });
+    await expect(taskCards(page), "one task card").toHaveCount(1);
+  });
+  return { expert, sessionID, taskID, nonce: run.nonce };
+}
+
+/**
+ * Steps 1 and 2 of the approval journeys: tasks and auto mode on, an expert
+ * hired, and in a new chat with them in Ask first, the expert's turn parks
+ * `cards` approval cards and the task waits on the person.
+ */
+async function startApprovalTask(
+  page: Page,
+  journey: string,
+  message: string,
+  script: ModelScript,
+  cards: number,
+) {
+  let expert = {} as Expert;
+  let sessionID = "";
+  let taskID = "";
+  let title = "";
+  await test.step(`${journey}.1 tasks and approvals are on and an expert is hired`, async () => {
+    await expectTasksOn(page);
+    const flags = await servedFlags(page);
+    expect(flags["copilot-auto-mode"], "approvals should be on").toBe(true);
+    expert = await hireExpert(page);
+  });
+  await test.step(`${journey}.2 the expert asks for an OK in the chat and the task waits on the person`, async () => {
+    sessionID = await createChat(page, {
+      expertID: expert.id,
+      autopilotMode: "ask_first",
+    });
+    await openChat(page, sessionID);
+    await sendMessage(page, message);
+    await expect(
+      page.getByText(script.turns[1].text!, { exact: true }),
+      "the expert should ask for the OK",
+    ).toBeVisible({ timeout: MODEL_TURN_TIMEOUT });
+    await expectChatSettled(page, sessionID);
+    const task = await waitForTask(
+      page,
+      sessionID,
+      (t) => t.status === "NEEDS_YOU" && t.approvals.length === cards,
+      `the task should wait on ${cards} approval(s)`,
+      KEEPER_TIMEOUT,
+    );
+    expect(task.expert?.id).toBe(expert.id);
+    taskID = task.id;
+    title = task.title;
+    const reviews = await chatReviews(sessionID);
+    expect(
+      reviews.map((review) => review.status),
+      "the cards wait for the person",
+    ).toEqual(Array(cards).fill("WAITING"));
+  });
+  return { expert, sessionID, taskID, title };
+}
+
+async function createFolder(page: Page, name: string) {
+  const response = await page.request.post("/api/proxy/api/library/folders", {
+    data: { name },
+  });
+  expect(
+    response.status(),
+    `creating folder ${name}: ${await response.text()}`,
+  ).toBe(201);
+  return ((await response.json()) as { id: string }).id;
+}
+
+async function folderNames(page: Page) {
+  const response = await page.request.get("/api/proxy/api/library/folders");
+  expect(response.ok(), `GET folders: ${response.status()}`).toBe(true);
+  const body = (await response.json()) as { folders: { name: string }[] };
+  return body.folders.map((folder) => folder.name);
+}
+
+function pick(task: {
+  title: string;
+  status: string;
+  steps: unknown;
+  standing: string | null;
+}) {
+  return {
+    title: task.title,
+    status: task.status,
+    steps: task.steps,
+    standing: task.standing,
+  };
+}

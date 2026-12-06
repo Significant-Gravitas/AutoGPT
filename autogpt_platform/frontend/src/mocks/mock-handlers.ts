@@ -46,6 +46,7 @@ import { getSchedulesMock } from "@/app/api/__generated__/endpoints/schedules/sc
 import { getSearchMock } from "@/app/api/__generated__/endpoints/search/search.msw";
 import { getSkillsMock } from "@/app/api/__generated__/endpoints/skills/skills.msw";
 import { getStoreMock } from "@/app/api/__generated__/endpoints/store/store.msw";
+import { getGetHomeFeedMockHandler200 } from "@/app/api/__generated__/endpoints/tasks/tasks.msw";
 import { getWorkspaceMock } from "@/app/api/__generated__/endpoints/workspace/workspace.msw";
 import { http, HttpResponse } from "msw";
 
@@ -127,5 +128,12 @@ export const mockHandlers = [
   ...getSearchMock(),
   ...getSkillsMock(),
   ...getStoreMock(),
+  // A clear Home unless a test serves a feed; random cards would ask for
+  // answers in every test that turns tasks on.
+  getGetHomeFeedMockHandler200({
+    cards: [],
+    team: [],
+    summary: { needs_you: 0, new_results: 0, working: 0 },
+  }),
   ...getWorkspaceMock(),
 ];

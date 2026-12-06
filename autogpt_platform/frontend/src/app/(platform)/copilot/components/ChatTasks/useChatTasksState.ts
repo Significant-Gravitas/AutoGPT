@@ -1,0 +1,80 @@
+import { useRef, type MutableRefObject } from "react";
+import type { TurnStatsMap } from "../../helpers/convertChatSessionToUiMessages";
+import type { JumpToMessage } from "../ChatMessagesContainer/components/VirtualTranscript/useVirtualTranscript";
+import { approvalsOnCards, asksAboveEnd } from "./asks";
+import { placeTasks } from "./placement";
+import { quoteUpdates } from "./quotes";
+import type { ChatRow } from "./rowFacts";
+import { useChatTasksQuery } from "./useChatTasksQuery";
+import { useLiveTodos } from "./useLiveTodos";
+import { useTaskHash } from "./useTaskHash";
+import { useTaskJump } from "./useTaskJump";
+import { useTaskTeam } from "./useTaskTeam";
+
+export interface ChatTasksArgs {
+  /** Tasks are on and the chat is the person's own. */
+  enabled: boolean;
+  sessionId: string;
+  /** Every row the chat renders, in order. */
+  rows: ChatRow[];
+  /** The chat's last message, whole, before a mid-turn split. */
+  lastMessage: ChatRow | undefined;
+  turnStats?: TurnStatsMap;
+  /** The chat runs a turn now, here or on the server. */
+  chatRunning: boolean;
+  /** The chat has scrolled to its end after loading. */
+  settled: boolean;
+  jumpRef: MutableRefObject<JumpToMessage | null>;
+  hasMore: boolean;
+  isLoadingMore: boolean;
+  onLoadMore?: () => void;
+  compact: boolean;
+}
+
+/** The chat's tasks for its cards and quotes; null while tasks are off,
+ *  which asks for nothing. */
+export function useChatTasksState(args: ChatTasksArgs) {
+  const { enabled, sessionId, rows, turnStats, chatRunning } = args;
+  const query = useChatTasksQuery({ sessionId, enabled, chatRunning });
+  const { roster, team } = useTaskTeam(enabled);
+  const releaseScroll = useRef<(() => void) | null>(null);
+  const { tasks, pointers } = query;
+
+  const placement = placeTasks({ ...args, tasks, pointers });
+  const quotes = quoteUpdates({ rows, sessionId, tasks, turnStats });
+  const jump = useTaskJump({ ...args, placement, releaseScroll });
+  const awaitedTaskId = useTaskHash({
+    enabled,
+    sessionId,
+    isLoaded: query.isLoaded && rows.length > 0 && args.settled,
+    views: [...tasks, ...pointers],
+    jump,
+  });
+  const live = useLiveTodos({
+    tasks,
+    chatRunning,
+    lastMessage: args.lastMessage,
+  });
+
+  if (!enabled) return null;
+  return {
+    sessionId,
+    compact: args.compact,
+    chatRunning,
+    live,
+    roster,
+    team,
+    placement,
+    quotes,
+    onCards: approvalsOnCards(tasks, placement, chatRunning),
+    asksAbove: asksAboveEnd(tasks, chatRunning, { rows, placement, quotes }),
+    tasks,
+    isLoaded: query.isLoaded,
+    isError: query.isError,
+    error: query.error,
+    refetch: query.refetch,
+    awaitedTaskId,
+    releaseScroll,
+    jump,
+  };
+}

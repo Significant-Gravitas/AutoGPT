@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { getGetHomeDashboardQueryKey } from "@/app/api/__generated__/endpoints/home/home";
 import type { HomeAttentionItem } from "@/app/api/__generated__/models/homeAttentionItem";
@@ -24,6 +24,8 @@ export interface AttentionListRow {
 
 interface Args {
   items: HomeAttentionItem[];
+  /** The query that serves `items`; Home's dashboard by default. */
+  refreshKey?: QueryKey;
 }
 
 const REFRESH_AFTER_MS = 400;
@@ -35,7 +37,10 @@ interface DecideOptions {
 }
 
 // Held calls decided here stay as receipts in place, so the list never shifts under the pointer.
-export function useHeldReview({ items }: Args) {
+export function useHeldReview({
+  items,
+  refreshKey = getGetHomeDashboardQueryKey(),
+}: Args) {
   const queryClient = useQueryClient();
   const { processReviews } = useProcessReviews();
   const [statuses, setStatuses] = useState<Record<string, CardStatus>>({});
@@ -174,9 +179,7 @@ export function useHeldReview({ items }: Args) {
 
   function refresh() {
     refreshTimer.current = null;
-    void queryClient.invalidateQueries({
-      queryKey: getGetHomeDashboardQueryKey(),
-    });
+    void queryClient.invalidateQueries({ queryKey: refreshKey });
   }
 
   async function send(
