@@ -141,7 +141,8 @@ def main() -> int:
         [
             "poetry",
             "run",
-            "pytest",
+            "python",
+            str(Path(__file__).with_name("backend_pytest.py")),
             "-p",
             "backend_shard_plugin",
             *selected,

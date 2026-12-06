@@ -25,6 +25,8 @@ on:
       - ".github/scripts/validate_backend_skips.py"
       - ".github/scripts/test_validate_backend_skips.py"
       - ".github/scripts/backend_test_shard.py"
+      - ".github/scripts/backend_pytest.py"
+      - ".github/scripts/test_backend_pytest.py"
       - ".github/scripts/test_backend_test_shard.py"
       - ".github/scripts/backend_shard_*.py"
       - ".github/scripts/test_backend_shard_weights.py"
@@ -156,6 +158,14 @@ jobs:
             ../../.github/scripts/test_prisma_client_cache.py
           poetry run python -m unittest discover \
             -s ../../.github/scripts -p 'test_prisma_client_cache.py'
+
+      - name: Test pytest preload coverage boundary
+        run: |
+          poetry run ruff check --select E4,E7,E9,F,I \
+            ../../.github/scripts/backend_pytest.py \
+            ../../.github/scripts/test_backend_pytest.py
+          poetry run python -m unittest discover \
+            -s ../../.github/scripts -p 'test_backend_pytest.py'
 
       - name: Test backend Poetry selection against pinned Git revisions
         run: >-

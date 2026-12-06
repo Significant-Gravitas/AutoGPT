@@ -223,7 +223,18 @@ class BackendShardTests(unittest.TestCase):
                     [
                         "poetry",
                         "run",
-                        "pytest",
+                        *(
+                            ["pytest"]
+                            if shard == STATIC
+                            else [
+                                "python",
+                                str(
+                                    Path(backend_test_shard.__file__).with_name(
+                                        "backend_pytest.py"
+                                    )
+                                ),
+                            ]
+                        ),
                         *([] if shard == STATIC else ["-p", "backend_shard_plugin"]),
                         *shard_args(shard),
                         "-q",
