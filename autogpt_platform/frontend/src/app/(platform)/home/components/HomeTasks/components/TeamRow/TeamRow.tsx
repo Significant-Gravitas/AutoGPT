@@ -27,8 +27,14 @@ export function TeamRow({ team, onOpenMember }: Props) {
   const { ref: listRef, hasMore } = useTeamScroll(team.length);
   return (
     <section aria-labelledby={headingId} className="mt-7">
-      <div className="flex items-baseline gap-2.5 px-0.5">
-        <Text id={headingId} as="h2" variant="h5" tone="primary">
+      <div className="flex flex-wrap items-baseline gap-x-2.5 px-0.5">
+        <Text
+          id={headingId}
+          as="h2"
+          variant="h5"
+          tone="primary"
+          className="shrink-0 whitespace-nowrap"
+        >
           Your team
         </Text>
         <Text as="span" variant="body-sm" tone="secondary">
