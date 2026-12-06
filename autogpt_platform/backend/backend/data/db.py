@@ -4,13 +4,19 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import TypeVar, overload
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, urlparse
 from uuid import uuid4
 
 from dotenv import load_dotenv
 from prisma import Prisma
 from pydantic import BaseModel, Field, field_validator
 
+from backend.data.db_config import (
+    SESSION_POOLER_PORT,
+    TRANSACTION_POOLER_PORT,
+)
+from backend.data.db_config import add_param as add_param
+from backend.data.db_config import build_database_url
 from backend.util.retry import conn_retry
 
 load_dotenv()
@@ -18,32 +24,17 @@ load_dotenv()
 PRISMA_SCHEMA = os.getenv("PRISMA_SCHEMA", "schema.prisma")
 os.environ["PRISMA_SCHEMA_PATH"] = PRISMA_SCHEMA
 
-
-def add_param(url: str, key: str, value: str) -> str:
-    p = urlparse(url)
-    qs = dict(parse_qsl(p.query))
-    qs[key] = value
-    return urlunparse(p._replace(query=urlencode(qs)))
-
-
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://localhost:5432")
-
-CONN_LIMIT = os.getenv("DB_CONNECTION_LIMIT")
-if CONN_LIMIT:
-    DATABASE_URL = add_param(DATABASE_URL, "connection_limit", CONN_LIMIT)
-
-CONN_TIMEOUT = os.getenv("DB_CONNECT_TIMEOUT")
-if CONN_TIMEOUT:
-    DATABASE_URL = add_param(DATABASE_URL, "connect_timeout", CONN_TIMEOUT)
-
+# Session pooling reserves a server connection per pooled client connection.
+# Size DB_CONNECTION_LIMIT accordingly; DB_STATEMENT_CACHE_SIZE=0 disables
+# Prisma's prepared-statement cache.
+DATABASE_URL = build_database_url(os.environ)
+DB_POOL_MODE = os.getenv("DB_POOL_MODE", "")
+SESSION_POOLER_PORT_REWRITTEN = (
+    DB_POOL_MODE == "session"
+    and urlparse(os.getenv("DATABASE_URL", "postgresql://localhost:5432")).port
+    == TRANSACTION_POOLER_PORT
+)
 POOL_TIMEOUT = os.getenv("DB_POOL_TIMEOUT")
-if POOL_TIMEOUT:
-    DATABASE_URL = add_param(DATABASE_URL, "pool_timeout", POOL_TIMEOUT)
-
-STMT_CACHE_SIZE = os.getenv("DB_STATEMENT_CACHE_SIZE")
-if STMT_CACHE_SIZE:
-    DATABASE_URL = add_param(DATABASE_URL, "statement_cache_size", STMT_CACHE_SIZE)
-
 HTTP_TIMEOUT = int(POOL_TIMEOUT) if POOL_TIMEOUT else None
 
 
@@ -97,6 +88,26 @@ async def connect():
 
     if not prisma.is_connected():
         raise ConnectionError("Failed to connect to Prisma.")
+
+    # Log at connect, after logging is configured.
+    if DB_POOL_MODE == "session":
+        if SESSION_POOLER_PORT_REWRITTEN:
+            logger.info(
+                f"DB_POOL_MODE=session: rewrote database port {TRANSACTION_POOLER_PORT} "
+                f"to {SESSION_POOLER_PORT} and removed pgbouncer. "
+                "Verify it supports session pooling."
+            )
+        else:
+            logger.warning(
+                "DB_POOL_MODE=session: database port was not "
+                f"{TRANSACTION_POOLER_PORT}; kept the configured endpoint and removed "
+                "pgbouncer. Verify it supports session pooling. A transaction-mode "
+                "endpoint can cause prepared-statement errors."
+            )
+    elif DB_POOL_MODE:
+        logger.warning(
+            f"Ignored DB_POOL_MODE={DB_POOL_MODE!r}: the only mode is 'session'"
+        )
 
     # Connection acquired from a pool like Supabase somehow still possibly allows
     # the db client obtains a connection but still reject query connection afterward.

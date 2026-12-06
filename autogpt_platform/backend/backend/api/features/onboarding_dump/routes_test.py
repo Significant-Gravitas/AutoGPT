@@ -435,8 +435,9 @@ def reads(mocker: MockerFixture) -> Iterator[dict[str, AsyncMock]]:
     mocker.patch.object(
         service, "read_wizard_answers", new=mocks["read_wizard_answers"]
     )
-    for module in (service, plan_service, suggested_tasks):
+    for module in (service, suggested_tasks):
         mocker.patch.object(module, "list_templates", new=templates)
+    mocker.patch.object(plan_service, "list_all_templates", new=templates)
     mocker.patch.object(experts_db, "list_experts", new=mocks["list_experts"])
     mocker.patch.object(
         recommend_experts,

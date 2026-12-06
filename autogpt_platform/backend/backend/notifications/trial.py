@@ -25,6 +25,7 @@ from backend.data.stripe_client import stripe_call, stripe_list_items
 from backend.data.subscription_trial import TrialState
 from backend.notifications.dedupe import claim_once, is_claimed, release_claim
 from backend.notifications.lifecycle_plan import currency_symbol, format_amount
+from backend.notifications.payment_failure_analytics import payment_failure_properties
 from backend.notifications.queue import queue_notification_async
 from backend.notifications.recipient import first_name
 from backend.notifications.trial_audience import (
@@ -86,7 +87,12 @@ TRIAL_NOTICE_EVENTS: dict[TrialNoticeKind, PostHogEvent] = {
 }
 
 
-async def notify_trial(subscription: dict, kind: TrialNoticeKind) -> bool:
+async def notify_trial(
+    subscription: dict, kind: TrialNoticeKind, *, failed_invoice: dict | None = None
+) -> bool:
+    """Queue the trial notice and send its event. ``failed_invoice`` is the
+    invoice a ``payment_failed`` notice is about; its event says why it
+    failed."""
     metadata = subscription.get("metadata") or {}
     if not metadata.get("trial_enrollment_id"):
         return False
@@ -132,17 +138,16 @@ async def notify_trial(subscription: dict, kind: TrialNoticeKind) -> bool:
     if kind == "converted":
         await join_paying_audience(user)
     plan = notice_plan(trial, kind, current)
-    _track_billing_event(
-        TRIAL_NOTICE_EVENTS[kind],
-        user_id,
-        {
-            "trial_id": trial.id,
-            "trial_offer_version": trial.offer.version,
-            "subscription_tier": plan.tier,
-            "billing_cycle": plan.cycle,
-            "trial_duration_days": trial.offer.duration_days,
-        },
-    )
+    properties = {
+        "trial_id": trial.id,
+        "trial_offer_version": trial.offer.version,
+        "subscription_tier": plan.tier,
+        "billing_cycle": plan.cycle,
+        "trial_duration_days": trial.offer.duration_days,
+    }
+    if failed_invoice is not None:
+        properties |= await payment_failure_properties(failed_invoice)
+    _track_billing_event(TRIAL_NOTICE_EVENTS[kind], user_id, properties)
     return True
 
 
@@ -195,7 +200,7 @@ async def on_trial_invoice(invoice: dict, *, paid: bool) -> bool:
         await notify_trial(subscription, "converted")
         return True
     if not paid and trial.converted_at is None:
-        await notify_trial(subscription, "payment_failed")
+        await notify_trial(subscription, "payment_failed", failed_invoice=invoice)
         return True
     return False
 
