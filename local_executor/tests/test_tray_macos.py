@@ -985,6 +985,35 @@ def test_where_ps_says_nothing_the_watcher_goes_by_the_number_alone(tmp_path: Pa
 
 
 @not_on_windows
+def test_where_ps_said_nothing_as_the_watcher_began_it_goes_by_the_number_from_then_on(
+    tmp_path: Path,
+) -> None:
+    """A `ps` that said nothing of the watcher itself as it began gave it
+    no time to hold a later answer to. It goes by the number from then on,
+    whatever `ps` says afterwards: held against no time at all, any answer
+    would read as another process, and the watcher would stop nothing."""
+    asked, answers = tmp_path / "asked", tmp_path / "ps-answers"
+    ps = _a_ps(
+        tmp_path,
+        f'echo asked >> "{asked}"\n'
+        f'if [ -e "{answers}" ]; then echo "Mon Jan  1 00:00:00 2001"; fi',
+    )
+    with _watched(_STOPS_WHEN_ASKED, ps, grace=20) as (owned, watcher):
+        assert watcher.stdin is not None
+        # Its two looks as it began: at its process, and at itself.
+        deadline = time.monotonic() + 30
+        while not asked.exists() or len(asked.read_text(encoding="utf-8").splitlines()) < 2:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        answers.write_bytes(b"")
+        # The app is gone.
+        watcher.stdin.close()
+
+        assert owned.wait(30) == -signal.SIGTERM
+        assert watcher.wait(30) == 0
+
+
+@not_on_windows
 def test_a_process_that_took_the_number_after_the_first_signal_is_not_ended(
     tmp_path: Path,
 ) -> None:

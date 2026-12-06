@@ -499,6 +499,21 @@ class App:
                 return row.get("checked"), row.get("enabled")
         return None, None
 
+    def rows_settle(
+        self, expected: dict[str, tuple[Any, Any]], seconds: float = 30
+    ) -> dict[str, tuple[Any, Any]]:
+        """Wait until the menu's entries are ticked and can be chosen as
+        `expected` says, and give what they then are. An entry can't be
+        chosen while the app is still starting, and the app says that it
+        is done with that a moment after its connection has had its say:
+        one look right then is a look at a menu that is about to change."""
+
+        def read() -> dict[str, tuple[Any, Any]]:
+            return {label: self.row_said(label) for label in expected}
+
+        until(lambda: read() == expected, seconds)
+        return read()
+
     def connection_said(self, *, since: float) -> dict[str, Any] | None:
         """The last word of the connection the app started, where it has
         ended since `since`: what it ran with among it. A start has said
@@ -928,7 +943,7 @@ def check_first_start(app: App, pictures: Pictures) -> None:
             app.menu_said() == SIGNED_OUT_MENU,
             f"{where}'s menu is {SIGNED_OUT_MENU} ({app.menu_said()})",
         )
-        switches = {label: app.row_said(label) for label in ("Computer use", "Commands")}
+        switches = app.rows_settle({"Computer use": (True, True), "Commands": (True, True)})
         expect(
             switches == {"Computer use": (True, True), "Commands": (True, True)},
             f"{where}'s menu has computer use and commands ticked from the start ({switches})",
@@ -1069,9 +1084,10 @@ def check_a_later_start(app: App) -> None:
             and app.window() == [],
             f"a later start shows no window ({app.said().get('dialog')}, {app.window()})",
         )
+        at_login = app.rows_settle({"Start at login": (False, True)})
         expect(
-            app.row_said("Start at login") == (False, True),
-            f"start at login is as it was left, off ({app.row_said('Start at login')})",
+            at_login == {"Start at login": (False, True)},
+            f"start at login is as it was left, off ({at_login})",
         )
         again = subprocess.Popen(
             [str(app.program), *app.arguments], env=app.env, cwd=app.work, stdin=subprocess.DEVNULL
@@ -1186,7 +1202,7 @@ def check_beside_a_terminals_entry(app: App, pictures: Pictures) -> None:
             app.settles("Not signed in.", 60) and started.poll() is None,
             f"the app goes on in the menu bar ({app.said().get('tooltip')!r})",
         )
-        switches = {label: app.row_said(label) for label in ("Computer use", "Commands")}
+        switches = app.rows_settle({"Computer use": (False, True), "Commands": (False, True)})
         expect(
             switches == {"Computer use": (False, True), "Commands": (False, True)},
             f"computer use and commands are unticked, and each can be chosen ({switches})",
@@ -1227,8 +1243,8 @@ def check_beside_a_terminals_entry(app: App, pictures: Pictures) -> None:
             and app.window() == [],
             f"at the next start, beside the same entry, nothing is said ({app.window()})",
         )
-        switches = {label: app.row_said(label) for label in ("Computer use", "Commands")}
         ran_with = app.connection_ran_with(since=began)
+        switches = app.rows_settle({"Computer use": (False, True), "Commands": (True, True)})
         expect(
             switches == {"Computer use": (False, True), "Commands": (True, True)}
             and ran_with == (False, True),
@@ -1504,10 +1520,11 @@ def check_outside_the_applications_folders(
             "12-first-window-outside-applications",
             "the first start from a folder that is no Applications folder",
         )
+        at_login = elsewhere.rows_settle({"Start at login": (False, True)})
         expect(
-            elsewhere.row_said("Start at login") == (False, True) and not entry.exists(),
+            at_login == {"Start at login": (False, True)} and not entry.exists(),
             f"start at login is off there, and can be chosen "
-            f"({elsewhere.row_said('Start at login')}, entry there: {entry.exists()})",
+            f"({at_login}, entry there: {entry.exists()})",
         )
         not_now(elsewhere)
         found = elsewhere.find_icon()
@@ -1554,10 +1571,11 @@ def check_moved_aside(
                 "13-first-window-moved-aside",
                 f"{start} from where macOS moved the app to",
             )
+            at_login = aside.rows_settle({"Start at login": (False, True)})
             expect(
-                aside.row_said("Start at login") == (False, True) and not entry.exists(),
+                at_login == {"Start at login": (False, True)} and not entry.exists(),
                 f"{start}: start at login is off, and no entry was written "
-                f"({aside.row_said('Start at login')}, entry there: {entry.exists()})",
+                f"({at_login}, entry there: {entry.exists()})",
             )
             not_now(aside)
             if start == "the first start":
@@ -1685,6 +1703,7 @@ def check_with_a_connection(app: App, pictures: Pictures) -> None:
                 stood.menu_said()[1:] == CONNECTED_MENU,
                 f"connected, the menu is {CONNECTED_MENU} under its state ({stood.menu_said()})",
             )
+            until(lambda: all(stood.row_said(label)[1] is True for label in CONNECTED_MENU), 30)
             able = {label: stood.row_said(label) for label in CONNECTED_MENU}
             expect(
                 all(enabled is True for _ticked, enabled in able.values())
