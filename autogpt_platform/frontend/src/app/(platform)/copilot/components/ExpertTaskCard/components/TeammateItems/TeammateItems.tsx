@@ -24,10 +24,15 @@ export function TeammateItems({ teammates, onReassign }: Props) {
           size="sm"
         />
         <span className="flex min-w-0 flex-col">
-          <Text as="span" variant="body" tone="primary" className="truncate">
+          <Text as="span" variant="body" tone="primary" className="break-words">
             {person.name}
           </Text>
-          <Text as="span" variant="small" tone="secondary" className="truncate">
+          <Text
+            as="span"
+            variant="small"
+            tone="secondary"
+            className="break-words"
+          >
             {person.role}
           </Text>
         </span>

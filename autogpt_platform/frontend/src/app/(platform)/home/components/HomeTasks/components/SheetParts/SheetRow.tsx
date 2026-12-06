@@ -10,7 +10,8 @@ interface Props {
   line: string;
   end?: string;
   onOpen?: () => void;
-  /** A smaller face and a title that wraps: a list inside a card's pane. */
+  /** A smaller face and a title clamped at two lines: a list inside a
+   *  card's pane. In a sheet, which scrolls, the title shows whole. */
   dense?: boolean;
 }
 
@@ -27,7 +28,7 @@ export function SheetRow({ expert, title, line, end, onOpen, dense }: Props) {
           variant="body-md"
           weight="medium"
           tone="primary"
-          className="line-clamp-2 break-words"
+          className={cn("break-words", dense && "line-clamp-2")}
         >
           {title}
         </Text>
