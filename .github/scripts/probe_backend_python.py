@@ -1,4 +1,5 @@
 import argparse
+import faulthandler
 import hashlib
 import importlib.metadata
 import json
@@ -18,7 +19,8 @@ MODULES = (
     "backend.cli.publish_skills_catalog",
 )
 IMPORT_PROBE = """
-import importlib, json, sys, time
+import faulthandler, importlib, json, sys, time
+faulthandler.dump_traceback_later(45, repeat=True)
 wall = time.perf_counter()
 cpu = time.process_time()
 module = importlib.import_module(sys.argv[1])
@@ -33,8 +35,16 @@ print("IMPORT_RESULT=" + json.dumps({
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--streaming-only", action="store_true")
     args = parser.parse_args()
+    if args.streaming_only:
+        faulthandler.dump_traceback_later(45, repeat=True)
+        check_streaming_decoder()
+        print("Streaming response decoded", flush=True)
+        return
+    if args.output is None:
+        parser.error("--output is required for the complete probe")
     args.output.mkdir(parents=True, exist_ok=True)
     report = {
         "python": platform.python_version(),
@@ -53,6 +63,7 @@ def main() -> None:
                 "pydantic",
                 "protobuf",
                 "grpcio-status",
+                "rpds-py",
             )
         },
         "sdk_streaming": "pending",
@@ -60,7 +71,13 @@ def main() -> None:
     }
     destination = args.output / "results.json"
     destination.write_text(json.dumps(report, indent=2))
-    check_streaming_decoder()
+    print("Checking streaming-response decoder", flush=True)
+    run_probe(
+        [sys.executable, str(Path(__file__).resolve()), "--streaming-only"],
+        args.output,
+        "sdk-streaming",
+        timeout=120,
+    )
     report["sdk_streaming"] = "passed"
     destination.write_text(json.dumps(report, indent=2))
     for module in MODULES:
@@ -102,17 +119,13 @@ def check_streaming_decoder() -> None:
 
 
 def measure_import(module: str, repeat: int, output: Path) -> dict:
-    result = subprocess.run(
+    print(f"Importing {module}, repeat {repeat}", flush=True)
+    result = run_probe(
         [sys.executable, "-c", IMPORT_PROBE, module],
-        capture_output=True,
-        text=True,
+        output,
+        f"{module}-{repeat}",
         timeout=180,
-        check=False,
     )
-    (output / f"{module}-{repeat}.stdout.txt").write_text(result.stdout)
-    (output / f"{module}-{repeat}.stderr.txt").write_text(result.stderr)
-    if result.returncode:
-        raise RuntimeError(f"{module} failed with exit code {result.returncode}")
     lines = [
         line for line in result.stdout.splitlines() if line.startswith("IMPORT_RESULT=")
     ]
@@ -123,6 +136,20 @@ def measure_import(module: str, repeat: int, output: Path) -> dict:
         "repeat": repeat,
         "warmup": repeat == 0,
     }
+
+
+def run_probe(command: list[str], output: Path, name: str, *, timeout: int):
+    stdout = output / f"{name}.stdout.txt"
+    stderr = output / f"{name}.stderr.txt"
+    with stdout.open("w") as out, stderr.open("w") as err:
+        result = subprocess.run(
+            command, stdout=out, stderr=err, text=True, timeout=timeout, check=False
+        )
+    result.stdout = stdout.read_text()
+    result.stderr = stderr.read_text()
+    if result.returncode:
+        raise RuntimeError(f"{name} failed with exit code {result.returncode}")
+    return result
 
 
 if __name__ == "__main__":
