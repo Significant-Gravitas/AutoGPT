@@ -14,6 +14,7 @@ import { useToast } from "@/components/molecules/Toast/use-toast";
 import type { CredentialsMetaInput } from "@/lib/autogpt-server-api/types";
 import { retryUnlessClientError } from "../../../helpers";
 import {
+  emptyRequiredDates,
   emptyRequiredNumbers,
   missingInputsToast,
   readFormValues,
@@ -139,7 +140,9 @@ export function useSelectedTriggerView({
 
     const missing = [
       ...emptyRequiredNumbers(inputSchema, inputs),
+      ...emptyRequiredDates(inputSchema, inputs),
       ...emptyRequiredNumbers(triggerConfigSchema, triggerConfig),
+      ...emptyRequiredDates(triggerConfigSchema, triggerConfig),
     ];
     if (missing.length > 0) {
       toast(missingInputsToast(missing));
