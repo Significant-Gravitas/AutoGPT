@@ -7,6 +7,7 @@ from uuid import uuid4
 import pytest
 
 from backend.sdk import APIKeyCredentials, SecretStr
+from backend.util.request import Response
 
 from ._api import (
     AirtableWebhookEvent,
@@ -456,22 +457,34 @@ async def test_list_webhook_payloads_does_not_log_record_values(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response_body", "expected_error"),
+    [
+        (
+            b'{"payloads":"not-a-list-secret-ssn-123-45-6789",'
+            b'"cursor":"bad-cursor-Alice-Example"}',
+            "Invalid Airtable webhook payload format",
+        ),
+        (
+            b"123-45-6789 Alice-Example",
+            "Airtable webhook response is not valid JSON",
+        ),
+    ],
+    ids=["invalid-payload", "invalid-json"],
+)
 async def test_list_webhook_payloads_validation_error_omits_response_body(
     caplog: pytest.LogCaptureFixture,
+    response_body: bytes,
+    expected_error: str,
 ):
     credentials = APIKeyCredentials(
         provider="airtable",
         api_key=SecretStr("patTestKey"),
     )
-    invalid_sensitive_payload = {
-        "payloads": "not-a-list-secret-ssn-123-45-6789",
-        "cursor": "bad-cursor-Alice-Example",
-    }
-
-    mock_response = MagicMock()
-    mock_response.json.return_value = invalid_sensitive_payload
     mock_requests = MagicMock()
-    mock_requests.get = AsyncMock(return_value=mock_response)
+    mock_requests.get = AsyncMock(
+        return_value=Response(response=MagicMock(), url="", body=response_body)
+    )
 
     with (
         caplog.at_level("INFO", logger="backend.blocks.airtable._api"),
@@ -480,11 +493,8 @@ async def test_list_webhook_payloads_validation_error_omits_response_body(
     ):
         await list_webhook_payloads(credentials, "appBase1", "achWebhook1")
 
-    error_text = str(exc_info.value)
-    assert "Airtable" in error_text
-    assert "achWebhook1" not in error_text
-    assert "123-45-6789" not in error_text
-    assert "Alice-Example" not in error_text
+    assert str(exc_info.value) == expected_error
+    assert exc_info.value.__suppress_context__
     log_text = "\n".join(caplog.messages)
     assert "123-45-6789" not in log_text
     assert "Alice-Example" not in log_text

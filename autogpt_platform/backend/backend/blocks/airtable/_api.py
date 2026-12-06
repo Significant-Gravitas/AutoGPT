@@ -1,5 +1,6 @@
 import base64
 from enum import Enum
+from json import JSONDecodeError
 from logging import getLogger
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -1109,8 +1110,10 @@ async def list_webhook_payloads(
             might_have_more=data.get("might_have_more") == "True",
             payloadFormat=data.get("payloadFormat", "v0"),
         )
+    except JSONDecodeError:
+        raise ValueError("Airtable webhook response is not valid JSON") from None
     except Exception:
-        raise ValueError("Invalid Airtable webhook payload response") from None
+        raise ValueError("Invalid Airtable webhook payload format") from None
 
     logger.debug(
         "Retrieved Airtable webhook payloads (payload_count=%d)", len(result.payloads)
