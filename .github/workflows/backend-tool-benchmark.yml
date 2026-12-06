@@ -85,6 +85,20 @@ jobs:
             source_sha: 5588b7eff67b64ad1e879dee7d5d3036e2020108
             driver: docker
             output: type=image,compression=uncompressed,push=false
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            suffix: arm64
+            variant: baseline
+            source_sha: 5588b7eff67b64ad1e879dee7d5d3036e2020108
+            driver: docker-container
+            output: type=docker,compression=uncompressed
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            suffix: arm64
+            variant: integrated
+            source_sha: 5588b7eff67b64ad1e879dee7d5d3036e2020108
+            driver: docker
+            output: type=image,compression=uncompressed,push=false
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
