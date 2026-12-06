@@ -1,7 +1,12 @@
 import importlib.util
+import os
 import re
+import runpy
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 SCRIPT = (
     Path(__file__).resolve().parents[3] / ".github/scripts/single_container_cache.py"
@@ -13,8 +18,81 @@ IMAGE = "ghcr.io/example/appliance-cache"
 
 
 class RegistryCacheTests(unittest.TestCase):
-    def settings(self, event, ref="refs/heads/dev", arch="amd64"):
-        return cache.cache_settings(event, ref, IMAGE, arch)
+    def settings(self, event, ref="refs/heads/dev", arch="amd64", **kwargs):
+        return cache.cache_settings(event, ref, IMAGE, arch, **kwargs)
+
+    def test_absent_branch_seed_uses_only_the_shared_cache(self):
+        for event in ("pull_request", "workflow_dispatch"):
+            with self.subTest(event=event):
+                settings = self.settings(event, head_ref="ci-speed")
+                self.assertEqual(
+                    [line for line in settings if ".cache-from=" in line],
+                    [f"single-container.cache-from=type=registry,ref={IMAGE}:v4-amd64"],
+                )
+
+    def test_seeded_branch_is_the_only_cache_import(self):
+        for arch in ("amd64", "arm64"):
+            with self.subTest(arch=arch):
+                exists = Mock(return_value=True)
+                settings = self.settings(
+                    "pull_request", arch=arch, head_ref="ci-speed", cache_exists=exists
+                )
+                exists.assert_called_once()
+                (reference,) = exists.call_args.args
+                self.assertIn(":v4-branch-", reference)
+                self.assertTrue(reference.endswith(f"-{arch}"))
+                self.assertEqual(
+                    settings,
+                    [f"single-container.cache-from=type=registry,ref={reference}"],
+                )
+
+    def test_probe_failure_uses_shared_cache_and_preserves_branch_export(self):
+        exists = Mock(return_value=False)
+        settings = self.settings("workflow_dispatch", cache_exists=exists)
+        exists.assert_called_once()
+        self.assertEqual(
+            [line for line in settings if ".cache-from=" in line],
+            [f"single-container.cache-from=type=registry,ref={IMAGE}:v4-amd64"],
+        )
+        self.assertEqual(len([line for line in settings if ".cache-to=" in line]), 1)
+        self.assertIn(
+            "single-container.cache-to=type=registry,ref=" + exists.call_args.args[0],
+            settings[-1],
+        )
+
+    def test_registry_probe_handles_unavailable_registries(self):
+        for error in (OSError("unavailable"), subprocess.TimeoutExpired("docker", 10)):
+            with self.subTest(error=type(error).__name__):
+                with patch("subprocess.run", side_effect=error):
+                    self.assertFalse(cache.registry_cache_exists(f"{IMAGE}:missing"))
+
+    def test_script_uses_the_registry_probe_to_select_one_cache(self):
+        for returncode in (0, 1):
+            with self.subTest(
+                returncode=returncode
+            ), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "output"
+                environment = {
+                    "GITHUB_EVENT_NAME": "pull_request",
+                    "GITHUB_REF": "refs/pull/1/merge",
+                    "GITHUB_HEAD_REF": "ci-speed",
+                    "GITHUB_OUTPUT": str(output),
+                    "BUILD_CACHE_IMAGE": IMAGE,
+                    "BUILD_CACHE_ARCH": "amd64",
+                }
+                with patch.dict(os.environ, environment, clear=True), patch(
+                    "subprocess.run",
+                    return_value=subprocess.CompletedProcess([], returncode),
+                ) as probe:
+                    runpy.run_path(str(SCRIPT), run_name="__main__")
+                probe.assert_called_once()
+                actual = output.read_text()
+                self.assertEqual(actual.count("single-container.cache-from="), 1)
+                self.assertNotIn("cache-to", actual)
+                if returncode == 0:
+                    self.assertIn(":v4-branch-", actual)
+                else:
+                    self.assertIn(f"ref={IMAGE}:v4-amd64", actual)
 
     def test_pull_requests_read_but_never_write_registry_cache(self):
         self.assertEqual(
@@ -39,13 +117,19 @@ class RegistryCacheTests(unittest.TestCase):
 
     def test_pull_request_reads_its_manually_seeded_branch_without_writing(self):
         for arch in ("amd64", "arm64"):
-            manual = self.settings("workflow_dispatch", "refs/heads/ci-speed", arch)
+            manual = self.settings(
+                "workflow_dispatch",
+                "refs/heads/ci-speed",
+                arch,
+                cache_exists=lambda ref: True,
+            )
             pull_request = cache.cache_settings(
                 "pull_request",
                 "refs/pull/1/merge",
                 IMAGE,
                 arch,
                 head_ref="ci-speed",
+                cache_exists=lambda ref: True,
             )
             self.assertEqual(
                 pull_request, [line for line in manual if ".cache-from=" in line]
@@ -56,9 +140,11 @@ class RegistryCacheTests(unittest.TestCase):
                 IMAGE,
                 arch,
                 head_ref="another-branch",
+                cache_exists=lambda ref: True,
             )
             self.assertNotEqual(pull_request[0], other_branch[0])
-            self.assertEqual(pull_request[1], other_branch[1])
+            self.assertEqual(len(pull_request), 1)
+            self.assertEqual(len(other_branch), 1)
 
     def test_head_ref_does_not_change_release_cache_policy(self):
         self.assertEqual(

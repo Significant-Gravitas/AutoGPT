@@ -2,10 +2,18 @@
 
 import hashlib
 import os
+import subprocess
+from collections.abc import Callable
 
 
 def cache_settings(
-    event: str, ref: str, image: str, arch: str, *, head_ref: str = ""
+    event: str,
+    ref: str,
+    image: str,
+    arch: str,
+    *,
+    head_ref: str = "",
+    cache_exists: Callable[[str], bool] | None = None,
 ) -> list[str]:
     if arch not in {"amd64", "arm64"}:
         raise ValueError(f"Unsupported cache architecture: {arch}")
@@ -16,7 +24,8 @@ def cache_settings(
         branch_ref = f"refs/heads/{head_ref}" if event == "pull_request" else ref
         branch_digest = hashlib.sha256(branch_ref.encode()).hexdigest()[:20]
         branch_cache = f"{image}:v4-branch-{branch_digest}-{arch}"
-        imports.insert(0, branch_cache)
+        if cache_exists is not None and cache_exists(branch_cache):
+            imports = [branch_cache]
         if event == "workflow_dispatch":
             export = branch_cache
     elif event == "push" and ref == "refs/heads/dev":
@@ -40,6 +49,20 @@ def cache_settings(
     return settings
 
 
+def registry_cache_exists(reference: str) -> bool:
+    try:
+        result = subprocess.run(
+            ["docker", "buildx", "imagetools", "inspect", "--raw", reference],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
 if __name__ == "__main__":
     settings = cache_settings(
         os.environ["GITHUB_EVENT_NAME"],
@@ -47,6 +70,7 @@ if __name__ == "__main__":
         os.environ["BUILD_CACHE_IMAGE"],
         os.environ["BUILD_CACHE_ARCH"],
         head_ref=os.environ.get("GITHUB_HEAD_REF", ""),
+        cache_exists=registry_cache_exists,
     )
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write("set<<CACHE_EOF\n" + "\n".join(settings) + "\nCACHE_EOF\n")
