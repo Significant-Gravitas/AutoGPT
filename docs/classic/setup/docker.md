@@ -111,9 +111,9 @@ changes to the codebase.
    from step 3 onwards and excluding `poetry install` steps.
 3. To keep agent state between runs, add `- ./.autogpt:/app/.autogpt` under `volumes`
    in `docker-compose.yml`.
-4. The API has no authentication, so publish it on localhost only: in `docker-compose.yml`,
-   change `"8000:8000"` under `ports` to `"127.0.0.1:8000:8000"`. This needs Docker Engine 28.0 or
-   later; older versions let machines on your local network reach ports published on localhost.
+4. Use Docker Engine 28.0 or later. The API has no authentication, so `docker-compose.yml`
+   publishes it on localhost only, and older versions let machines on your local network reach
+   ports published on localhost.
 
 ## Running AutoGPT with Docker
 
