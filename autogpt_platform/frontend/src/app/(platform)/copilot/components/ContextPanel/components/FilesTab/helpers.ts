@@ -1,4 +1,3 @@
-import JSZip from "jszip";
 import { getGetWorkspaceDownloadFileByIdUrl } from "@/app/api/__generated__/endpoints/workspace/workspace";
 import type { WorkspaceFileItem } from "@/app/api/__generated__/models/workspaceFileItem";
 import type { ArtifactRef } from "../../../../store";
@@ -90,6 +89,7 @@ export async function downloadFilesAsZip(
   if (entries.length === 0) {
     throw new Error("No files could be downloaded.");
   }
+  const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   const used = new Set<string>();
   const failed: string[] = [];
