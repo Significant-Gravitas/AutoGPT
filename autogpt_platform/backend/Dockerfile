@@ -55,7 +55,7 @@ ENV PATH=/opt/poetry/bin:$PATH
 # Poetry gets its own venv, laid out as its installer would: in the system
 # site-packages pip must replace Debian's packages and cannot uninstall them.
 RUN python3 -m venv $POETRY_HOME/venv \
-    && $POETRY_HOME/venv/bin/pip install --no-cache-dir poetry==2.5.1 poetry-plugin-export==1.10.1 \
+    && $POETRY_HOME/venv/bin/pip install --no-cache-dir poetry==2.5.1 \
     && mkdir -p $POETRY_HOME/bin \
     && ln -s ../venv/bin/poetry $POETRY_HOME/bin/poetry
 
@@ -67,7 +67,9 @@ COPY autogpt_platform/backend/poetry.lock autogpt_platform/backend/pyproject.tom
 WORKDIR /app/autogpt_platform/backend
 RUN poetry env use python3 \
     && poetry check --lock \
-    && poetry export --with dev --format requirements.txt --output /tmp/backend-requirements.txt \
+    && UV_PYTHON_DOWNLOADS=never uv tool run --isolated --python /usr/bin/python3 \
+        --from poetry==2.5.1 --with poetry-plugin-export==1.10.1 \
+        poetry export --with dev --format requirements.txt --output /tmp/backend-requirements.txt \
     && uv pip install --python .venv/bin/python --no-deps --compile-bytecode --requirements /tmp/backend-requirements.txt \
     && uv pip check --python .venv/bin/python \
     && rm /tmp/backend-requirements.txt \
