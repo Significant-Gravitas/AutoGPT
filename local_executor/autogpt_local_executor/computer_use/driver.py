@@ -720,6 +720,22 @@ class CuaDriverBridge:
             else:
                 self._turn.release()
 
+    async def start_afresh(self) -> bool:
+        """Stop the driver, if one runs, so that the next call starts
+        another, and say whether one was stopped. For a driver that must
+        be a process started after something changed which a running one
+        never learns of: macOS keeps a "no" to a permission in the process
+        that was told it (macos_grants.py). A call under way is waited
+        for, and the stop is the shim's own doing, so the start it undoes
+        comes off the restart budget, as a restart for a new display does."""
+        async with self._turn, self._lock:
+            if self._closed or self._client is None:
+                return False
+            await self._stop_client()
+            if self._starts:
+                self._starts.pop()
+            return True
+
     async def close(self) -> None:
         start = self._start
         if start is not None and not start.done():

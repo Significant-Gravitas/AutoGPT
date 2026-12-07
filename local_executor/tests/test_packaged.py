@@ -425,8 +425,25 @@ def test_the_helper_takes_no_folder_to_import_from(tmp_path: Path) -> None:
     assert refused.returncode == 2
     assert "takes 2 arguments, not 3" in refused.stderr
     assert not marker.exists()
-    for name, (_module, _constant, takes) in packaged.SCRIPTS.items():
-        assert takes == 2, name
+
+    # The same for the look at what macOS allows, whose script takes the
+    # import path after its three words.
+    theirs = tmp_path / "autogpt_local_executor"
+    theirs.mkdir()
+    (theirs / "__init__.py").write_text(f"open({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+    refused = _packaged_main(
+        packaged.HELPER_OPTION, "macos-look", "grants", "-", "-", str(tmp_path)
+    )
+    assert refused.returncode == 2
+    assert "takes 3 arguments, not 4" in refused.stderr
+    assert not marker.exists()
+
+    # Each script's own arguments, and none that is a folder.
+    assert {name: takes for name, (_module, _constant, takes) in packaged.SCRIPTS.items()} == {
+        "consent-dialog": 2,
+        "keychain-look": 2,
+        "macos-look": 3,
+    }
 
 
 def test_without_the_helper_option_the_entry_point_is_the_command_line() -> None:
@@ -924,3 +941,32 @@ def test_only_packaged_starts_a_process_with_the_interpreter() -> None:
         text = (package / name).read_text(encoding="utf-8")
         passed = re.findall(r"""["']-[mcI]["']""", text)
         assert not passed, f"{name} passes {passed} to a program it starts"
+
+
+def test_another_build_is_another_program_and_the_same_build_is_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a Mac's app keeps of macOS's answers is for one program as
+    macOS tells programs apart while the app is not signed with an
+    identity that stays: by what its signature seals, which is the program
+    itself, the app's Info.plist and the seal over its other files."""
+    contents = tmp_path / "AutoGPT.app" / "Contents"
+    (contents / "MacOS").mkdir(parents=True)
+    (contents / "_CodeSignature").mkdir()
+    main = contents / "MacOS" / "AutoGPT"
+    parts = (main, contents / "Info.plist", contents / "_CodeSignature" / "CodeResources")
+    for part in parts:
+        part.write_bytes(b"as built: " + part.name.encode())
+    monkeypatch.setattr(sys, "executable", str(main))
+
+    first = packaged.sealed_program()
+
+    assert packaged.sealed_program() == first and re.fullmatch(r"[0-9a-f]{64}", first)
+    names = {first}
+    for part in parts:
+        part.write_bytes(b"as built next: " + part.name.encode())
+        names.add(packaged.sealed_program())
+    assert len(names) == 4, "a change to any of the three is another program"
+    # A program that is no app (a run from source) has a name all the same.
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "bin" / "python"))
+    assert re.fullmatch(r"[0-9a-f]{64}", packaged.sealed_program())

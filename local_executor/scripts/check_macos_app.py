@@ -46,12 +46,24 @@ the app: a small program that stays, while the check writes what a
 connection says of itself (STAND_IN). tests/test_tray_macos.py holds what
 it writes to what the app reads.
 
+The window that says what macOS has to allow needs a person besides: the
+questions are macOS's own, and nothing on a build machine answers one. So
+there the stand-in also answers the app's looks at what macOS allows, with
+what the check says macOS allows at that moment (STAND_IN_THAT_LOOKS,
+check_the_step). The window, its buttons, System Settings opening on a
+row's page, the picture and the app coming back after it was ended are
+the app's own. One pass asks macOS for real and starts the real driver
+(check_the_step_for_real), and a last start is the app's as after an
+update, where it must ask macOS nothing by itself
+(check_the_step_after_an_update).
+
 macOS only, on Apple silicon.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import plistlib
@@ -230,9 +242,66 @@ while :; do
   sleep 0.2
 done
 """
+# The same, for the window that says what macOS has to allow. The app asks
+# macOS by running its own `autogpt-shim` for one look (macos_grants.py),
+# so this stand-in answers those too: with what the check has put in a
+# file named after the look, in the folder AUTOGPT_CHECK_LOOKS, and it
+# writes down each look it was asked for. Where the check has put the
+# app's real program beside it, a look goes to that instead: macOS is
+# asked for real, and the driver is started for real.
+STAND_IN_THAT_LOOKS = """#!/bin/sh
+if [ "$1" = "--packaged-helper" ] && [ "$2" = "macos-look" ]; then
+  echo "$3 $4" >> "$AUTOGPT_CHECK_LOOKS/asked"
+  if [ -x "$0.real" ] && [ -f "$AUTOGPT_CHECK_LOOKS/for-real" ]; then
+    exec "$0.real" "$@"
+  fi
+  if [ -f "$AUTOGPT_CHECK_LOOKS/$3" ]; then
+    cat "$AUTOGPT_CHECK_LOOKS/$3"
+    exit 0
+  fi
+  exit 1
+fi
+case " $* " in
+  *" auth "*)
+    # A sign-in is in the browser for as long as the check says so.
+    while [ -f "$AUTOGPT_CHECK_LOOKS/signing-in" ]; do sleep 0.2; done
+    exit 0 ;;
+esac
+""" + STAND_IN.split("\n", 1)[1]
 # The version of the file a daemon says where it stands in (STATE_VERSION
 # in autogpt_local_executor/local_state.py).
 STATE_VERSION = 1
+# The window that says what macOS has to allow, as the product owner
+# approved it (autogpt_local_executor/tray/step.py has the words, and
+# tests/test_tray_macos.py holds these to them).
+STEP_HEADING = "Let Otto use this Mac's screen"
+STEP_DONE_HEADING = "Otto can use this Mac's screen"
+STEP_TEXT = (
+    "This Mac is connected. macOS has four things to ask you before Otto can see the "
+    "screen and work in your apps. AutoGPT opens the right place for each and checks that "
+    "it worked."
+)
+STEP_ROWS = [
+    "Control the mouse and keyboard",
+    "See the screen",
+    "Desktop, Documents and Downloads",
+    "Control System Events",
+]
+STEP_CHECKED = "Checked: AutoGPT read the name of the front window."
+STEP_PROOF = [
+    "This is what AutoGPT sees right now",
+    "Taken a moment ago and not kept. Otto only looks while he is working for you.",
+]
+STEP_BUTTONS = ["Not now", "Done"]
+STEP_ENTRY = "Let Otto use this Mac's screen…"
+STEP_LOST = "macOS no longer allows something Otto needs."
+SIGNING_IN = "Finish signing in in your browser."
+# System Settings' own name for each page a row opens, as its window has
+# it on macOS 15 and 26.
+SETTINGS_PAGES = {
+    "control": "Accessibility",
+    "scripts": "Automation",
+}
 
 
 def connection(pid: int, now: float, **more: Any) -> dict[str, Any]:
@@ -384,6 +453,34 @@ _PRESS = (
     + _PROCESS
     + ' to click (first button of window 1 whose name is "{button}")'
 )
+# A row's button, by what VoiceOver says of it: what it does, and for
+# which row. Two rows can have a button of the same name, and a button
+# asked for by its name is the first of that name.
+_PRESS_SAID = (
+    'tell application "System Events" to tell '
+    + _PROCESS
+    + ' to click (first button of window 1 whose description is "{said}")'
+)
+# What VoiceOver says of each button of the window, in order: asked of
+# them all at once, which is by their places. (One at a time, out of
+# "entire contents", a button is asked for by its name, and every button
+# of one name answers as the first.)
+_BUTTONS_SAID = (
+    'tell application "System Events" to tell '
+    + _PROCESS
+    + """
+    set said to description of every button of window 1
+    set AppleScript's text item delimiters to (character id 30)
+    return said as text
+end tell
+"""
+)
+# The name of System Settings' window, which is the page it is on.
+_SETTINGS_PAGE = (
+    'tell application "System Events" to tell process "System Settings" '
+    "to return name of window 1"
+)
+_QUIT_SETTINGS = 'tell application "System Settings" to quit'
 # What a process has of windows and other things, where one that was
 # looked for is not found.
 _HAS = (
@@ -591,6 +688,26 @@ class App:
 
     def press(self, button: str) -> subprocess.CompletedProcess[str]:
         return osascript(_PRESS.format(pid=self.pid(), button=button))
+
+    def press_said(self, said: str) -> subprocess.CompletedProcess[str]:
+        """Press the button VoiceOver says `said` of."""
+        return osascript(_PRESS_SAID.format(pid=self.pid(), said=said))
+
+    def buttons_said(self) -> list[str]:
+        """What VoiceOver says of each button of the window, in order."""
+        answer = osascript(_BUTTONS_SAID.format(pid=self.pid()))
+        if answer.returncode != 0:
+            return []
+        return answer.stdout.rstrip("\n").split(ROW)
+
+    def step_said(self) -> dict[str, Any]:
+        """What the window for what macOS has to allow holds, as the app
+        says it: nothing while it is not up."""
+        held = self.said().get("step")
+        return held if isinstance(held, dict) else {}
+
+    def step_rows(self) -> dict[str, dict[str, Any]]:
+        return {str(row.get("need")): row for row in self.step_said().get("rows", [])}
 
     def open_menu(self) -> subprocess.Popen[bytes]:
         """Open the app's menu, and give it a moment to be drawn. The
@@ -1807,6 +1924,748 @@ def check_with_a_connection(app: App, pictures: Pictures) -> None:
             subprocess.run(["/bin/kill", "-9", line.split()[0]], check=False)
 
 
+class Looks:
+    """What macOS answers the app's looks with, for the stand-in to say,
+    and which looks the app asked for."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        folder.mkdir(parents=True, exist_ok=True)
+        self.allows: dict[str, Any] = {"accessibility": False, "screen_recording": False}
+        # The picture the driver takes, once the check has given one.
+        self.picture: bytes | None = None
+        self.say()
+        # macOS shows its question for the first two, and the look that
+        # asked comes back saying that nothing is allowed yet. (For the
+        # folders and for scripts the check says what a person answered.)
+        self.answer("ask-control", accessibility=False)
+        self.answer("ask-see", screen_recording=False)
+
+    def say(self, picture: bytes | None = None, **allows: Any) -> None:
+        """macOS allows `allows` from here on, besides what it did. A
+        proof is what the driver would find of that: the window read
+        where control is allowed, and `picture` taken where seeing is."""
+        self.allows.update(allows)
+        self.picture = picture or self.picture
+        self._put("grants", self.allows)
+        proof = {name: self.allows[name] for name in ("accessibility", "screen_recording")}
+        if self.allows["accessibility"]:
+            proof["read_a_window"] = True
+        if self.allows["screen_recording"] and self.picture is not None:
+            proof["took_a_picture"] = True
+            proof["picture"] = base64.b64encode(self.picture).decode("ascii")
+        self._put("prove", proof)
+
+    def answer(self, look: str, **found: Any) -> None:
+        """What the look `look` finds, once it is asked for."""
+        self._put(look, found)
+
+    def _put(self, look: str, found: dict[str, Any]) -> None:
+        temp = self.folder / f"{look}.check"
+        temp.write_text(json.dumps(found) + "\n", encoding="utf-8")
+        os.replace(temp, self.folder / look)
+
+    def lines(self) -> list[str]:
+        """Every look the app asked for, in order: which, and what else it
+        was told to look at ("-" for nothing)."""
+        try:
+            return (self.folder / "asked").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+
+    def asked(self, look: str) -> int:
+        """How often the app asked for the look `look`."""
+        return sum(1 for line in self.lines() if line.split(" ")[0] == look)
+
+    def forget(self, *names: str) -> None:
+        """macOS has nothing to say of `names` any more, to a look that
+        does not ask."""
+        for name in names:
+            self.allows.pop(name, None)
+        self.say()
+
+    def for_real(self, real: bool) -> None:
+        if real:
+            (self.folder / "for-real").write_bytes(b"")
+        else:
+            (self.folder / "for-real").unlink(missing_ok=True)
+
+
+def a_small_picture(scratch: Path) -> bytes | None:
+    """A picture of this screen, made small, as the driver hands one over:
+    for the window's proof. None where none could be taken."""
+    file = scratch / "a-small-picture.png"
+    taken = subprocess.run(
+        ["/usr/sbin/screencapture", "-x", "-t", "png", str(file)],
+        capture_output=True,
+        check=False,
+    )
+    if taken.returncode != 0 or not file.is_file():
+        return None
+    subprocess.run(["/usr/bin/sips", "-Z", "480", str(file)], capture_output=True, check=False)
+    held = file.read_bytes()
+    file.unlink(missing_ok=True)
+    return held
+
+
+def settings_page() -> str:
+    """The page System Settings is on, by its window's name: "" while it
+    has no window."""
+    said = osascript(_SETTINGS_PAGE, seconds=20)
+    return said.stdout.strip() if said.returncode == 0 else ""
+
+
+def step_window(
+    app: App, pictures: Pictures, picture: str, shows: str
+) -> tuple[list[str], list[str]]:
+    """The window for what macOS has to allow, read as VoiceOver reads it
+    and photographed: its sentences and its buttons, in order."""
+    read, region = read_window(app, "step")
+    if region is not None:
+        pictures.take(picture, shows, region)
+    return sentences(read), buttons_of(read)
+
+
+def step_expected(held: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """The sentences and the buttons the window holds, by what the app
+    says it holds (app.Tray writes it down): each row's name, the line
+    under it, and its mark or its button."""
+    said = [str(held.get("heading"))]
+    if held.get("text"):
+        said.append(str(held["text"]))
+    if held.get("proof"):
+        said += STEP_PROOF
+    pressed = []
+    for row in held.get("rows", []):
+        said.append(str(row["name"]))
+        if row["line"]:
+            said.append(str(row["line"]))
+        if row["done"]:
+            said.append(str(row["done"]))
+        else:
+            pressed.append(str(row["button"]))
+    return said, [*pressed, *[str(title) for title in held.get("buttons", [])]]
+
+
+def check_the_step(app: App, pictures: Pictures) -> None:
+    """The first run, from its first window to Done, in a copy of the app
+    whose own `autogpt-shim` is the stand-in: the sign-in, the connection
+    and what macOS answers are the check's, and everything the app does
+    with them is the app's own.
+
+    Sign in is pressed, and the window stays; the Mac connects, and the
+    same window holds the step; a row's button has macOS asked, or opens
+    System Settings on the row's own page (for real); a row changes by
+    itself once macOS says yes; the app is ended as macOS ends it for
+    screen recording, and comes back on the rows that are left; and once
+    nothing is left the window shows a picture, and Done ends it. Then
+    something is taken back: the icon is marked, and the window is back
+    on that row.
+
+    Nobody answers a question of macOS's here, and macOS quits and reopens
+    nothing: those are a person's, at a Mac."""
+    states = sorted(path.name for path in (app.own / "state").iterdir() if path.is_dir())
+    if len(states) != 1:
+        expect(False, f"the app keeps one connection's state ({states})")
+        return
+    copy = app.scratch / "with-a-step" / MAC_APP
+    shutil.copytree(app.app, copy, symlinks=True)
+    shim = copy / "Contents" / "MacOS" / NAME
+    # The real one stays beside it, for the looks that are made for real.
+    shim.rename(shim.with_name(f"{NAME}.real"))
+    shim.write_text(STAND_IN_THAT_LOOKS, encoding="utf-8")
+    shim.chmod(0o755)
+    looks = Looks(app.scratch / "looks")
+    stood = App(copy, app.scratch, app.env, app.work, own=app.scratch / "own-with-a-step")
+    stood.env["AUTOGPT_CHECK_LOOKS"] = str(looks.folder)
+    where = stood.own / "state" / states[0]
+    for folder in (stood.own, where.parent, where):
+        folder.mkdir(mode=0o700)
+    stood.stand_in.unlink(missing_ok=True)
+    entry = stood.home / LOGIN_AGENT
+    entry.unlink(missing_ok=True)
+    picture = a_small_picture(app.scratch)
+    expect(picture is not None, "a picture of the screen can be taken, for the proof's stand-in")
+    try:
+        stood.start()
+        if not until(stood.stand_in.is_file, 60):
+            expect(False, "the app starts the program beside it for its connection")
+            return
+        pid = int(stood.stand_in.read_text(encoding="ascii").strip())
+        with Connection(where, pid) as says_it:
+            says_it.say(phase="stopped", why="signed_out", signed_in=False)
+            # From a folder that is no Applications folder: the window
+            # says nothing of starting at login.
+            first = first_window(
+                stood,
+                pictures,
+                FIRST_WINDOW_ELSEWHERE,
+                "19-first-window-before-the-sign-in",
+                "the first window, before Sign in is pressed (a stand-in for the connection)",
+            )
+            was = first[0][2] if first and len(first[0]) >= 3 else ""
+
+            (looks.folder / "signing-in").write_bytes(b"")
+            pressed = stood.press("Sign in")
+            stays = until(lambda: stood.step_said().get("lead") == SIGNING_IN, 30)
+            held = stood.step_said()
+            expect(
+                pressed.returncode == 0 and stays and "dialog" not in stood.said(),
+                f"Sign in is pressed, and the window stays and says that the sign-in is in "
+                f"the browser ({pressed.stderr.strip()!r}, {held})",
+            )
+            expect(
+                held.get("buttons") == ["Not now"]
+                and held.get("heading") == FIRST_WINDOW_ELSEWHERE[0],
+                f"it is the first window still, and Sign in is not offered twice ({held})",
+            )
+            said, buttons = step_window(
+                stood,
+                pictures,
+                "20-first-window-while-signing-in",
+                "the same window after Sign in was pressed, while the sign-in is in the browser",
+            )
+            expect(
+                said == [FIRST_WINDOW_ELSEWHERE[0], SIGNING_IN, *FIRST_WINDOW_ELSEWHERE[2:]]
+                and buttons == ["Not now"],
+                f"VoiceOver reads the window as it was, with where the sign-in stands in "
+                f"place of its first sentence ({said}, {buttons})",
+            )
+
+            # The sign-in is made, and the Mac connects: a connection that
+            # goes without computer use, as one does that macOS has
+            # allowed nothing yet.
+            (looks.folder / "signing-in").unlink()
+            says_it.say(computer_use_problem="accessibility+screen_recording")
+            went_on = until(lambda: stood.step_said().get("heading") == STEP_HEADING, 60)
+            held = stood.step_said()
+            expect(
+                went_on,
+                f"connected, the window goes on to what macOS has to allow, by itself ({held})",
+            )
+            if not went_on:
+                return
+            rows_held = [(row["name"], row["button"]) for row in held["rows"]]
+            expect(
+                held["text"] == STEP_TEXT
+                and rows_held == [(name, "Ask now") for name in STEP_ROWS]
+                and held["buttons"] == STEP_BUTTONS
+                and held["done_enabled"] is False,
+                f"it has a row for each of the four, each with Ask now, and Done can't be "
+                f"pressed yet ({held})",
+            )
+            said, buttons = step_window(
+                stood,
+                pictures,
+                "21-step-nothing-allowed-yet",
+                "the step, in the first window's place, once the Mac is connected "
+                "(a stand-in for what macOS allows)",
+            )
+            expect(
+                (said, buttons) == step_expected(held),
+                f"VoiceOver reads the step from its heading down, row by row ({said}, {buttons})",
+            )
+            spoken = stood.buttons_said()[: len(STEP_ROWS)]
+            expect(
+                spoken == [f"Ask now: {name}" for name in STEP_ROWS],
+                f"VoiceOver says of each row's button what it does and for which row "
+                f"({spoken})",
+            )
+            now = stood.window()
+            at = now[0][2] if now and len(now[0]) >= 3 else ""
+            expect(
+                bool(was) and was.split(",")[1] == at.split(",")[1],
+                f"it is the same window: its top edge is where the first window's was "
+                f"({was!r}, {at!r})",
+            )
+            menu = stood.menu_said()
+            expect(
+                STEP_ENTRY in menu
+                and not any("Computer use is not working" in row for row in menu),
+                f"the menu has the way back to the window, in place of the sentence that "
+                f"named a switch ({menu})",
+            )
+
+            # A row's button: macOS is asked, and from then on the row
+            # opens System Settings on its own page.
+            pressed = stood.press_said(f"Ask now: {STEP_ROWS[0]}")
+            asked = until(lambda: looks.asked("ask-control") == 1, 30)
+            opens = until(lambda: stood.step_rows()["control"]["button"] == "Open Settings", 30)
+            expect(
+                pressed.returncode == 0 and asked and opens,
+                f"Ask now on the first row has macOS asked, once, and the row then offers "
+                f"Open Settings ({pressed.stderr.strip()!r}, {looks.asked('ask-control')}, "
+                f"{stood.step_rows().get('control')})",
+            )
+            pressed = stood.press_said(f"Open Settings: {STEP_ROWS[0]}")
+            on_page = until(lambda: settings_page() == SETTINGS_PAGES["control"], 60)
+            expect(
+                pressed.returncode == 0 and on_page,
+                f"Open Settings opens System Settings on {SETTINGS_PAGES['control']} "
+                f"({pressed.stderr.strip()!r}, {settings_page()!r})",
+            )
+            time.sleep(2)
+            beside = stood.window()
+            at_left = beside[0][2].split(",")[0] if beside and len(beside[0]) >= 3 else ""
+            expect(
+                at_left.isdigit() and int(at_left) <= 40,
+                f"once a row's button was pressed the window stands at the screen's left "
+                f"edge, out of the way of the switch ({beside[0][2] if beside else None!r})",
+            )
+            pictures.take(
+                "22-step-beside-system-settings",
+                "System Settings, opened by the row's button on the row's own page, with the "
+                "step beside it at the screen's edge",
+            )
+            osascript(_QUIT_SETTINGS, seconds=30)
+
+            # macOS says yes: nothing is pressed.
+            looks.say(accessibility=True)
+            by_itself = until(lambda: stood.step_rows()["control"]["done"] == "Working", 30)
+            row = stood.step_rows()["control"]
+            expect(
+                by_itself and row["line"] == STEP_CHECKED and row["button"] == "",
+                f"the row changes by itself once macOS says yes, and says how it was checked "
+                f"({row}; proofs asked for: {looks.asked('prove')})",
+            )
+            held = stood.step_said()
+            said, buttons = step_window(
+                stood,
+                pictures,
+                "23-step-first-row-working",
+                "the first row done and checked, with nothing pressed for it",
+            )
+            expect(
+                (said, buttons) == step_expected(held),
+                f"VoiceOver reads the row's mark and its line ({said}, {buttons})",
+            )
+
+            # The second switch goes on, and macOS quits the app, as it
+            # does for screen recording (Quit & Reopen): the app is ended
+            # with the window up.
+            stood.press_said(f"Ask now: {STEP_ROWS[1]}")
+            until(lambda: looks.asked("ask-see") == 1, 30)
+            looks.say(picture, screen_recording=True)
+            nudged = until((where / "look-again").is_file, 30)
+            expect(
+                nudged,
+                "once macOS allows both, the app asks its connection to look at once, for "
+                "the chat a person opens next",
+            )
+            (where / "look-again").unlink(missing_ok=True)
+            assert stood.running is not None
+            stood.running.terminate()
+            exited = stood.running.wait(60)
+            print(f"note  the app, ended as macOS ends it, exited with {exited}", flush=True)
+            expect(
+                until(lambda: stood.left_running() == [], 60),
+                f"ended with the window up, the app leaves nothing running "
+                f"({stood.left_running()})",
+            )
+
+        # Opened again, as macOS reopens it.
+        stood.stand_in.unlink(missing_ok=True)
+        stood.says.unlink(missing_ok=True)
+        stood.start()
+        if not until(stood.stand_in.is_file, 60):
+            expect(False, "opened again, the app starts its connection")
+            return
+        pid = int(stood.stand_in.read_text(encoding="ascii").strip())
+        with Connection(where, pid) as says_it:
+            back = until(lambda: stood.step_said().get("heading") == STEP_HEADING, 60)
+            held = stood.step_said()
+            expect(
+                back and "dialog" not in stood.said(),
+                f"opened again, the app comes back on the step by itself, with no first "
+                f"window before it ({list(stood.said())}, {held})",
+            )
+            if not back:
+                return
+            done = {need: row["done"] for need, row in stood.step_rows().items()}
+            left = {need: row["button"] for need, row in stood.step_rows().items()}
+            expect(
+                done == {"control": "Working", "see": "Working", "folders": "", "scripts": ""}
+                and (left["folders"], left["scripts"]) == ("Ask now", "Ask now"),
+                f"the two rows macOS has allowed are done, and the two that are left can "
+                f"be asked for ({done}, {left})",
+            )
+            said, buttons = step_window(
+                stood,
+                pictures,
+                "24-step-back-after-the-app-was-reopened",
+                "the app opened again after it was ended with the step up: the rows that "
+                "are left, and no first window",
+            )
+            expect(
+                (said, buttons) == step_expected(held),
+                f"VoiceOver reads the rows that are left ({said}, {buttons})",
+            )
+
+            # The folders are allowed, and scripts are answered No. What
+            # macOS says of each is there to be found only once it was
+            # asked: the app must not look before.
+            time.sleep(2 * 2.5)
+            expect(
+                (stood.step_rows()["folders"]["button"], stood.step_rows()["scripts"]["button"])
+                == ("Ask now", "Ask now"),
+                f"with nothing pressed, the two rows stay as they are ({stood.step_rows()})",
+            )
+            looks.answer("ask-folders", folders=True)
+            pressed = stood.press_said(f"Ask now: {STEP_ROWS[2]}")
+            allowed = until(lambda: stood.step_rows()["folders"]["done"] == "Allowed", 30)
+            expect(
+                pressed.returncode == 0 and allowed and looks.asked("ask-folders") == 1,
+                f"Ask now on the third row has macOS asked for the folders, and the row is "
+                f"done once it allows them ({pressed.stderr.strip()!r}, "
+                f"{looks.asked('ask-folders')}, {stood.step_rows().get('folders')})",
+            )
+            looks.say(folders=True)
+            looks.answer("ask-scripts", scripts=False)
+            pressed = stood.press_said(f"Ask now: {STEP_ROWS[3]}")
+            refused = until(lambda: stood.step_rows()["scripts"]["button"] == "Open Settings", 30)
+            looks.say(scripts=False)
+            row = stood.step_rows()["scripts"]
+            expect(
+                refused and "switch on System Events for AutoGPT under Automation" in row["line"],
+                f"a No to macOS's question is a switch the row names and opens ({row})",
+            )
+            held = stood.step_said()
+            said, buttons = step_window(
+                stood,
+                pictures,
+                "25-step-scripts-answered-no",
+                "the fourth row where macOS's question was answered No: its switch, and the "
+                "button that opens it",
+            )
+            expect(
+                (said, buttons) == step_expected(held),
+                f"VoiceOver reads the row's switch ({said}, {buttons})",
+            )
+            pressed = stood.press_said(f"Open Settings: {STEP_ROWS[3]}")
+            on_page = until(lambda: settings_page() == SETTINGS_PAGES["scripts"], 60)
+            expect(
+                pressed.returncode == 0 and on_page and looks.asked("ask-scripts") == 1,
+                f"its button opens System Settings on {SETTINGS_PAGES['scripts']}, and macOS, "
+                f"which has its answer, is asked no second time "
+                f"({pressed.stderr.strip()!r}, {settings_page()!r}, {looks.asked('ask-scripts')})",
+            )
+            osascript(_QUIT_SETTINGS, seconds=30)
+
+            # Switched on there: nothing is left.
+            looks.say(scripts=True)
+            finished = until(lambda: stood.step_said().get("heading") == STEP_DONE_HEADING, 30)
+            held = stood.step_said()
+            expect(
+                finished
+                and held.get("done_enabled") is True
+                and held.get("buttons") == ["Done"]
+                and held.get("proof") is True
+                and held.get("picture_bytes") == len(picture or b""),
+                f"once nothing is left the window has the picture that was taken, and Done "
+                f"({ {name: held.get(name) for name in ('heading', 'buttons', 'proof')} }, "
+                f"{held.get('picture_bytes')} bytes)",
+            )
+            said, buttons = step_window(
+                stood,
+                pictures,
+                "26-step-all-done-with-the-picture",
+                "nothing left: every row with its mark, and a small picture of this screen "
+                "(a stand-in for the driver's)",
+            )
+            expect(
+                (said, buttons) == step_expected(held),
+                f"VoiceOver reads the two lines beside the picture, and each row's mark "
+                f"({said}, {buttons})",
+            )
+            kept = [
+                path.name
+                for path in [*stood.own.rglob("*"), *stood.home.rglob("*.png")]
+                if path.is_file() and picture is not None and picture[:64] in path.read_bytes()
+            ]
+            expect(kept == [], f"the picture is in no file of the app's ({kept})")
+            pressed = stood.press("Done")
+            gone = until(lambda: not stood.step_said(), 30)
+            expect(
+                pressed.returncode == 0 and gone and STEP_ENTRY not in stood.menu_said(),
+                f"Done ends the step: the window goes, and the menu's entry with it "
+                f"({pressed.stderr.strip()!r}, {stood.menu_said()})",
+            )
+            says_it.say()
+
+            # macOS takes one back. A chat's check finds it gone, and the
+            # connection says so.
+            looks.say(accessibility=False)
+            says_it.say(computer_use_problem="accessibility")
+            lost = until(lambda: stood.said().get("attention") is True, 60)
+            reopened = until(lambda: stood.step_said().get("heading") == STEP_HEADING, 30)
+            row = stood.step_rows().get("control", {})
+            expect(
+                lost and reopened and row.get("button") == "Open Settings",
+                f"what macOS took back reopens the window on its row "
+                f"({stood.said().get('attention')}, {row})",
+            )
+            expect(
+                str(stood.said().get("tooltip", "")).endswith(f"\n{STEP_LOST}")
+                and STEP_ENTRY in stood.menu_said(),
+                f"and the icon says what its mark is for ({stood.said().get('tooltip')!r})",
+            )
+            found = stood.find_icon()
+            if found is not None:
+                pictures.take(
+                    "27-menu-bar-icon-with-its-mark",
+                    "the icon where macOS took back something it had allowed",
+                    around(found, wide=420, high=60),
+                )
+                expect(
+                    any(STEP_LOST in said for said in found[2:4]),
+                    f"VoiceOver is told what the mark is for ({found[2:4]})",
+                )
+            step_window(
+                stood,
+                pictures,
+                "28-step-reopened-on-the-row-that-was-lost",
+                "the window, reopened by itself on the row macOS took back",
+            )
+            pressed = stood.press("Not now")
+            gone = until(lambda: not stood.step_said(), 30)
+            unmarked = until(lambda: "attention" not in stood.said(), 30)
+            expect(
+                pressed.returncode == 0 and gone and unmarked and STEP_ENTRY in stood.menu_said(),
+                f"Not now closes it and takes the mark away, and the menu keeps the way "
+                f"back ({pressed.stderr.strip()!r}, {stood.menu_said()})",
+            )
+
+            check_the_step_for_real(stood, looks, pictures)
+
+            answered, ended = stood.quit()
+            expect(
+                (answered, ended) == (0, 0),
+                f"the app quits after the step (asked: {answered}, it: {ended})",
+            )
+        check_the_step_after_an_update(stood, looks, where, pictures)
+    finally:
+        stood.end()
+        osascript(_QUIT_SETTINGS, seconds=30)
+        for line in stood.left_running():
+            subprocess.run(["/bin/kill", "-9", line.split()[0]], check=False)
+
+
+def check_the_step_after_an_update(
+    stood: App, looks: Looks, where: Path, pictures: Pictures
+) -> None:
+    """The app started as another program than the one its answers were
+    kept for, which is what an update is to macOS while the app is not
+    signed with an identity that stays. Everything was allowed before.
+
+    The app must ask macOS nothing by itself: a folder listed, or a script
+    run, would put macOS's question up at a start nobody is at. So the
+    rows for the folders and for scripts are as never asked, until their
+    buttons are pressed, and every look the app made was one that can
+    have macOS ask nothing. Nothing was taken back, so nothing opens by
+    itself and the icon has no mark."""
+    kept = stood.own / "tray" / "step.json"
+    held = read_json(kept)
+    expect(
+        isinstance(held.get("program"), str) and len(held["program"]) == 64,
+        f"the app keeps which program macOS's answers were for "
+        f"({ {name: held.get(name) for name in ('program', 'asked', 'folders', 'scripts')} })",
+    )
+    everything = ["control", "folders", "scripts", "see"]
+    held.update(
+        program="the-version-before",
+        answered="Done",
+        up=False,
+        asked=everything,
+        had=everything,
+        folders=True,
+        scripts=True,
+    )
+    kept.write_text(json.dumps(held), encoding="utf-8")
+    # macOS allows the first two. Of the folders and of scripts it says
+    # nothing to a look that does not ask.
+    looks.say(accessibility=True, screen_recording=True)
+    looks.forget("folders", "scripts")
+    before = len(looks.lines())
+    stood.stand_in.unlink(missing_ok=True)
+    stood.says.unlink(missing_ok=True)
+    stood.start()
+    if not until(stood.stand_in.is_file, 60):
+        expect(False, "started as after an update, the app starts its connection")
+        return
+    pid = int(stood.stand_in.read_text(encoding="ascii").strip())
+    with Connection(where, pid):
+        offered = until(lambda: STEP_ENTRY in stood.menu_said(), 60)
+        time.sleep(3)
+        expect(
+            offered and not stood.step_said() and "attention" not in stood.said(),
+            f"after an update the menu has the way to the window, and nothing opens or is "
+            f"marked by itself: nothing was taken back ({stood.menu_said()}, "
+            f"{list(stood.said())})",
+        )
+        if stood.find_icon() is None:
+            expect(False, "the app's icon is in the menu bar, for its entry to be chosen")
+            return
+        stood.choose_in_the_menu(STEP_ENTRY, stood.open_menu())
+        want = {
+            "control": ("Working", ""),
+            "see": ("Working", ""),
+            "folders": ("", "Ask now"),
+            "scripts": ("", "Ask now"),
+        }
+
+        def rows_now() -> dict[str, tuple[str, str]]:
+            return {
+                need: (str(row["done"]), str(row["button"]))
+                for need, row in stood.step_rows().items()
+            }
+
+        settled = until(lambda: rows_now() == want, 60)
+        expect(
+            settled,
+            f"the first two rows are as macOS has them, and the folders and scripts are to "
+            f"be asked for again ({rows_now()})",
+        )
+        step_window(
+            stood,
+            pictures,
+            "30-step-after-an-update",
+            "the app started as after an update, with everything allowed before: the two "
+            "rows macOS can't be asked about without a question are to be asked for again",
+        )
+        time.sleep(2 * 2.5)
+        since = looks.lines()[before:]
+        expect(
+            bool(since) and set(since) <= {"grants -", "prove -"},
+            f"and every look the app made by itself was one that can have macOS ask nothing "
+            f"({sorted(set(since))}, {len(since)} looks)",
+        )
+        held = read_json(kept)
+        expect(
+            held.get("program") not in (None, "the-version-before")
+            and held.get("asked") == []
+            and (held.get("folders"), held.get("scripts")) == (None, None),
+            f"what was kept for the program before is not this one's "
+            f"({ {name: held.get(name) for name in ('asked', 'folders', 'scripts')} })",
+        )
+        stood.press("Not now")
+        until(lambda: not stood.step_said(), 30)
+        answered, ended = stood.quit()
+        expect(
+            (answered, ended) == (0, 0),
+            f"the app quits after that (asked: {answered}, it: {ended})",
+        )
+
+
+def check_the_step_for_real(stood: App, looks: Looks, pictures: Pictures) -> None:
+    """The same window with nothing standing in for macOS or the driver:
+    each look is made by the app's real program, which asks macOS for
+    real, starts the driver the app comes with, reads the front window
+    through accessibility and takes a picture of this screen.
+
+    What macOS allows here is what it allows the build machine's own
+    shell, which started the check: so this shows that the real thing
+    runs and what the window makes of it, and not a person's yes."""
+    shim = stood.program.with_name(f"{NAME}.real")
+    direct = run(
+        [str(shim), "--packaged-helper", "macos-look", "prove", "-", "-"],
+        env=stood.env,
+        cwd=stood.work,
+    )
+    lines = direct.stdout.splitlines()
+    try:
+        proved = json.loads(lines[-1]) if lines else {}
+    except ValueError:
+        proved = {}
+    shown = {name: value for name, value in proved.items() if name != "picture"}
+    expect(
+        direct.returncode == 0 and isinstance(proved.get("accessibility"), bool),
+        f"the app's own program asks macOS what it allows, and the driver proves it "
+        f"(exit {direct.returncode}: {shown}, a picture of "
+        f"{len(base64.b64decode(proved.get('picture', '')))} bytes; "
+        f"{direct.stderr.strip()[-300:] if direct.returncode else ''})",
+    )
+    if direct.returncode != 0 or not isinstance(proved.get("accessibility"), bool):
+        return
+    # The look the app makes by itself, for real: macOS's two answers, and
+    # of scripts what macOS says to a call that asks no person. Nothing of
+    # the folders, which it is not told to list.
+    quiet = run(
+        [str(shim), "--packaged-helper", "macos-look", "grants", "-", "-"],
+        env=stood.env,
+        cwd=stood.work,
+    )
+    try:
+        told = json.loads(quiet.stdout.splitlines()[-1])
+    except (ValueError, IndexError):
+        told = None
+    expect(
+        quiet.returncode == 0
+        and isinstance(told, dict)
+        and {"accessibility", "screen_recording"}
+        <= set(told)
+        <= {"accessibility", "screen_recording", "scripts", "scripts_unasked"},
+        f"the look nobody presses for asks macOS, for real, only what it answers with nobody "
+        f"asked: its two answers, and what it says of scripts, which here is "
+        f"{ {name: told[name] for name in ('scripts', 'scripts_unasked') if name in told} if isinstance(told, dict) else None} "
+        f"(exit {quiet.returncode}: {told})",
+    )
+    # The window first, by the menu's entry, and then the real looks: it
+    # looks every two seconds while it is up, and its rows follow.
+    if stood.find_icon() is None:
+        expect(False, "the app's icon is in the menu bar, for its entry to be chosen")
+        return
+    chosen = stood.choose_in_the_menu(STEP_ENTRY, stood.open_menu())
+    up = until(lambda: bool(stood.step_said().get("rows")), 60)
+    expect(
+        chosen.returncode == 0 and up,
+        f"the menu's entry brings the window back ({chosen.stderr.strip()!r}, {stood.menu_said()})",
+    )
+    if not up:
+        return
+
+    def mark(allowed: object, done: object) -> str:
+        return "Working" if done is True else "Allowed" if allowed is True else ""
+
+    want = {
+        "control": mark(proved.get("accessibility"), proved.get("read_a_window")),
+        "see": mark(proved.get("screen_recording"), proved.get("took_a_picture")),
+    }
+
+    def marks() -> dict[str, str]:
+        held = stood.step_rows()
+        return {need: str(held.get(need, {}).get("done")) for need in want}
+
+    looks.for_real(True)
+    try:
+        settled = until(lambda: marks() == want, 120)
+        expect(
+            settled,
+            f"asked for real, the window's first two rows say what the real proof found "
+            f"({marks()}, the proof: {shown})",
+        )
+        held = stood.step_said()
+        step_window(
+            stood,
+            pictures,
+            "29-step-with-macos-asked-for-real",
+            "the step with nothing standing in for macOS or the driver: what the build "
+            "machine's own shell is allowed",
+        )
+        if held.get("proof"):
+            expect(
+                int(held.get("picture_bytes", 0)) > 1000,
+                f"and the picture in it is one the driver took of this screen "
+                f"({held.get('picture_bytes')} bytes)",
+            )
+    finally:
+        looks.for_real(False)
+        for title in ("Not now", "Done"):
+            if title in stood.step_said().get("buttons", []):
+                stood.press(title)
+                break
+        until(lambda: not stood.step_said(), 30)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("archive", type=Path)
@@ -1857,6 +2716,7 @@ def main() -> None:
             check_first_start(opened, pictures)
             check_a_later_start(opened)
             check_with_a_connection(opened, pictures)
+            check_the_step(opened, pictures)
             check_beside_a_terminals_entry(opened, pictures)
             check_beside_an_entry_under_the_earlier_label(opened, pictures)
             check_what_the_app_says(opened, pictures)

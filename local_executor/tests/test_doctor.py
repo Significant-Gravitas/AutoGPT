@@ -950,13 +950,13 @@ async def test_daemon_on_macos_goes_on_without_computer_use_until_it_has_both_gr
     [said] = _warned(caplog)
     assert said.startswith(
         "Going on without computer use, for files and commands: "
-        f"{named} permission not granted to the app that runs the local executor."
+        f"macOS has not granted {named} to the app that runs the local executor."
     )
     assert "`autogpt-shim doctor`" in said and "System Settings" in said
     # In a person's words, for `status` and the tray.
     assert local_state.NO_COMPUTER_USE[daemon._computer_use_problem] == (
         "Computer use is not working: macOS has not allowed it. In System Settings, under "
-        f"Privacy & Security, allow {named}, then start AutoGPT again."
+        f"Privacy & Security, allow {named}."
     )
     assert _preflight_failures(tmp_path) == []
 

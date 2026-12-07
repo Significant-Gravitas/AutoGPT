@@ -526,7 +526,8 @@ async def _check_macos_permissions(bridge: CuaDriverBridge) -> list[CheckResult]
                     "FAIL",
                     label,
                     f"not granted — System Settings → Privacy & Security → {label}, enable "
-                    f"{macos_grant_holder()}, then restart the local executor",
+                    f"{macos_grant_holder()}. A connection that is running takes it up "
+                    "within a minute",
                     blocking=True,
                 )
             )

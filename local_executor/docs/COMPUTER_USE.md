@@ -247,12 +247,17 @@ prompts for any that are missing. A shim that starts with a permission
 missing connects all the same, for files and commands, without computer
 use: it does not ask macOS for anything by itself, and says which
 permission is missing in its log and in `autogpt-shim status`. Grant it in
-System Settings → Privacy & Security, then start the shim again (for the
-autostart service, `launchctl kickstart -k gui/$(id -u)/co.agpt.shim`). The
-shim checks once when it starts and once at the start of each chat's
-session, and offers computer use from the first check that passes; macOS
-can keep a running program from seeing a permission it was given after it
-started, which is why the restart. The start waits five seconds for the
+System Settings → Privacy & Security, and nothing needs starting again.
+macOS keeps a "no" in the program that was told it, so the driver that
+heard one goes on saying it with the switch on. While a permission is
+missing, the machine's own connection therefore asks macOS afresh, by a
+process started for the asking (`macos_grants.py`): every ten seconds for
+the first ten minutes, then once a minute. Once macOS says yes to both, it
+starts the driver again, checks through the new one, and says HELLO again
+with computer use. A chat's session checks through the same driver at its
+start, and offers computer use from the first check that passes. The Mac
+app has the connection look at once when its own window sees a permission
+arrive (`local_state.ask_to_look_again`). The start waits five seconds for the
 driver to be found, and five for it to start and answer; a slower one
 doesn't hold the connection, and computer use is offered, with a
 reconnect, once its check has passed. A connection that went without

@@ -34,7 +34,7 @@ import pytest
 
 from autogpt_local_executor import install, local_state, packaged, supervise
 from autogpt_local_executor.local_state import STOPPED, State
-from autogpt_local_executor.tray import app, hooks, macos, model
+from autogpt_local_executor.tray import app, hooks, macos, model, step
 from autogpt_local_executor.tray.app import CantStartAtLogin
 from autogpt_local_executor.tray.model import (
     Action,
@@ -48,6 +48,8 @@ from autogpt_local_executor.tray.model import (
     view,
     welcome,
 )
+from autogpt_local_executor.tray.step import Found, Need
+from autogpt_local_executor.tray.walk import Shown
 from tests.test_tray_app import (
     ARGUMENTS,
     _a_desk_for,
@@ -3395,9 +3397,10 @@ def test_the_first_window_holds_its_sentences_and_buttons_in_order() -> None:
     shell._target = macos._target_class().alloc().initWithShell_(shell)
     asked = welcome(signed_in=False, starts_at_login=True, manner=Manner.MAC)
 
-    window = shell._window(asked)
+    window, held = shell._window(asked)
 
     try:
+        assert [str(button.title()) for button in held] == ["Sign in", "Not now"]
         assert str(window.title()) == "AutoGPT"
         views = _all_views(window.contentView())
         # Of a control, the cell is what VoiceOver reads.
@@ -3455,6 +3458,507 @@ def test_a_button_of_the_window_answers_its_question() -> None:
     shell._open(closed)
     closed.window.close()
     assert closed.answered.is_set() and closed.answer is None
+
+
+# ── The window for what macOS has to allow ───────────────────────────────────
+
+PART_WAY = step.step(Found(control=True, read_a_window=True), asked=frozenset({Need.SEE}))
+ALL_DONE = step.step(
+    Found(
+        control=True,
+        see=True,
+        folders=True,
+        scripts=True,
+        read_a_window=True,
+        took_a_picture=True,
+    )
+)
+
+
+def _a_png(width: int = 8, height: int = 5) -> bytes:
+    """A picture AppKit can draw, as the driver hands one over."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        check = zlib.crc32(kind + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", check)
+
+    rows = b"".join(b"\x00" + b"\x40\x80\xc0" * width for _row in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_the_step_is_read_from_its_heading_down_row_by_row() -> None:
+    """What the window holds, in the order VoiceOver reads it: a row is
+    its name, the line under it, and its mark or its button."""
+    assert macos.step_parts(PART_WAY) == [
+        ("heading", "Let Otto use this Mac's screen"),
+        ("text", PART_WAY.text),
+        ("row", "Control the mouse and keyboard"),
+        ("line", "Checked: AutoGPT read the name of the front window."),
+        ("mark", "Working"),
+        ("row", "See the screen"),
+        ("line", PART_WAY.rows[1].line),
+        ("row-button", "Open Settings"),
+        ("row", "Desktop, Documents and Downloads"),
+        ("line", "macOS asks once for each. Better now than in the middle of a chat."),
+        ("row-button", "Ask now"),
+        ("row", "Control System Events"),
+        ("line", PART_WAY.rows[3].line),
+        ("row-button", "Ask now"),
+        ("button", "Not now"),
+        ("button", "Done"),
+    ]
+    assert macos.step_parts(ALL_DONE) == [
+        ("heading", "Otto can use this Mac's screen"),
+        ("proof", "This is what AutoGPT sees right now"),
+        (
+            "proof-note",
+            "Taken a moment ago and not kept. Otto only looks while he is working for you.",
+        ),
+        ("row", "Control the mouse and keyboard"),
+        ("mark", "Working"),
+        ("row", "See the screen"),
+        ("mark", "Working"),
+        ("row", "Desktop, Documents and Downloads"),
+        ("mark", "Allowed"),
+        ("row", "Control System Events"),
+        ("mark", "Allowed"),
+        ("button", "Done"),
+    ]
+
+
+def test_a_rows_button_is_said_with_its_row() -> None:
+    """Two rows can have the same button. VoiceOver says which is which."""
+    said = [macos.row_button_said(row) for row in PART_WAY.rows if row.button]
+
+    assert said == [
+        "Open Settings: See the screen",
+        "Ask now: Desktop, Documents and Downloads",
+        "Ask now: Control System Events",
+    ]
+    assert len(set(said)) == len(said)
+
+
+def test_each_row_has_a_picture_of_macos_own() -> None:
+    assert set(macos.STEP_SYMBOLS) == set(Need)
+    assert all(re.fullmatch(r"[a-z0-9.]+", name) for name in macos.STEP_SYMBOLS.values())
+
+
+def test_voiceover_is_told_what_the_icons_mark_is_for() -> None:
+    lost = view(CONNECTED, Manner.MAC)
+    lost = View(lost.icon, f"{lost.tooltip}\n{model.MAC_LOST}", lost.menu, attention=True)
+
+    said = macos.spoken(lost)
+
+    assert said.startswith("AutoGPT: Connected since ")
+    assert said.endswith(". macOS no longer allows something Otto needs.")
+    assert "\n" not in said and ".:" not in said
+
+
+def _said_of(held: step.Step, picture: bytes | None = None) -> dict[str, Any]:
+    """What the app writes down of a window that holds `held`."""
+    from autogpt_local_executor.tray.walk import Walk
+
+    walk = Walk(lambda _shown: None, own=Path("unused"), where=Path("unused"))
+    walk._drawn = Shown(step=held, picture=picture)
+    said = walk.said()
+    assert said is not None
+    return said
+
+
+def test_the_check_expects_the_step_the_app_shows(scripts: dict[str, ModuleType]) -> None:
+    """The check on the build machine has the window's words written out,
+    and reads the window as VoiceOver does. Both are held here to what the
+    app says and draws."""
+    check = scripts["check_macos_app"]
+    nothing = step.step(Found())
+
+    assert (check.STEP_HEADING, check.STEP_DONE_HEADING) == (step.HEADING, step.DONE_HEADING)
+    assert check.STEP_TEXT == nothing.text
+    assert check.STEP_ROWS == [row.name for row in nothing.rows]
+    assert check.STEP_CHECKED == step.CONTROL_CHECKED
+    assert check.STEP_PROOF == [step.PROOF_TITLE, step.PROOF_NOTE]
+    assert check.STEP_BUTTONS == list(nothing.buttons)
+    assert (check.STEP_ENTRY, check.STEP_LOST) == (model.MAC_STEP_ENTRY, model.MAC_LOST)
+    assert check.SIGNING_IN == model.Doing.SIGNING_IN.value
+    # A row's button is pressed by what VoiceOver says of it.
+    assert f"Ask now: {check.STEP_ROWS[0]}" == macos.row_button_said(nothing.rows[0])
+    waiting = step.step(Found(), asked=frozenset({Need.CONTROL}))
+    assert f"Open Settings: {check.STEP_ROWS[0]}" == macos.row_button_said(waiting.rows[0])
+    # The pages the check sees System Settings open on are the rows' own.
+    from autogpt_local_executor import macos_grants
+
+    assert set(check.SETTINGS_PAGES) <= set(macos_grants.SETTINGS)
+    assert macos_grants.SETTINGS["control"].endswith("Privacy_" + check.SETTINGS_PAGES["control"])
+    assert macos_grants.SETTINGS["scripts"].endswith("Privacy_" + check.SETTINGS_PAGES["scripts"])
+    # What the check expects VoiceOver to read is what the window is made
+    # of, by what the app writes down of it.
+    for held in (PART_WAY, ALL_DONE, nothing):
+        parts = macos.step_parts(held)
+        assert check.step_expected(_said_of(held, _a_png())) == (
+            [text for kind, text in parts if kind not in ("row-button", "button")],
+            [text for kind, text in parts if kind in ("row-button", "button")],
+        )
+
+
+@not_on_windows
+def test_the_checks_stand_in_answers_a_look_as_the_app_reads_one(
+    scripts: dict[str, ModuleType], tmp_path: Path
+) -> None:
+    """On the build machine the app asks its own program what macOS
+    allows, and the check's stand-in for that program answers. What it
+    prints is read by the app's own reader, and each look it is asked for
+    is written down."""
+    from autogpt_local_executor import macos_grants
+
+    check = scripts["check_macos_app"]
+    shim = tmp_path / "autogpt-shim"
+    shim.write_text(check.STAND_IN_THAT_LOOKS, encoding="utf-8")
+    shim.chmod(0o755)
+    looks = check.Looks(tmp_path / "looks")
+    env = {**os.environ, "AUTOGPT_CHECK_LOOKS": str(looks.folder)}
+
+    def look(what: str, also: str = "-") -> subprocess.CompletedProcess[bytes]:
+        command = [str(shim), packaged.HELPER_OPTION, macos_grants.LOOK, what, also, "-"]
+        return subprocess.run(command, env=env, capture_output=True, timeout=60, check=False)
+
+    nothing = look("grants")
+    assert macos_grants.read_answer(nothing.stdout) == macos_grants.Looked(
+        accessibility=False, screen_recording=False
+    )
+    # A proof of what macOS does not allow has read no window.
+    assert macos_grants.read_answer(look("prove").stdout) == macos_grants.Looked(
+        accessibility=False, screen_recording=False
+    )
+    picture = _a_png()
+    looks.say(picture, accessibility=True, screen_recording=True, folders=True)
+    assert macos_grants.read_answer(look("grants", "folders").stdout) == macos_grants.Looked(
+        accessibility=True, screen_recording=True, folders=True
+    )
+    assert macos_grants.read_answer(look("prove").stdout) == macos_grants.Looked(
+        accessibility=True,
+        screen_recording=True,
+        read_a_window=True,
+        took_a_picture=True,
+        picture=picture,
+    )
+    # macOS's question for the first two: asked, and not allowed yet.
+    assert macos_grants.read_answer(look("ask-control").stdout) == macos_grants.Looked(
+        accessibility=False
+    )
+    assert macos_grants.read_answer(look("ask-see").stdout) == macos_grants.Looked(
+        screen_recording=False
+    )
+    # A look the check has no answer for could not be made.
+    assert look("ask-folders").returncode == 1
+    looks.answer("ask-folders", folders=False)
+    assert macos_grants.read_answer(look("ask-folders").stdout) == macos_grants.Looked(
+        folders=False
+    )
+    assert (looks.asked("grants"), looks.asked("prove"), looks.asked("ask-folders")) == (2, 2, 2)
+    assert looks.asked("ask-scripts") == 0
+    assert looks.lines()[:2] == ["grants -", "prove -"] and "grants folders" in looks.lines()
+    # What macOS no longer says to a look that does not ask.
+    looks.forget("folders")
+    assert macos_grants.read_answer(look("grants").stdout) == macos_grants.Looked(
+        accessibility=True, screen_recording=True
+    )
+
+    # With the app's real program beside it, and the check's word, a look
+    # goes to that program, as it was asked.
+    real = shim.with_name("autogpt-shim.real")
+    real.write_text('#!/bin/sh\necho "the real one: $*"\n', encoding="utf-8")
+    real.chmod(0o755)
+    assert macos_grants.read_answer(look("grants").stdout) is not None
+    looks.for_real(True)
+    assert look("prove").stdout == b"the real one: --packaged-helper macos-look prove - -\n"
+    looks.for_real(False)
+    assert macos_grants.read_answer(look("prove").stdout) is not None
+
+
+@not_on_windows
+def test_the_checks_stand_in_holds_a_sign_in_for_as_long_as_the_check_says(
+    scripts: dict[str, ModuleType], tmp_path: Path
+) -> None:
+    check = scripts["check_macos_app"]
+    shim = tmp_path / "autogpt-shim"
+    shim.write_text(check.STAND_IN_THAT_LOOKS, encoding="utf-8")
+    shim.chmod(0o755)
+    looks = check.Looks(tmp_path / "looks")
+    env = {**os.environ, "AUTOGPT_CHECK_LOOKS": str(looks.folder)}
+    in_the_browser = looks.folder / "signing-in"
+    in_the_browser.write_bytes(b"")
+
+    signing_in = subprocess.Popen([str(shim), "--platform-url", "http://x", "auth"], env=env)
+    try:
+        time.sleep(0.6)
+        assert signing_in.poll() is None
+        in_the_browser.unlink()
+        assert signing_in.wait(30) == 0
+    finally:
+        if signing_in.poll() is None:
+            signing_in.kill()
+    # Any other command ends at once, as with the plain stand-in.
+    revoked = subprocess.run([str(shim), "revoke"], env=env, timeout=30, check=False)
+    assert revoked.returncode == 0
+
+
+def _a_shell_that_draws() -> macos.MacShell:
+    shell = macos.MacShell(ARGUMENTS)
+    shell._app()
+    shell._target = macos._target_class().alloc().initWithShell_(shell)
+    return shell
+
+
+def _read_aloud(window: Any) -> list[str]:
+    """The window's sentences, as VoiceOver comes to them."""
+    appkit = macos._appkit()
+    return [
+        str(found.stringValue())
+        for found in _all_views(window.contentView())
+        if isinstance(found, appkit.NSTextField) and found.cell().isAccessibilityElement()
+    ]
+
+
+def _buttons(window: Any) -> list[Any]:
+    appkit = macos._appkit()
+    return [
+        found for found in _all_views(window.contentView()) if isinstance(found, appkit.NSButton)
+    ]
+
+
+@on_a_mac
+@pytest.mark.parametrize("held", [PART_WAY, ALL_DONE])
+def test_the_steps_window_holds_its_rows_and_buttons_in_order(held: step.Step) -> None:
+    """Labels and buttons of AppKit's own, from the top: what a person
+    sees and what VoiceOver reads, in the order step_parts has."""
+    appkit = pytest.importorskip("AppKit")
+    shell = _a_shell_that_draws()
+    pressed: list[str] = []
+
+    shell.walk(Shown(step=held, picture=_a_png() if held.proof else None), pressed.append)
+
+    window = shell._walk_window
+    try:
+        assert window is not None and str(window.title()) == "AutoGPT"
+        assert window.isVisible() and int(window.level()) == int(appkit.NSFloatingWindowLevel)
+        parts = macos.step_parts(held)
+        said = [text for kind, text in parts if kind not in ("row-button", "button")]
+        assert _read_aloud(window) == said
+        buttons = _buttons(window)
+        assert [str(button.title()) for button in buttons] == [
+            text for kind, text in parts if kind in ("row-button", "button")
+        ]
+        # A row's button is found by its row, and one under the rows by
+        # what it says.
+        waiting = [row for row in held.rows if row.button]
+        assert [str(button.identifier()) for button in buttons] == [
+            *[row.need.value for row in waiting],
+            *held.buttons,
+        ]
+        assert [str(button.accessibilityLabel()) for button in buttons[: len(waiting)]] == [
+            macos.row_button_said(row) for row in waiting
+        ]
+        done = buttons[-1]
+        assert str(done.title()) == "Done" and bool(done.isEnabled()) == held.done_enabled
+        assert str(done.keyEquivalent()) == ("\r" if held.done_enabled else "")
+        if len(held.buttons) == 2:
+            assert str(buttons[-2].keyEquivalent()) == "\x1b"
+        # No picture says anything the words beside it don't.
+        images = [
+            found
+            for found in _all_views(window.contentView())
+            if isinstance(found, appkit.NSImageView)
+        ]
+        assert not [found for found in images if found.isAccessibilityElement()]
+        assert not [found for found in images if found.cell().isAccessibilityElement()]
+        ticks = sum(1 for row in held.rows if row.done)
+        assert len(images) == len(held.rows) + ticks + (1 if held.proof else 0)
+        frame = window.contentView().frame()
+        assert frame.size.width == macos.STEP_WIDTH and frame.size.height > 200
+    finally:
+        shell.walk(None, pressed.append)
+    assert shell._walk_window is None and pressed == [], "taken away, nobody pressed anything"
+
+
+@on_a_mac
+def test_the_picture_of_the_screen_is_drawn_small_from_the_bytes_in_hand(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    appkit = pytest.importorskip("AppKit")
+    monkeypatch.chdir(tmp_path)
+    shell = _a_shell_that_draws()
+
+    shell.walk(Shown(step=ALL_DONE, picture=_a_png(160, 100)), lambda _name: None)
+
+    window = shell._walk_window
+    try:
+        pictures = [
+            found
+            for found in _all_views(window.contentView())
+            if isinstance(found, appkit.NSImageView) and found.wantsLayer()
+        ]
+        (picture,) = pictures
+        size = picture.image().size()
+        assert (size.width, size.height) == (160.0, 100.0)
+        frame = picture.frame()
+        assert frame.size.width == macos.PICTURE_POINTS
+        assert abs(frame.size.height - macos.PICTURE_POINTS * 100 / 160) < 1
+        assert list(tmp_path.iterdir()) == [], "nothing of the picture is written anywhere"
+    finally:
+        shell.walk(None, lambda _name: None)
+
+    # Without a picture AppKit can draw, the two lines stand alone.
+    shell.walk(Shown(step=ALL_DONE, picture=b"not a picture"), lambda _name: None)
+    try:
+        assert _read_aloud(shell._walk_window)[1:3] == [step.PROOF_TITLE, step.PROOF_NOTE]
+    finally:
+        shell.walk(None, lambda _name: None)
+
+
+@on_a_mac
+def test_a_button_of_the_step_says_which_it_is_and_the_window_stays() -> None:
+    pytest.importorskip("AppKit")
+    shell = _a_shell_that_draws()
+    pressed: list[str] = []
+    shell.walk(Shown(step=PART_WAY), pressed.append)
+    window = shell._walk_window
+    try:
+        for button in _buttons(window):
+            shell._on_pressed(button)
+
+        assert pressed == ["see", "folders", "scripts", "Not now", "Done"]
+        assert shell._walk_window is window and window.isVisible()
+
+        # Closed by the button in its corner: said once, as nothing pressed.
+        window.close()
+        assert pressed[5:] == [""] and shell._walk_window is None
+    finally:
+        shell.walk(None, pressed.append)
+    assert pressed[5:] == [""]
+
+
+@on_a_mac
+def test_the_first_window_stays_up_and_becomes_the_step() -> None:
+    """Sign in is pressed: the question is answered, for the thread that
+    asked, and the window stays where it is with its buttons out of use.
+    What follows is drawn in that window, which keeps its top edge and
+    its middle."""
+    pytest.importorskip("AppKit")
+    shell = _a_shell_that_draws()
+    asked = welcome(signed_in=False, starts_at_login=True, manner=Manner.MAC)
+    asked = Asked(
+        asked.title,
+        asked.heading,
+        asked.text,
+        asked.buttons,
+        asked.window,
+        goes_on=frozenset({"Sign in"}),
+    )
+    question = macos._Question(asked)
+    assert shell._open(question) is True
+    window = question.window
+    sign_in, not_now = question.buttons
+
+    shell._on_pressed(sign_in)
+
+    try:
+        assert question.answered.is_set() and question.answer == "Sign in"
+        assert window.isVisible() and shell._questions == []
+        assert shell._walk_window is window
+        assert not sign_in.isEnabled() and not not_now.isEnabled()
+        was = window.frame()
+
+        pressed: list[str] = []
+        waiting = Asked(asked.title, asked.heading, asked.text, ("Not now",), asked.window)
+        shell.walk(Shown(asked=waiting), pressed.append)
+        assert shell._walk_window is window
+        assert [str(button.title()) for button in _buttons(window)] == ["Not now"]
+        # Alone in the window, Not now is still not what Return presses.
+        assert str(_buttons(window)[0].keyEquivalent()) == "\x1b"
+        shell._on_pressed(_buttons(window)[0])
+        assert pressed == ["Not now"] and question.answer == "Sign in"
+
+        shell.walk(Shown(step=PART_WAY), pressed.append)
+        assert shell._walk_window is window and window.isVisible()
+        assert _read_aloud(window)[0] == "Let Otto use this Mac's screen"
+        now = window.frame()
+        assert abs((now.origin.y + now.size.height) - (was.origin.y + was.size.height)) < 1
+        assert abs((now.origin.x + now.size.width / 2) - (was.origin.x + was.size.width / 2)) < 1
+        assert window.contentView().frame().size.width == macos.STEP_WIDTH
+    finally:
+        shell.walk(None, lambda _name: None)
+    assert not window.isVisible()
+
+
+@on_a_mac
+def test_the_window_stands_aside_once_and_stays_where_a_person_puts_it() -> None:
+    appkit = pytest.importorskip("AppKit")
+    shell = _a_shell_that_draws()
+    shell.walk(Shown(step=PART_WAY), lambda _name: None)
+    window = shell._walk_window
+    try:
+        screen = window.screen() or appkit.NSScreen.mainScreen()
+        left = screen.visibleFrame().origin.x + macos.ASIDE_POINTS
+        in_the_middle = window.frame()
+        assert in_the_middle.origin.x > left
+
+        shell.walk(Shown(step=PART_WAY, aside=True), lambda _name: None)
+        aside = window.frame()
+        assert abs(aside.origin.x - left) < 1
+        assert abs(aside.origin.y - in_the_middle.origin.y) < 1
+        assert aside.size.width == in_the_middle.size.width
+
+        # Moved back by a person, it is not moved again.
+        window.setFrameOrigin_((in_the_middle.origin.x, in_the_middle.origin.y))
+        shell.walk(Shown(step=ALL_DONE, aside=True), lambda _name: None)
+        assert abs(window.frame().origin.x - in_the_middle.origin.x) < 1
+    finally:
+        shell.walk(None, lambda _name: None)
+    assert shell._walk_aside is False
+
+
+@on_a_mac
+def test_a_button_that_does_not_go_on_closes_the_first_window_as_before() -> None:
+    pytest.importorskip("AppKit")
+    shell = _a_shell_that_draws()
+    asked = welcome(signed_in=False, starts_at_login=True, manner=Manner.MAC)
+    asked = Asked(
+        asked.title,
+        asked.heading,
+        asked.text,
+        asked.buttons,
+        asked.window,
+        goes_on=frozenset({"Sign in"}),
+    )
+    question = macos._Question(asked)
+    shell._open(question)
+
+    shell._on_pressed(question.buttons[1])
+
+    assert question.answer == "Not now" and not question.window.isVisible()
+    assert shell._walk_window is None
+
+
+@on_a_mac
+@pytest.mark.parametrize("icon", list(Icon))
+def test_the_icon_with_its_mark_is_another_picture_of_the_same_size(icon: Icon) -> None:
+    pytest.importorskip("AppKit")
+    shell = macos.MacShell()
+
+    plain, marked = shell._image(icon), shell._image(icon, True)
+
+    assert marked is not None and marked is not plain
+    assert (marked.size().width, marked.size().height) == (macos.ICON_POINTS, macos.ICON_POINTS)
+    assert marked.isTemplate() is False
+    assert bytes(marked.TIFFRepresentation()) != bytes(plain.TIFFRepresentation())
+    assert shell._image(icon, True) is marked, "made once"
 
 
 # ── The programs that run from the app ───────────────────────────────────────

@@ -209,6 +209,84 @@ async def test_a_new_display_restarts_the_driver_off_the_budget(
     assert len(_records(fake_log, "call")) == driver.MAX_STARTS_PER_WINDOW + 2
 
 
+async def test_a_driver_started_afresh_is_another_process_and_off_the_budget(
+    fake_log: Path, monkeypatch
+) -> None:
+    """macOS keeps a "no" to a permission in the process that was told it,
+    so a driver that heard one is replaced once macOS says yes
+    (start_afresh): the next call starts another, which is told what is so
+    now. That stop is the shim's own doing, as a restart for a new display
+    is, and uses up none of the starts a driver that keeps stopping gets."""
+    monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps({"screen_recording": True}))
+    bridge = fake_bridge()
+    try:
+        told_no = await bridge.call_tool("check_permissions", {"prompt": False}, timeout=10)
+        assert told_no["structuredContent"] == {"screen_recording": True}
+        # A person switches it on. The driver that runs answers as before.
+        monkeypatch.delenv("FAKE_CUA_PERMISSIONS")
+        again = await bridge.call_tool("check_permissions", {"prompt": False}, timeout=10)
+        assert again["structuredContent"] == {"screen_recording": True}
+
+        assert await bridge.start_afresh() is True
+        told_yes = await bridge.call_tool("check_permissions", {"prompt": False}, timeout=10)
+        assert told_yes["structuredContent"] == {"accessibility": True, "screen_recording": True}
+
+        for _ in range(driver.MAX_STARTS_PER_WINDOW + 1):
+            assert await bridge.start_afresh() is True
+            await bridge.call_tool("click", {"pid": 1}, timeout=10)
+    finally:
+        await bridge.close()
+
+    assert len(_records(fake_log, "initialize")) == driver.MAX_STARTS_PER_WINDOW + 3
+
+
+async def test_starting_afresh_stops_nothing_where_no_driver_runs(fake_log: Path) -> None:
+    """Nothing is started to be stopped: a driver that never ran, or one
+    the bridge has closed, is none that was told anything."""
+    bridge = fake_bridge()
+    try:
+        assert await bridge.start_afresh() is False
+        assert _records(fake_log, "initialize") == []
+        await bridge.call_tool("click", {"pid": 1}, timeout=10)
+    finally:
+        await bridge.close()
+    assert await bridge.start_afresh() is False
+    assert len(_records(fake_log, "initialize")) == 1
+
+
+async def test_starting_afresh_waits_for_a_call_that_is_under_way(
+    fake_log: Path, monkeypatch
+) -> None:
+    """A chat's click is not cut off by it: the driver is stopped once the
+    call it is in the middle of has its answer."""
+    monkeypatch.setenv("FAKE_CUA_SLOW_SECONDS", "1")
+    bridge = fake_bridge()
+    try:
+        await bridge.call_tool("click", {"pid": 1}, timeout=10)
+        slow = asyncio.ensure_future(bridge.call_tool("drag", {"pid": -2}, timeout=20))
+        for _ in range(200):
+            if any(record["tool"] == "drag" for record in _records(fake_log, "call")):
+                break
+            await asyncio.sleep(0.02)
+        # Whether the call had its answer by the time the driver was
+        # stopped: the fake ends a call it is in the middle of before it
+        # goes, so what the call came to does not say.
+        stopped_after: list[bool] = []
+        stop = bridge._stop_client
+
+        async def stopping() -> None:
+            stopped_after.append(slow.done())
+            await stop()
+
+        monkeypatch.setattr(bridge, "_stop_client", stopping)
+        assert await bridge.start_afresh() is True
+        assert stopped_after == [True], "the driver was stopped under a call"
+        assert (await slow)["content"][0]["text"] == "slow"
+    finally:
+        await bridge.close()
+    assert len(_records(fake_log, "slow_done")) == 1
+
+
 async def test_a_display_restart_cancelled_by_close_still_stops_the_old_driver(
     fake_log: Path, monkeypatch
 ) -> None:
