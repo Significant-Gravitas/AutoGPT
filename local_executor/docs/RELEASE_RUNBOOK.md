@@ -130,7 +130,8 @@ after the other:
   release: not its title, its notes, or whether it is the latest.
 - `install from the release (<runner>)` — on Linux, macOS and Windows,
   runs the install script (`install.sh`, or `install.ps1` on Windows)
-  with the release named (`AUTOGPT_SHIM_INSTALL_RELEASE`). The scripts download the build from
+  with the release named (`AUTOGPT_SHIM_INSTALL_RELEASE`). The scripts
+  download the build from
   GitHub, check it and install it; then `autogpt-shim --version` and
   `autogpt-shim doctor` are run from the install, and it is removed. This
   is where the download from GitHub is proved: a pull request has no
@@ -170,12 +171,17 @@ or handed to a browser. A fork that makes its own releases changes one
 line (`LOCAL_PC_RELEASES` in
 `autogpt_platform/frontend/src/app/api/local-pc/windows-app/helpers.ts`).
 
-Its Linux tab gives one command, which runs `install.sh` from
-`autogpt_platform/frontend/public/local-pc/`. Its macOS tab says the Mac
-app is coming and gives the same command behind "Install from a terminal".
-`install.ps1` beside the script does the same for PowerShell: the card
+Its Linux tab gives one command,
+`curl -fsSL <the deployment's address>/install.sh | sh`, and its macOS tab
+says the Mac app is coming and gives the same command behind "Install from
+a terminal". The deployment answers that address with a short script of
+its own, which fetches `install.sh` from
+`autogpt_platform/frontend/public/local-pc/` and hands it the deployment's
+two addresses
+([A script that is newer than the build it installs](#a-script-that-is-newer-than-the-build-it-installs)).
+`install.ps1` beside it does the same install for PowerShell: the card
 does not show it, and the [README](../README.md#install-alpha) does. Each
-script:
+of the two:
 
 1. downloads `autogpt-shim-SHA256SUMS` from the newest release
    (`releases/latest/download/`), or from the release

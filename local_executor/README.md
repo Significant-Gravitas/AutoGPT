@@ -465,6 +465,18 @@ as the tray program, `%LOCALAPPDATA%\AutoGPTLocalPC\current`, for a
 terminal. It is the same build as the `.zip` the command installs, and
 the two share one sign-in and one connection: use one or the other.
 
+**Which AutoGPT it connects to.** With no settings file the app connects
+to the hosted AutoGPT. For any other, its settings file
+(`%APPDATA%\autogpt-local-executor\config.toml`) names that AutoGPT's two
+addresses, `platform_url` and `platform_oauth_url`
+([Which platform](#which-platform)). The setup card of an AutoGPT that is
+not the hosted one gives a PowerShell line to run before the app is first
+opened: it puts the two addresses at the top of that file and keeps every
+other line of it. The app reads the file when it starts. To point a PC
+back at the hosted AutoGPT, take those two lines out of the file (and
+`platform_ws_url`, if it is there), choose **Quit** in the icon's menu,
+and open the app again from the Start menu.
+
 **It keeps itself up to date.** The app looks for a newer version when it
 starts and about every six hours, at the newest platform release's files.
 It fetches one in the background and puts it in place when nothing is
