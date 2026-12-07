@@ -32994,6 +32994,11 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }],
             "title": "Team Id"
           },
+          "owner_type": {
+            "$ref": "#/components/schemas/OwnerType",
+            "description": "Who owns the entry: its person, its team, or its organization",
+            "default": "USER"
+          },
           "is_hidden": {
             "type": "boolean",
             "title": "Is Hidden",

@@ -3615,11 +3615,14 @@ _GIVE_GRAPHS_TO_TEAM = """
 # $1 = the graphs, $2 = their former owner, $3 = the new owner type, $4 = the
 # organization, $5 = the team or NULL. Folders are a person's, so the entries
 # leave theirs.
+# A team's entry points at no one's builder chat: each member's is found among
+# their own chats (`copilot.model.get_or_create_builder_session`).
 _GIVE_LIBRARY_ENTRIES_TO_TEAM = """
     UPDATE {schema_prefix}"LibraryAgent"
        SET "userId" = NULL,
            "ownerType" = $3::{schema_prefix}"OwnerType",
-           "folderId" = NULL
+           "folderId" = NULL,
+           "settings" = "settings" - 'builder_chat_session_id'
      WHERE "agentGraphId" = ANY($1::text[]) AND "userId" = $2
        AND "organizationId" = $4 AND "teamId" IS NOT DISTINCT FROM $5::text
 """

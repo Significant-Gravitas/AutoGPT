@@ -24,6 +24,7 @@ from prisma.models import ChatMessage as PrismaChatMessage
 from prisma.models import ChatSession as PrismaChatSession
 from pydantic import BaseModel, Field, PrivateAttr
 
+from backend.data import ownership
 from backend.data.db_accessors import (
     chat_db,
     chat_db_is_local,
@@ -2040,11 +2041,13 @@ async def get_or_create_builder_session(
 ) -> ChatSession:
     """Return the user's builder session for *graph_id*, creating it if absent.
 
-    The session pointer is stored on
-    ``LibraryAgent.settings.builder_chat_session_id``. Ownership is enforced
-    by ``get_library_agent_by_graph_id`` (filters on ``userId``); a miss
-    raises :class:`NotFoundError` (HTTP 404), which also blocks graph-id
-    probing by unauthorized callers.
+    A person's own library entry points at their session
+    (``LibraryAgent.settings.builder_chat_session_id``). A team's or
+    organization's entry is shared by its members, so it holds no pointer:
+    each member keeps their own session, found among their chats.
+    ``get_library_agent_by_graph_id`` finds the entry where the caller works;
+    a miss raises :class:`NotFoundError` (HTTP 404), which also blocks
+    graph-id probing by unauthorized callers.
     """
     if not await has_live_resource_access(user_id, organization_id, team_id, "execute"):
         raise NotFoundError(f"Graph {graph_id} not found")
@@ -2061,13 +2064,11 @@ async def get_or_create_builder_session(
     ):
         raise NotFoundError(f"Graph {graph_id} not found")
 
-    existing_sid = library_agent.settings.builder_chat_session_id
-    if existing_sid:
-        session = await get_chat_session(existing_sid, user_id)
-        if session is not None and _builder_session_matches(
-            session, graph_id, organization_id, team_id
-        ):
-            return session
+    session = await _existing_builder_session(
+        user_id, graph_id, organization_id, team_id, library_agent
+    )
+    if session is not None:
+        return session
 
     # Serialise create-and-claim so concurrent callers for the same
     # (user_id, graph_id) don't each mint a session and orphan one
@@ -2090,13 +2091,11 @@ async def get_or_create_builder_session(
                 library_agent, organization_id, team_id
             ):
                 raise NotFoundError(f"Graph {graph_id} not found")
-            existing_sid = library_agent.settings.builder_chat_session_id
-            if existing_sid:
-                session = await get_chat_session(existing_sid, user_id)
-                if session is not None and _builder_session_matches(
-                    session, graph_id, organization_id, team_id
-                ):
-                    return session
+            session = await _existing_builder_session(
+                user_id, graph_id, organization_id, team_id, library_agent
+            )
+            if session is not None:
+                return session
 
             session = await create_chat_session(
                 user_id,
@@ -2110,12 +2109,36 @@ async def get_or_create_builder_session(
                 session, graph_id, organization_id, team_id
             ):
                 raise NotFoundError(f"Graph {graph_id} not found")
-            await library_db().update_library_agent(
-                library_agent_id=library_agent.id,
-                user_id=user_id,
-                settings=GraphSettings(builder_chat_session_id=session.session_id),
-            )
+            if not ownership.is_shared(library_agent.owner_type):
+                await library_db().update_library_agent(
+                    library_agent_id=library_agent.id,
+                    user_id=user_id,
+                    settings=GraphSettings(builder_chat_session_id=session.session_id),
+                )
             return session
+
+
+async def _existing_builder_session(
+    user_id: str,
+    graph_id: str,
+    organization_id: str | None,
+    team_id: str | None,
+    library_agent: Any,
+) -> ChatSession | None:
+    """*user_id*'s builder session for *graph_id* here, if they have one: the
+    one their own entry points at, or on a shared entry their newest."""
+    if ownership.is_shared(library_agent.owner_type) and organization_id is not None:
+        session_id = await chat_db().get_builder_session_id(
+            user_id, graph_id, organization_id, team_id
+        )
+    else:
+        session_id = library_agent.settings.builder_chat_session_id
+    if not session_id:
+        return None
+    session = await get_chat_session(session_id, user_id)
+    if not _builder_session_matches(session, graph_id, organization_id, team_id):
+        return None
+    return session
 
 
 async def get_user_sessions(
