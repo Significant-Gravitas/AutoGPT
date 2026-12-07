@@ -97,7 +97,10 @@ UNKNOWN_STATE = (
     "Post state unknown: check #announcements, delete any post for this "
     "release, then run the workflow with action sync."
 )
-NO_HIGHLIGHTS = "The notes have no Highlights section, so this release is not announced in Discord."
+NO_HIGHLIGHTS = (
+    "This release isn't announced in Discord because its notes have no Highlights section. "
+    "Not every release needs one."
+)
 UNUSABLE_HIGHLIGHTS = (
     "The notes' Highlights section has nothing that can be posted, so this release is not "
     "announced in Discord. The run summary lists anything left out."
@@ -546,9 +549,10 @@ def highlights_problem(rendered: Rendered, fresh: bool) -> str:
         )
         return f"{UNUSABLE_HIGHLIGHTS} {then}"
     then = (
-        "Add a `## Highlights` section within 24 hours of publishing and it is announced automatically."
+        "If this one has changes worth announcing, add a `## Highlights` section within 24 hours of "
+        "publishing and it posts automatically."
         if fresh
-        else "Add one, then run this workflow by hand with action sync."
+        else "If this one has changes worth announcing, add one, then run this workflow by hand with action sync."
     )
     return f"{NO_HIGHLIGHTS} {then}"
 
@@ -1214,9 +1218,9 @@ def notice_text(ctx: Context, kind: str) -> str:
     before = f"before <t:{deadline}:f>" if deadline else "within 24 hours of publishing"
     if kind == "waiting":
         return (
-            f"**{name} is not announced in Discord yet.** Its release notes have no Highlights section. "
-            f"Add a `## Highlights` section {before} and it is announced automatically. "
-            f"Nothing worth highlighting? Then nothing needs doing. {notes}"
+            f"**{name} isn't announced in Discord: its notes have no Highlights section.** Not every release "
+            f"needs one. If this one has changes worth announcing, add a `## Highlights` section {before} and "
+            f"it posts automatically. {notes}"
         )
     if kind == "unusable":
         left_out = f" What was left out: {run_link}" if run_link else ""

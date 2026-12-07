@@ -12,7 +12,7 @@ Nobody approves each post. A person writes the release notes, and the post copie
 
 A level-2 heading with "Highlights" in it, such as `## ✨ Highlights`, with the highlights under it, written for users. The post copies that section up to the next level-2 heading or `---`.
 
-- **Without it, the release isn't announced.** The release's own workflow run fails on "Release notes have a Highlights section", with a message saying what to do.
+- **Without it, the release isn't announced.** Not every release needs highlights, so leaving the section out is fine when there's nothing worth announcing. The release's own workflow run then fails on "Release notes have a Highlights section", and a line goes to a team channel, so a section that was forgotten gets noticed.
 - **Add the section within 24 hours of publishing** and the post goes out by itself.
 - **After 24 hours,** add the section, then run a `sync` by hand (below).
 - **Removing the section** from a posted release cuts its post down to the headline and link. Putting it back restores the post.

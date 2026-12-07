@@ -1049,10 +1049,12 @@ class CheckMode(unittest.TestCase):
     def test_no_highlights_fails_with_what_to_do(self):
         release = self.world.add_release(body=fixture("v0.12.2"), published_at=hours_ago(23))
         self.assertEqual(self.runner.check(), 1)
-        self.assertIn(f"{rdp.NO_HIGHLIGHTS} Add a `## Highlights` section within 24 hours", self.outcome())
+        self.assertIn(f"{rdp.NO_HIGHLIGHTS} If this one has changes worth announcing, add a `## Highlights` "
+                      "section within 24 hours", self.outcome())
         release["published_at"] = hours_ago(25)
         self.assertEqual(self.runner.check(), 1)
-        self.assertIn(f"{rdp.NO_HIGHLIGHTS} Add one, then run this workflow by hand with action sync.", self.outcome())
+        self.assertIn(f"{rdp.NO_HIGHLIGHTS} If this one has changes worth announcing, add one, then run this "
+                      "workflow by hand with action sync.", self.outcome())
 
     def test_an_unusable_section_fails_and_lists_what_was_left_out(self):
         self.world.add_release(body=body_with_highlights("odd ](x) text"))
@@ -1145,9 +1147,9 @@ class TeamNotices(unittest.TestCase):
 
     NAME = "AutoGPT Platform v0.12.1"
     WAITING = (
-        "**AutoGPT Platform v0.12.1 is not announced in Discord yet.** Its release notes have no Highlights "
-        "section. Add a `## Highlights` section before <t:{due}:f> and it is announced automatically. "
-        "Nothing worth highlighting? Then nothing needs doing. " + NOTES_LINK
+        "**AutoGPT Platform v0.12.1 isn't announced in Discord: its notes have no Highlights section.** Not "
+        "every release needs one. If this one has changes worth announcing, add a `## Highlights` section "
+        "before <t:{due}:f> and it posts automatically. " + NOTES_LINK
     )
 
     def setUp(self):
