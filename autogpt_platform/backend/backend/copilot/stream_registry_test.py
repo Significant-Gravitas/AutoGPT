@@ -418,6 +418,47 @@ async def test_mark_session_completed_skip_error_publish_emits_no_stream_error()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error_message, cancelled",
+    [("Operation cancelled", True), ("Boom", False), (None, False)],
+    ids=["stopped", "failed", "completed"],
+)
+async def test_the_completion_notice_says_whether_the_person_stopped_the_turn(
+    error_message, cancelled
+):
+    """A phone push must not tell someone who pressed Stop that the turn
+    went wrong, so the notice carries the Stop apart from a failure."""
+    fake_redis = _FakeRedis({"status": "running", "turn_id": "turn-1", "user_id": "u1"})
+    with (
+        patch.object(
+            stream_registry, "get_redis_async", new=AsyncMock(return_value=fake_redis)
+        ),
+        patch.object(
+            stream_registry, "hash_compare_and_set", new=AsyncMock(return_value=True)
+        ),
+        patch.object(stream_registry, "publish_chunk", new=AsyncMock()),
+        patch.object(
+            stream_registry.chat_db(),
+            "set_turn_duration",
+            new=AsyncMock(),
+            create=True,
+        ),
+        patch.object(stream_registry, "release_turn_slot", new=AsyncMock()),
+        patch(
+            "backend.copilot.stream_registry.dispatch_next_for_user",
+            new=AsyncMock(),
+        ),
+        patch.object(stream_registry.after_turn, "run_after_turn", new=AsyncMock()),
+    ):
+        await stream_registry.mark_session_completed(
+            "sess-1", error_message=error_message
+        )
+
+    event = stream_registry._notification_bus.publish.await_args.args[0]
+    assert event.payload.cancelled is cancelled
+
+
+@pytest.mark.asyncio
 async def test_mark_session_completed_republishes_the_error_code():
     """The executor re-publishes a turn's error here; without its code the
     client can only match the message text, which is how a budget stop came
