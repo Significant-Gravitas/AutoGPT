@@ -11,6 +11,20 @@ jobs:
     runs-on: ubuntu-24.04
     cache-mode: write
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: autogpt_platform/frontend/package.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24.22.1"
+          cache: pnpm
+          cache-dependency-path: autogpt_platform/frontend/pnpm-lock.yaml
+      - name: Seed the actual pnpm store for fresh readers
+        working-directory: autogpt_platform/frontend
+        run: pnpm install --frozen-lockfile
       - name: Create disposable cache sentinel
         run: |
           mkdir -p "$RUNNER_TEMP/cache-mode-probe"
@@ -53,6 +67,7 @@ jobs:
           test "$count" = 0
 
   fullstack:
+    needs: seed
     cache-mode: read
     permissions:
       contents: read
@@ -60,11 +75,13 @@ jobs:
     uses: $/.github/workflows/platform-fullstack-ci.yml
     with:
       e2e_suite: smoke
+      cache_read_only: true
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
   journeys:
+    needs: seed
     cache-mode: read
     permissions:
       contents: read
@@ -72,6 +89,7 @@ jobs:
     uses: $/.github/workflows/platform-fullstack-ci.yml
     with:
       e2e_suite: journeys
+      cache_read_only: true
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}

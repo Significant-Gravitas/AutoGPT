@@ -76,6 +76,7 @@ jobs:
     uses: $/.github/workflows/platform-fullstack-ci.yml
     with:
       e2e_suite: smoke
+      cache_read_only: true
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
@@ -90,6 +91,7 @@ jobs:
     uses: $/.github/workflows/platform-fullstack-ci.yml
     with:
       e2e_suite: journeys
+      cache_read_only: true
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
