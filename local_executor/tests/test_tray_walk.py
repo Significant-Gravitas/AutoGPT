@@ -53,6 +53,8 @@ class _Macos:
         self.version = (26, 6)
         # Whether a look can be made at all.
         self.can_look = True
+        # Whether the look that proves, through the driver, comes back.
+        self.can_prove = True
         self.looks: list[tuple[str, tuple[str, ...]]] = []
         self.opened: list[str] = []
         self.drivers: list[str | None] = []
@@ -63,6 +65,8 @@ class _Macos:
         self.looks.append((what, tuple(also)))
         self.drivers.append(driver)
         if not self.can_look:
+            return None
+        if what == macos_grants.PROVE and not self.can_prove:
             return None
         if what == macos_grants.PROVE:
             took = self.see and self.driver_works
@@ -684,6 +688,32 @@ def test_what_was_done_before_does_not_count_once_macos_took_it_back(tmp_path: P
     a.tick()
 
     assert [a.rows()[need].done for need in (Need.CONTROL, Need.SEE)] == [step.ALLOWED] * 2
+
+
+def test_a_proof_that_could_not_be_made_leaves_nothing_said_to_be_working(
+    tmp_path: Path,
+) -> None:
+    """Both rows were Working. macOS takes both back and gives them again,
+    and this time the look that proves does not come back at all. What
+    was done before macOS took them back is not what works now: the rows
+    say Allowed, with no picture. And a driver is not started every two
+    seconds for a proof that could not be made."""
+    a = _A(tmp_path)
+    a.tick()
+    a.macos.control = a.macos.see = True
+    a.tick()
+    assert [a.rows()[need].done for need in (Need.CONTROL, Need.SEE)] == [step.WORKING] * 2
+
+    a.macos.control = a.macos.see = False
+    a.tick()
+    a.macos.can_prove = False
+    a.macos.control = a.macos.see = True
+    for _look in range(4):
+        a.tick()
+
+    assert [a.rows()[need].done for need in (Need.CONTROL, Need.SEE)] == [step.ALLOWED] * 2
+    assert a.walk._picture is None
+    assert a.macos.made(macos_grants.PROVE) == 2
 
 
 def test_a_proof_that_says_a_picture_was_taken_and_holds_none_is_no_picture(
