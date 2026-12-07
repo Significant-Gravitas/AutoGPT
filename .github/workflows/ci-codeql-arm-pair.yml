@@ -1,0 +1,161 @@
+name: Compare native CodeQL architectures
+on:
+  push:
+    branches: [ntindle/ci-codeql-arm-pair-20261207]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+cache-mode: none
+jobs:
+  analyze:
+    name: Python CodeQL (${{ matrix.arch }}, repeat ${{ matrix.repeat }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        repeat: [1, 2]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            bundle: linux64
+            sha256: ebdb5704296af9751b378a03b24fe1f7ede5727455905bb64a9a82939beb1b4b
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            bundle: linux-arm64
+            sha256: 4d8da37ad4fc6527c95133c4097353cdc36d59c890be161d8c9efaa8c7381e91
+    env:
+      CODEQL_OVERLAY_DATABASE_MODE: none
+    steps:
+      - name: Check out the identical source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+
+      - name: Add direct and cross-file command-injection controls
+        run: >-
+          python3 .github/scripts/benchmark_codeql_action_cache.py prepare
+          --source "$GITHUB_WORKSPACE" --mode full
+
+      - name: Fetch and verify the pinned architecture bundle
+        id: bundle
+        env:
+          BUNDLE_PLATFORM: ${{ matrix.bundle }}
+          BUNDLE_SHA256: ${{ matrix.sha256 }}
+        run: |
+          archive="$RUNNER_TEMP/codeql-bundle.tar.zst"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 180 \
+            "https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-${BUNDLE_PLATFORM}.tar.zst" \
+            --output "$archive"
+          printf '%s  %s\n' "$BUNDLE_SHA256" "$archive" | sha256sum --check
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/codeql-comparison"
+          date +%s.%N > "$RUNNER_TEMP/codeql-comparison/analysis-start.txt"
+
+      - name: Initialize the production CodeQL action
+        id: codeql
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          languages: python
+          build-mode: none
+          db-location: ${{ runner.temp }}/codeql_databases
+          tools: ${{ steps.bundle.outputs.archive }}
+          config: |
+            paths-ignore:
+              - classic/frontend/build/**
+              - autogpt_platform/catalog/provenance/originals/**
+
+      - name: Run the complete production query suite
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: /language:python
+          output: ${{ runner.temp }}/codeql-comparison/sarif
+          upload: never
+          upload-database: false
+
+      - name: Record rules, findings, controls and archived source inventory
+        env:
+          REPORT_DIR: ${{ runner.temp }}/codeql-comparison
+          DATABASE_DIR: ${{ runner.temp }}/codeql_databases
+          ARCHITECTURE: ${{ matrix.arch }}
+          REPETITION: ${{ matrix.repeat }}
+        run: |
+          date +%s.%N > "$REPORT_DIR/analysis-end.txt"
+          python3 .github/scripts/benchmark_codeql_action_cache.py summarize \
+            --source "$GITHUB_WORKSPACE" --mode full \
+            --sarif "$REPORT_DIR/sarif/python.sarif" --output "$REPORT_DIR"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import zipfile
+          from pathlib import Path
+          root = Path(os.environ['REPORT_DIR'])
+          database = Path(os.environ['DATABASE_DIR'])
+          archives = list(database.rglob('src.zip'))
+          assert len(archives) == 1, archives
+          source_prefix = os.environ['GITHUB_WORKSPACE'].lstrip('/') + '/'
+          inventory = {}
+          with zipfile.ZipFile(archives[0]) as archive:
+              for entry in archive.infolist():
+                  if entry.is_dir():
+                      continue
+                  name = entry.filename.lstrip('/')
+                  assert name.startswith(source_prefix), name
+                  name = name.removeprefix(source_prefix)
+                  assert name not in inventory, name
+                  inventory[name] = hashlib.sha256(archive.read(entry)).hexdigest()
+          assert len(inventory) > 1000, len(inventory)
+          for name in ('codeql_overlay_probe.py', 'codeql_overlay_route.py', 'codeql_overlay_policy.py'):
+              assert name in inventory, name
+          (root / 'source-inventory.json').write_text(json.dumps(inventory, sort_keys=True, indent=2) + '\n')
+          summary = json.loads((root / 'summary.json').read_text())
+          summary.update(
+              architecture=os.environ['ARCHITECTURE'],
+              repetition=os.environ['REPETITION'],
+              source_files=len(inventory),
+              source_sha256=hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest(),
+              analysis_seconds=float((root / 'analysis-end.txt').read_text()) - float((root / 'analysis-start.txt').read_text()),
+          )
+          (root / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n')
+          print(json.dumps(summary, indent=2))
+          PY
+
+      - name: Preserve all analysis evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: codeql-${{ matrix.arch }}-${{ matrix.repeat }}
+          path: ${{ runner.temp }}/codeql-comparison
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    name: Verify CodeQL architecture equivalence
+    needs: analyze
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: codeql-*
+          path: ${{ runner.temp }}/codeql-architecture-reports
+      - name: Require all four analyses to retain source, rules, findings and controls
+        env:
+          REPORT_ROOT: ${{ runner.temp }}/codeql-architecture-reports
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          root = Path(os.environ['REPORT_ROOT'])
+          expected = {(arch, str(repeat)) for arch in ('amd64', 'arm64') for repeat in (1, 2)}
+          reports = [json.loads(path.read_text()) for path in root.glob('*/summary.json')]
+          actual = {(report['architecture'], report['repetition']) for report in reports}
+          assert len(reports) == 4 and actual == expected, actual
+          for field in ('source_sha', 'source_files', 'source_sha256', 'rules_count', 'rules_sha256', 'findings_count', 'findings_sha256', 'probes'):
+              assert all(report[field] == reports[0][field] for report in reports), field
+          assert all(report['probe_found'] for report in reports)
+          print(json.dumps(reports, indent=2))
+          PY
