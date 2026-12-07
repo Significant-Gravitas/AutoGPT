@@ -3,7 +3,7 @@
 Every account has exactly one clock:
 
 - an active **trial**: the trial's own start and end;
-- a **Stripe-billed** plan (BASIC, PRO, MAX, BUSINESS on an account with a
+- a **Stripe-billed** plan (PRO, MAX, BUSINESS on an account with a
   Stripe customer) with a stored billing period: that period;
 - everything else with an allowance (ENTERPRISE, a plan an admin granted
   without Stripe, an install with payment off): monthly on the day and time

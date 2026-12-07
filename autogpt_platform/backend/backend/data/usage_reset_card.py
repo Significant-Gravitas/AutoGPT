@@ -14,6 +14,7 @@ import stripe
 from prisma.enums import SubscriptionTier
 from prisma.errors import UniqueViolationError
 from prisma.models import UsageReset
+from prisma.types import UsageResetWhereInput
 from pydantic import BaseModel
 
 from backend.data.account_deletion import refuse_closed_account
@@ -186,9 +187,9 @@ async def card_reset_outcome(
     state = await get_usage_activation_state(row.userId)
     if state.tier.value != SubscriptionTier(
         row.tier
-    ).value or await _card_resets_blocked(row.userId):
+    ).value or await card_resets_blocked(row.userId):
         await _mark_refund_due(row, session)
-        granted_now = False
+        sequence = None
     else:
         clock = clock_from_state(state, now)
         if clock is None:
@@ -197,12 +198,13 @@ async def card_reset_outcome(
             )
             return None, "clock_unavailable"
         windows = clock.windows
-        granted_now = bool(
-            await _grant_paid(row, session, windows.week_start, windows.week_end, now)
+        sequence = await _grant_paid(
+            row, session, windows.week_start, windows.week_end, now
         )
-    if granted_now:
+        if sequence is not None:
+            await announce_reset(row.userId, windows.week_start, sequence)
+    if sequence is not None:
         logger.info("A usage reset paid by card was granted")
-        await announce_reset(row.userId)
         # Counted here, by the one call that granted it, whichever path
         # that was: the webhook, the buyer's return, or a retried purchase.
         posthog_client.capture(
@@ -222,7 +224,7 @@ async def card_reset_outcome(
     if current.status != "granted":
         return None, "not_paid"
     purchase = ResetPurchase.from_db(current)
-    return CardGrant(purchase=purchase, granted_now=granted_now), None
+    return CardGrant(purchase=purchase, granted_now=sequence is not None), None
 
 
 async def _mark_refund_due(row: UsageReset, session: stripe.checkout.Session) -> None:
@@ -251,9 +253,9 @@ async def _grant_paid(
     week_start: int,
     week_end: int,
     now: int,
-) -> int:
-    """Turn the paid pending row into the window's next reset. Returns 1 when
-    this call granted it, 0 when another delivery already had.
+) -> int | None:
+    """Turn the paid pending row into the window's next reset. Return the
+    assigned sequence when this call wins.
 
     One conditional update: of any number of deliveries, only the first finds
     the row pending. It is paid for, so it is always granted: if another
@@ -269,19 +271,21 @@ async def _grant_paid(
             },
             order={"sequence": "desc"},
         )
+        sequence = (last.sequence or 0) + 1 if last is not None else 1
         try:
-            return await UsageReset.prisma().update_many(
+            updated = await UsageReset.prisma().update_many(
                 where={"id": row.id, "status": "pending"},
                 data={
                     "status": "granted",
                     "weekStart": week_start,
                     "weekEnd": week_end,
-                    "sequence": (last.sequence or 0) + 1 if last is not None else 1,
+                    "sequence": sequence,
                     "grantedAt": now,
                     "stripePaymentIntentId": stripe_id(session.get("payment_intent"))
                     or None,
                 },
             )
+            return sequence if updated else None
         except UniqueViolationError:
             continue
     raise RuntimeError("Could not number a paid usage reset in its window")
@@ -391,20 +395,31 @@ async def _resume_checkout(
 
 
 async def _require_card_resets_allowed(user_id: str) -> None:
-    if await _card_resets_blocked(user_id):
+    if await card_resets_blocked(user_id):
         raise CardResetsBlocked
 
 
-async def _card_resets_blocked(user_id: str) -> bool:
+async def card_resets_blocked(user_id: str) -> bool:
     reversed_grant = await UsageReset.prisma().find_first(
-        where={
-            "userId": user_id,
-            "paidWith": "card",
-            "status": "reversed",
-            "sequence": {"not": None},
-        }
+        where=_card_reset_block_filter(user_id)
     )
     return reversed_grant is not None
+
+
+async def clear_card_reset_block(user_id: str) -> int:
+    return await UsageReset.prisma().update_many(
+        where=_card_reset_block_filter(user_id),
+        data={"status": "reversed_cleared"},
+    )
+
+
+def _card_reset_block_filter(user_id: str) -> UsageResetWhereInput:
+    return {
+        "userId": user_id,
+        "paidWith": "card",
+        "status": "reversed",
+        "sequence": {"not": None},
+    }
 
 
 async def _create_checkout(

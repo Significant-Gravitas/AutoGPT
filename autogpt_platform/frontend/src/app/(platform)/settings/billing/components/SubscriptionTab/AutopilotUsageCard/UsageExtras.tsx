@@ -30,7 +30,7 @@ export function UsageExtras({
         <UsageLine
           label="Daily reserve"
           figure={`${formatUsagePercent(reserve.percent)} used today`}
-          note={`A small part of your weekly limit kept back each day, so you can keep going after the rest is used.${reserve.refills ? ` Refills ${reserve.refills}.` : ""}`}
+          note={`A small part of your weekly limit kept back each day, so you can keep going after the rest is used.${reserve.refills ? ` Refills on ${reserve.refills}.` : ""}`}
         />
       )}
       {resetActive && (

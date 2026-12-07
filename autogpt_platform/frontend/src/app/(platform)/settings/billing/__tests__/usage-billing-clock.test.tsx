@@ -61,7 +61,7 @@ it("shows the daily reserve and when it refills", async () => {
 
   expect(await screen.findByText("Daily reserve")).toBeDefined();
   expect(screen.getByText("75% used today")).toBeDefined();
-  expect(screen.getByText(/Refills Tue, Nov 5, 8:31 PM\./)).toBeDefined();
+  expect(screen.getByText(/Refills on Tue, Nov 5, 8:31 PM\./)).toBeDefined();
 });
 
 it("shows a paid reset in force: no daily limit until the weekly reset", async () => {

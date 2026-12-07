@@ -233,6 +233,7 @@ from backend.data.credit import get_user_credit_model
 from backend.data.db_accessors import background_task_db
 from backend.data.redis_client import get_redis_async
 from backend.data.understanding import get_business_understanding
+from backend.data.usage_reset_card import card_resets_blocked
 from backend.data.workspace import build_files_block
 from backend.data.workspace_folder import resolve_attachable_workspace_folders
 from backend.integrations.codex.access import enforce_codex_access_http
@@ -2045,7 +2046,7 @@ async def get_copilot_usage(
     )
 
 
-async def _priced_for(user_id: str, offer: UsageResetOffer) -> UsageResetOffer:
+async def _priced_for(user_id: str, offer: UsageResetOffer) -> UsageResetOffer | None:
     """The offer with how this customer would pay it: from credits when the
     balance covers the whole price, otherwise by card. Read only when there
     is an offer; a balance that can't be read means the card."""
@@ -2053,9 +2054,15 @@ async def _priced_for(user_id: str, offer: UsageResetOffer) -> UsageResetOffer:
         credits = await get_user_credit_model(user_id)
         covered = await credits.get_credits(user_id) >= offer.price_credits
     except Exception:
-        logger.warning("Could not read the credit balance for a reset offer")
+        logger.warning(
+            "Could not read the credit balance for a reset offer", exc_info=True
+        )
         covered = False
-    return offer.model_copy(update={"pay_with": "credits" if covered else "card"})
+    if covered:
+        return offer.model_copy(update={"pay_with": "credits"})
+    if await card_resets_blocked(user_id):
+        return None
+    return offer.model_copy(update={"pay_with": "card"})
 
 
 class RateLimitResetResponse(BaseModel):

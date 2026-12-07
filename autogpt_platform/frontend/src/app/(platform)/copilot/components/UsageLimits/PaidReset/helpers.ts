@@ -134,3 +134,5 @@ export function describePurchaseFailure(error: unknown) {
   // twice.
   return "We couldn’t confirm the purchase. Try again: you won’t be charged twice.";
 }
+
+export const PAID_RESET_SUPPORT_URL = "mailto:contact@agpt.co";

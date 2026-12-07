@@ -30,7 +30,7 @@ export function LimitReachedExtras({ window, usage, onBought }: Props) {
     <div className="flex flex-col gap-3">
       {refills && (
         <Text tone="muted" variant="small" leading="5">
-          A small daily reserve refills {refills}.
+          A small daily reserve refills on {refills}.
         </Text>
       )}
       {offer && (

@@ -116,7 +116,7 @@ async def test_buying_with_credits_takes_them_and_resets_the_window(
     assert charge.amount == -PRICE
     # The usage state every limit check reads now carries the reset.
     assert await _resets_now(billing_user) == (START, 1)
-    announced.assert_awaited_once_with(billing_user)
+    announced.assert_awaited_once_with(billing_user, START, 1)
 
 
 @pytest.mark.asyncio
@@ -987,3 +987,40 @@ async def test_a_settled_reversal_blocks_new_card_resets_without_taking_credits(
     await credit.deduct_credits(event)  # A replay does not reapply a cleared block.
     assert await card_reset_outcome(session_id, NOW) == (None, "payment_reversed")
     assert (await _open(billing_user, "new-card-key-after-admin")).url
+
+
+@pytest.mark.asyncio
+async def test_admin_clear_only_updates_the_users_reversed_grants(billing_user):
+    other_user = str(uuid4())
+    await User.prisma().create(
+        data={"id": other_user, "email": f"{other_user}@example.com"}
+    )
+    try:
+        for user_id, key, sequence in (
+            (billing_user, "reversed-grant", 1),
+            (billing_user, "reversed-without-grant", None),
+            (other_user, "other-reversed-grant", 1),
+        ):
+            await UsageReset.prisma().create(
+                data={
+                    "userId": user_id,
+                    "purchaseKey": key,
+                    "tier": SubscriptionTier.PRO,
+                    "priceCredits": PRICE,
+                    "paidWith": "card",
+                    "status": "reversed",
+                    "weekStart": START if sequence is not None else None,
+                    "sequence": sequence,
+                }
+            )
+
+        assert await usage_reset_card.card_resets_blocked(billing_user)
+        assert await usage_reset_card.clear_card_reset_block(billing_user) == 1
+        assert not await usage_reset_card.card_resets_blocked(billing_user)
+        assert await usage_reset_card.card_resets_blocked(other_user)
+        without_grant = await find_reset_purchase(
+            billing_user, "reversed-without-grant"
+        )
+        assert without_grant is not None and without_grant.status == "reversed"
+    finally:
+        await fixtures.remove_user(other_user)

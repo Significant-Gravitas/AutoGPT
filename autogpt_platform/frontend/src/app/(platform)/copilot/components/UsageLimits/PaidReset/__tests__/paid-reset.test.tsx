@@ -366,7 +366,7 @@ describe("what a reached limit offers", () => {
       screen.getByRole("button", { name: "Reset limits now · $12.50" }),
     ).toBeDefined();
     expect(
-      screen.getByText("A small daily reserve refills Tue, Nov 5, 8:31 PM."),
+      screen.getByText("A small daily reserve refills on Tue, Nov 5, 8:31 PM."),
     ).toBeDefined();
   });
 

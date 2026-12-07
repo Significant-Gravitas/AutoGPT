@@ -3,11 +3,11 @@
 import asyncio
 import logging
 from datetime import datetime
+from hashlib import sha256
 from typing import Optional
 
 from autogpt_libs.auth import get_user_id, requires_admin_user
 from fastapi import APIRouter, Body, HTTPException, Security
-from prisma.models import UsageReset
 from pydantic import BaseModel
 
 from backend.copilot.config import ChatConfig
@@ -23,6 +23,7 @@ from backend.copilot.rate_limit import (
     set_user_tier,
 )
 from backend.data.usage_reset import ResetPurchase, list_reset_purchases
+from backend.data.usage_reset_card import clear_card_reset_block as clear_purchase_block
 from backend.data.user import get_user_by_email, get_user_email_by_id, search_users
 from backend.util.usage_windows import ClockSource
 
@@ -359,14 +360,11 @@ async def clear_card_reset_block(
     admin_user_id: str = Security(get_user_id),
 ) -> ClearCardResetBlockResponse:
     """Clear a user's card-reset purchase block while preserving payment history."""
-    cleared = await UsageReset.prisma().update_many(
-        where={
-            "userId": user_id,
-            "paidWith": "card",
-            "status": "reversed",
-            "sequence": {"not": None},
-        },
-        data={"status": "reversed_cleared"},
+    cleared = await clear_purchase_block(user_id)
+    logger.info(
+        "Admin cleared %s card-reset reversal blocks (actor_sha256=%s, target_sha256=%s)",
+        cleared,
+        sha256(admin_user_id.encode()).hexdigest(),
+        sha256(user_id.encode()).hexdigest(),
     )
-    logger.info("Admin cleared %s card-reset reversal blocks", cleared)
     return ClearCardResetBlockResponse(cleared=cleared)

@@ -190,7 +190,7 @@ async def buy_reset_with_credits(
             purchase=bought, balance=await credits.get_credits(user_id), charged=False
         )
     logger.info("A usage reset was bought with credits")
-    await announce_reset(user_id)
+    await announce_reset(user_id, week_start, sequence)
     return CreditReset(
         purchase=ResetPurchase.from_db(row), balance=balance, charged=True
     )
@@ -213,11 +213,11 @@ async def _still_in_window(
         raise ResetWindowChanged()
 
 
-async def announce_reset(user_id: str) -> None:
+async def announce_reset(user_id: str, week_start: int, sequence: int) -> None:
     """Tell every process recording this user's costs that their state just
     changed. Best effort: without it a process may count on the replaced
     counters for up to the minute it remembers a state."""
     try:
-        await mark_reset(user_id)
+        await mark_reset(user_id, week_start, sequence)
     except (RedisError, RedisClusterException, ConnectionError, OSError):
         logger.warning("Could not announce a granted usage reset")

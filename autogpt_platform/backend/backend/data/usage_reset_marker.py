@@ -10,6 +10,27 @@ def reset_mark_key(user_id: str) -> str:
     return f"usage:v2:{{{user_id}}}:reset-granted"
 
 
-async def mark_reset(user_id: str) -> None:
+# Fixed-width components sort by week and then sequence. Delivery can be
+# reordered after the database commits; an older grant must preserve the mark
+# for the later one.
+_MARK_RESET = """
+local previous = redis.call("GET", KEYS[1])
+if not previous or previous < ARGV[1] then
+    redis.call("SET", KEYS[1], ARGV[1], "EX", ARGV[2])
+end
+"""
+
+
+def reset_version(week_start: int | None, sequence: int) -> str:
+    return f"v{week_start or 0:012d}:{sequence:010d}"
+
+
+async def mark_reset(user_id: str, week_start: int, sequence: int) -> None:
     redis = await get_redis_async()
-    await redis.set(reset_mark_key(user_id), "1", ex=RESET_MARK_SECONDS)
+    await redis.eval(
+        _MARK_RESET,
+        1,
+        reset_mark_key(user_id),
+        reset_version(week_start, sequence),
+        RESET_MARK_SECONDS,
+    )

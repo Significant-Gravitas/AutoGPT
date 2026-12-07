@@ -22,6 +22,7 @@ from backend.data.usage_reset_marker import (
     RESET_MARK_SECONDS,
     mark_reset,
     reset_mark_key,
+    reset_version,
 )
 from backend.util.usage_windows import UsageWindows, windows_for_period
 
@@ -153,14 +154,23 @@ async def test_a_reset_windows_counters_share_the_users_slot_and_outlive_it(
 async def test_a_granted_reset_stops_increments_using_cached_state(
     user: str, windows: UsageWindows, now: int
 ):
-    await _spend(user, windows, 500_000, now, check_reset_mark=True)
-    await mark_reset(user)
+    stale = reset_version(None, 0)
+    latest = reset_version(windows.week_start, 2)
+    await _spend(user, windows, 500_000, now, cached_reset_version=stale)
+    await mark_reset(user, windows.week_start, 2)
+    await mark_reset(user, windows.week_start, 1)  # Late delivery of an older grant.
 
-    assert await _spend(user, windows, 500_000, now, check_reset_mark=True) is None
+    for version in (stale, reset_version(windows.week_start, 1)):
+        assert (
+            await _spend(user, windows, 500_000, now, cached_reset_version=version)
+            is None
+        )
     assert await read_counters(user, None, windows) == (500_000, 0)
 
-    await _spend(user, windows, 2_500_000, now, resets=1, reserve=0)
-    assert await read_counters(user, None, windows, resets=1) == (2_500_000, 2_500_000)
+    await _spend(
+        user, windows, 2_500_000, now, resets=2, reserve=0, cached_reset_version=latest
+    )
+    assert await read_counters(user, None, windows, resets=2) == (2_500_000, 2_500_000)
     redis = await get_redis_async()
     ttl = await redis.ttl(reset_mark_key(user))
     assert 0 < ttl <= RESET_MARK_SECONDS

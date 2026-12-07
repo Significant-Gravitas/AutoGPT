@@ -551,6 +551,28 @@ async def test_a_checkout_that_cannot_be_opened_is_an_error_not_a_grant(shop: Sh
 
 
 @pytest.mark.asyncio
+async def test_throttled_card_checkout_opens_no_session(shop: Shop):
+    shop.balance(0)
+    shop.card_rate.side_effect = HTTPException(status_code=429)
+    request = UsageResetRequest(purchase_key=KEY, price_credits=8_000, pay_with="card")
+
+    assert (await _refused(shop, request)).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_throttled_confirmation_does_not_settle_a_payment(shop: Shop):
+    shop.card_rate.side_effect = HTTPException(status_code=429)
+
+    with pytest.raises(HTTPException) as refused:
+        await confirm_usage_reset(
+            UsageResetConfirmRequest(session_id=SESSION), "user-1"
+        )
+
+    assert refused.value.status_code == 429
+    shop.settle.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_returning_from_a_paid_checkout_grants_the_reset(shop: Shop):
     shop.settle.return_value = CardSettlement(purchase=_purchase("granted", "card"))
 

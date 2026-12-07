@@ -39,8 +39,11 @@ WEEK_EXPIRY_GRACE_SECONDS = 40 * 86_400
 # week expiry, check reset mark. An empty result asks the caller to reread
 # the usage state before touching either counter.
 _RECORD_SCRIPT = """
-if ARGV[6] == "1" and redis.call("EXISTS", KEYS[3]) == 1 then
-    return {}
+if ARGV[6] ~= "" then
+    local marked = redis.call("GET", KEYS[3])
+    if marked and (marked == "1" or marked > ARGV[6]) then
+        return {}
+    end
 end
 local cost = tonumber(ARGV[1])
 local reserve = tonumber(ARGV[2])
@@ -101,7 +104,7 @@ async def record_spend(
     counts_daily: bool,
     now: int,
     resets: int = 0,
-    check_reset_mark: bool = False,
+    cached_reset_version: str = "",
 ) -> Recorded | None:
     """Add a cost atomically, or return None when the cached state is stale."""
     redis = await get_redis_async()
@@ -117,7 +120,7 @@ async def record_spend(
         "1" if counts_daily else "0",
         max(windows.day_end, now) + EXPIRY_GRACE_SECONDS,
         max(windows.pool_end, now) + WEEK_EXPIRY_GRACE_SECONDS,
-        "1" if check_reset_mark else "0",
+        cached_reset_version,
     )
     if not result:
         return None

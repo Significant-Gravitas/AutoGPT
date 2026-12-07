@@ -16,6 +16,7 @@ import {
   grantedMessage,
   isOfferStale,
   newPurchaseKey,
+  PAID_RESET_SUPPORT_URL,
   purchaseRefusal,
   rememberReturnPath,
 } from "./helpers";
@@ -58,12 +59,19 @@ async function attemptPurchase(
     });
     return "bought" satisfies Outcome;
   } catch (error) {
+    const refusal = purchaseRefusal(error);
+    const needsSupport =
+      refusal?.code === "refund_due" ||
+      refusal?.code === "card_resets_blocked" ||
+      refusal?.code === "payment_reversed";
     toast({
       title: "Couldn’t reset your limits",
       description: describePurchaseFailure(error),
       variant: "destructive",
+      action: needsSupport ? (
+        <a href={PAID_RESET_SUPPORT_URL}>Contact support</a>
+      ) : undefined,
     });
-    const refusal = purchaseRefusal(error);
     if (refusal?.code === "refund_due" || refusal?.code === "payment_reversed")
       return "refund_due" satisfies Outcome;
     return (

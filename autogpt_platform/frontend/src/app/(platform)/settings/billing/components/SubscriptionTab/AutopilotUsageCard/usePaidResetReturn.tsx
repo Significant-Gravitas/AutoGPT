@@ -14,6 +14,7 @@ import {
   grantedMessage,
   LATE_REFRESH_WAITS,
   LATE_REFRESHES,
+  PAID_RESET_SUPPORT_URL,
   takeReturnPath,
 } from "@/app/(platform)/copilot/components/UsageLimits/PaidReset/helpers";
 import { toast } from "@/components/molecules/Toast/use-toast";
@@ -66,12 +67,14 @@ async function reportReturn(
       description:
         "Your card was charged, but we couldn’t apply the reset. Contact support about your refund.",
       variant: "destructive",
+      action: <a href={PAID_RESET_SUPPORT_URL}>Contact support</a>,
     });
   } else if (result?.status === "payment_reversed") {
     toast({
       title: "Your card payment was reversed",
       description: "Contact support if you have questions about the payment.",
       variant: "destructive",
+      action: <a href={PAID_RESET_SUPPORT_URL}>Contact support</a>,
     });
   } else if (result?.status === "granted") {
     toast({

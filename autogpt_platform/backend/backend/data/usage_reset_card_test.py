@@ -253,4 +253,4 @@ async def test_a_grant_stands_when_it_cannot_be_announced(
         usage_reset, "mark_reset", AsyncMock(side_effect=RedisError("down"))
     )
 
-    await announce_reset("user-1")
+    await announce_reset("user-1", 1_800_000_000, 1)

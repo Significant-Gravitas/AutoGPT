@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict
 
 from backend.copilot.usage_counters import Recorded, read_counters, record_spend
 from backend.data.pro_activation import UsageActivationState
+from backend.data.usage_reset_marker import reset_version
 from backend.util.usage_windows import (
     ClockSource,
     ResolvedClock,
@@ -217,7 +218,11 @@ async def record_live(
         counts_daily=not skip_daily,
         now=now,
         resets=resets,
-        check_reset_mark=check_reset_mark,
+        cached_reset_version=(
+            reset_version(state.reset_week_start, state.last_reset_sequence)
+            if check_reset_mark
+            else ""
+        ),
     )
 
 
