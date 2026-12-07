@@ -6,8 +6,13 @@ from backend.data.redis_client import get_redis_async
 RESET_MARK_SECONDS = 180
 
 
+def usage_key_prefix(user_id: str) -> str:
+    """The prefix and Redis Cluster hash tag shared by a user's counters."""
+    return f"usage:v2:{{{user_id}}}"
+
+
 def reset_mark_key(user_id: str) -> str:
-    return f"usage:v2:{{{user_id}}}:reset-granted"
+    return f"{usage_key_prefix(user_id)}:reset-granted"
 
 
 # Fixed-width components sort by week and then sequence. Delivery can be

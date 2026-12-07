@@ -351,21 +351,21 @@ async def _pay_by_card(
     )
 
 
-CARD_RATE_COOLDOWN_SECONDS = 2
-CARD_RATE_REDIS_TIMEOUT_SECONDS = 2
+RESET_RATE_COOLDOWN_SECONDS = 2
+RESET_RATE_REDIS_TIMEOUT_SECONDS = 2
 
 
 async def _check_reset_rate(
     user_id: str, action: Literal["checkout", "confirm"]
 ) -> None:
     try:
-        async with asyncio.timeout(CARD_RATE_REDIS_TIMEOUT_SECONDS):
+        async with asyncio.timeout(RESET_RATE_REDIS_TIMEOUT_SECONDS):
             redis = await get_redis_async()
             allowed = await redis.set(
-                f"usage:reset_card:{action}:{user_id}",
+                f"usage:reset_rate:{action}:{user_id}",
                 "1",
                 nx=True,
-                ex=CARD_RATE_COOLDOWN_SECONDS,
+                ex=RESET_RATE_COOLDOWN_SECONDS,
             )
     except (RedisError, RedisClusterException, OSError, TimeoutError) as error:
         raise _unavailable() from error
@@ -373,7 +373,7 @@ async def _check_reset_rate(
         raise HTTPException(
             429,
             "Please wait before trying the usage reset again.",
-            headers={"Retry-After": str(CARD_RATE_COOLDOWN_SECONDS)},
+            headers={"Retry-After": str(RESET_RATE_COOLDOWN_SECONDS)},
         )
 
 

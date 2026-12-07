@@ -1,3 +1,5 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -7,7 +9,6 @@ import {
   takeReturnPath,
 } from "@/app/(platform)/copilot/components/UsageLimits/PaidReset/helpers";
 import { server } from "@/mocks/mock-server";
-import { render, waitFor } from "@/tests/integrations/test-utils";
 import { usePaidResetReturn } from "../components/SubscriptionTab/AutopilotUsageCard/usePaidResetReturn";
 
 const mockSearchParams = { current: new URLSearchParams() };
@@ -47,9 +48,20 @@ afterEach(() => {
 
 function Returning({ waitMs = 1 }: { waitMs?: number }) {
   // The usage read-out is on the page, so refreshing it reads it again.
-  useGetV2GetCopilotUsage();
+  const usage = useGetV2GetCopilotUsage();
   usePaidResetReturn(waitMs);
-  return null;
+  return usage.isSuccess ? <span>Usage loaded</span> : null;
+}
+
+function renderReturn(waitMs?: number) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <Returning waitMs={waitMs} />
+    </QueryClientProvider>,
+  );
 }
 
 function onConfirm(
@@ -90,7 +102,7 @@ describe("returning from paying for a usage reset by card", () => {
       session_id: "cs_test_paid",
     });
 
-    render(<Returning />);
+    renderReturn();
 
     await waitFor(() => expect(titles()).toContain("Your limits are reset"));
     expect(seen.sessions[0]).toBe("cs_test_paid");
@@ -109,7 +121,7 @@ describe("returning from paying for a usage reset by card", () => {
       session_id: "cs_test_slow",
     });
 
-    render(<Returning />);
+    renderReturn();
 
     await waitFor(() => expect(titles()).toContain("Your limits are reset"));
     expect(seen.sessions).toHaveLength(3);
@@ -122,7 +134,7 @@ describe("returning from paying for a usage reset by card", () => {
       session_id: "cs_test_unpaid",
     });
 
-    render(<Returning />);
+    renderReturn();
 
     await waitFor(() => expect(titles()).toContain("Confirming your payment"));
     expect(titles()).not.toContain("Your limits are reset");
@@ -139,7 +151,7 @@ describe("returning from paying for a usage reset by card", () => {
       session_id: "cs_test_refund_due",
     });
 
-    render(<Returning />);
+    renderReturn();
 
     await waitFor(() =>
       expect(toast).toHaveBeenCalledWith(
@@ -161,7 +173,7 @@ describe("returning from paying for a usage reset by card", () => {
     });
     vi.useFakeTimers();
     try {
-      const view = render(<Returning waitMs={1000} />);
+      const view = renderReturn(1000);
       await vi.waitFor(() => expect(seen.sessions).toEqual(["cs_test_left"]));
       view.unmount();
       await vi.advanceTimersByTimeAsync(10_000);
@@ -178,7 +190,7 @@ describe("returning from paying for a usage reset by card", () => {
     const seen = onConfirm(["granted"]);
     mockSearchParams.current = new URLSearchParams({ usage_reset: "cancel" });
 
-    render(<Returning />);
+    renderReturn();
 
     await waitFor(() =>
       expect(mockRouterReplace).toHaveBeenCalledWith("/settings/billing"),
@@ -191,13 +203,15 @@ describe("returning from paying for a usage reset by card", () => {
     const seen = onConfirm(["granted"]);
     mockSearchParams.current = new URLSearchParams({ usage_reset: "success" });
 
-    render(<Returning />);
+    const { unmount } = renderReturn();
 
     await waitFor(() => expect(mockRouterReplace).toHaveBeenCalled());
     expect(seen.sessions).toEqual([]);
+    unmount();
     mockRouterReplace.mockReset();
     mockSearchParams.current = new URLSearchParams();
-    render(<Returning />);
+    renderReturn();
+    await screen.findByText("Usage loaded");
     expect(mockRouterReplace).not.toHaveBeenCalled();
   });
 
@@ -209,7 +223,7 @@ describe("returning from paying for a usage reset by card", () => {
       session_id: "cs_test_paid",
     });
 
-    render(<Returning />);
+    renderReturn();
 
     await waitFor(() =>
       expect(mockRouterReplace).toHaveBeenCalledWith("/copilot?sessionId=abc"),
@@ -223,7 +237,7 @@ describe("returning from paying for a usage reset by card", () => {
       rememberReturnPath(path);
       mockSearchParams.current = new URLSearchParams({ usage_reset: "cancel" });
 
-      render(<Returning />);
+      renderReturn();
 
       await waitFor(() =>
         expect(mockRouterReplace).toHaveBeenCalledWith("/settings/billing"),

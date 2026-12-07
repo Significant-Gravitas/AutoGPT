@@ -24,10 +24,9 @@ nothing here swallows one.
 from pydantic import BaseModel
 
 from backend.data.redis_client import get_redis_async
-from backend.data.usage_reset_marker import reset_mark_key
+from backend.data.usage_reset_marker import reset_mark_key, usage_key_prefix
 from backend.util.usage_windows import UsageWindows
 
-KEY_PREFIX = "usage:v2"
 # How long a day counter outlives its day, for late costs and inspection.
 EXPIRY_GRACE_SECONDS = 2 * 86_400
 # A week counter outlives its window far longer: while Stripe hasn't
@@ -75,7 +74,7 @@ def counter_keys(
 ) -> tuple[str, str]:
     """The day and week counter keys for the windows, after ``resets`` paid
     resets in this weekly window."""
-    owner = f"{KEY_PREFIX}:{{{user_id}}}:{generation or '-'}"
+    owner = f"{usage_key_prefix(user_id)}:{generation or '-'}"
     reset = f":r{resets}" if resets > 0 else ""
     return (
         f"{owner}:d:{windows.day_start}{reset}",

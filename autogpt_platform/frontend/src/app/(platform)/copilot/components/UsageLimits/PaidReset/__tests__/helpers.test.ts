@@ -64,7 +64,7 @@ describe("how a reset is paid", () => {
 
   it("is all by card otherwise, never part of each", () => {
     expect(describePayment("card", "$12.50")).toBe(
-      "Your credit balance doesn’t cover $12.50, so you pay $12.50 plus any applicable tax by card on the next page.",
+      "You’ll pay $12.50 plus any applicable tax by card on the next page.",
     );
     expect(payLabel("card", "$12.50")).toBe("Pay $12.50 by card");
   });

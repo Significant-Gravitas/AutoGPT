@@ -646,4 +646,4 @@ async def test_card_rate_gate_returns_a_retry_time(monkeypatch: pytest.MonkeyPat
 
     assert throttled.value.status_code == 429
     assert throttled.value.headers == {"Retry-After": "2"}
-    redis.set.assert_awaited_with("usage:reset_card:confirm:user-1", "1", nx=True, ex=2)
+    redis.set.assert_awaited_with("usage:reset_rate:confirm:user-1", "1", nx=True, ex=2)

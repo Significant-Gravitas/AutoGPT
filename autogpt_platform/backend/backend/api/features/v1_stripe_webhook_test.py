@@ -266,14 +266,15 @@ def test_a_paid_usage_reset_with_no_purchase_to_grant_is_an_error_someone_sees(
 
 
 @pytest.mark.parametrize(
-    "event_type,is_reset,settled",
+    "event_type,is_reset,settled,clock_unavailable",
     [
-        ("checkout.session.completed", True, True),
-        ("checkout.session.async_payment_succeeded", True, True),
-        ("checkout.session.completed", False, False),
+        ("checkout.session.completed", True, True, False),
+        ("checkout.session.completed", True, True, True),
+        ("checkout.session.async_payment_succeeded", True, True, False),
+        ("checkout.session.completed", False, False, False),
         # Nothing was paid, so there is nothing to grant or to ask Stripe.
-        ("checkout.session.expired", True, False),
-        ("checkout.session.async_payment_failed", True, False),
+        ("checkout.session.expired", True, False, False),
+        ("checkout.session.async_payment_failed", True, False, False),
     ],
 )
 def test_a_delivery_that_died_before_granting_a_reset_grants_it_on_the_retry(
@@ -282,6 +283,7 @@ def test_a_delivery_that_died_before_granting_a_reset_grants_it_on_the_retry(
     event_type: str,
     is_reset: bool,
     settled: bool,
+    clock_unavailable: bool,
 ) -> None:
     """The first delivery claimed the event and stopped before the grant.
     Stripe's retry finds the claim; it must still grant the paid reset."""
@@ -307,13 +309,21 @@ def test_a_delivery_that_died_before_granting_a_reset_grants_it_on_the_retry(
         new_callable=AsyncMock,
     )
 
-    response = client.post(
-        "/credits/stripe_webhook",
-        content=b"{}",
-        headers={"stripe-signature": "t=1,v1=sig"},
-    )
-
-    assert response.status_code == 200
+    if clock_unavailable:
+        settle_reset.return_value = CardSettlement(ungranted="clock_unavailable")
+        with pytest.raises(RuntimeError, match="waiting for its billing clock"):
+            client.post(
+                "/credits/stripe_webhook",
+                content=b"{}",
+                headers={"stripe-signature": "t=1,v1=sig"},
+            )
+    else:
+        response = client.post(
+            "/credits/stripe_webhook",
+            content=b"{}",
+            headers={"stripe-signature": "t=1,v1=sig"},
+        )
+        assert response.status_code == 200
     fulfill.assert_not_called()
     if settled:
         settle_reset.assert_awaited_once_with(event["data"]["object"]["id"])

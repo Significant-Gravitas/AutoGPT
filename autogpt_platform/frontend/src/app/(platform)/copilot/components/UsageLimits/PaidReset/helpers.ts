@@ -75,7 +75,7 @@ export function resetPromise(resetsAt: string | null) {
 export function describePayment(payWith: "credits" | "card", price: string) {
   if (payWith === "credits")
     return `${price} is taken from your AutoGPT credit balance.`;
-  return `Your credit balance doesn’t cover ${price}, so you pay ${price} plus any applicable tax by card on the next page.`;
+  return `You’ll pay ${price} plus any applicable tax by card on the next page.`;
 }
 
 export function payLabel(payWith: "credits" | "card", price: string) {

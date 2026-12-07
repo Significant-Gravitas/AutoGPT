@@ -790,7 +790,7 @@ async def get_usage_status(
             resets_at=weekly_reset,
         ),
         tier=tier,
-        # Paying credits to reset the daily limit is switched off (SECRT-3441).
+        # The daily reset is retired. Paid resets are sold via /usage/paid-reset.
         reset_cost=0,
         trial_spent=trial_spent,
         weekly_is_trial_allowance=weekly_is_trial_allowance,
