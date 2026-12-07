@@ -15,6 +15,11 @@ const HOSTED_OAUTH_URL = "https://platform.agpt.co/auth";
 
 const WINDOWS_SETTINGS_FOLDER = "$env:APPDATA\\autogpt-local-executor";
 
+// Why a deployment over plain HTTP gives no command and no download. The
+// card says it, and /install.sh says it to whoever runs the command anyway.
+export const HTTPS_NEEDED =
+  "This AutoGPT is reached over plain HTTP. A computer can only connect over HTTPS, unless AutoGPT runs on that same computer.";
+
 export const COMPUTER_SYSTEMS = ["windows", "macos", "linux"] as const;
 
 export type ComputerSystem = (typeof COMPUTER_SYSTEMS)[number];

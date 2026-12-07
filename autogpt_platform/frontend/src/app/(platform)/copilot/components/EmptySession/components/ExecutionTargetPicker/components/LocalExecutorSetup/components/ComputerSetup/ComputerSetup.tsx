@@ -1,8 +1,9 @@
 import { Text } from "@/components/atoms/Text/Text";
-import type {
-  ComputerSystem,
-  LocalExecutorDeployment,
-  WindowsAppOffer,
+import {
+  HTTPS_NEEDED,
+  type ComputerSystem,
+  type LocalExecutorDeployment,
+  type WindowsAppOffer,
 } from "../../helpers";
 import { InstallCommand } from "../InstallCommand/InstallCommand";
 import { MacSetup } from "../MacSetup/MacSetup";
@@ -28,8 +29,7 @@ export function ComputerSetup({ system, deployment, windowsAppOffer }: Props) {
   if (deployment.installCommands === null) {
     return (
       <Text variant="body-sm" tone="body">
-        This AutoGPT is reached over plain HTTP. A computer can only connect
-        over HTTPS, unless AutoGPT runs on that same computer.
+        {HTTPS_NEEDED}
       </Text>
     );
   }
