@@ -172,6 +172,9 @@ class ResponseType(str, Enum):
 
 # Set while a tool runs for an External API client, such as an MCP client.
 # Its session is made for that one call, so its id means nothing to the client.
+# Read when a response is serialized: only what `BaseTool.execute` serializes
+# while the tool runs leaves the id out, and there `model_dump()` drops it as
+# `model_dump_json()` does. A response serialized afterwards keeps it.
 _external_caller: ContextVar[bool] = ContextVar("tool_external_caller", default=False)
 
 
