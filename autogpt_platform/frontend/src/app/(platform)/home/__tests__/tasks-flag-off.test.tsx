@@ -134,9 +134,11 @@ test("with tasks off, Home draws today's Home before the flag answers", async ()
     Object.values(Flag).map((flag) => [flag, null]),
   );
   flags[Flag.EXPERT_TASKS] = false;
+  let flagsServed = false;
   server.use(
     getGetFeatureFlagsMockHandler(async () => {
       await flagsAnswered;
+      flagsServed = true;
       return { flags, configured: true };
     }),
   );
@@ -162,13 +164,53 @@ test("with tasks off, Home draws today's Home before the flag answers", async ()
   } finally {
     answerFlags();
   }
+  await waitFor(() => expect(flagsServed).toBe(true));
+  // A tasks Home mounted by the answer would ask for its feed within this.
+  await expect(
+    waitFor(() => expect(tasksRequests()).not.toEqual([]), { timeout: 1000 }),
+  ).rejects.toThrow();
+  expect(screen.getByRole("heading", { name: "Your recap" })).toBeDefined();
+});
+
+test("with tasks on, a Home view is counted once when today's Home showed first", async () => {
+  serveTasksOff(true, 600);
+  server.use(getGetHomeFeedMockHandler200(homeFeed()));
+  const Wrapper = withNuqsTestingAdapter({ searchParams: "" });
+  render(
+    <Wrapper>
+      <EmptySession
+        isCreatingSession={false}
+        onCreateSession={() => {}}
+        onSend={() => {}}
+      />
+    </Wrapper>,
+  );
+
   expect(
     await screen.findByRole("heading", { name: "Your recap" }),
   ).toBeDefined();
+  await waitFor(() => expect(homeViews()).toBe(1));
   expect(
-    requestedPaths.filter((path) => path.startsWith("/api/proxy/api/tasks")),
-  ).toEqual([]);
+    await screen.findByRole("region", { name: "Your tasks" }),
+  ).toBeDefined();
+  await waitFor(() =>
+    expect(requestedPaths).toContain("/api/proxy/api/tasks/home"),
+  );
+  // The feed's own count would land once its answer renders.
+  await expect(
+    waitFor(() => expect(homeViews()).toBeGreaterThan(1), { timeout: 1000 }),
+  ).rejects.toThrow();
 });
+
+function tasksRequests() {
+  return requestedPaths.filter((path) =>
+    path.startsWith("/api/proxy/api/tasks"),
+  );
+}
+
+function homeViews() {
+  return capture.mock.calls.filter(([event]) => event === "home_viewed").length;
+}
 
 test("with tasks on, the tasks Home takes today's Home's place once the flag answers", async () => {
   serveTasksOff(true, 300);

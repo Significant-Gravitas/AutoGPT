@@ -9,6 +9,8 @@ interface Props {
   suggestions: ReturnType<typeof useSuggestedTasks>;
   canStartIdeas: boolean;
   onMessageExpert: (expertId: string | null) => void;
+  /** Today's Home showed first in this visit and already counted the view. */
+  isViewCounted?: boolean;
 }
 
 /** Home under the message box with tasks on: one card at a time from the

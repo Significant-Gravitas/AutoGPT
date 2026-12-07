@@ -19,6 +19,8 @@ interface Args {
   /** The page can start an idea now (a chat can be made, nothing locks it). */
   canStartIdeas: boolean;
   onMessageExpert: (expertId: string | null) => void;
+  /** Today's Home showed first in this visit and already counted the view. */
+  isViewCounted?: boolean;
 }
 
 /** Home's tasks: the feed read every minute and on focus, kept steady under
@@ -27,6 +29,7 @@ export function useHomeTasksFeed({
   suggestions,
   canStartIdeas,
   onMessageExpert,
+  isViewCounted = false,
 }: Args) {
   const query = useGetHomeFeed({
     query: {
@@ -40,7 +43,7 @@ export function useHomeTasksFeed({
   const sticky = useStickyCards(feed?.cards);
   const [ideaIndex, setIdeaIndex] = useState(0);
   const refreshSoon = useRefreshSoon();
-  useTrackFunnelViewOnce("home_viewed", Boolean(feed));
+  useTrackFunnelViewOnce("home_viewed", Boolean(feed) && !isViewCounted);
 
   const view = feed
     ? toHomeTasksView(feed, {

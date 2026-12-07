@@ -8,7 +8,12 @@ import { useFirstRunTourAutoStart } from "@/app/(platform)/components/FirstRunTo
 import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { cn } from "@/lib/utils";
 import { motion } from "framer-motion";
-import { useEffect, type ComponentProps, type ReactNode } from "react";
+import {
+  useEffect,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
 import { useCopilotUIStore } from "../../store";
 import type { WorkspaceAttachment } from "../../helpers/workspaceAttachments";
@@ -89,6 +94,9 @@ export function EmptySession({
   // Today's Home draws at once, as before tasks existed; the tasks Home
   // takes its place only once the flag answers on.
   const isTasksHome = useGetFlag(Flag.EXPERT_TASKS);
+  // With tasks on, today's Home can show for a moment before the flag
+  // answers; a view it already counted is not counted again.
+  const [isHomeViewCounted, setIsHomeViewCounted] = useState(false);
   const resetNewChatExecutionTarget = useCopilotUIStore(
     (state) => state.resetNewChatExecutionTarget,
   );
@@ -287,9 +295,10 @@ export function EmptySession({
                 Boolean(onStartTask) && !isComposerDisabled && !atReset
               }
               onMessageExpert={messageExpert}
+              isViewCounted={isHomeViewCounted}
             />
           ) : (
-            <HomeRecap />
+            <HomeRecap onViewed={() => setIsHomeViewCounted(true)} />
           ))}
       </motion.div>
     </div>
