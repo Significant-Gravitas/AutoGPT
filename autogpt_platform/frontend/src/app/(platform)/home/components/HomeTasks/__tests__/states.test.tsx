@@ -1,7 +1,9 @@
 import { screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test } from "vitest";
-import { firstVisit } from "../__fixtures__/moments";
+import { newResults } from "../__fixtures__/edges";
+import { busyDay, firstVisit, quietDay } from "../__fixtures__/moments";
+import type { HomeTasksView } from "../types";
 import { renderHomeTasks } from "./renderHomeTasks";
 
 describe("Loading, failing and the first visit", () => {
@@ -52,5 +54,51 @@ describe("Loading, failing and the first visit", () => {
     expect(callbacks.onAcceptStarter).toHaveBeenCalledWith(
       firstVisit.starter?.starters[1],
     );
+  });
+});
+
+/** Every heading in order, as heading navigation reads it. */
+function outline(view: HomeTasksView) {
+  renderHomeTasks(view);
+  return screen
+    .getAllByRole("heading")
+    .map((heading) => `${heading.tagName} ${heading.textContent}`);
+}
+
+describe("Home's headings", () => {
+  test("the card sits under the section heading, its work pane under the card", () => {
+    expect(outline(busyDay)).toEqual([
+      "H2 3 things need you",
+      "H3 Can you connect QuickBooks?",
+      "H4 Frankie's to-do list for this task",
+      "H2 Your team",
+    ]);
+  });
+
+  test("a new result nests the same way", () => {
+    expect(outline(newResults)).toEqual([
+      "H2 You're clear",
+      "H3 Blog post ideas for December",
+      "H4 What Maria did",
+      "H2 Your team",
+    ]);
+  });
+
+  test("a quiet day's idea sits under the section heading", () => {
+    expect(outline(quietDay)).toEqual([
+      "H2 You're clear",
+      "H3 Want me to schedule the three holiday sale posts?",
+      "H2 Your team",
+    ]);
+  });
+
+  test("the first visit's starter and the other starters sit under the section heading", () => {
+    expect(outline(firstVisit)).toEqual([
+      "H2 Your team is ready",
+      "H3 Want me to find 20 design agencies in Berlin that could order from you?",
+      "H4 What Max will do",
+      "H3 Or start with",
+      "H2 Your team",
+    ]);
   });
 });

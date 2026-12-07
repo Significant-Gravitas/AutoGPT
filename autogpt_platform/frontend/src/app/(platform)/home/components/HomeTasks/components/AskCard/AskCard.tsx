@@ -65,7 +65,7 @@ export function AskCard({
       <Text
         id={headingId}
         tabIndex={-1}
-        as={isHero ? "h2" : "h3"}
+        as="h3"
         variant="h4"
         leading="snug"
         className={

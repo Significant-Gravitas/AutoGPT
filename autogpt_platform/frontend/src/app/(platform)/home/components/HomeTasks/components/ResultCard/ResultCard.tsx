@@ -53,7 +53,7 @@ export function ResultCard({
       <Text
         id={headingId}
         tabIndex={-1}
-        as="h2"
+        as="h3"
         variant="h4"
         leading="snug"
         className="mt-4 mb-2 text-balance break-words"

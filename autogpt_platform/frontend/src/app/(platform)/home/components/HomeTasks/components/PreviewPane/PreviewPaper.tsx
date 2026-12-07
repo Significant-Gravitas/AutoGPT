@@ -41,7 +41,7 @@ export function PreviewPaper({ section }: Props) {
 
 export function PaneTitle({ children }: { children: string }) {
   return (
-    <Text as="h3" variant="body-sm" weight="medium" tone="secondary">
+    <Text as="h4" variant="body-sm" weight="medium" tone="secondary">
       {children}
     </Text>
   );
