@@ -92,6 +92,21 @@ _DIRECTORY_CREATE_REFUSALS = {
     "DIRECTORY_REFERENCE_INVALID": status.HTTP_409_CONFLICT,
     "DIRECTORY_UNAVAILABLE": status.HTTP_409_CONFLICT,
 }
+# Those of them the computer answers in a sentence written for the person,
+# which the folder chooser shows as it is. The one list of them: the answer
+# says so (`show_message`), and the website keeps no list of its own.
+_DIRECTORY_CREATE_SENTENCES = frozenset(
+    {
+        "DIRECTORY_NAME_INVALID",
+        "DIRECTORY_EXISTS",
+        "DIRECTORY_CREATE_LIMIT",
+        "DIRECTORY_UNAVAILABLE",
+    }
+)
+# The reason a computer gives with DIRECTORY_UNAVAILABLE for a folder that
+# didn't answer in time. Its message is no sentence for the person, and the
+# folder may have been made all the same.
+_NOT_ANSWERING = "not_answering"
 
 
 @router.get(
@@ -218,6 +233,7 @@ async def create_local_executor_directory(
                     "message": "AutoGPT on this computer needs an update "
                     "before it can make folders from here.",
                     "details": {},
+                    "show_message": False,
                 },
             )
         message = await machine_rpc(
@@ -237,7 +253,13 @@ async def create_local_executor_directory(
             status_code=_DIRECTORY_CREATE_REFUSALS.get(
                 exc.code, status.HTTP_502_BAD_GATEWAY
             ),
-            detail={"code": exc.code, "message": str(exc), "details": exc.details},
+            detail={
+                "code": exc.code,
+                "message": str(exc),
+                "details": exc.details,
+                "show_message": exc.code in _DIRECTORY_CREATE_SENTENCES
+                and exc.details.get("reason") != _NOT_ANSWERING,
+            },
         ) from exc
     except ValidationError as exc:
         # The answer is the companion's data; never echo it back.

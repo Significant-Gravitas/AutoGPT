@@ -147,6 +147,7 @@ def test_a_computer_whose_app_cannot_make_folders_is_not_asked(
         "message": "AutoGPT on this computer needs an update before it can make "
         "folders from here.",
         "details": {},
+        "show_message": False,
     }
     rpc.assert_not_awaited()
 
@@ -164,11 +165,6 @@ def test_a_computer_whose_app_cannot_make_folders_is_not_asked(
             409,
         ),
         ("DIRECTORY_UNAVAILABLE", "This account can't make folders here.", 409),
-        (
-            "DIRECTORY_REFERENCE_INVALID",
-            "The directory reference is invalid or expired",
-            409,
-        ),
     ],
 )
 def test_the_computers_own_sentence_reaches_the_person_as_it_is(
@@ -183,6 +179,51 @@ def test_the_computers_own_sentence_reaches_the_person_as_it_is(
         "code": code,
         "message": sentence,
         "details": {},
+        "show_message": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("code", "message", "details", "status_code"),
+    [
+        # The chooser's references are over: it starts over, and this is no
+        # sentence for a person.
+        (
+            "DIRECTORY_REFERENCE_INVALID",
+            "The directory reference is invalid or expired",
+            {},
+            409,
+        ),
+        # The folder didn't answer in time, and may have been made anyway.
+        (
+            "DIRECTORY_UNAVAILABLE",
+            "The folder didn't answer in time; try again later.",
+            {"reason": "not_answering"},
+            409,
+        ),
+        # No answer of the computer's at all.
+        ("MACHINE_REQUEST_TIMEOUT", "no answer", {}, 502),
+        ("CAPABILITY_NOT_GRANTED", "not granted", {}, 502),
+    ],
+)
+def test_an_answer_that_is_no_sentence_for_the_person_says_so(
+    code: str, message: str, details: dict[str, Any], status_code: int
+) -> None:
+    """The website shows a message only where the platform says it is the
+    computer's sentence for the person; for the rest it has words of its
+    own. Which is which is decided here and nowhere else."""
+    rpc = AsyncMock(
+        side_effect=MachineControlError(code, message, details=details, refused=True)
+    )
+
+    response = _ask(ASK, rpc)
+
+    assert response.status_code == status_code
+    assert response.json()["detail"] == {
+        "code": code,
+        "message": message,
+        "details": details,
+        "show_message": False,
     }
 
 
