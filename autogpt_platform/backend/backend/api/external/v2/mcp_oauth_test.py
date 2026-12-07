@@ -100,6 +100,29 @@ async def test_an_mcp_client_signs_in_with_a_pre_registered_app(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_an_mcp_client_signs_in_at_the_url_without_its_trailing_slash(
+    oauth_app: OAuthClientInformationFull, monkeypatch: pytest.MonkeyPatch
+):
+    """Claude's connector sends the server URL without its trailing slash and
+    follows no redirect. The URL the resource document names is that one."""
+    storage = _Storage(
+        oauth_app.model_copy(
+            update={"token_endpoint_auth_method": "client_secret_post"}
+        )
+    )
+
+    await _sign_in(
+        storage,
+        OAuthClientMetadata(redirect_uris=[REDIRECT_URI]),
+        monkeypatch,
+        trailing_slash="",
+    )
+
+    assert storage.tokens is not None
+    assert not str(protected_resource_metadata().resource).endswith("/")
+
+
+@pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize(
     "redirect_uri",
     [REDIRECT_URI, "https://agents.example/oauth/callback"],
@@ -210,8 +233,10 @@ async def _sign_in(
     client_metadata: OAuthClientMetadata,
     monkeypatch: pytest.MonkeyPatch,
     client_metadata_url: Optional[str] = None,
+    trailing_slash: str = "/",
 ) -> "_ConsentPage":
-    """Call the MCP server as a signed-out client; it must sign in to get a 200."""
+    """Call the MCP server as a signed-out client; it must sign in to get a 200.
+    Like Claude, the client follows no redirect."""
     server_url = str(protected_resource_metadata().resource)
     consent = _ConsentPage()
     provider = OAuthClientProvider(
@@ -232,7 +257,7 @@ async def _sign_in(
         transport=transport, auth=provider
     ) as client:
         response = await client.post(
-            f"{server_url}/",
+            f"{server_url}{trailing_slash}",
             json=INITIALIZE,
             headers={"Accept": "application/json, text/event-stream"},
         )
