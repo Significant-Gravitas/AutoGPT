@@ -14,6 +14,7 @@ from openai.types.chat.chat_completion_message_tool_call_param import (
     ChatCompletionMessageToolCallParam,
     Function,
 )
+from prisma.enums import OwnerType
 from prisma.models import Expert
 from pytest_mock import MockerFixture
 
@@ -2364,6 +2365,71 @@ async def test_builder_session_replaces_cross_team_pointer(
     create.assert_awaited_once()
     settings = library_db_mock.update_library_agent.await_args.kwargs["settings"]
     assert settings.builder_chat_session_id == "sess-fresh"
+
+
+@pytest.mark.asyncio
+async def test_builder_session_on_a_teams_entry_is_each_members_own(
+    mocker: MockerFixture,
+) -> None:
+    """A team's library entry is shared by its members, so it points at no
+    one's builder chat: each member's newest one for the workflow is found
+    among their own chats, and a new one is never written onto the entry."""
+    library_agent = mocker.MagicMock(
+        id="lib-team",
+        organization_id="org-1",
+        team_id="team-1",
+        owner_type=OwnerType.TEAM,
+        settings=mocker.MagicMock(builder_chat_session_id="sess-teammate"),
+    )
+    library_db_mock = mocker.MagicMock(
+        get_library_agent_by_graph_id=mocker.AsyncMock(return_value=library_agent),
+        update_library_agent=mocker.AsyncMock(),
+    )
+    chat_db_mock = mocker.MagicMock(
+        get_builder_session_id=mocker.AsyncMock(return_value=None)
+    )
+    mine = ChatSession.new(
+        "u1",
+        dry_run=False,
+        builder_graph_id="graph-1",
+        organization_id="org-1",
+        team_id="team-1",
+    )
+    mine.session_id = "sess-mine"
+    mocker.patch("backend.copilot.model.library_db", return_value=library_db_mock)
+    mocker.patch("backend.copilot.model.chat_db", return_value=chat_db_mock)
+    mocker.patch("backend.copilot.model._get_session_lock", _acquired_session_lock)
+    mocker.patch(
+        "backend.copilot.model.live_resource_access_barrier", _allowed_live_access
+    )
+    mocker.patch(
+        "backend.copilot.model.has_live_resource_access",
+        new=mocker.AsyncMock(return_value=True),
+    )
+    get_session = mocker.patch(
+        "backend.copilot.model.get_chat_session",
+        new=mocker.AsyncMock(return_value=mine),
+    )
+    create = mocker.patch(
+        "backend.copilot.model.create_chat_session",
+        new=mocker.AsyncMock(return_value=mine),
+    )
+
+    created = await get_or_create_builder_session(
+        "u1", "graph-1", organization_id="org-1", team_id="team-1"
+    )
+    chat_db_mock.get_builder_session_id.return_value = "sess-mine"
+    resumed = await get_or_create_builder_session(
+        "u1", "graph-1", organization_id="org-1", team_id="team-1"
+    )
+
+    assert created is mine and resumed is mine
+    create.assert_awaited_once()
+    get_session.assert_awaited_once_with("sess-mine", "u1")
+    chat_db_mock.get_builder_session_id.assert_awaited_with(
+        "u1", "graph-1", "org-1", "team-1"
+    )
+    library_db_mock.update_library_agent.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -933,6 +933,32 @@ async def get_user_chat_sessions(
     return [_as_seen_by(ChatSessionInfo.from_db(s), user_id) for s in sessions]
 
 
+async def get_builder_session_id(
+    user_id: str,
+    graph_id: str,
+    organization_id: str,
+    team_id: str | None,
+) -> str | None:
+    """The newest chat *user_id* started in the builder of *graph_id*, placed
+    in *organization_id* and *team_id* (None: the org's home), or None.
+
+    A team's or organization's library entry is shared, so it can't point at
+    each person's builder chat; their own chats are searched instead.
+    """
+    rows = await db.query_raw_with_schema(
+        'SELECT "id" FROM {schema_prefix}"ChatSession" '
+        'WHERE "userId" = $1 AND "metadata"->>\'builder_graph_id\' = $2 '
+        'AND "organizationId" = $3 AND "teamId" IS NOT DISTINCT FROM $4 '
+        f"AND {EXCLUDE_ARCHIVED_SESSIONS_SQL} "
+        'ORDER BY "createdAt" DESC, "id" DESC LIMIT 1',
+        user_id,
+        graph_id,
+        organization_id,
+        team_id,
+    )
+    return rows[0]["id"] if rows else None
+
+
 async def get_user_session_count(
     user_id: str,
     organization_id: str | None = None,

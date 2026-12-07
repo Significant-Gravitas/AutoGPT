@@ -12,6 +12,7 @@ from prisma.enums import OwnerType
 from backend.api.features.graphs import routes as graphs_routes
 from backend.api.features.library import db as library_db
 from backend.api.features.library.exceptions import FolderValidationError
+from backend.api.features.library.model import parse_settings
 from backend.api.features.orgs import db as orgs_db
 from backend.api.model import CreateGraph
 from backend.blocks.agent import AgentExecutorBlock
@@ -21,6 +22,7 @@ from backend.data.graph import GraphSettings
 from backend.data.user import get_or_create_user
 from backend.usecases.sample import create_test_graph
 from backend.util.exceptions import NotAuthorizedError, NotFoundError
+from backend.util.json import SafeJson
 from backend.util.test import SpinTestServer
 
 
@@ -118,6 +120,12 @@ async def test_giving_a_workflow_to_its_team_takes_what_it_runs_and_its_entry(
             "organizationId": org.id,
             "teamId": team,
             "folderId": folder.id,
+            "settings": SafeJson(
+                {
+                    "human_in_the_loop_safe_mode": False,
+                    "builder_chat_session_id": "the-makers-builder-chat",
+                }
+            ),
         }
     )
 
@@ -161,6 +169,10 @@ async def test_giving_a_workflow_to_its_team_takes_what_it_runs_and_its_entry(
         None,
         OwnerType.TEAM,
         None,
+    )
+    # The team's entry keeps the workflow's settings, not the maker's chat.
+    assert parse_settings(given.settings) == GraphSettings(
+        human_in_the_loop_safe_mode=False
     )
     audit = await prisma.models.AuditLog.prisma().find_first_or_raise(
         where={"entityId": parent.id, "action": "GRAPH_GIVEN_TO_TEAM"}

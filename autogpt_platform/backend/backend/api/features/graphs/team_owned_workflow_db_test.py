@@ -16,10 +16,12 @@ from fastapi import HTTPException
 from prisma.enums import OwnerType
 
 from backend.api.features.graphs import routes as graphs_routes
+from backend.api.features.library.model import parse_settings
 from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import member_removal
 from backend.api.model import CreateGraph
 from backend.blocks.text import FillTextTemplateBlock
+from backend.copilot.model import get_or_create_builder_session
 from backend.data import graph as graph_db
 from backend.data.account_erasure.database import delete_rows
 from backend.data.account_erasure.marketplace import delete_marketplace
@@ -306,6 +308,36 @@ async def test_erasing_an_organizations_only_member_takes_its_workflows(
         assert not await prisma.models.LibraryAgent.prisma().count(
             where={"agentGraphId": graph.id}
         )
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_teammates_keep_their_own_builder_chats(server: SpinTestServer):
+    """Alice and Bob take turns talking to Otto in the builder of their team's
+    workflow. Each comes back to their own chat, and the team's library entry
+    points at neither."""
+    owner, alice, bob = await _user(), await _user(), await _user()
+    org = await orgs_db.create_org("Builder chat org", f"builder-{_hex()}", owner)
+    for user_id in (alice, bob):
+        await orgs_db.add_org_member(org.id, user_id)
+    team = await _team(org.id, alice, bob)
+    created = await graphs_routes.create_new_graph(
+        CreateGraph(graph=create_test_graph()), alice, _ctx(alice, org.id, team)
+    )
+
+    async def builder_chat(user_id: str) -> str:
+        session = await get_or_create_builder_session(
+            user_id, created.id, organization_id=org.id, team_id=team
+        )
+        return session.session_id
+
+    alices, bobs = await builder_chat(alice), await builder_chat(bob)
+    assert alices != bobs
+    assert [await builder_chat(alice), await builder_chat(bob)] == [alices, bobs]
+    entry = await prisma.models.LibraryAgent.prisma().find_first_or_raise(
+        where={"agentGraphId": created.id, "isDeleted": False}
+    )
+    assert entry.ownerType == OwnerType.TEAM
+    assert parse_settings(entry.settings).builder_chat_session_id is None
 
 
 @pytest.mark.asyncio(loop_scope="session")

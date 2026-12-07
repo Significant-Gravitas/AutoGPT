@@ -351,6 +351,10 @@ class LibraryAgent(pydantic.BaseModel):
 
     organization_id: str | None = None
     team_id: str | None = None
+    owner_type: prisma.enums.OwnerType = pydantic.Field(
+        default=prisma.enums.OwnerType.USER,
+        description="Who owns the entry: its person, its team, or its organization",
+    )
 
     is_hidden: bool = False
 
@@ -554,6 +558,7 @@ class LibraryAgent(pydantic.BaseModel):
             folder_name=agent.Folder.name if agent.Folder else None,
             organization_id=agent.organizationId,
             team_id=agent.teamId,
+            owner_type=agent.ownerType,
             recommended_schedule_cron=agent.AgentGraph.recommendedScheduleCron,
             is_scheduled=next_scheduled_run is not None,
             next_scheduled_run=next_scheduled_run,

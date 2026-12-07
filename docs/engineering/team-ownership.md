@@ -66,6 +66,13 @@ Someone outside the org or team gets "not found", as their reads do.
   It is never the runner's own.
 - **Library.** A team's workflow has one library entry where it lives, owned
   like the workflow. It sits in no folder, because folders are a person's.
+  The API reports each entry's `owner_type`.
+- **Builder chat.** Each member keeps their own chat with Otto in the builder.
+  A person's entry points at their chat (`settings.builder_chat_session_id`);
+  the team's entry points at no one's, so a member's newest builder chat for
+  the workflow is found among their own chats.
+- **Favourite and archive** are the entry's, so one member's choice shows for
+  the whole team. Whether they should be each person's is still open.
 - **Deleting.** It refuses while another member's presets or schedules still
   drive the workflow. It also refuses while another organization, a store
   listing or a grant uses it. Members' runs, presets and entries in its own
