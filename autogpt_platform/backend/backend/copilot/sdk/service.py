@@ -259,7 +259,7 @@ from ..tools.local_pc_shim import LocalPCShim, get_shim_manager
 from ..tools.sandbox import WORKSPACE_PREFIX, make_session_path
 from ..tools.seen_capabilities import build_seen_capabilities_notice
 from ..tools.session_context import build_session_context
-from ..tools.skills import build_skills_context, build_skills_update_notice
+from ..tools.skills import build_skills_update_notice, skills_context_block
 from ..tracking import track_user_message
 from ..transcript import (
     _run_compression,
@@ -290,7 +290,7 @@ from .compaction import (
 from .cli_io import send_user_blocks, send_user_text
 from .env import DISABLE_SLASH_COMMANDS_FLAG, cli_prompt_text
 from .env import build_sdk_env  # noqa: F401 — re-export for backward compat
-from .first_turn_context import FirstTurnContext
+from .first_turn_context import FirstTurnContext, context_after_compaction
 from .governor import TurnGovernor
 from .launch_env import launch_options
 from .openrouter_cost import TurnGenerations, record_turn_cost_from_openrouter
@@ -5706,7 +5706,7 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     if user_id
                     else None
                 ),
-                build_skills_context(user_id, expert_id=session.expert_id),
+                skills_context_block(user_id, expert_id=session.expert_id),
                 first_message_expert_context(
                     user_id, session.expert_id, session.messages
                 ),
@@ -6075,6 +6075,19 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             kickoff_hidden_mcp = {f"{MCP_TOOL_PREFIX}{n}" for n in kickoff_hidden}
             allowed = [n for n in allowed if n not in kickoff_hidden_mcp]
 
+        # The ``<env_context>`` body of the first user message: the Local PC
+        # machine, or the working directory a non-E2B turn's file tools
+        # resolve against. The re-send after a compaction names it again.
+        env_ctx_content = ""
+        if is_local_pc:
+            env_ctx_content = build_local_pc_env_context(
+                platform=e2b_sandbox.platform,
+                arch=e2b_sandbox.arch,
+                allowed_root=e2b_sandbox.allowed_root,
+            )
+        elif not use_e2b and sdk_cwd:
+            env_ctx_content = f"working_dir: {sdk_cwd}"
+
         security_hooks = create_security_hooks(
             user_id,
             sdk_cwd=sdk_cwd,
@@ -6084,6 +6097,16 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             governor=governor,
             builtin_tool_spans=config.posthog_builtin_tool_spans,
             allowed_tools=allowed,
+            # Compaction replaces the first user message with a summary;
+            # the SessionStart hook hands its blocks back, rebuilt.
+            context_after_compaction=functools.partial(
+                context_after_compaction,
+                session,
+                user_id,
+                env_ctx=env_ctx_content,
+                hidden_tools=hidden_tools,
+                log_prefix=log_prefix,
+            ),
         )
 
         # Bound before ``CLIPrelaunch`` spawns the CLI: the SDK reads its stderr
@@ -6338,27 +6361,14 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
             # (``_append_warm_context`` below).
             # Only a first turn (no history) started its context reads.
             if first_turn_context is not None:
-                # Build env_ctx for the working directory and pass it into
-                # inject_user_context so it is prepended AFTER
-                # sanitize_user_supplied_context runs — preventing the trusted
-                # <env_context> block from being stripped by the sanitizer.
-                env_ctx_content = ""
-                if is_local_pc:
-                    env_ctx_content = build_local_pc_env_context(
-                        platform=e2b_sandbox.platform,
-                        arch=e2b_sandbox.arch,
-                        allowed_root=e2b_sandbox.allowed_root,
-                    )
-                elif not use_e2b and sdk_cwd:
-                    env_ctx_content = f"working_dir: {sdk_cwd}"
                 # The session block lands in the per-turn user message (after
                 # the last cache breakpoint) so it does NOT bust the
                 # cross-session prefix cache. A failed skills read leaves the
                 # index empty rather than blocking the turn.
                 (
                     session_ctx_content,
-                    skills_ctx_content,
-                    expert_ctx_content,
+                    skills_block,
+                    expert_blocks,
                 ) = await first_turn_context.results()
                 # Pass env_ctx and its siblings to inject_user_context so they are
                 # prepended AFTER sanitize_user_supplied_context runs — preventing
@@ -6375,10 +6385,10 @@ async def stream_chat_completion_sdk(  # pyright: ignore[reportGeneralTypeIssues
                     session.messages,
                     env_ctx=env_ctx_content,
                     session_ctx=session_ctx_content,
-                    skills_ctx=skills_ctx_content,
+                    skills_ctx=skills_block.body if skills_block else "",
                     user_id=user_id,
                     expert_id=session.expert_id,
-                    expert_ctx=expert_ctx_content,
+                    expert_blocks=expert_blocks,
                 )
                 if prefixed_message is not None:
                     current_message = prefixed_message

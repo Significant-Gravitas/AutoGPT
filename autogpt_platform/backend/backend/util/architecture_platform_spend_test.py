@@ -28,6 +28,9 @@ _DREAM_BUDGET = "a dream or skill-learning pass, gated by check_dream_budget"
 _OUTSIDE_TURNS = "a platform feature's call outside any AutoPilot turn"
 
 _PLATFORM_KEY_MODEL_CALLS = {
+    "api/features/experts/raise_profile.py draft_profile": (
+        "one bounded call after a successful create, subject to the lifetime create cap"
+    ),
     "api/features/onboarding_dump/intro.py generate_intro": _OUTSIDE_TURNS,
     "api/features/onboarding_dump/quality.py _semantic_verdict": _OUTSIDE_TURNS,
     "api/features/onboarding_dump/recommend.py generate_recommendations": (
