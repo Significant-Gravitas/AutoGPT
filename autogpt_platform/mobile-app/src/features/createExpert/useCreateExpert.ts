@@ -1,9 +1,16 @@
+import { useQuery } from "@tanstack/react-query";
 import { router, useNavigation, type Href } from "expo-router";
 import { useRef, useState } from "react";
+import { Alert } from "react-native";
 
+import { firstChatAfterHire } from "@/features/marketplace/openExpertChat";
 import { avatarSource } from "@/features/team/helpers";
-import { chatKeys, createSession } from "@/lib/api/chat";
-import { createExpert, expertKeys } from "@/lib/api/experts";
+import {
+  createExpert,
+  expertKeys,
+  listStarterSkills,
+  starterSkillKeys,
+} from "@/lib/api/experts";
 import { expertTint } from "@/lib/expertPalette";
 import { isSessionGone, queryClient, signOut } from "@/lib/session";
 
@@ -14,18 +21,24 @@ import {
   DEFAULT_FAMILY,
   defaultAvatarPath,
   type Family,
+  starterSkillsFor,
 } from "./helpers";
 
 export function useCreateExpert() {
   const [name, setName] = useState("");
-  const [jobTitle, setJobTitle] = useState("");
   const [family, setFamily] = useState<Family>(DEFAULT_FAMILY);
+  // Shown only: the server attaches the area's skills whether or not this loads.
+  const starterSkills = useQuery({
+    queryKey: starterSkillKeys.list,
+    queryFn: listStarterSkills,
+  });
   const [isCreating, setIsCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // State lands a render late; the ref stops a second tap in the same frame.
   const isCreatingRef = useRef(false);
   const navigation = useNavigation();
   const avatarPath = defaultAvatarPath(family, name);
+  const skills = starterSkillsFor(starterSkills.data, family);
 
   function close() {
     if (router.canGoBack()) router.back();
@@ -43,9 +56,8 @@ export function useCreateExpert() {
       replaceIfStillHere("/team");
       return;
     }
-    const { id } = await createSession(expertID);
-    void queryClient.invalidateQueries({ queryKey: chatKeys.sessions });
-    replaceIfStillHere(`/chat/${id}`);
+    // The server starts the chat with the expert's hello, as it does for a hire.
+    replaceIfStillHere(`/chat/${await firstChatAfterHire(expertID)}`);
   }
 
   async function create() {
@@ -55,8 +67,14 @@ export function useCreateExpert() {
     setError(null);
     let expertID: string | undefined;
     try {
-      const result = await createExpert(createExpertBody({ name, jobTitle, family }));
+      const result = await createExpert(createExpertBody({ name, family }));
       expertID = result.expert?.id;
+      const failedSkillNames = result.failed_attachments
+        ?.filter((attachment) => attachment.kind === "skill")
+        .map(({ id }) => skills.find((skill) => skill.slug === id)?.title ?? id);
+      if (failedSkillNames?.length && navigation.isFocused()) {
+        Alert.alert("Some starter skills weren’t added", failedSkillNames.join("\n"));
+      }
       await queryClient.invalidateQueries({ queryKey: expertKeys.list });
       await openChatWith(expertID);
     } catch (caught) {
@@ -77,10 +95,9 @@ export function useCreateExpert() {
   return {
     name,
     setName,
-    jobTitle,
-    setJobTitle,
     family,
     setFamily,
+    skills,
     previewSource: avatarSource({ avatar_url: avatarPath }),
     previewTint: expertTint({ avatarUrl: avatarPath, categories: [family] }),
     canCreate: canCreate(name),
