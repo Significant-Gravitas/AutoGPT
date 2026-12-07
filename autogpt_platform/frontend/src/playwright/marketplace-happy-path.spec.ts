@@ -1,10 +1,6 @@
 import { expect, test } from "./coverage-fixture";
 import { E2E_AUTH_STATES } from "./credentials/accounts";
-import {
-  clickRunButton,
-  dismissFeedbackDialog,
-  LibraryPage,
-} from "./pages/library.page";
+import { clickRunButton, LibraryPage } from "./pages/library.page";
 import { MarketplacePage } from "./pages/marketplace.page";
 
 test.use({ storageState: E2E_AUTH_STATES.marketplace });
@@ -91,7 +87,6 @@ test("marketplace happy path: user can add a Marketplace agent to Library and ru
   await clickRunButton(page);
 
   await libraryPage.waitForRunToComplete();
-  await dismissFeedbackDialog(page);
 
   const runStatus = await libraryPage.getRunStatus();
   expect(runStatus).toBe("completed");

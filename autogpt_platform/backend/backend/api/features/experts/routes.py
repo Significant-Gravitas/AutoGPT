@@ -173,7 +173,7 @@ async def list_expert_templates(
     Unpaginated: the roster is small, and every caller reads the whole list.
     """
     templates = await experts_db.list_templates(
-        search_query=search_query, category=category
+        search_query=search_query, category=category, user_id=user_id
     )
     return await experts_db.with_bundled_skills(templates, user_id)
 

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import ssl
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -12,6 +13,10 @@ from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 from . import chat_completions, embeddings, messages, responses
+from .fake_mcp import FakeMCP
+from .fake_mcp import serves as mcp_serves
+from .fake_postmark import FakePostmark
+from .fake_postmark import serves as postmark_serves
 from .fake_stripe.fake import FakeStripe
 from .fake_stripe.fake import serves as stripe_serves
 from .holds import Holds
@@ -19,6 +24,7 @@ from .journal import Journal, Request, fingerprint
 from .planner import Conversation, Plan, Reply, plan
 from .scripts import ScriptError
 from .streaming import Event, sse
+from .tls import HANDSHAKE_TIMEOUT_S
 
 logger = logging.getLogger("scripted_model")
 
@@ -62,12 +68,48 @@ class ScriptedModelServer(ThreadingHTTPServer):
         address: tuple[str, int],
         scripts_dir: Path,
         stripe: FakeStripe | None = None,
+        postmark: FakePostmark | None = None,
+        mcp: FakeMCP | None = None,
     ) -> None:
         super().__init__(address, Handler)
         self.scripts_dir = scripts_dir
         self.journal = Journal()
         self.holds = Holds()
         self.stripe = stripe or FakeStripe.from_env()
+        self.postmark = postmark or FakePostmark()
+        self.mcp = mcp or FakeMCP()
+
+    def secure_twin(self, port: int, context: ssl.SSLContext) -> "ScriptedModelServer":
+        """Another listener on ``port`` for the same fakes, journal and holds,
+        over TLS. Each connection's handshake runs on its own thread
+        (``finish_request``), so a client that stalls in one holds up no
+        other."""
+        twin = ScriptedModelServer(
+            (str(self.server_address[0]), port),
+            self.scripts_dir,
+            stripe=self.stripe,
+            postmark=self.postmark,
+            mcp=self.mcp,
+        )
+        twin.journal = self.journal
+        twin.holds = self.holds
+        twin.socket = context.wrap_socket(
+            twin.socket, server_side=True, do_handshake_on_connect=False
+        )
+        return twin
+
+    def finish_request(self, request: Any, client_address: Any) -> None:
+        if isinstance(request, ssl.SSLSocket):
+            try:
+                request.settimeout(HANDSHAKE_TIMEOUT_S)
+                request.do_handshake()
+                request.settimeout(None)
+            except (OSError, ssl.SSLError) as error:
+                logger.warning(
+                    "TLS handshake from %s failed: %s", client_address, error
+                )
+                return
+        super().finish_request(request, client_address)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -86,8 +128,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         url = urlparse(self.path)
-        if stripe_serves(url.path):
-            self._serve_stripe()
+        headers = self._lower_headers()
+        if postmark_serves(url.path, headers):
+            self._serve_postmark(headers)
+        elif stripe_serves(url.path):
+            self._serve_stripe(headers)
+        elif mcp_serves(url.path):
+            self._serve_mcp(headers)
         elif url.path == "/healthz":
             self._send_json(HTTPStatus.OK, {"ok": True})
         elif url.path == JOURNAL_PATH:
@@ -106,8 +153,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         url = urlparse(self.path)
         path = url.path
-        if stripe_serves(path):
-            self._serve_stripe()
+        headers = self._lower_headers()
+        if postmark_serves(path, headers):
+            self._serve_postmark(headers)
+        elif stripe_serves(path):
+            self._serve_stripe(headers)
+        elif mcp_serves(path):
+            # Before the model's routes: a key could end in "/messages".
+            self._serve_mcp(headers)
         elif path == RELEASE_PATH:
             self._read_body()
             self._release(parse_qs(url.query).get("nonce", [""])[-1])
@@ -127,16 +180,64 @@ class Handler(BaseHTTPRequestHandler):
             self._unexpected()
 
     def do_DELETE(self) -> None:
-        if stripe_serves(urlparse(self.path).path):
-            self._serve_stripe()
+        path = urlparse(self.path).path
+        headers = self._lower_headers()
+        if postmark_serves(path, headers):
+            self._serve_postmark(headers)
+        elif stripe_serves(path):
+            self._serve_stripe(headers)
+        elif mcp_serves(path):
+            self._serve_mcp(headers)
         else:
             self._unexpected()
 
-    def _serve_stripe(self) -> None:
+    def _lower_headers(self) -> dict[str, str]:
+        """The request's headers by lower-cased name, read once per request."""
+        return {name.lower(): value for name, value in self.headers.items()}
+
+    def _serve_postmark(self, headers: dict[str, str]) -> None:
+        """The fake Postmark's API and the journeys' inbox."""
+        url = urlparse(self.path)
+        body = self._read_body() if self.command in ("POST", "DELETE") else b""
+        status, payload = self.model_server.postmark.handle(
+            self.command, url.path, url.query, body, headers
+        )
+        self._send_json(status, payload)
+
+    def _serve_mcp(self, headers: dict[str, str]) -> None:
+        """The fake MCP server and its calls list."""
+        url = urlparse(self.path)
+        body = self._read_body() if self.command in ("POST", "DELETE") else b""
+        answer = self.model_server.mcp.handle(
+            self.command,
+            url.path,
+            url.query,
+            body,
+            headers,
+            tls=isinstance(self.connection, ssl.SSLSocket),
+        )
+        if answer.hang_up:
+            # No answer at all: the client sees the connection close.
+            self.close_connection = True
+            return
+        if answer.body is None:
+            data = answer.text.encode()
+            content_type = "text/plain; charset=utf-8"
+        else:
+            data = json.dumps(answer.body).encode()
+            content_type = "application/json"
+        self.send_response(answer.status)
+        for name, value in answer.headers.items():
+            self.send_header(name, value)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def _serve_stripe(self, headers: dict[str, str]) -> None:
         """The fake Stripe's API, checkout pages and journey controls."""
         url = urlparse(self.path)
         body = self._read_body() if self.command in ("POST", "DELETE") else b""
-        headers = {name.lower(): value for name, value in self.headers.items()}
         response = self.model_server.stripe.handle(
             self.command, url.path, url.query, body, headers
         )

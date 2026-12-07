@@ -11,6 +11,7 @@ vi.mock("../../actions", () => ({
 }));
 vi.mock("../../helpers", () => ({
   broadcastLogout: vi.fn(),
+  clearWebSocketDisconnectIntent: vi.fn(),
   navigateWithFullLoad: vi.fn(),
   setWebSocketDisconnectIntent: vi.fn(),
   setupSessionEventListeners: vi.fn(() => ({ cleanup: vi.fn() })),
@@ -35,6 +36,25 @@ vi.mock("@/app/(platform)/copilot/store", () => ({
     getState: () => ({
       clearAllCompletedSessions: mockClearAllCompletedSessions,
     }),
+  },
+}));
+const { mockClearBuilderDrafts } = vi.hoisted(() => ({
+  mockClearBuilderDrafts: vi.fn((_drafts: { ownerId?: string }[]) =>
+    Promise.resolve(),
+  ),
+}));
+vi.mock("@/lib/dexie/db", () => ({
+  db: {
+    drafts: {
+      filter: (predicate: (draft: { ownerId?: string }) => boolean) => ({
+        delete: () =>
+          mockClearBuilderDrafts(
+            [{ ownerId: "user-1" }, { ownerId: "user-2" }, {}].filter(
+              predicate,
+            ),
+          ),
+      }),
+    },
   },
 }));
 vi.mock("../helpers", () => ({
@@ -572,5 +592,182 @@ describe("useAuthStore account change", () => {
     await vi.dynamicImportSettled();
 
     expect(mockClearAllCompletedSessions).not.toHaveBeenCalled();
+  });
+});
+
+describe("useAuthStore unsaved drafts", () => {
+  // The Raise wizard's answers and the builder's unsaved workflow id live in
+  // this tab's sessionStorage, the builder's drafts in IndexedDB; all outlive
+  // a sign-out.
+  const RAISE_DRAFT = "raise-expert-draft";
+  const BUILDER_TEMP_ID = "builder_temp_flow_id";
+
+  beforeEach(() => {
+    window.sessionStorage.setItem(RAISE_DRAFT, JSON.stringify({ name: "A" }));
+    window.sessionStorage.setItem(BUILDER_TEMP_ID, "temp_a");
+  });
+
+  afterEach(async () => {
+    window.sessionStorage.clear();
+    useAuthStore.getState().cleanup();
+    useAuthStore.setState({ user: null, hasLoadedUser: false });
+    await vi.dynamicImportSettled();
+    vi.clearAllMocks();
+  });
+
+  it("are cleared when the user signs out", async () => {
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+
+    await useAuthStore.getState().logOut();
+
+    expect(window.sessionStorage.getItem(RAISE_DRAFT)).toBeNull();
+    expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBeNull();
+    expect(mockClearBuilderDrafts).toHaveBeenCalledWith([
+      { ownerId: "user-1" },
+      {},
+    ]);
+  });
+
+  it("are cleared when another account takes over the tab", async () => {
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+    useAuthStore.setState({ user: { id: "user-2" } as User });
+
+    expect(window.sessionStorage.getItem(RAISE_DRAFT)).toBeNull();
+    expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBeNull();
+    await vi.waitFor(() =>
+      expect(mockClearBuilderDrafts).toHaveBeenCalledWith([
+        { ownerId: "user-1" },
+        {},
+      ]),
+    );
+  });
+
+  it("are cleared in this tab when another tab signs out", async () => {
+    vi.mocked(fetchUser).mockResolvedValue({
+      user: { id: "user-1", role: "authenticated" } as User,
+      hasLoadedUser: true,
+      isUserLoading: false,
+    });
+    vi.mocked(handleStorageEvent).mockReturnValue({
+      shouldLogout: true,
+      redirectPath: "/login",
+    });
+    await useAuthStore.getState().initialize({
+      api: makeApi(),
+      router: makeRouter(),
+      path: "/build",
+    });
+    const [, onStorage] = vi.mocked(setupSessionEventListeners).mock.calls[0];
+
+    onStorage(new StorageEvent("storage", { key: "supabase-logout" }));
+
+    expect(window.sessionStorage.getItem(RAISE_DRAFT)).toBeNull();
+    expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBeNull();
+  });
+
+  it("stay for the same user signing back in after a dropped session", () => {
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+    useAuthStore.setState({ user: null });
+    useAuthStore.setState({ user: { id: "user-1" } as User });
+
+    expect(window.sessionStorage.getItem(RAISE_DRAFT)).not.toBeNull();
+    expect(window.sessionStorage.getItem(BUILDER_TEMP_ID)).toBe("temp_a");
+  });
+});
+
+describe("useAuthStore.seedFromServer", () => {
+  const user = { id: "user-1", role: "authenticated" } as User;
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((done) => {
+      resolve = done;
+    });
+    return { promise, resolve };
+  }
+
+  beforeEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  afterEach(() => {
+    useAuthStore.getState().cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("drops a start-up lookup already on its way and checks the session itself", async () => {
+    const router = makeRouter();
+    const lookup = deferred<Awaited<ReturnType<typeof fetchUser>>>();
+    vi.mocked(fetchUser).mockReturnValue(lookup.promise);
+    const check = deferred<Awaited<ReturnType<typeof validateSessionHelper>>>();
+    vi.mocked(validateSessionHelper).mockReturnValue(check.promise);
+
+    const startUp = useAuthStore
+      .getState()
+      .initialize({ api: makeApi(), router, path: "/home" });
+    useAuthStore.getState().seedFromServer(user);
+
+    expect(useAuthStore.getState()).toMatchObject({
+      user,
+      isUserLoading: false,
+    });
+
+    // The lookup answers that nobody is signed in; it started before the
+    // server's answer, so it's dropped rather than applied.
+    lookup.resolve({ user: null, hasLoadedUser: false, isUserLoading: false });
+    await vi.waitFor(() =>
+      expect(validateSessionHelper).toHaveBeenCalledWith({
+        path: "/home",
+        currentUser: user,
+      }),
+    );
+    expect(useAuthStore.getState().user).toBe(user);
+
+    // The session check that follows decides.
+    check.resolve({
+      isValid: false,
+      redirectPath: "/login?next=%2Fhome",
+      shouldUpdateUser: true,
+    });
+    await startUp;
+
+    expect(useAuthStore.getState().user).toBeNull();
+    expect(router.push).toHaveBeenCalledWith("/login?next=%2Fhome");
+  });
+
+  it("is ignored once this tab has an answer of its own", async () => {
+    vi.mocked(fetchUser).mockResolvedValue({
+      user: null,
+      hasLoadedUser: true,
+      isUserLoading: false,
+    });
+    vi.mocked(validateSessionHelper).mockResolvedValue({
+      isValid: false,
+      shouldUpdateUser: true,
+    });
+    await useAuthStore
+      .getState()
+      .initialize({ api: makeApi(), router: makeRouter(), path: "/home" });
+
+    useAuthStore.getState().seedFromServer(user);
+
+    expect(useAuthStore.getState().user).toBeNull();
+  });
+
+  it("lets the WebSocket connect for the seeded user", async () => {
+    const { clearWebSocketDisconnectIntent } = await import("../../helpers");
+
+    useAuthStore.getState().seedFromServer(user);
+
+    expect(clearWebSocketDisconnectIntent).toHaveBeenCalledTimes(1);
+  });
+
+  it("is taken once per page load", () => {
+    useAuthStore.getState().seedFromServer(user);
+    useAuthStore.setState({ user: null, isUserLoading: true });
+
+    useAuthStore.getState().seedFromServer({ ...user, id: "user-2" });
+
+    expect(useAuthStore.getState().user).toBeNull();
   });
 });

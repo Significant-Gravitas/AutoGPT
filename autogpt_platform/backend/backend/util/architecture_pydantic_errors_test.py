@@ -2,7 +2,11 @@ import ast
 
 import pytest
 
-from backend.util.architecture_test import BACKEND_ROOT, _iter_backend_py_files
+from backend.util.architecture_test import (
+    BACKEND_ROOT,
+    _iter_backend_py_files,
+    _parsed,
+)
 
 # ---------------------------------------------------------------------------
 # Rule: code raises no built-in pydantic error of its own
@@ -23,7 +27,7 @@ def test_no_code_raises_a_built_in_pydantic_error():
         for py in _iter_backend_py_files()
         if not py.name.endswith("_test.py")
         and (rel := py.relative_to(BACKEND_ROOT).as_posix()) != _RENDERER
-        for lineno in _known_error_uses(ast.parse(py.read_text(encoding="utf-8")))
+        for lineno in _known_error_uses(_parsed(py))
     ]
 
     assert not offenders, (

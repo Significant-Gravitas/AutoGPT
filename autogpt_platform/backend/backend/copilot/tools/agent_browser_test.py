@@ -17,6 +17,7 @@ import pytest
 from backend.copilot.executor.processor import _CANCEL_GRACE_SECONDS
 from backend.copilot.model import ChatSession
 from backend.data.workspace import WorkspaceFile
+from backend.util.request_test_helpers import trust_endpoints
 from backend.util.workspace import WorkspaceManager
 
 from .agent_browser import (
@@ -176,8 +177,28 @@ class TestSsrfViaValidateUrl:
         mock_run.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_validate_url_host_called_without_trusted_hostnames(self):
-        """Confirms no trusted-hostnames bypass is granted — all URLs are validated."""
+    async def test_a_host_the_operator_trusts_is_refused_as_the_proxy_refuses_it(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Chromium's traffic goes through the egress proxy, which trusts no
+        host, so the check before it trusts none either: passed here, the
+        page would fail to load with nothing saying why."""
+        trust_endpoints(monkeypatch, "127.0.0.1")
+        with patch(
+            "backend.copilot.tools.agent_browser._run", new_callable=AsyncMock
+        ) as mock_run:
+            result = await self.tool._execute(
+                user_id=None, session=self.session, url="http://127.0.0.1:8080/"
+            )
+        assert isinstance(result, ErrorResponse)
+        assert result.error == "blocked_url"
+        assert "private IP address 127.0.0.1" in result.message
+        mock_run.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_validate_url_host_called_with_no_trusted_hostnames(self):
+        """Confirms no trusted-hostnames bypass is granted, not even the
+        operator's: all URLs are validated."""
         with patch(_VALIDATE_URL, new_callable=AsyncMock) as mock_validate:
             mock_validate.side_effect = _checked_as_given
             with patch(
@@ -195,7 +216,9 @@ class TestSsrfViaValidateUrl:
                         session=self.session,
                         url="https://example.com",
                     )
-        mock_validate.assert_called_once_with("https://example.com")
+        mock_validate.assert_called_once_with(
+            "https://example.com", trusted_hostnames=[]
+        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

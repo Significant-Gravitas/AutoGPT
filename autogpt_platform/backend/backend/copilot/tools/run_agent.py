@@ -42,10 +42,12 @@ from backend.data.execution import (
 )
 from backend.data.graph import GraphModel, missing_inputs, unknown_inputs
 from backend.data.model import CredentialsMetaInput
+from backend.data.schedule import MAX_SCHEDULE_NAME_LENGTH
 from backend.executor import utils as execution_utils
 from backend.executor.utils import is_credential_validation_error_message
 from backend.util.clients import get_database_manager_async_client, get_scheduler_client
 from backend.util.exceptions import (
+    BlockDisabledError,
     DatabaseError,
     ExpertNotFoundError,
     GraphValidationError,
@@ -1131,6 +1133,12 @@ class RunAgentTool(BaseTool):
                 expert_id=session.expert_id,
                 inputs=inputs,
             )
+        except BlockDisabledError as e:
+            # The message names the step and, for a retired block, its
+            # replacement, so it goes to the user as it is.
+            return ErrorResponse(
+                message=str(e), error="step_disabled", session_id=session_id
+            ).from_outside()
         except UserPaywalledError as e:
             logger.info(f"run_agent refused for user {user_id}: no subscription")
             return ErrorResponse(
@@ -1387,6 +1395,12 @@ class RunAgentTool(BaseTool):
                 message="schedule_name is required for scheduled execution",
                 session_id=session_id,
             ).from_outside()
+        if len(schedule_name) > MAX_SCHEDULE_NAME_LENGTH:
+            return ErrorResponse(
+                message=f"schedule_name is {len(schedule_name):,} characters; "
+                f"shorten it to at most {MAX_SCHEDULE_NAME_LENGTH} and try again",
+                session_id=session_id,
+            ).from_outside()
         if not cron:
             return ErrorResponse(
                 message="cron expression is required for scheduled execution",
@@ -1507,6 +1521,12 @@ class RunAgentTool(BaseTool):
                 expert_id=session.expert_id,
                 inputs=inputs,
             )
+        except BlockDisabledError as e:
+            # The message names the step and, for a retired block, its
+            # replacement, so it goes to the user as it is.
+            return ErrorResponse(
+                message=str(e), error="step_disabled", session_id=session_id
+            ).from_outside()
 
         # Convert next_run_time to user timezone for display
         if result.next_run_time:

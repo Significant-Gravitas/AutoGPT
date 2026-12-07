@@ -64,6 +64,8 @@ export function FilterSheet({
                 variant="ghost"
                 size="icon-2xs"
                 shape="pill"
+                aria-label="Close filters"
+                withTooltip={false}
                 onClick={handleCloseButton}
               >
                 <Icon icon={Cancel01Icon} size={20} />

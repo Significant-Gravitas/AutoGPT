@@ -24,6 +24,9 @@ import pytest
 
 from autogpt_local_executor import install as install_mod
 
+# Before tests/conftest.py puts a stand-in in its place for every test.
+_REAL_RUN_COMMAND = install_mod.run_command
+
 # ── Fixtures ─────────────────────────────────────────────────────────────────
 
 
@@ -181,6 +184,132 @@ def test_task_xml_is_utf16_as_declared_and_quotes_the_command_line(tmp_path: Pat
         r'-m autogpt_local_executor --config "C:\Users\alice\R&D Files\config.toml" start '
         "--supervise"
     )
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--config", r"C:\Users\alice\R&D Files\config.toml", "start", "--supervise"],
+        ["--platform-url", "https://my-own.example.test", "start"],
+        ["a folder\\", 'say "hello"', "", r"ends\\\"with", "plain", "tab\there"],
+        [r"C:\path with spaces\ending in a backslash" + "\\"],
+        [],
+    ],
+)
+def test_a_windows_command_line_is_split_as_list2cmdline_wrote_it(arguments: list[str]) -> None:
+    assert install_mod.split_command_line(subprocess.list2cmdline(arguments)) == arguments
+
+
+def _task_scheduler(answer: install_mod.CommandResult) -> tuple[list[list[str]], object]:
+    """Stands in for schtasks: what it was asked, and one answer to give."""
+    asked: list[list[str]] = []
+
+    def run(argv, _timeout):
+        asked.append(list(argv))
+        return answer
+
+    return asked, run
+
+
+def test_what_the_registered_task_starts_the_shim_with_is_read_from_the_task(
+    tmp_path: Path,
+) -> None:
+    """Which AutoGPT a service connects this computer to is in the options
+    it starts the shim with: the tray program reads them before it takes a
+    service's place. From the task that is registered, which the next login
+    starts. Read from the copy of its XML beside the shim, a task whose copy
+    was gone was no service at all, and the tray program removed one that
+    was registered for another address."""
+    ctx = install_mod.AutostartContext(
+        shim_command=(r"C:\Program Files\AutoGPT\autogpt-shim.exe",),
+        config_path=r"C:\Users\alice\R&D Files\config.toml",
+        stdout_log=r"C:\logs\out.log",
+        stderr_log=r"C:\logs\err.log",
+        global_args=("--platform-url", "https://my-own.example.test/?a=1&b=<2>"),
+        user_id="S-1-5-21-1004336348-1177238915-682003330-1001",
+    )
+    registered = install_mod.render_template("taskscheduler.xml.template", ctx)
+    asked, run = _task_scheduler(install_mod.CommandResult(0, registered))
+    # No copy of the XML is under the shim's folder: `home` holds nothing.
+    assert not install_mod.windows_task_xml_path(tmp_path).exists()
+
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name="windows", run=run) == [
+        "--config",
+        r"C:\Users\alice\R&D Files\config.toml",
+        "--platform-url",
+        "https://my-own.example.test/?a=1&b=<2>",
+        "start",
+        "--supervise",
+    ]
+    assert asked == [["schtasks", "/Query", "/TN", install_mod.TASKSCHED_TASK_NAME, "/XML"]]
+
+
+@pytest.mark.parametrize(
+    "quote", ['"', "&quot;", "&#34;", "&#x22;"], ids=["as itself", "by name", "by number", "in hex"]
+)
+def test_a_quote_in_the_registered_tasks_command_is_read_however_it_is_written(
+    tmp_path: Path, quote: str
+) -> None:
+    """Windows writes the task out its own way. With a quote written as
+    `&quot;`, a config path with a space in it came back as pieces, and its
+    address could not be worked out."""
+    exported = (
+        "<Task><Actions><Exec><Command>shim.exe</Command>"
+        f"<Arguments>--config {quote}C:\\Users\\A Person\\R&amp;D\\config.toml{quote} "
+        "start --supervise</Arguments></Exec></Actions></Task>"
+    )
+    _asked, run = _task_scheduler(install_mod.CommandResult(0, exported))
+
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name="windows", run=run) == [
+        "--config",
+        r"C:\Users\A Person\R&D\config.toml",
+        "start",
+        "--supervise",
+    ]
+
+
+def test_no_registered_task_is_no_service_and_one_that_cant_be_read_is_said(
+    tmp_path: Path,
+) -> None:
+    read = install_mod.autostart_arguments
+    # schtasks exits 1 for a task that isn't there (in the system's language).
+    _asked, none = _task_scheduler(install_mod.CommandResult(1, "ERROR: cannot find the file."))
+    assert read(home=tmp_path, platform_name="windows", run=none) is None
+    # A copy of the XML left under the shim's folder is not a service.
+    left = install_mod.windows_task_xml_path(tmp_path)
+    left.parent.mkdir(parents=True)
+    left.write_bytes("<Task><Arguments>start</Arguments></Task>".encode("utf-16"))
+    assert read(home=tmp_path, platform_name="windows", run=none) is None
+
+    _asked, another_shape = _task_scheduler(install_mod.CommandResult(0, "<Task/>"))
+    with pytest.raises(ValueError):
+        read(home=tmp_path, platform_name="windows", run=another_shape)
+    _asked, not_asked = _task_scheduler(
+        install_mod.CommandResult(None, failure="`schtasks` was not found on PATH")
+    )
+    with pytest.raises(ValueError):
+        read(home=tmp_path, platform_name="windows", run=not_asked)
+
+
+def test_an_entry_of_an_os_whose_command_is_not_read_yet_is_said_not_guessed(
+    tmp_path: Path,
+) -> None:
+    unit = install_mod.linux_systemd_unit_path(tmp_path)
+    assert install_mod.autostart_arguments(home=tmp_path, platform_name="linux") is None
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=autogpt-shim start\n", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        install_mod.autostart_arguments(home=tmp_path, platform_name="linux")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="asks the real Task Scheduler")
+def test_the_real_task_scheduler_is_asked_and_answers() -> None:
+    """Read-only: with no task registered (a test job's account) there is
+    no service; where a developer has one, its options are a list."""
+    answer = install_mod.autostart_arguments(run=_REAL_RUN_COMMAND)
+
+    assert answer is None or isinstance(answer, list)
 
 
 def test_an_allowed_root_given_to_install_stays_one_argument_in_each_template(
@@ -503,6 +632,70 @@ def test_status_linux_includes_systemctl_commands(tmp_path: Path) -> None:
     assert status.disable_command == "autogpt-shim uninstall"
 
 
+def test_the_steps_install_prints_start_a_running_service_again(tmp_path: Path) -> None:
+    """A service that is running keeps the options it was started with:
+    written into its entry, `--disable-shell` is nothing to the process
+    until it starts again. The Linux steps were `daemon-reload` and
+    `enable --now`, which start a service that isn't running and leave one
+    that is as it was, so a person who set the service up again to turn
+    commands off went on running them, having been told how to turn them
+    off. The steps restart it now, which also starts one that wasn't
+    running, and each OS's notes say how a running one gets the options."""
+    linux = install_mod.status_for("linux", home=tmp_path)
+    assert linux.enable_command == (
+        "systemctl --user daemon-reload && "
+        "systemctl --user enable autogpt-shim.service && "
+        "systemctl --user restart autogpt-shim.service"
+    )
+    said = " ".join(linux.notes)
+    assert "enable --now" not in linux.enable_command and "enable --now" not in said
+    assert "A service that is running keeps the options it was started with." in said
+
+    mac = " ".join(install_mod.status_for("darwin", home=tmp_path).notes)
+    assert "keeps the options it was loaded with" in mac
+    assert "`launchctl bootout gui/$(id -u)/co.agpt.shim`" in mac
+
+    with patch.dict("os.environ", {"LOCALAPPDATA": str(tmp_path / "LocalAppData")}):
+        windows = " ".join(install_mod.status_for("windows", home=tmp_path).notes)
+    assert "keeps the options it was started with" in windows
+    assert '`schtasks /End /TN "\\AutoGPT\\Shim"`' in windows
+    assert '`schtasks /Run /TN "\\AutoGPT\\Shim"`' in windows
+
+
+def test_install_with_an_option_prints_the_step_that_makes_the_service_take_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The whole of it, as a person runs it: `install --disable-shell` on a
+    computer whose service is running writes the option into the unit, and
+    what it then says to run restarts the service."""
+    from autogpt_local_executor import cli
+
+    config = tmp_path / "config.toml"
+    config.write_text("", encoding="utf-8")
+    monkeypatch.setattr(install_mod, "_current_platform_for_install", lambda: "linux")
+    monkeypatch.setattr(install_mod, "default_stdout_log", lambda: tmp_path / "out.log")
+    monkeypatch.setattr(install_mod, "default_stderr_log", lambda: tmp_path / "err.log")
+    monkeypatch.setattr(install_mod, "resolve_shim_command", lambda: ("/usr/bin/autogpt-shim",))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    for field in ("platform_url", "platform_ws_url", "platform_oauth_url", "oauth_client_id"):
+        monkeypatch.delenv(f"AUTOGPT_SHIM_{field.upper()}", raising=False)
+    monkeypatch.setattr(
+        sys, "argv", ["autogpt-shim", "--config", str(config), "install", "--disable-shell"]
+    )
+
+    cli.main()
+
+    out = capsys.readouterr().out
+    unit = install_mod.target_path_for("linux", None).read_text(encoding="utf-8")
+    [exec_start] = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+    assert exec_start.endswith(" start --disable-shell")
+    assert (
+        "To activate, run:\n"
+        "  systemctl --user daemon-reload && systemctl --user enable autogpt-shim.service && "
+        "systemctl --user restart autogpt-shim.service\n"
+    ) in out
+
+
 def test_status_windows_includes_schtasks_commands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -718,3 +911,57 @@ def test_the_service_starts_with_the_options_install_was_given(tmp_path: Path, m
         "https://platform.example.com",
         "start",
     )
+
+
+def test_the_service_starts_without_what_install_was_told_to_turn_off(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Commands and computer use are on unless something turns them off,
+    and the options that do are `start`'s own: they go after it, where the
+    ones that pick the platform go before."""
+    monkeypatch.setattr(install_mod, "resolve_shim_command", lambda: ("/usr/bin/autogpt-shim",))
+    monkeypatch.setattr(install_mod, "default_config_path", lambda: tmp_path / "none.toml")
+    off = ("--disable-shell", "--disable-computer-use")
+
+    ctx = install_mod.build_context(
+        None, global_args=("--platform-url", "https://platform.example.com"), start_args=off
+    )
+
+    assert ctx.start_argv == (
+        "/usr/bin/autogpt-shim",
+        "--platform-url",
+        "https://platform.example.com",
+        "start",
+        *off,
+    )
+    # With none given, the command is as it always was.
+    assert install_mod.build_context(None).start_argv == ("/usr/bin/autogpt-shim", "start")
+
+
+def test_each_services_entry_carries_the_options_after_start(
+    ctx: install_mod.AutostartContext,
+) -> None:
+    from dataclasses import replace
+
+    from autogpt_local_executor import cli
+
+    off = ("--disable-shell", "--disable-computer-use")
+    ctx = replace(ctx, start_args=off)
+
+    plist = install_mod.render_template("launchd.plist.template", ctx)
+    assert plistlib.loads(plist.encode("utf-8"))["ProgramArguments"][-3:] == ["start", *off]
+
+    unit = install_mod.render_template("systemd.service.template", ctx)
+    [exec_start] = [line for line in unit.splitlines() if line.startswith("ExecStart=")]
+    assert exec_start.endswith(" start --disable-shell --disable-computer-use")
+
+    task = install_mod.render_template("taskscheduler.xml.template", ctx)
+    [line] = [line for line in task.splitlines() if "<Arguments>" in line]
+    # The supervisor's own option stays last, after `start`'s.
+    assert line.strip().endswith(
+        "start --disable-shell --disable-computer-use --supervise</Arguments>"
+    )
+
+    # And `start` reads them as what turns the two off.
+    args = cli._build_parser().parse_args(list(ctx.start_argv[1:]))
+    assert cli._switches_given(args) == {"enable_shell": False, "enable_computer_use": False}
