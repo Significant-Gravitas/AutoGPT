@@ -168,7 +168,9 @@ class MCPPathWithoutSlash:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         bare = scope.get("root_path", "") + MCP_PATH
         if scope["type"] == "http" and scope["path"] == bare:
-            scope = {**scope, "path": f"{bare}/"}
+            # In place, not on a copy: the platform app's body limit keeps this
+            # scope and stands aside only if v2's own limit marks it.
+            scope["path"] = f"{bare}/"
             if "raw_path" in scope:
                 scope["raw_path"] += b"/"
         await self.app(scope, receive, send)
