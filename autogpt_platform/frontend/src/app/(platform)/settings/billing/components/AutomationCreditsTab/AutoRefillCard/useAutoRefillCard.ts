@@ -101,6 +101,8 @@ export function useAutoRefillCard() {
   // request keeps its key until the caller has reloaded the settings and
   // closed the dialog: Save stays enabled during the reload, and a second
   // click there must reuse the key so the backend doesn't charge again.
+  // Resolves to the attempt this request left in `pendingSave` (null when
+  // there was none), or false when another request was already in flight.
   async function configureOnce(data: AutoTopUpConfig) {
     if (configuringRef.current) return false;
     configuringRef.current = true;
@@ -114,7 +116,16 @@ export function useAutoRefillCard() {
     } finally {
       configuringRef.current = false;
     }
-    return true;
+    return { attempt: pendingSave.current };
+  }
+
+  // A newer save may have put its own key in `pendingSave` while the settings
+  // reloaded. Clearing that key would let a retry of the newer save, whose
+  // response was lost, go out with a fresh key and charge the card again.
+  function releaseAttempt(
+    attempt: { data: AutoTopUpConfig; key: string } | null,
+  ) {
+    if (pendingSave.current === attempt) pendingSave.current = null;
   }
 
   async function save() {
@@ -126,7 +137,7 @@ export function useAutoRefillCard() {
       });
       if (!sent) return;
       await refetch();
-      pendingSave.current = null;
+      releaseAttempt(sent.attempt);
       setOpen(false);
     } catch (error) {
       toast({
@@ -145,7 +156,7 @@ export function useAutoRefillCard() {
       const sent = await configureOnce({ amount: 0, threshold: 0 });
       if (!sent) return;
       await refetch();
-      pendingSave.current = null;
+      releaseAttempt(sent.attempt);
       setOpen(false);
     } catch (error) {
       toast({
