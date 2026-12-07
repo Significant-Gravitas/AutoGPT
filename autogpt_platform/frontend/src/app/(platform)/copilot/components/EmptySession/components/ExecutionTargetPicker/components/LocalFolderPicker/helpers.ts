@@ -1,7 +1,13 @@
-import { postExperimentalListLocalExecutorDirectories } from "@/app/api/__generated__/endpoints/copilot/copilot";
+import {
+  postExperimentalCreateLocalExecutorDirectory,
+  postExperimentalListLocalExecutorDirectories,
+} from "@/app/api/__generated__/endpoints/copilot/copilot";
+import type { DirectoryCreateRequest } from "@/app/api/__generated__/models/directoryCreateRequest";
 import type { DirectoryEntry } from "@/app/api/__generated__/models/directoryEntry";
 import type { DirectoryListRequest } from "@/app/api/__generated__/models/directoryListRequest";
 import type { DirectoryListResponse } from "@/app/api/__generated__/models/directoryListResponse";
+import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
+import { ApiError } from "@/lib/autogpt-server-api/helpers";
 
 // How the chooser tells which folders a computer's own file manager hides.
 // "marked": the computer says so for each folder. A computer whose app does
@@ -96,6 +102,70 @@ export async function browseLocalExecutorDirectory(
   request: DirectoryListRequest,
 ) {
   const response = await postExperimentalListLocalExecutorDirectories(
+    machineID,
+    request,
+  );
+  if (response.status !== 200) {
+    throw new Error("The computer returned an unexpected response");
+  }
+  return response.data;
+}
+
+export const STALE_BROWSE =
+  "The computer or folder changed while you were browsing. Refresh and choose it again.";
+
+// What a computer's app says when it can make a folder for the chooser. An
+// app from before that drops the request without an answer, so it is never
+// sent one: the chooser says the app needs an update instead.
+const MAKES_FOLDERS = "directory_create";
+
+export function canMakeFolders(machine: ExecutorMachine | null) {
+  return machine?.capabilities.includes(MAKES_FOLDERS) ?? false;
+}
+
+// The answers a computer gives for a folder it did not make in a sentence of
+// its own, written for the person: a name it does not take, one that is
+// taken, a folder it can't write to. The chooser shows that sentence as it is.
+const IN_THE_COMPUTERS_OWN_WORDS = new Set([
+  "DIRECTORY_NAME_INVALID",
+  "DIRECTORY_EXISTS",
+  "DIRECTORY_CREATE_LIMIT",
+  "DIRECTORY_UNAVAILABLE",
+]);
+
+export type NewFolderFailure =
+  | { kind: "refused"; sentence: string }
+  | { kind: "needs-update" }
+  | { kind: "stale" }
+  | { kind: "failed" };
+
+export function newFolderFailure(error: unknown): NewFolderFailure {
+  if (!(error instanceof ApiError)) return { kind: "failed" };
+  const answer = computersAnswer(error.response);
+  if (answer && IN_THE_COMPUTERS_OWN_WORDS.has(answer.code)) {
+    return { kind: "refused", sentence: answer.message };
+  }
+  if (answer?.code === "DIRECTORY_CREATE_UNSUPPORTED") {
+    return { kind: "needs-update" };
+  }
+  return error.status === 409 ? { kind: "stale" } : { kind: "failed" };
+}
+
+function computersAnswer(response: unknown) {
+  if (typeof response !== "object" || response === null) return null;
+  const detail = "detail" in response ? response.detail : null;
+  if (typeof detail !== "object" || detail === null) return null;
+  const code = "code" in detail ? detail.code : null;
+  const message = "message" in detail ? detail.message : null;
+  if (typeof code !== "string" || typeof message !== "string") return null;
+  return { code, message };
+}
+
+export async function makeLocalExecutorFolder(
+  machineID: string,
+  request: DirectoryCreateRequest,
+) {
+  const response = await postExperimentalCreateLocalExecutorDirectory(
     machineID,
     request,
   );

@@ -12,6 +12,7 @@ import {
   marksHiddenFolders,
   openHomeFolder,
   shownFolders,
+  STALE_BROWSE,
 } from "./helpers";
 
 interface Props {
@@ -79,9 +80,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
 
   const handleRequestError = useStableCallback((requestError: unknown) => {
     if (requestError instanceof ApiError && requestError.status === 409) {
-      const message =
-        "The computer or folder changed while you were browsing. Refresh and choose it again.";
-      invalidateDirectory(message);
+      invalidateDirectory(STALE_BROWSE);
       return;
     }
     setError("Could not load folders from this computer. Try again.");
@@ -287,6 +286,7 @@ export function useLocalFolderPicker({ isOpen, machine, onStale }: Props) {
     openBreadcrumb,
     retry,
     loadMore,
+    startOver: () => invalidateDirectory(STALE_BROWSE),
   };
 }
 
