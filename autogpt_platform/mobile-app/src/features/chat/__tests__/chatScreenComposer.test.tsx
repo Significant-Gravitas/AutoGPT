@@ -23,6 +23,7 @@ const expert: Expert = {
 
 jest.mock("expo-router", () => ({
   useLocalSearchParams: () => ({ sessionId: "00000000-0000-4000-8000-000000000001" }),
+  useFocusEffect: jest.fn(),
 }));
 jest.mock("react-native-drawer-layout", () => ({
   Drawer: ({ children }: React.PropsWithChildren) => children,
@@ -58,9 +59,12 @@ jest.mock("@/features/chat/components/Composer", () => {
     Composer: ({ placeholder }: { placeholder: string }) => <TextInput placeholder={placeholder} />,
   };
 });
-jest.mock("@/features/push/registerForPush", () => ({
-  pushStatus: jest.fn(),
-  registerForPush: jest.fn(),
+jest.mock("@/features/push/pushSetup", () => ({
+  setForegroundPathname: jest.fn(),
+}));
+jest.mock("@/features/push/PushPrimer", () => ({ PushPrimer: () => null }));
+jest.mock("@/features/push/usePushPrimer", () => ({
+  usePushPrimer: () => ({ isVisible: false, offer: jest.fn(), close: jest.fn() }),
 }));
 jest.mock("@/lib/api/experts", () => ({
   ...jest.requireActual("@/lib/api/experts"),
