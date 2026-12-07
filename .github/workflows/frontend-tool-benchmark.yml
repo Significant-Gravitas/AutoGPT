@@ -2,6 +2,11 @@ name: Next 16 integration validation
 
 on:
   workflow_dispatch:
+    inputs:
+      resolve-storybook:
+        type: boolean
+        default: false
+        description: Generate and validate the compatible Storybook patch lockfile
 
 permissions:
   contents: read
@@ -18,6 +23,7 @@ env:
 
 jobs:
   quality:
+    if: ${{ !inputs.resolve-storybook }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -66,9 +72,22 @@ jobs:
         with:
           node-version: "24.22.1"
           package-manager-cache: false
+      - name: Resolve the compatible Storybook patch
+        id: resolve
+        if: inputs.resolve-storybook
+        run: pnpm add --save-dev --save-exact @storybook/nextjs@9.1.21 --lockfile-only
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
       - name: Generate API client
         run: pnpm generate:api
       - name: Build Storybook
         run: pnpm build-storybook
+      - name: Retain the generated candidate dependency inputs
+        if: ${{ always() && steps.resolve.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next16-storybook-lock
+          path: |
+            autogpt_platform/frontend/package.json
+            autogpt_platform/frontend/pnpm-lock.yaml
+          if-no-files-found: error
