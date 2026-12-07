@@ -489,10 +489,44 @@ An off can still be lost in these ways, which this version does not close:
 ## The Mac app
 
 A Mac with Apple silicon has an app in the making, `AutoGPT.app`
-([README](../README.md#the-mac-app)): built with every change, attached
-to no release, with no installer and no updates. What it changes for
-trust is little, and is said here so that it is not looked for:
+([README](../README.md#the-mac-app)): built with every change, with the
+file that installs it and the files it updates itself from, and attached
+to no release yet. What it changes for trust is said here so that it is
+not looked for:
 
+- **It is installed for one account, with no administrator.** The
+  installer puts the app into the account's own `Applications` folder and
+  runs two scripts, as that account. Before: an app that is installed
+  there already is asked to quit, and what still runs from that app's
+  folder is asked to stop, and ended if it has not. Which processes those
+  are is told by the file each one's program is, held to the app's folder
+  letter for letter and never as a pattern, so nothing else is signalled
+  whatever the home folder is called. Where that can't be told, the
+  install stops with nothing changed. After: the versions an earlier
+  install had fetched are deleted, in the home that was installed for and
+  nowhere else, and the app is opened, once macOS's Installer has ended
+  the install. Nothing is installed for the whole Mac.
+- **macOS asks before another program changes an app that was opened**
+  (App Management, since macOS 13). The installer is made so that it has
+  nothing to ask at a first install: the Installer is done with the app
+  before the app is opened. Run again over an app that was opened, and at
+  each update the app makes of itself, something does change an opened
+  app. Whether macOS then asks has been seen on no Mac yet: a build
+  machine can't show it, since its System Integrity Protection is off.
+- **An update is checked as the Windows app's is**, by the same code:
+  the feed is asked of github.com over https, the feed's entry is held to
+  the Mac packer's own name for its package before anything is fetched,
+  and Velopack checks the fetched file against the size and the SHA-256
+  the feed gives ([the Windows app's updates](#how-the-windows-app-is-installed-and-updated)).
+  Neither the feed nor the package carries a signature of ours.
+- **Nothing is signed.** Not the app, not its installer, not the update
+  package. macOS blocks the installer a browser downloaded until a person
+  allows it, which is the one moment anything of macOS's stands between a
+  download and the account. An update is not looked at by macOS at all:
+  what holds it is the https address it comes from and the feed's hash.
+- **An update replaces the app with the account's own rights.** The
+  updater asks for no password. An app the account can't replace is not
+  updated.
 - **Its menu is the Windows app's.** **Computer use** and **Commands** are
   on from the start and ask nothing either way, they are kept in the same
   `tray.json`, and what this page says of the Windows app's menu holds for

@@ -12,6 +12,13 @@ tells a person that the install went wrong for any other code. Velopack
 ends one that takes too long (HOOK_SECONDS). What it does is written to the
 tray program's log, and is done just the same where that log can't be had.
 
+On a Mac, Velopack makes none of the four: its updater there swaps the
+app and opens it, and macOS has no list an app is removed through. The
+app answers the same starts all the same. The one for a removal is how a
+Mac's app is asked to take away what it set up on the account before it
+is thrown away (`AutoGPT --veloapp-uninstall <version>`): nothing runs
+when an app is dragged to the Trash, so that is the only moment there is.
+
 A start is one of those four only by its exact name with a version after
 it, which is how Velopack makes them. What one of them does is not to be
 had by a spelling near it, or by the name alone: removal takes the
@@ -412,7 +419,7 @@ def remove_from_this_account() -> None:
     from .. import local_state
 
     own = _own()
-    steps: list[Callable[[], object]] = [_stop_starting_at_login]
+    steps: list[Callable[[], object]] = [_stop_starting_at_login, _forget_what_was_fetched]
     try:
         held = _held(own)
     except (OSError, ValueError) as exc:
@@ -438,13 +445,41 @@ def _stop_starting_at_login() -> None:
     """The entry that starts this app at login, which would name a program
     that is gone. One that starts another copy of the tray program (a
     download unpacked elsewhere) is that copy's, and stays."""
-    if sys.platform != "win32":
-        return
     from .. import packaged
-    from . import windows
 
-    if windows.forget_login_entry(packaged.tray_command()[0]):
+    program = packaged.tray_command()[0]
+    forgotten = False
+    if sys.platform == "darwin":
+        from . import macos
+
+        forgotten = macos.forget_login_entry(program)
+    elif sys.platform == "win32":
+        from . import windows
+
+        forgotten = windows.forget_login_entry(program)
+    if forgotten:
         logger.info("Removed the entry that started AutoGPT at login")
+
+
+def fetched_folder(home: Path | None = None) -> Path:
+    """Where Velopack keeps the versions a Mac's app fetched, with what it
+    notes of them: outside the app, under the app's ID (Velopack 1.2.161,
+    locator.rs)."""
+    from .updates import APP_ID
+
+    return (home or Path.home()) / "Library" / "Caches" / "velopack" / APP_ID
+
+
+def _forget_what_was_fetched() -> None:
+    """On a Mac, the versions the app fetched: Velopack keeps them outside
+    the app, and nothing of Velopack's runs at a Mac's removal to take
+    them away. On Windows they are in the folder Velopack deletes."""
+    if sys.platform != "darwin":
+        return
+    fetched = fetched_folder()
+    if fetched.is_dir():
+        shutil.rmtree(fetched)
+        logger.info("Removed the versions AutoGPT had fetched, in %s", fetched)
 
 
 # What the log says where another program kept a stored sign-in's turn for

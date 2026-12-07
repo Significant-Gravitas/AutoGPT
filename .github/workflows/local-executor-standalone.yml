@@ -17,7 +17,12 @@ name: Local Executor - Standalone build
 # `AutoGPT.app`, which lives in the menu bar. It is opened on the machine
 # that made it, read as VoiceOver reads it, and photographed
 # (local_executor/scripts/check_macos_app.py): the app and the pictures are
-# kept with the run. It has no installer yet and is attached to no release.
+# kept with the run. The app is then made into the one file a person
+# installs it from, with the files an installed app updates itself from
+# (local_executor/scripts/pack_macos_app.py), and the installer is run in
+# the machine's own account: installed, updated from one version to the
+# next, and removed (local_executor/scripts/check_macos_install.py). None
+# of it is attached to a release yet.
 # Linux keeps the command.
 #
 # This file only builds. The CI workflow calls it for every change to the
@@ -186,6 +191,44 @@ jobs:
           fi
           python scripts/check_macos_app.py dist/AutoGPT-macos-arm64.zip "${made_for[@]}" --pictures dist/app-pictures
 
+      # The app that was just opened, as the one file a person installs it
+      # from, with what an installed app updates itself from: an installer
+      # for macOS's own Installer, the update package and the feed that
+      # names it. A release's build takes the release's version. Any other
+      # is 0.0.1-dev.<this run's number>, as the Windows app's is.
+      #
+      # Nothing is signed: the identities are settings of the packer's that
+      # this workflow gives no build.
+      - name: Make the Mac installer (macOS, Apple silicon)
+        if: matrix.target == 'macos-arm64'
+        env:
+          RELEASE: ${{ inputs.release }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          made_for=(--build-number "$BUILD_NUMBER")
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/pack_macos_app.py dist/AutoGPT-macos-arm64.zip --out dist/mac-setup "${made_for[@]}"
+
+      # The installer is opened as a person's download is, in this
+      # machine's own account: macOS's Installer puts the app in place and
+      # opens it, the app says it is here, updates itself from a folder
+      # laid out as a release is, comes back, and is removed. The account
+      # is left as it was. Before the build itself is run, below, for the
+      # same reason as the step above.
+      - name: Install, update and remove the app with the installer (macOS, Apple silicon)
+        if: matrix.target == 'macos-arm64'
+        env:
+          RELEASE: ${{ inputs.release }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          made_for=(--build-number "$BUILD_NUMBER")
+          if [ -n "$RELEASE" ]; then
+            made_for=(--release "$RELEASE")
+          fi
+          python scripts/check_macos_install.py dist/AutoGPT-macos-arm64.zip --setup dist/mac-setup "${made_for[@]}" --pictures dist/installer-pictures
+
       # cua-driver, which the build brings for computer use, links to three
       # of a desktop's libraries. The check starts the driver, so the build
       # machine needs them as a person's desktop has them.
@@ -353,6 +396,27 @@ jobs:
         with:
           name: local-executor-app-pictures-macos-arm64
           path: local_executor/dist/app-pictures
+          if-no-files-found: warn
+          retention-days: 7
+
+      # The installer, the update package and the feed, under a name of
+      # their own, which the release's job does not fetch: they are
+      # attached to no release yet.
+      - name: Keep the installer, the package and the feed (macOS, Apple silicon)
+        if: matrix.target == 'macos-arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-executor-app-installer-macos-arm64
+          path: local_executor/dist/mac-setup/*
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Keep the pictures of the install (macOS, Apple silicon)
+        if: always() && matrix.target == 'macos-arm64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: local-executor-app-installer-pictures-macos-arm64
+          path: local_executor/dist/installer-pictures
           if-no-files-found: warn
           retention-days: 7
 

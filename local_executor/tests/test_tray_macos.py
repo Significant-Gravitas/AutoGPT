@@ -2601,7 +2601,10 @@ def test_the_command_line_download_holds_no_app_and_no_second_program() -> None:
     made beside it, from the same description, and nothing of it goes in."""
     made = SPEC[SPEC.index("if MAC_APP_VERSION:\n") : SPEC.index("COLLECT(  # noqa: F821\n")]
 
-    assert 'analysed("tray_entry.py")' in made and "BUNDLE(  # noqa: F821" in made
+    assert 'analysed("tray_entry.py", UPDATER)' in made and "BUNDLE(  # noqa: F821" in made
+    # Nor does what the installed app updates itself with: the folder's
+    # own program is analysed without it.
+    assert 'analysis = analysed("entry.py")\n' in SPEC
     # The app's program is not among the folder's programs.
     assert "programs.append" not in made and "files +=" not in made
     assert "programs, files = [executable], [analysis.binaries, analysis.datas]" in SPEC
@@ -3452,3 +3455,141 @@ def test_a_button_of_the_window_answers_its_question() -> None:
     shell._open(closed)
     closed.window.close()
     assert closed.answered.is_set() and closed.answer is None
+
+
+# ── The programs that run from the app ───────────────────────────────────────
+
+
+@not_on_windows
+def test_the_programs_that_run_from_the_app_are_told_from_every_other(tmp_path: Path) -> None:
+    """Before an update: by the file each process's program is, under the
+    app or not. A path with a space in it is one path, an app beside this
+    one whose name begins the same is another app, and the process that
+    asks is left out."""
+    app = tmp_path / "Applications" / "AutoGPT.app"
+    beside = tmp_path / "Applications" / "AutoGPT.app.old" / "Contents" / "MacOS" / "AutoGPT"
+    spaced = tmp_path / "My Apps" / "AutoGPT.app"
+    listing = "\n".join(
+        [
+            f"  101 {app}/Contents/MacOS/AutoGPT",
+            f"  102 {app}/Contents/MacOS/autogpt-shim",
+            f" 4242 {app}/Contents/Frameworks/cua_driver/bin/cua-driver",
+            f"  103 {beside}",
+            "  104 /usr/sbin/cfprefsd",
+            f"  105 {spaced}/Contents/MacOS/autogpt-shim",
+            "not a process's line",
+            "",
+        ]
+    )
+
+    found = macos.programs_running_from(str(app), but=101, listed=lambda: listing)
+
+    assert found == [
+        f"{app}/Contents/MacOS/autogpt-shim (process 102)",
+        f"{app}/Contents/Frameworks/cua_driver/bin/cua-driver (process 4242)",
+    ]
+    assert macos.programs_running_from(str(spaced), but=1, listed=lambda: listing) == [
+        f"{spaced}/Contents/MacOS/autogpt-shim (process 105)"
+    ]
+    assert macos.programs_running_from(str(app) + "/", but=102, listed=lambda: listing)[0] == (
+        f"{app}/Contents/MacOS/AutoGPT (process 101)"
+    )
+
+
+def test_processes_that_cant_be_listed_are_an_error_and_never_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Taken for "nothing runs from the app", a version would go in under
+    a connection that a chat is using."""
+
+    def no_list() -> str:
+        raise OSError("ps ended with 1")
+
+    with pytest.raises(OSError, match="ps ended with 1"):
+        macos.programs_running_from(str(tmp_path), but=1, listed=no_list)
+
+    ran: list[tuple[list[str], dict[str, Any]]] = []
+
+    def ps(command: list[str], **how: Any) -> subprocess.CompletedProcess[str]:
+        ran.append((command, how))
+        return subprocess.CompletedProcess(command, 1, "", "ps: no")
+
+    monkeypatch.setattr(macos.subprocess, "run", ps)
+    with pytest.raises(OSError, match="ps ended with 1: ps: no"):
+        macos.programs_running_from(str(tmp_path), but=1)
+    ((command, how),) = ran
+    # By its whole path, every process, each with the file its program is.
+    assert command == ["/bin/ps", "-axo", "pid=,comm="]
+    assert how["stdin"] is subprocess.DEVNULL and how["timeout"] == 30
+
+
+@not_on_windows
+def test_only_a_path_that_could_be_the_apps_is_resolved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Asked several times a second of every process there is, while the
+    app waits to be alone. A program whose path is under the app as it is
+    written is the app's with nothing looked up, one whose path holds the
+    app's name is looked up (a home reached through a link), and no other
+    path is."""
+    real = tmp_path / "the home" / "Applications"
+    (real / "AutoGPT.app" / "Contents" / "MacOS").mkdir(parents=True)
+    (tmp_path / "home").symlink_to(tmp_path / "the home")
+    app = tmp_path / "home" / "Applications" / "AutoGPT.app"
+    another = tmp_path / "another home" / "Applications" / "AutoGPT.app" / "Contents" / "MacOS"
+    another.mkdir(parents=True)
+    listing = "\n".join(
+        [
+            f"  101 {app}/Contents/MacOS/AutoGPT",
+            f"  102 {real}/AutoGPT.app/Contents/MacOS/autogpt-shim",
+            f"  103 {another}/AutoGPT",
+            "  104 /usr/sbin/cfprefsd",
+            "  105 /System/Library/CoreServices/Finder.app/Contents/MacOS/Finder",
+        ]
+    )
+    looked_up: list[str] = []
+    resolve = os.path.realpath
+
+    def realpath(path: str) -> str:
+        looked_up.append(path)
+        return resolve(path)
+
+    monkeypatch.setattr(macos.os.path, "realpath", realpath)
+
+    found = macos.programs_running_from(str(app), but=1, listed=lambda: listing)
+
+    assert found == [
+        f"{app}/Contents/MacOS/AutoGPT (process 101)",
+        f"{real}/AutoGPT.app/Contents/MacOS/autogpt-shim (process 102)",
+    ]
+    # The folder itself, and the one program that is in an app of the same
+    # name somewhere else.
+    assert looked_up == [str(app), f"{another}/AutoGPT"]
+
+
+@not_on_windows
+def test_an_app_reached_through_a_link_is_found_by_its_name(tmp_path: Path) -> None:
+    """The app is asked for as it resolves, and its connection's program
+    is listed by the link: neither path begins with the other, and the
+    app's name in it has it looked up."""
+    real = tmp_path / "the home" / "Applications" / "AutoGPT.app"
+    (real / "Contents" / "MacOS").mkdir(parents=True)
+    (real / "Contents" / "MacOS" / "autogpt-shim").write_bytes(b"")
+    (tmp_path / "home").symlink_to(tmp_path / "the home")
+    by_the_link = tmp_path / "home" / "Applications" / "AutoGPT.app" / "Contents" / "MacOS"
+    listing = f"  102 {by_the_link}/autogpt-shim\n"
+
+    assert macos.programs_running_from(str(real), but=1, listed=lambda: listing) == [
+        f"{by_the_link}/autogpt-shim (process 102)"
+    ]
+
+
+@not_on_windows
+def test_the_list_of_processes_is_what_ps_printed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        macos.subprocess,
+        "run",
+        lambda command, **how: subprocess.CompletedProcess(command, 0, "  7 /bin/zsh\n", ""),
+    )
+
+    assert macos.programs_running_from("/bin", but=1) == ["/bin/zsh (process 7)"]

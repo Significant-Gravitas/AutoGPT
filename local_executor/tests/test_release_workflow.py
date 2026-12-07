@@ -455,12 +455,20 @@ def test_the_build_asks_for_the_build_tools_licence_on_every_os(
         return subprocess.CompletedProcess(command, 0, '{"version": "0", "licences": {}}', "")
 
     monkeypatch.setattr(build.subprocess, "run", run)
-    for system in ("linux", "darwin", "win32"):
+    for system, target in (
+        ("linux", "linux-x86_64"),
+        ("darwin", "macos-x86_64"),
+        ("win32", "windows-x86_64"),
+        ("darwin", "macos-arm64"),
+    ):
         monkeypatch.setattr(build.sys, "platform", system)
-        build.describe(Path("python"))
+        build.describe(Path("python"), target)
 
-    assert [command[-1] for command in asked] == ["only:pyinstaller"] * 3
+    assert [command[-1] for command in asked] == ["only:pyinstaller"] * 4
     assert "velopack" in asked[2] and "only:velopack" not in asked[2]
+    # A Mac's build that is also made into the app holds it as well, and
+    # no other Mac's does.
+    assert "velopack" in asked[3] and "velopack" not in asked[1]
 
 
 def test_the_macos_build_holds_the_frameworks_computer_use_calls() -> None:
@@ -771,12 +779,13 @@ def test_the_release_names_itself_to_the_builds_and_ci_names_none() -> None:
     assert "with:" not in _job(_workflow(CI), "standalone")
     # Through the environment, to the build and to the check of it, on
     # Windows to the step that makes Setup and the one that proves it, and
-    # on a Mac with Apple silicon to the step that opens the app.
-    assert build.count("          RELEASE: ${{ inputs.release }}\n") == 6
+    # on a Mac with Apple silicon to the step that opens the app, the one
+    # that makes its installer and the one that proves that.
+    assert build.count("          RELEASE: ${{ inputs.release }}\n") == 8
     assert "${{ inputs.release }}" not in build.replace("RELEASE: ${{ inputs.release }}", "")
     assert 'python scripts/build_standalone.py --out dist --release "$RELEASE"\n' in build
     assert "python scripts/build_standalone.py --out dist\n" in build
-    assert build.count('made_for=(--release "$RELEASE")') == 5
+    assert build.count('made_for=(--release "$RELEASE")') == 7
     assert build.count('check_standalone.py "$ARCHIVE" "${made_for[@]}"') == 2
     assert build.count('check_macos_app.py dist/AutoGPT-macos-arm64.zip "${made_for[@]}"') == 1
 
@@ -1693,10 +1702,11 @@ def test_the_windows_build_is_made_into_setup_after_it_was_run() -> None:
         assert "        if: runner.os == 'Windows'" in after, step
     # A release's build takes the release's version, and any other build one
     # that is no release's, in the step that makes Setup and the one that
-    # proves it alike. (The other three are the two that run a build and
-    # the one that opens the Mac's app.)
-    assert build.count('made_for=(--release "$RELEASE")') == 5
-    assert build.count('--build-number "$BUILD_NUMBER"') == 2
+    # proves it alike, and so does the Mac's installer in its two steps.
+    # (The other three are the two that run a build and the one that
+    # opens the Mac's app.)
+    assert build.count('made_for=(--release "$RELEASE")') == 7
+    assert build.count('--build-number "$BUILD_NUMBER"') == 4
 
 
 def _gives_out(script: str, folder: Path, **variables: str) -> tuple[int, str]:

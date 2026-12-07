@@ -178,8 +178,10 @@ def _beside(name: str) -> str:
 def installed_in() -> str:
     """The folder an app's installer put this build into: the one above
     the folder its programs are in. On Windows, Setup installs the build
-    as that folder's `current`, beside its updater."""
-    return os.path.dirname(os.path.dirname(os.path.realpath(sys.executable)))
+    as that folder's `current`, beside its updater. On a Mac it is the
+    app itself, `<somewhere>/AutoGPT.app`, which holds its updater."""
+    program = os.path.realpath(sys.executable)
+    return mac_app_of(program) or os.path.dirname(os.path.dirname(program))
 
 
 def script(name: str) -> str:

@@ -1721,6 +1721,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--quit", action="store_true", help="Ask the tray program that is running to quit."
     )
+    # What a Mac's updater starts the app with, after its own options: it
+    # has no other way to say that it started it (updates.RESTARTED_OPTION).
+    parser.add_argument(
+        updates.RESTARTED_OPTION, dest="after_update", action="store_true", help=argparse.SUPPRESS
+    )
     given = sys.argv[1:] if argv is None else list(argv)
     # Setup and the updater start the program for a moment's work of their
     # own, which is done before anything of the tray's start.
@@ -1784,7 +1789,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         shell.tell(model.NAME, local_state.WHY["setting"])
         return 78
-    restarted = hooks.take_restarted()
+    restarted = hooks.take_restarted() or args.after_update
     keeps_up_to_date = updates.installed(config.update_source)
     where = local_state.folder(config)
     # This program has started no daemon yet: one that runs for this

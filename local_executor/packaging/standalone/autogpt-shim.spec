@@ -61,12 +61,14 @@ if ON_MACOS:
     # The frameworks computer use, recording and `doctor` call
     # (requirements.in).
     hidden += ["keyring.backends.macOS", "AppKit", "ApplicationServices", "Quartz"]
+# Velopack's package, which an app that an installer put in place loads by
+# name, and only there (tray/updates.py), and the compiled module inside
+# it. In the Windows build, and in the Mac's app: not in the Mac's
+# command-line folder, which nothing installs.
+UPDATER = ["velopack", "velopack.velopack"]
 if ON_WINDOWS:
     hidden += ["keyring.backends.Windows", "win32ctypes.core"]
-    # Velopack's package, which the installed app loads by name and only
-    # where Setup installed it (tray/setup.py), and the compiled module
-    # inside it.
-    hidden += ["velopack", "velopack.velopack"]
+    hidden += UPDATER
 
 # Tcl and Tk, for the consent dialog. The Python uv downloads keeps them as
 # libraries of their own beside it, which `_tkinter` names without saying
@@ -78,8 +80,9 @@ if not ON_WINDOWS:
     tcl_and_tk = [(str(found), ".") for found in sorted(Path(sys.base_prefix, "lib").glob(pattern))]
 
 
-def analysed(script):
-    """What the program that runs `script` is made of."""
+def analysed(script, more=()):
+    """What the program that runs `script` is made of, with the packages
+    `more` names besides the ones every program is given."""
     return Analysis(  # noqa: F821
         [str(HERE / script)],
         pathex=[],
@@ -91,7 +94,7 @@ def analysed(script):
             + copy_metadata("autogpt-local-executor")
             + copy_metadata("keyring")
         ),
-        hiddenimports=hidden,
+        hiddenimports=[*hidden, *more],
         hookspath=[],
         hooksconfig={},
         runtime_hooks=[],
@@ -179,7 +182,7 @@ if MAC_APP_VERSION:
     # in the menu bar (autogpt_local_executor/tray/macos.py), named for the
     # app: macOS shows a program's file name wherever it doesn't show the
     # app's. The shim is the same file as the folder's, put beside it.
-    menu_bar = analysed("tray_entry.py")
+    menu_bar = analysed("tray_entry.py", UPDATER)
     app_program = EXE(  # noqa: F821
         PYZ(menu_bar.pure),  # noqa: F821
         menu_bar.scripts,

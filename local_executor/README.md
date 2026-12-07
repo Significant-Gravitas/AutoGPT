@@ -592,13 +592,47 @@ Linux keeps the command.
 
 A Mac with Apple silicon is getting an app as well: `AutoGPT.app`, which
 lives in the menu bar and has no icon in the Dock. It is **not released
-yet**. Every change builds it and keeps it with the run, as
-`AutoGPT-macos-arm64.zip`; no platform release has it attached, nothing
-installs it and nothing updates it. Until it is released, a Mac is
+yet**. Every change builds it, with the one file that installs it
+(`AutoGPTLocalPC-osx-arm64-Setup.pkg`), and keeps both with the run; no
+platform release has them attached. Until it is released, a Mac is
 connected with [the command](#install-alpha).
 
 What it is today:
 
+- **One file installs it.** Open `AutoGPTLocalPC-osx-arm64-Setup.pkg` and
+  click through macOS's own Installer. It installs for your account alone,
+  with no administrator, into your own `Applications` folder
+  (`~/Applications/AutoGPT.app`), and opens the app. Open it again at any
+  time, also while the app runs: it has the app quit, replaces it and
+  opens it. That is also what to do if AutoGPT doesn't start after an
+  update. Where it can't tell whether the app still runs, or can't stop
+  it, macOS's Installer says that the installation failed, and nothing was
+  changed: quit AutoGPT and open the installer again.
+- **It keeps itself up to date**, as [the Windows app](#the-windows-app)
+  does and by the same rules: it looks for a newer version when it starts
+  and about every six hours, fetches it, and puts it in place once nothing
+  is using this Mac and nothing has for five minutes. Until then the menu
+  has **An update is ready: install now**. The app ends, the newer app
+  takes its place in the same folder, and it comes back connected. What an
+  update is checked against is what Windows' is, with a feed of the Mac's
+  own (`releases.osx-arm64.json`). An app kept where your account can't
+  change files is not updated: the updater asks for no password, and
+  `tray.log` says that the update could not be put in place.
+- **Removing it.** Nothing of an app runs when it is dragged to the Trash,
+  so what the app set up on your account is taken away by a start of the
+  app that you make first. Quit the app, then:
+
+  ```bash
+  ~/Applications/AutoGPT.app/Contents/MacOS/AutoGPT --veloapp-uninstall 0.0.0
+  ```
+
+  The app takes that start only with a version after it, as the Windows
+  updater makes it, so that the option alone removes nothing: any version
+  will do. It takes away the entry that starts the app at login, the
+  versions it fetched (`~/Library/Caches/velopack/AutoGPTLocalPC`), this
+  Mac's sign-ins and what the app kept for itself, as
+  [removing the Windows app](#the-windows-app) does. Then drag the app to
+  the Trash. The logs stay, in `~/Library/Logs`.
 - Its icon in the menu bar shows whether this Mac is connected, and when a
   chat is using it. Its menu has the entries the Windows app's has:
   **Computer use**, **Commands** and **Start at login**, each ticked when
@@ -635,17 +669,21 @@ What it is today:
   connection is the one that runs, it says once that both are off: turn
   either on in the app's menu. Or remove the service first with
   `autogpt-shim uninstall`.
-- It is **not signed** with an Apple Developer ID. A copy downloaded with
-  a browser is refused by macOS until it is allowed under System Settings,
-  Privacy & Security. Each new build is a new program to macOS, which
-  asks again before it may read a sign-in an earlier build stored in the
-  keychain.
+- It is **not signed** with an Apple Developer ID, and neither is its
+  installer. A file downloaded with a browser is blocked by macOS when it
+  is first opened, until it is allowed under System Settings, Privacy &
+  Security. Each new version is a new program to macOS, so after every
+  update the keychain asks again before the app may read the sign-in the
+  version before stored, and what macOS was allowed for one version (the
+  screen, the mouse and keyboard) it asks for again.
 - It does not yet ask for the permissions computer use needs on a Mac.
   Files and commands work without them, and the menu says when computer
   use can't.
 
-To try a build, unpack it with `ditto`, which packed it and keeps an
-app's links and its programs' modes, and open it:
+To try a build, open the installer a run kept
+(`local-executor-app-installer-macos-arm64`). Or take the app alone, which
+does not update itself: unpack it with `ditto`, which packed it and keeps
+an app's links and its programs' modes, and open it:
 
 ```bash
 ditto -x -k AutoGPT-macos-arm64.zip ~/Applications

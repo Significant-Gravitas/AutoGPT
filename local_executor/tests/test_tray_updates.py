@@ -40,6 +40,14 @@ from autogpt_local_executor.tray.updates import (
 ARGUMENTS = ["--platform-url", "https://autogpt.example.test"]
 
 
+@pytest.fixture(autouse=True)
+def _windows_feed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The packages in this file are named as Windows' packer names them,
+    whatever OS the tests run on: the app reads the feed of the OS it runs
+    on (`updates.CHANNELS`), and on a Mac that is another."""
+    monkeypatch.setattr(updates, "CHANNEL", updates.CHANNELS["win32"])
+
+
 class _Source:
     """An install that does as it is told."""
 
@@ -940,7 +948,11 @@ def test_what_a_feed_gave_is_logged_on_one_line_and_not_at_length() -> None:
     assert said is not None and "\n" not in said and len(said) < 250
 
 
-def test_the_updater_is_handed_the_package_with_no_window_and_the_apps_options() -> None:
+def test_the_updater_is_handed_the_package_with_no_window_and_the_apps_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # As Windows' updater is: a Mac's is handed one word more (below).
+    monkeypatch.setattr(sys, "platform", "win32")
     manager = _Manager()
     manager.on_disk = SimpleNamespace(Version="0.12.2")
     velopack = Velopack(_package(), manager)
@@ -1299,3 +1311,177 @@ def test_the_setting_is_read_as_the_others_are(monkeypatch: pytest.MonkeyPatch) 
 
     assert ShimConfig().update_source == "https://updates.example.test/"
     assert ShimConfig.model_fields["update_source"].default is None
+
+
+# ── On a Mac ─────────────────────────────────────────────────────────────────
+
+
+def _as_a_macs_app(
+    monkeypatch: pytest.MonkeyPatch, package: Any, tmp_path: Path, *, updater: bool = True
+) -> Path:
+    """This process as the menu bar's program of an app the installer put
+    in the account's Applications folder: the app."""
+    app = tmp_path / "Applications" / "AutoGPT.app"
+    program = app / "Contents" / "MacOS" / "AutoGPT"
+    program.parent.mkdir(parents=True)
+    program.write_bytes(b"")
+    if updater:
+        (program.parent / updates.MAC_UPDATER).write_bytes(b"")
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "executable", str(program))
+    monkeypatch.setattr(packaged, "is_packaged", lambda: True)
+    monkeypatch.setattr(packaged, "release", lambda: "autogpt-platform-beta-v0.12.1")
+    monkeypatch.setattr(updates.importlib, "import_module", lambda name: package)
+    return app
+
+
+def test_a_macs_app_with_the_updater_inside_keeps_itself_up_to_date(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Velopack calls every Mac's app a download that is not installed
+    (`get_is_portable`), also one its own packer made: on a Mac that is no
+    sign of anything. The sign is that Velopack could be set up at all,
+    which takes its updater and its note of the version inside the app."""
+    manager = _Manager()
+    manager.portable = True
+    package = _package(manager)
+    app = _as_a_macs_app(monkeypatch, package, tmp_path)
+
+    looking = updates.installed()
+
+    assert looking is not None and looking._looks and looking.version == "0.12.1"
+    assert package.App.ran == [False], "and Velopack's own start put nothing in place"
+    # The app is what the updater replaces, wherever it is.
+    assert packaged.installed_in() == str(app.resolve())
+
+
+def test_on_windows_a_download_that_is_not_installed_is_still_told_by_velopack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manager = _Manager()
+    manager.portable = True
+    _as_installed(monkeypatch, _package(manager), "autogpt-platform-beta-v0.12.1")
+
+    assert updates.installed() is None
+
+
+def test_a_macs_command_line_folder_is_not_kept_up_to_date(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The download the terminal's install takes holds no app and nothing
+    of Velopack's: its package is not even looked for."""
+    program = tmp_path / "autogpt-shim-macos-arm64" / "autogpt-tray"
+    program.parent.mkdir()
+    program.write_bytes(b"")
+    asked: list[str] = []
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "executable", str(program))
+    monkeypatch.setattr(packaged, "is_packaged", lambda: True)
+    monkeypatch.setattr(updates.importlib, "import_module", asked.append)
+
+    assert updates.installed() is None
+    assert asked == []
+
+
+def test_the_app_on_linux_is_not_kept_up_to_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(packaged, "is_packaged", lambda: True)
+    monkeypatch.setattr(updates.importlib, "import_module", asked.append)
+
+    assert updates.installed() is None
+    assert asked == []
+
+
+def _cant_be_set_up(source: Any = None, options: Any = None) -> Any:
+    raise RuntimeError("This application is not properly installed: Could not auto-locate")
+
+
+def test_a_macs_app_as_the_build_alone_makes_it_is_not_kept_up_to_date(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """The app out of the build's own zip, unpacked by hand: no updater
+    inside, and Velopack says so. A note, and no look."""
+    package = _package(UpdateManager=_cant_be_set_up)
+    _as_a_macs_app(monkeypatch, package, tmp_path, updater=False)
+    caplog.set_level(logging.INFO)
+
+    assert updates.installed() is None
+    assert package.App.ran == []
+    assert [record.levelname for record in caplog.records] == ["INFO"]
+
+
+def test_a_macs_app_with_the_updater_inside_that_velopack_cant_be_set_up_for_is_a_warning(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path
+) -> None:
+    """The updater is among the app's own programs on a Mac, where the
+    packer put it: an app that holds it and still is not kept up to date
+    is said as that, and not as a download unpacked by hand."""
+    package = _package(UpdateManager=_cant_be_set_up)
+    _as_a_macs_app(monkeypatch, package, tmp_path)
+    caplog.set_level(logging.INFO)
+
+    assert updates.installed() is None
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+    assert "not kept up to date" in caplog.text
+
+
+def test_the_programs_looked_for_on_a_mac_are_those_that_run_from_the_app(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The updater puts another app where this one is. The connection's
+    program runs from inside it, and would run on from files that are
+    gone. This program itself is left out."""
+    package = _package()
+    app = _as_a_macs_app(monkeypatch, package, tmp_path)
+    asked: list[tuple[str, int]] = []
+
+    def running_from(folder: str, *, but: int) -> list[str]:
+        asked.append((folder, but))
+        return [f"{folder}/Contents/MacOS/autogpt-shim (process 4242)"]
+
+    from autogpt_local_executor.tray import macos
+
+    monkeypatch.setattr(macos, "programs_running_from", running_from)
+    monkeypatch.setattr(updates, "ALONE_SECONDS", 0.0)
+    looking = updates.installed()
+    assert looking is not None
+    looking.ready = Fetched("0.12.2")
+    package.made[0].on_disk = SimpleNamespace(Version="0.12.2")
+
+    assert looking.put_in_place(ARGUMENTS) is False
+    assert asked == [(str(app.resolve()), os.getpid())]
+    assert not [call for call in package.made[0].calls if call[0] == "apply"]
+
+
+def test_a_macs_updater_is_told_to_say_that_it_started_the_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Mac's updater starts the app through `open`, and macOS gives an
+    app that is opened none of what the opener had: the variable Windows'
+    updater sets never reaches the app. So the updater is handed one word
+    more to start the app with, after the app's own options."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    manager = _Manager()
+    manager.on_disk = SimpleNamespace(Version="0.12.2")
+    velopack = Velopack(_package(), manager)
+
+    waiting = velopack.fetched()
+    assert waiting is not None
+    velopack.put_in_place(waiting, ARGUMENTS)
+
+    assert manager.calls == [
+        ("apply", manager.on_disk, True, True, [*ARGUMENTS, updates.RESTARTED_OPTION])
+    ]
+
+
+def test_the_word_for_a_start_by_the_updater_is_given_once_and_on_a_mac_alone() -> None:
+    word = updates.RESTARTED_OPTION
+
+    assert word == "--after-update"
+    assert updates.started_again_with(ARGUMENTS, "darwin") == [*ARGUMENTS, word]
+    assert updates.started_again_with([word, *ARGUMENTS, word], "darwin") == [*ARGUMENTS, word]
+    assert updates.started_again_with([], "darwin") == [word]
+    # Windows' updater says it in the app's environment.
+    assert updates.started_again_with(ARGUMENTS, "win32") == ARGUMENTS
+    assert updates.started_again_with(ARGUMENTS, "linux") == ARGUMENTS

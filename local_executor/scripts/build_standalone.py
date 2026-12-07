@@ -386,6 +386,9 @@ MACOS_FRAMEWORKS = (
 )
 # And on Windows: what the app that Setup installs updates itself with.
 WINDOWS_PACKAGES = ("velopack",)
+# The same in the Mac's app, and in the app alone: the command-line folder
+# of the same build holds nothing of it, nor its licence.
+MAC_APP_PACKAGES = ("velopack",)
 # What makes the build, of which each program holds a part: PyInstaller's
 # bootloader is the start of every program it writes, and its loader and
 # run-time hooks are inside. It is under the GPL, version 2 or later, with
@@ -400,12 +403,26 @@ WINDOWS_PACKAGES = ("velopack",)
 BUILD_TOOLS = ("pyinstaller",)
 
 
-def describe(python: Path) -> dict:
+def without_the_apps_own(licences: dict[str, list[str]], target: str) -> dict[str, list[str]]:
+    """`licences` without those of the packages that only the Mac's app
+    holds (MAC_APP_PACKAGES), for the command-line folder of a build that
+    is also made into the app. A licence's name is its package's, then the
+    version."""
+    if not has_app(target):
+        return licences
+    return {
+        name: files
+        for name, files in licences.items()
+        if name.rsplit("-", 1)[0] not in MAC_APP_PACKAGES
+    }
+
+
+def describe(python: Path, target: str) -> dict:
     import json
 
     extra: tuple[str, ...] = ()
     if sys.platform == "darwin":
-        extra = MACOS_FRAMEWORKS
+        extra = MACOS_FRAMEWORKS + (MAC_APP_PACKAGES if has_app(target) else ())
     elif sys.platform == "win32":
         extra = WINDOWS_PACKAGES
     extra += tuple(f"only:{tool}" for tool in BUILD_TOOLS)
@@ -683,7 +700,7 @@ def main() -> None:
 
     python = make_environment(work, target)
     folder = build(python, work, target, args.release)
-    described = describe(python)
+    described = describe(python, target)
     unpacked = fetch_driver(python, work, target)
     driver, programs = add_driver(folder, unpacked, target)
     for added in programs:
@@ -691,7 +708,7 @@ def main() -> None:
         print(f"{driver}: {added.name}, {megabytes:.1f} MB", flush=True)
     # Its wheel ships no licence file: the text comes from notices/.
     licences = {**described["licences"], driver: []}
-    add_licences(folder, licences)
+    add_licences(folder, without_the_apps_own(licences, target))
     if args.release is not None:
         add_release(folder, args.release)
     packed = archive(folder, args.out.resolve(), target)
