@@ -597,7 +597,10 @@ What follows from it, and what the shim does about each:
 - **A start with no sign-in reads no key.** It has nothing to connect with and
   nothing to record, so it ends before the audit log's key is read. On a Mac
   that still held an earlier install's key, that read was a question on the
-  screen before the person had signed in.
+  screen before the person had signed in. A start on a computer that is
+  paused is left as it was: its daemon makes no connection, so it reads no
+  sign-in, and it stays running, signed in or not, for whatever started it
+  to ask.
 - **An item that is not there asks nothing**, and a version is never asked
   about an item it wrote itself. A computer that never had the shim is asked
   nothing at its first start.

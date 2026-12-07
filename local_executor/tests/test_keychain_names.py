@@ -417,6 +417,41 @@ async def test_a_start_with_a_sign_in_reads_two_items_and_no_other(
     assert held.reads() == [(SERVICE, record), (SERVICE, AUDIT_KEY)]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pause", ["set", "not to be told"])
+async def test_a_paused_start_looks_for_no_sign_in_and_stays_running(
+    tmp_path: Path,
+    held: Keychain,
+    monkeypatch: pytest.MonkeyPatch,
+    the_real_look_for_a_start: None,
+    pause: str,
+) -> None:
+    """A paused daemon makes no connection, so it reads no sign-in, and it
+    stays running whether or not one is kept: whatever started it needn't
+    start it again, and the Windows app asks it, and nothing else, whether
+    an update may go in. Ended as "no sign-in", it was never there to ask."""
+    import autogpt_local_executor.daemon as daemon_module
+    from autogpt_local_executor import local_state
+
+    config = _config(tmp_path)
+    held.held[(SERVICE, AUDIT_KEY)] = "ab" * 32
+    if pause == "set":
+        local_state.pause(local_state.folder(config))
+    else:
+        monkeypatch.setattr(local_state, "pause_set", lambda _where: None)
+    ran: list[bool] = []
+
+    async def stays_paused(_daemon: daemon_module.ShimDaemon) -> None:
+        ran.append(True)
+
+    monkeypatch.setattr(daemon_module.ShimDaemon, "run", stays_paused)
+
+    assert await cli._cmd_start(config) == 0
+
+    assert ran == [True]
+    assert held.reads() == [(SERVICE, AUDIT_KEY)]
+
+
 def test_a_start_whose_keychain_cannot_be_asked_is_the_daemons_to_end(
     the_real_look_for_a_start: None,
 ) -> None:

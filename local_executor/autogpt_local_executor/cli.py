@@ -512,7 +512,13 @@ async def _cmd_start(config) -> int:
         # and the state kept young meanwhile, so that nothing reads a
         # daemon that waits as one that is not running.
         with state.reading_the_keychain() if state is not None else contextlib.nullcontext():
-            _end_where_no_sign_in_is_kept(store)
+            # Not where this computer is paused, or where that can't be
+            # told: a paused daemon makes no connection, so it reads no
+            # sign-in, and it stays running, signed in or not, so that
+            # whatever started it needn't start it again and can ask it to
+            # stop for an update. It is left exactly as it was.
+            if state is None or local_state.pause_set(state.where) is False:
+                _end_where_no_sign_in_is_kept(store)
             daemon = ShimDaemon(config=config, token_store=store, local_state=state)
         await daemon.run()
         why = getattr(daemon, "ended_why", None) or "ended"
