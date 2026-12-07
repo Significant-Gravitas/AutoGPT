@@ -639,6 +639,14 @@ class _Refused(Exception):
     """What keyring's macOS backend raises from, with macOS's status."""
 
 
+def _keychain_on(monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    """Have keychain.py, and nothing else, take `platform` for the system
+    it runs on. The rest of the program stays on the system the tests run
+    on: with `sys.platform` itself changed, the lock of a sign-in's turn
+    took the calls of a system that is not there (fcntl, on Windows)."""
+    monkeypatch.setattr(keychain, "sys", SimpleNamespace(platform=platform))
+
+
 _Tool = Callable[[list[str]], "subprocess.CompletedProcess[bytes]"]
 
 
@@ -707,7 +715,7 @@ def test_on_a_mac_a_version_stores_over_what_the_one_before_it_wrote(
     """macOS refuses a program's delete of an item another program wrote,
     with no dialog, and each version of the Mac build is another program
     to it: a refreshed sign-in could be read and then not stored."""
-    monkeypatch.setattr(sys, "platform", "darwin")
+    _keychain_on(monkeypatch, "darwin")
     held.held[(SERVICE, "oauth_v1_x")] = "the pair the version before stored"
     ran = _refusing(held, -25244, monkeypatch)
 
@@ -726,7 +734,7 @@ def test_no_other_failed_write_deletes_what_is_there(
 ) -> None:
     """A keychain that is locked fails the same call: deleting then would
     lose the sign-in with nothing stored in its place."""
-    monkeypatch.setattr(sys, "platform", platform)
+    _keychain_on(monkeypatch, platform)
     held.held[(SERVICE, "oauth_v1_x")] = "what is there"
     ran = _refusing(held, status, monkeypatch)
 
@@ -739,7 +747,7 @@ def test_no_other_failed_write_deletes_what_is_there(
 def test_on_a_mac_what_another_version_wrote_is_deleted_and_an_absent_item_asks_no_tool(
     held: Keychain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
+    _keychain_on(monkeypatch, "darwin")
     held.held[(EARLIER_SERVICE, "oauth_v1_x")] = "an earlier version's"
     ran = _refusing(held, -25244, monkeypatch)
 
@@ -754,7 +762,7 @@ def test_on_a_mac_what_another_version_wrote_is_deleted_and_an_absent_item_asks_
 def test_a_tool_that_cannot_be_run_leaves_the_failure_as_it_was(
     held: Keychain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
+    _keychain_on(monkeypatch, "darwin")
     held.held[(SERVICE, "oauth_v1_x")] = "what is there"
     _refusing(held, -25244, monkeypatch)
 
@@ -777,7 +785,7 @@ def test_an_item_macos_own_tool_did_not_delete_is_not_said_to_be_gone(
     tool: _Tool,
     logged: str,
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
+    _keychain_on(monkeypatch, "darwin")
     held.held[(EARLIER_SERVICE, "oauth_v1_x")] = "an earlier version's"
     ran = _refusing(held, -25244, monkeypatch, tool=tool)
 
@@ -793,7 +801,7 @@ def test_on_a_mac_a_delete_that_fails_for_another_reason_leaves_the_item_and_say
 ) -> None:
     """A keychain that is locked, say: not macOS's word for an item that
     is not there, and not one the tool is run for."""
-    monkeypatch.setattr(sys, "platform", "darwin")
+    _keychain_on(monkeypatch, "darwin")
     held.held[(SERVICE, "oauth_v1_x")] = "what is there"
     ran = _refusing(held, -25308, monkeypatch)
 
@@ -807,7 +815,7 @@ def test_an_item_the_keychain_does_not_hold_is_gone(
 ) -> None:
     """As every keychain but macOS's says it, with no status: on the Mac
     jobs too, where the tests' stand-ins say it so."""
-    monkeypatch.setattr(sys, "platform", platform)
+    _keychain_on(monkeypatch, platform)
 
     assert keychain.forget(keyring, SERVICE, "never-stored") is True
 
@@ -821,7 +829,7 @@ def test_a_move_says_in_its_log_that_the_earlier_sign_in_is_still_there(
     tool: _Tool,
     logged: str,
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
+    _keychain_on(monkeypatch, "darwin")
     store = KeychainTokenStore(_config(tmp_path))
     record = store._record("the-access", "the-refresh")
     held.held[(EARLIER_SERVICE, store._record_key)] = record
@@ -850,7 +858,7 @@ def test_a_sign_out_fails_where_the_earlier_sign_in_is_still_there(
     found the earlier sign-in and carried it over: the computer read as
     signed in, with a sign-in AutoGPT had just ended. It fails with the
     words it has for any sign-in it could not remove."""
-    monkeypatch.setattr(sys, "platform", "darwin")
+    _keychain_on(monkeypatch, "darwin")
     config = _config(tmp_path)
     store = KeychainTokenStore(config)
     new, earlier = (SERVICE, store._record_key), (EARLIER_SERVICE, store._record_key)
@@ -869,7 +877,7 @@ def test_a_sign_out_fails_where_the_earlier_sign_in_is_still_there(
 def test_a_sign_out_tries_each_name_though_one_is_still_there(
     tmp_path: Path, held: Keychain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
+    _keychain_on(monkeypatch, "darwin")
     store = KeychainTokenStore(_config(tmp_path))
     new, earlier = (SERVICE, store._record_key), (EARLIER_SERVICE, store._record_key)
     held.held[new] = held.held[earlier] = store._record("access", "refresh")
@@ -896,7 +904,7 @@ def test_removal_does_not_say_deleted_of_a_sign_in_that_is_still_there(
     tool: _Tool,
     logged: str,
 ) -> None:
-    monkeypatch.setattr(sys, "platform", "darwin")
+    _keychain_on(monkeypatch, "darwin")
     kept = KeptSignIn(SERVICE, "oauth_v1_x", "https://example.com/revoke", "a-client")
     held.held[(SERVICE, kept.entry)] = "not a sign-in that can be revoked"
     _refusing(held, -25244, monkeypatch, tool=tool)
