@@ -276,6 +276,22 @@ def _canonical_computer_use_tools(values: list[str]) -> list[str]:
     return sorted(set(values))
 
 
+# Why computer use that is turned on on a computer is not working there, as
+# its HELLO and STATUS say it (PROTOCOL.md, ``computer_use_problem``): a word
+# such as "accessibility" or "missing". A sentence the model reads is chosen
+# by it, so nothing but the wire's shape is taken.
+_COMPUTER_USE_PROBLEM = re.compile(r"[a-z][a-z_+]{0,63}")
+
+
+def computer_use_problem_word(value: object) -> str:
+    """The computer's word for why computer use is not working, or "" for
+    none. A computer from before the field sends none; anything that is not
+    such a word is taken for none, and never refuses the connection."""
+    if isinstance(value, str) and _COMPUTER_USE_PROBLEM.fullmatch(value):
+        return value
+    return ""
+
+
 def _hello_driver(payload: dict) -> ComputerUseDriver | None:
     raw = payload.get("computer_use_driver")
     if raw is None:
@@ -300,9 +316,18 @@ class ShimHello(BaseModel):
     hardware_devices: list[dict] = Field(default_factory=list)
     computer_use_driver: ComputerUseDriver | None = None
     computer_use_tools: list[str] = Field(default_factory=list)
+    # Why computer use, turned on on the computer, is left out of this hello;
+    # "" when it says none (it is offered, it is turned off, or the computer
+    # is from before it said).
+    computer_use_problem: str = ""
     recording_channels: list[str] = Field(default_factory=list)
     recording_routes: list[str] = Field(default_factory=list)
     protocol_version: str = Field(default="1.0", max_length=16)
+
+    @field_validator("computer_use_problem", mode="before")
+    @classmethod
+    def validate_computer_use_problem(cls, value: object) -> str:
+        return computer_use_problem_word(value)
 
     @field_validator("machine_id")
     @classmethod
@@ -403,6 +428,9 @@ class ShimHello(BaseModel):
             ],
             computer_use_driver=_hello_driver(payload),
             computer_use_tools=_hello_string_list(payload, "computer_use_tools"),
+            computer_use_problem=computer_use_problem_word(
+                payload.get("computer_use_problem")
+            ),
             recording_channels=_hello_string_list(payload, "recording_channels"),
             recording_routes=_hello_string_list(payload, "recording_routes"),
             protocol_version=_optional_hello_string(
@@ -1578,6 +1606,9 @@ class LocalPCShim(LocalPCExecutorMarker):
     # The computer's own label from its HELLO, by default its hostname: how
     # the model names the computer to the user. Empty until a HELLO sets it.
     display_name: str = ""
+    # Why computer use, turned on on the computer, is not working there: the
+    # newest word its HELLO or a STATUS after it gave, "" for none.
+    computer_use_problem: str = ""
 
     def __init__(
         self,
@@ -1658,6 +1689,7 @@ class LocalPCShim(LocalPCExecutorMarker):
         self.hardware_devices = list(hello.hardware_devices)
         self.computer_use_driver = hello.computer_use_driver
         self.computer_use_tools = list(hello.computer_use_tools)
+        self.computer_use_problem = hello.computer_use_problem
         self.recording_channels = list(hello.recording_channels)
         self.recording_routes = list(hello.recording_routes)
         self.protocol_version = hello.protocol_version
@@ -2087,7 +2119,8 @@ class LocalPCShim(LocalPCExecutorMarker):
         Frame shape (per shim partner spec):
             {type: "STATUS",
              payload: {in_flight, max_concurrent, queue_depth,
-                       audit_log_bytes, uptime_seconds, pending_capacity?}}
+                       audit_log_bytes, uptime_seconds, pending_capacity?,
+                       computer_use_problem?}}
 
         If ``pending_capacity`` is present, it wins. Otherwise we derive
         ``max_concurrent - in_flight`` as a fallback for shim versions that
@@ -2099,6 +2132,13 @@ class LocalPCShim(LocalPCExecutorMarker):
         payload = msg.get("payload")
         if not isinstance(payload, dict):
             return
+        if "computer_use_problem" in payload:
+            # A HELLO is said once and the reason can change under it. A
+            # computer from before the field sends none, and the HELLO's
+            # word, or none, stands.
+            self.computer_use_problem = computer_use_problem_word(
+                payload["computer_use_problem"]
+            )
         if "pending_capacity" in payload:
             self._update_pending_capacity(
                 payload.get("pending_capacity"), source="STATUS"

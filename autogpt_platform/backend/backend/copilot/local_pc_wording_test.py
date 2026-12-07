@@ -38,6 +38,7 @@ from backend.copilot.local_pc_access import (
     search_note,
     tool_refusal,
 )
+from backend.copilot.local_pc_problems import not_working_refusal
 from backend.copilot.sdk.computer_use_tools import LOCAL_PC_COMPUTER_TOOLS
 from backend.copilot.tools.bash_exec import BashExecTool
 from backend.copilot.tools.local_pc_errors import _TRANSLATIONS, translate_shim_error
@@ -47,11 +48,26 @@ _INTERNAL_WORD = re.compile(r"shim|daemon|executor", re.IGNORECASE)
 # A command stays where running it is the remedy, and a link is what it is.
 _COMMAND = re.compile(r"`autogpt-shim (?:auth|doctor|audit tail)`")
 _LINK = re.compile(r"https://\S+")
+# The program's own file name stays where it is what a person looks for: an
+# install made from a command line is in macOS's lists under it (SECRT-4001).
+_PROGRAM = re.compile(r"`autogpt-shim`")
+# The words a computer gives for why computer use is not working there
+# (``local_pc_problems``), with one this platform has no sentence for.
+_PROBLEMS = (
+    "accessibility",
+    "screen_recording",
+    "accessibility+screen_recording",
+    "missing",
+    "not_starting",
+    "no_desktop",
+    "a_word_of_next_year",
+)
 
 _COPILOT = Path(copilot.__file__).parent
 # The modules whose strings the model reads in a Local PC chat.
 _MODULES = (
     "local_pc_access.py",
+    "local_pc_problems.py",
     "capabilities/sources/local_pc.py",
     "sdk/computer_use_tools.py",
     "sdk/computer_use_results.py",
@@ -75,7 +91,8 @@ _NOT_FOR_THE_MODEL = frozenset(
 
 
 def _internal_words(text: str) -> list[str]:
-    return _INTERNAL_WORD.findall(_LINK.sub("", _COMMAND.sub("", text)))
+    named = _PROGRAM.sub("", _COMMAND.sub("", text))
+    return _INTERNAL_WORD.findall(_LINK.sub("", named))
 
 
 def _prose_strings(path: Path) -> list[tuple[int, str]]:
@@ -146,6 +163,9 @@ def test_the_scan_reads_strings_and_skips_what_the_model_never_sees(tmp_path: Pa
     assert _internal_words("Restart the daemon on host") == ["daemon"]
 
 
+_BASH = "backend.copilot.tools.bash_exec"
+
+
 def _shim(platform: str) -> LocalPCShim:
     shim = LocalPCShim.__new__(LocalPCShim)
     shim.display_name = "OFFICE-PC"
@@ -203,18 +223,38 @@ def _produced_texts() -> list[str]:
             texts.append(search_note(CLOUD_DESKTOP_TOOLS, True, access, hidden))
     for tools in (SCREEN_TOOLS, *(frozenset({name}) for name in SCREEN_TOOLS)):
         texts += [called_by_name(name, tools) for name in tools]
-    for platform in ("windows", "linux"):
+    for platform in ("windows", "linux", "darwin"):
         shim = _shim(platform)
         texts += [
             translate_shim_error(code, "the raw message", details, shim)
             for code in [*_TRANSLATIONS, "A_CODE_NOBODY_KNOWS"]
             for details in _DETAILS
         ]
-        # A tool's description is part of what the model is given.
-        with patch(
-            "backend.copilot.tools.bash_exec.get_current_sandbox", return_value=shim
-        ):
-            texts.append(BashExecTool().description)
+        # A tool's description is part of what the model is given: with no
+        # turn in context, and on a turn that has the computer use tools.
+        for access in (None, LocalPCAccess(name="OFFICE-PC", platform=platform)):
+            with (
+                patch(f"{_BASH}.get_current_sandbox", return_value=shim),
+                patch(f"{_BASH}.get_current_local_pc_access", return_value=access),
+            ):
+                texts.append(BashExecTool().description)
+        # What a call is answered with where the computer said why computer
+        # use, turned on there, is not working: by the tool, and by the
+        # computer's own refusal.
+        for problem in _PROBLEMS:
+            shim.computer_use_problem = problem
+            texts += [
+                not_working_refusal(name, problem, f'"{shim.display_name}"')
+                for name in SCREEN_TOOLS
+            ]
+            texts.append(
+                translate_shim_error(
+                    "CAPABILITY_NOT_GRANTED",
+                    "the raw message",
+                    {"required_capability": "computer_use"},
+                    shim,
+                )
+            )
     texts += [description for _, description, _, _ in LOCAL_PC_COMPUTER_TOOLS]
     for tools in (SCREEN_TOOLS, frozenset({LOCAL_PC_COMPUTER_TOOL})):
         for entry in local_pc_entries(CapabilityIndex([]), None, screen_tools=tools):
@@ -270,5 +310,38 @@ def test_a_command_is_named_only_where_running_it_is_the_remedy():
         "INTERNAL_ERROR",
     }
     for text in _produced_texts():
-        assert "autogpt-shim" not in _COMMAND.sub("", text)
+        assert "autogpt-shim" not in _PROGRAM.sub("", _COMMAND.sub("", text))
         assert "<requested capability>" not in text
+
+
+def test_the_programs_file_name_is_given_only_where_macos_lists_it():
+    """An install made from a command line is in macOS's Privacy & Security
+    lists as the program's file, and that name is what a person looks for
+    there. Nowhere else is the program called by it."""
+    naming = [text for text in _produced_texts() if _PROGRAM.search(text)]
+
+    assert naming
+    for text in naming:
+        assert "Privacy & Security" in text
+        assert 'named "AutoGPT"' in text or 'lists as "AutoGPT"' in text
+        assert "installed from a command line" in text
+    # A Mac alone: no other system keeps such a list.
+    for platform in ("windows", "linux"):
+        with patch(f"{_BASH}.get_current_sandbox", return_value=_shim(platform)):
+            assert not _PROGRAM.search(BashExecTool().description)
+
+
+def test_what_a_computer_has_not_allowed_never_rules_out_another_way():
+    """The owner, of the model working his screen with commands and
+    AppleScript while computer use was not allowed: "i think we should also
+    allow the apple script thing probably. that makes sense."""
+    answers = [
+        text
+        for text in _produced_texts()
+        if "Computer use is not working on" in text
+        or "and is not working there" in text
+    ]
+
+    assert len(answers) >= len(_PROBLEMS) * (len(SCREEN_TOOLS) + 1)
+    for text in answers:
+        assert "no other way" not in text

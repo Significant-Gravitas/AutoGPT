@@ -245,6 +245,169 @@ class TestGating:
         shim.computer.tools.assert_not_awaited()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("handler", "name"),
+        [
+            ("_h_computer", "local_pc_computer"),
+            ("_h_computer_tools", "local_pc_computer_tools"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("word", "switches"),
+        [
+            ("accessibility", "under Accessibility"),
+            ("screen_recording", "under Screen Recording"),
+            (
+                "accessibility+screen_recording",
+                "under Accessibility and under Screen Recording",
+            ),
+        ],
+    )
+    async def test_a_call_says_what_macos_has_not_allowed_and_names_autogpt(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        handler: str,
+        name: str,
+        word: str,
+        switches: str,
+    ):
+        """The owner's Mac had computer use turned on and macOS had not
+        allowed it yet. The model saw the screen with a command instead, and
+        told him to allow Screen Recording "for the app that runs me (Terminal
+        or similar)"; his list had AutoGPT in it (SECRT-4001)."""
+        shim = _shim(capabilities=("shell", "files"))
+        shim.platform = "darwin"
+        shim.display_name = "Nicks-MacBook-Pro"
+        shim.computer_use_problem = word
+        _install(monkeypatch, shim)
+
+        result = await getattr(tools, handler)({"tool": "click"})
+
+        payload = _payload(result)
+        assert payload["code"] == "CAPABILITY_NOT_GRANTED"
+        assert payload["error"] == (
+            f'`{name}` did not run. Computer use is not working on "Nicks-MacBook-Pro": '
+            "macOS has not allowed it yet. The user allows it on that computer in "
+            "System Settings, under Privacy & Security: they turn AutoGPT on "
+            f"{switches}, then start AutoGPT again. It is in those lists as "
+            '"AutoGPT"; where AutoGPT was installed from a command line instead, it '
+            "is there as `autogpt-shim` or as the terminal that started it. After "
+            "that this chat asks the user to allow computer use, if it has not "
+            "already, and then it works. Tell the user what macOS has not allowed "
+            "and where they allow it, as said here."
+        )
+        shim.computer.call.assert_not_awaited()
+        shim.computer.tools.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_an_older_app_gives_no_reason_and_the_call_says_what_is_known(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The app on a person's Mac updates apart from the platform. One from
+        before it gave a reason leaves computer use out and says no more."""
+        shim = _shim(capabilities=("shell", "files"))
+        shim.platform = "darwin"
+        shim.display_name = "Nicks-MacBook-Pro"
+        _install(monkeypatch, shim)
+
+        result = await tools._h_computer({"tool": "click"})
+
+        payload = _payload(result)
+        assert payload["code"] == "CAPABILITY_NOT_GRANTED"
+        assert payload["error"] == (
+            '`local_pc_computer` did not run. Computer use is off on "Nicks-MacBook-Pro": '
+            "AutoGPT on that computer is not offering it, which means it was turned "
+            "off there or could not start. To turn it on, the user starts AutoGPT on "
+            "that computer again without `--disable-computer-use`. This chat then "
+            "asks the user to allow it, and once the user has, it works. If that is "
+            "already done and computer use is still off here, it could not start, "
+            "and nothing here says why. Tell the user what is off and how it is "
+            "turned on, as said here, and offer no other way around it."
+        )
+        assert "macOS" not in payload["error"]
+        shim.computer.call.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_the_reason_is_the_one_the_computer_gives_when_the_call_is_made(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A status frame can change it under a connection, and the user can
+        have allowed one of the two since the last call."""
+        shim = _shim(capabilities=("shell", "files"))
+        shim.computer_use_problem = "accessibility+screen_recording"
+        _install(monkeypatch, shim)
+
+        first = _payload(await tools._h_computer({"tool": "click"}))["error"]
+        shim.computer_use_problem = "accessibility"
+        second = _payload(await tools._h_computer({"tool": "click"}))["error"]
+
+        assert "under Accessibility and under Screen Recording" in first
+        assert "under Accessibility, then" in second
+        assert "Screen Recording" not in second
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("word", "says"),
+        [
+            ("missing", "a part it needs is missing from that computer."),
+            ("not_starting", "a part it needs did not start."),
+            ("no_desktop", "AutoGPT found no desktop to control on that computer."),
+            ("a_word_of_next_year", 'is turned on on "that" and is not working'),
+        ],
+    )
+    async def test_what_else_keeps_it_from_working_is_not_called_a_switch(
+        self, monkeypatch: pytest.MonkeyPatch, word: str, says: str
+    ):
+        """ "Nothing here says why", of a computer that had said why."""
+        shim = _shim(capabilities=("shell", "files"))
+        shim.display_name = "that"
+        shim.computer_use_problem = word
+        _install(monkeypatch, shim)
+
+        error = _payload(await tools._h_computer({"tool": "click"}))["error"]
+
+        assert says in error
+        assert "nothing here says why" not in error
+        assert "--disable-computer-use" not in error
+        assert error.endswith("Tell the user what is not working, as said here.")
+        shim.computer.call.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("rolled_out", "capabilities", "consent", "says"),
+        [
+            (False, ("files",), "approved", "not available for this account yet"),
+            (True, ("computer_use",), "pending", "off until the user allows it"),
+            (True, ("computer_use",), "denied", "said no"),
+        ],
+    )
+    async def test_a_word_the_computer_gave_explains_nothing_else(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        rolled_out: bool,
+        capabilities: tuple[str, ...],
+        consent: str,
+        says: str,
+    ):
+        """What macOS has not allowed is why a computer does not offer
+        computer use. It is not why an account has no computer use, nor why a
+        chat that the computer offers it to was not allowed it."""
+        shim = _shim(capabilities=capabilities)
+        shim.computer_use_problem = "accessibility"
+        _install(monkeypatch, shim)
+        monkeypatch.setattr(
+            tools, "is_computer_use_enabled", AsyncMock(return_value=rolled_out)
+        )
+        monkeypatch.setattr(
+            tools, "get_computer_use_consent", AsyncMock(return_value=consent)
+        )
+
+        error = _payload(await tools._h_computer({"tool": "click"}))["error"]
+
+        assert says in error
+        assert "macOS" not in error
+
+    @pytest.mark.asyncio
     async def test_reconnect_during_consent_check_blocks_dispatch(
         self, monkeypatch: pytest.MonkeyPatch
     ):
