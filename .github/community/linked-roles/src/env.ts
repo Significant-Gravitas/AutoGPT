@@ -19,6 +19,7 @@ export interface Env {
   COOKIE_KEY: string;
   TOKEN_ENC_KEY: string;
   STATS_TOKEN: string;
+  LINK_STATE_TOKEN: string;
 }
 
 // Everything that reaches outside the Worker or reads the clock, so tests can

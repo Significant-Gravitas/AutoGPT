@@ -1,6 +1,6 @@
 # GitHub contributor roles for the AutoGPT Discord
 
-A Cloudflare Worker at `https://roles.agpt.co`. It links a Discord account to a GitHub account, counts that account's pull requests in `Significant-Gravitas/AutoGPT`, and has a bot give the member one tier role, such as "PR Merged" or "10 Merged PRs". The role moves up by itself as their PRs merge.
+A Cloudflare Worker at `https://roles.agpt.co`. It links a Discord account to a GitHub account, counts that account's pull requests in `Significant-Gravitas/AutoGPT`, and has a bot give the member one tier role, such as "PR Merged" or "10 Merged PRs". The role moves up by itself as their PRs merge. Beside it, the bot gives any extra role the member's counts earn, such as Contributor at 5 merged PRs, and that role stays as they move up.
 
 It runs on Cloudflare (Workers Free, with a D1 database and a cron every five minutes), not in GitHub Actions. The workflows in `.github/workflows/community-linked-roles-*.yml` only test it and deploy it.
 
@@ -25,8 +25,9 @@ It runs on Cloudflare (Workers Free, with a D1 database and a cron every five mi
 
 - **Two ways in.** `/link` is for people coming from GitHub, such as the first-PR comment: it asks Discord for permission to add them to the server, and adds them. `/linked-role` is the app's Linked Roles Verification URL, used from inside Discord (server menu → Linked Roles), and never asks to join servers.
 - **The GitHub Linked badge** is a Discord linked role. The Worker writes the badge's metadata once, when someone links, and the member claims the role in Discord: server menu → Linked Roles → GitHub Linked → Finish. Discord never grants a linked role by itself.
-- **Tier roles** are ordinary roles that the bot adds and removes. A member holds one tier role at a time.
-- **Moving a link.** One GitHub account links to one Discord account. If a second Discord account links the same GitHub account, the link moves: the first account loses its tier roles. The person who controls the GitHub account did the work. The Worker has no Discord token for the first account, so that account keeps its GitHub Linked connection, and can claim the badge again, until it signs in at `/unlink`. If Discord won't take the first account's tier role off, the link doesn't move and the person can try again.
+- **Tier roles** are ordinary roles that the bot adds and removes. A member holds one tier role at a time, plus any extra roles they have earned, such as Contributor.
+- **Extra roles** are only ever taken off when the bot gave them. A member who already held one keeps it, and one a moderator takes off stays off. See [Extra roles](#extra-roles).
+- **Moving a link.** One GitHub account links to one Discord account. If a second Discord account links the same GitHub account, the link moves: the first account loses its tier roles and the extra roles the bot gave it. The person who controls the GitHub account did the work. The Worker has no Discord token for the first account, so that account keeps its GitHub Linked connection, and can claim the badge again, until it signs in at `/unlink`. If Discord won't take the first account's tier role off, the link doesn't move and the person can try again.
 - **Counts only go up.** A recount that comes back lower (GitHub's search index can lag) never takes a role away.
 - **Nothing secret about members is stored.** The member's Discord token stays in an encrypted, ten-minute cookie while they sign in, and is revoked at the end. Their GitHub token is dropped as soon as the Worker knows who they are.
 
@@ -40,6 +41,7 @@ It runs on Cloudflare (Workers Free, with a D1 database and a cron every five mi
 | `/unlink` | Signs in with Discord, clears the badge, removes the tier roles and deletes the link |
 | `/privacy` | What's stored, and how to unlink |
 | `/stats` | Totals for the KPI collector, behind `STATS_TOKEN` |
+| `/link-state` | `POST {"github_id": <id>}` answers `{"linked": true}` or `{"linked": false}`, for the workflow that comments when a contributor reaches five merged PRs. Behind `LINK_STATE_TOKEN` |
 
 ## Tiers
 
@@ -63,6 +65,31 @@ pnpm exec wrangler d1 execute autogpt-linked-roles --remote --command \
 ```
 
 Changing a threshold is an `UPDATE` and removing a tier is a `DELETE` on the same table. Any change to `tiers` makes every member due for a recheck, which uses the stored counts and doesn't call GitHub. The cron rechecks up to 5 members every five minutes (`SYNC_BATCH_SIZE`), about 1,440 a day, so with 1,000 linked members a tier change takes about 17 hours to reach everyone. Members of a deleted tier drop to the next tier down.
+
+## Extra roles
+
+Extra roles are rows in the `extra_roles` table, with the same two thresholds as tiers. A member holds every extra role their counts earn, beside their one tier role, and keeps it as they move up the tiers. An extra role needs at least one merged PR, and a role can't be both a tier and an extra role; the database refuses either.
+
+| Role | `min_opened` | `min_merged` |
+|---|---|---|
+| Contributor | 1 | 5 |
+
+```sh
+pnpm exec wrangler d1 execute autogpt-linked-roles --remote --command \
+  "INSERT INTO extra_roles (role_id, name, min_opened, min_merged) VALUES ('<role id>', 'Contributor', 1, 5)"
+```
+
+The rules, per member and role:
+
+- **Earned and not held:** the bot adds it, and records that it did.
+- **Earned and already held:** recorded as given by hand. The bot never removes it.
+- **Taken off by a person:** it stays off for the life of the link, whoever gave it. If the member left the server and came back, which takes every role away, the bot gives it back.
+- **No longer earned,** because the row was deleted or its threshold raised: the bot takes off the copies it gave, and leaves the rest.
+- **Discord refuses it,** for instance because the role sits above the bot's: the bot logs `extra_role_refused`, still sets the tier role, and tries again at the member's next recheck rather than every five minutes.
+
+Unlinking, and moving a link to another Discord account, take off the copies the bot gave.
+
+The comment workflow `.github/workflows/community-pr-contributor-role.yml` holds its own copy of the threshold, 5. Change both together.
 
 ## Setup
 
@@ -95,18 +122,20 @@ Done once, in this order.
    pnpm exec wrangler secret put GITHUB_APP_PRIVATE_KEY   # the .pem GitHub gave you, as is
    pnpm exec wrangler secret put GITHUB_WEBHOOK_SECRET
    pnpm exec wrangler secret put STATS_TOKEN              # openssl rand -hex 32
+   pnpm exec wrangler secret put LINK_STATE_TOKEN         # openssl rand -hex 32, also the repo's Actions secret ROLES_LINK_STATE_TOKEN
    pnpm exec wrangler secret put COOKIE_KEY               # openssl rand -base64 32
    pnpm exec wrangler secret put TOKEN_ENC_KEY            # openssl rand -base64 32
    ```
 
 7. **Add the bot to the server** with the `bot` scope and two permissions: Manage Roles and Create Invite. If the server requires 2FA for moderation, the owner of the Developer Team must have 2FA on, or Discord refuses the bot's role changes.
 8. **Roles**, in Server Settings → Roles:
-   - Create the five tier roles and a "GitHub Linked" role, all with no permissions.
-   - Drag the bot's role to sit directly above the tier roles, and below Contributor and every role that has permissions. The bot can only give out roles ranked below its own.
+   - First move above Contributor any role ranked below it that has permissions or hides channels, and that no bot ranked below Contributor hands out. Move only roles with no colour, icon or separate place in the member list, so nobody's name changes.
+   - Then drag the bot's role to sit directly above Contributor. The bot can give, take and edit every role ranked below its own, so keep that list short.
+   - Create the five tier roles directly under Contributor, and a "GitHub Linked" role, all with no permissions, no colour and not shown separately.
    - Give GitHub Linked its requirement: Links → add this app → turn on "GitHub linked".
    - Put the GitHub Linked role's id in `wrangler.jsonc` as `BADGE_ROLE_ID`.
 9. **Data**:
-   - Insert the five `tiers` rows, as in [Tiers](#tiers).
+   - Insert the five `tiers` rows, as in [Tiers](#tiers), and the Contributor row, as in [Extra roles](#extra-roles).
    - Register the badge's metadata record:
 
      ```sh
@@ -117,9 +146,14 @@ Done once, in this order.
     - Link a test account; open and merge a PR from it, and confirm the role changes within about five minutes.
     - Link the same GitHub account from a second Discord account, and confirm the role moves.
     - Add a throwaway tier, and confirm it applies without a deploy.
+    - Link a test account with 5 merged PRs, and confirm it gets 5 Merged PRs and Contributor within about five minutes.
+    - Give a test account Contributor by hand, then link and unlink it, and confirm it keeps the role.
+    - Unlink an account the bot gave Contributor, and confirm the role comes off.
+    - Take a bot-given Contributor off by hand, and confirm it stays off.
+    - `curl -X POST -H "Authorization: Bearer <token>" -d '{"github_id": <id>}' https://roles.agpt.co/link-state` answers `true` for the test account, `false` for another id, and 401 without the token.
     - Try `/unlink`.
 
-Also add a Cloudflare rate-limiting rule on `/link`, `/linked-role` and `/unlink`.
+Also add a Cloudflare rate-limiting rule on `/link`, `/linked-role`, `/unlink` and `/link-state`.
 
 ## Operations
 
@@ -134,7 +168,7 @@ pnpm exec wrangler d1 execute autogpt-linked-roles --remote --command \
   "DELETE FROM links WHERE discord_id = '<discord user id>'"
 ```
 
-Their tier role stays until someone removes it in Discord. `/unlink` does both.
+Their roles stay until someone removes them in Discord. `/unlink` does both.
 
 **Logs.** Workers observability is on. The Worker logs JSON events, such as `apply_failed`, `recount_failed` and `cron_done`, with no account ids.
 
@@ -149,7 +183,7 @@ If P99 nears the limit, try these in order:
 
 ## Privacy
 
-Stored: Discord user id, GitHub user id and login, the opened and merged PR counts, the role given, and when the member linked and their PRs were last checked. A separate table counts joins through the link by day and outcome, with no account ids.
+Stored: Discord user id, GitHub user id and login, the opened and merged PR counts, the roles given or seen already held and when, and when the member linked and their PRs were last checked. A separate table counts joins through the link by day and outcome, with no account ids.
 
 Not stored: Discord or GitHub tokens, emails, IP addresses or messages.
 

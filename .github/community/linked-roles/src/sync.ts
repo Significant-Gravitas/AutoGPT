@@ -1,13 +1,15 @@
 import { applyTier } from "./apply";
 import { HOUR, MINUTE, log, type Deps, type Env } from "./env";
 import { countPrs, installationToken, userById } from "./github";
-import { deferRecount, getTiers, saveCounts, selectBatch, type LinkRow } from "./store";
+import { deferRecount, getExtraRoles, getTiers, saveCounts, selectBatch, type LinkRow } from "./store";
 
 // Workers Free allows 50 outbound requests per run. A member costs up to 7: a
 // user lookup, two searches, a member read and up to three role changes. With
-// a token re-mint, 6 members fit. Someone given extra tier roles by hand costs
-// one more request for each. If a run goes over the limit, the requests that
-// fail are retried on a later run.
+// a token re-mint, 6 members fit. An extra role earned on this run, such as
+// Contributor, costs one more: 8 each, 49 with a re-mint. Someone given extra
+// tier roles by hand, or earning a second extra role on the same run, costs one
+// more request for each. If a run goes over the limit, the requests that fail
+// are retried on a later run.
 const MAX_BATCH = 6;
 
 export function batchSize(env: Env): number {
@@ -64,6 +66,7 @@ export async function runCron(env: Env, deps: Deps): Promise<CronReport> {
   }
 
   const tiers = await getTiers(env);
+  const extras = await getExtraRoles(env);
   const batch = await selectBatch(env, now, batchSize(env), { recount: token !== null });
   const report: CronReport = { members: batch.length, recounted: 0, applied: 0 };
   for (const { kind, row } of batch) {
@@ -78,7 +81,7 @@ export async function runCron(env: Env, deps: Deps): Promise<CronReport> {
         if (row.apply_due_at === null || row.apply_due_at > now) continue;
       }
     }
-    if ((await applyTier(env, deps, row, tiers)) === "applied") report.applied++;
+    if ((await applyTier(env, deps, row, tiers, extras)) === "applied") report.applied++;
   }
   log("cron_done", { ...report });
   return report;

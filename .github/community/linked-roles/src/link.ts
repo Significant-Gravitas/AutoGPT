@@ -28,6 +28,7 @@ import {
 import { CLEAR_SESSION_COOKIE, readSession, SESSION_TTL_MS, sessionCookie, type Flow, type Session } from "./session";
 import {
   deleteLink,
+  getExtraRoles,
   getLinkByDiscord,
   getLinkByGitHub,
   getTiers,
@@ -181,13 +182,14 @@ export async function completeLink(
   }
 
   // The link follows GitHub: another Discord account's link to this GitHub
-  // account loses its tier roles, right before the link moves. If Discord
-  // won't take them off, the link stays where it is, so no account is left
-  // holding a tier role without a link.
+  // account loses its tier roles, and the extra roles the bot gave it, right
+  // before the link moves. If Discord won't take them off, the link stays
+  // where it is, so no account is left holding them without a link.
   const tiers = await getTiers(env);
+  const extras = await getExtraRoles(env);
   const previous = await getLinkByGitHub(env, github.id);
   if (previous !== null && previous.discord_id !== input.discordId) {
-    if (!(await stripTierRoles(env, deps, previous, tiers, true))) {
+    if (!(await stripTierRoles(env, deps, previous, tiers, extras, true))) {
       throw new Error("the previous account's tier roles couldn't be removed");
     }
   }
@@ -216,13 +218,16 @@ export async function completeLink(
 
   // Uncounted links are left dirty and due; the next cron run counts them and
   // sets the role.
-  const apply: ApplyOutcome | "deferred" = counts === null ? "deferred" : await applyTier(env, deps, row, tiers);
+  const added: string[] = [];
+  const apply: ApplyOutcome | "deferred" =
+    counts === null ? "deferred" : await applyTier(env, deps, row, tiers, extras, added);
   return {
     entry: input.entry,
     login: row.github_login,
     opened: row.opened_prs,
     merged: row.merged_prs,
     tierName: counts === null ? null : (pickTier(tiers, row.opened_prs, row.merged_prs)?.name ?? null),
+    extrasGiven: extras.filter((extra) => added.includes(extra.role_id)).map((extra) => extra.name),
     apply,
     join,
   };
@@ -244,7 +249,7 @@ async function unlink(env: Env, deps: Deps, discordId: string, accessToken: stri
   const row = await getLinkByDiscord(env, discordId);
   let rolesRemoved = true;
   if (row !== null) {
-    rolesRemoved = await stripTierRoles(env, deps, row, await getTiers(env), false);
+    rolesRemoved = await stripTierRoles(env, deps, row, await getTiers(env), await getExtraRoles(env), false);
     // The link goes even if a role couldn't be taken off: the member asked
     // for their data to be deleted, and the page tells them about the role.
     await deleteLink(env, discordId);

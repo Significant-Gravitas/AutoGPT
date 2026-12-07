@@ -96,6 +96,8 @@ export interface Member {
   roles: string[];
   // True until the member passes the server's rules screen.
   pending: boolean;
+  // When they joined the server, in milliseconds. Null if Discord didn't say.
+  joinedAt: number | null;
 }
 
 // Null when the user isn't in the server.
@@ -109,9 +111,10 @@ export async function getMember(env: Env, deps: Deps, userId: string): Promise<M
     throw new DiscordError(404, code, "member read");
   }
   if (!response.ok) throw await failure(response, "member read");
-  const body = await response.json<{ roles?: unknown; pending?: unknown }>();
+  const body = await response.json<{ roles?: unknown; pending?: unknown; joined_at?: unknown }>();
   const roles = Array.isArray(body.roles) ? body.roles.filter((role): role is string => typeof role === "string") : [];
-  return { roles, pending: body.pending === true };
+  const joinedAt = typeof body.joined_at === "string" ? Date.parse(body.joined_at) : Number.NaN;
+  return { roles, pending: body.pending === true, joinedAt: Number.isFinite(joinedAt) ? joinedAt : null };
 }
 
 async function changeRole(env: Env, deps: Deps, method: "PUT" | "DELETE", userId: string, roleId: string) {

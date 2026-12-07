@@ -1,5 +1,6 @@
 import { log, type Deps, type Env } from "./env";
 import { discordCallback, githubCallback, startFlow } from "./link";
+import { handleLinkState } from "./linkstate";
 import { errorPage, landingPage, notFoundPage, privacyPage } from "./pages";
 import { CLEAR_SESSION_COOKIE } from "./session";
 import { handleStats } from "./stats";
@@ -19,6 +20,9 @@ export async function handleRequest(request: Request, env: Env, deps: Deps): Pro
   try {
     if (pathname === "/github/webhook") {
       return request.method === "POST" ? await handleWebhook(request, env, deps) : methodNotAllowed("POST");
+    }
+    if (pathname === "/link-state") {
+      return request.method === "POST" ? await handleLinkState(request, env) : methodNotAllowed("POST");
     }
     if (request.method !== "GET" && request.method !== "HEAD") return methodNotAllowed("GET, HEAD");
     switch (pathname) {

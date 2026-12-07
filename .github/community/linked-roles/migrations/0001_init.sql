@@ -9,6 +9,11 @@ CREATE TABLE links (
   -- The tier role the bot last gave this member, so the role is removed if
   -- its tier row is deleted.
   applied_role_id TEXT,
+  -- A JSON list with one entry for each extra role this member has earned:
+  -- {"role_id", "by": "bot" or "hand", "at", "off"}. "by" says whether the bot
+  -- gave the role or the member already had it; "off" says a person has since
+  -- taken it off. The bot only ever removes a copy it gave.
+  extra_state TEXT NOT NULL DEFAULT '[]',
   -- Set by the webhook when this member opens or merges a PR; cleared once a
   -- recount sees the new PR or after an hour.
   dirty_since INTEGER,
@@ -44,6 +49,44 @@ CREATE TRIGGER tiers_updated AFTER UPDATE ON tiers BEGIN
 END;
 CREATE TRIGGER tiers_deleted AFTER DELETE ON tiers BEGIN
   UPDATE links SET apply_due_at = 0;
+END;
+
+-- Extra roles sit beside the tier role, such as Contributor at 5 merged PRs.
+-- A member holds every extra role their counts earn, and keeps it as they
+-- move up the tiers. Opening PRs alone never earns one.
+CREATE TABLE extra_roles (
+  role_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  min_opened INTEGER NOT NULL CHECK (min_opened >= 0),
+  min_merged INTEGER NOT NULL CHECK (min_merged >= 1)
+);
+
+CREATE TRIGGER extra_roles_inserted AFTER INSERT ON extra_roles BEGIN
+  UPDATE links SET apply_due_at = 0;
+END;
+CREATE TRIGGER extra_roles_updated AFTER UPDATE ON extra_roles BEGIN
+  UPDATE links SET apply_due_at = 0;
+END;
+CREATE TRIGGER extra_roles_deleted AFTER DELETE ON extra_roles BEGIN
+  UPDATE links SET apply_due_at = 0;
+END;
+
+-- A role is a tier or an extra role, never both.
+CREATE TRIGGER tiers_not_extra_insert BEFORE INSERT ON tiers
+WHEN EXISTS (SELECT 1 FROM extra_roles WHERE role_id = NEW.role_id) BEGIN
+  SELECT RAISE(ABORT, 'that role is already an extra role');
+END;
+CREATE TRIGGER tiers_not_extra_update BEFORE UPDATE OF role_id ON tiers
+WHEN EXISTS (SELECT 1 FROM extra_roles WHERE role_id = NEW.role_id) BEGIN
+  SELECT RAISE(ABORT, 'that role is already an extra role');
+END;
+CREATE TRIGGER extra_roles_not_tier_insert BEFORE INSERT ON extra_roles
+WHEN EXISTS (SELECT 1 FROM tiers WHERE role_id = NEW.role_id) BEGIN
+  SELECT RAISE(ABORT, 'that role is already a tier');
+END;
+CREATE TRIGGER extra_roles_not_tier_update BEFORE UPDATE OF role_id ON extra_roles
+WHEN EXISTS (SELECT 1 FROM tiers WHERE role_id = NEW.role_id) BEGIN
+  SELECT RAISE(ABORT, 'that role is already a tier');
 END;
 
 -- The cached GitHub App installation token, AES-256-GCM encrypted.

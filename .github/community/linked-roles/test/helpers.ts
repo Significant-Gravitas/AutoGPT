@@ -71,6 +71,7 @@ export async function makeEnv(overrides: Partial<Env> = {}): Promise<Env> {
     COOKIE_KEY: randomKey(),
     TOKEN_ENC_KEY: randomKey(),
     STATS_TOKEN: "stats-token",
+    LINK_STATE_TOKEN: "link-state-token",
     ...overrides,
   };
 }
@@ -79,6 +80,7 @@ export async function resetDb(): Promise<void> {
   await testEnv.DB.batch([
     testEnv.DB.prepare("DELETE FROM links"),
     testEnv.DB.prepare("DELETE FROM tiers"),
+    testEnv.DB.prepare("DELETE FROM extra_roles"),
     testEnv.DB.prepare("DELETE FROM app_tokens"),
     testEnv.DB.prepare("DELETE FROM join_events"),
   ]);
@@ -97,6 +99,21 @@ export async function seedTiers(rows = TIER_ROWS): Promise<void> {
   );
 }
 
+export const CONTRIBUTOR = { role_id: "role-contributor", name: "Contributor", min_opened: 1, min_merged: 5 };
+
+export async function seedExtraRoles(rows = [CONTRIBUTOR]): Promise<void> {
+  await testEnv.DB.batch(
+    rows.map((extra) =>
+      testEnv.DB.prepare("INSERT INTO extra_roles (role_id, name, min_opened, min_merged) VALUES (?, ?, ?, ?)").bind(
+        extra.role_id,
+        extra.name,
+        extra.min_opened,
+        extra.min_merged,
+      ),
+    ),
+  );
+}
+
 export async function allLinks(): Promise<LinkRow[]> {
   const { results } = await testEnv.DB.prepare("SELECT * FROM links ORDER BY discord_id").all<LinkRow>();
   return results;
@@ -108,6 +125,7 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
     opened_prs: 0,
     merged_prs: 0,
     applied_role_id: null,
+    extra_state: "[]",
     dirty_since: null,
     apply_due_at: null,
     linked_at: now,
@@ -116,8 +134,8 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
   };
   await testEnv.DB.prepare(
     `INSERT INTO links (discord_id, github_id, github_login, opened_prs, merged_prs, applied_role_id,
-                        dirty_since, apply_due_at, linked_at, synced_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                        extra_state, dirty_since, apply_due_at, linked_at, synced_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       full.discord_id,
@@ -126,6 +144,7 @@ export async function insertLink(row: Partial<LinkRow> & Pick<LinkRow, "discord_
       full.opened_prs,
       full.merged_prs,
       full.applied_role_id,
+      full.extra_state,
       full.dirty_since,
       full.apply_due_at,
       full.linked_at,
@@ -195,7 +214,11 @@ function bearer(request: Request): string | null {
 export interface FakeMember {
   roles: string[];
   pending: boolean;
+  // When they joined, in milliseconds. Members without one joined long ago.
+  joinedAt?: number;
 }
+
+export const LONG_AGO = Date.UTC(2025, 0, 1);
 
 export interface WrittenConnection {
   userId: string;
@@ -208,7 +231,11 @@ export class FakeDiscord {
   atGuildLimit = new Set<string>();
   joinFailure: { status: number; code: number } | null = null;
   roleChangeFailure: { status: number; code: number } | null = null;
+  // Roles Discord refuses to add or remove, as it does for a role ranked above the bot.
+  refusedRoles = new Set<string>();
   refuseBadgeRemoval = false;
+  // Set by makeWorld, so members who join through the bot get the test clock's time.
+  now: () => number = () => Date.now();
   connections: WrittenConnection[] = [];
   revoked = new Set<string>();
   // Every access token handed out, so tests can look for them elsewhere.
@@ -262,7 +289,12 @@ export class FakeDiscord {
       const userId = url.pathname.split("/").pop() ?? "";
       const member = this.members.get(userId);
       if (!member) return json({ message: "Unknown Member", code: 10007 }, 404);
-      return json({ user: { id: userId }, roles: member.roles, pending: member.pending });
+      return json({
+        user: { id: userId },
+        roles: member.roles,
+        pending: member.pending,
+        joined_at: new Date(member.joinedAt ?? LONG_AGO).toISOString(),
+      });
     });
 
     net.on("PUT", new RegExp(`^${api}/guilds/${GUILD_ID}/members/([^/]+)$`), (request, url, body) => {
@@ -277,7 +309,7 @@ export class FakeDiscord {
       if (this.banned.has(userId)) return json({ message: "The user is banned from this guild", code: 40007 }, 403);
       if (this.atGuildLimit.has(userId)) return json({ message: "Maximum number of guilds reached", code: 30001 }, 400);
       if (this.members.has(userId)) return new Response(null, { status: 204 });
-      this.members.set(userId, { roles: [], pending: false });
+      this.members.set(userId, { roles: [], pending: false, joinedAt: this.now() });
       return json({ user: { id: userId }, roles: [] }, 201);
     });
 
@@ -307,6 +339,7 @@ export class FakeDiscord {
     parts.pop();
     const userId = parts.pop() ?? "";
     if (this.roleChangeFailure) return json({ code: this.roleChangeFailure.code }, this.roleChangeFailure.status);
+    if (this.refusedRoles.has(roleId)) return json({ message: "Missing Permissions", code: 50013 }, 403);
     if (change === "remove" && roleId === BADGE_ROLE && this.refuseBadgeRemoval) {
       return json({ message: "Invalid Role", code: 50028 }, 400);
     }
@@ -437,6 +470,7 @@ export async function makeWorld(overrides: Partial<Env> = {}): Promise<World> {
   const clock = new Clock();
   const net = new FakeNet();
   const discord = new FakeDiscord();
+  discord.now = () => clock.now;
   const github = new FakeGitHub(clock);
   discord.install(net);
   github.install(net);

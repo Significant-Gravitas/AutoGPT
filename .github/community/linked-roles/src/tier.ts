@@ -21,3 +21,16 @@ export function pickTier(tiers: readonly Tier[], opened: number, merged: number)
   }
   return best;
 }
+
+// A role a member holds beside their tier role, such as Contributor.
+export interface ExtraRole {
+  role_id: string;
+  name: string;
+  min_opened: number;
+  min_merged: number;
+}
+
+// Every extra role the counts earn.
+export function earnedExtras(extras: readonly ExtraRole[], opened: number, merged: number): ExtraRole[] {
+  return extras.filter((extra) => opened >= extra.min_opened && merged >= extra.min_merged);
+}

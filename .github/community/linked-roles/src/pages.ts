@@ -100,6 +100,8 @@ export interface LinkedView {
   opened: number;
   merged: number;
   tierName: string | null;
+  // Extra roles, such as Contributor, that the bot gave while linking.
+  extrasGiven: string[];
   // "deferred" when the PRs couldn't be counted during linking and the cron
   // will do it.
   apply: ApplyOutcome | "deferred";
@@ -152,7 +154,16 @@ export function linkedPage(env: Env, view: LinkedView, cookie: string): Response
     view.apply === "deferred"
       ? []
       : [`Pull requests in Significant-Gravitas/AutoGPT: ${view.opened} opened, ${view.merged} merged.`];
-  return page(env, "You're linked", paragraphs(...linkedLine(env, view), ...counts, tierLine(env, view)), 200, cookie);
+  const extras = view.extrasGiven.map(
+    (name) => `Your <strong>${escapeHtml(name)}</strong> role is on your account. It stays as you move up.`,
+  );
+  return page(
+    env,
+    "You're linked",
+    paragraphs(...linkedLine(env, view), ...counts, ...extras, tierLine(env, view)),
+    200,
+    cookie,
+  );
 }
 
 export function unlinkedPage(env: Env, hadLink: boolean, rolesRemoved: boolean, cookie: string): Response {
@@ -230,12 +241,13 @@ export function privacyPage(env: Env): Response {
 <li>your Discord user id;</li>
 <li>your GitHub user id and username;</li>
 <li>how many pull requests you've opened and merged;</li>
-<li>the role we gave you;</li>
+<li>the roles we gave you, or saw you already had, and when;</li>
 <li>when you linked and when we last checked your pull requests.</li>
 </ul>
 ${paragraphs(
   "What we don't store: Discord or GitHub tokens, email addresses, IP addresses or messages. Your Discord sign-in is used while you link, then revoked.",
   "We count how many people join through the link, without recording who.",
+  "When your fifth pull request merges, a comment on it may say that you have linked. It never says which Discord account.",
   "Discord shows a GitHub Linked connection with your GitHub username on your profile. It shows the username you had when you linked; link again to update it. Unlinking clears it.",
   "If another Discord account links the same GitHub account, the link moves there and the old account loses its contributor roles. The old account keeps the GitHub Linked connection on its profile until it signs in to unlink.",
   `To unlink, go to <a href="/unlink">${escapeHtml(host(env))}/unlink</a> and sign in with Discord. We take off your contributor roles and delete your link.`,

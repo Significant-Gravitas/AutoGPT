@@ -1,0 +1,355 @@
+import { env } from "cloudflare:workers";
+import { beforeEach, describe, expect, it } from "vitest";
+import { HOUR, MINUTE } from "../src/env";
+import { handleRequest } from "../src/index";
+import { parseExtraState, type LinkRow } from "../src/store";
+import { runCron } from "../src/sync";
+import {
+  allLinks,
+  CONTRIBUTOR,
+  insertLink,
+  linkThroughWeb,
+  makeWorld,
+  ORIGIN,
+  resetDb,
+  seedExtraRoles,
+  seedTiers,
+  unlinkThroughWeb,
+  type World,
+} from "./helpers";
+
+const ROLE = CONTRIBUTOR.role_id;
+let world: World;
+
+beforeEach(async () => {
+  await resetDb();
+  await seedTiers();
+  await seedExtraRoles();
+  world = await makeWorld();
+});
+
+// A linked member whose role is due, with these counts and Discord roles.
+async function linked(
+  discordId: string,
+  githubId: number,
+  merged: number,
+  roles: string[] = [],
+  row: Partial<LinkRow> = {},
+): Promise<void> {
+  world.github.users.set(githubId, { login: `user${githubId}`, opened: merged + 1, merged });
+  world.discord.members.set(discordId, { roles, pending: false });
+  await insertLink(
+    {
+      discord_id: discordId,
+      github_id: githubId,
+      opened_prs: merged + 1,
+      merged_prs: merged,
+      apply_due_at: 0,
+      ...row,
+    },
+    world.clock.now,
+  );
+}
+
+async function link(discordId: string): Promise<LinkRow | undefined> {
+  return (await allLinks()).find((row) => row.discord_id === discordId);
+}
+
+async function entries(discordId: string) {
+  return parseExtraState((await link(discordId))?.extra_state);
+}
+
+async function makeDue(): Promise<void> {
+  await env.DB.prepare("UPDATE links SET apply_due_at = 0").run();
+}
+
+function removeByHand(discordId: string, roleId: string): void {
+  const member = world.discord.members.get(discordId);
+  if (member) member.roles = member.roles.filter((role) => role !== roleId);
+}
+
+function roleCalls(method: "PUT" | "DELETE", discordId: string, roleId: string): number {
+  return world.net.count(method, new RegExp(`/members/${discordId}/roles/${roleId}$`));
+}
+
+describe("extra roles beside the tiers", () => {
+  it("26. gives Contributor at 5 beside the number role, and keeps it up the ladder", async () => {
+    await linked("d4", 204, 4);
+    await linked("d5", 205, 5);
+    await linked("d10", 210, 10);
+    await linked("d25", 225, 25);
+
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d4")).toEqual(["role-merged"]);
+    expect(world.discord.roles("d5")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(world.discord.roles("d10")).toEqual(["role-contributor", "role-merged-10"]);
+    expect(world.discord.roles("d25")).toEqual(["role-contributor", "role-merged-25"]);
+    expect(await entries("d5")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
+    expect(await entries("d4")).toEqual([]);
+
+    await env.DB.prepare("UPDATE links SET merged_prs = 10, opened_prs = 11 WHERE discord_id = 'd5'").run();
+    await makeDue();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d5")).toEqual(["role-contributor", "role-merged-10"]);
+    expect(roleCalls("DELETE", "d5", ROLE)).toBe(0);
+  });
+
+  it("27. leaves a hand-given Contributor alone for a member with 2 merged, through unlinking", async () => {
+    await linked("d1", 301, 2, [ROLE]);
+
+    await runCron(world.env, world.deps);
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged"]);
+    expect(await entries("d1")).toEqual([]);
+
+    await unlinkThroughWeb(world, "d1");
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor"]);
+    expect(roleCalls("DELETE", "d1", ROLE)).toBe(0);
+  });
+
+  it("28. records a hand-given Contributor as such for a member with 7 merged, and leaves it on unlink", async () => {
+    await linked("d1", 302, 7, [ROLE]);
+
+    await runCron(world.env, world.deps);
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await entries("d1")).toEqual([{ role_id: ROLE, by: "hand", at: world.clock.now, off: false }]);
+    expect(roleCalls("PUT", "d1", ROLE)).toBe(0);
+
+    await unlinkThroughWeb(world, "d1");
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor"]);
+  });
+
+  it("29. takes a bot-given Contributor and the number role off when the member unlinks", async () => {
+    await linked("d1", 303, 7);
+    await runCron(world.env, world.deps);
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+
+    await unlinkThroughWeb(world, "d1");
+
+    expect(world.discord.roles("d1")).toEqual([]);
+    expect(await allLinks()).toEqual([]);
+  });
+
+  it("30. takes the old account's bot-given Contributor off before a move, and refuses the move if Discord won't", async () => {
+    world.github.users.set(304, { login: "mover", opened: 8, merged: 7 });
+    world.discord.members.set("dA", { roles: [], pending: false });
+    world.discord.members.set("dB", { roles: [], pending: false });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dA", githubUserId: 304 });
+    expect(world.discord.roles("dA")).toEqual(["role-contributor", "role-merged-5"]);
+
+    world.discord.refusedRoles.add(ROLE);
+    const refused = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dB", githubUserId: 304 });
+
+    expect(refused.response.status).toBe(500);
+    expect((await allLinks()).map((row) => row.discord_id)).toEqual(["dA"]);
+    expect(world.discord.roles("dB")).toEqual([]);
+
+    world.discord.refusedRoles.clear();
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dB", githubUserId: 304 });
+
+    expect(world.discord.roles("dA")).toEqual([]);
+    expect(world.discord.roles("dB")).toEqual(["role-contributor", "role-merged-5"]);
+    expect((await allLinks()).map((row) => row.discord_id)).toEqual(["dB"]);
+  });
+
+  it("31. a Discord account that links a GitHub account with no merged PRs loses only a bot-given Contributor", async () => {
+    world.github.users.set(305, { login: "first", opened: 8, merged: 7 });
+    world.github.users.set(306, { login: "second", opened: 1, merged: 0 });
+    world.github.users.set(307, { login: "third", opened: 8, merged: 7 });
+    world.github.users.set(308, { login: "fourth", opened: 1, merged: 0 });
+    world.discord.members.set("dBot", { roles: [], pending: false });
+    world.discord.members.set("dHand", { roles: [ROLE], pending: false });
+
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dBot", githubUserId: 305 });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dHand", githubUserId: 307 });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dBot", githubUserId: 306 });
+    await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dHand", githubUserId: 308 });
+
+    expect(world.discord.roles("dBot")).toEqual(["role-opened"]);
+    expect(world.discord.roles("dHand")).toEqual(["role-contributor", "role-opened"]);
+    expect(await entries("dBot")).toEqual([]);
+    expect(await entries("dHand")).toEqual([]);
+  });
+
+  it("32. leaves a bot-given Contributor off once a person takes it off, and doesn't touch it on unlink", async () => {
+    await linked("d1", 309, 7);
+    await runCron(world.env, world.deps);
+    removeByHand("d1", ROLE);
+    world.clock.advance(HOUR);
+
+    await makeDue();
+    await runCron(world.env, world.deps);
+    await makeDue();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+    expect(roleCalls("PUT", "d1", ROLE)).toBe(1);
+    expect(await entries("d1")).toEqual([expect.objectContaining({ role_id: ROLE, by: "bot", off: true })]);
+
+    world.discord.members.get("d1")?.roles.push(ROLE);
+    await unlinkThroughWeb(world, "d1");
+
+    expect(roleCalls("DELETE", "d1", ROLE)).toBe(0);
+    expect(world.discord.roles("d1")).toEqual(["role-contributor"]);
+  });
+
+  it("33. leaves a hand-given Contributor off once a person takes it off", async () => {
+    await linked("d1", 310, 7, [ROLE]);
+    await runCron(world.env, world.deps);
+    removeByHand("d1", ROLE);
+    world.clock.advance(HOUR);
+
+    await makeDue();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+    expect(roleCalls("PUT", "d1", ROLE)).toBe(0);
+    expect(await entries("d1")).toEqual([expect.objectContaining({ role_id: ROLE, by: "hand", off: true })]);
+  });
+
+  it("34. gives Contributor back to a member who left and rejoined", async () => {
+    await linked("d1", 311, 7);
+    await runCron(world.env, world.deps);
+    world.clock.advance(HOUR);
+    world.discord.members.set("d1", { roles: [], pending: false, joinedAt: world.clock.now });
+    world.clock.advance(MINUTE);
+
+    await makeDue();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await entries("d1")).toEqual([{ role_id: ROLE, by: "bot", at: world.clock.now, off: false }]);
+  });
+
+  it("35. a deleted Contributor row takes back bot-given copies only, and leaves the number roles", async () => {
+    await linked("dBot", 312, 7);
+    await linked("dHand", 313, 7, [ROLE]);
+    await runCron(world.env, world.deps);
+
+    await env.DB.prepare("DELETE FROM extra_roles WHERE role_id = ?").bind(ROLE).run();
+    expect((await link("dBot"))?.apply_due_at).toBe(0);
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("dBot")).toEqual(["role-merged-5"]);
+    expect(world.discord.roles("dHand")).toEqual(["role-contributor", "role-merged-5"]);
+    expect(await entries("dBot")).toEqual([]);
+    expect(await entries("dHand")).toEqual([]);
+  });
+
+  it("36. raising the threshold to 10 takes back bot-given copies under 10 only", async () => {
+    await linked("d7", 314, 7);
+    await linked("d12", 315, 12);
+    await linked("dHand", 316, 7, [ROLE]);
+    await runCron(world.env, world.deps);
+
+    await env.DB.prepare("UPDATE extra_roles SET min_merged = 10 WHERE role_id = ?").bind(ROLE).run();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d7")).toEqual(["role-merged-5"]);
+    expect(world.discord.roles("d12")).toEqual(["role-contributor", "role-merged-10"]);
+    expect(world.discord.roles("dHand")).toEqual(["role-contributor", "role-merged-5"]);
+  });
+
+  it("37. sets the number role when Discord refuses the extra role, and doesn't retry every five minutes", async () => {
+    world.discord.refusedRoles.add(ROLE);
+    await linked("d1", 317, 7);
+
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-merged-5"]);
+    expect((await link("d1"))?.apply_due_at).toBeNull();
+    expect(await entries("d1")).toEqual([]);
+
+    world.clock.advance(5 * MINUTE);
+    await runCron(world.env, world.deps);
+    world.clock.advance(5 * MINUTE);
+    await runCron(world.env, world.deps);
+
+    expect(roleCalls("PUT", "d1", ROLE)).toBe(1);
+  });
+
+  it("38. gives a second extra role added as a row, with no code change", async () => {
+    await linked("d1", 318, 25);
+    await runCron(world.env, world.deps);
+
+    await env.DB.prepare(
+      "INSERT INTO extra_roles (role_id, name, min_opened, min_merged) VALUES ('role-veteran', 'Veteran', 1, 20)",
+    ).run();
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged-25", "role-veteran"]);
+  });
+
+  it("39. refuses a role that is both a tier and an extra role, and an extra role earned without a merge", async () => {
+    await expect(
+      env.DB.prepare(
+        "INSERT INTO extra_roles (role_id, name, min_opened, min_merged) VALUES ('role-merged-5', 'Twice', 1, 5)",
+      ).run(),
+    ).rejects.toThrow(/already a tier/);
+    await expect(
+      env.DB.prepare(
+        "INSERT INTO tiers (role_id, name, min_opened, min_merged) VALUES ('role-contributor', 'Twice', 1, 7)",
+      ).run(),
+    ).rejects.toThrow(/already an extra role/);
+    await expect(
+      env.DB.prepare(
+        "INSERT INTO extra_roles (role_id, name, min_opened, min_merged) VALUES ('role-opener', 'Opener', 1, 0)",
+      ).run(),
+    ).rejects.toThrow(/CHECK/);
+  });
+
+  it("40. /stats counts the copies the bot gave and nobody took off, with no account ids", async () => {
+    await linked("dBot1", 401, 7);
+    await linked("dBot2", 402, 9);
+    await linked("dHand", 403, 7, [ROLE]);
+    await linked("dOff", 404, 8);
+    await runCron(world.env, world.deps);
+    removeByHand("dOff", ROLE);
+    world.clock.advance(HOUR);
+    await makeDue();
+    await runCron(world.env, world.deps);
+
+    const response = await handleRequest(
+      new Request(`${ORIGIN}/stats`, { headers: { Authorization: "Bearer stats-token" } }),
+      world.env,
+      world.deps,
+    );
+    const text = await response.text();
+
+    expect(JSON.parse(text).extra_roles_given).toEqual([{ role_id: ROLE, name: "Contributor", given: 2 }]);
+    for (const id of ["dBot1", "dBot2", "dHand", "dOff", "401", "402", "403", "404"]) expect(text).not.toContain(id);
+  });
+
+  it("doesn't take off a role that moved from the tiers to the extra roles", async () => {
+    await linked("d1", 405, 7, ["role-merged-5"], { applied_role_id: "role-merged-5" });
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM tiers WHERE role_id = 'role-merged-5'"),
+      env.DB.prepare(
+        "INSERT INTO extra_roles (role_id, name, min_opened, min_merged) VALUES ('role-merged-5', 'Five', 1, 5)",
+      ),
+    ]);
+
+    await runCron(world.env, world.deps);
+
+    expect(world.discord.roles("d1")).toEqual(["role-contributor", "role-merged", "role-merged-5"]);
+    expect(roleCalls("DELETE", "d1", "role-merged-5")).toBe(0);
+  });
+
+  it("shows Contributor on the result page when the bot gives it while linking, and not when they had it", async () => {
+    world.github.users.set(501, { login: "fresh", opened: 6, merged: 5 });
+    world.github.users.set(502, { login: "known", opened: 6, merged: 5 });
+    world.discord.members.set("dNew", { roles: [], pending: false });
+    world.discord.members.set("dOld", { roles: [ROLE], pending: false });
+
+    const given = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dNew", githubUserId: 501 });
+    const held = await linkThroughWeb(world, { entry: "linked_role", discordUserId: "dOld", githubUserId: 502 });
+
+    const line = "Your <strong>Contributor</strong> role is on your account. It stays as you move up.";
+    expect(given.html).toContain(line);
+    expect(held.html).not.toContain(line);
+    expect(given.html).toContain("Your <strong>5 Merged PRs</strong> role is already on your account");
+  });
+});

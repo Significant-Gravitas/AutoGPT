@@ -1,5 +1,5 @@
 import { DAY, type Env } from "./env";
-import type { Tier } from "./tier";
+import type { ExtraRole, Tier } from "./tier";
 
 export interface LinkRow {
   discord_id: string;
@@ -8,6 +8,8 @@ export interface LinkRow {
   opened_prs: number;
   merged_prs: number;
   applied_role_id: string | null;
+  // JSON: a list of ExtraEntry.
+  extra_state: string;
   dirty_since: number | null;
   apply_due_at: number | null;
   linked_at: number;
@@ -30,6 +32,43 @@ export interface BatchItem {
 export async function getTiers(env: Env): Promise<Tier[]> {
   const { results } = await env.DB.prepare("SELECT role_id, name, min_opened, min_merged FROM tiers").all<Tier>();
   return results;
+}
+
+export async function getExtraRoles(env: Env): Promise<ExtraRole[]> {
+  const { results } = await env.DB.prepare(
+    "SELECT role_id, name, min_opened, min_merged FROM extra_roles",
+  ).all<ExtraRole>();
+  return results;
+}
+
+// One extra role this member has earned. "bot": the bot gave it. "hand": the
+// member already had it when they earned it. `at` is when this was recorded,
+// and `off` means a person has since taken the role off.
+export interface ExtraEntry {
+  role_id: string;
+  by: "bot" | "hand";
+  at: number;
+  off: boolean;
+}
+
+// A row that can't be read counts as empty. The bot then treats every extra
+// role the member holds as given by hand, and never removes it.
+export function parseExtraState(text: string | null | undefined): ExtraEntry[] {
+  try {
+    const parsed: unknown = JSON.parse(text ?? "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (entry): entry is ExtraEntry =>
+        typeof entry === "object" &&
+        entry !== null &&
+        typeof entry.role_id === "string" &&
+        (entry.by === "bot" || entry.by === "hand") &&
+        typeof entry.at === "number" &&
+        typeof entry.off === "boolean",
+    );
+  } catch {
+    return [];
+  }
 }
 
 export function getLinkByDiscord(env: Env, discordId: string): Promise<LinkRow | null> {
@@ -124,10 +163,21 @@ export async function deferRecount(env: Env, discordId: string, now: number, cle
     .run();
 }
 
-export async function markApplied(env: Env, discordId: string, roleId: string | null): Promise<void> {
-  await env.DB.prepare("UPDATE links SET applied_role_id = ?, apply_due_at = NULL WHERE discord_id = ?")
-    .bind(roleId, discordId)
+export async function markApplied(
+  env: Env,
+  discordId: string,
+  roleId: string | null,
+  extraState: string,
+): Promise<void> {
+  await env.DB.prepare(
+    "UPDATE links SET applied_role_id = ?, extra_state = ?, apply_due_at = NULL WHERE discord_id = ?",
+  )
+    .bind(roleId, extraState, discordId)
     .run();
+}
+
+export async function isLinked(env: Env, githubId: number): Promise<boolean> {
+  return (await env.DB.prepare("SELECT 1 AS found FROM links WHERE github_id = ?").bind(githubId).first()) !== null;
 }
 
 export async function scheduleApply(env: Env, discordId: string, dueAt: number): Promise<void> {
@@ -208,16 +258,25 @@ export async function putAppToken(env: Env, name: string, valueEnc: string, expi
 export interface Stats {
   linked_members: number;
   members_by_role: { role_id: string | null; name: string | null; members: number }[];
+  extra_roles_given: { role_id: string; name: string | null; given: number }[];
   joins_by_day: { day: string; entry: Entry; outcome: JoinOutcome; count: number }[];
 }
 
 export async function readStats(env: Env, since: number): Promise<Stats> {
-  const [linked, byRole, joins] = await env.DB.batch([
+  const [linked, byRole, extras, joins] = await env.DB.batch([
     env.DB.prepare("SELECT COUNT(*) AS n FROM links"),
     env.DB.prepare(
       `SELECT links.applied_role_id AS role_id, tiers.name AS name, COUNT(*) AS members
        FROM links LEFT JOIN tiers ON tiers.role_id = links.applied_role_id
        GROUP BY links.applied_role_id ORDER BY members DESC`,
+    ),
+    // Copies of each extra role the bot gave and nobody has taken off.
+    env.DB.prepare(
+      `SELECT json_extract(entry.value, '$.role_id') AS role_id, extra_roles.name AS name, COUNT(*) AS given
+       FROM links, json_each(links.extra_state) AS entry
+       LEFT JOIN extra_roles ON extra_roles.role_id = json_extract(entry.value, '$.role_id')
+       WHERE json_extract(entry.value, '$.by') = 'bot' AND json_extract(entry.value, '$.off') = 0
+       GROUP BY role_id ORDER BY given DESC`,
     ),
     env.DB.prepare(
       `SELECT strftime('%Y-%m-%d', at / 1000, 'unixepoch') AS day, entry, outcome, COUNT(*) AS count
@@ -227,6 +286,7 @@ export async function readStats(env: Env, since: number): Promise<Stats> {
   return {
     linked_members: (linked.results[0] as { n: number } | undefined)?.n ?? 0,
     members_by_role: byRole.results as Stats["members_by_role"],
+    extra_roles_given: extras.results as Stats["extra_roles_given"],
     joins_by_day: joins.results as Stats["joins_by_day"],
   };
 }
