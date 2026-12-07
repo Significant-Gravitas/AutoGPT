@@ -18,6 +18,7 @@ with it for the rest of the turn and every turn that resumes the session.
 import asyncio
 import logging
 from collections.abc import Collection, Coroutine
+from time import monotonic
 from typing import Any
 
 from backend.copilot.context_blocks import ContextBlock
@@ -103,38 +104,45 @@ async def context_after_compaction(
     to re-send or the rebuild fails, and the turn goes on without them.
     ``env_ctx`` is the turn's ``<env_context>`` body; ``hidden_tools`` are
     the tools the turn does not offer, so no shortened block points at one.
+    Every log line carries ``rebuild_ms``, the rebuild and fit together,
+    which the CLI waits on before it carries on after the summary.
     """
+    started = monotonic()
     try:
         blocks = await rebuild_first_turn_context(session, user_id, env_ctx=env_ctx)
     except Exception:
         logger.exception(
             "%s Could not rebuild the first-turn context after compaction — "
-            "going on without it",
+            "going on without it; rebuild_ms=%d",
             log_prefix,
+            (monotonic() - started) * 1000,
         )
         return []
     fitted = fit_after_compaction(
         AFTER_COMPACTION_LEAD, blocks, hidden_tools=hidden_tools
     )
+    rebuild_ms = (monotonic() - started) * 1000
     if fitted.dropped or fitted.shortened:
         logger.warning(
             "%s First-turn context re-sent after compaction was cut to fit the"
             " CLI hook-output cap: %d of %d chars in %d parts; dropped=%s,"
-            " shortened=%s",
+            " shortened=%s, rebuild_ms=%d",
             log_prefix,
             fitted.delivered_chars,
             fitted.rebuilt_chars,
             len(fitted.parts),
             fitted.dropped,
             fitted.shortened,
+            rebuild_ms,
         )
     else:
         logger.info(
             "%s Re-sending the first-turn context after compaction: %d chars in"
-            " %d parts",
+            " %d parts; rebuild_ms=%d",
             log_prefix,
             fitted.delivered_chars,
             len(fitted.parts),
+            rebuild_ms,
         )
     return fitted.parts
 
@@ -146,6 +154,8 @@ async def rebuild_first_turn_context(
     turn used: skills index, expert or team blocks, follow-ups, working
     directory and user context. Graphiti memory is not among them: it was
     never on that message, and the next turn's own refresh brings it back.
+    Nor is ``<budget_context>``: this engine's first message never carries
+    one, and every turn gets its own live ``<budget_status>``.
 
     The kickoff check reads the turn being served, as the first turn's did.
     A compaction during a hire's kickoff turn gets the kickoff's narrower

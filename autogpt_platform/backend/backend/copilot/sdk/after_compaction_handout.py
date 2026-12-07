@@ -11,6 +11,7 @@ this against the pinned CLI.
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from time import monotonic
 from typing import cast
 
 from claude_agent_sdk.types import (
@@ -157,6 +158,13 @@ class AfterCompactionHandout:
                 # task only reports cancelled once it has run again, so drop
                 # the round now; a callback that comes later starts afresh.
                 current.parts.cancel()
+                # The only trace of the CLI's hook timeout firing.
+                logger.warning(
+                    "[SDK] Re-sent context: rebuild abandoned after %.1fs, with"
+                    " no callback of its compaction left waiting (the CLI's"
+                    " hook timeout, or a stopped turn)",
+                    monotonic() - current.started,
+                )
                 if self._round is current:
                     self._round = None
             # Set right before returning: the SDK takes its write lock for
@@ -199,3 +207,4 @@ class _Round:
         self.joined: set[int] = set()
         # Callbacks still waiting on ``parts``.
         self.waiting = 0
+        self.started = monotonic()

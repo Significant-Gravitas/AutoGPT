@@ -2,12 +2,14 @@
 logs what it had to cut."""
 
 import logging
+import re
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from backend.copilot.context_blocks import ContextBlock, render_context_blocks
 
+from . import first_turn_context
 from .after_compaction import (
     AFTER_COMPACTION_MAX_PARTS,
     AFTER_COMPACTION_PART_BUDGET,
@@ -41,11 +43,13 @@ class TestContextAfterCompaction:
     async def test_fitting_context_goes_out_whole(self, caplog):
         blocks = [_skills_block(3), _block("user_context", 400)]
 
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.INFO, logger=first_turn_context.__name__):
             parts = await self._parts(blocks)
 
         assert parts == [AFTER_COMPACTION_LEAD + render_context_blocks(blocks)]
-        assert not caplog.records
+        (record,) = caplog.records
+        assert record.levelno == logging.INFO
+        assert re.search(r"rebuild_ms=\d+", record.getMessage())
 
     @pytest.mark.asyncio
     async def test_a_cut_is_logged_with_its_sizes(self, caplog):
@@ -69,6 +73,7 @@ class TestContextAfterCompaction:
         assert f"{delivered} of {rebuilt} chars in {len(parts)} parts" in message
         assert "dropped=['team_context'" in message
         assert "shortened=['available_skills']" in message
+        assert re.search(r"rebuild_ms=\d+", message)
 
     @pytest.mark.asyncio
     async def test_a_hidden_listing_tool_is_not_pointed_at(self, caplog):
@@ -107,3 +112,4 @@ class TestContextAfterCompaction:
         assert parts == []
         (record,) = caplog.records
         assert "Could not rebuild the first-turn context" in record.getMessage()
+        assert re.search(r"rebuild_ms=\d+", record.getMessage())
