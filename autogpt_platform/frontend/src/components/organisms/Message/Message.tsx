@@ -499,9 +499,10 @@ export const MessageResponse = memo(function MessageResponse({
         "size-full [&_pre]:!bg-surface [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
         "[&_a]:text-info [&_a]:no-underline [&_a]:hover:underline",
         // Headings a step down from the page's own, so a reply reads as running
-        // text with quiet section breaks. In their own scope, like the table
+        // text with quiet section breaks, and never smaller than the largest
+        // body size a reply is set in. In their own scope, like the table
         // sizes below.
-        "[&_h1]:text-heading-sm [&_h2]:text-lead [&_h3]:text-body-lg [&_h4]:text-body-md [&_h5]:text-body-md [&_h6]:text-body-md",
+        "[&_h1]:text-heading-sm [&_h2]:text-lead [&_h3]:text-body-lg [&_h4]:text-body-lg [&_h5]:text-body-lg [&_h6]:text-body-lg",
         // Raycast-style markdown tables: a rounded card with a quiet small-caps
         // header, hairline row separators and tabular figures.
         "[&_table]:w-full [&_table]:border-separate [&_table]:border-spacing-0 [&_table]:border-0 [&_table]:text-body-sm [&_table]:leading-inherit [&_table]:tabular-nums",
