@@ -614,6 +614,21 @@ chat never shows tasks.
   scheduled repeat with no steps shows no to-do line, the list is labelled
   "To-do list" without the name when the name is long, and a list that
   cannot load says "Couldn't load this chat's tasks." with "Try again".
+  The to-do list opens while a task works (unless it is long) and closes
+  when the work ends (Done, Stuck or Scheduled), so a card that finishes
+  while the person watches looks as it does when they come back; a list
+  the person opened or closed stays as they left it, and a stopped task
+  always closes it. Needs you leaves it as it is. A screen reader hears the
+  track as stages ("Status: Working, stage 2 of 4"), since "step" is a
+  to-do item.
+- **Holding the chat's end.** The chat's scroll area holds a thread at its
+  end a frame late, so task cards that grow while it is held there (a task
+  finishing with its result and next step) move the scroll by their own
+  growth in the same commit (`useHoldEndThroughResize`, a layout effect,
+  with a ResizeObserver for growth from inside a card). The reply below
+  stays still and the browser counts no layout shift for it; anything that
+  grew further down is still brought into view by the scroll area. A
+  person who scrolled up is left where they are.
 - **A later update quotes the start.** The server does not mark an
   expert's update, so the chat tells it from the saved rows: an expert reply
   whose turn the person did not start by typing (the row before it is an
@@ -634,7 +649,10 @@ chat never shows tasks.
   read again, and no card reads its task's log. A task that repeats on a schedule is not
   offered to anyone else, as the server refuses that move. After any action
   every task list is read again (both chats' and Home's), and focus goes to
-  the card that shows the outcome when the control that had it is gone.
+  the card that shows the outcome when the control that had it is gone. A
+  task given to someone else or tracked again also reads the sidebar's
+  chats again, so it lists the chat that holds the task now. The pointer
+  card has the task card's width and order: the status, then the step.
 - **Tracking.** A plain chat offers no way to track it, as in the
   prototype; a stopped card offers "Track this chat" again. In the chat
   that handed the work out (Otto's), a stopped pointer offers "Track it":
