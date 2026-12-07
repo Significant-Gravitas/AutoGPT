@@ -42,6 +42,33 @@ jobs:
       contents: read
       actions: read
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: autogpt_platform/frontend/package.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: "24.22.1"
+          package-manager-cache: false
+      - name: Locate pnpm dependency cache
+        working-directory: autogpt_platform/frontend
+        id: pnpm-store
+        run: |
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
+      - name: Restore the setup-node seeded dependency store
+        id: pnpm-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
+          fail-on-cache-miss: true
+      - name: Require the exact dependency cache hit
+        env:
+          CACHE_HIT: ${{ steps.pnpm-restore.outputs.cache-hit }}
+        run: test "$CACHE_HIT" = true
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: restore
         with:
@@ -67,7 +94,7 @@ jobs:
           test "$count" = 0
 
   fullstack:
-    needs: seed
+    needs: reader
     cache-mode: read
     permissions:
       contents: read
@@ -81,7 +108,7 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
   journeys:
-    needs: seed
+    needs: reader
     cache-mode: read
     permissions:
       contents: read

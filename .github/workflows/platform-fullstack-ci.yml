@@ -170,14 +170,16 @@ jobs:
       - name: Locate pnpm dependency cache
         if: inputs.cache_read_only
         id: pnpm-store
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
 
       - name: Restore pnpm dependency cache
         if: inputs.cache_read_only
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
 
       - name: Set up Frontend - Install dependencies
         run: pnpm install --frozen-lockfile
@@ -531,14 +533,16 @@ jobs:
       - name: Locate pnpm dependency cache
         if: inputs.cache_read_only
         id: pnpm-store
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+          echo "arch=$(node -p 'process.arch')" >> "$GITHUB_OUTPUT"
 
       - name: Restore pnpm dependency cache
         if: inputs.cache_read_only
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
-          key: node-cache-${{ runner.os }}-${{ runner.arch }}-pnpm-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
+          key: node-cache-${{ runner.os }}-${{ steps.pnpm-store.outputs.arch }}-pnpm-${{ hashFiles('autogpt_platform/frontend/pnpm-lock.yaml') }}
 
       - name: Set up tests - Cache Playwright browsers
         if: matrix.suite == 'smoke' && !inputs.cache_read_only
