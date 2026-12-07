@@ -1,6 +1,7 @@
 # Node.js for Prisma and agent-browser comes from the official image, which
 # gets Node's security releases before the NodeSource apt repository does.
 FROM node:24.22.1-trixie-slim AS node
+FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 AS uv
 
 # ============================ DEPENDENCY BUILDER ============================ #
 
@@ -54,15 +55,23 @@ ENV PATH=/opt/poetry/bin:$PATH
 # Poetry gets its own venv, laid out as its installer would: in the system
 # site-packages pip must replace Debian's packages and cannot uninstall them.
 RUN python3 -m venv $POETRY_HOME/venv \
-    && $POETRY_HOME/venv/bin/pip install --no-cache-dir poetry==2.5.1 \
+    && $POETRY_HOME/venv/bin/pip install --no-cache-dir poetry==2.5.1 poetry-plugin-export==1.10.1 \
     && mkdir -p $POETRY_HOME/bin \
     && ln -s ../venv/bin/poetry $POETRY_HOME/bin/poetry
 
+COPY --from=uv /uv /usr/local/bin/uv
+
 # Copy and install dependencies
 COPY autogpt_platform/autogpt_libs /app/autogpt_platform/autogpt_libs
-COPY autogpt_platform/backend/poetry.lock autogpt_platform/backend/pyproject.toml /app/autogpt_platform/backend/
+COPY autogpt_platform/backend/poetry.lock autogpt_platform/backend/pyproject.toml autogpt_platform/backend/README.md /app/autogpt_platform/backend/
 WORKDIR /app/autogpt_platform/backend
-RUN poetry install --no-ansi --no-root --compile
+RUN poetry env use python3 \
+    && poetry check --lock \
+    && poetry export --with dev --format requirements.txt --output /tmp/backend-requirements.txt \
+    && uv pip install --python .venv/bin/python --no-deps --compile-bytecode --requirements /tmp/backend-requirements.txt \
+    && uv pip check --python .venv/bin/python \
+    && rm /tmp/backend-requirements.txt \
+    && rm -rf /root/.cache/uv
 
 # Generate Prisma client
 COPY autogpt_platform/backend/schema.prisma ./

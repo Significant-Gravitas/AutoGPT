@@ -201,7 +201,22 @@ jobs:
         shell: bash
         env:
           BUILD_CACHE_ARCH: ${{ matrix.suffix }}
-        run: python3 .github/scripts/single_container_cache.py
+        run: |
+          python3 - <<'PY'
+          import os
+          import sys
+          sys.path.insert(0, '.github/scripts')
+          from single_container_cache import cache_settings, registry_cache_exists
+          settings = cache_settings(
+              'pull_request', '', os.environ['BUILD_CACHE_IMAGE'],
+              os.environ['BUILD_CACHE_ARCH'],
+              head_ref='codex/ci-throughput-20261030',
+              cache_exists=registry_cache_exists,
+          )
+          assert not any('.cache-to=' in value for value in settings)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write('set<<CACHE_EOF\n' + '\n'.join(settings) + '\nCACHE_EOF\n')
+          PY
 
       # A new APT_REFRESH re-runs the images' package installs instead of
       # reusing cached ones. The key changes daily and whenever Debian
