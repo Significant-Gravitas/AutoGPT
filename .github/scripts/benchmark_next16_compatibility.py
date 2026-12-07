@@ -157,7 +157,7 @@ def main():
                         "lib",
                         "src",
                         "--ext",
-                        ".js,.jsx,.ts,.tsx",
+                        ".js,.mjs,.cjs,.jsx,.ts,.mts,.cts,.tsx",
                         "--no-error-on-unmatched-pattern",
                         "--no-cache",
                         "--format",
