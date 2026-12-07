@@ -3125,9 +3125,13 @@ class ShimDaemon:
             await self._audit_control_failure("DIRECTORY_CREATE", msg.id, exc.code, asked)
             return make_error(msg.id, exc.code, exc.message)
         except FolderCheckTimeout as exc:
-            # The folder may still be made, by a look that was given up on.
+            # The folder may still be made, by the look that was given up
+            # on, which the audit line says: no later line will.
             await self._audit_control_failure(
-                "DIRECTORY_CREATE", msg.id, ErrorCode.DIRECTORY_UNAVAILABLE.value, asked
+                "DIRECTORY_CREATE",
+                msg.id,
+                ErrorCode.DIRECTORY_UNAVAILABLE.value,
+                {**asked, "reason": "not_answering", "may_still_be_made": True},
             )
             return _folder_not_answering(msg.id, exc)
         await self._write_control_audit(

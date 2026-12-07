@@ -407,6 +407,9 @@ def test_a_name_that_is_a_link_out_of_the_folder_makes_nothing_where_it_points(
     to_nothing = _refused(browser, browse_id, home_ref, "nowhere")
 
     assert {to_a_folder.code, to_nothing.code} == {"DIRECTORY_EXISTS"}
+    # A link is called neither a folder nor a file, whatever it points at.
+    assert to_a_folder.message == "Something named “shortcut” is already here."
+    assert to_nothing.message == "Something named “nowhere” is already here."
     assert _everything_under(tmp_path) == before
     assert not any(outside.iterdir())
     # The folder a dangling link names was not made for it.
@@ -479,6 +482,190 @@ def test_a_link_put_there_after_the_last_look_is_not_followed_either(
 
     assert (refusal.code, refusal.message) == ("DIRECTORY_UNAVAILABLE", COULD_NOT_MAKE_FOLDER)
     assert not any(outside.iterdir())
+
+
+def _a_site_folder_with_a_twin_outside(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[DirectoryBrowser, str, str, Path, Path]:
+    """A chooser open in home/Projects/Site, and another Site folder in a
+    place outside the home folder: where a link put in Projects' place
+    would lead."""
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    (home / "Projects" / "Site").mkdir(parents=True)
+    (outside / "Site").mkdir(parents=True)
+    browser, browse_id, home_ref = _a_chooser(home, monkeypatch)
+    [projects] = browser.list_directories(browse_id, home_ref).entries
+    [site] = browser.list_directories(browse_id, projects.directory_ref).entries
+    return browser, browse_id, site.directory_ref, home, outside
+
+
+def test_a_link_put_in_place_of_a_folder_above_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not the open folder but one above it: Projects was moved away and a
+    link to another place, which has a Site folder of its own, left under
+    its name. The open folder's path still names a folder, somewhere else."""
+    browser, browse_id, site_ref, home, outside = _a_site_folder_with_a_twin_outside(
+        tmp_path, monkeypatch
+    )
+    (home / "Projects").rename(tmp_path / "moved")
+    _link_or_skip(home / "Projects", outside)
+
+    refusal = _refused(browser, browse_id, site_ref, "Reports")
+
+    assert (refusal.code, refusal.message) == ("DIRECTORY_UNAVAILABLE", FOLDER_CANNOT_BE_OPENED)
+    assert not any((outside / "Site").iterdir())
+    assert not any((tmp_path / "moved" / "Site").iterdir())
+
+
+@pytest.mark.skipif(
+    os.mkdir not in os.supports_dir_fd, reason="this system makes a folder by its path alone"
+)
+@pytest.mark.parametrize("pass_through", ["as the system has it", "by reading each folder"])
+def test_a_link_put_above_after_the_last_look_is_not_followed_either(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pass_through: str
+) -> None:
+    """The narrowest window, one folder up: every look passes, and Projects
+    is swapped for a link before the folder is made. Each part of the path
+    is opened in turn and none through a link, so nothing lands in the
+    other Site folder. Both ways a part is opened are held to it: the
+    system's way of passing through a folder, and plain reading where it
+    has none."""
+    if pass_through == "by reading each folder":
+        monkeypatch.setattr(directory_browser, "_TO_PASS_THROUGH", os.O_RDONLY)
+    browser, browse_id, site_ref, home, outside = _a_site_folder_with_a_twin_outside(
+        tmp_path, monkeypatch
+    )
+    can_write = fsops.can_write_folder
+
+    def can_write_then_swapped(path: Any) -> bool:
+        answer = can_write(path)
+        (home / "Projects").rename(tmp_path / "moved")
+        (home / "Projects").symlink_to(outside, target_is_directory=True)
+        return answer
+
+    monkeypatch.setattr(fsops, "can_write_folder", can_write_then_swapped)
+
+    refusal = _refused(browser, browse_id, site_ref, "Reports")
+
+    assert (refusal.code, refusal.message) == ("DIRECTORY_UNAVAILABLE", COULD_NOT_MAKE_FOLDER)
+    assert not any((outside / "Site").iterdir())
+    assert not any((tmp_path / "moved" / "Site").iterdir())
+
+
+@pytest.mark.skipif(
+    os.mkdir not in os.supports_dir_fd, reason="this system makes a folder by its path alone"
+)
+@pytest.mark.parametrize("pass_through", ["as the system has it", "by reading each folder"])
+def test_a_folder_is_made_through_real_folders_either_way(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pass_through: str
+) -> None:
+    if pass_through == "by reading each folder":
+        monkeypatch.setattr(directory_browser, "_TO_PASS_THROUGH", os.O_RDONLY)
+    browser, browse_id, site_ref, home, _outside = _a_site_folder_with_a_twin_outside(
+        tmp_path, monkeypatch
+    )
+
+    made = browser.create_directory(browse_id, site_ref, "Reports")
+
+    assert made.path == str((home / "Projects" / "Site" / "Reports").resolve())
+    assert (home / "Projects" / "Site" / "Reports").is_dir()
+
+
+@pytest.mark.skipif(
+    os.mkdir not in os.supports_dir_fd, reason="this system makes a folder by its path alone"
+)
+def test_no_opened_folder_is_left_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each part of the path is opened on the way: all of them are closed
+    again, whether the folder is made or a link is met half way."""
+    browser, browse_id, site_ref, home, outside = _a_site_folder_with_a_twin_outside(
+        tmp_path, monkeypatch
+    )
+    opened: list[int] = []
+    closed: list[int] = []
+    real_open, real_close = os.open, os.close
+
+    def counting_open(*args: Any, **kwargs: Any) -> int:
+        opened.append(real_open(*args, **kwargs))
+        return opened[-1]
+
+    def counting_close(descriptor: int) -> None:
+        closed.append(descriptor)
+        real_close(descriptor)
+
+    monkeypatch.setattr(os, "open", counting_open)
+    monkeypatch.setattr(os, "close", counting_close)
+
+    browser.create_directory(browse_id, site_ref, "Reports")
+    (home / "Projects" / "Site").rename(tmp_path / "moved")
+    (home / "Projects" / "Site").symlink_to(outside / "Site", target_is_directory=True)
+    monkeypatch.setattr(directory_browser, "_same_place", lambda _found, _listed: True)
+    monkeypatch.setattr(
+        DirectoryBrowser, "_canonical_accessible_directory", lambda _self, path, **_more: path
+    )
+    _refused(browser, browse_id, site_ref, "More")
+
+    assert opened and sorted(opened) == sorted(closed)
+    assert not any((outside / "Site").iterdir())
+
+
+# ── A folder that was made is answered as made ───────────────────────────────
+
+
+def _the_look_fails_for(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    """Have the look at a folder of this name fail, as for a new folder on a
+    share that stops answering the moment after the folder was made."""
+    look = DirectoryBrowser._canonical_accessible_directory
+
+    def look_or_fail(self: DirectoryBrowser, path: Path, **more: Any) -> Path:
+        if Path(path).name == name:
+            raise DirectoryBrowseError(
+                "DIRECTORY_UNAVAILABLE", "The selected directory is not accessible"
+            )
+        return look(self, path, **more)
+
+    monkeypatch.setattr(DirectoryBrowser, "_canonical_accessible_directory", look_or_fail)
+
+
+def test_a_folder_that_was_made_is_answered_as_made_though_the_look_at_it_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser, browse_id, home_ref = _a_chooser(tmp_path, monkeypatch)
+    look = DirectoryBrowser._canonical_accessible_directory
+    _the_look_fails_for(monkeypatch, "Reports")
+
+    made = browser.create_directory(browse_id, home_ref, "Reports")
+
+    assert (made.name, made.path, made.hidden) == (
+        "Reports",
+        str(tmp_path.resolve() / "Reports"),
+        False,
+    )
+    assert (tmp_path / "Reports").is_dir()
+    # A second try is told the truth too: the folder is there.
+    again = _refused(browser, browse_id, home_ref, "Reports")
+    assert again.message == "A folder named “Reports” is already here."
+    # Its reference is the one a listing gives the folder once it answers.
+    monkeypatch.setattr(DirectoryBrowser, "_canonical_accessible_directory", look)
+    listed = browser.list_directories(browse_id, home_ref)
+    assert [(entry.name, entry.directory_ref) for entry in listed.entries] == [
+        ("Reports", made.directory_ref)
+    ]
+
+
+def test_a_folder_made_though_the_look_failed_counts_as_made(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser, browse_id, home_ref = _a_chooser(tmp_path, monkeypatch)
+    for number in range(MAX_FOLDERS_MADE_PER_BROWSE):
+        _the_look_fails_for(monkeypatch, f"folder {number}")
+        browser.create_directory(browse_id, home_ref, f"folder {number}")
+
+    refusal = _refused(browser, browse_id, home_ref, "one more")
+
+    assert refusal.code == "DIRECTORY_CREATE_LIMIT"
+    assert len(list(tmp_path.iterdir())) == MAX_FOLDERS_MADE_PER_BROWSE
 
 
 # ── A folder the account cannot write to ─────────────────────────────────────
@@ -712,6 +899,25 @@ async def test_the_computer_makes_the_folder_and_writes_it_down(tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_a_made_folder_is_answered_and_written_down_as_made_though_the_look_at_it_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    daemon = _control_daemon(tmp_path)
+    browse_id, home_ref = await _open_chooser(daemon)
+    _the_look_fails_for(monkeypatch, "Reports")
+
+    answer = await daemon._handle(_make(browse_id, home_ref, "Reports"))
+
+    home = (tmp_path / "home").resolve()
+    assert isinstance(answer, DirectoryCreateResponseMessage)
+    assert answer.payload.created.path == str(home / "Reports")
+    assert (home / "Reports").is_dir()
+    [record] = _audited(daemon)
+    assert record["details"]["path"] == str(home / "Reports")
+    assert record["result"]["ok"] is True and record["result"]["error_code"] is None
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("name", "code", "sentence"),
     [
@@ -861,6 +1067,10 @@ async def test_a_folder_that_does_not_answer_is_said_so_and_written_down(
     [record] = _audited(daemon)
     assert record["result"]["error_code"] == "DIRECTORY_UNAVAILABLE"
     assert record["details"]["name"] == "Reports"
+    # The folder may still be made by the look that was given up on, and no
+    # later line would say so.
+    assert record["details"]["reason"] == "not_answering"
+    assert record["details"]["may_still_be_made"] is True
 
 
 # ── On the wire ──────────────────────────────────────────────────────────────

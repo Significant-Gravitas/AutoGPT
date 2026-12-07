@@ -412,9 +412,13 @@ What it can make, and what it can't:
   no path in the request, and a payload with any other field is not this
   message. The computer's top level (the roots) has no reference, so nothing
   can be made there. The folder is looked at again first: it must still be
-  there, not be a link put in its place since it was listed, and be one the
-  account can write to (`DIRECTORY_UNAVAILABLE` otherwise). Where the system
-  can, the folder is made in the parent as it is opened, refusing a link.
+  there, still be at the path it was listed at with no link put in place of
+  it or of a folder above it, and be one the account can write to
+  (`DIRECTORY_UNAVAILABLE` otherwise). On macOS and Linux the folder is then
+  made in the parent as it is opened with a link refused in every part of
+  its path; Windows makes it by its path
+  ([SECURITY.md](SECURITY.md#layer-2-allowed-root-path-jail) says what that
+  leaves).
 - **What.** Exactly one folder, one level down. No folder on the way is made
   for it, and nothing else about it is set: it gets the mode and the owner
   any folder the account makes there gets.
@@ -434,20 +438,31 @@ What it can make, and what it can't:
   link of that name points at is left alone, and a folder a dangling link
   names is not made.
 - **How many.** Twenty in one browse; the next is answered with
-  `DIRECTORY_CREATE_LIMIT` until the chooser is opened again.
+  `DIRECTORY_CREATE_LIMIT` until the chooser is opened again. The count is
+  the browse's: a new browse starts at nothing.
 
 `created` is the new folder's entry, under `directory_ref` as its parent: the
 same browse can list it and attach it, and a listing of the parent gives it
-that same reference. The request shares the listing's
-[time limit](#a-folder-that-doesnt-answer); a folder on a share that stopped
-answering is answered `DIRECTORY_UNAVAILABLE` with `not_answering`, and may
-still be made once the share is back, by the look that was given up on.
+that same reference. A folder that was made is always answered so: where the
+look at it afterwards fails (a share that stops answering in that moment),
+`created` names it by the path it was made at.
+
+The request shares the listing's [time limit](#a-folder-that-doesnt-answer).
+A folder on a share that stopped answering is answered
+`DIRECTORY_UNAVAILABLE` with `details.reason: "not_answering"`, and may still
+be made once the share is back, by the look that was given up on. As for a
+listing given up on, every browse under way is over by then, so the caller
+starts a new browse, whose listing shows the folder if it was made; trying
+the request again with the old references only gets
+`DIRECTORY_REFERENCE_INVALID`.
 
 Every try is written to the audit log as `DIRECTORY_CREATE`, made or refused,
 one without the grant included: the browse, the folder it was asked for in
 (`parent`, or null where the reference wasn't one of the browse's), the name
 as it was asked for (its first 255 characters), and for a folder that was
-made its `path`. A refused try carries the error's code.
+made its `path`. A refused try carries the error's code, and one given up
+on for a folder that didn't answer says so (`reason: "not_answering"`,
+`may_still_be_made: true`), since no later line records whether it was.
 
 #### `ATTACH_SESSION` / `SESSION_ATTACHED`
 
@@ -1489,7 +1504,8 @@ Error codes:
   folder to be made, the account can't write there or the system refused
 - `DIRECTORY_NAME_INVALID` — the name a folder was to be made with is one the
   shim doesn't take; `message` is the sentence the folder chooser shows
-- `DIRECTORY_EXISTS` — something of that name is already in the folder
+- `DIRECTORY_EXISTS` — something of that name is already in the folder; the
+  message says a folder, a file, or for a link "something"
 - `DIRECTORY_CREATE_LIMIT` — the browse has made as many folders as one may
 - `ROOT_GRANT_INVALID` — restore/activation grant is malformed, has an invalid
   HMAC or machine/session binding, or its directory fingerprint changed
