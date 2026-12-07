@@ -44,11 +44,22 @@ def summarize_sarif(path: Path) -> dict:
     rules, results = [], []
     probe_found = False
     for run in sarif["runs"]:
-        rules.extend(rule["id"] for rule in run["tool"]["driver"]["rules"])
+        tool = run["tool"]
+        components = [tool["driver"], *tool.get("extensions", [])]
+        run_rules = {
+            rule["id"]
+            for component in components
+            for rule in component.get("rules", [])
+        }
+        if not run_rules:
+            raise RuntimeError("CodeQL report contains no query rules")
+        rules.extend(run_rules)
         for invocation in run.get("invocations", []):
             if invocation.get("executionSuccessful") is False:
                 raise RuntimeError("CodeQL analysis did not complete")
         for result in run.get("results", []):
+            if result["ruleId"] not in run_rules:
+                raise RuntimeError("CodeQL finding is missing its query rule")
             locations = []
             for location in result.get("locations", []):
                 physical = location.get("physicalLocation", {})

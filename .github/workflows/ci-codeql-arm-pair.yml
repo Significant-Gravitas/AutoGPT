@@ -34,6 +34,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Verify SARIF inventory handling
+        run: python3 -m unittest discover -s .github/scripts -p test_codeql_sarif_summary.py
+
       - name: Add direct and cross-file command-injection controls
         run: >-
           python3 .github/scripts/benchmark_codeql_action_cache.py prepare
