@@ -233,7 +233,6 @@ jobs:
       E2E_SEED_IMAGE: ghcr.io/significant-gravitas/autogpt-platform-e2e-seed
       # Every leg builds the same images; only the first smoke shard writes them.
       WRITE_BUILD_CACHE: ${{ matrix.suite == 'smoke' && matrix.shard_index == 1 && ((github.event_name == 'push' && github.ref == 'refs/heads/dev') || github.event_name == 'merge_group' || (github.event_name == 'workflow_dispatch' && inputs.publish_build_cache)) }}
-      BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.32.0@sha256:1f8167fcb0eca5b7126353d35299386945cbb8949cc516c592a49f80cfce4fa2
       # Names the leg's artifacts and coverage upload: smoke, journeys-1 to journeys-3.
       E2E_LEG: ${{ matrix.suite }}${{ matrix.shard_index && format('-{0}', matrix.shard_index) || '' }}
 
@@ -294,17 +293,6 @@ jobs:
       - name: Verify application source and test fixtures are present
         working-directory: .
         run: python3 .github/scripts/validate_ci_checkout.py
-
-      - name: Set up Platform - Pull BuildKit image
-        id: buildkit-image
-        working-directory: /tmp
-        timeout-minutes: 5
-        background: true
-        run: |
-          if docker image inspect "$BUILDKIT_IMAGE" >/dev/null 2>&1; then
-            exit 0
-          fi
-          bash "$GITHUB_WORKSPACE/.github/scripts/docker-pull-with-retry.sh" "$BUILDKIT_IMAGE"
 
       - name: Set up Platform - Create .env files with generated secrets
         working-directory: autogpt_platform
@@ -401,18 +389,36 @@ jobs:
             --cache-image "$BUILD_CACHE_IMAGE" \
             "${write_cache[@]}"
 
-      - name: Set up Platform - Wait for BuildKit image
-        wait: [buildkit-image]
+      - name: Set up Platform - Enable containerd image store
+        working-directory: /tmp
+        run: |
+          set -euo pipefail
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+          config = Path('/etc/docker/daemon.json')
+          settings = json.loads(config.read_text()) if config.exists() else {}
+          settings.setdefault('features', {})['containerd-snapshotter'] = True
+          config.parent.mkdir(parents=True, exist_ok=True)
+          config.write_text(json.dumps(settings) + '\n')
+          PY
+          sudo systemctl restart docker
+          docker info --format '{{json .}}' > "$RUNNER_TEMP/docker-info.json"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          info = json.loads((Path(os.environ['RUNNER_TEMP']) / 'docker-info.json').read_text())
+          assert ['driver-type', 'io.containerd.snapshotter.v1'] in info['DriverStatus'], info['DriverStatus']
+          print('Containerd image store:', info['DriverStatus'])
+          PY
+          docker version
 
       - name: Set up Platform - Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # The runner is thrown away; removing the builder only costs ~30 s.
           cleanup: false
-          driver: docker-container
-          driver-opts: |
-            image=${{ env.BUILDKIT_IMAGE }}
-            network=host
+          driver: docker
 
       # The runner has 15.6 GiB and a cold `next build` peaks near 8 GiB; a runner
       # that runs out leaves no other memory readings (SECRT-3254).
@@ -450,7 +456,7 @@ jobs:
           # E2E tests the OS packages that ship.
           apt_refresh="$(python3 "$GITHUB_WORKSPACE/.github/scripts/apt_refresh.py")"
           docker buildx bake --allow=fs.read=.. -f docker-compose.resolved.yml \
-            --set '*.output=type=docker,compression=uncompressed' \
+            --set '*.output=type=image,compression=uncompressed,push=false' \
             --set "*.args.APT_REFRESH=$apt_refresh" $targets
 
       - name: Set up Platform - Build frontend Docker image
@@ -460,7 +466,7 @@ jobs:
         run: |
           # Lint and type checks run in their own jobs, so the e2e build skips them
           docker buildx bake --allow=fs.read=.. -f docker-compose.resolved.yml \
-            --set frontend.output=type=docker,compression=uncompressed \
+            --set frontend.output=type=image,compression=uncompressed,push=false \
             --set frontend.args.NEXT_SKIP_BUILD_CHECKS=true frontend
         env:
           NEXT_PUBLIC_PW_TEST: true
