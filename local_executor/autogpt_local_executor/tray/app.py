@@ -1436,7 +1436,7 @@ def _set_large_logs_aside(logs: Path) -> None:
 
 def _hold_what_is_logged() -> logging.handlers.MemoryHandler:
     """Keep what is logged from here on, until the program's log is there
-    to write it into (_hand_over).
+    to write it into (_write_what_was_held).
 
     The program has its log only once it holds its lock: a second start
     of it, and `--quit`, write nothing there. But taking the lock makes
@@ -1451,7 +1451,7 @@ def _hold_what_is_logged() -> logging.handlers.MemoryHandler:
     return held
 
 
-def _hand_over(held: logging.handlers.MemoryHandler, log: logging.Handler | None) -> None:
+def _write_what_was_held(held: logging.handlers.MemoryHandler, log: logging.Handler | None) -> None:
     """Write what was held into `log`, in the order it was logged, and
     hold no more. With no log (a start that ends before it has one), it
     goes where it went before anything held it: the error stream, where
@@ -1490,11 +1490,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         # One tray program for an account: held until this process ends.
         lock, free = local_state.take_lock(own / "lock")
     except BaseException:
-        _hand_over(held, None)
+        _write_what_was_held(held, None)
         raise
     if args.quit or not free:
         # Neither writes to the log: it is the one tray program's that runs.
-        _hand_over(held, None)
+        _write_what_was_held(held, None)
         return _quit_the_one_that_runs(own, free) if args.quit else 0
     packaged.restore_environment_for_children()
     logs = install.default_stdout_log().parent
@@ -1506,7 +1506,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # what holds the early lines is one: taken off first.
     logging.getLogger().removeHandler(held)
     logging.basicConfig(level=logging.INFO, handlers=[log])
-    _hand_over(held, log)
+    _write_what_was_held(held, log)
     if log not in logging.getLogger().handlers:
         # A program that had a log of its own already (a test's) keeps it,
         # and this one is not left open.
