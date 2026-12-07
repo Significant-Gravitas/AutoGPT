@@ -684,7 +684,29 @@ def _make_private(folder: Path) -> None:
             break
         at = at.parent
     for one in reversed(missing):
-        one.mkdir(mode=0o700, exist_ok=True)
+        _make_for_the_account(one)
+
+
+def _make_for_the_account(folder: Path) -> None:
+    """Make one folder for the account alone.
+
+    On Windows that is not `mkdir`'s mode, which gives a folder to its
+    owner alone: of what a program makes that was started as an
+    administrator, Windows calls the administrators' group the owner, and
+    the same account, started as any program is, could then not open its
+    own folder (windows_private). Where the folder can't be made that way
+    it is made by its mode, as it was: never for more than its owner."""
+    if sys.platform == "win32":
+        from . import windows_private
+
+        try:
+            windows_private.make(folder)
+            return
+        except FileExistsError:
+            raise
+        except OSError as exc:
+            logger.warning("Made %s for its owner alone (%s)", folder, exc)
+    folder.mkdir(mode=0o700, exist_ok=True)
 
 
 class AlreadyRunning(Exception):
