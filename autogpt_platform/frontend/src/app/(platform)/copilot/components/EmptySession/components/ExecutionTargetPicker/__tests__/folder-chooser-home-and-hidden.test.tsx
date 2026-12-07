@@ -3,7 +3,7 @@ import type { DirectoryListRequest } from "@/app/api/__generated__/models/direct
 import type { ExecutorMachine } from "@/app/api/__generated__/models/executorMachine";
 import { server } from "@/mocks/mock-server";
 import { Key, storage } from "@/services/storage/local-storage";
-import { render, screen, waitFor } from "@/tests/integrations/test-utils";
+import { act, render, screen, waitFor } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -63,6 +63,9 @@ interface Computer {
   failing?: Record<string, number>;
   // Folders listed a page at a time, by path: how many on each page.
   pageSize?: Record<string, number>;
+  // Folders, by path, whose next listings are each answered only once the
+  // next of these is done. Listings after those are answered at once.
+  held?: Record<string, Array<Promise<void>>>;
 }
 
 function refOf(folder: Folder) {
@@ -136,6 +139,7 @@ function connect(computer: Computer) {
           return HttpResponse.json({ detail: "gone" }, { status: 409 });
         }
         asked.push(body.cursor ? `${folder.path} (more)` : folder.path);
+        await computer.held?.[folder.path]?.shift();
         const status = computer.failing?.[folder.path];
         if (status) return HttpResponse.json({ detail: "no" }, { status });
         const parent = parentOf(roots, body.directory_ref);
@@ -422,6 +426,117 @@ describe("where the folder chooser opens", () => {
   });
 });
 
+// A request made after a held answer was let go, and answered, is how these
+// tests know the held answer has arrived too.
+async function theLateAnswerHasArrived() {
+  await fetch(EXECUTORS_URL);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+describe("a home folder that answers late", () => {
+  it("does not take the chooser back from where the person has gone since", async () => {
+    const user = userEvent.setup();
+    let answerTheFirst = () => {};
+    const theFirstAnswers = new Promise<void>((resolve) => {
+      answerTheFirst = resolve;
+    });
+    const asked = connect({
+      machine: MAC,
+      says: "everything",
+      roots: [MAC_HOME, MAC_DISK],
+      held: { "/Users/ada": [theFirstAnswers] },
+    });
+
+    render(<ExecutionTargetPicker />);
+    await openTheChooser(user, MAC);
+    await waitFor(() => expect(asked).toEqual(["Computer", "/Users/ada"]));
+
+    // The person closes the chooser and opens it again, which asks afresh.
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(screen.getByRole("button", { name: "Choose folder" }));
+    await screen.findByText("/Users/ada");
+    await user.click(screen.getByRole("button", { name: "Projects" }));
+    await screen.findByText("/Users/ada/Projects");
+
+    answerTheFirst();
+    await theLateAnswerHasArrived();
+
+    expect(screen.getByText("/Users/ada/Projects")).toBeDefined();
+    expect(path()).toEqual(["Computer", "ada", "Projects"]);
+    expect(asked).toEqual([
+      "Computer",
+      "/Users/ada",
+      "Computer",
+      "/Users/ada",
+      "/Users/ada/Projects",
+    ]);
+  });
+
+  it("does not show one computer's home folder on another", async () => {
+    const user = userEvent.setup();
+    let answerTheMac = () => {};
+    const macAnswers = new Promise<void>((resolve) => {
+      answerTheMac = resolve;
+    });
+    const askedOfTheMac = connect({
+      machine: MAC,
+      says: "everything",
+      roots: [MAC_HOME, MAC_DISK],
+      held: { "/Users/ada": [macAnswers] },
+    });
+    connect({
+      machine: WINDOWS,
+      says: "everything",
+      roots: [WINDOWS_HOME, WINDOWS_DISK],
+    });
+    server.use(
+      http.get(EXECUTORS_URL, () =>
+        HttpResponse.json({ executors: [MAC, WINDOWS] }),
+      ),
+    );
+
+    render(<ExecutionTargetPicker />);
+    await user.click(screen.getByRole("button", { name: "Run on: Cloud" }));
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Laptop, macOS" }),
+    );
+    await screen.findByRole("dialog", { name: "Choose a Folder on Laptop" });
+    // The Mac's home folder has been asked for, and does not answer.
+    await waitFor(() =>
+      expect(askedOfTheMac).toEqual(["Computer", "/Users/ada"]),
+    );
+
+    // The person gives up on it and chooses the other computer.
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(screen.getByRole("button", { name: /^Run on: Laptop/ }));
+    await user.click(
+      await screen.findByRole("menuitemradio", {
+        name: "Workstation, Windows",
+      }),
+    );
+    await screen.findByRole("dialog", {
+      name: "Choose a Folder on Workstation",
+    });
+    await screen.findByText("C:\\Users\\ada");
+    expect(folderNames()).toEqual([".vscode", "Documents"]);
+
+    answerTheMac();
+    await theLateAnswerHasArrived();
+
+    expect(screen.getByText("C:\\Users\\ada")).toBeDefined();
+    expect(screen.queryByText("/Users/ada")).toBeNull();
+    expect(path()).toEqual(["Computer", "ada"]);
+    expect(folderNames()).toEqual([".vscode", "Documents"]);
+    expect(
+      screen.getByRole("dialog", { name: "Choose a Folder on Workstation" }),
+    ).toBeDefined();
+  });
+});
+
 describe("hidden folders in the folder chooser", () => {
   it("leaves out what the computer says is hidden, until asked", async () => {
     const user = userEvent.setup();
@@ -559,6 +674,37 @@ describe("hidden folders in the folder chooser", () => {
       expect(bottomBar()).toEqual(["Cancel", "Use This Folder"]);
     },
   );
+
+  it("is off at Computer, where nothing is hidden, and keeps its place in the bar", async () => {
+    const user = userEvent.setup();
+    connect({
+      machine: MAC,
+      says: "everything",
+      roots: [MAC_HOME, MAC_DISK],
+    });
+
+    render(<ExecutionTargetPicker />);
+    await openTheChooser(user, MAC);
+    await screen.findByText("/Users/ada");
+    const inAFolder = bottomBar();
+    expect(showHidden()).toHaveProperty("disabled", false);
+    await user.click(showHidden());
+    await user.click(
+      screen.getByRole("button", { name: "Go to parent folder" }),
+    );
+
+    await waitFor(() => expect(path()).toEqual(["Computer"]));
+    expect(showHidden()).toHaveProperty("disabled", true);
+    expect(bottomBar()).toEqual(inAFolder);
+    // It can't be changed there, and is as it was left in a folder again.
+    await user.click(showHidden());
+    expect(showHidden().getAttribute("aria-checked")).toBe("true");
+    await user.click(screen.getByRole("button", { name: "ada" }));
+
+    await screen.findByText("/Users/ada");
+    expect(showHidden()).toHaveProperty("disabled", false);
+    expect(folderNames()).toContain(".ssh");
+  });
 
   it("is off again the next time the chooser opens", async () => {
     const user = userEvent.setup();

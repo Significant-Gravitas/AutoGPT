@@ -55,6 +55,9 @@ export function LocalFolderPicker({
   const browser = useLocalFolderPicker({ isOpen, machine, onStale });
   const showHiddenID = useId();
   const showsFolders = !isLoadingMachines && !isMachinesError && !!machine;
+  // Nothing is hidden at Computer, so the switch is off there, as it is
+  // wherever no folder is open. It stays in the bar, which keeps its shape.
+  const canSwitchHidden = !!browser.directory?.current;
   const canSelectDirectory =
     !!machine &&
     !!browser.directory?.current &&
@@ -251,13 +254,14 @@ export function LocalFolderPicker({
               <Switch
                 id={showHiddenID}
                 checked={browser.showHidden}
+                disabled={!canSwitchHidden}
                 onCheckedChange={browser.setShowHidden}
               />
               <Text
                 as="label"
                 htmlFor={showHiddenID}
                 variant="small"
-                tone="secondary"
+                tone={canSwitchHidden ? "secondary" : "disabled"}
               >
                 Show hidden folders
               </Text>

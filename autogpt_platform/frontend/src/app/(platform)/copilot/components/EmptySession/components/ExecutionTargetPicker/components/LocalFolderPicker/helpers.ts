@@ -9,10 +9,16 @@ import type { DirectoryListResponse } from "@/app/api/__generated__/models/direc
 // hide by a name that begins with a dot, something the chooser can see for
 // itself; "unknown" on Windows, which hides by an attribute only the computer
 // can read, so nothing is left out there and there is nothing to switch.
+//
+// The app says what is hidden (`hidden`) and which entry is the home folder
+// (`home_ref`) from its first release after autogpt-platform-beta-v0.12.2.
+// "dot-names", "unknown" and the first-entry rule in homeFolderOf are for
+// apps from that release or before, and can go once none connects.
 export type HiddenFolderRule = "marked" | "dot-names" | "unknown";
 
-// What the computer lists beside the home folder at its top level: a Windows
-// drive, a macOS volume, a WSL drive mount, a Linux removable disk.
+// Every kind of entry the app lists at a computer's top level besides the
+// home folder: a Windows drive, a macOS volume, a WSL drive mount, a Linux
+// removable disk (under /media/<user> or /run/media/<user>, nowhere else).
 const DISK_PATH =
   /^(?:[A-Za-z]:\\?|\/Volumes\/[^/]+|\/mnt\/[A-Za-z]|\/(?:run\/)?media\/[^/]+\/[^/]+)$/;
 
@@ -29,9 +35,7 @@ export function hiddenFolderRule(
   return "dot-names";
 }
 
-// The folders of a listing as the computer's own file manager would show
-// them. The computer's top level is shown whole: a home folder or a disk is
-// where a person starts, whatever its name.
+// The computer's top level is never filtered.
 export function shownFolders(
   listing: DirectoryListResponse | null,
   rule: HiddenFolderRule,
@@ -65,9 +69,7 @@ export function homeFolderOf(roots: DirectoryListResponse) {
   return first && !DISK_PATH.test(first.path) ? first : null;
 }
 
-// The home folder's own listing, which is where the chooser starts. Null
-// where there is no home folder to open or it does not open as itself: the
-// chooser then starts at the computer's top level, as it did before.
+// Null where the home folder is not there or does not open as itself.
 export async function openHomeFolder(
   machineID: string,
   connectionID: string,
