@@ -7,6 +7,8 @@ organization and their account erased: the key stays the team's, and the
 organization's owner removes it without joining the team.
 """
 
+import asyncio
+import contextlib
 import uuid
 from datetime import UTC, datetime
 from time import time
@@ -22,6 +24,7 @@ from pydantic import SecretStr
 from backend.api.features.integrations import shared_credentials_routes as routes
 from backend.api.features.orgs import db as orgs_db
 from backend.api.features.orgs import member_removal
+from backend.data import shared_credential_access as access
 from backend.data.account_erasure.database import delete_rows
 from backend.data.account_erasure.marketplace import delete_marketplace
 from backend.data.account_erasure.preflight import load_subject
@@ -319,6 +322,56 @@ async def test_giving_a_connection_keeps_its_id_for_the_workflows_that_name_it(
                 routes.GiveCredentialRequest(team_id=team, confirm_sign_in=True),
             )
         assert (await _owner_of(kept.id))[0] == CredentialOwnerType.USER
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_giving_and_replacing_the_persons_list_never_interleave(
+    server: SpinTestServer, mocker
+):
+    """A person's whole-list replace that drops a connection, run while that
+    connection is being given, never revokes the row the team now owns."""
+    owner, team_admin = await _user(), await _user()
+    org = await orgs_db.create_org("Race keys org", f"race-key-{_hex()}", owner)
+    await orgs_db.add_org_member(org.id, team_admin)
+    team = await _team(org.id, team_admin)
+    await _make_team_admin(team, team_admin)
+    key, other = _api_key(), _api_key()
+    await set_user_credentials(team_admin, [key, other], org.id)
+
+    # Pause the give once it has read the row; the replace then runs. It
+    # has to wait for the give's lock, so the pause times out and the give
+    # finishes first. Without that lock the replace would revoke the row.
+    read, replaced = asyncio.Event(), asyncio.Event()
+    require_manager = access._require_manager
+
+    async def paused(*args, **kwargs):
+        read.set()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(replaced.wait(), timeout=2)
+        return await require_manager(*args, **kwargs)
+
+    async def replace() -> None:
+        await read.wait()
+        await set_user_credentials(team_admin, [other], org.id)
+        replaced.set()
+
+    mocker.patch.object(access, "_require_manager", paused)
+    await asyncio.gather(
+        access.give_credential(
+            key.id,
+            user_id=team_admin,
+            organization_id=org.id,
+            team_id=team,
+            confirm_sign_in=False,
+        ),
+        replace(),
+    )
+
+    row = await prisma.models.IntegrationCredential.prisma().find_unique_or_raise(
+        where={"id": key.id}
+    )
+    assert (row.ownerType, row.status) == (CredentialOwnerType.TEAM, "active")
+    assert [c.id for c in await get_user_credentials(team_admin, org.id)] == [other.id]
 
 
 @pytest.mark.asyncio(loop_scope="session")
