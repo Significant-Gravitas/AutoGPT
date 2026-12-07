@@ -142,6 +142,7 @@ from .protocol import (
     now_ts,
     parse_message,
     same_major,
+    wire_problem,
 )
 from .protocol import (
     VERSION as PROTOCOL_VERSION,
@@ -2164,6 +2165,7 @@ class ShimDaemon:
             hardware_devices=[],
             computer_use_driver=computer_use_driver,
             computer_use_tools=computer_use_tools,
+            computer_use_problem=wire_problem(left_out.problem) if left_out else None,
             recording_channels=recording_channels,  # type: ignore[arg-type]
             recording_routes=recording_routes,  # type: ignore[arg-type]
             protocol_version=PROTOCOL_VERSION,
@@ -2438,6 +2440,7 @@ class ShimDaemon:
             queue_depth=self._queue_depth,
             audit_log_bytes=audit_bytes,
             uptime_seconds=uptime,
+            computer_use_problem=wire_problem(self._computer_use_problem_now()),
         )
         msg = StatusMessage(id=new_id(), ts=now_ts(), payload=payload)
         # STATUS itself carries pending_capacity too — it IS a backpressure
@@ -3906,6 +3909,25 @@ class ShimDaemon:
         told = self._told_of_computer_use
         if told is not None:
             told.computer_use_works(problem)
+
+    def _computer_use_problem_now(self) -> str | None:
+        """Why computer use, which is turned on, is not working, for the
+        platform (STATUS): as the machine's state has it, which every
+        session's check tells, and so the newest; this session's own word
+        where there is no such state, as HELLO's check of the grants reads
+        it (_left_out_for_the_grants). None where it works, and where it
+        is turned off.
+
+        HELLO says it once, as a connection is made. This says it for as
+        long as the connection lasts: what a HELLO found can change under
+        it without a new HELLO (a part that was still starting turns out
+        to be missing), and the platform tells a chat's model what it was
+        last told."""
+        told = self._told_of_computer_use
+        said = (told.computer_use_problem if told is not None else None) or (
+            self._computer_use_problem
+        )
+        return said if self.config.enable_computer_use else None
 
     @property
     def _told_of_computer_use(self) -> DaemonState | None:

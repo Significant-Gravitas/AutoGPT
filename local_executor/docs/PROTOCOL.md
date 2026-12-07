@@ -129,6 +129,7 @@ on the platform side, the session SHOULD be torn down with code 4426).
     "allowed_root": null,        // control WS; canonical root on a data WS
     "computer_use_driver": {"name": "cua-driver", "version": "0.38.0", "runtime": "direct"},
     "computer_use_tools": ["click", "get_window_state", "list_windows", "..."],
+    "computer_use_problem": null,  // why computer use, turned on, is left out; see below
     "local_llm_models": [],      // reserved; always empty today
     "hardware_devices": []       // reserved; always empty today
   }
@@ -178,6 +179,32 @@ connection.
   computers apart, and the platform treats it as text to show and nothing
   else. Set another with `display_name` in the config file or
   `AUTOGPT_SHIM_DISPLAY_NAME`; `start` has no flag for it.
+
+`computer_use_problem` says why a HELLO leaves `computer_use` out on a
+computer where it is turned on. It is one of the words the shim has for
+that on the computer itself (`local_state.NO_COMPUTER_USE`):
+
+| Word | What is in the way |
+|---|---|
+| `accessibility`, `screen_recording`, `accessibility+screen_recording` | macOS has not allowed the program that; a person allows it in System Settings, under Privacy & Security |
+| `missing` | cua-driver is not installed |
+| `not_starting` | cua-driver did not start, or has not yet |
+| `no_desktop` | the session has no desktop the driver can control |
+
+It is `null` where `computer_use` is offered and where a person turned
+computer use off. The platform uses it for one thing: a call to a computer
+use tool that can't run tells the model which of these it is, so that the
+model tells the person what to allow and where, and not "turn it on". It
+grants nothing and refuses nothing. A shim from before this field sends
+none, and a platform from before it reads the fields it knows and no more
+(HELLO's fields are picked out by name there), so the field needs no
+version of its own: nothing the platform sends depends on it. A platform
+that is handed a word it has no sentence for says only that computer use
+is turned on and not working. A word is lower-case letters, `_` and `+`,
+at most 64 characters; the platform takes anything else for no word.
+
+`STATUS` carries the same field ([Backpressure](#backpressure)),
+for a reason that changes while a connection lasts.
 
 `recording` message types are reserved design-preview protocol. The shim never
 advertises the `recording` capability, and startup fails closed if its preview
@@ -1603,10 +1630,19 @@ ticket; this section is the contract.
     "max_concurrent": 4,
     "queue_depth": 0,
     "audit_log_bytes": 12345,
-    "uptime_seconds": 137.4
+    "uptime_seconds": 137.4,
+    "computer_use_problem": null
   }
 }
 ```
+
+`computer_use_problem` is HELLO's field of that name as it stands when the
+frame is sent. A connection lasts for days and its HELLO is said once: a
+driver that was still starting can turn out to be missing, and a chat's
+check can find a macOS permission taken away, with no new HELLO. The
+platform keeps the newest it was told, from HELLO or from a STATUS after
+it. A shim from before the field sends none, and the platform then goes by
+HELLO alone.
 
 Emission cadence:
 

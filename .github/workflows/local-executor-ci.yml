@@ -20,6 +20,10 @@ on:
       # The command at a deployment's root, and what it answers, which
       # tests/test_install_root_command.py and the proof run.
       - "autogpt_platform/frontend/src/app/install.sh/**"
+      # The platform's sentence for each reason computer use is not working,
+      # which tests/test_computer_use_problem_on_the_wire.py holds to the
+      # words this package has for them.
+      - "autogpt_platform/backend/backend/copilot/local_pc_problems.py"
   pull_request:
     paths:
       - ".github/workflows/local-executor-ci.yml"
@@ -30,6 +34,7 @@ on:
       - "autogpt_platform/frontend/public/local-pc/**"
       - "autogpt_platform/frontend/src/app/**/LocalExecutorSetup/**"
       - "autogpt_platform/frontend/src/app/install.sh/**"
+      - "autogpt_platform/backend/backend/copilot/local_pc_problems.py"
   workflow_dispatch:
 
 permissions:
