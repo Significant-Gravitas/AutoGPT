@@ -1187,6 +1187,22 @@ class Workflow(unittest.TestCase):
             self.jobs["pull-request"]["if"], "needs.translate.outputs.changed == 'true'"
         )
 
+    def test_auto_merge_failing_leaves_the_new_sync_pr_open(self) -> None:
+        # By then the PR is open and up to date. Failing the job over auto-merge
+        # would make close-outdated close the PR the same run just opened.
+        auto_merge = next(
+            step
+            for step in self.jobs["pull-request"]["steps"]
+            if step.get("name") == "Turn on auto-merge"
+        )
+        self.assertIs(auto_merge.get("continue-on-error"), True)
+        others = [
+            step.get("name") or step.get("uses")
+            for step in self.jobs["pull-request"]["steps"]
+            if step.get("continue-on-error") and step is not auto_merge
+        ]
+        self.assertEqual(others, [])
+
     def test_actions_are_pinned_and_the_pr_holds_only_translations(self) -> None:
         for job in self.jobs.values():
             for step in job["steps"]:
