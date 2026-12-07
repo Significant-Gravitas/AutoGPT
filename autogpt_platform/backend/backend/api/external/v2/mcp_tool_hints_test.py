@@ -102,6 +102,16 @@ def test_a_tool_that_deletes_or_changes_by_name_is_destructive():
             assert hints.destructiveHint is True, name
 
 
+def test_a_tool_that_can_start_runs_is_destructive():
+    """A run does whatever its workflow's blocks do, so a tool that starts one,
+    or arms a trigger that starts one on every event, can change anything."""
+    for name, tool in _exposed().items():
+        _, required = tool.allow_external_use
+        needed = set(required or []) | _what_arguments_add(tool)
+        if APIKeyPermission.RUN_AGENT in needed:
+            assert MCP_TOOL_HINTS[name].destructiveHint is True, name
+
+
 def test_a_tool_missing_from_the_table_gets_the_most_cautious_hints():
     hints = tool_hints("run_agent_nobody_classified")
 
