@@ -1,15 +1,14 @@
 "use client";
-
-import {
-  EyeIcon,
-  ArrowsClockwiseIcon,
-  MonitorPlayIcon,
-  PlayIcon,
-  ArrowCounterClockwiseIcon,
-} from "@phosphor-icons/react";
 import { cn } from "@/lib/utils";
 import { useRouter } from "next/navigation";
 import type { AgentStatus } from "../../types";
+import {
+  ComputerVideoIcon,
+  EyeIcon,
+  ReloadIcon,
+} from "@hugeicons/core-free-icons";
+import type { IconSvgElement } from "@hugeicons/react";
+import { Icon } from "@/components/atoms/Icon/Icon";
 
 interface Props {
   status: AgentStatus;
@@ -29,8 +28,6 @@ export function ContextualActionButton({
   const config = ACTION_CONFIG[status];
   if (!config) return null;
 
-  const Icon = config.icon;
-
   function handleClick(e: React.MouseEvent) {
     e.preventDefault();
     e.stopPropagation();
@@ -46,11 +43,11 @@ export function ContextualActionButton({
       type="button"
       onClick={handleClick}
       className={cn(
-        "inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-[13px] font-medium text-zinc-600 transition-colors hover:bg-zinc-50 hover:text-zinc-800",
+        "inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-body-sm leading-inherit font-medium text-foreground-secondary transition-colors hover:bg-surface-muted hover:text-foreground-emphasis",
         className,
       )}
     >
-      <Icon size={12} className="shrink-0" />
+      <Icon icon={config.icon} size={12} className="shrink-0" />
       {config.label}
     </button>
   );
@@ -58,11 +55,11 @@ export function ContextualActionButton({
 
 const ACTION_CONFIG: Record<
   AgentStatus,
-  { label: string; icon: typeof EyeIcon }
+  { label: string; icon: IconSvgElement }
 > = {
   error: { label: "View error", icon: EyeIcon },
-  listening: { label: "Reconnect", icon: ArrowsClockwiseIcon },
-  running: { label: "Watch live", icon: MonitorPlayIcon },
-  idle: { label: "Start", icon: PlayIcon },
-  scheduled: { label: "Start", icon: ArrowCounterClockwiseIcon },
+  listening: { label: "Reconnect", icon: ReloadIcon },
+  running: { label: "Watch live", icon: ComputerVideoIcon },
+  idle: { label: "View", icon: EyeIcon },
+  scheduled: { label: "View", icon: EyeIcon },
 };

@@ -1,9 +1,6 @@
 "use client";
 
-import {
-  getGetV2ListPresetsQueryKey,
-  useDeleteV2DeleteAPreset,
-} from "@/app/api/__generated__/endpoints/presets/presets";
+import { useDeleteV2DeleteAPreset } from "@/app/api/__generated__/endpoints/presets/presets";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import type { LibraryAgentPreset } from "@/app/api/__generated__/models/libraryAgentPreset";
 import { Button } from "@/components/atoms/Button/Button";
@@ -16,9 +13,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { DotsThreeVertical } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { refetchPresets } from "../../../../helpers";
 
 interface Props {
   agent: LibraryAgent;
@@ -42,11 +41,7 @@ export function TemplateActionsDropdown({ agent, template, onDeleted }: Props) {
         title: "Template deleted",
       });
 
-      queryClient.invalidateQueries({
-        queryKey: getGetV2ListPresetsQueryKey({
-          graph_id: agent.graph_id,
-        }),
-      });
+      await refetchPresets({ queryClient, graphID: agent.graph_id });
 
       setShowDeleteDialog(false);
       onDeleted?.();
@@ -67,11 +62,11 @@ export function TemplateActionsDropdown({ agent, template, onDeleted }: Props) {
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className="ml-auto shrink-0 rounded p-1 hover:bg-gray-100"
+            className="ml-auto shrink-0 rounded p-1 text-foreground-subtle hover:bg-surface-hover"
             onClick={(e) => e.stopPropagation()}
             aria-label="More actions"
           >
-            <DotsThreeVertical className="h-5 w-5 text-gray-400" />
+            <Icon icon={MoreVerticalIcon} className="h-5 w-5" />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
@@ -80,7 +75,6 @@ export function TemplateActionsDropdown({ agent, template, onDeleted }: Props) {
               e.stopPropagation();
               setShowDeleteDialog(true);
             }}
-            className="flex items-center gap-2"
           >
             Delete template
           </DropdownMenuItem>

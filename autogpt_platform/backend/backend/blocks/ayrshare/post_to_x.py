@@ -1,18 +1,34 @@
 from backend.integrations.ayrshare import PostIds, PostResponse, SocialPlatform
 from backend.sdk import (
+    APIKeyCredentials,
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaOutput,
     BlockType,
     SchemaField,
+    cost,
 )
 
-from ._util import BaseAyrshareInput, create_ayrshare_client, get_profile_key
+from ._cost import AYRSHARE_POST_COSTS
+from ._util import BaseAyrshareInput, create_ayrshare_client
 
 
+@cost(*AYRSHARE_POST_COSTS)
 class PostToXBlock(Block):
-    """Block for posting to X / Twitter with Twitter-specific options."""
+    """Block for posting to X / Twitter with Twitter-specific options.
+
+    Switched off: posting to X through Ayrshare needs our own X API keys,
+    which we don't send, so every post fails. The native X block
+    (``TwitterPostTweetBlock``) covers posting to X. Saved workflows that
+    have this block still load; running them stops with ``disabled_hint``.
+    """
+
+    disabled_hint = (
+        "Posting to X through Ayrshare no longer works. Replace it with the "
+        '"Twitter Post Tweet" step, which posts from the X account you connect.'
+    )
 
     class Input(BaseAyrshareInput):
         """Input schema for X / Twitter posts."""
@@ -103,27 +119,28 @@ class PostToXBlock(Block):
 
     def __init__(self):
         super().__init__(
+            disabled=True,
             id="9e8f844e-b4a5-4b25-80f2-9e1dd7d67625",
             description="Post to X / Twitter using Ayrshare",
+            # The builder's title for it; read off the class name it would be
+            # "Post To XBlock" in messages.
+            display_name="Post To X",
             categories={BlockCategory.SOCIAL},
             block_type=BlockType.AYRSHARE,
             input_schema=PostToXBlock.Input,
             output_schema=PostToXBlock.Output,
+            is_irreversible_action=True,
+            effect=BlockEffect.EXTERNAL,
         )
 
     async def run(
         self,
         input_data: "PostToXBlock.Input",
         *,
-        user_id: str,
+        credentials: APIKeyCredentials,
         **kwargs,
     ) -> BlockOutput:
         """Post to X / Twitter with enhanced X-specific options."""
-        profile_key = await get_profile_key(user_id)
-        if not profile_key:
-            yield "error", "Please link a social account via Ayrshare"
-            return
-
         client = create_ayrshare_client()
         if not client:
             yield "error", "Ayrshare integration is not configured. Please set up the AYRSHARE_API_KEY."
@@ -233,7 +250,7 @@ class PostToXBlock(Block):
             random_media_url=input_data.random_media_url,
             notes=input_data.notes,
             twitter_options=twitter_options if twitter_options else None,
-            profile_key=profile_key.get_secret_value(),
+            profile_key=credentials.api_key.get_secret_value(),
         )
         yield "post_result", response
         if response.postIds:

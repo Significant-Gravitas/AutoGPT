@@ -1,13 +1,16 @@
 import asyncio
 import logging
+import random
 from abc import ABC, abstractmethod
-from typing import Any, AsyncGenerator, Generator, Generic, Optional, TypeVar
+from asyncio import sleep
+from contextlib import aclosing
+from typing import Any, AsyncGenerator, Generic, Optional, TypeVar
 
-from pydantic import BaseModel
-from redis.asyncio.client import PubSub as AsyncPubSub
-from redis.client import PubSub
+from pydantic import BaseModel, ValidationError
 
+from backend.api.utils.validation_errors import describe_validation_error
 from backend.data import redis_client as redis
+from backend.data.sharded_pubsub import EventStreamLostError, ShardedSubscription
 from backend.util import json
 from backend.util.settings import Settings
 
@@ -16,6 +19,24 @@ config = Settings().config
 
 
 M = TypeVar("M", bound=BaseModel)
+
+# Pause before reopening a lost stream, doubling (with jitter, so listeners
+# don't retry in lockstep after a failover) while Redis stays unreachable.
+RESUBSCRIBE_DELAY_S = 1.0
+RESUBSCRIBE_MAX_DELAY_S = 30.0
+# A stream must stay up this long before the delay starts over, so a shard
+# that accepts SSUBSCRIBE and drops at once doesn't cause a resync a second.
+RESUBSCRIBE_HEALTHY_S = 30.0
+
+
+def _assert_no_wildcard(channel_key: str, shown: str | None = None) -> None:
+    """Sharded pub/sub has no pattern-subscribe; fail fast on wildcards. The
+    error names the channel as ``shown``, when its key holds a credential."""
+    if "*" in channel_key:
+        raise ValueError(
+            f"channel_key {shown or channel_key!r} contains a wildcard; sharded "
+            "pub/sub (SSUBSCRIBE) requires exact channel names."
+        )
 
 
 class BaseRedisEventBus(Generic[M], ABC):
@@ -29,6 +50,11 @@ class BaseRedisEventBus(Generic[M], ABC):
     @property
     def Message(self) -> type["_EventPayloadWrapper[M]"]:
         return _EventPayloadWrapper[self.Model]
+
+    def _loggable_key(self, channel_key: str) -> str:
+        """``channel_key`` as the logs show it: a bus whose keys name a
+        credential masks it."""
+        return channel_key
 
     def _serialize_message(self, item: M, channel_key: str) -> tuple[str, str]:
         MAX_MESSAGE_SIZE = config.max_message_size_limit
@@ -44,14 +70,16 @@ class BaseRedisEventBus(Generic[M], ABC):
                 self.Message(payload=item), ensure_ascii=True, separators=(",", ":")
             )
             logger.warning(
-                f"Unicode serialization failed, falling back to ASCII for channel {channel_key}"
+                "Unicode serialization failed, falling back to ASCII for channel "
+                f"{self._loggable_key(channel_key)}"
             )
 
         # Check message size and truncate if necessary
         message_size = len(message.encode("utf-8"))
         if message_size > MAX_MESSAGE_SIZE:
             logger.warning(
-                f"Message size {message_size} bytes exceeds limit {MAX_MESSAGE_SIZE} bytes for channel {channel_key}. "
+                f"Message size {message_size} bytes exceeds limit {MAX_MESSAGE_SIZE} "
+                f"bytes for channel {self._loggable_key(channel_key)}. "
                 "Truncating payload to prevent Redis connection issues."
             )
             error_payload = {
@@ -67,25 +95,39 @@ class BaseRedisEventBus(Generic[M], ABC):
             )
 
         channel_name = f"{self.event_bus_name}/{channel_key}"
-        logger.debug(f"[{channel_name}] Publishing an event to Redis {message}")
+        # An event can hold user data and credentials, so only its size is logged.
+        logger.debug(
+            "[%s/%s] Publishing an event to Redis (%d chars)",
+            self.event_bus_name,
+            self._loggable_key(channel_key),
+            len(message),
+        )
         return message, channel_name
 
     def _deserialize_message(self, msg: Any, channel_key: str) -> M | None:
-        message_type = "pmessage" if "*" in channel_key else "message"
-        if msg["type"] != message_type:
+        # Accept sharded (smessage) and classic (message/pmessage) deliveries.
+        if msg["type"] not in ("smessage", "message", "pmessage"):
             return None
+        channel = self._loggable_key(channel_key)
         try:
-            logger.debug(f"[{channel_key}] Consuming an event from Redis {msg['data']}")
+            logger.debug(
+                "[%s] Consuming an event from Redis (%d chars)",
+                channel,
+                len(msg["data"]),
+            )
             return self.Message.model_validate_json(msg["data"]).payload
         except Exception as e:
-            logger.error(f"Failed to parse event result from Redis {msg} {e}")
+            # The event, and pydantic's message, which quotes it, can hold user
+            # data and credentials, so the log says where and why it failed.
+            reason = (
+                describe_validation_error(e)
+                if isinstance(e, ValidationError)
+                else type(e).__name__
+            )
+            logger.error(f"Failed to parse an event from Redis [{channel}]: {reason}")
 
-    def _get_pubsub_channel(
-        self, connection: redis.Redis | redis.AsyncRedis, channel_key: str
-    ) -> tuple[PubSub | AsyncPubSub, str]:
-        full_channel_name = f"{self.event_bus_name}/{channel_key}"
-        pubsub = connection.pubsub()
-        return pubsub, full_channel_name
+    def _build_channel_name(self, channel_key: str) -> str:
+        return f"{self.event_bus_name}/{channel_key}"
 
 
 class _EventPayloadWrapper(BaseModel, Generic[M]):
@@ -98,95 +140,119 @@ class _EventPayloadWrapper(BaseModel, Generic[M]):
 
 
 class RedisEventBus(BaseRedisEventBus[M], ABC):
-    @property
-    def connection(self) -> redis.Redis:
-        return redis.get_redis()
-
     def publish_event(self, event: M, channel_key: str):
-        """
-        Publish an event to Redis. Gracefully handles connection failures
-        by logging the error instead of raising exceptions.
-        """
+        """Publish via SPUBLISH; swallow failures so Redis blips don't crash callers."""
+        _assert_no_wildcard(channel_key, shown=self._loggable_key(channel_key))
         try:
             message, full_channel_name = self._serialize_message(event, channel_key)
-            self.connection.publish(full_channel_name, message)
+            cluster = redis.get_redis()
+            cluster.execute_command("SPUBLISH", full_channel_name, message)
         except Exception:
             logger.exception(
-                f"Failed to publish event to Redis channel {channel_key}. "
-                "Event bus operation will continue without Redis connectivity."
+                "Failed to publish event to Redis channel "
+                f"{self._loggable_key(channel_key)}"
             )
-
-    def listen_events(self, channel_key: str) -> Generator[M, None, None]:
-        pubsub, full_channel_name = self._get_pubsub_channel(
-            self.connection, channel_key
-        )
-        assert isinstance(pubsub, PubSub)
-
-        if "*" in channel_key:
-            pubsub.psubscribe(full_channel_name)
-        else:
-            pubsub.subscribe(full_channel_name)
-
-        for message in pubsub.listen():
-            if event := self._deserialize_message(message, channel_key):
-                yield event
 
 
 class AsyncRedisEventBus(BaseRedisEventBus[M], ABC):
-    def __init__(self):
-        self._pubsub: AsyncPubSub | None = None
-
-    @property
-    async def connection(self) -> redis.AsyncRedis:
-        return await redis.get_redis_async()
-
     async def close(self) -> None:
-        """Close the PubSub connection if it exists."""
-        if self._pubsub is not None:
-            try:
-                await self._pubsub.close()
-            except Exception:
-                logger.warning("Failed to close PubSub connection", exc_info=True)
-            finally:
-                self._pubsub = None
+        """No-op kept for backward compatibility.
+
+        Earlier revisions of this class stored the per-listen pubsub on the
+        instance, requiring an external close. ``listen_events`` now owns its
+        own client/pubsub locally so concurrent calls on a singleton (e.g.
+        ``_webhook_event_bus``) cannot clobber each other's connection.
+        """
+        return None
 
     async def publish_event(self, event: M, channel_key: str):
-        """
-        Publish an event to Redis. Gracefully handles connection failures
-        by logging the error instead of raising exceptions.
-        """
+        """Publish via SPUBLISH; swallow failures so Redis blips don't crash callers."""
+        _assert_no_wildcard(channel_key, shown=self._loggable_key(channel_key))
         try:
             message, full_channel_name = self._serialize_message(event, channel_key)
-            connection = await self.connection
-            await connection.publish(full_channel_name, message)
+            cluster = await redis.get_redis_async()
+            # redis-py 6.x async cluster has no spublish(); execute_command handles MOVED.
+            await cluster.execute_command("SPUBLISH", full_channel_name, message)
         except Exception:
             logger.exception(
-                f"Failed to publish event to Redis channel {channel_key}. "
-                "Event bus operation will continue without Redis connectivity."
+                "Failed to publish event to Redis channel "
+                f"{self._loggable_key(channel_key)}"
             )
 
     async def listen_events(self, channel_key: str) -> AsyncGenerator[M, None]:
-        pubsub, full_channel_name = self._get_pubsub_channel(
-            await self.connection, channel_key
-        )
-        assert isinstance(pubsub, AsyncPubSub)
-        self._pubsub = pubsub
+        """Yield the channel's events from one subscription.
 
-        if "*" in channel_key:
-            await pubsub.psubscribe(full_channel_name)
-        else:
-            await pubsub.subscribe(full_channel_name)
+        Raises ``EventStreamLostError`` when the subscription can't be opened
+        or is lost (see ``sharded_pubsub``): events published meanwhile are
+        gone, so the caller resubscribes and re-reads what they describe, or
+        uses ``listen_with_resync``.
+        """
+        _assert_no_wildcard(channel_key, shown=self._loggable_key(channel_key))
+        full_channel_name = self._build_channel_name(channel_key)
+        # Generator-local: concurrent listens on one instance (e.g. the
+        # singleton _webhook_event_bus) must not share a connection.
+        async with await ShardedSubscription.open(full_channel_name) as stream:
+            async with aclosing(self._events(stream, channel_key)) as events:
+                async for event in events:
+                    yield event
 
-        async for message in pubsub.listen():
+    async def listen_with_resync(
+        self, channel_key: str
+    ) -> AsyncGenerator[M | None, None]:
+        """Yield the channel's events for as long as the caller iterates,
+        resubscribing whenever the stream is lost.
+
+        ``None`` means events may have been missed: re-read the state they
+        describe. It comes once each subscription is confirmed, so nothing
+        after the re-read can be missed, and once when a stream is lost or
+        can't be opened, so the caller can stop trusting what it holds; not
+        again for each failed attempt while Redis stays unreachable.
+        """
+        _assert_no_wildcard(channel_key, shown=self._loggable_key(channel_key))
+        full_channel_name = self._build_channel_name(channel_key)
+        loop = asyncio.get_running_loop()
+        delay = RESUBSCRIBE_DELAY_S
+        gap_reported = False
+        while True:
+            opened_at = None
+            try:
+                async with await ShardedSubscription.open(full_channel_name) as stream:
+                    opened_at, gap_reported = loop.time(), False
+                    yield None
+                    async with aclosing(self._events(stream, channel_key)) as events:
+                        async for event in events:
+                            yield event
+            except EventStreamLostError as e:
+                logger.warning(f"Event stream lost, resubscribing: {e}")
+            if (
+                opened_at is not None
+                and loop.time() - opened_at >= RESUBSCRIBE_HEALTHY_S
+            ):
+                delay = RESUBSCRIBE_DELAY_S
+            if not gap_reported:
+                gap_reported = True
+                yield None
+            await sleep(delay * random.uniform(0.5, 1.5))
+            delay = min(delay * 2, RESUBSCRIBE_MAX_DELAY_S)
+
+    async def _events(
+        self, stream: ShardedSubscription, channel_key: str
+    ) -> AsyncGenerator[M, None]:
+        async for message in stream.messages():
+            # Pushed by the shard when the channel's slot moves elsewhere.
+            if message["type"] == "sunsubscribe":
+                raise EventStreamLostError(f"{channel_key}: the shard unsubscribed us")
             if event := self._deserialize_message(message, channel_key):
                 yield event
 
     async def wait_for_event(
         self, channel_key: str, timeout: Optional[float] = None
     ) -> M | None:
+        """The channel's next event, or ``None`` after ``timeout`` or when the
+        stream is lost first."""
         try:
-            return await asyncio.wait_for(
-                anext(aiter(self.listen_events(channel_key))), timeout
-            )
-        except TimeoutError:
+            async with aclosing(self.listen_events(channel_key)) as events:
+                async with asyncio.timeout(timeout):
+                    return await anext(events)
+        except (TimeoutError, EventStreamLostError):
             return None

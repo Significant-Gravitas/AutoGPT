@@ -8,6 +8,7 @@ from tiktoken import encoding_for_model
 from backend.util import json
 from backend.util.prompt import (
     DEFAULT_TOKEN_THRESHOLD,
+    MAIN_OBJECTIVE_PREFIX,
     CompressResult,
     _ensure_tool_pairs_intact,
     _msg_tokens,
@@ -15,9 +16,12 @@ from backend.util.prompt import (
     _truncate_middle_tokens,
     _truncate_tool_message_content,
     compress_context,
+    estimate_file_tokens,
     estimate_token_count,
+    estimate_token_count_str,
     get_compression_target,
     get_context_window,
+    without_estimate_keys,
 )
 
 
@@ -221,6 +225,15 @@ class TestMsgTokens:
 class TestEstimateTokenCount:
     """Test the estimate_token_count function with conversations containing tool calls."""
 
+    def test_text_that_spells_a_special_token_is_counted(self):
+        """tiktoken raises on special-token text by default; users and tool
+        output can write it, so it counts as plain text."""
+        plain = [{"role": "user", "content": "say please"}]
+        spelled = [{"role": "user", "content": "say <|endoftext|> please"}]
+
+        assert estimate_token_count(spelled) > estimate_token_count(plain)
+        assert estimate_token_count_str("<|endoftext|>") > 1
+
     def test_conversation_with_tool_calls(self):
         """Test token counting for a complete conversation with tool calls."""
         conversation = [
@@ -410,6 +423,11 @@ class TestTruncateMiddleTokens:
         result = _truncate_middle_tokens(short_text, enc, max_tok=100)
 
         assert result == short_text
+
+    def test_truncates_text_that_spells_a_special_token(self, enc):
+        result = _truncate_middle_tokens("<|endoftext|> " * 200, enc, max_tok=20)
+
+        assert "…" in result
 
 
 class TestEnsureToolPairsIntact:
@@ -747,6 +765,107 @@ class TestCompressContext:
         assert result.messages_summarized == 0
 
     @pytest.mark.asyncio
+    async def test_final_tool_trim_updates_token_count(self):
+        """Keep incremental accounting accurate when Step 5 trims a tool result."""
+        enc = encoding_for_model("gpt-4o")
+        messages = [
+            {
+                "type": "function_call",
+                "call_id": "call_x",
+                "name": "lookup",
+                "arguments": "{}",
+            },
+            {
+                "type": "function_call_output",
+                "call_id": "call_x",
+                "output": "tool result " * 100,
+            },
+        ]
+
+        result = await compress_context(
+            messages,
+            target_tokens=40,
+            client=None,
+            reserve=0,
+            model="gpt-4o",
+            start_cap=20,
+            floor_cap=20,
+        )
+
+        assert result.was_compacted is True
+        assert result.messages_dropped == 0
+        assert result.error is None
+        assert len(enc.encode(result.messages[-1]["output"])) < len(
+            enc.encode(messages[-1]["output"])
+        )
+        assert result.token_count == sum(
+            _msg_tokens(message, enc) for message in result.messages
+        )
+
+    @pytest.mark.asyncio
+    async def test_large_history_middle_out_deletion_stays_correct(self):
+        """Guard incremental token accounting in compress_context."""
+        enc = encoding_for_model("gpt-4o")
+        target = 4000
+        reserve = 256
+
+        messages = [{"role": "system", "content": "You are a helpful assistant."}]
+        messages.append(
+            {
+                "role": "user",
+                "content": MAIN_OBJECTIVE_PREFIX + " keep this objective intact.",
+            }
+        )
+        for i in range(150):
+            role = "user" if i % 2 == 0 else "assistant"
+            body = (
+                f"item{i} " + "lorem ipsum dolor sit amet consectetur " * 15
+            ).strip()
+            messages.append({"role": role, "content": body})
+        messages.append(
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "call_x",
+                        "type": "function",
+                        "function": {"name": "f", "arguments": "{}"},
+                    }
+                ],
+            }
+        )
+        messages.append(
+            {"role": "tool", "tool_call_id": "call_x", "content": "tool result " * 50}
+        )
+
+        result = await compress_context(
+            messages, target_tokens=target, client=None, reserve=reserve, model="gpt-4o"
+        )
+
+        assert result.was_compacted is True
+        assert result.messages_dropped > 0
+        assert result.error is None
+        assert result.token_count + reserve <= target
+        assert result.token_count == sum(_msg_tokens(m, enc) for m in result.messages)
+
+        assert result.messages[0]["role"] == "system"
+        assert any(
+            isinstance(m.get("content"), str)
+            and m["content"].startswith(MAIN_OBJECTIVE_PREFIX)
+            for m in result.messages
+        )
+
+        tool_call_ids = {
+            tc["id"] for m in result.messages for tc in (m.get("tool_calls") or [])
+        }
+        tool_response_ids = {
+            m["tool_call_id"] for m in result.messages if m.get("tool_call_id")
+        }
+        assert tool_response_ids <= tool_call_ids
+
+        assert result.messages_dropped == 113
+
+    @pytest.mark.asyncio
     async def test_with_mocked_llm_client(self):
         """Test summarization with mocked LLM client."""
         # Create many messages to trigger summarization
@@ -826,6 +945,34 @@ class TestCompressContext:
         # Should have an error since we can't get below 100 tokens
         assert result.error is not None
         assert result.was_compacted is True
+
+    @pytest.mark.asyncio
+    async def test_trim_to_fit_keeps_cutting_until_the_prompt_fits(self, monkeypatch):
+        """When a cut lands short of what was asked, the trim cuts again
+        instead of leaving the rest to the cap loop, which halves the prompt.
+        Each cut here takes only half the tokens asked for."""
+        from backend.util import prompt as prompt_module
+
+        real_shorten = prompt_module._shorten_message_by
+
+        def half_shorten(msg: dict, enc, tokens: int) -> bool:
+            return real_shorten(msg, enc, tokens // 2)
+
+        monkeypatch.setattr(prompt_module, "_shorten_message_by", half_shorten)
+        messages = [{"role": "user", "content": "word" + " word" * 1_999}]
+
+        result = await compress_context(
+            messages,
+            target_tokens=1_000,
+            model="gpt-4o",
+            client=None,
+            reserve=0,
+            start_cap=1_000,
+            trim_to_fit=True,
+        )
+
+        assert result.error is None
+        assert 990 <= result.token_count <= 1_000
 
     @pytest.mark.asyncio
     async def test_empty_messages(self):
@@ -981,10 +1128,10 @@ class TestCompressResultDataclass:
 
 class TestGetContextWindow:
     def test_claude_opus(self) -> None:
-        assert get_context_window("claude-opus-4-20250514") == 200_000
+        assert get_context_window("claude-opus-4-7") == 200_000
 
     def test_claude_sonnet(self) -> None:
-        assert get_context_window("claude-sonnet-4-20250514") == 200_000
+        assert get_context_window("claude-sonnet-4-6") == 200_000
 
     def test_openrouter_prefix(self) -> None:
         assert get_context_window("anthropic/claude-opus-4-6") == 200_000
@@ -1017,3 +1164,256 @@ class TestGetCompressionTarget:
     def test_small_model_returns_default(self) -> None:
         # Unknown models fall back to DEFAULT_TOKEN_THRESHOLD
         assert get_compression_target("some-tiny-model") == DEFAULT_TOKEN_THRESHOLD
+
+
+class TestClaude5TokenFactor:
+    """The Claude 5 family tokenizes ~30% denser than 4.x and ships no
+    local tokenizer — estimates get the conservative correction factor."""
+
+    def test_sonnet_5_estimate_is_scaled(self):
+        text = "hello world " * 200
+        base = estimate_token_count_str(text, model="claude-sonnet-4-6")
+        scaled = estimate_token_count_str(text, model="claude-sonnet-5")
+        # Literal 1.5, not CLAUDE_5_TOKEN_FACTOR: importing the constant
+        # under test would let a wrong magnitude pass unnoticed.
+        assert scaled == int(base * 1.5)
+
+    @pytest.mark.parametrize(
+        "prefixed",
+        [
+            "anthropic/claude-sonnet-5",
+            "anthropic.claude-sonnet-5",
+            "openrouter/anthropic/claude-sonnet-5",
+            "us.anthropic.claude-sonnet-5",
+            "anthropic/claude-opus-5",
+        ],
+    )
+    def test_factor_applies_through_vendor_prefix(self, prefixed: str):
+        text = "hello world " * 200
+        assert estimate_token_count_str(
+            text, model=prefixed
+        ) == estimate_token_count_str(text, model="claude-sonnet-5")
+
+    def test_unknown_gpt_model_falls_back_to_default_encoding(self):
+        """A GPT-named model tiktoken doesn't know (newer than its mapping
+        table) must fall back to the default encoding, not KeyError — this
+        is the llm_call path for every catalog default."""
+        text = "hello world " * 200
+        assert estimate_token_count_str(
+            text, model="gpt-5.6-terra"
+        ) == estimate_token_count_str(text, model="gpt-4o")
+
+    @pytest.mark.parametrize("model", ["claude-sonnet-4-6", "claude-opus-4-6"])
+    def test_pre_4_7_generation_unscaled(self, model: str):
+        text = "hello world " * 200
+        assert estimate_token_count_str(text, model=model) == estimate_token_count_str(
+            text, model="gpt-4o"
+        )
+
+    @pytest.mark.parametrize(
+        "model",
+        [
+            "claude-opus-4-7",
+            "claude-opus-4-8",
+            "claude-opus-5",
+        ],
+    )
+    def test_opus_4_7_generation_shares_the_new_tokenizer(self, model: str):
+        text = "hello world " * 200
+        assert estimate_token_count_str(text, model=model) == estimate_token_count_str(
+            text, model="claude-sonnet-5"
+        )
+
+
+class TestClaude5FactorOnMessagePaths:
+    """The factor must reach the paths that gate real behavior: the
+    messages-based estimator (max_tokens sizing) and compaction totals."""
+
+    def _messages(self):
+        return [
+            {"role": "user", "content": "hello world " * 300},
+            {"role": "assistant", "content": "reply text " * 300},
+        ]
+
+    def test_estimate_token_count_messages_scaled(self):
+        base = estimate_token_count(self._messages(), model="claude-sonnet-4-6")
+        scaled = estimate_token_count(self._messages(), model="claude-sonnet-5")
+        assert scaled == int(base * 1.5)
+
+    @pytest.mark.asyncio
+    async def test_compaction_measures_in_corrected_space(self):
+        """A history under the nominal target in raw tiktoken space but
+        over it in corrected space must trigger compaction for Sonnet 5
+        (and must NOT for 4.6)."""
+        msgs = self._messages()
+        raw = estimate_token_count(msgs, model="claude-sonnet-4-6")
+        target = int(raw * 1.2)  # between raw (1.0x) and corrected (1.5x)
+
+        r46 = await compress_context(
+            messages=msgs,
+            model="claude-sonnet-4-6",
+            target_tokens=target,
+            reserve=0,
+        )
+        assert r46.was_compacted is False
+
+        r5 = await compress_context(
+            messages=msgs,
+            model="claude-sonnet-5",
+            target_tokens=target,
+            reserve=0,
+        )
+        assert r5.was_compacted is True
+        assert r5.original_token_count > target
+
+
+class TestFileParts:
+    """Images and PDFs a block sends with its prompt (OPEN-2502)."""
+
+    PDF_TWO_PAGES = (
+        "data:application/pdf;base64,"
+        + __import__("base64")
+        .b64encode(
+            b"%PDF-1.4\n1 0 obj<</Type /Pages/Count 2>>endobj\n"
+            b"2 0 obj<</Type /Page>>endobj\n3 0 obj<</Type/Page>>endobj\n%%EOF"
+        )
+        .decode()
+    )
+    IMAGE = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64," + "QUFB" * 5000},
+    }
+
+    @pytest.mark.parametrize(
+        "part",
+        [
+            {"type": "input_file", "filename": "a.pdf", "file_data": PDF_TWO_PAGES},
+            {"type": "file", "file": {"filename": "a.pdf", "file_data": PDF_TWO_PAGES}},
+            {
+                "type": "document",
+                "source": {
+                    "type": "base64",
+                    "media_type": "application/pdf",
+                    "data": PDF_TWO_PAGES.split(",", 1)[1],
+                },
+            },
+        ],
+    )
+    def test_a_pdf_counts_its_pages(self, part):
+        with_pdf = [{"role": "user", "content": [part]}]
+        empty = [{"role": "user", "content": []}]
+
+        added = estimate_token_count(with_pdf) - estimate_token_count(empty)
+
+        assert added == 2 * 3000
+
+    def test_a_pdf_whose_pages_dont_show_counts_one_page(self):
+        part = {"type": "input_file", "file_data": "data:application/pdf;base64,QUFB"}
+
+        added = estimate_token_count(
+            [{"role": "user", "content": [part]}]
+        ) - estimate_token_count([{"role": "user", "content": []}])
+
+        assert added == 3000
+
+    @pytest.mark.asyncio
+    async def test_compaction_keeps_file_parts_whole(self):
+        """A prompt over budget keeps the image message as parts, in the middle
+        of a retry conversation and at its end alike."""
+        image_message = {
+            "role": "user",
+            "content": [{"type": "text", "text": "What is it?"}, self.IMAGE],
+        }
+        messages = [
+            {"role": "system", "content": "Be brief."},
+            image_message,
+            {"role": "assistant", "content": "word " * 2000},
+            {"role": "user", "content": "Try again. " + "word " * 2000},
+        ]
+
+        result = await compress_context(
+            messages, target_tokens=7000, client=None, reserve=0
+        )
+
+        assert result.was_compacted
+        assert result.messages[1] == image_message
+
+        last = await compress_context(
+            [{"role": "system", "content": "word " * 3000}, image_message],
+            target_tokens=4500,
+            client=None,
+            reserve=0,
+        )
+        assert last.messages[-1] == image_message
+
+    def test_a_counted_page_count_wins_over_the_bytes(self):
+        payload = "JVBERi0xLjQKJSVFT0YK"  # "%PDF-1.4\n%%EOF\n": no page objects
+        part = {
+            "type": "input_file",
+            "file_data": f"data:application/pdf;base64,{payload}",
+            "_pdf_pages": 12,
+        }
+
+        assert estimate_file_tokens([{"role": "user", "content": [part]}]) == 12 * 3000
+
+    def test_the_page_count_key_is_taken_off_a_copy(self):
+        part = {"type": "document", "source": {"data": "x"}, "_pdf_pages": 3}
+        system = {"role": "system", "content": "hi"}
+        messages = [system, {"role": "user", "content": [part, {"type": "text"}]}]
+
+        sent = without_estimate_keys(messages)
+
+        assert sent[1]["content"][0] == {"type": "document", "source": {"data": "x"}}
+        assert sent[0] is system
+        assert "_pdf_pages" in messages[1]["content"][0]
+        assert without_estimate_keys([system]) == [system]
+
+    def test_file_tokens_count_only_the_files(self):
+        messages = [
+            {"role": "system", "content": "word " * 500},
+            {"role": "user", "content": [{"type": "text", "text": "hi"}, self.IMAGE]},
+        ]
+
+        assert estimate_file_tokens(messages) == 4096
+
+    @pytest.mark.asyncio
+    async def test_a_retry_keeps_the_question_with_its_files(self):
+        """On a retry the question and its files sit mid-conversation; with
+        keep_file_messages, compaction deletes the failed reply and leaves
+        the question, even when the request still doesn't fit."""
+        question = {
+            "role": "user",
+            "content": [{"type": "text", "text": "What is it?"}, self.IMAGE],
+        }
+        messages = [
+            {"role": "system", "content": "Answer in JSON."},
+            question,
+            {"role": "assistant", "content": "word " * 3000},
+            {"role": "user", "content": "That was not JSON. Try again."},
+        ]
+
+        dropped = await compress_context(
+            messages, target_tokens=4100, client=None, reserve=0
+        )
+        kept = await compress_context(
+            messages,
+            target_tokens=4100,
+            client=None,
+            reserve=0,
+            keep_file_messages=True,
+        )
+
+        assert question not in dropped.messages
+        assert question in kept.messages
+
+    def test_files_inside_tool_results_count_as_files(self):
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t", "content": [self.IMAGE]}
+                ],
+            }
+        ]
+
+        assert estimate_file_tokens(messages) == 4096

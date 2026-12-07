@@ -1,20 +1,28 @@
 "use client";
 
 import { Text } from "@/components/atoms/Text/Text";
+import { Alert, AlertDescription } from "@/components/molecules/Alert/Alert";
 import {
   BlockIOCredentialsSubSchema,
   CredentialsMetaInput,
 } from "@/lib/autogpt-server-api/types";
 import { cn } from "@/lib/utils";
 import { toDisplayName } from "@/providers/agent-credentials/helper";
+import { useState } from "react";
 import { APIKeyCredentialsModal } from "./components/APIKeyCredentialsModal/APIKeyCredentialsModal";
+import { ConnectCredentialDialog } from "./components/ConnectCredentialDialog/ConnectCredentialDialog";
 import { CredentialsFlatView } from "./components/CredentialsFlatView/CredentialsFlatView";
 import { CredentialTypeSelector } from "./components/CredentialTypeSelector/CredentialTypeSelector";
 import { DeleteConfirmationModal } from "./components/DeleteConfirmationModal/DeleteConfirmationModal";
+import { DeviceAuthCredentialsModal } from "./components/DeviceAuthCredentialsModal/DeviceAuthCredentialsModal";
 import { HostScopedCredentialsModal } from "./components/HotScopedCredentialsModal/HotScopedCredentialsModal";
 import { OAuthFlowWaitingModal } from "./components/OAuthWaitingModal/OAuthWaitingModal";
 import { PasswordCredentialsModal } from "./components/PasswordCredentialsModal/PasswordCredentialsModal";
-import { isSystemCredential } from "./helpers";
+import {
+  getRefusedPlatformKeyMessage,
+  getRemovedCredentialMessage,
+  isSystemCredential,
+} from "./helpers";
 import {
   CredentialsInputState,
   useCredentialsInput,
@@ -32,9 +40,14 @@ type Props = {
   selectedCredentials?: CredentialsMetaInput;
   siblingInputs?: Record<string, any>;
   onSelectCredentials: (newValue?: CredentialsMetaInput) => void;
+  /** Called instead of onSelectCredentials for a change the input makes by
+   *  itself, as when it lets go of a key it can't offer or picks its only key. */
+  onAutoSelectCredentials?: (newValue?: CredentialsMetaInput) => void;
   onLoaded?: (loaded: boolean) => void;
   readOnly?: boolean;
   isOptional?: boolean;
+  /** Whether an empty field picks its only saved key itself. */
+  autoSelect?: boolean;
   showTitle?: boolean;
   variant?: "default" | "node";
 };
@@ -44,10 +57,12 @@ export function CredentialsInput({
   className,
   selectedCredentials: selectedCredential,
   onSelectCredentials: onSelectCredential,
+  onAutoSelectCredentials: onAutoSelectCredential,
   siblingInputs,
   onLoaded,
   readOnly = false,
   isOptional = false,
+  autoSelect = true,
   showTitle = true,
   variant = "default",
 }: Props) {
@@ -55,11 +70,17 @@ export function CredentialsInput({
     schema,
     selectedCredential,
     onSelectCredential,
+    onAutoSelectCredential,
     siblingInputs,
     onLoaded,
     readOnly,
     isOptional,
+    autoSelect,
   });
+  const [isConnectDialogOpen, setConnectDialogOpen] = useState(false);
+  // The builder node keeps its per-type action flow; everywhere else goes
+  // through the unified connect dialog.
+  const usesConnectDialog = variant === "default";
 
   if (!isLoaded(hookData)) {
     return null;
@@ -70,6 +91,7 @@ export function CredentialsInput({
     providerName,
     supportsApiKey,
     supportsOAuth2,
+    supportsDeviceCode,
     supportsUserPassword,
     supportsHostScoped,
     hasMultipleCredentialTypes,
@@ -77,16 +99,21 @@ export function CredentialsInput({
     userCredentials,
     systemCredentials,
     oAuthError,
+    removedCredentialTitle,
+    hasRefusedPlatformKey,
     isAPICredentialsModalOpen,
     isUserPasswordCredentialsModalOpen,
     isHostScopedCredentialsModalOpen,
+    isDeviceAuthModalOpen,
     isCredentialTypeSelectorOpen,
     isOAuth2FlowInProgress,
+    oAuthPopupBlocked,
     cancelOAuthFlow,
     actionButtonText,
     setAPICredentialsModalOpen,
     setUserPasswordCredentialsModalOpen,
     setHostScopedCredentialsModalOpen,
+    setDeviceAuthModalOpen,
     setCredentialTypeSelectorOpen,
     handleActionButtonClick,
     handleCredentialSelect,
@@ -97,6 +124,8 @@ export function CredentialsInput({
     deleteWarningMessage,
     setCredentialToDelete,
     isDeletingCredential,
+    handleCredentialChange,
+    handleClearCredential,
   } = hookData;
 
   const displayName = toDisplayName(provider);
@@ -116,20 +145,36 @@ export function CredentialsInput({
         provider={provider}
         displayName={displayName}
         credentials={allCredentials}
+        allProviderCredentials={hookData.allProviderCredentials}
         selectedCredential={selectedCredential}
         onSelectCredential={handleCredentialSelect}
-        onClearCredential={() => onSelectCredential(undefined)}
-        onAddCredential={handleActionButtonClick}
+        onClearCredential={handleClearCredential}
+        onAddCredential={
+          usesConnectDialog
+            ? () => setConnectDialogOpen(true)
+            : handleActionButtonClick
+        }
         onDeleteCredential={readOnly ? undefined : handleDeleteCredential}
         actionButtonText={actionButtonText}
         isOptional={isOptional}
         showTitle={showTitle}
         readOnly={readOnly}
         variant={variant}
+        listsSingleKey={!autoSelect}
       />
 
       {!readOnly && (
         <>
+          {usesConnectDialog && (
+            <ConnectCredentialDialog
+              schema={schema}
+              provider={provider}
+              displayName={displayName}
+              siblingInputs={siblingInputs}
+              open={isConnectDialogOpen}
+              onClose={() => setConnectDialogOpen(false)}
+            />
+          )}
           {hasMultipleCredentialTypes && (
             <CredentialTypeSelector
               schema={schema}
@@ -139,7 +184,7 @@ export function CredentialsInput({
               providerName={providerName}
               supportedTypes={supportedTypes}
               onCredentialsCreate={(creds) => {
-                onSelectCredential(creds);
+                handleCredentialChange(creds);
               }}
               onOAuthLogin={handleOAuthLogin}
               onOpenPasswordModal={() =>
@@ -157,7 +202,7 @@ export function CredentialsInput({
               open={isAPICredentialsModalOpen}
               onClose={() => setAPICredentialsModalOpen(false)}
               onCredentialsCreate={(credsMeta) => {
-                onSelectCredential(credsMeta);
+                handleCredentialChange(credsMeta);
                 setAPICredentialsModalOpen(false);
               }}
               siblingInputs={siblingInputs}
@@ -167,7 +212,20 @@ export function CredentialsInput({
             <OAuthFlowWaitingModal
               open={isOAuth2FlowInProgress}
               onClose={cancelOAuthFlow}
+              providerName={provider === "codex" ? "ChatGPT" : providerName}
+              popupBlocked={oAuthPopupBlocked}
+            />
+          )}
+          {supportsDeviceCode && (
+            <DeviceAuthCredentialsModal
+              open={isDeviceAuthModalOpen}
+              onClose={() => setDeviceAuthModalOpen(false)}
+              provider={provider}
               providerName={providerName}
+              onCredentialsCreate={(creds) => {
+                handleCredentialChange(creds);
+                setDeviceAuthModalOpen(false);
+              }}
             />
           )}
           {supportsUserPassword && (
@@ -176,7 +234,7 @@ export function CredentialsInput({
               open={isUserPasswordCredentialsModalOpen}
               onClose={() => setUserPasswordCredentialsModalOpen(false)}
               onCredentialsCreate={(creds) => {
-                onSelectCredential(creds);
+                handleCredentialChange(creds);
                 setUserPasswordCredentialsModalOpen(false);
               }}
               siblingInputs={siblingInputs}
@@ -188,15 +246,43 @@ export function CredentialsInput({
               open={isHostScopedCredentialsModalOpen}
               onClose={() => setHostScopedCredentialsModalOpen(false)}
               onCredentialsCreate={(creds) => {
-                onSelectCredential(creds);
+                handleCredentialChange(creds);
                 setHostScopedCredentialsModalOpen(false);
               }}
               siblingInputs={siblingInputs}
             />
           )}
 
+          {removedCredentialTitle && (
+            <Alert variant="warning" aria-live="polite" className="mt-2">
+              <AlertDescription>
+                <Text variant="body">
+                  {getRemovedCredentialMessage(
+                    removedCredentialTitle,
+                    selectedCredential,
+                    displayName,
+                  )}
+                </Text>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {hasRefusedPlatformKey && (
+            <Alert variant="warning" aria-live="polite" className="mt-2">
+              <AlertDescription>
+                <Text variant="body">
+                  {getRefusedPlatformKeyMessage(
+                    selectedCredential,
+                    displayName,
+                    userCredentials.length > 0,
+                  )}
+                </Text>
+              </AlertDescription>
+            </Alert>
+          )}
+
           {oAuthError && (
-            <Text variant="body" className="mt-2 text-red-500">
+            <Text variant="body" tone="error" className="mt-2">
               Error: {oAuthError}
             </Text>
           )}

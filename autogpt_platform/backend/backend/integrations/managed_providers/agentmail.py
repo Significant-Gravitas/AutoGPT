@@ -11,7 +11,12 @@ import logging
 
 from pydantic import SecretStr
 
-from backend.data.model import APIKeyCredentials, Credentials
+from backend.data.model import (
+    APIKeyCredentials,
+    Credentials,
+    platform_funded_managed_id,
+)
+from backend.integrations.credentials_store import IntegrationCredentialsStore
 from backend.integrations.managed_credentials import ManagedCredentialProvider
 from backend.util.settings import Settings
 
@@ -25,7 +30,10 @@ class AgentMailManagedProvider(ManagedCredentialProvider):
     async def is_available(self) -> bool:
         return bool(settings.secrets.agentmail_api_key)
 
-    async def provision(self, user_id: str) -> Credentials:
+    async def provision(
+        self, user_id: str, store: IntegrationCredentialsStore
+    ) -> Credentials:
+        _ = store  # AgentMail provisions via its own API client, not the store.
         from agentmail import AsyncAgentMail
 
         client = AsyncAgentMail(api_key=settings.secrets.agentmail_api_key)
@@ -45,6 +53,9 @@ class AgentMailManagedProvider(ManagedCredentialProvider):
         )
 
         return APIKeyCredentials(
+            # The platform pays AgentMail for this key, so its ID marks it for
+            # billing at the platform price.
+            id=platform_funded_managed_id(self.provider_name),
             provider=self.provider_name,
             title="AgentMail (managed by AutoGPT)",
             api_key=SecretStr(api_key_obj.api_key),

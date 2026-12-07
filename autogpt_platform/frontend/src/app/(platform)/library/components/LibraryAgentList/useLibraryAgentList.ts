@@ -1,7 +1,10 @@
 "use client";
 
 import { useGetV2ListLibraryAgentsInfinite } from "@/app/api/__generated__/endpoints/library/library";
-import { getGetV2ListLibraryAgentsQueryKey } from "@/app/api/__generated__/endpoints/library/library";
+import {
+  getGetV2ListFavoriteLibraryAgentsQueryKey,
+  getGetV2ListLibraryAgentsQueryKey,
+} from "@/app/api/__generated__/endpoints/library/library";
 import {
   useGetV2ListLibraryFolders,
   useGetV2GetFolder,
@@ -25,6 +28,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentStatusFilter } from "../../types";
 import { useGetV1ListAllExecutions } from "@/app/api/__generated__/endpoints/graphs/graphs";
 import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecutionStatus";
+import { isAgentScheduled } from "../../hooks/executionHelpers";
+import { hasUnknownSchedules } from "@/services/schedules/scheduler-availability";
+import { useRecheckWhileSchedulesUnknown } from "@/services/schedules/useRecheckWhileSchedulesUnknown";
 
 const FILTER_EXHAUST_THRESHOLD = 3;
 
@@ -61,10 +67,12 @@ export function useLibraryAgentList({
     null,
   );
 
+  const recheckWhileSchedulesUnknown = useRecheckWhileSchedulesUnknown();
   const {
     data: agentsQueryData,
     fetchNextPage,
     hasNextPage,
+    isFetching,
     isFetchingNextPage,
     isLoading: allAgentsLoading,
   } = useGetV2ListLibraryAgentsInfinite(
@@ -75,10 +83,19 @@ export function useLibraryAgentList({
       sort_by: librarySort,
       folder_id: selectedFolderId ?? undefined,
       include_root_only: selectedFolderId === null ? true : undefined,
+      is_hidden: false,
     },
     {
       query: {
         getNextPageParam: getPaginationNextPageNumber,
+        // Without the scheduler the agents load with their schedules
+        // unknown; recheck after its Retry-After until they are known.
+        refetchInterval: (query) =>
+          recheckWhileSchedulesUnknown(
+            hasUnknownSchedules(
+              query.state.data ? unpaginate(query.state.data, "agents") : [],
+            ),
+          ),
       },
     },
   );
@@ -175,7 +192,7 @@ export function useLibraryAgentList({
         }
         toast({
           title: "Error",
-          description: "Failed to move agent. Please try again.",
+          description: "Failed to move workflow. Please try again.",
           variant: "destructive",
         });
       },
@@ -256,6 +273,7 @@ export function useLibraryAgentList({
     errorGraphIds,
     completedGraphIds,
   );
+  const schedulesUnknown = hasUnknownSchedules(agents);
 
   useEffect(() => {
     if (statusFilter === "all") {
@@ -280,11 +298,13 @@ export function useLibraryAgentList({
     prevFilteredLengthRef.current = filteredAgents.length;
   }, [agents.length, filteredAgents.length, statusFilter]);
 
+  // Pages read while schedules were unknown say nothing about the Scheduled
+  // and Idle filters, so their count starts over once the scheduler answers.
   useEffect(() => {
     setConsecutiveEmptyPages(0);
     prevFilteredLengthRef.current = 0;
     prevAgentsLengthRef.current = 0;
-  }, [statusFilter]);
+  }, [statusFilter, schedulesUnknown]);
 
   const filteredExhausted =
     statusFilter !== "all" && consecutiveEmptyPages >= FILTER_EXHAUST_THRESHOLD;
@@ -292,6 +312,15 @@ export function useLibraryAgentList({
   // When a filter is active, show the filtered count instead of the API total.
   const displayedCount =
     statusFilter === "all" ? allAgentsCount : filteredAgents.length;
+
+  function retrySchedules() {
+    void queryClient.invalidateQueries({
+      queryKey: getGetV2ListLibraryAgentsQueryKey(),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: getGetV2ListFavoriteLibraryAgentsQueryKey(),
+    });
+  }
 
   function handleFolderDeleted() {
     if (selectedFolderId === deletingFolder?.id) {
@@ -307,6 +336,11 @@ export function useLibraryAgentList({
     displayedCount,
     favoritesCount: favoriteAgentsData.agentCount,
     agents: filteredAgents,
+    schedulesUnknown,
+    retrySchedules,
+    retryingSchedules: isFavoritesTab
+      ? favoriteAgentsData.isFetching && !favoriteAgentsData.isFetchingNextPage
+      : isFetching && !isFetchingNextPage,
     hasNextPage: agentsHasNextPage && !filteredExhausted,
     isFetchingNextPage: agentsIsFetchingNextPage,
     fetchNextPage: agentsFetchNextPage,
@@ -326,6 +360,8 @@ function filterAgentsByStatus<
   T extends {
     graph_id: string;
     has_external_trigger: boolean;
+    is_scheduled?: boolean;
+    schedule_info_unavailable?: boolean;
     recommended_schedule_cron?: string | null;
   },
 >(
@@ -339,6 +375,7 @@ function filterAgentsByStatus<
   return agents.filter((agent) => {
     const isRunning = activeGraphIds.has(agent.graph_id);
     const hasError = errorGraphIds.has(agent.graph_id);
+    const isScheduled = isAgentScheduled(agent);
 
     if (statusFilter === "running") return isRunning;
     if (statusFilter === "attention") return hasError && !isRunning;
@@ -348,17 +385,16 @@ function filterAgentsByStatus<
       return !isRunning && !hasError && agent.has_external_trigger;
     if (statusFilter === "scheduled")
       return (
-        !isRunning &&
-        !hasError &&
-        !agent.has_external_trigger &&
-        !!agent.recommended_schedule_cron
+        !isRunning && !hasError && !agent.has_external_trigger && isScheduled
       );
+    // An unknown schedule may be a scheduled workflow, so it isn't idle.
     if (statusFilter === "idle")
       return (
         !isRunning &&
         !hasError &&
         !agent.has_external_trigger &&
-        !agent.recommended_schedule_cron
+        !isScheduled &&
+        !agent.schedule_info_unavailable
       );
     if (statusFilter === "healthy") return !hasError;
     return true;

@@ -31,14 +31,108 @@ export function fromBackendUserOnboarding(
   };
 }
 
+// `completedSteps` stays string[] so legacy stored values pass through, but the
+// step we gate the redirect on is checked against the union: a rename that
+// misses this call site must fail the build, not silently route every
+// onboarded user back into the wizard.
+const ONBOARDING_COMPLETE = "ONBOARDING_COMPLETE" satisfies OnboardingStep;
+
+// Same rule as the backend's GET /onboarding/completed.
+export function hasCompletedOnboarding(completedSteps: string[]): boolean {
+  return completedSteps.includes(ONBOARDING_COMPLETE);
+}
+
+export interface OnboardingCompletion {
+  userID: string | null;
+  isCompleted: boolean;
+}
+
+// The same object when nothing changed, so consumers don't re-render.
+export function withCompletion(
+  prev: OnboardingCompletion | null,
+  next: OnboardingCompletion,
+): OnboardingCompletion {
+  return prev?.userID === next.userID && prev.isCompleted === next.isCompleted
+    ? prev
+    : next;
+}
+
+// Pages the provider never redirects from.
+const ONBOARDING_EXEMPT_PREFIXES = [
+  // The public demo for signed-out prospects; a signed-in user with
+  // unfinished onboarding must not be bounced out of it.
+  "/tour",
+  // A recovery link signs the user in and lands here. They must stay until
+  // the new password is set, or the reset link becomes a one-time sign-in.
+  "/reset-password",
+  // A bot account-link page (/link/<token>, /link/slack/installed). Its token
+  // expires in 30 minutes and the wizard never returns here.
+  "/link/",
+  // Signing out from the wizard must not bounce the user back into it.
+  "/logout",
+];
+
+// Pages held to their own address, and to what is under it: a later page
+// whose address only begins the same way is not one of them.
+const ONBOARDING_EXEMPT_PAGES = [
+  // An app's approval page, opened by the app with its OAuth request. The app
+  // waits on the answer (a program on a computer, for five minutes), and the
+  // wizard never returns here.
+  "/auth/authorize",
+];
+
+export function getOnboardingRoute(pathname: string) {
+  return {
+    isOnOnboardingRoute: pathname.startsWith("/onboarding"),
+    // A signed-in user on these is routed onward by the provider; otherwise
+    // the page shows its `isLoggedIn` loader forever.
+    isOnAuthRoute: pathname === "/signup" || pathname === "/login",
+    isExempt:
+      ONBOARDING_EXEMPT_PREFIXES.some((prefix) =>
+        pathname.startsWith(prefix),
+      ) ||
+      ONBOARDING_EXEMPT_PAGES.some(
+        (page) => pathname === page || pathname.startsWith(`${page}/`),
+      ),
+  };
+}
+
 export function shouldRedirectFromOnboarding(
-  completedSteps: OnboardingStep[],
+  completedSteps: string[],
   pathname: string,
 ): boolean {
   return (
-    completedSteps.includes("VISIT_COPILOT") &&
+    hasCompletedOnboarding(completedSteps) &&
     !pathname.startsWith("/onboarding/reset")
   );
+}
+
+/**
+ * Decide where to route a logged-in user once we know their onboarding
+ * completion state.
+ *
+ * Returns the destination path, or `null` to leave the user where they are.
+ * `null` covers two distinct cases:
+ *   1. A pending `?next=…` deep link — the auth page will handle it, so we
+ *      must not race it.
+ *   2. The user is already on the right surface (incomplete on /onboarding,
+ *      completed on any non-auth/non-onboarding page).
+ */
+export function decideOnboardingRedirect({
+  isCompleted,
+  isOnOnboardingRoute,
+  isOnAuthRoute,
+  hasPendingAuthDeepLink,
+}: {
+  isCompleted: boolean;
+  isOnOnboardingRoute: boolean;
+  isOnAuthRoute: boolean;
+  hasPendingAuthDeepLink: boolean;
+}): "/onboarding" | "/home" | null {
+  if (hasPendingAuthDeepLink) return null;
+  if (!isCompleted && !isOnOnboardingRoute) return "/onboarding";
+  if (isCompleted && (isOnOnboardingRoute || isOnAuthRoute)) return "/home";
+  return null;
 }
 
 export function updateOnboardingState(

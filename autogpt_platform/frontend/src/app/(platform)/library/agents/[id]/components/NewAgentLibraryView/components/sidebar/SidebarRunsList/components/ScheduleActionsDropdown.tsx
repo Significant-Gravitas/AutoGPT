@@ -4,10 +4,7 @@ import {
   getGetV1ListGraphExecutionsQueryKey,
   usePostV1ExecuteGraphAgent,
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
-import {
-  getGetV1ListExecutionSchedulesForAGraphQueryOptions,
-  useDeleteV1DeleteExecutionSchedule,
-} from "@/app/api/__generated__/endpoints/schedules/schedules";
+import { useDeleteV1DeleteExecutionSchedule } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
@@ -22,9 +19,12 @@ import {
   DropdownMenuTrigger,
 } from "@/components/molecules/DropdownMenu/DropdownMenu";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { DotsThreeVertical } from "@phosphor-icons/react";
+import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { MoreVerticalIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { refetchSchedulesAfterDelete } from "../../../../helpers";
 
 interface Props {
   agent: LibraryAgent;
@@ -42,27 +42,31 @@ export function ScheduleActionsDropdown({
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const [showDeleteDialog, setShowDeleteDialog] = useState(false);
+  // Through the list read after the delete too, so it isn't sent twice.
+  const [isDeleting, setIsDeleting] = useState(false);
 
-  const { mutateAsync: deleteSchedule, isPending: isDeleting } =
-    useDeleteV1DeleteExecutionSchedule();
+  const { mutateAsync: deleteSchedule } = useDeleteV1DeleteExecutionSchedule();
 
   const { mutateAsync: executeAgent, isPending: isRunning } =
     usePostV1ExecuteGraphAgent();
 
   async function handleDelete() {
+    setIsDeleting(true);
     try {
       await deleteSchedule({ scheduleId: schedule.id });
 
       toast({ title: "Schedule deleted" });
-      setShowDeleteDialog(false);
-
-      onDeleted?.();
-
-      queryClient.invalidateQueries({
-        queryKey: getGetV1ListExecutionSchedulesForAGraphQueryOptions(
-          agent.graph_id,
-        ).queryKey,
+      // The other lists; the workflow's own is read again before the
+      // selection moves on.
+      invalidateAllScheduleQueries(queryClient);
+      await refetchSchedulesAfterDelete({
+        queryClient,
+        graphID: agent.graph_id,
+        deletedScheduleID: schedule.id,
       });
+
+      setShowDeleteDialog(false);
+      onDeleted?.();
     } catch (error: unknown) {
       toast({
         title: "Failed to delete schedule",
@@ -72,6 +76,8 @@ export function ScheduleActionsDropdown({
             : "An unexpected error occurred.",
         variant: "destructive",
       });
+    } finally {
+      setIsDeleting(false);
     }
   }
 
@@ -79,8 +85,6 @@ export function ScheduleActionsDropdown({
     e.stopPropagation();
 
     try {
-      toast({ title: "Run started" });
-
       const res = await executeAgent({
         graphId: schedule.graph_id,
         graphVersion: schedule.graph_version,
@@ -90,6 +94,7 @@ export function ScheduleActionsDropdown({
           source: "library",
         },
       });
+      toast({ title: "Run started" });
 
       const newRunID = okData(res)?.id;
 
@@ -117,19 +122,15 @@ export function ScheduleActionsDropdown({
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <button
-            className="ml-auto shrink-0 rounded p-1 hover:bg-gray-100"
+            className="ml-auto shrink-0 rounded p-1 text-foreground-subtle hover:bg-surface-hover"
             onClick={(e) => e.stopPropagation()}
             aria-label="More actions"
           >
-            <DotsThreeVertical className="h-5 w-5 text-gray-400" />
+            <Icon icon={MoreVerticalIcon} className="h-5 w-5" />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem
-            onClick={handleRunNow}
-            disabled={isRunning}
-            className="flex items-center gap-2"
-          >
+          <DropdownMenuItem onClick={handleRunNow} disabled={isRunning}>
             {isRunning ? "Running..." : "Run now"}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -138,7 +139,6 @@ export function ScheduleActionsDropdown({
               e.stopPropagation();
               setShowDeleteDialog(true);
             }}
-            className="flex items-center gap-2"
           >
             Delete schedule
           </DropdownMenuItem>

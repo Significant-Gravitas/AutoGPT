@@ -1,7 +1,16 @@
+---
+description: Create, submit and list GitHub pull request reviews, get review comments and resolve review discussions.
+layout:
+  description:
+    visible: false
+---
+
 # GitHub Reviews
 <!-- MANUAL: file_description -->
 Blocks for creating and managing GitHub pull request reviews and review comments.
 <!-- END MANUAL -->
+
+[GitHub on AutoGPT](https://agpt.co/integrations/github/)
 
 ## Github Create Comment Object
 
@@ -145,6 +154,10 @@ Use this to check approval status, see who has reviewed, or analyze the review h
 |-------|-------------|------|----------|
 | repo | GitHub repository | str | Yes |
 | pr_number | Pull request number | int | Yes |
+| reviewer | Only include reviews by this user | str | No |
+| state | Only include reviews with this state. Note: 'pending' reviews are your own unsubmitted draft reviews, which are excluded by any other choice. | "all" \| "approved" \| "changes_requested" \| "commented" \| "dismissed" \| "pending" | No |
+| latest_only | Only include each reviewer's latest review, reflecting their current stance | bool | No |
+| limit | Maximum number of reviews to fetch | int | No |
 
 ### Outputs
 

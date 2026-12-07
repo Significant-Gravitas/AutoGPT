@@ -4,9 +4,11 @@ import { Button } from "@/components/atoms/Button/Button";
 import { Input } from "@/components/atoms/Input/Input";
 import { Dialog } from "@/components/molecules/Dialog/Dialog";
 import { useToast } from "@/components/molecules/Toast/use-toast";
-import { useSupabase } from "@/lib/supabase/hooks/useSupabase";
-import { PencilSimpleIcon } from "@phosphor-icons/react";
+import { useAuth } from "@/lib/auth/hooks/useAuth";
 import { useState } from "react";
+import { PencilIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { isKey } from "@/lib/keyboard";
 
 interface Props {
   currentName: string;
@@ -16,7 +18,7 @@ export function EditNameDialog({ currentName }: Props) {
   const [isOpen, setIsOpen] = useState(false);
   const [name, setName] = useState(currentName);
   const [isSaving, setIsSaving] = useState(false);
-  const { supabase, refreshSession } = useSupabase();
+  const { refreshSession } = useAuth();
   const { toast } = useToast();
 
   function handleOpenChange(open: boolean) {
@@ -26,29 +28,32 @@ export function EditNameDialog({ currentName }: Props) {
 
   async function handleSave() {
     const trimmed = name.trim();
-    if (!trimmed || !supabase) return;
+    if (!trimmed) return;
 
     setIsSaving(true);
-    try {
-      const { error } = await supabase.auth.updateUser({
-        data: { full_name: trimmed },
+    async function save() {
+      // preferred_name is also written by onboarding's "What should I call you?"
+      const res = await fetch("/api/auth/user", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ preferred_name: trimmed }),
       });
 
-      if (error) {
+      if (!res.ok) {
+        const body = await res.json();
         toast({
           title: "Failed to update name",
-          description: error.message,
+          description: body.error ?? "Unknown error",
           variant: "destructive",
         });
         return;
       }
 
-      try {
-        await refreshSession();
-      } catch (e) {
+      const session = await refreshSession();
+      if (session?.error) {
         toast({
           title: "Name saved, but session refresh failed",
-          description: e instanceof Error ? e.message : "Please reload.",
+          description: session.error,
           variant: "destructive",
         });
         setIsOpen(false);
@@ -56,9 +61,10 @@ export function EditNameDialog({ currentName }: Props) {
       }
       setIsOpen(false);
       toast({ title: "Name updated" });
-    } finally {
-      setIsSaving(false);
     }
+    await save().finally(() => {
+      setIsSaving(false);
+    });
   }
 
   return (
@@ -70,9 +76,9 @@ export function EditNameDialog({ currentName }: Props) {
       <Dialog.Trigger>
         <button
           type="button"
-          className="ml-1 inline-flex items-center text-violet-500 transition-colors hover:text-violet-700"
+          className="ml-1 inline-flex items-center text-brand transition-colors hover:text-accent-strong"
         >
-          <PencilSimpleIcon size={16} />
+          <Icon icon={PencilIcon} size={16} />
         </button>
       </Dialog.Trigger>
       <Dialog.Content>
@@ -84,7 +90,7 @@ export function EditNameDialog({ currentName }: Props) {
             value={name}
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (isKey(e, "Enter")) {
                 e.preventDefault();
                 handleSave();
               }

@@ -5,10 +5,12 @@ from pydantic import SecretStr
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.data.block import BlockInput
 from backend.data.model import (
     APIKeyCredentials,
     CredentialsField,
@@ -32,6 +34,10 @@ TEST_CREDENTIALS_INPUT = {
     "type": TEST_CREDENTIALS.type,
     "title": TEST_CREDENTIALS.type,
 }
+
+
+# Unreal Speech: $16 per 1M characters.
+_USD_PER_CHARACTER = 0.000016
 
 
 class UnrealTextToSpeechBlock(Block):
@@ -74,6 +80,7 @@ class UnrealTextToSpeechBlock(Block):
                 }
             },
             test_credentials=TEST_CREDENTIALS,
+            effect=BlockEffect.READ,
         )
 
     @staticmethod
@@ -97,6 +104,9 @@ class UnrealTextToSpeechBlock(Block):
         response = await Requests().post(url, headers=headers, json=data)
         return response.json()
 
+    def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
+        return _text_cost(input_data.get("text") or "")
+
     async def run(
         self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
     ) -> BlockOutput:
@@ -105,10 +115,11 @@ class UnrealTextToSpeechBlock(Block):
             input_data.text,
             input_data.voice_id,
         )
-        self.merge_stats(
-            NodeExecutionStats(
-                provider_cost=float(len(input_data.text)),
-                provider_cost_type="characters",
-            )
-        )
+        self.merge_stats(_text_cost(input_data.text))
         yield "mp3_url", api_response["OutputUri"]
+
+
+def _text_cost(text: str) -> NodeExecutionStats:
+    return NodeExecutionStats(
+        provider_cost=len(text) * _USD_PER_CHARACTER, provider_cost_type="cost_usd"
+    )

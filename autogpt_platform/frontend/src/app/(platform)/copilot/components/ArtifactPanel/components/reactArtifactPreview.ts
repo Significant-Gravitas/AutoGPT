@@ -8,6 +8,8 @@
  *   - No access to parent page cookies, localStorage, or sessionStorage
  *   - No form submissions or popups (no allow-forms / allow-popups)
  *   - Treated as a unique opaque origin by the browser
+ *   - No view of the embedding page URL: SandboxedHtmlFrame loads the
+ *     document from a blob: URL (not srcdoc) with no referrer
  *
  * What's allowed inside the iframe:
  *   - Inline script execution (needed to render React components)
@@ -19,7 +21,10 @@
  * React is loaded from unpkg with pinned version and SRI integrity hashes.
  */
 
-import { TAILWIND_CDN_URL } from "@/lib/iframe-sandbox-csp";
+import {
+  FRAGMENT_LINK_INTERCEPTOR_SCRIPT,
+  TAILWIND_CDN_URL,
+} from "@/lib/iframe-sandbox-csp";
 
 export { transpileReactArtifactSource } from "./transpileReactArtifact";
 
@@ -37,7 +42,7 @@ export function escapeHtml(value: string): string {
  * Previously this copied ALL host stylesheets (200KB+ Tailwind) into every
  * preview iframe. Now we provide a self-contained reset and let artifacts
  * declare their own styles. This avoids tight coupling between the app's CSS
- * and artifact rendering, and keeps the srcdoc size small.
+ * and artifact rendering, and keeps the preview document small.
  */
 export function collectPreviewStyles() {
   return `<style>
@@ -95,6 +100,7 @@ export function buildReactArtifactSrcDoc(
       }
     </style>
     <script src="${TAILWIND_CDN_URL}"></script>
+    ${FRAGMENT_LINK_INTERCEPTOR_SCRIPT}
     <script crossorigin="anonymous" src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"></script><!-- pragma: allowlist secret -->
     <script crossorigin="anonymous" src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"></script><!-- pragma: allowlist secret -->
   </head>

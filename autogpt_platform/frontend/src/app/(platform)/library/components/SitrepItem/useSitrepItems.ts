@@ -5,10 +5,16 @@ import { AgentExecutionStatus } from "@/app/api/__generated__/models/agentExecut
 import type { GraphExecutionMeta } from "@/app/api/__generated__/models/graphExecutionMeta";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
+import {
+  describeFailedSteps,
+  getFailedStepCount,
+  isCompletedWithErrors,
+} from "@/lib/run-health";
 import { useMemo } from "react";
 import type { SitrepItemData, SitrepPriority } from "../../types";
 import {
   isActive,
+  isAgentScheduled,
   isFailed,
   toEndTime,
   endedAfter,
@@ -19,36 +25,48 @@ import {
 export function useSitrepItems(
   agents: LibraryAgent[],
   maxItems: number,
+  scheduledWithinMs?: number,
 ): SitrepItemData[] {
   const { data: executions } = useGetV1ListAllExecutions({
     query: { select: okData },
   });
 
   return useMemo(() => {
-    if (!executions || agents.length === 0) return [];
+    if (agents.length === 0) return [];
 
     const graphIdToAgent = new Map(agents.map((a) => [a.graph_id, a]));
-    const agentExecutions = groupByAgent(executions, graphIdToAgent);
+    const agentExecutions = groupByAgent(executions ?? [], graphIdToAgent);
     const items: SitrepItemData[] = [];
+    const coveredAgentIds = new Set<string>();
 
     for (const [agent, execs] of agentExecutions) {
       const item = buildSitrepFromExecutions(agent, execs);
-      if (item) items.push(item);
+      if (item) {
+        items.push(item);
+        coveredAgentIds.add(agent.id);
+      }
+    }
+
+    for (const agent of agents) {
+      if (coveredAgentIds.has(agent.id)) continue;
+      const configItem = buildSitrepFromConfig(agent, scheduledWithinMs);
+      if (configItem) items.push(configItem);
     }
 
     const order: Record<SitrepPriority, number> = {
       error: 0,
       running: 1,
       stale: 2,
-      success: 3,
-      listening: 4,
-      scheduled: 5,
-      idle: 6,
+      warning: 3,
+      success: 4,
+      listening: 5,
+      scheduled: 6,
+      idle: 7,
     };
     items.sort((a, b) => order[a.priority] - order[b.priority]);
 
     return items.slice(0, maxItems);
-  }, [agents, executions, maxItems]);
+  }, [agents, executions, maxItems, scheduledWithinMs]);
 }
 
 function groupByAgent(
@@ -77,6 +95,11 @@ function buildSitrepFromExecutions(
 ): SitrepItemData | null {
   const active = executions.find((e) => isActive(e.status));
   if (active) {
+    const activityStatus = active.stats?.activity_status ?? null;
+    const countsUp =
+      activityStatus === null &&
+      active.status === AgentExecutionStatus.RUNNING &&
+      Boolean(active.started_at);
     return {
       id: `${agent.id}-${active.id}`,
       agentID: agent.id,
@@ -84,8 +107,8 @@ function buildSitrepFromExecutions(
       executionID: active.id,
       priority: "running",
       message:
-        active.stats?.activity_status ??
-        runningMessage(active.status, active.started_at),
+        activityStatus ?? runningMessage(active.status, active.started_at),
+      runningSince: countsUp ? (active.started_at ?? undefined) : undefined,
       status: "running",
     };
   }
@@ -116,18 +139,87 @@ function buildSitrepFromExecutions(
     (e) => e.status === AgentExecutionStatus.COMPLETED,
   );
   if (lastCompleted) {
-    const summary =
-      lastCompleted.stats?.activity_status ?? "Completed successfully";
+    const summary = lastCompleted.stats?.activity_status;
+    if (isCompletedWithErrors(lastCompleted)) {
+      const failedSteps = describeFailedSteps(
+        getFailedStepCount(lastCompleted),
+      );
+      return {
+        id: `${agent.id}-${lastCompleted.id}`,
+        agentID: agent.id,
+        agentName: agent.name,
+        executionID: lastCompleted.id,
+        priority: "warning",
+        message: summary
+          ? `${failedSteps} — ${summary}`
+          : `Completed with errors: ${failedSteps}`,
+        status: "idle",
+      };
+    }
     return {
       id: `${agent.id}-${lastCompleted.id}`,
       agentID: agent.id,
       agentName: agent.name,
       executionID: lastCompleted.id,
       priority: "success",
-      message: typeof summary === "string" ? summary : "Completed successfully",
+      message: summary ?? "Completed successfully",
       status: "idle",
     };
   }
 
   return null;
+}
+
+function buildSitrepFromConfig(
+  agent: LibraryAgent,
+  scheduledWithinMs?: number,
+): SitrepItemData | null {
+  if (agent.has_external_trigger) {
+    return {
+      id: `${agent.id}-listening`,
+      agentID: agent.id,
+      agentName: agent.name,
+      priority: "listening",
+      message: "Waiting for trigger event",
+      status: "listening",
+    };
+  }
+
+  if (isAgentScheduled(agent)) {
+    if (!isNextRunWithin(agent.next_scheduled_run, scheduledWithinMs)) {
+      return null;
+    }
+    return {
+      id: `${agent.id}-scheduled`,
+      agentID: agent.id,
+      agentName: agent.name,
+      priority: "scheduled",
+      message: formatNextRun(agent.next_scheduled_run),
+      status: "scheduled",
+    };
+  }
+
+  return null;
+}
+
+function isNextRunWithin(
+  iso: string | undefined | null,
+  windowMs: number | undefined,
+): boolean {
+  if (windowMs === undefined) return true;
+  if (!iso) return false;
+  const diff = new Date(iso).getTime() - Date.now();
+  return diff <= windowMs;
+}
+
+function formatNextRun(iso: string | undefined | null): string {
+  if (!iso) return "Has a scheduled run";
+  const diff = new Date(iso).getTime() - Date.now();
+  const minutes = Math.round(diff / 60_000);
+  if (minutes <= 0) return "Scheduled to run soon";
+  if (minutes < 60) return `Scheduled to run in ${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `Scheduled to run in ${hours}h`;
+  const days = Math.round(hours / 24);
+  return `Scheduled to run in ${days}d`;
 }

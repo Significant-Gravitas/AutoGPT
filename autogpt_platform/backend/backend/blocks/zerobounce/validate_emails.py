@@ -10,6 +10,7 @@ from zerobouncesdk.zb_validate_response import (
 from backend.blocks._base import (
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
@@ -21,7 +22,8 @@ from backend.blocks.zerobounce._auth import (
     ZeroBounceCredentials,
     ZeroBounceCredentialsInput,
 )
-from backend.data.model import CredentialsField, SchemaField
+from backend.data.block import BlockInput
+from backend.data.model import CredentialsField, NodeExecutionStats, SchemaField
 
 
 class Response(BaseModel):
@@ -85,6 +87,10 @@ class Response(BaseModel):
     )
 
 
+# ZeroBounce bills $0.008 per validated email on the paid tier.
+_USD_PER_VALIDATION = 0.008
+
+
 class ValidateEmailsBlock(Block):
     """Search for people in Apollo"""
 
@@ -140,22 +146,25 @@ class ValidateEmailsBlock(Block):
                 )
             ],
             test_mock={
-                "validate_email": lambda email, ip_address, credentials: ZBValidateResponse(
-                    data={
-                        "address": email,
-                        "status": ZBValidateStatus.valid,
-                        "sub_status": ZBValidateSubStatus.allowed,
-                        "account": "test",
-                        "domain": "test.com",
-                        "did_you_mean": None,
-                        "domain_age_days": None,
-                        "free_email": False,
-                        "mx_found": False,
-                        "mx_record": None,
-                        "smtp_provider": None,
-                    }
+                "validate_email": lambda email, ip_address, credentials: (
+                    ZBValidateResponse(
+                        data={
+                            "address": email,
+                            "status": ZBValidateStatus.valid,
+                            "sub_status": ZBValidateSubStatus.allowed,
+                            "account": "test",
+                            "domain": "test.com",
+                            "did_you_mean": None,
+                            "domain_age_days": None,
+                            "free_email": False,
+                            "mx_found": False,
+                            "mx_record": None,
+                            "smtp_provider": None,
+                        }
+                    )
                 )
             },
+            effect=BlockEffect.READ,
         )
 
     @staticmethod
@@ -164,6 +173,9 @@ class ValidateEmailsBlock(Block):
     ) -> ZBValidateResponse:
         client = ZeroBounceClient(credentials.api_key.get_secret_value())
         return client.validate_email(email, ip_address)
+
+    def max_usage(self, input_data: BlockInput) -> NodeExecutionStats | None:
+        return _validation_cost()
 
     async def run(
         self,
@@ -176,6 +188,14 @@ class ValidateEmailsBlock(Block):
             input_data.email, input_data.ip_address, credentials
         )
 
+        self.merge_stats(_validation_cost())
+
         response_model = Response(**response.__dict__)
 
         yield "response", response_model
+
+
+def _validation_cost() -> NodeExecutionStats:
+    return NodeExecutionStats(
+        provider_cost=_USD_PER_VALIDATION, provider_cost_type="cost_usd"
+    )

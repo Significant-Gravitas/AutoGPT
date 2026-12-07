@@ -4,22 +4,22 @@ import {
   getGetV1ListGraphExecutionsQueryKey,
   usePostV1ExecuteGraphAgent,
 } from "@/app/api/__generated__/endpoints/graphs/graphs";
-import {
-  getGetV1ListExecutionSchedulesForAGraphQueryOptions,
-  useDeleteV1DeleteExecutionSchedule,
-} from "@/app/api/__generated__/endpoints/schedules/schedules";
+import { useDeleteV1DeleteExecutionSchedule } from "@/app/api/__generated__/endpoints/schedules/schedules";
 import type { GraphExecutionJobInfo } from "@/app/api/__generated__/models/graphExecutionJobInfo";
 import type { LibraryAgent } from "@/app/api/__generated__/models/libraryAgent";
 import { okData } from "@/app/api/helpers";
 import { useToast } from "@/components/molecules/Toast/use-toast";
+import { invalidateAllScheduleQueries } from "@/services/schedules/invalidate-schedules";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { getBuilderHref } from "@/app/(platform)/build/helpers/builderHref";
+import { refetchSchedulesAfterDelete } from "../../../../../helpers";
 
 interface UseSelectedScheduleActionsProps {
   agent: LibraryAgent;
   scheduleId: string;
   schedule?: GraphExecutionJobInfo;
-  onDeleted?: () => void;
+  onDeleted?: (deletedScheduleID: string) => void;
   onSelectRun?: (id: string) => void;
 }
 
@@ -36,17 +36,21 @@ export function useSelectedScheduleActions({
 
   const deleteMutation = useDeleteV1DeleteExecutionSchedule({
     mutation: {
-      onSuccess: () => {
+      // The ID comes from the request: the view may show another schedule by
+      // the time the delete answers.
+      onSuccess: async (_, { scheduleId: deletedScheduleID }) => {
         toast({ title: "Schedule deleted" });
-        setShowDeleteDialog(false);
-
-        onDeleted?.();
-
-        queryClient.invalidateQueries({
-          queryKey: getGetV1ListExecutionSchedulesForAGraphQueryOptions(
-            agent.graph_id,
-          ).queryKey,
+        // The other lists; the workflow's own is read again before the
+        // selection moves on.
+        invalidateAllScheduleQueries(queryClient);
+        await refetchSchedulesAfterDelete({
+          queryClient,
+          graphID: agent.graph_id,
+          deletedScheduleID,
         });
+
+        setShowDeleteDialog(false);
+        onDeleted?.(deletedScheduleID);
       },
       onError: (error: unknown) =>
         toast({
@@ -79,8 +83,6 @@ export function useSelectedScheduleActions({
     }
 
     try {
-      toast({ title: "Run started" });
-
       const res = await executeAgent({
         graphId: schedule.graph_id,
         graphVersion: schedule.graph_version,
@@ -90,6 +92,7 @@ export function useSelectedScheduleActions({
           source: "library",
         },
       });
+      toast({ title: "Run started" });
 
       const newRunID = okData(res)?.id;
 
@@ -112,7 +115,7 @@ export function useSelectedScheduleActions({
     }
   }
 
-  const openInBuilderHref = `/build?flowID=${agent.graph_id}&flowVersion=${agent.graph_version}`;
+  const openInBuilderHref = getBuilderHref(agent.graph_id);
 
   return {
     openInBuilderHref,

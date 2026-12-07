@@ -50,18 +50,16 @@ class AgentInputBlock(Block):
             advanced=True,
         )
         advanced: bool = SchemaField(
-            description="Whether to show the input in the advanced section, if the field is not required.",
-            default=False,
-            advanced=True,
-        )
-        secret: bool = SchemaField(
-            description="Whether the input should be treated as a secret.",
+            description="Whether the input is optional, so a run can leave it blank.",
             default=False,
             advanced=True,
         )
 
         def generate_schema(self):
             return copy.deepcopy(self.get_field_schema("value"))
+
+        def is_optional(self) -> bool:
+            return self.value is not None or self.advanced
 
     class Output(BlockSchema):
         # Use BlockSchema to avoid automatic error field for interface definition
@@ -98,7 +96,9 @@ class AgentInputBlock(Block):
         )
 
     async def run(self, input_data: Input, *args, **kwargs) -> BlockOutput:
-        if input_data.value is not None:
+        # A blank optional input still sends None, so the blocks it feeds run
+        # with their own defaults instead of waiting for it.
+        if input_data.value is not None or input_data.advanced:
             yield "result", input_data.value
 
 
@@ -144,14 +144,12 @@ class AgentOutputBlock(Block):
             default=False,
             advanced=True,
         )
-        secret: bool = SchemaField(
-            description="Whether the output should be treated as a secret.",
-            default=False,
-            advanced=True,
-        )
 
         def generate_schema(self):
             return self.get_field_schema("value")
+
+        def is_optional(self) -> bool:
+            return self.value is not None
 
     class Output(BlockSchema):
         # Use BlockSchema to avoid automatic error field for interface definition
@@ -417,7 +415,10 @@ class AgentFileInputBlock(AgentInputBlock):
             title="Default Value",
         )
         base_64: bool = SchemaField(
-            description="Whether produce an output in base64 format (not recommended, you can pass the string path just fine accross blocks).",
+            description=(
+                "Whether to produce output in base64 format "
+                "(not recommended; you can pass the file reference across blocks)."
+            ),
             default=False,
             advanced=True,
             title="Produce Base64 Output",
@@ -453,6 +454,8 @@ class AgentFileInputBlock(AgentInputBlock):
         **kwargs,
     ) -> BlockOutput:
         if not input_data.value:
+            if input_data.advanced:
+                yield "result", None
             return
 
         # Determine return format based on user preference
@@ -491,7 +494,7 @@ class AgentDropdownInputBlock(AgentInputBlock):
                 "restricted to these values. Leave empty for free-text input."
             ),
             validation_alias=AliasChoices("options", "placeholder_values"),
-            json_schema_extra={"advanced": False, "secret": False},
+            json_schema_extra={"advanced": False},
         )
 
         def generate_schema(self):
@@ -648,8 +651,10 @@ class AgentTableInputBlock(AgentInputBlock):
         """
         Yields the table data as a list of dictionaries.
         """
-        # Pass through the value, defaulting to empty list if None
-        yield "result", input_data.value if input_data.value is not None else []
+        if input_data.value is None and not input_data.advanced:
+            yield "result", []
+        else:
+            yield "result", input_data.value
 
 
 class AgentGoogleDriveFileInputBlock(AgentInputBlock):
@@ -737,7 +742,22 @@ class AgentGoogleDriveFileInputBlock(AgentInputBlock):
         )
         super().__init__(
             id="d3b32f15-6fd7-40e3-be52-e083f51b19a2",
-            description="Block for selecting a file from Google Drive.",
+            description=(
+                "Agent-level input for a Google Drive file. REQUIRED for any "
+                "agent that reads or writes a Drive file (Sheets, Docs, "
+                "Slides, or generic Drive) — the picker is the only source "
+                "of the _credentials_id needed at runtime, so consuming "
+                "blocks cannot receive a hardcoded ID. Set allowed_views to "
+                'match the consumer: ["SPREADSHEETS"] for Sheets, '
+                '["DOCUMENTS"] for Docs, ["PRESENTATIONS"] for Slides '
+                "(leave default for generic Drive). Wire `result` to the "
+                "consumer block's Drive field and leave that field unset in "
+                "the consumer's input_default. Example link to a Google "
+                'Sheets block: {"source_name": "result", "sink_name": '
+                '"spreadsheet"} (use "document" for Docs, "presentation" '
+                "for Slides). Use one input block per distinct file; "
+                "multiple consumers of the same file share it."
+            ),
             disabled=not config.enable_agent_input_subtype_blocks,
             input_schema=AgentGoogleDriveFileInputBlock.Input,
             output_schema=AgentGoogleDriveFileInputBlock.Output,
@@ -756,13 +776,6 @@ class AgentGoogleDriveFileInputBlock(AgentInputBlock):
             ],
             test_output=[("result", test_file)],
         )
-
-    async def run(self, input_data: Input, *args, **kwargs) -> BlockOutput:
-        """
-        Yields the selected Google Drive file.
-        """
-        if input_data.value is not None:
-            yield "result", input_data.value
 
 
 IO_BLOCK_IDs = [

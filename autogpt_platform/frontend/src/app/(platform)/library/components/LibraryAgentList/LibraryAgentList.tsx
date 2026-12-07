@@ -7,7 +7,6 @@ import { InfiniteScroll } from "@/components/contextual/InfiniteScroll/InfiniteS
 import { LibraryAgentCard } from "../LibraryAgentCard/LibraryAgentCard";
 import { LibraryFolder } from "../LibraryFolder/LibraryFolder";
 import { LibrarySubSection } from "../LibrarySubSection/LibrarySubSection";
-import { ArrowLeftIcon, HeartIcon } from "@phosphor-icons/react";
 import { Text } from "@/components/atoms/Text/Text";
 import {
   AnimatePresence,
@@ -17,11 +16,16 @@ import {
 } from "framer-motion";
 import { LibraryFolderEditDialog } from "../LibraryFolderEditDialog/LibraryFolderEditDialog";
 import { LibraryFolderDeleteDialog } from "../LibraryFolderDeleteDialog/LibraryFolderDeleteDialog";
+import { LibraryEmptyState } from "../LibraryEmptyState/LibraryEmptyState";
+import { SchedulesUnavailableNotice } from "@/components/contextual/SchedulesUnavailableNotice/SchedulesUnavailableNotice";
 import type { LibraryTab, AgentStatusFilter, FleetSummary } from "../../types";
 import { useLibraryAgentList } from "./useLibraryAgentList";
 import { AgentBriefingPanel } from "../AgentBriefingPanel/AgentBriefingPanel";
-import { Flag, useGetFlag } from "@/services/feature-flags/use-get-flag";
+import { LowCreditBanner } from "@/components/layout/TopUpPrompt/LowCreditBanner/LowCreditBanner";
 import { useAgentStatusMap, getAgentStatus } from "../../hooks/useAgentStatus";
+import { ArrowLeft02Icon, FavouriteIcon } from "@hugeicons/core-free-icons";
+import { Icon } from "@/components/atoms/Icon/Icon";
+import { duration, spring } from "@/components/styles/motion";
 
 // cancels the current spring and starts a new one from current state.
 const containerVariants = {
@@ -30,7 +34,7 @@ const containerVariants = {
   exit: {
     opacity: 0,
     filter: "blur(4px)",
-    transition: { duration: 0.12 },
+    transition: { duration: duration.instant },
   },
 };
 
@@ -39,7 +43,7 @@ const reducedContainerVariants = {
   show: {},
   exit: {
     opacity: 0,
-    transition: { duration: 0.12 },
+    transition: { duration: duration.instant },
   },
 };
 
@@ -55,15 +59,14 @@ const itemAnimate = {
 
 const itemTransition = {
   type: "spring" as const,
-  stiffness: 300,
-  damping: 25,
-  opacity: { duration: 0.2 },
-  filter: { duration: 0.15 },
+  ...spring.gentle,
+  opacity: { duration: duration.base },
+  filter: { duration: duration.fast },
 };
 
 const reducedItemInitial = { opacity: 0 };
 const reducedItemAnimate = { opacity: 1 };
-const reducedItemTransition = { duration: 0.15 };
+const reducedItemTransition = { duration: duration.fast };
 
 interface Props {
   searchTerm: string;
@@ -94,7 +97,6 @@ export function LibraryAgentList({
   fleetSummary,
   briefingAgents,
 }: Props) {
-  const isAgentBriefingEnabled = useGetFlag(Flag.AGENT_BRIEFING);
   const shouldReduceMotion = useReducedMotion();
   const activeContainerVariants = shouldReduceMotion
     ? reducedContainerVariants
@@ -111,6 +113,9 @@ export function LibraryAgentList({
     displayedCount,
     favoritesCount,
     agents,
+    schedulesUnknown,
+    retrySchedules,
+    retryingSchedules,
     hasNextPage,
     isFetchingNextPage,
     fetchNextPage,
@@ -134,10 +139,20 @@ export function LibraryAgentList({
 
   const agentStatusMap = useAgentStatusMap(agents);
 
+  const hasNoFolders =
+    !showFolders || (foldersData?.folders?.length ?? 0) === 0;
+  const isPristineEmpty =
+    !agentLoading &&
+    !isFavoritesTab &&
+    agents.length === 0 &&
+    hasNoFolders &&
+    !searchTerm &&
+    !selectedFolderId &&
+    statusFilter === "all";
+
   return (
     <>
-      {isAgentBriefingEnabled &&
-        !selectedFolderId &&
+      {!selectedFolderId &&
         fleetSummary &&
         briefingAgents &&
         briefingAgents.length > 0 && (
@@ -156,6 +171,7 @@ export function LibraryAgentList({
           onTabChange={onTabChange}
           allCount={displayedCount}
           favoritesCount={favoritesCount}
+          librarySort={librarySort}
           setLibrarySort={setLibrarySort}
           statusFilter={statusFilter}
           onStatusFilterChange={onStatusFilterChange}
@@ -164,22 +180,33 @@ export function LibraryAgentList({
       )}
 
       <div className="pt-4">
+        {!selectedFolderId && activeTab === "all" && (
+          <div className="mb-4">
+            <LowCreditBanner />
+          </div>
+        )}
+        <SchedulesUnavailableNotice
+          show={schedulesUnknown}
+          onRetry={retrySchedules}
+          retrying={retryingSchedules}
+          className="mb-4"
+        />
         {selectedFolderId && (
           <div className="mb-4 flex items-center gap-2">
             <button
               type="button"
               onClick={() => onFolderSelect(null)}
-              className="inline-flex items-center gap-1 text-sm text-zinc-500 hover:text-zinc-900"
+              className="inline-flex items-center gap-1 text-body text-foreground-tertiary hover:text-foreground-strong"
             >
-              <ArrowLeftIcon className="h-4 w-4" />
+              <Icon icon={ArrowLeft02Icon} className="h-4 w-4" />
               My Library
             </button>
             {currentFolder && (
               <>
-                <Text variant="body" className="text-zinc-400">
+                <Text variant="body" tone="subtle">
                   /
                 </Text>
-                <Text variant="large" className="text-zinc-700">
+                <Text variant="large" tone="body">
                   {currentFolder.name}
                 </Text>
               </>
@@ -190,11 +217,13 @@ export function LibraryAgentList({
           <div className="flex h-[200px] items-center justify-center">
             <LoadingSpinner size="large" />
           </div>
-        ) : isFavoritesTab && agents.length === 0 ? (
-          <div className="flex h-[200px] flex-col items-center justify-center gap-2 text-zinc-500">
-            <HeartIcon className="h-10 w-10" />
-            <Text variant="body">No favorite agents yet</Text>
+        ) : isFavoritesTab && favoritesCount === 0 ? (
+          <div className="flex h-[200px] flex-col items-center justify-center gap-2 text-foreground-tertiary">
+            <Icon icon={FavouriteIcon} className="h-10 w-10" />
+            <Text variant="body">No favorite workflows yet</Text>
           </div>
+        ) : isPristineEmpty ? (
+          <LibraryEmptyState />
         ) : (
           <InfiniteScroll
             isFetchingNextPage={isFetchingNextPage}
@@ -206,7 +235,7 @@ export function LibraryAgentList({
               <AnimatePresence mode="popLayout">
                 <motion.div
                   key={`${activeTab}-${selectedFolderId || "all"}`}
-                  className="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+                  className="grid grid-cols-1 gap-6 sm:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]"
                   variants={activeContainerVariants}
                   initial="hidden"
                   animate="show"

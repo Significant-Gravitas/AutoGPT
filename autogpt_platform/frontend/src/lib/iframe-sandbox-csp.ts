@@ -18,7 +18,9 @@
  *
  * 3. The only data a script inside the iframe can exfiltrate is the artifact
  *    content itself — which the user already sees in the chat. There is no
- *    secret data available inside the sandbox.
+ *    secret data available inside the sandbox. This holds only because
+ *    SandboxedHtmlFrame loads the document from a blob: URL with no referrer;
+ *    a srcdoc document would expose the page URL (and a share token in it).
  *
  * 4. Meta-CSP is unreliable in practice: if AI-generated HTML includes its
  *    own <meta http-equiv="Content-Security-Policy"> before ours, the browser
@@ -31,6 +33,43 @@
 // Pinned to a specific version to reduce exposure to unannounced upstream
 // changes (SRI is not possible because the JIT runtime is generated on demand).
 export const TAILWIND_CDN_URL = "https://cdn.tailwindcss.com/3.4.16";
+
+// Sandboxed iframes without `allow-same-origin` can resolve `href="#id"` links
+// against a base other than their own document (srcdoc used the parent's URL;
+// an artifact may set its own <base>). The default click then navigates the
+// iframe away, which breaks the artifact preview.
+//
+// This script stays inside the iframe document and handles in-page anchor
+// navigation locally by scrolling to the element with the matching id.
+export const FRAGMENT_LINK_INTERCEPTOR_SCRIPT = `<script>
+(function() {
+  if (document.__fragmentLinkInterceptor) return;
+  function handler(e) {
+    if (e.defaultPrevented) return;
+    var t = e.target;
+    if (!t || typeof t.closest !== 'function') return;
+    var a = t.closest('a[href^="#"]');
+    if (!a) return;
+    var href = a.getAttribute('href');
+    if (!href) return;
+    e.preventDefault();
+    window.location.hash = href;
+    var id;
+    try { id = decodeURIComponent(href.slice(1)); } catch (_) { id = href.slice(1); }
+    var target = document.getElementById(id);
+    if (!id || (!target && id.toLowerCase() === 'top')) {
+      window.scrollTo(0, 0);
+      return;
+    }
+    if (!target) return;
+    if (typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+  document.__fragmentLinkInterceptor = handler;
+  document.addEventListener('click', handler);
+})();
+</script>`;
 
 /**
  * Inject content into the <head> of an HTML document string.

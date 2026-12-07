@@ -1,29 +1,44 @@
 # This file contains a lot of prompt block strings that would trigger "line too long"
 # flake8: noqa: E501
+import asyncio
+import hashlib
 import logging
 import math
 import re
-import secrets
+import time
 from abc import ABC
-from enum import Enum, EnumMeta
+from collections.abc import Callable, Iterable
+from enum import Enum
 from json import JSONDecodeError
-from typing import Any, Iterable, List, Literal, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional, cast, get_args
 
 import anthropic
-import ollama
+import groq
 import openai
 from anthropic.types import ToolParam
-from groq import AsyncGroq
 from openai.types.chat import ChatCompletion as OpenAIChatCompletion
 from pydantic import BaseModel, SecretStr
+from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import PydanticUndefined
 
 from backend.blocks._base import (
+    DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS,
     Block,
     BlockCategory,
+    BlockEffect,
     BlockOutput,
     BlockSchemaInput,
     BlockSchemaOutput,
 )
+from backend.blocks.llm_errors import format_llm_error_message, is_invalid_model_error
+from backend.data.llm_registry.llm_models import DEFAULT_LLM_MODEL as DEFAULT_LLM_MODEL
+from backend.data.llm_registry.llm_models import (
+    LEGACY_MODEL_MAPPINGS as LEGACY_MODEL_MAPPINGS,
+)
+from backend.data.llm_registry.llm_models import MODEL_METADATA as MODEL_METADATA
+from backend.data.llm_registry.llm_models import LLMModel as LLMModel
+from backend.data.llm_registry.llm_models import LLMModelMeta as LLMModelMeta
+from backend.data.llm_registry.llm_models import ModelMetadata as ModelMetadata
 from backend.data.model import (
     APIKeyCredentials,
     CredentialsField,
@@ -31,28 +46,125 @@ from backend.data.model import (
     NodeExecutionStats,
     SchemaField,
 )
-from backend.integrations.providers import ProviderName
+from backend.integrations.credentials_store import is_system_credential
+from backend.integrations.providers import ProviderName, provider_key
 from backend.util import json
-from backend.util.clients import OPENROUTER_BASE_URL
-from backend.util.logging import TruncatedLogger
-from backend.util.openai_responses import (
-    convert_tools_to_responses_format,
-    extract_responses_content,
-    extract_responses_reasoning,
-    extract_responses_tool_calls,
-    extract_responses_usage,
+from backend.util.file import MediaFileType
+from backend.util.llm.attachments import (
+    LLMAttachment,
+    check_model_accepts,
+    load_attachments,
+    user_message,
+    without_file_data,
 )
-from backend.util.prompt import compress_context, estimate_token_count
-from backend.util.request import validate_url_host
+
+# ``ToolCall`` and ``ToolContentBlock`` live in the shared
+# ``util.llm.conversions`` module so every LLM caller (block layer,
+# dream pass, copilot chat) references one canonical type. Re-export
+# them here so existing ``from backend.blocks.llm import
+# ToolContentBlock`` imports keep working.
+from backend.util.llm.conversions import (
+    ToolCall,
+    ToolContentBlock,
+    sanitize_messages_for_utf8,
+)
+from backend.util.llm.http_attempts import HttpAttemptLog, current_http_attempts
+from backend.util.llm.prompt_refusal import PromptRefusedError, is_prompt_refused
+from backend.util.llm.provider_billing import (
+    ProviderUnavailableError,
+    is_provider_out_of_credits,
+    report_provider_out_of_credits,
+)
+from backend.util.llm.providers import timeout_error
+from backend.util.llm.request_too_large import (
+    PromptOverWindowError,
+    RequestTooLargeError,
+    ToolSchemasOverWindowError,
+    is_request_too_large,
+)
+from backend.util.llm.saturation import track_llm_call
+from backend.util.logging import TruncatedLogger
+from backend.util.prompt import (
+    compress_context,
+    estimate_file_tokens,
+    estimate_token_count,
+    estimate_token_count_str,
+    without_estimate_keys,
+)
 from backend.util.settings import Settings
 from backend.util.text import TextFormatter
+
+if TYPE_CHECKING:
+    # Runtime import would cycle: data.execution imports backend.blocks.
+    from backend.data.execution import ExecutionContext
 
 settings = Settings()
 logger = TruncatedLogger(logging.getLogger(__name__), "[LLM-Block]")
 fmt = TextFormatter(autoescape=False)
 
+
+def strip_prompt_value_keys(values: dict[str, str]) -> dict[str, str]:
+    """Strip whitespace around prompt-value keys so `{{name}}` finds `name `.
+
+    A key that is already clean wins over one that only matches once stripped;
+    among padded keys that strip to the same name, the first one wins. A key
+    that is only whitespace is dropped.
+    """
+    stripped: dict[str, str] = {}
+    for key, value in values.items():
+        clean = _strip_key_padding(key)
+        if clean and (clean == key or clean not in values):
+            stripped.setdefault(clean, value)
+    return stripped
+
+
+def _strip_key_padding(key: str) -> str:
+    # str.strip() keeps U+FEFF, which the builder's JavaScript trim() removes.
+    start, end = 0, len(key)
+    while start < end and (key[start].isspace() or key[start] == "\ufeff"):
+        start += 1
+    while end > start and (key[end - 1].isspace() or key[end - 1] == "\ufeff"):
+        end -= 1
+    return key[start:end]
+
+
 # HTTP status codes for user-caused errors that should not be reported to Sentry.
 USER_ERROR_STATUS_CODES = (401, 403, 429)
+
+# Non-streaming calls emit no bytes until the completion is done, so this
+# budget has to span the entire generation, not time-to-first-byte.
+LLM_REQUEST_TIMEOUT_SECONDS: int = settings.config.llm_request_timeout_seconds
+
+# Only a cutoff that ate most of the budget was mid-inference; a fast fail burns
+# nothing, and paging on those during an outage would bury the ones that cost.
+_SPEND_BURNED_ELAPSED_FRACTION = 0.9
+
+# A request still open after this long was generating, whatever the slice was.
+# Matches the lowest llm_request_timeout_seconds the settings allow.
+_SPEND_BURNED_MIN_IN_FLIGHT_SECONDS = 30
+
+# A retry gets only what is left of the shared deadline. Below this it would
+# almost surely be cut off mid-inference, billed and wasted, so stop instead.
+# Capped at half the budget: at the shortest budget the settings allow (30s),
+# a 30s floor would rule out every retry.
+LLM_MIN_ATTEMPT_SECONDS = 30
+
+# A prompt stays this far below a model's max_input_tokens (OpenAI's 272K
+# long-context price step). Our estimate (a stand-in tokenizer, our own
+# message framing, tool schemas as JSON) can fall a few percent short of
+# what the provider counts and bills.
+INPUT_LIMIT_MARGIN = 0.03
+
+# The fewest reply tokens a call is sent with; OpenAI's Responses API
+# refuses a max_output_tokens below 16.
+MIN_OUTPUT_TOKENS = 16
+
+# One clock for the retry deadline and timeout classification; tests patch it.
+_now = time.monotonic
+
+# Stable, greppable Sentry title — never interpolate into it (see #14292).
+SPEND_BURNED_ALERT = "LLM call cut off mid-inference — provider billed, user refunded"
+_spend_alert_logger = logging.getLogger(__name__)
 
 LLMProviderName = Literal[
     ProviderName.AIML_API,
@@ -64,7 +176,14 @@ LLMProviderName = Literal[
     ProviderName.LLAMA_API,
     ProviderName.V0,
 ]
-AICredentials = CredentialsMetaInput[LLMProviderName, Literal["api_key"]]
+AICredentials = (
+    CredentialsMetaInput[LLMProviderName, Literal["api_key"]] | SkipJsonSchema[None]
+)
+# Providers whose credential use is a model call rather than an action taken
+# on the user's behalf; activity feeds leave these out.
+LLM_PROVIDER_NAMES: frozenset[str] = frozenset(
+    provider.value for provider in get_args(LLMProviderName)
+)
 
 TEST_CREDENTIALS = APIKeyCredentials(
     id="769f6af7-820b-4d5d-9b7a-ab82bbc165f",
@@ -81,674 +200,43 @@ TEST_CREDENTIALS_INPUT = {
 }
 
 
-def AICredentialsField() -> AICredentials:
+def AICredentialsField(*, allow_credential_free: bool = True) -> AICredentials:
     return CredentialsField(
         description="API key for the LLM provider.",
         discriminator="model",
         discriminator_mapping={
-            model.value: model.metadata.provider for model in LlmModel
+            model.value: model.metadata.provider
+            for model in LLMModel
+            if model.metadata.provider != ProviderName.OLLAMA
         },
+        credential_free_discriminator_values={
+            model.value
+            for model in LLMModel
+            if allow_credential_free and model.metadata.provider == ProviderName.OLLAMA
+        },
+        default=None if allow_credential_free else PydanticUndefined,
     )
 
 
-class ModelMetadata(NamedTuple):
-    provider: str
-    context_window: int
-    max_output_tokens: int | None
-    display_name: str
-    provider_name: str
-    creator_name: str
-    price_tier: Literal[1, 2, 3]
-
-
-class LlmModelMeta(EnumMeta):
-    pass
-
-
-class LlmModel(str, Enum, metaclass=LlmModelMeta):
-    @classmethod
-    def _missing_(cls, value: object) -> "LlmModel | None":
-        """Handle provider-prefixed model names like 'anthropic/claude-sonnet-4-6'."""
-        if isinstance(value, str) and "/" in value:
-            stripped = value.split("/", 1)[1]
-            try:
-                return cls(stripped)
-            except ValueError:
-                return None
-        return None
-
-    # OpenAI models
-    O3_MINI = "o3-mini"
-    O3 = "o3-2025-04-16"
-    O1 = "o1"
-    O1_MINI = "o1-mini"
-    # GPT-5 models
-    GPT5_2 = "gpt-5.2-2025-12-11"
-    GPT5_1 = "gpt-5.1-2025-11-13"
-    GPT5 = "gpt-5-2025-08-07"
-    GPT5_MINI = "gpt-5-mini-2025-08-07"
-    GPT5_NANO = "gpt-5-nano-2025-08-07"
-    GPT5_CHAT = "gpt-5-chat-latest"
-    GPT41 = "gpt-4.1-2025-04-14"
-    GPT41_MINI = "gpt-4.1-mini-2025-04-14"
-    GPT4O_MINI = "gpt-4o-mini"
-    GPT4O = "gpt-4o"
-    GPT4_TURBO = "gpt-4-turbo"
-    # Anthropic models
-    CLAUDE_4_1_OPUS = "claude-opus-4-1-20250805"
-    CLAUDE_4_OPUS = "claude-opus-4-20250514"
-    CLAUDE_4_SONNET = "claude-sonnet-4-20250514"
-    CLAUDE_4_5_OPUS = "claude-opus-4-5-20251101"
-    CLAUDE_4_5_SONNET = "claude-sonnet-4-5-20250929"
-    CLAUDE_4_5_HAIKU = "claude-haiku-4-5-20251001"
-    CLAUDE_4_6_OPUS = "claude-opus-4-6"
-    CLAUDE_4_6_SONNET = "claude-sonnet-4-6"
-    CLAUDE_3_HAIKU = "claude-3-haiku-20240307"
-    # AI/ML API models
-    AIML_API_QWEN2_5_72B = "Qwen/Qwen2.5-72B-Instruct-Turbo"
-    AIML_API_LLAMA3_1_70B = "nvidia/llama-3.1-nemotron-70b-instruct"
-    AIML_API_LLAMA3_3_70B = "meta-llama/Llama-3.3-70B-Instruct-Turbo"
-    AIML_API_META_LLAMA_3_1_70B = "meta-llama/Meta-Llama-3.1-70B-Instruct-Turbo"
-    AIML_API_LLAMA_3_2_3B = "meta-llama/Llama-3.2-3B-Instruct-Turbo"
-    # Groq models
-    LLAMA3_3_70B = "llama-3.3-70b-versatile"
-    LLAMA3_1_8B = "llama-3.1-8b-instant"
-    # Ollama models
-    OLLAMA_LLAMA3_3 = "llama3.3"
-    OLLAMA_LLAMA3_2 = "llama3.2"
-    OLLAMA_LLAMA3_8B = "llama3"
-    OLLAMA_LLAMA3_405B = "llama3.1:405b"
-    OLLAMA_DOLPHIN = "dolphin-mistral:latest"
-    # OpenRouter models
-    OPENAI_GPT_OSS_120B = "openai/gpt-oss-120b"
-    OPENAI_GPT_OSS_20B = "openai/gpt-oss-20b"
-    GEMINI_2_5_PRO_PREVIEW = "google/gemini-2.5-pro-preview-03-25"
-    GEMINI_2_5_PRO = "google/gemini-2.5-pro"
-    GEMINI_3_1_PRO_PREVIEW = "google/gemini-3.1-pro-preview"
-    GEMINI_3_FLASH_PREVIEW = "google/gemini-3-flash-preview"
-    GEMINI_2_5_FLASH = "google/gemini-2.5-flash"
-    GEMINI_2_0_FLASH = "google/gemini-2.0-flash-001"
-    GEMINI_3_1_FLASH_LITE_PREVIEW = "google/gemini-3.1-flash-lite-preview"
-    GEMINI_2_5_FLASH_LITE_PREVIEW = "google/gemini-2.5-flash-lite-preview-06-17"
-    GEMINI_2_0_FLASH_LITE = "google/gemini-2.0-flash-lite-001"
-    MISTRAL_NEMO = "mistralai/mistral-nemo"
-    MISTRAL_LARGE_3 = "mistralai/mistral-large-2512"
-    MISTRAL_MEDIUM_3_1 = "mistralai/mistral-medium-3.1"
-    MISTRAL_SMALL_3_2 = "mistralai/mistral-small-3.2-24b-instruct"
-    CODESTRAL = "mistralai/codestral-2508"
-    COHERE_COMMAND_R_08_2024 = "cohere/command-r-08-2024"
-    COHERE_COMMAND_R_PLUS_08_2024 = "cohere/command-r-plus-08-2024"
-    COHERE_COMMAND_A_03_2025 = "cohere/command-a-03-2025"
-    COHERE_COMMAND_A_TRANSLATE_08_2025 = "cohere/command-a-translate-08-2025"
-    COHERE_COMMAND_A_REASONING_08_2025 = "cohere/command-a-reasoning-08-2025"
-    COHERE_COMMAND_A_VISION_07_2025 = "cohere/command-a-vision-07-2025"
-    DEEPSEEK_CHAT = "deepseek/deepseek-chat"  # Actually: DeepSeek V3
-    DEEPSEEK_R1_0528 = "deepseek/deepseek-r1-0528"
-    PERPLEXITY_SONAR = "perplexity/sonar"
-    PERPLEXITY_SONAR_PRO = "perplexity/sonar-pro"
-    PERPLEXITY_SONAR_REASONING_PRO = "perplexity/sonar-reasoning-pro"
-    PERPLEXITY_SONAR_DEEP_RESEARCH = "perplexity/sonar-deep-research"
-    NOUSRESEARCH_HERMES_3_LLAMA_3_1_405B = "nousresearch/hermes-3-llama-3.1-405b"
-    NOUSRESEARCH_HERMES_3_LLAMA_3_1_70B = "nousresearch/hermes-3-llama-3.1-70b"
-    AMAZON_NOVA_LITE_V1 = "amazon/nova-lite-v1"
-    AMAZON_NOVA_MICRO_V1 = "amazon/nova-micro-v1"
-    AMAZON_NOVA_PRO_V1 = "amazon/nova-pro-v1"
-    MICROSOFT_WIZARDLM_2_8X22B = "microsoft/wizardlm-2-8x22b"
-    MICROSOFT_PHI_4 = "microsoft/phi-4"
-    GRYPHE_MYTHOMAX_L2_13B = "gryphe/mythomax-l2-13b"
-    META_LLAMA_4_SCOUT = "meta-llama/llama-4-scout"
-    META_LLAMA_4_MAVERICK = "meta-llama/llama-4-maverick"
-    GROK_3 = "x-ai/grok-3"
-    GROK_4 = "x-ai/grok-4"
-    GROK_4_FAST = "x-ai/grok-4-fast"
-    GROK_4_1_FAST = "x-ai/grok-4.1-fast"
-    GROK_4_20 = "x-ai/grok-4.20"
-    GROK_4_20_MULTI_AGENT = "x-ai/grok-4.20-multi-agent"
-    GROK_CODE_FAST_1 = "x-ai/grok-code-fast-1"
-    KIMI_K2 = "moonshotai/kimi-k2"
-    QWEN3_235B_A22B_THINKING = "qwen/qwen3-235b-a22b-thinking-2507"
-    QWEN3_CODER = "qwen/qwen3-coder"
-    # Z.ai (Zhipu) models
-    ZAI_GLM_4_32B = "z-ai/glm-4-32b"
-    ZAI_GLM_4_5 = "z-ai/glm-4.5"
-    ZAI_GLM_4_5_AIR = "z-ai/glm-4.5-air"
-    ZAI_GLM_4_5_AIR_FREE = "z-ai/glm-4.5-air:free"
-    ZAI_GLM_4_5V = "z-ai/glm-4.5v"
-    ZAI_GLM_4_6 = "z-ai/glm-4.6"
-    ZAI_GLM_4_6V = "z-ai/glm-4.6v"
-    ZAI_GLM_4_7 = "z-ai/glm-4.7"
-    ZAI_GLM_4_7_FLASH = "z-ai/glm-4.7-flash"
-    ZAI_GLM_5 = "z-ai/glm-5"
-    ZAI_GLM_5_TURBO = "z-ai/glm-5-turbo"
-    ZAI_GLM_5V_TURBO = "z-ai/glm-5v-turbo"
-    # Llama API models
-    LLAMA_API_LLAMA_4_SCOUT = "Llama-4-Scout-17B-16E-Instruct-FP8"
-    LLAMA_API_LLAMA4_MAVERICK = "Llama-4-Maverick-17B-128E-Instruct-FP8"
-    LLAMA_API_LLAMA3_3_8B = "Llama-3.3-8B-Instruct"
-    LLAMA_API_LLAMA3_3_70B = "Llama-3.3-70B-Instruct"
-    # v0 by Vercel models
-    V0_1_5_MD = "v0-1.5-md"
-    V0_1_5_LG = "v0-1.5-lg"
-    V0_1_0_MD = "v0-1.0-md"
-
-    @classmethod
-    def __get_pydantic_json_schema__(cls, schema, handler):
-        json_schema = handler(schema)
-        llm_model_metadata = {}
-        for model in cls:
-            model_name = model.value
-            metadata = model.metadata
-            llm_model_metadata[model_name] = {
-                "creator": metadata.creator_name,
-                "creator_name": metadata.creator_name,
-                "title": metadata.display_name,
-                "provider": metadata.provider,
-                "provider_name": metadata.provider_name,
-                "name": model_name,
-                "price_tier": metadata.price_tier,
-            }
-        json_schema["llm_model"] = True
-        json_schema["llm_model_metadata"] = llm_model_metadata
-        return json_schema
-
-    @property
-    def metadata(self) -> ModelMetadata:
-        return MODEL_METADATA[self]
-
-    @property
-    def provider(self) -> str:
-        return self.metadata.provider
-
-    @property
-    def context_window(self) -> int:
-        return self.metadata.context_window
-
-    @property
-    def max_output_tokens(self) -> int | None:
-        return self.metadata.max_output_tokens
-
-
-MODEL_METADATA = {
-    # https://platform.openai.com/docs/models
-    LlmModel.O3: ModelMetadata("openai", 200000, 100000, "O3", "OpenAI", "OpenAI", 2),
-    LlmModel.O3_MINI: ModelMetadata(
-        "openai", 200000, 100000, "O3 Mini", "OpenAI", "OpenAI", 1
-    ),  # o3-mini-2025-01-31
-    LlmModel.O1: ModelMetadata(
-        "openai", 200000, 100000, "O1", "OpenAI", "OpenAI", 3
-    ),  # o1-2024-12-17
-    LlmModel.O1_MINI: ModelMetadata(
-        "openai", 128000, 65536, "O1 Mini", "OpenAI", "OpenAI", 2
-    ),  # o1-mini-2024-09-12
-    # GPT-5 models
-    LlmModel.GPT5_2: ModelMetadata(
-        "openai", 400000, 128000, "GPT-5.2", "OpenAI", "OpenAI", 3
-    ),
-    LlmModel.GPT5_1: ModelMetadata(
-        "openai", 400000, 128000, "GPT-5.1", "OpenAI", "OpenAI", 2
-    ),
-    LlmModel.GPT5: ModelMetadata(
-        "openai", 400000, 128000, "GPT-5", "OpenAI", "OpenAI", 1
-    ),
-    LlmModel.GPT5_MINI: ModelMetadata(
-        "openai", 400000, 128000, "GPT-5 Mini", "OpenAI", "OpenAI", 1
-    ),
-    LlmModel.GPT5_NANO: ModelMetadata(
-        "openai", 400000, 128000, "GPT-5 Nano", "OpenAI", "OpenAI", 1
-    ),
-    LlmModel.GPT5_CHAT: ModelMetadata(
-        "openai", 400000, 16384, "GPT-5 Chat Latest", "OpenAI", "OpenAI", 2
-    ),
-    LlmModel.GPT41: ModelMetadata(
-        "openai", 1047576, 32768, "GPT-4.1", "OpenAI", "OpenAI", 1
-    ),
-    LlmModel.GPT41_MINI: ModelMetadata(
-        "openai", 1047576, 32768, "GPT-4.1 Mini", "OpenAI", "OpenAI", 1
-    ),
-    LlmModel.GPT4O_MINI: ModelMetadata(
-        "openai", 128000, 16384, "GPT-4o Mini", "OpenAI", "OpenAI", 1
-    ),  # gpt-4o-mini-2024-07-18
-    LlmModel.GPT4O: ModelMetadata(
-        "openai", 128000, 16384, "GPT-4o", "OpenAI", "OpenAI", 2
-    ),  # gpt-4o-2024-08-06
-    LlmModel.GPT4_TURBO: ModelMetadata(
-        "openai", 128000, 4096, "GPT-4 Turbo", "OpenAI", "OpenAI", 3
-    ),  # gpt-4-turbo-2024-04-09
-    # https://docs.anthropic.com/en/docs/about-claude/models
-    LlmModel.CLAUDE_4_1_OPUS: ModelMetadata(
-        "anthropic", 200000, 32000, "Claude Opus 4.1", "Anthropic", "Anthropic", 3
-    ),  # claude-opus-4-1-20250805
-    LlmModel.CLAUDE_4_OPUS: ModelMetadata(
-        "anthropic", 200000, 32000, "Claude Opus 4", "Anthropic", "Anthropic", 3
-    ),  # claude-4-opus-20250514
-    LlmModel.CLAUDE_4_SONNET: ModelMetadata(
-        "anthropic", 200000, 64000, "Claude Sonnet 4", "Anthropic", "Anthropic", 2
-    ),  # claude-4-sonnet-20250514
-    LlmModel.CLAUDE_4_6_OPUS: ModelMetadata(
-        "anthropic", 200000, 128000, "Claude Opus 4.6", "Anthropic", "Anthropic", 3
-    ),  # claude-opus-4-6
-    LlmModel.CLAUDE_4_6_SONNET: ModelMetadata(
-        "anthropic", 200000, 64000, "Claude Sonnet 4.6", "Anthropic", "Anthropic", 3
-    ),  # claude-sonnet-4-6
-    LlmModel.CLAUDE_4_5_OPUS: ModelMetadata(
-        "anthropic", 200000, 64000, "Claude Opus 4.5", "Anthropic", "Anthropic", 3
-    ),  # claude-opus-4-5-20251101
-    LlmModel.CLAUDE_4_5_SONNET: ModelMetadata(
-        "anthropic", 200000, 64000, "Claude Sonnet 4.5", "Anthropic", "Anthropic", 3
-    ),  # claude-sonnet-4-5-20250929
-    LlmModel.CLAUDE_4_5_HAIKU: ModelMetadata(
-        "anthropic", 200000, 64000, "Claude Haiku 4.5", "Anthropic", "Anthropic", 2
-    ),  # claude-haiku-4-5-20251001
-    LlmModel.CLAUDE_3_HAIKU: ModelMetadata(
-        "anthropic", 200000, 4096, "Claude 3 Haiku", "Anthropic", "Anthropic", 1
-    ),  # claude-3-haiku-20240307
-    # https://docs.aimlapi.com/api-overview/model-database/text-models
-    LlmModel.AIML_API_QWEN2_5_72B: ModelMetadata(
-        "aiml_api", 32000, 8000, "Qwen 2.5 72B Instruct Turbo", "AI/ML", "Qwen", 1
-    ),
-    LlmModel.AIML_API_LLAMA3_1_70B: ModelMetadata(
-        "aiml_api",
-        128000,
-        40000,
-        "Llama 3.1 Nemotron 70B Instruct",
-        "AI/ML",
-        "Nvidia",
-        1,
-    ),
-    LlmModel.AIML_API_LLAMA3_3_70B: ModelMetadata(
-        "aiml_api", 128000, None, "Llama 3.3 70B Instruct Turbo", "AI/ML", "Meta", 1
-    ),
-    LlmModel.AIML_API_META_LLAMA_3_1_70B: ModelMetadata(
-        "aiml_api", 131000, 2000, "Llama 3.1 70B Instruct Turbo", "AI/ML", "Meta", 1
-    ),
-    LlmModel.AIML_API_LLAMA_3_2_3B: ModelMetadata(
-        "aiml_api", 128000, None, "Llama 3.2 3B Instruct Turbo", "AI/ML", "Meta", 1
-    ),
-    # https://console.groq.com/docs/models
-    LlmModel.LLAMA3_3_70B: ModelMetadata(
-        "groq", 128000, 32768, "Llama 3.3 70B Versatile", "Groq", "Meta", 1
-    ),
-    LlmModel.LLAMA3_1_8B: ModelMetadata(
-        "groq", 128000, 8192, "Llama 3.1 8B Instant", "Groq", "Meta", 1
-    ),
-    # https://ollama.com/library
-    LlmModel.OLLAMA_LLAMA3_3: ModelMetadata(
-        "ollama", 8192, None, "Llama 3.3", "Ollama", "Meta", 1
-    ),
-    LlmModel.OLLAMA_LLAMA3_2: ModelMetadata(
-        "ollama", 8192, None, "Llama 3.2", "Ollama", "Meta", 1
-    ),
-    LlmModel.OLLAMA_LLAMA3_8B: ModelMetadata(
-        "ollama", 8192, None, "Llama 3", "Ollama", "Meta", 1
-    ),
-    LlmModel.OLLAMA_LLAMA3_405B: ModelMetadata(
-        "ollama", 8192, None, "Llama 3.1 405B", "Ollama", "Meta", 1
-    ),
-    LlmModel.OLLAMA_DOLPHIN: ModelMetadata(
-        "ollama", 32768, None, "Dolphin Mistral Latest", "Ollama", "Mistral AI", 1
-    ),
-    # https://openrouter.ai/models
-    LlmModel.GEMINI_2_5_PRO_PREVIEW: ModelMetadata(
-        "open_router",
-        1048576,
-        65536,
-        "Gemini 2.5 Pro Preview 03.25",
-        "OpenRouter",
-        "Google",
-        2,
-    ),
-    LlmModel.GEMINI_2_5_PRO: ModelMetadata(
-        "open_router",
-        1048576,
-        65536,
-        "Gemini 2.5 Pro",
-        "OpenRouter",
-        "Google",
-        2,
-    ),
-    LlmModel.GEMINI_3_1_PRO_PREVIEW: ModelMetadata(
-        "open_router",
-        1048576,
-        65536,
-        "Gemini 3.1 Pro Preview",
-        "OpenRouter",
-        "Google",
-        2,
-    ),
-    LlmModel.GEMINI_3_FLASH_PREVIEW: ModelMetadata(
-        "open_router",
-        1048576,
-        65536,
-        "Gemini 3 Flash Preview",
-        "OpenRouter",
-        "Google",
-        1,
-    ),
-    LlmModel.GEMINI_2_5_FLASH: ModelMetadata(
-        "open_router", 1048576, 65535, "Gemini 2.5 Flash", "OpenRouter", "Google", 1
-    ),
-    LlmModel.GEMINI_2_0_FLASH: ModelMetadata(
-        "open_router", 1048576, 8192, "Gemini 2.0 Flash 001", "OpenRouter", "Google", 1
-    ),
-    LlmModel.GEMINI_3_1_FLASH_LITE_PREVIEW: ModelMetadata(
-        "open_router",
-        1048576,
-        65536,
-        "Gemini 3.1 Flash Lite Preview",
-        "OpenRouter",
-        "Google",
-        1,
-    ),
-    LlmModel.GEMINI_2_5_FLASH_LITE_PREVIEW: ModelMetadata(
-        "open_router",
-        1048576,
-        65535,
-        "Gemini 2.5 Flash Lite Preview 06.17",
-        "OpenRouter",
-        "Google",
-        1,
-    ),
-    LlmModel.GEMINI_2_0_FLASH_LITE: ModelMetadata(
-        "open_router",
-        1048576,
-        8192,
-        "Gemini 2.0 Flash Lite 001",
-        "OpenRouter",
-        "Google",
-        1,
-    ),
-    LlmModel.MISTRAL_NEMO: ModelMetadata(
-        "open_router", 128000, 4096, "Mistral Nemo", "OpenRouter", "Mistral AI", 1
-    ),
-    LlmModel.MISTRAL_LARGE_3: ModelMetadata(
-        "open_router",
-        262144,
-        None,
-        "Mistral Large 3 2512",
-        "OpenRouter",
-        "Mistral AI",
-        2,
-    ),
-    LlmModel.MISTRAL_MEDIUM_3_1: ModelMetadata(
-        "open_router",
-        131072,
-        None,
-        "Mistral Medium 3.1",
-        "OpenRouter",
-        "Mistral AI",
-        2,
-    ),
-    LlmModel.MISTRAL_SMALL_3_2: ModelMetadata(
-        "open_router",
-        131072,
-        131072,
-        "Mistral Small 3.2 24B",
-        "OpenRouter",
-        "Mistral AI",
-        1,
-    ),
-    LlmModel.CODESTRAL: ModelMetadata(
-        "open_router",
-        256000,
-        None,
-        "Codestral 2508",
-        "OpenRouter",
-        "Mistral AI",
-        1,
-    ),
-    LlmModel.COHERE_COMMAND_R_08_2024: ModelMetadata(
-        "open_router", 128000, 4096, "Command R 08.2024", "OpenRouter", "Cohere", 1
-    ),
-    LlmModel.COHERE_COMMAND_R_PLUS_08_2024: ModelMetadata(
-        "open_router", 128000, 4096, "Command R Plus 08.2024", "OpenRouter", "Cohere", 2
-    ),
-    LlmModel.COHERE_COMMAND_A_03_2025: ModelMetadata(
-        "open_router", 256000, 8192, "Command A 03.2025", "OpenRouter", "Cohere", 2
-    ),
-    LlmModel.COHERE_COMMAND_A_TRANSLATE_08_2025: ModelMetadata(
-        "open_router",
-        128000,
-        8192,
-        "Command A Translate 08.2025",
-        "OpenRouter",
-        "Cohere",
-        2,
-    ),
-    LlmModel.COHERE_COMMAND_A_REASONING_08_2025: ModelMetadata(
-        "open_router",
-        256000,
-        32768,
-        "Command A Reasoning 08.2025",
-        "OpenRouter",
-        "Cohere",
-        3,
-    ),
-    LlmModel.COHERE_COMMAND_A_VISION_07_2025: ModelMetadata(
-        "open_router",
-        128000,
-        8192,
-        "Command A Vision 07.2025",
-        "OpenRouter",
-        "Cohere",
-        2,
-    ),
-    LlmModel.DEEPSEEK_CHAT: ModelMetadata(
-        "open_router", 64000, 2048, "DeepSeek Chat", "OpenRouter", "DeepSeek", 1
-    ),
-    LlmModel.DEEPSEEK_R1_0528: ModelMetadata(
-        "open_router", 163840, 163840, "DeepSeek R1 0528", "OpenRouter", "DeepSeek", 1
-    ),
-    LlmModel.PERPLEXITY_SONAR: ModelMetadata(
-        "open_router", 127000, 8000, "Sonar", "OpenRouter", "Perplexity", 1
-    ),
-    LlmModel.PERPLEXITY_SONAR_PRO: ModelMetadata(
-        "open_router", 200000, 8000, "Sonar Pro", "OpenRouter", "Perplexity", 2
-    ),
-    LlmModel.PERPLEXITY_SONAR_REASONING_PRO: ModelMetadata(
-        "open_router",
-        128000,
-        8000,
-        "Sonar Reasoning Pro",
-        "OpenRouter",
-        "Perplexity",
-        2,
-    ),
-    LlmModel.PERPLEXITY_SONAR_DEEP_RESEARCH: ModelMetadata(
-        "open_router",
-        128000,
-        16000,
-        "Sonar Deep Research",
-        "OpenRouter",
-        "Perplexity",
-        3,
-    ),
-    LlmModel.NOUSRESEARCH_HERMES_3_LLAMA_3_1_405B: ModelMetadata(
-        "open_router",
-        131000,
-        4096,
-        "Hermes 3 Llama 3.1 405B",
-        "OpenRouter",
-        "Nous Research",
-        1,
-    ),
-    LlmModel.NOUSRESEARCH_HERMES_3_LLAMA_3_1_70B: ModelMetadata(
-        "open_router",
-        12288,
-        12288,
-        "Hermes 3 Llama 3.1 70B",
-        "OpenRouter",
-        "Nous Research",
-        1,
-    ),
-    LlmModel.OPENAI_GPT_OSS_120B: ModelMetadata(
-        "open_router", 131072, 131072, "GPT-OSS 120B", "OpenRouter", "OpenAI", 1
-    ),
-    LlmModel.OPENAI_GPT_OSS_20B: ModelMetadata(
-        "open_router", 131072, 32768, "GPT-OSS 20B", "OpenRouter", "OpenAI", 1
-    ),
-    LlmModel.AMAZON_NOVA_LITE_V1: ModelMetadata(
-        "open_router", 300000, 5120, "Nova Lite V1", "OpenRouter", "Amazon", 1
-    ),
-    LlmModel.AMAZON_NOVA_MICRO_V1: ModelMetadata(
-        "open_router", 128000, 5120, "Nova Micro V1", "OpenRouter", "Amazon", 1
-    ),
-    LlmModel.AMAZON_NOVA_PRO_V1: ModelMetadata(
-        "open_router", 300000, 5120, "Nova Pro V1", "OpenRouter", "Amazon", 1
-    ),
-    LlmModel.MICROSOFT_WIZARDLM_2_8X22B: ModelMetadata(
-        "open_router", 65536, 4096, "WizardLM 2 8x22B", "OpenRouter", "Microsoft", 1
-    ),
-    LlmModel.MICROSOFT_PHI_4: ModelMetadata(
-        "open_router", 16384, 16384, "Phi-4", "OpenRouter", "Microsoft", 1
-    ),
-    LlmModel.GRYPHE_MYTHOMAX_L2_13B: ModelMetadata(
-        "open_router", 4096, 4096, "MythoMax L2 13B", "OpenRouter", "Gryphe", 1
-    ),
-    LlmModel.META_LLAMA_4_SCOUT: ModelMetadata(
-        "open_router", 131072, 131072, "Llama 4 Scout", "OpenRouter", "Meta", 1
-    ),
-    LlmModel.META_LLAMA_4_MAVERICK: ModelMetadata(
-        "open_router", 1048576, 1000000, "Llama 4 Maverick", "OpenRouter", "Meta", 1
-    ),
-    LlmModel.GROK_3: ModelMetadata(
-        "open_router",
-        131072,
-        131072,
-        "Grok 3",
-        "OpenRouter",
-        "xAI",
-        2,
-    ),
-    LlmModel.GROK_4: ModelMetadata(
-        "open_router", 256000, 256000, "Grok 4", "OpenRouter", "xAI", 3
-    ),
-    LlmModel.GROK_4_FAST: ModelMetadata(
-        "open_router", 2000000, 30000, "Grok 4 Fast", "OpenRouter", "xAI", 1
-    ),
-    LlmModel.GROK_4_1_FAST: ModelMetadata(
-        "open_router", 2000000, 30000, "Grok 4.1 Fast", "OpenRouter", "xAI", 1
-    ),
-    LlmModel.GROK_4_20: ModelMetadata(
-        "open_router", 2000000, 100000, "Grok 4.20", "OpenRouter", "xAI", 3
-    ),
-    LlmModel.GROK_4_20_MULTI_AGENT: ModelMetadata(
-        "open_router",
-        2000000,
-        100000,
-        "Grok 4.20 Multi-Agent",
-        "OpenRouter",
-        "xAI",
-        3,
-    ),
-    LlmModel.GROK_CODE_FAST_1: ModelMetadata(
-        "open_router", 256000, 10000, "Grok Code Fast 1", "OpenRouter", "xAI", 1
-    ),
-    LlmModel.KIMI_K2: ModelMetadata(
-        "open_router", 131000, 131000, "Kimi K2", "OpenRouter", "Moonshot AI", 1
-    ),
-    LlmModel.QWEN3_235B_A22B_THINKING: ModelMetadata(
-        "open_router",
-        262144,
-        262144,
-        "Qwen 3 235B A22B Thinking 2507",
-        "OpenRouter",
-        "Qwen",
-        1,
-    ),
-    LlmModel.QWEN3_CODER: ModelMetadata(
-        "open_router", 262144, 262144, "Qwen 3 Coder", "OpenRouter", "Qwen", 3
-    ),
-    # https://openrouter.ai/models?q=z-ai
-    LlmModel.ZAI_GLM_4_32B: ModelMetadata(
-        "open_router", 128000, 128000, "GLM 4 32B", "OpenRouter", "Z.ai", 1
-    ),
-    LlmModel.ZAI_GLM_4_5: ModelMetadata(
-        "open_router", 131072, 98304, "GLM 4.5", "OpenRouter", "Z.ai", 2
-    ),
-    LlmModel.ZAI_GLM_4_5_AIR: ModelMetadata(
-        "open_router", 131072, 98304, "GLM 4.5 Air", "OpenRouter", "Z.ai", 1
-    ),
-    LlmModel.ZAI_GLM_4_5_AIR_FREE: ModelMetadata(
-        "open_router", 131072, 96000, "GLM 4.5 Air (Free)", "OpenRouter", "Z.ai", 1
-    ),
-    LlmModel.ZAI_GLM_4_5V: ModelMetadata(
-        "open_router", 65536, 16384, "GLM 4.5V", "OpenRouter", "Z.ai", 2
-    ),
-    LlmModel.ZAI_GLM_4_6: ModelMetadata(
-        "open_router", 204800, 204800, "GLM 4.6", "OpenRouter", "Z.ai", 1
-    ),
-    LlmModel.ZAI_GLM_4_6V: ModelMetadata(
-        "open_router", 131072, 131072, "GLM 4.6V", "OpenRouter", "Z.ai", 1
-    ),
-    LlmModel.ZAI_GLM_4_7: ModelMetadata(
-        "open_router", 202752, 65535, "GLM 4.7", "OpenRouter", "Z.ai", 1
-    ),
-    LlmModel.ZAI_GLM_4_7_FLASH: ModelMetadata(
-        "open_router", 202752, 202752, "GLM 4.7 Flash", "OpenRouter", "Z.ai", 1
-    ),
-    LlmModel.ZAI_GLM_5: ModelMetadata(
-        "open_router", 80000, 80000, "GLM 5", "OpenRouter", "Z.ai", 2
-    ),
-    LlmModel.ZAI_GLM_5_TURBO: ModelMetadata(
-        "open_router", 202752, 131072, "GLM 5 Turbo", "OpenRouter", "Z.ai", 3
-    ),
-    LlmModel.ZAI_GLM_5V_TURBO: ModelMetadata(
-        "open_router", 202752, 131072, "GLM 5V Turbo", "OpenRouter", "Z.ai", 3
-    ),
-    # Llama API models
-    LlmModel.LLAMA_API_LLAMA_4_SCOUT: ModelMetadata(
-        "llama_api",
-        128000,
-        4028,
-        "Llama 4 Scout 17B 16E Instruct FP8",
-        "Llama API",
-        "Meta",
-        1,
-    ),
-    LlmModel.LLAMA_API_LLAMA4_MAVERICK: ModelMetadata(
-        "llama_api",
-        128000,
-        4028,
-        "Llama 4 Maverick 17B 128E Instruct FP8",
-        "Llama API",
-        "Meta",
-        1,
-    ),
-    LlmModel.LLAMA_API_LLAMA3_3_8B: ModelMetadata(
-        "llama_api", 128000, 4028, "Llama 3.3 8B Instruct", "Llama API", "Meta", 1
-    ),
-    LlmModel.LLAMA_API_LLAMA3_3_70B: ModelMetadata(
-        "llama_api", 128000, 4028, "Llama 3.3 70B Instruct", "Llama API", "Meta", 1
-    ),
-    # v0 by Vercel models
-    LlmModel.V0_1_5_MD: ModelMetadata("v0", 128000, 64000, "v0 1.5 MD", "V0", "V0", 1),
-    LlmModel.V0_1_5_LG: ModelMetadata("v0", 512000, 64000, "v0 1.5 LG", "V0", "V0", 1),
-    LlmModel.V0_1_0_MD: ModelMetadata("v0", 128000, 64000, "v0 1.0 MD", "V0", "V0", 1),
-}
-
-DEFAULT_LLM_MODEL = LlmModel.GPT5_2
-
-for model in LlmModel:
-    if model not in MODEL_METADATA:
-        raise ValueError(f"Missing MODEL_METADATA metadata for model: {model}")
-
-
-class ToolCall(BaseModel):
-    name: str
-    arguments: str
-
-
-class ToolContentBlock(BaseModel):
-    id: str
-    type: str
-    function: ToolCall
+def FilesField() -> list[MediaFileType]:
+    """The Files input of the LLM blocks that send files with the prompt."""
+    return SchemaField(
+        title="Files",
+        default_factory=list,
+        description=(
+            "Images (PNG, JPEG, GIF, WebP) or PDF files the model reads "
+            "with the prompt. Only some models can read files, and some "
+            "read images but not PDF files."
+        ),
+        advanced=False,
+    )
 
 
 class LLMResponse(BaseModel):
     raw_response: Any
-    prompt: List[Any]
+    prompt: list[Any]
     response: str
-    tool_calls: Optional[List[ToolContentBlock]] | None
+    tool_calls: list[ToolContentBlock] | None
     prompt_tokens: int
     completion_tokens: int
     cache_read_tokens: int = 0
@@ -790,32 +278,29 @@ def convert_openai_tool_fmt_to_anthropic(
 
 
 def extract_openrouter_cost(response: OpenAIChatCompletion) -> float | None:
-    """Extract OpenRouter's `x-total-cost` header from an OpenAI SDK response.
+    """Extract OpenRouter's per-request USD cost from a chat-completion response.
 
-    OpenRouter returns the per-request USD cost in a response header. The
-    OpenAI SDK exposes the raw httpx response via an undocumented `_response`
-    attribute. We use try/except AttributeError so that if the SDK ever drops
-    or renames that attribute, the warning is visible in logs rather than
-    silently degrading to no cost tracking.
+    OpenRouter populates a ``cost`` field on the standard ``usage`` object (a
+    USD float) when the request body includes ``usage: {"include": True}``.
+    The OpenAI SDK's typed ``CompletionUsage`` does not declare it, so we read
+    it off ``model_extra`` (pydantic v2's typed extras container) — no
+    ``getattr``. Mirrors backend/executor/simulator.py::_extract_cost_usd —
+    keep the two aligned.
     """
-    try:
-        raw_resp = response._response  # type: ignore[attr-defined]
-    except AttributeError:
-        logger.warning(
-            "OpenAI SDK response missing _response attribute"
-            " — OpenRouter cost tracking unavailable"
-        )
+    usage = response.usage
+    if usage is None:
+        return None
+    extras = usage.model_extra or {}
+    cost = extras.get("cost")
+    if cost is None:
         return None
     try:
-        cost_header = raw_resp.headers.get("x-total-cost")
-        if not cost_header:
-            return None
-        cost = float(cost_header)
-        if not math.isfinite(cost) or cost < 0:
-            return None
-        return cost
-    except (ValueError, TypeError, AttributeError):
+        cost_f = float(cost)
+    except (TypeError, ValueError):
         return None
+    if not math.isfinite(cost_f) or cost_f < 0:
+        return None
+    return cost_f
 
 
 def extract_openai_reasoning(response) -> str | None:
@@ -858,7 +343,7 @@ def extract_openai_tool_calls(response) -> list[ToolContentBlock] | None:
 
 
 def get_parallel_tool_calls_param(
-    llm_model: LlmModel, parallel_tool_calls: bool | None
+    llm_model: LLMModel, parallel_tool_calls: bool | None
 ) -> bool | openai.Omit:
     """Get the appropriate parallel_tool_calls parameter for OpenAI-compatible APIs."""
     if llm_model.startswith("o") or parallel_tool_calls is None:
@@ -866,9 +351,15 @@ def get_parallel_tool_calls_param(
     return parallel_tool_calls
 
 
+def remaining_attempt_timeout(
+    deadline: float, per_attempt_timeout: float, now: float
+) -> float:
+    return min(deadline - now, per_attempt_timeout)
+
+
 async def llm_call(
-    credentials: APIKeyCredentials,
-    llm_model: LlmModel,
+    credentials: APIKeyCredentials | None,
+    llm_model: LLMModel,
     prompt: list[dict],
     max_tokens: int | None,
     force_json_output: bool = False,
@@ -876,6 +367,149 @@ async def llm_call(
     ollama_host: str = "localhost:11434",
     parallel_tool_calls=None,
     compress_prompt_to_fit: bool = True,
+    execution_context: "ExecutionContext | None" = None,
+    *,
+    on_abandoned: Callable[[NodeExecutionStats], object] | None,
+    timeout_seconds: float | None = None,
+) -> LLMResponse:
+    """Block-side LLM entry point. Wraps the provider dispatch in a hard timeout
+    so that no single request can park an executor thread indefinitely.
+
+    Every block path funnels through here, so this is where a timed-out call is
+    classified for spend alerting (#14292), including callers that never reach
+    the block retry loop. Copilot and dream call the provider layer directly and
+    raise no spend alert; they carry no execution context to attribute one to.
+
+    ``on_abandoned`` receives the estimated usage of a request that reached
+    the provider and was then cancelled, which never gets a reply to read
+    usage from: see ``abandoned_call_stats``. Blocks pass their
+    ``merge_stats``; ``None`` is for callers with no node to bill.
+
+    ``timeout_seconds`` can only shorten the request: the provider layer
+    still stops at ``LLM_REQUEST_TIMEOUT_SECONDS``.
+    """
+    timeout = (
+        LLM_REQUEST_TIMEOUT_SECONDS
+        if timeout_seconds is None
+        else min(timeout_seconds, LLM_REQUEST_TIMEOUT_SECONDS)
+    )
+    sent_input_tokens: list[int] = []
+    started = _now()
+    attempts = HttpAttemptLog(clock=_now)
+    with track_llm_call(
+        graph_exec_id=execution_context.graph_exec_id if execution_context else None,
+        provider=llm_model.metadata.provider,
+        now=started,
+    ):
+        attempts_token = current_http_attempts.set(attempts)
+        try:
+            return await asyncio.wait_for(
+                _llm_call(
+                    credentials=credentials,
+                    llm_model=llm_model,
+                    prompt=prompt,
+                    max_tokens=max_tokens,
+                    force_json_output=force_json_output,
+                    tools=tools,
+                    ollama_host=ollama_host,
+                    parallel_tool_calls=parallel_tool_calls,
+                    compress_prompt_to_fit=compress_prompt_to_fit,
+                    on_request_sent=sent_input_tokens.append,
+                ),
+                # Same budget as the provider layer, but this one starts before
+                # prompt compression, so it always fires first for block callers;
+                # the provider deadline is there for callers that skip this seam.
+                # Retry loops may pass a leftover shared-deadline slice.
+                timeout=timeout,
+            )
+        except asyncio.CancelledError:
+            if on_abandoned is not None and sent_input_tokens:
+                on_abandoned(abandoned_call_stats(sent_input_tokens[-1]))
+            raise
+        # SDK-native timeouts never reach the wait_for, so they are caught here
+        # to keep this the single place that reports burned spend.
+        except (
+            asyncio.TimeoutError,
+            openai.APITimeoutError,
+            anthropic.APITimeoutError,
+            groq.APITimeoutError,
+        ) as e:
+            _log_timeout_outcome(
+                started=started,
+                # The deadline, not when wait_for raises: it waits for the
+                # cancelled call to unwind and close its HTTP client first, and
+                # that cleanup was not time in flight.
+                cut_off=min(_now(), started + timeout),
+                attempts=attempts,
+                timeout_seconds=timeout,
+                llm_model=llm_model,
+                execution_context=execution_context,
+                error=e,
+            )
+            if isinstance(e, asyncio.TimeoutError):
+                raise _block_timeout_error(llm_model, max_tokens, timeout) from e
+            raise
+        except Exception as e:
+            if is_provider_out_of_credits(e) and _is_platform_credential(credentials):
+                ctx = execution_context
+                report_provider_out_of_credits(
+                    provider=provider_key(llm_model.metadata.provider),
+                    model=llm_model.value,
+                    surface="block",
+                    error=e,
+                    user_id=ctx.user_id if ctx else None,
+                    graph_exec_id=ctx.graph_exec_id if ctx else None,
+                    node_exec_id=ctx.node_exec_id if ctx else None,
+                )
+                raise ProviderUnavailableError() from e
+            if is_prompt_refused(e):
+                raise PromptRefusedError() from e
+            if is_request_too_large(e):
+                raise RequestTooLargeError(
+                    llm_model.metadata.provider_name, str(e)
+                ) from e
+            raise
+        finally:
+            current_http_attempts.reset(attempts_token)
+
+
+def abandoned_call_stats(estimated_input_tokens: int) -> NodeExecutionStats:
+    """The usage of a request that reached the provider and was cancelled
+    before its reply: the estimated input tokens, as no reply reports the real
+    count, with the output unknown. They are kept apart from the reported
+    usage, since only a run its user ended is billed for them."""
+    return NodeExecutionStats(abandoned_input_token_count=estimated_input_tokens)
+
+
+def _is_platform_credential(credentials: APIKeyCredentials | None) -> bool:
+    """A key the platform pays for, as opposed to one the user brought.
+
+    A user's own key running dry is theirs to top up, so the provider's
+    wording is exactly what they need and is left alone.
+    """
+    return credentials is not None and is_system_credential(credentials.id)
+
+
+def _largest_tool_names(tools: list[dict], model: str, limit: int = 5) -> list[str]:
+    """The names of the tools with the longest schemas, longest first."""
+    sized = sorted(
+        tools, key=lambda t: estimate_token_count_str(t, model=model), reverse=True
+    )
+    names = [(t.get("function") or {}).get("name") or t.get("name") for t in sized]
+    return [str(name) for name in names[:limit] if name]
+
+
+async def _llm_call(
+    credentials: APIKeyCredentials | None,
+    llm_model: LLMModel,
+    prompt: list[dict],
+    max_tokens: int | None,
+    force_json_output: bool = False,
+    tools: list[dict] | None = None,
+    ollama_host: str = "localhost:11434",
+    parallel_tool_calls=None,
+    compress_prompt_to_fit: bool = True,
+    on_request_sent: Callable[[int], None] | None = None,
 ) -> LLMResponse:
     """
     Make a call to a language model.
@@ -888,6 +522,8 @@ async def llm_call(
         max_tokens: The maximum number of tokens to generate in the chat completion.
         tools: The tools to use in the chat completion.
         ollama_host: The host for ollama to use.
+        on_request_sent: Called with the estimated input tokens just before
+            the request goes to the provider.
 
     Returns:
         LLMResponse object containing:
@@ -899,28 +535,54 @@ async def llm_call(
     """
     provider = llm_model.metadata.provider
     context_window = llm_model.context_window
-
-    # Transparent OpenRouter routing for Anthropic models: when an OpenRouter API key
-    # is configured, route direct-Anthropic models through OpenRouter instead. This
-    # gives us the x-total-cost header for free, so provider_cost is always populated
-    # without manual token-rate arithmetic.
-    or_key = settings.secrets.open_router_api_key
-    or_model_id: str | None = None
-    if provider == "anthropic" and or_key:
-        provider = "open_router"
-        credentials = APIKeyCredentials(
-            provider=ProviderName.OPEN_ROUTER,
-            title="OpenRouter (auto)",
-            api_key=SecretStr(or_key),
+    if credentials is None and provider != ProviderName.OLLAMA:
+        raise ValueError(
+            f"Credentials are required for {provider_key(provider)}/{llm_model.value}."
         )
-        or_model_id = f"anthropic/{llm_model.value}"
+    api_key = credentials.api_key.get_secret_value() if credentials else ""
+
+    # The largest prompt this call may send: under the model's input price
+    # step, with a margin, and leaving room for a reply in the window.
+    input_limit = context_window - MIN_OUTPUT_TOKENS
+    if llm_model.max_input_tokens is not None:
+        input_limit = min(
+            input_limit, int(llm_model.max_input_tokens * (1 - INPUT_LIMIT_MARGIN))
+        )
+    # Tool schemas are billed as input too.
+    tool_tokens = estimate_token_count_str(tools, model=llm_model.value) if tools else 0
+    if tools and tool_tokens >= input_limit:
+        # Compression can't shorten tool schemas, so no prompt would fit.
+        raise ToolSchemasOverWindowError(
+            llm_model.metadata.display_name,
+            _largest_tool_names(tools, llm_model.value),
+            tool_tokens,
+            input_limit,
+        )
 
     if compress_prompt_to_fit:
+        # Images and PDFs can't be compacted, so the target covers them on
+        # top of the text's share.
+        file_tokens = estimate_file_tokens(prompt, model=llm_model.value)
+        target = max(
+            min(context_window // 2 + file_tokens, input_limit - tool_tokens), 1
+        )
+        # Pass the model so compaction measures in the same corrected token
+        # space as the max_tokens sizing below — or Claude-5 prompts pass
+        # compaction on raw counts and overflow at serve time.
         result = await compress_context(
             messages=prompt,
-            target_tokens=llm_model.context_window // 2,
+            target_tokens=target,
+            model=llm_model.value,
             client=None,  # Truncation-only, no LLM summarization
             reserve=0,  # Caller handles response token budget separately
+            # Replayed reasoning items fall outside the target, so the whole
+            # prompt must also come in under the guard below.
+            hard_limit_tokens=input_limit - tool_tokens,
+            # Keep as much of a long prompt as fits: cut messages from the
+            # target down, and the last-resort trim only by what is over.
+            start_cap=target,
+            trim_to_fit=True,
+            keep_file_messages=True,
         )
         if result.error:
             logger.warning(
@@ -931,383 +593,82 @@ async def llm_call(
 
     # Sanitize unpaired surrogates in message content to prevent
     # UnicodeEncodeError when httpx encodes the JSON request body.
-    for msg in prompt:
-        content = msg.get("content")
-        if isinstance(content, str):
-            try:
-                content.encode("utf-8")
-            except UnicodeEncodeError:
-                logger.warning("Sanitized unpaired surrogates in LLM prompt content")
-                msg["content"] = content.encode("utf-8", errors="surrogatepass").decode(
-                    "utf-8", errors="replace"
-                )
+    sanitize_messages_for_utf8(prompt)
 
     # Calculate available tokens based on context window and input length
-    estimated_input_tokens = estimate_token_count(prompt)
+    estimated_input_tokens = (
+        estimate_token_count(prompt, model=llm_model.value) + tool_tokens
+    )
+    if estimated_input_tokens > input_limit:
+        # Past the price step the provider bills more than the model's
+        # credits, and past the window there is no room for a reply, so the
+        # prompt is never sent.
+        raise PromptOverWindowError(
+            llm_model.metadata.display_name,
+            estimated_input_tokens,
+            input_limit,
+            compressed=compress_prompt_to_fit,
+        )
     model_max_output = llm_model.max_output_tokens or int(2**15)
     user_max = max_tokens or model_max_output
     available_tokens = max(context_window - estimated_input_tokens, 0)
     max_tokens = max(min(available_tokens, model_max_output, user_max), 1)
 
-    if provider == "openai":
-        oai_client = openai.AsyncOpenAI(api_key=credentials.api_key.get_secret_value())
+    # ---- Delegate per-provider HTTP to the shared helper ----------------
+    # All per-provider SDK quirks (Anthropic system-prompt wrapping,
+    # OpenRouter cost extras, AI/ML branded headers, Ollama generate
+    # API, etc.) live in ``backend/util/llm/providers.py`` so the dream
+    # pass, copilot chat, and any future server-side caller route
+    # through one implementation. This wrapper keeps the block-layer
+    # framing on top: ``LLMModel``-aware token budget, retry-on-bad-
+    # shape (caller), ``NodeExecutionStats`` (caller).
+    from backend.util.llm.providers import ProviderResponse, call_provider
 
-        tools_param = convert_tools_to_responses_format(tools) if tools else openai.omit
-
-        text_config = openai.omit
-        if force_json_output:
-            text_config = {"format": {"type": "json_object"}}  # type: ignore
-
-        response = await oai_client.responses.create(
-            model=llm_model.value,
-            input=prompt,  # type: ignore[arg-type]
-            tools=tools_param,  # type: ignore[arg-type]
-            max_output_tokens=max_tokens,
-            parallel_tool_calls=get_parallel_tool_calls_param(
-                llm_model, parallel_tool_calls
-            ),
-            text=text_config,  # type: ignore[arg-type]
-            store=False,
-        )
-
-        raw_tool_calls = extract_responses_tool_calls(response)
-        tool_calls = (
-            [
-                ToolContentBlock(
-                    id=tc["id"],
-                    type=tc["type"],
-                    function=ToolCall(
-                        name=tc["function"]["name"],
-                        arguments=tc["function"]["arguments"],
-                    ),
-                )
-                for tc in raw_tool_calls
-            ]
-            if raw_tool_calls
-            else None
-        )
-        reasoning = extract_responses_reasoning(response)
-        content = extract_responses_content(response)
-        prompt_tokens, completion_tokens = extract_responses_usage(response)
-
-        return LLMResponse(
-            raw_response=response,
-            prompt=prompt,
-            response=content,
-            tool_calls=tool_calls,
-            prompt_tokens=prompt_tokens,
-            completion_tokens=completion_tokens,
-            reasoning=reasoning,
-        )
-    elif provider == "anthropic":
-        an_tools = convert_openai_tool_fmt_to_anthropic(tools)
-        # Cache tool definitions alongside the system prompt.
-        # Placing cache_control on the last tool caches all tool schemas as a
-        # single prefix — reads cost 10% of normal input tokens.
-        if isinstance(an_tools, list) and an_tools:
-            an_tools[-1] = {**an_tools[-1], "cache_control": {"type": "ephemeral"}}
-
-        system_messages = [p["content"] for p in prompt if p["role"] == "system"]
-        sysprompt = " ".join(system_messages)
-
-        messages = []
-        last_role = None
-        for p in prompt:
-            if p["role"] in ["user", "assistant"]:
-                if (
-                    p["role"] == last_role
-                    and isinstance(messages[-1]["content"], str)
-                    and isinstance(p["content"], str)
-                ):
-                    # If the role is the same as the last one, combine the content
-                    messages[-1]["content"] += p["content"]
-                else:
-                    messages.append({"role": p["role"], "content": p["content"]})
-                    last_role = p["role"]
-
-        client = anthropic.AsyncAnthropic(
-            api_key=credentials.api_key.get_secret_value()
-        )
-        # create_kwargs is built as a plain dict so we can conditionally add
-        # the `system` field only when the prompt is non-empty.  Anthropic's
-        # API rejects empty text blocks (returns HTTP 400), so omitting the
-        # field is the correct behaviour for whitespace-only prompts.
-        create_kwargs: dict[str, Any] = dict(
-            model=llm_model.value,
-            messages=messages,
-            max_tokens=max_tokens,
-            # `an_tools` may be anthropic.NOT_GIVEN when no tools were
-            # configured. The SDK treats NOT_GIVEN as a sentinel meaning "omit
-            # this field from the serialized request", so passing it here is
-            # equivalent to not including the key at all — no `tools` field is
-            # sent to the API in that case.
-            tools=an_tools,
-            timeout=600,
-        )
-        if sysprompt.strip():
-            # Wrap the system prompt in a single cacheable text block.
-            # The guard intentionally omits `system` for whitespace-only
-            # prompts — Anthropic rejects empty text blocks with HTTP 400.
-            create_kwargs["system"] = [
-                {
-                    "type": "text",
-                    "text": sysprompt,
-                    "cache_control": {"type": "ephemeral"},
-                }
-            ]
-        resp = await client.messages.create(**create_kwargs)
-
-        if not resp.content:
-            raise ValueError("No content returned from Anthropic.")
-
-        tool_calls = None
-        for content_block in resp.content:
-            # Antropic is different to openai, need to iterate through
-            # the content blocks to find the tool calls
-            if content_block.type == "tool_use":
-                if tool_calls is None:
-                    tool_calls = []
-                tool_calls.append(
-                    ToolContentBlock(
-                        id=content_block.id,
-                        type=content_block.type,
-                        function=ToolCall(
-                            name=content_block.name,
-                            arguments=json.dumps(content_block.input),
-                        ),
-                    )
-                )
-
-        if not tool_calls and resp.stop_reason == "tool_use":
-            logger.warning(
-                f"Tool use stop reason but no tool calls found in content. {resp}"
-            )
-
-        reasoning = None
-        for content_block in resp.content:
-            if hasattr(content_block, "type") and content_block.type == "thinking":
-                reasoning = content_block.thinking
-                break
-
-        return LLMResponse(
-            raw_response=resp,
-            prompt=prompt,
-            response=(
-                resp.content[0].name
-                if isinstance(resp.content[0], anthropic.types.ToolUseBlock)
-                else getattr(resp.content[0], "text", "")
-            ),
-            tool_calls=tool_calls,
-            prompt_tokens=resp.usage.input_tokens,
-            completion_tokens=resp.usage.output_tokens,
-            cache_read_tokens=getattr(resp.usage, "cache_read_input_tokens", None) or 0,
-            cache_creation_tokens=getattr(
-                resp.usage, "cache_creation_input_tokens", None
-            )
-            or 0,
-            reasoning=reasoning,
-        )
-    elif provider == "groq":
-        if tools:
-            raise ValueError("Groq does not support tools.")
-
-        client = AsyncGroq(api_key=credentials.api_key.get_secret_value())
-        response_format = {"type": "json_object"} if force_json_output else None
-        response = await client.chat.completions.create(
-            model=llm_model.value,
-            messages=prompt,  # type: ignore
-            response_format=response_format,  # type: ignore
-            max_tokens=max_tokens,
-        )
-        if not response.choices:
-            raise ValueError("Groq returned empty choices in response")
-        return LLMResponse(
-            raw_response=response.choices[0].message,
-            prompt=prompt,
-            response=response.choices[0].message.content or "",
-            tool_calls=None,
-            prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
-            completion_tokens=response.usage.completion_tokens if response.usage else 0,
-            reasoning=None,
-        )
-    elif provider == "ollama":
-        if tools:
-            raise ValueError("Ollama does not support tools.")
-
-        # Validate user-provided Ollama host to prevent SSRF etc.
-        await validate_url_host(
-            ollama_host, trusted_hostnames=[settings.config.ollama_host]
-        )
-
-        client = ollama.AsyncClient(host=ollama_host)
-        sys_messages = [p["content"] for p in prompt if p["role"] == "system"]
-        usr_messages = [p["content"] for p in prompt if p["role"] != "system"]
-        response = await client.generate(
-            model=llm_model.value,
-            prompt=f"{sys_messages}\n\n{usr_messages}",
-            stream=False,
-            options={"num_ctx": max_tokens},
-        )
-        return LLMResponse(
-            raw_response=response.get("response") or "",
-            prompt=prompt,
-            response=response.get("response") or "",
-            tool_calls=None,
-            prompt_tokens=response.get("prompt_eval_count") or 0,
-            completion_tokens=response.get("eval_count") or 0,
-            reasoning=None,
-        )
-    elif provider == "open_router":
-        tools_param = tools if tools else openai.NOT_GIVEN
-        client = openai.AsyncOpenAI(
-            base_url=OPENROUTER_BASE_URL,
-            api_key=credentials.api_key.get_secret_value(),
-        )
-
-        parallel_tool_calls_param = get_parallel_tool_calls_param(
+    if on_request_sent is not None:
+        on_request_sent(estimated_input_tokens)
+    provider_response = await call_provider(
+        provider=cast(Any, provider),
+        model=llm_model.value,
+        api_key=api_key,
+        messages=prompt,
+        max_tokens=max_tokens,
+        tools=tools,
+        force_json_output=force_json_output,
+        parallel_tool_calls=get_parallel_tool_calls_param(
             llm_model, parallel_tool_calls
+        ),
+        ollama_host=ollama_host,
+        timeout_seconds=LLM_REQUEST_TIMEOUT_SECONDS,
+    )
+    # Block layer never opts into batch mode (that lives on the
+    # orchestrator side for the dream pass and any future async
+    # callers). The default ``execution_mode="sync"`` is hardcoded
+    # above, so the helper always returns a ``ProviderResponse`` here.
+    # The isinstance guard narrows the union for the type checker.
+    if not isinstance(provider_response, ProviderResponse):
+        raise RuntimeError(
+            "block-layer _llm_call only supports execution_mode='sync' but "
+            f"call_provider returned {type(provider_response).__name__}"
         )
 
-        response = await client.chat.completions.create(
-            extra_headers={
-                "HTTP-Referer": "https://agpt.co",
-                "X-Title": "AutoGPT",
-            },
-            model=or_model_id or llm_model.value,
-            messages=prompt,  # type: ignore
-            max_tokens=max_tokens,
-            tools=tools_param,  # type: ignore
-            parallel_tool_calls=parallel_tool_calls_param,
-        )
-
-        if not response.choices:
-            raise ValueError(f"OpenRouter returned empty choices: {response}")
-
-        tool_calls = extract_openai_tool_calls(response)
-        reasoning = extract_openai_reasoning(response)
-
-        return LLMResponse(
-            raw_response=response.choices[0].message,
-            prompt=prompt,
-            response=response.choices[0].message.content or "",
-            tool_calls=tool_calls,
-            prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
-            completion_tokens=response.usage.completion_tokens if response.usage else 0,
-            reasoning=reasoning,
-            provider_cost=extract_openrouter_cost(response),
-        )
-    elif provider == "llama_api":
-        tools_param = tools if tools else openai.NOT_GIVEN
-        client = openai.AsyncOpenAI(
-            base_url="https://api.llama.com/compat/v1/",
-            api_key=credentials.api_key.get_secret_value(),
-        )
-
-        parallel_tool_calls_param = get_parallel_tool_calls_param(
-            llm_model, parallel_tool_calls
-        )
-
-        response = await client.chat.completions.create(
-            extra_headers={
-                "HTTP-Referer": "https://agpt.co",
-                "X-Title": "AutoGPT",
-            },
-            model=llm_model.value,
-            messages=prompt,  # type: ignore
-            max_tokens=max_tokens,
-            tools=tools_param,  # type: ignore
-            parallel_tool_calls=parallel_tool_calls_param,
-        )
-
-        if not response.choices:
-            raise ValueError(f"Llama API returned empty choices: {response}")
-
-        tool_calls = extract_openai_tool_calls(response)
-        reasoning = extract_openai_reasoning(response)
-
-        return LLMResponse(
-            raw_response=response.choices[0].message,
-            prompt=prompt,
-            response=response.choices[0].message.content or "",
-            tool_calls=tool_calls,
-            prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
-            completion_tokens=response.usage.completion_tokens if response.usage else 0,
-            reasoning=reasoning,
-        )
-    elif provider == "aiml_api":
-        client = openai.OpenAI(
-            base_url="https://api.aimlapi.com/v2",
-            api_key=credentials.api_key.get_secret_value(),
-            default_headers={
-                "X-Project": "AutoGPT",
-                "X-Title": "AutoGPT",
-                "HTTP-Referer": "https://github.com/Significant-Gravitas/AutoGPT",
-            },
-        )
-
-        completion = client.chat.completions.create(
-            model=llm_model.value,
-            messages=prompt,  # type: ignore
-            max_tokens=max_tokens,
-        )
-        if not completion.choices:
-            raise ValueError("AI/ML API returned empty choices in response")
-
-        return LLMResponse(
-            raw_response=completion.choices[0].message,
-            prompt=prompt,
-            response=completion.choices[0].message.content or "",
-            tool_calls=None,
-            prompt_tokens=completion.usage.prompt_tokens if completion.usage else 0,
-            completion_tokens=(
-                completion.usage.completion_tokens if completion.usage else 0
-            ),
-            reasoning=None,
-        )
-    elif provider == "v0":
-        tools_param = tools if tools else openai.NOT_GIVEN
-        client = openai.AsyncOpenAI(
-            base_url="https://api.v0.dev/v1",
-            api_key=credentials.api_key.get_secret_value(),
-        )
-
-        response_format = None
-        if force_json_output:
-            response_format = {"type": "json_object"}
-
-        parallel_tool_calls_param = get_parallel_tool_calls_param(
-            llm_model, parallel_tool_calls
-        )
-
-        response = await client.chat.completions.create(
-            model=llm_model.value,
-            messages=prompt,  # type: ignore
-            response_format=response_format,  # type: ignore
-            max_tokens=max_tokens,
-            tools=tools_param,  # type: ignore
-            parallel_tool_calls=parallel_tool_calls_param,
-        )
-
-        if not response.choices:
-            raise ValueError(f"v0 API returned empty choices: {response}")
-
-        tool_calls = extract_openai_tool_calls(response)
-        reasoning = extract_openai_reasoning(response)
-
-        return LLMResponse(
-            raw_response=response.choices[0].message,
-            prompt=prompt,
-            response=response.choices[0].message.content or "",
-            tool_calls=tool_calls,
-            prompt_tokens=response.usage.prompt_tokens if response.usage else 0,
-            completion_tokens=response.usage.completion_tokens if response.usage else 0,
-            reasoning=reasoning,
-        )
-    else:
-        raise ValueError(f"Unsupported LLM provider: {provider}")
+    return LLMResponse(
+        raw_response=provider_response.raw_response,
+        prompt=prompt,
+        response=provider_response.content,
+        tool_calls=provider_response.tool_calls,
+        prompt_tokens=provider_response.prompt_tokens,
+        completion_tokens=provider_response.completion_tokens,
+        cache_read_tokens=provider_response.cache_read_tokens,
+        cache_creation_tokens=provider_response.cache_creation_tokens,
+        reasoning=provider_response.reasoning,
+        provider_cost=provider_response.cost_usd,
+    )
 
 
 class AIBlockBase(Block, ABC):
+    # Each provider request may take llm_request_timeout_seconds, up to 1500 s.
+    direct_run_timeout_seconds = DEFAULT_BLOCK_EXECUTION_TIMEOUT_SECONDS
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.prompt = []
@@ -1316,6 +677,17 @@ class AIBlockBase(Block, ABC):
         self.merge_stats(block.execution_stats)
         self.prompt = block.prompt
 
+    async def run_inner_block(
+        self, block: "AIBlockBase", input_data: Any, output: str, **kwargs
+    ) -> Any:
+        """``block.run_once`` on this block's behalf, keeping the inner
+        block's usage as this block's whether it returns, fails or is
+        stopped."""
+        try:
+            return await block.run_once(input_data, output, **kwargs)
+        finally:
+            self.merge_llm_stats(block)
+
 
 class AIStructuredResponseGeneratorBlock(AIBlockBase):
     class Input(BlockSchemaInput):
@@ -1323,6 +695,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             description="The prompt to send to the language model.",
             placeholder="Enter your prompt here...",
         )
+        files: list[MediaFileType] = FilesField()
         expected_format: dict[str, str] = SchemaField(
             description="Expected format of the response. If provided, the response will be validated against this format. "
             "The keys should be the expected fields in the response, and the values should be the description of the field.",
@@ -1332,7 +705,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             default=False,
             description="Whether the response should be a list of objects in the expected format.",
         )
-        model: LlmModel = SchemaField(
+        model: LLMModel = SchemaField(
             title="LLM Model",
             default=DEFAULT_LLM_MODEL,
             description="The language model to use for answering the prompt.",
@@ -1429,24 +802,28 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                 ),
                 "get_collision_proof_output_tag_id": lambda *args: "test123456",
             },
+            effect=BlockEffect.READ,
         )
 
     async def llm_call(
         self,
-        credentials: APIKeyCredentials,
-        llm_model: LlmModel,
+        credentials: APIKeyCredentials | None,
+        llm_model: LLMModel,
         prompt: list[dict],
         max_tokens: int | None,
         force_json_output: bool = False,
         compress_prompt_to_fit: bool = True,
         tools: list[dict] | None = None,
         ollama_host: str = "localhost:11434",
+        execution_context: "ExecutionContext | None" = None,
+        timeout_seconds: float | None = None,
     ) -> LLMResponse:
         """
         Test mocks work only on class functions, this wraps the llm_call function
         so that it can be mocked withing the block testing framework.
         """
-        self.prompt = prompt
+        # The prompt output leaves the files' bytes out.
+        self.prompt = without_file_data(prompt)
         return await llm_call(
             credentials=credentials,
             llm_model=llm_model,
@@ -1456,16 +833,47 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             tools=tools,
             ollama_host=ollama_host,
             compress_prompt_to_fit=compress_prompt_to_fit,
+            execution_context=execution_context,
+            on_abandoned=self.merge_stats,
+            timeout_seconds=timeout_seconds,
         )
 
-    async def run(
-        self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
-    ) -> BlockOutput:
-        logger.debug(f"Calling LLM with input data: {input_data}")
-        prompt = [json.to_dict(p) for p in input_data.conversation_history or [] if p]
+    async def load_files(
+        self,
+        files: list[MediaFileType],
+        execution_context: "ExecutionContext | None",
+    ) -> list[LLMAttachment]:
+        """Read the files sent with the prompt (a method, so a test mock can
+        stand in for it)."""
+        if execution_context is None:
+            raise ValueError("Files can only be read while the block runs.")
+        return await load_attachments(files, execution_context)
 
-        values = input_data.prompt_values
-        if values:
+    async def run(
+        self,
+        input_data: Input,
+        *,
+        credentials: APIKeyCredentials | None = None,
+        **kwargs,
+    ) -> BlockOutput:
+        if logger.logger.isEnabledFor(logging.DEBUG):
+            # The files' data stays out of the log.
+            shown = input_data.model_copy(
+                update={
+                    "files": [],
+                    "conversation_history": without_file_data(
+                        [p for p in input_data.conversation_history or [] if p]
+                    ),
+                }
+            )
+            logger.debug(f"Calling LLM with input data: {shown}")
+        # A page count a history part carries was not counted here: drop it.
+        prompt = without_estimate_keys(
+            [json.to_dict(p) for p in input_data.conversation_history or [] if p]
+        )
+
+        if input_data.prompt_values:
+            values = strip_prompt_value_keys(input_data.prompt_values)
             input_data.prompt = await fmt.format_string(input_data.prompt, values)
             input_data.sys_prompt = await fmt.format_string(
                 input_data.sys_prompt, values
@@ -1474,8 +882,11 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         if input_data.sys_prompt:
             prompt.append({"role": "system", "content": input_data.sys_prompt})
 
-        # Use a one-time unique tag to prevent collisions with user/LLM content
-        output_tag_id = self.get_collision_proof_output_tag_id()
+        # Deterministic collision-proof tag from the output spec keeps the Anthropic
+        # ephemeral system-prefix cache stable across calls with the same format.
+        output_tag_id = self.get_collision_proof_output_tag_id(
+            input_data.expected_format
+        )
         output_tag_start = f'<json_output id="{output_tag_id}">'
         if input_data.expected_format:
             sys_prompt = self.response_format_instructions(
@@ -1486,26 +897,65 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
             )
             prompt.append({"role": "system", "content": sys_prompt})
 
-        if input_data.prompt:
+        # A list input left with an empty entry in the builder sends "".
+        files = [file for file in input_data.files if file]
+        if files:
+            # Before reading the files: a model that reads none fails at once.
+            check_model_accepts(input_data.model)
+            attachments = await self.load_files(files, kwargs.get("execution_context"))
+            check_model_accepts(input_data.model, {a.kind for a in attachments})
+            prompt.append(
+                user_message(
+                    input_data.model.metadata.provider,
+                    input_data.prompt,
+                    attachments,
+                )
+            )
+        elif input_data.prompt:
             prompt.append({"role": "user", "content": input_data.prompt})
 
-        def validate_response(parsed: object) -> str | None:
-            try:
-                if not isinstance(parsed, dict):
-                    return f"Expected a dictionary, but got {type(parsed)}"
-                miss_keys = set(input_data.expected_format.keys()) - set(parsed.keys())
-                if miss_keys:
-                    return f"Missing keys: {miss_keys}"
-                return None
-            except JSONDecodeError as e:
-                return f"JSON decode error: {e}"
+        def validate_response(items: list[Any]) -> str | None:
+            # One line per distinct failure, however many items share it.
+            failures = [
+                f"Expected an object, but got {item_type}"
+                for item_type in dict.fromkeys(
+                    type(item) for item in items if not isinstance(item, dict)
+                )
+            ]
+            missing_keys = {
+                key
+                for item in items
+                if isinstance(item, dict)
+                for key in input_data.expected_format.keys() - item.keys()
+            }
+            if missing_keys:
+                failures.append(f"Missing keys: {missing_keys}")
+            return "\n".join(failures) or None
 
         error_feedback_message = ""
+        refusal: PromptRefusedError | RequestTooLargeError | None = None
         llm_model = input_data.model
         total_provider_cost: float | None = None
+        per_attempt_timeout = LLM_REQUEST_TIMEOUT_SECONDS
+        min_attempt_timeout = min(LLM_MIN_ATTEMPT_SECONDS, per_attempt_timeout / 2)
+        deadline = _now() + per_attempt_timeout
 
+        attempt_timeout = per_attempt_timeout
         for retry_count in range(input_data.retry):
-            logger.debug(f"LLM request: {prompt}")
+            if retry_count:
+                attempt_timeout = remaining_attempt_timeout(
+                    deadline, per_attempt_timeout, _now()
+                )
+                if attempt_timeout < min_attempt_timeout:
+                    # Keep the last attempt's error: it says why none succeeded.
+                    error_feedback_message = (
+                        f"LLM retry budget of {per_attempt_timeout}s ran out after "
+                        f"{retry_count} attempt(s) without a valid response. "
+                        f"Last error: {error_feedback_message}"
+                    )
+                    break
+            if logger.logger.isEnabledFor(logging.DEBUG):
+                logger.debug(f"LLM request: {without_file_data(prompt)}")
             try:
                 llm_response = await self.llm_call(
                     credentials=credentials,
@@ -1518,6 +968,8 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                     ),
                     ollama_host=input_data.ollama_host,
                     max_tokens=input_data.max_tokens,
+                    execution_context=kwargs.get("execution_context"),
+                    timeout_seconds=attempt_timeout,
                 )
                 response_text = llm_response.response
                 # Accumulate token counts and provider_cost for every attempt
@@ -1584,24 +1036,23 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                             )
                             continue
 
-                    validation_errors = "\n".join(
-                        [
-                            validation_error
-                            for response_item in (
-                                response_obj
-                                if isinstance(response_obj, list)
-                                else [response_obj]
-                            )
-                            if (validation_error := validate_response(response_item))
-                        ]
+                    validation_error = validate_response(
+                        response_obj
+                        if isinstance(response_obj, list)
+                        else [response_obj]
                     )
 
-                    if not validation_errors:
+                    if not validation_error:
                         self.merge_stats(
                             NodeExecutionStats(
                                 llm_call_count=retry_count + 1,
                                 llm_retry_count=retry_count,
                                 provider_cost=total_provider_cost,
+                                provider_cost_type=(
+                                    "cost_usd"
+                                    if total_provider_cost is not None
+                                    else None
+                                ),
                             )
                         )
                         yield "response", response_obj
@@ -1610,7 +1061,7 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
 
                     prompt.append({"role": "assistant", "content": response_text})
                     error_feedback_message = self.invalid_response_feedback(
-                        validation_errors,
+                        validation_error,
                         was_parseable=True,
                         list_mode=input_data.list_result,
                         pure_json_mode=input_data.force_json_output,
@@ -1623,29 +1074,66 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
                             llm_call_count=retry_count + 1,
                             llm_retry_count=retry_count,
                             provider_cost=total_provider_cost,
+                            provider_cost_type=(
+                                "cost_usd" if total_provider_cost is not None else None
+                            ),
                         )
                     )
                     yield "response", {"response": response_text}
                     yield "prompt", self.prompt
                     return
             except Exception as e:
-                is_user_error = (
+                if isinstance(e, ProviderUnavailableError):
+                    # Already alerted at the llm_call seam, and an empty
+                    # account stays empty however many times we ask.
+                    error_feedback_message = str(e)
+                    break
+                if isinstance(e, (PromptRefusedError, RequestTooLargeError)):
+                    # A judgement on the prompt itself, like the user errors below;
+                    # the same request is refused the same way every time.
+                    refusal = e
+                    break
+                # Invalid models cannot recover on retry; other 400s can still
+                # use the context-length recovery below.
+                invalid_model_error = is_invalid_model_error(e)
+                is_user_error = invalid_model_error or (
                     isinstance(e, (anthropic.APIStatusError, openai.APIStatusError))
                     and e.status_code in USER_ERROR_STATUS_CODES
                 )
                 if is_user_error:
-                    logger.warning(f"Error calling LLM: {e}")
+                    error_feedback_message = format_llm_error_message(
+                        e, llm_model, is_invalid_model=invalid_model_error
+                    )
+                    logger.warning(error_feedback_message)
+                    break
+                # The SDKs' own timeout types do NOT subclass builtin
+                # TimeoutError, so they must be named explicitly or a
+                # connect/read timeout burns the full retry budget.
+                if isinstance(
+                    e,
+                    (
+                        TimeoutError,
+                        openai.APITimeoutError,
+                        anthropic.APITimeoutError,
+                        groq.APITimeoutError,
+                    ),
+                ):
+                    # Already classified and logged at the llm_call seam.
+                    # A request that hung once will most likely hang again on
+                    # retry — the underlying issue (server-side starvation,
+                    # network partition, etc.) doesn't clear on a fresh socket.
+                    # Skip retries to avoid the N×timeout wait cascade.
                     error_feedback_message = f"Error calling LLM: {e}"
                     break
-                else:
-                    logger.exception(f"Error calling LLM: {e}")
+                logger.exception(f"Error calling LLM: {e}")
                 if (
                     "maximum context length" in str(e).lower()
                     or "token limit" in str(e).lower()
                 ):
                     if input_data.max_tokens is None:
                         input_data.max_tokens = llm_model.max_output_tokens or 4096
-                    input_data.max_tokens = int(input_data.max_tokens * 0.85)
+                    # Zero means "use the model cap" downstream, undoing the reduction.
+                    input_data.max_tokens = max(1, int(input_data.max_tokens * 0.85))
                     logger.debug(
                         f"Reducing max_tokens to {input_data.max_tokens} for next attempt"
                     )
@@ -1657,7 +1145,14 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         # All retries exhausted or user-error break: persist accumulated cost so
         # the executor can still charge/report the spend even on failure.
         if total_provider_cost is not None:
-            self.merge_stats(NodeExecutionStats(provider_cost=total_provider_cost))
+            self.merge_stats(
+                NodeExecutionStats(
+                    provider_cost=total_provider_cost,
+                    provider_cost_type="cost_usd",
+                )
+            )
+        if refusal is not None:
+            raise refusal
         raise RuntimeError(error_feedback_message)
 
     def response_format_instructions(
@@ -1772,8 +1267,14 @@ class AIStructuredResponseGeneratorBlock(AIBlockBase):
         )
         return json.loads(json_output)
 
-    def get_collision_proof_output_tag_id(self) -> str:
-        return secrets.token_hex(8)
+    def get_collision_proof_output_tag_id(
+        self, expected_format: dict[str, str] | None = None
+    ) -> str:
+        # Hash the output spec so the tag is identical across calls with the same
+        # format (stable Anthropic cache_control prefix) while remaining
+        # collision-resistant against user/LLM content.
+        spec = repr(sorted((expected_format or {}).items()))
+        return hashlib.sha256(spec.encode("utf-8")).hexdigest()[:16]
 
 
 def trim_prompt(s: str) -> str:
@@ -1782,18 +1283,117 @@ def trim_prompt(s: str) -> str:
     return "\n".join([line.strip().lstrip("|") for line in lines])
 
 
+def _log_timeout_outcome(
+    *,
+    started: float,
+    cut_off: float,
+    attempts: HttpAttemptLog,
+    timeout_seconds: float,
+    llm_model: LLMModel,
+    execution_context: "ExecutionContext | None",
+    error: BaseException,
+) -> None:
+    """Classify a timed-out LLM call: burned provider spend, or a fast fail.
+
+    The alert branch is ERROR so Sentry raises an event (LoggingIntegration
+    ships event_level=ERROR); ids go in json_fields rather than the message so
+    a provider incident aggregates into one issue instead of thousands. Sentry
+    is the only surface — see #14292 for the paging decision.
+    """
+    budget = timeout_seconds
+    elapsed = cut_off - started
+    in_flight, in_flight_source = _in_flight_at_cut_off(started, cut_off, attempts)
+    threshold = budget * _SPEND_BURNED_ELAPSED_FRACTION
+    if attempts.starts:
+        threshold = min(threshold, _SPEND_BURNED_MIN_IN_FLIGHT_SECONDS)
+    if in_flight < threshold:
+        logger.warning(
+            f"LLM call timed out after {elapsed:.1f}s and "
+            f"{len(attempts.starts)} HTTP attempt(s) (statuses "
+            f"{attempts.statuses}); final request open {in_flight:.1f}s "
+            f"({in_flight_source}), below the mid-inference alert threshold, "
+            f"not retrying: {error}"
+        )
+        return
+
+    ctx = execution_context
+    # Plain stdlib logger: TruncatedLogger appends str(extra) to the message
+    # text, which would re-fragment Sentry grouping by the very ids below.
+    _spend_alert_logger.error(
+        SPEND_BURNED_ALERT,
+        extra={
+            "json_fields": {
+                "elapsed_seconds": round(elapsed, 1),
+                "configured_timeout_seconds": budget,
+                "last_request_in_flight_seconds": round(in_flight, 1),
+                "http_attempts": len(attempts.starts),
+                "response_statuses": attempts.statuses,
+                "in_flight_source": in_flight_source,
+                "provider": llm_model.metadata.provider,
+                "model": llm_model.value,
+                # A bare asyncio.TimeoutError stringifies to "", which would
+                # land in Sentry as error:"" — the one field naming the cause.
+                "error": str(error) or repr(error),
+                "user_id": ctx.user_id if ctx else None,
+                "graph_id": ctx.graph_id if ctx else None,
+                "graph_exec_id": ctx.graph_exec_id if ctx else None,
+                "node_id": ctx.node_id if ctx else None,
+                "node_exec_id": ctx.node_exec_id if ctx else None,
+            }
+        },
+    )
+
+
+def _in_flight_at_cut_off(
+    started: float, cut_off: float, attempts: HttpAttemptLog
+) -> tuple[float, str]:
+    """How long the request the timeout cut off had been open at ``cut_off``,
+    and how that was measured.
+
+    Only the last request can have been cut off: every earlier one had already
+    ended. An error response bills nothing, so if the last request has one, the
+    SDK was only waiting out its retry backoff and nothing was cut off (#16173).
+    """
+    if not attempts.starts:
+        # A provider path without the hooks: the whole call is all there is.
+        return cut_off - started, "elapsed_fallback"
+    status = attempts.statuses[-1]
+    if status is not None and status >= 400:
+        return 0.0, "retry_backoff"
+    # No response yet, or a 2xx whose body was still arriving.
+    return cut_off - attempts.starts[-1], "last_request"
+
+
+def _block_timeout_error(
+    llm_model: LLMModel, max_tokens: int | None, timeout_seconds: float
+) -> TimeoutError:
+    """Provider-agnostic timeout text plus the one remedy only blocks expose.
+
+    A retry's timeout is what was left of the shared deadline on the real
+    clock, so the message rounds it to a tenth of a second.
+    """
+    budget = max_tokens or llm_model.max_output_tokens
+    hint = f" (currently {budget})" if budget else ""
+    target = f"{llm_model.metadata.provider}/{llm_model.value}"
+    return TimeoutError(
+        f"{timeout_error(target, round(timeout_seconds, 1))}"
+        f" You can also lower the advanced Max Tokens setting{hint}."
+    )
+
+
 class AITextGeneratorBlock(AIBlockBase):
     class Input(BlockSchemaInput):
         prompt: str = SchemaField(
             description="The prompt to send to the language model. You can use any of the {keys} from Prompt Values to fill in the prompt with values from the prompt values dictionary by putting them in curly braces.",
             placeholder="Enter your prompt here...",
         )
-        model: LlmModel = SchemaField(
+        model: LLMModel = SchemaField(
             title="LLM Model",
             default=DEFAULT_LLM_MODEL,
             description="The language model to use for answering the prompt.",
             advanced=False,
         )
+        files: list[MediaFileType] = FilesField()
         credentials: AICredentials = AICredentialsField()
         sys_prompt: str = SchemaField(
             title="System Prompt",
@@ -1844,20 +1444,31 @@ class AITextGeneratorBlock(AIBlockBase):
                 ("prompt", list),
             ],
             test_mock={"llm_call": lambda *args, **kwargs: "Response text"},
+            effect=BlockEffect.READ,
         )
 
     async def llm_call(
         self,
         input_data: AIStructuredResponseGeneratorBlock.Input,
-        credentials: APIKeyCredentials,
+        credentials: APIKeyCredentials | None,
+        execution_context: "ExecutionContext | None" = None,
     ) -> dict:
         block = AIStructuredResponseGeneratorBlock()
-        response = await block.run_once(input_data, "response", credentials=credentials)
-        self.merge_llm_stats(block)
+        response = await self.run_inner_block(
+            block,
+            input_data,
+            "response",
+            credentials=credentials,
+            execution_context=execution_context,
+        )
         return response["response"]
 
     async def run(
-        self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
+        self,
+        input_data: Input,
+        *,
+        credentials: APIKeyCredentials | None = None,
+        **kwargs,
     ) -> BlockOutput:
         object_input_data = AIStructuredResponseGeneratorBlock.Input(
             **{
@@ -1866,7 +1477,9 @@ class AITextGeneratorBlock(AIBlockBase):
             },
             expected_format={},
         )
-        response = await self.llm_call(object_input_data, credentials)
+        response = await self.llm_call(
+            object_input_data, credentials, kwargs.get("execution_context")
+        )
         yield "response", response
         yield "prompt", self.prompt
 
@@ -1884,7 +1497,7 @@ class AITextSummarizerBlock(AIBlockBase):
             description="The text to summarize.",
             placeholder="Enter the text to summarize here...",
         )
-        model: LlmModel = SchemaField(
+        model: LLMModel = SchemaField(
             title="LLM Model",
             default=DEFAULT_LLM_MODEL,
             description="The language model to use for summarizing the text.",
@@ -1940,22 +1553,32 @@ class AITextSummarizerBlock(AIBlockBase):
                 ("prompt", list),
             ],
             test_mock={
-                "llm_call": lambda input_data, credentials: (
+                "llm_call": lambda input_data, credentials, *_, **__: (
                     {"final_summary": "Final summary of a long text"}
                     if "final_summary" in input_data.expected_format
                     else {"summary": "Summary of a chunk of text"}
                 )
             },
+            effect=BlockEffect.READ,
         )
 
     async def run(
-        self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
+        self,
+        input_data: Input,
+        *,
+        credentials: APIKeyCredentials | None = None,
+        **kwargs,
     ) -> BlockOutput:
-        async for output_name, output_data in self._run(input_data, credentials):
+        async for output_name, output_data in self._run(
+            input_data, credentials, kwargs.get("execution_context")
+        ):
             yield output_name, output_data
 
     async def _run(
-        self, input_data: Input, credentials: APIKeyCredentials
+        self,
+        input_data: Input,
+        credentials: APIKeyCredentials | None,
+        execution_context: "ExecutionContext | None" = None,
     ) -> BlockOutput:
         chunks = self._split_text(
             input_data.text, input_data.max_tokens, input_data.chunk_overlap
@@ -1963,11 +1586,13 @@ class AITextSummarizerBlock(AIBlockBase):
         summaries = []
 
         for chunk in chunks:
-            chunk_summary = await self._summarize_chunk(chunk, input_data, credentials)
+            chunk_summary = await self._summarize_chunk(
+                chunk, input_data, credentials, execution_context
+            )
             summaries.append(chunk_summary)
 
         final_summary = await self._combine_summaries(
-            summaries, input_data, credentials
+            summaries, input_data, credentials, execution_context
         )
         yield "summary", final_summary
         yield "prompt", self.prompt
@@ -2003,15 +1628,25 @@ class AITextSummarizerBlock(AIBlockBase):
     async def llm_call(
         self,
         input_data: AIStructuredResponseGeneratorBlock.Input,
-        credentials: APIKeyCredentials,
+        credentials: APIKeyCredentials | None,
+        execution_context: "ExecutionContext | None" = None,
     ) -> dict:
         block = AIStructuredResponseGeneratorBlock()
-        response = await block.run_once(input_data, "response", credentials=credentials)
-        self.merge_llm_stats(block)
+        response = await self.run_inner_block(
+            block,
+            input_data,
+            "response",
+            credentials=credentials,
+            execution_context=execution_context,
+        )
         return response
 
     async def _summarize_chunk(
-        self, chunk: str, input_data: Input, credentials: APIKeyCredentials
+        self,
+        chunk: str,
+        input_data: Input,
+        credentials: APIKeyCredentials | None,
+        execution_context: "ExecutionContext | None" = None,
     ) -> str:
         prompt = f"Summarize the following text in a {input_data.style} form. Focus your summary on the topic of `{input_data.focus}` if present, otherwise just provide a general summary:\n\n```{chunk}```"
 
@@ -2023,6 +1658,7 @@ class AITextSummarizerBlock(AIBlockBase):
                 expected_format={"summary": "The summary of the given text."},
             ),
             credentials=credentials,
+            execution_context=execution_context,
         )
 
         summary = llm_response["summary"]
@@ -2041,7 +1677,11 @@ class AITextSummarizerBlock(AIBlockBase):
         return summary
 
     async def _combine_summaries(
-        self, summaries: list[str], input_data: Input, credentials: APIKeyCredentials
+        self,
+        summaries: list[str],
+        input_data: Input,
+        credentials: APIKeyCredentials | None,
+        execution_context: "ExecutionContext | None" = None,
     ) -> str:
         combined_text = "\n\n".join(summaries)
 
@@ -2058,6 +1698,7 @@ class AITextSummarizerBlock(AIBlockBase):
                     },
                 ),
                 credentials=credentials,
+                execution_context=execution_context,
             )
 
             final_summary = llm_response["final_summary"]
@@ -2077,7 +1718,8 @@ class AITextSummarizerBlock(AIBlockBase):
         else:
             # If combined summaries are still too long, recursively summarize
             block = AITextSummarizerBlock()
-            return await block.run_once(
+            return await self.run_inner_block(
+                block,
                 AITextSummarizerBlock.Input(
                     text=combined_text,
                     credentials=input_data.credentials,
@@ -2086,6 +1728,7 @@ class AITextSummarizerBlock(AIBlockBase):
                     chunk_overlap=input_data.chunk_overlap,
                 ),
                 "summary",
+                execution_context=execution_context,
                 credentials=credentials,
             )
 
@@ -2098,10 +1741,10 @@ class AIConversationBlock(AIBlockBase):
             default="",
             advanced=False,
         )
-        messages: List[Any] = SchemaField(
+        messages: list[Any] = SchemaField(
             description="List of messages in the conversation.",
         )
-        model: LlmModel = SchemaField(
+        model: LLMModel = SchemaField(
             title="LLM Model",
             default=DEFAULT_LLM_MODEL,
             description="The language model to use for the conversation.",
@@ -2157,20 +1800,31 @@ class AIConversationBlock(AIBlockBase):
                     response="The 2020 World Series was played at Globe Life Field in Arlington, Texas."
                 )
             },
+            effect=BlockEffect.READ,
         )
 
     async def llm_call(
         self,
         input_data: AIStructuredResponseGeneratorBlock.Input,
-        credentials: APIKeyCredentials,
+        credentials: APIKeyCredentials | None,
+        execution_context: "ExecutionContext | None" = None,
     ) -> dict:
         block = AIStructuredResponseGeneratorBlock()
-        response = await block.run_once(input_data, "response", credentials=credentials)
-        self.merge_llm_stats(block)
+        response = await self.run_inner_block(
+            block,
+            input_data,
+            "response",
+            credentials=credentials,
+            execution_context=execution_context,
+        )
         return response
 
     async def run(
-        self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
+        self,
+        input_data: Input,
+        *,
+        credentials: APIKeyCredentials | None = None,
+        **kwargs,
     ) -> BlockOutput:
         has_messages = any(
             isinstance(m, dict)
@@ -2196,6 +1850,7 @@ class AIConversationBlock(AIBlockBase):
                 ollama_host=input_data.ollama_host,
             ),
             credentials=credentials,
+            execution_context=kwargs.get("execution_context"),
         )
         yield "response", response["response"]
         yield "prompt", self.prompt
@@ -2215,7 +1870,7 @@ class AIListGeneratorBlock(AIBlockBase):
             default=None,
             advanced=False,
         )
-        model: LlmModel = SchemaField(
+        model: LLMModel = SchemaField(
             title="LLM Model",
             default=DEFAULT_LLM_MODEL,
             description="The language model to use for generating the list.",
@@ -2293,7 +1948,7 @@ class AIListGeneratorBlock(AIBlockBase):
                 ("list_item", "Draknos"),
             ],
             test_mock={
-                "llm_call": lambda input_data, credentials: {
+                "llm_call": lambda input_data, credentials, *_, **__: {
                     "list": [
                         "Zylora Prime",
                         "Kharon-9",
@@ -2303,22 +1958,31 @@ class AIListGeneratorBlock(AIBlockBase):
                     ]
                 },
             },
+            effect=BlockEffect.READ,
         )
 
     async def llm_call(
         self,
         input_data: AIStructuredResponseGeneratorBlock.Input,
-        credentials: APIKeyCredentials,
+        credentials: APIKeyCredentials | None,
+        execution_context: "ExecutionContext | None" = None,
     ) -> dict[str, Any]:
         llm_block = AIStructuredResponseGeneratorBlock()
-        response = await llm_block.run_once(
-            input_data, "response", credentials=credentials
+        response = await self.run_inner_block(
+            llm_block,
+            input_data,
+            "response",
+            credentials=credentials,
+            execution_context=execution_context,
         )
-        self.merge_llm_stats(llm_block)
         return response
 
     async def run(
-        self, input_data: Input, *, credentials: APIKeyCredentials, **kwargs
+        self,
+        input_data: Input,
+        *,
+        credentials: APIKeyCredentials | None = None,
+        **kwargs,
     ) -> BlockOutput:
         logger.debug(f"Starting AIListGeneratorBlock.run with input data: {input_data}")
 
@@ -2365,6 +2029,7 @@ class AIListGeneratorBlock(AIBlockBase):
                 ollama_host=input_data.ollama_host,
             ),
             credentials=credentials,
+            execution_context=kwargs.get("execution_context"),
         )
         logger.debug(f"Response object: {response_obj}")
 

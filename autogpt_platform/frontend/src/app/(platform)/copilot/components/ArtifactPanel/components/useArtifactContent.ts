@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { ArtifactRef } from "../../../store";
 import type { ArtifactClassification } from "../helpers";
+import { decodeArtifactText } from "./decodeArtifactText";
+import { validatePDFBlob } from "./validatePDFBlob";
 
 // Cap on cached text artifacts. Long sessions with many large artifacts
 // would otherwise hold every opened one in memory.
@@ -117,8 +119,19 @@ async function fetchArtifactResponse(url: string): Promise<Response> {
   throw new Error("Failed to fetch artifact");
 }
 
+export async function readArtifactText(response: Response): Promise<string> {
+  if (typeof response.arrayBuffer === "function") {
+    return decodeArtifactText(await response.arrayBuffer());
+  }
+  return response.text();
+}
+
 export function getCachedArtifactContent(id: string): string | undefined {
   return contentCache.get(id);
+}
+
+export function forgetArtifactContent(id: string) {
+  contentCache.delete(id);
 }
 
 export function clearContentCache() {
@@ -137,10 +150,19 @@ export function useArtifactContent(
   const [retryNonce, setRetryNonce] = useState(0);
   const scrollPositions = useRef(new Map<string, number>());
   const scrollRef = useRef<HTMLDivElement>(null);
+  // The document whose text is on screen. When Otto overwrites it, that text
+  // stays up until the new text lands, so the page keeps its scroll position
+  // instead of dropping to a skeleton.
+  const shownDocumentIdRef = useRef<string | null>(null);
 
   function retry() {
     // Drop any cached failure/content for this id so we actually re-fetch.
     contentCache.delete(artifact.id);
+    // Flip into loading + clear error synchronously with the click so the
+    // user always sees the skeleton (rather than the error UI re-flashing
+    // instantly for same-error retries). See SECRT-2224.
+    setIsLoading(true);
+    setError(null);
     setRetryNonce((n) => n + 1);
   }
 
@@ -169,6 +191,7 @@ export function useArtifactContent(
 
   useEffect(() => {
     if (classification.type === "image" || classification.type === "video") {
+      shownDocumentIdRef.current = null;
       setContent(null);
       setPdfUrl(null);
       setError(null);
@@ -177,17 +200,23 @@ export function useArtifactContent(
     }
 
     let cancelled = false;
-    setIsLoading(true);
+    const replacesShownText =
+      classification.type !== "pdf" &&
+      artifact.documentId != null &&
+      artifact.documentId === shownDocumentIdRef.current;
+    setIsLoading(!replacesShownText);
     setError(null);
 
     if (classification.type === "pdf") {
       let objectUrl: string | null = null;
+      shownDocumentIdRef.current = null;
       setContent(null);
       setPdfUrl(null);
       fetchArtifactResponse(artifact.sourceUrl)
         .then((res) => res.blob())
-        .then((blob) => {
-          objectUrl = URL.createObjectURL(blob);
+        .then(async (blob) => {
+          const pdfBlob = await validatePDFBlob(blob);
+          objectUrl = URL.createObjectURL(pdfBlob);
           if (cancelled) {
             URL.revokeObjectURL(objectUrl);
             objectUrl = null;
@@ -216,6 +245,7 @@ export function useArtifactContent(
     if (cached !== undefined) {
       cache.delete(artifact.id);
       cache.set(artifact.id, cached);
+      shownDocumentIdRef.current = artifact.documentId ?? artifact.id;
       setContent(cached);
       setIsLoading(false);
       return () => {
@@ -223,7 +253,7 @@ export function useArtifactContent(
       };
     }
     fetchArtifactResponse(artifact.sourceUrl)
-      .then((res) => res.text())
+      .then((res) => readArtifactText(res))
       .then((text) => {
         if (!cancelled) {
           if (cache.size >= CONTENT_CACHE_MAX) {
@@ -232,12 +262,14 @@ export function useArtifactContent(
             if (oldest !== undefined) cache.delete(oldest);
           }
           cache.set(artifact.id, text);
+          shownDocumentIdRef.current = artifact.documentId ?? artifact.id;
           setContent(text);
           setIsLoading(false);
         }
       })
       .catch((err) => {
         if (!cancelled) {
+          shownDocumentIdRef.current = null;
           setError(err.message);
           setIsLoading(false);
         }
@@ -246,7 +278,13 @@ export function useArtifactContent(
     return () => {
       cancelled = true;
     };
-  }, [artifact.id, artifact.sourceUrl, classification.type, retryNonce]);
+  }, [
+    artifact.id,
+    artifact.sourceUrl,
+    artifact.documentId,
+    classification.type,
+    retryNonce,
+  ]);
 
   return { content, pdfUrl, isLoading, error, scrollRef, retry };
 }
