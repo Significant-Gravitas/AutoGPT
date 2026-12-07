@@ -37,7 +37,7 @@ from typing import Any
 import keyring.errors
 import pytest
 
-from autogpt_local_executor import auth, cli, connect, install, local_state
+from autogpt_local_executor import auth, cli, connect, install, local_state, supervise
 from autogpt_local_executor.config import ShimConfig, environment_variable
 from tests.connect_world import (
     ADDRESS,
@@ -2376,6 +2376,152 @@ def test_a_daemon_started_by_hand_under_another_sign_in_is_not_this_runs_connect
     assert linux.daemon.pid == BY_HAND and linux.daemon.runs
 
 
+_STILL_ON = (
+    "This computer is connected to AutoGPT by an AutoGPT that was started by hand, and that "
+    "one still has {} on. Stop that one, then run this again."
+)
+
+
+@pytest.mark.parametrize(
+    ("switches", "has_on", "still_on"),
+    [
+        (("--disable-shell",), {"commands": True, "computer_use": True}, "commands"),
+        (("--disable-computer-use",), {"commands": True, "computer_use": True}, "computer use"),
+        (
+            ("--disable-shell", "--disable-computer-use"),
+            {"commands": True, "computer_use": True},
+            "commands and computer use",
+        ),
+        # Only what that one has on and this run's entry has off.
+        (
+            ("--disable-shell", "--disable-computer-use"),
+            {"commands": False, "computer_use": True},
+            "computer use",
+        ),
+    ],
+    ids=["commands", "computer use", "both", "one of the two it has off itself"],
+)
+def test_one_started_by_hand_with_more_on_than_this_run_asked_for_is_not_this_runs_connection(
+    linux: World, switches: tuple[str, ...], has_on: dict[str, bool], still_on: str
+) -> None:
+    """`autogpt-shim start` runs in a terminal with commands on, under
+    the sign-in this run would use, and the person runs `connect
+    --disable-shell`. The entry is written with the word, so commands are
+    off from the next login on, and the service's own start ends beside
+    the daemon that runs. That daemon still takes a chat's commands. The
+    run said "connected now, by an AutoGPT that was started by hand, and
+    is set to connect by itself each time you log in", and ended 0."""
+    linux.switches = switches
+    linux.by_hand(**has_on)
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [connect.SAYS_WAITING_TO_CONNECT, _STILL_ON.format(still_on)]
+    assert connect.SAYS_BY_HAND_AND_AT_LOGIN not in linux.said
+    # Off from the next login on, whatever is done about the one that runs.
+    assert linux.systemd.did() == _THE_WHOLE_OF_IT and linux.systemd.enabled
+    assert _after_start(linux) == list(switches)
+    assert linux.daemon.pid == BY_HAND and linux.daemon.runs
+    assert linux.keychain_read == 0 and linux.sign_in.times == 0
+
+
+def _after_start(world: World) -> list[str]:
+    """The words the unit gives the program after `start`."""
+    words = install._after_the_program(install._systemd_command(_unit(world).encode()))
+    return words[words.index("start") + 1 :]
+
+
+def test_run_again_after_the_one_started_by_hand_is_stopped_connects_it_as_asked(
+    linux: World,
+) -> None:
+    """What the line says to do. The service's own daemon is then what
+    connects the computer, and it runs without what this run turned off."""
+    linux.switches = ("--disable-shell",)
+    linux.kept = True
+    linux.by_hand()
+    assert linux.connect() == connect.NOT_CONNECTED
+    linux.daemon.stop()
+    linux.forget()
+
+    assert linux.connect() == connect.CONNECTED, linux.said
+
+    assert linux.said == [connect.SAYS_WAITING_TO_CONNECT, connect.SAYS_CONNECTED]
+    assert linux.daemon.pid != BY_HAND and linux.daemon.runs
+    assert linux.daemon.read().commands is False
+
+
+@pytest.mark.parametrize(
+    ("switches", "has_on"),
+    [
+        # It has on what the entry has on, and no more.
+        ((), {"commands": True, "computer_use": True}),
+        (("--disable-shell",), {"commands": False, "computer_use": True}),
+        # It has less on than the entry: nothing that was turned off runs.
+        ((), {"commands": False, "computer_use": False}),
+        (("--disable-computer-use",), {"commands": False, "computer_use": False}),
+    ],
+    ids=["all on in both", "commands off in both", "less on by hand", "less on by hand, one off"],
+)
+def test_one_started_by_hand_with_no_more_on_than_the_entry_is_this_runs_connection(
+    linux: World, switches: tuple[str, ...], has_on: dict[str, bool]
+) -> None:
+    linux.switches = switches
+    linux.by_hand(**has_on)
+
+    assert linux.connect() == connect.CONNECTED
+
+    assert linux.said == [connect.SAYS_WAITING_TO_CONNECT, connect.SAYS_BY_HAND_AND_AT_LOGIN]
+
+
+def test_one_started_by_hand_with_more_on_is_said_where_the_service_manager_says_it_is(
+    linux: World,
+) -> None:
+    """Who started what is connected is the service manager's word. Where
+    it can't be asked, nothing is said to be started by hand, with more
+    on or not: the line is the one for a login that could not be checked."""
+    linux.switches = ("--disable-shell",)
+    linux.by_hand()
+    linux.systemd.no_manager = "Failed to connect to bus: No medium found"
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert not any("started by hand" in line for line in linux.said)
+    assert linux.said[0].startswith(f"{connect.SAYS_CONNECTED_NOW}. ")
+
+
+def test_one_started_by_hand_with_more_on_is_said_after_a_step_that_failed(
+    linux: World,
+) -> None:
+    """systemd does not turn the service on. "Connected now, by an AutoGPT
+    that was started by hand, but ..." would be said of a computer that
+    still takes what this run turned off."""
+    linux.switches = ("--disable-shell",)
+    linux.by_hand()
+    linux.systemd.refuses["enable"] = "Failed to enable unit: Access denied"
+
+    assert linux.connect() == connect.NOT_CONNECTED
+
+    assert linux.said == [_STILL_ON.format("commands")]
+
+
+def test_on_a_mac_nobody_is_at_one_started_by_hand_with_more_on_is_said(mac: World) -> None:
+    mac.switches = ("--disable-shell",)
+    mac.launchd.login = False
+    mac.by_hand()
+
+    assert mac.connect() == connect.NOT_CONNECTED
+
+    assert mac.said == [_STILL_ON.format("commands")]
+    assert _plist(mac).is_file()
+
+
+def test_the_line_for_one_started_by_hand_with_more_on_names_what_a_person_calls_them() -> None:
+    assert connect.says_by_hand_with_more_on(["enable_shell"]) == _STILL_ON.format("commands")
+    assert connect.says_by_hand_with_more_on(
+        ["enable_shell", "enable_computer_use"]
+    ) == _STILL_ON.format("commands and computer use")
+
+
 @pytest.mark.parametrize(
     ("kept", "signs_in"), [(True, 0), (False, 1)], ids=["one kept", "none kept"]
 )
@@ -4514,6 +4660,14 @@ def test_every_option_an_entry_can_hold_has_a_decision() -> None:
         for setting, decision in connect.ENTRY_OPTIONS.items()
         if decision is connect.Held.ADDRESS
     } == set(connect.ADDRESS_OPTIONS)
+    # The one that is left out is the word `install` writes for the
+    # Windows task alone.
+    (left_out,) = (
+        setting
+        for setting, decision in connect.ENTRY_OPTIONS.items()
+        if decision is connect.Held.LEFT_OUT
+    )
+    assert held[left_out][1].option_strings == [supervise.SUPERVISE_OPTION]
     # What `install` itself writes into an entry is among them.
     assert {setting for _option, setting in cli._SERVICE_OPTIONS} < set(connect.ENTRY_OPTIONS)
 
@@ -4554,7 +4708,10 @@ def test_a_run_that_says_nothing_wants_the_entry_it_finds_whatever_it_holds(
     """One entry for each option an entry's command can hold, and then
     `connect` with no option at all. The entry it wants is the one in
     place, word for word, so nothing the entry held is lost. The one it
-    can't take over, an entry for one chat, it refuses."""
+    can't take over, an entry for one chat, it refuses. And the one word
+    that is the Windows task's own it leaves out: under `--supervise` the
+    process systemd runs is not the daemon, and every run took the
+    service's own daemon for one started by hand."""
     _through_the_command_line(tmp_path, monkeypatch)
     config, before, after = _held_as(tmp_path, setting)
     unit = _an_entry_in_place(tmp_path, config=config, before=before, after=after)
@@ -4566,6 +4723,12 @@ def test_a_run_that_says_nothing_wants_the_entry_it_finds_whatever_it_holds(
 
     if connect.ENTRY_OPTIONS[setting] is connect.Held.ONE_CHAT:
         assert ready is None and refused == connect.says_entry_is_for_one_chat()
+    elif connect.ENTRY_OPTIONS[setting] is connect.Held.LEFT_OUT:
+        assert ready is not None and refused == []
+        entry = ready[1]
+        assert not entry.as_wanted
+        wanted = install._after_the_program(install._systemd_command(entry.text.encode()))
+        assert after and wanted == [word for word in words if word not in after]
     else:
         assert ready is not None and refused == []
         entry = ready[1]
@@ -5091,22 +5254,19 @@ def test_a_name_in_the_config_file_that_is_no_setting_says_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The program passes over a name in a config file that it has no
-    setting for. Two of the words an entry can hold have names no setting
-    has (`--log-level`, `--supervise`): a line by such a name in the file
-    a run names is nothing the run said, and the entry's word stands."""
+    setting for. One of the words an entry keeps has a name no setting
+    has (`--log-level`): a line by such a name in the file a run names is
+    nothing the run said, and the entry's word stands. What the run said
+    by its file is the settings the file sets, and no other name in it."""
     _through_the_command_line(tmp_path, monkeypatch)
-    _an_entry_in_place(tmp_path, before=["--log-level", "DEBUG"], after=["--supervise"])
+    _an_entry_in_place(tmp_path, before=["--log-level", "DEBUG"])
     mine = tmp_path / "config.toml"
-    mine.write_text('log_level = "WARNING"\nsupervise = false\n', encoding="utf-8")
+    mine.write_text('log_level = "WARNING"\nenable_clipboard = true\n', encoding="utf-8")
     named = ["--config", str(mine)]
 
-    assert _wanted_command(tmp_path, *named) == [
-        *named,
-        "--log-level",
-        "DEBUG",
-        "start",
-        "--supervise",
-    ]
+    args = cli._build_parser().parse_args([*named, "connect"])
+    assert connect._said_in_its_file(args) == {"enable_clipboard"}
+    assert _wanted_command(tmp_path, *named) == [*named, "--log-level", "DEBUG", "start"]
 
 
 def test_on_a_mac_what_an_earlier_versions_entry_holds_is_taken_over(

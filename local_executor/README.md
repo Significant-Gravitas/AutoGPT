@@ -321,6 +321,21 @@ This computer is connected to AutoGPT under a different sign-in, by an AutoGPT t
 and ends with status 1. It says the same where such an AutoGPT is started
 while the run waits, in place of any line that would say "connected".
 
+Where that AutoGPT uses this run's sign-in and has commands or computer
+use on that this run leaves off (`connect --disable-shell`, or a config
+file that turns it off), the entry is written all the same, so it is off
+from the next login on. A chat can still use it on the one that runs, so
+no line says "connected" of it as if it were as asked. `connect` says
+
+```text
+This computer is connected to AutoGPT by an AutoGPT that was started by hand, and that one still has commands on. Stop that one, then run this again.
+```
+
+and ends with status 1. Run again after that one is stopped, it starts
+the service, which runs without what was turned off. One started by hand
+with less on than the entry is connected as asked, and nothing is said of
+it.
+
 Where a step fails, how the computer is left is asked again after it: a
 computer that is still connected is said to be connected, with what could
 not be done, and is not told to start what is running.
@@ -917,7 +932,9 @@ autogpt-shim connect --disable-computer-use
 ```
 
 It writes the option into the start-at-login entry and starts the service
-again with it. (For another AutoGPT than the hosted one, give it the
+again with it. An `autogpt-shim start` in a terminal keeps what it was
+started with: where that is what connects the computer, `connect` says
+what it still has on, and to stop it and run this again. (For another AutoGPT than the hosted one, give it the
 addresses the card's command had, before the command as every command
 takes them: `autogpt-shim --platform-url <its backend> --platform-oauth-url
 <your AutoGPT address>/auth connect --disable-shell`.) Here it differs from

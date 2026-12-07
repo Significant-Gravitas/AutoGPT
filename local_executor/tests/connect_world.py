@@ -48,6 +48,11 @@ def result(code: int | None, text: str = "", failure: str | None = None) -> Any:
     return install.CommandResult(code, text, failure)
 
 
+# The two words after `start` that turn something off, and the setting
+# each turns off.
+_TURNS_OFF = {"--disable-shell": "enable_shell", "--disable-computer-use": "enable_computer_use"}
+
+
 class Clock:
     """The time of day and the time that only goes forward, as one number
     the test moves: a wait here takes no time."""
@@ -83,6 +88,9 @@ class Daemon:
         self.pid: int | None = None
         self.started_as: str | None = None
         self.signs_in_as: str | None = None
+        # Whether it says commands and computer use are on for this run
+        # of it.
+        self.commands, self.computer_use = True, False
         self._started_at: float | None = None
         # When it was told to stop, and the reason its last word gives.
         self._ended: tuple[float, str] | None = None
@@ -93,7 +101,7 @@ class Daemon:
             since=self._clock.now,
             why=why,
             signed_in=None,
-            computer_use=False,
+            computer_use=self.computer_use,
             busy=False,
             last_work_at=None,
             pid=self.pid or 4242,
@@ -101,19 +109,42 @@ class Daemon:
             live=phase != local_state.STOPPED,
             started_as=self.started_as,
             signs_in_as=self.signs_in_as,
+            commands=self.commands,
         )
 
-    def start(self, pid: int, started_as: str | None, signs_in_as: str | None = None) -> None:
+    def start(
+        self,
+        pid: int,
+        started_as: str | None,
+        signs_in_as: str | None = None,
+        *,
+        commands: bool = True,
+        computer_use: bool = False,
+    ) -> None:
         self.starts += 1
         self.pid, self.started_as, self.signs_in_as = pid, started_as, signs_in_as
+        self.commands, self.computer_use = commands, computer_use
         self._started_at, self._ended = self._clock.now, None
 
-    def by_hand(self, signs_in_as: str | None = None) -> None:
+    def by_hand(
+        self,
+        signs_in_as: str | None = None,
+        *,
+        commands: bool = True,
+        computer_use: bool = False,
+    ) -> None:
         """Started by somebody in a terminal, and connected. `signs_in_as`
         is the sign-in it says it uses: none, as a version from before a
-        daemon said one."""
+        daemon said one. `commands` and `computer_use` are what it says
+        it has on."""
         self.comes_to = [[(0.0, local_state.CONNECTED, None)]]
-        self.start(BY_HAND, "as somebody typed it", signs_in_as)
+        self.start(
+            BY_HAND,
+            "as somebody typed it",
+            signs_in_as,
+            commands=commands,
+            computer_use=computer_use,
+        )
 
     def stop(self, why: str = "stopped") -> None:
         if self.runs:
@@ -480,6 +511,9 @@ class World:
         # What this run is given: the options that name its AutoGPT, and
         # a config file, with the AutoGPT that file names now.
         self.options: tuple[str, ...] = ()
+        # The words it gives for commands and computer use, which the
+        # entry's `start` gets (`--disable-shell`).
+        self.switches: tuple[str, ...] = ()
         self.config_path: Path | None = None
         self.config_file_names = HOSTED_PLATFORM_URL
         # The file's other settings, as it holds them now.
@@ -499,18 +533,28 @@ class World:
             self._daemons[address] = Daemon(self.clock, address)
         return self._daemons[address]
 
-    def _named(self, arguments: Sequence[str]) -> ShimConfig:
-        """The settings a daemon started with these arguments comes to."""
+    def _named(self, arguments: Sequence[str], after: Sequence[str] = ()) -> ShimConfig:
+        """The settings a daemon started with these arguments comes to,
+        and with the words `after` its `start`: the two that turn commands
+        and computer use off."""
+        assert set(after) <= set(_TURNS_OFF), after
         given = dict(zip(arguments[0::2], arguments[1::2], strict=False))
         address = given.get("--platform-url")
         if address is None:
             address = self.config_file_names if "--config" in given else HOSTED_PLATFORM_URL
         from_the_file = self.config_file_says if "--config" in given else {}
+        off = {_TURNS_OFF[word]: False for word in after}
         return ShimConfig(
             platform_url=address,
             platform_oauth_url=given.get("--platform-oauth-url"),
-            **from_the_file,
+            **{**from_the_file, **off},
         )
+
+    def _comes_to(self, arguments: Sequence[str]) -> ShimConfig:
+        """What a daemon started with a service's arguments comes to:
+        the ones before `start`, and the words after it."""
+        at = list(arguments).index("start")
+        return self._named(arguments[:at], arguments[at + 1 :])
 
     @property
     def address(self) -> str:
@@ -530,8 +574,7 @@ class World:
         arguments comes to: a daemon for the AutoGPT they name, as a new
         process, which says what it was started as. Where a daemon for it
         runs already, the new one ends at once, as the real one does."""
-        assert arguments[-1] == "start", arguments
-        config = self._named(arguments[:-1])
+        config = self._comes_to(arguments)
         daemon = self.daemons(config.platform_url)
         if daemon.runs:
             return None
@@ -540,14 +583,21 @@ class World:
             self._next_pid,
             local_state.name_of_a_start(config, list(arguments)),
             local_state.name_of_a_sign_in(config),
+            commands=config.enable_shell,
+            computer_use=config.enable_computer_use,
         )
         return (config.platform_url, self._next_pid)
 
-    def by_hand(self) -> None:
+    def by_hand(self, *, commands: bool = True, computer_use: bool = False) -> None:
         """Somebody started AutoGPT in a terminal, for the AutoGPT this
         run is asked for and with the sign-in it would use, and it is
-        connected."""
-        self.daemon.by_hand(local_state.name_of_a_sign_in(self._named(self._arguments())))
+        connected. `commands` and `computer_use` are what that one has
+        on."""
+        self.daemon.by_hand(
+            local_state.name_of_a_sign_in(self._named(self._arguments())),
+            commands=commands,
+            computer_use=computer_use,
+        )
 
     # ── The run ──────────────────────────────────────────────────────────
 
@@ -577,8 +627,9 @@ class World:
             run=self.manager,
             home=self.home,
             # What a daemon started with the entry's arguments comes to
-            # on this computer: `start` is the last of them.
-            comes_to=lambda arguments: self._named(arguments[:-1]),
+            # on this computer.
+            comes_to=self._comes_to,
+            start_args=self.switches,
         )
 
     def connect(self) -> int:

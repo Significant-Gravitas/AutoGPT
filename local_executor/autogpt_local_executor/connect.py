@@ -64,7 +64,9 @@ from it whatever it did not say itself, before anything is decided: the
 config file it names first of all, which is where a person may have turned
 commands off. ENTRY_OPTIONS says, for each option an entry's command can
 hold, what a run does about it, and where that is not sound the run ends
-before anything is done. Nothing an entry holds is dropped without a word.
+before anything is done. Nothing an entry holds is dropped without a word,
+but `--supervise`, which sets nothing a chat may do and is `install`'s own
+for the Windows task (Held.LEFT_OUT).
 
 What a run says, it says by its options, by its terminal's settings, and
 by the config file it names. The entry fills in only what none of the
@@ -197,6 +199,21 @@ SAYS_UNDER_ANOTHER_SIGN_IN = (
     "This computer is connected to AutoGPT under a different sign-in, by an AutoGPT that was "
     "started by hand. Stop that one, then run this again."
 )
+
+
+def says_by_hand_with_more_on(settings: Sequence[str]) -> str:
+    """Of a daemon somebody started by hand that has on what this run's
+    entry runs without (`settings`: commands, computer use): connected,
+    and not as this run was asked to connect the computer. The run ends
+    NOT_CONNECTED on it. The entry is written by then, so what is off is
+    off from the next login whatever is done about this one."""
+    return (
+        "This computer is connected to AutoGPT by an AutoGPT that was started by hand, and "
+        f"that one still has {' and '.join(_named(settings))} on. Stop that one, then run "
+        "this again."
+    )
+
+
 SAYS_SIGNED_IN = "Signed in."
 # How long a sign-in is waited for, as a sentence gives it. The wait is
 # the sign-in's own to set (auth), in whole minutes.
@@ -935,6 +952,14 @@ class Held(enum.Enum):
         "the run names sets the same thing: `connect` has no option that sets it for the "
         "service"
     )
+    LEFT_OUT = (
+        "left out of the new entry. `install` writes it for the Windows task alone, which "
+        "nothing starts again: systemd and launchd start the service again themselves. "
+        "Under it the process the service manager runs is not the daemon but its parent, "
+        "and the daemon is started without the word, so `connect` took the service's own "
+        "daemon for one started by hand, and started the service again, at every run. "
+        "Nothing a chat may do goes with it"
+    )
     ONE_CHAT = "refused: the entry is for one chat, which `connect` is not for"
 
 
@@ -959,7 +984,7 @@ ENTRY_OPTIONS: dict[str, Held] = {
     "enable_clipboard": Held.KEPT,
     "enable_clipboard_read_foreign": Held.KEPT,
     "enable_recording": Held.KEPT,
-    "supervise": Held.KEPT,
+    "supervise": Held.LEFT_OUT,
 }
 # The kept ones, as the word an entry holds each in: before `start` with
 # what it is set to, and after it by itself.
@@ -968,7 +993,6 @@ _KEPT_AFTER_START = {
     "enable_clipboard": "--enable-clipboard",
     "enable_clipboard_read_foreign": "--enable-clipboard-read-foreign",
     "enable_recording": "--enable-recording",
-    "supervise": "--supervise",
 }
 
 
@@ -1957,6 +1981,32 @@ class Connect:
             and state.signs_in_as != self.entry.signs_in_as
         )
 
+    def _on_by_hand_and_off_here(
+        self, seen: Service, state: local_state.State | None
+    ) -> tuple[str, ...]:
+        """Of commands and computer use, the ones that what connects the
+        computer has on and a daemon started from this run's entry runs
+        without: a daemon somebody started by hand, with more on than
+        this run asked for (`connect --disable-shell`), or than the entry
+        in place and its config file leave on. A chat can still use each
+        of them, so the computer is not connected as this run would have
+        it, and no line says "connected" of it as if it were.
+
+        Asked before each such line, and not before the entry is written:
+        the entry is what holds a switch off from the next login on, and
+        the service's own start beside a daemon started by hand ends by
+        itself.
+
+        Only what the daemon has on and the entry has off. One started by
+        hand with less on than the entry is connected, and nothing that
+        was turned off runs. A daemon of a version from before it said
+        whether commands are on is taken to have them on, as everywhere
+        (local_state.State.commands)."""
+        if state is None or not self._by_hand(seen, state):
+            return ()
+        on = {"enable_shell": state.commands, "enable_computer_use": state.computer_use}
+        return tuple(setting for setting in self.entry.without if on[setting])
+
     @staticmethod
     def _by_hand(seen: Service, state: local_state.State | None) -> bool:
         """Whether what connects the computer was started by hand: a
@@ -2279,6 +2329,10 @@ class Connect:
         if self._by_hand_under_another_sign_in(seen, state):
             say(SAYS_UNDER_ANOTHER_SIGN_IN)
             return
+        more_on = self._on_by_hand_and_off_here(seen, state)
+        if more_on:
+            say(says_by_hand_with_more_on(more_on))
+            return
         if seen.at_login is True:
             next_login = SAYS_AT_THE_NEXT_LOGIN_THERE
         elif seen.at_login is None:
@@ -2317,6 +2371,10 @@ class Connect:
         seen, state = self._look()
         if self._by_hand_under_another_sign_in(seen, state):
             say(SAYS_UNDER_ANOTHER_SIGN_IN)
+            return
+        more_on = self._on_by_hand_and_off_here(seen, state)
+        if more_on:
+            say(says_by_hand_with_more_on(more_on))
             return
         if state is not None and state.connected:
             if self._at_login is None:
@@ -2440,6 +2498,11 @@ class Connect:
         if self._by_hand_under_another_sign_in(seen, state):
             # Connected, and not as this run was asked to connect it.
             say(SAYS_UNDER_ANOTHER_SIGN_IN)
+            return NOT_CONNECTED
+        more_on = self._on_by_hand_and_off_here(seen, state)
+        if more_on:
+            # Connected, with what this run's entry runs without.
+            say(says_by_hand_with_more_on(more_on))
             return NOT_CONNECTED
         if self._at_login is None:
             self._connected_and_not_checked(seen)

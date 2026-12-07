@@ -275,6 +275,17 @@ daemon:
 - It says none, being of an earlier version, whoever started it: it is not
   known to use another, and the keychain is asked.
 
+**What it has on.** The daemon says whether commands and computer use are
+on for this run of it (`commands`, `computer_use`), and the entry this
+run wants says which of the two a daemon started from it runs without
+(`Entry.without`). One started by hand that has on what the entry has off
+still takes it from a chat, whatever the entry says of the next login. The
+entry is written and the service turned on as for any run, and before
+each line that would say "connected" of it, `connect` says which of the
+two that daemon still has on, and to stop it and run again, and ends 1
+(`Connect._on_by_hand_and_off_here`). A daemon of a version from before
+it said whether commands are on is taken to have them on.
+
 It loads the LaunchAgent in the login session (`gui/<uid>`) by name, and
 not with `launchctl load`, which over SSH loads it in the account's
 background session, where there is no keychain and no screen. One it
