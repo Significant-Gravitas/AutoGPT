@@ -57,7 +57,19 @@ jobs:
           test='src/app/(platform)/library/agents/[id]/__tests__/initial-selection.test.tsx'
           cp "$hook" "$RUNNER_TEMP/selection-candidate.ts"
           trap 'cp "$RUNNER_TEMP/selection-candidate.ts" "$hook"' EXIT
-          git show "760d4d0e48711f08fa0cca91fdc20df89ec86dd8:autogpt_platform/frontend/$hook" > "$hook"
+          python3 - "$hook" <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+          hook = Path(sys.argv[1])
+          candidate = hook.read_bytes()
+          marker = b'  const [sidebarCounts, setSidebarCounts] = useState({'
+          effect = b'  useEffect(() => {\n    if (!activeTabRaw && !activeItem) {\n      setQueryStates({\n        activeTab: "runs",\n      });\n    }\n  }, [activeTabRaw, activeItem, setQueryStates]);\n\n'
+          assert candidate.count(marker) == 1
+          baseline = candidate.replace(marker, effect + marker)
+          digest = hashlib.sha1(b'blob ' + str(len(baseline)).encode() + b'\0' + baseline).hexdigest()
+          assert digest == '23c98e8eb7c1511b5e50a63cc7e1ddddded534a3', digest
+          hook.write_bytes(baseline)
+          PY
           set +e
           pnpm exec vitest run "$test" --maxWorkers=1 --reporter=json --outputFile="$RUNNER_TEMP/selection-before.json"
           result=$?

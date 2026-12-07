@@ -176,11 +176,14 @@ function renderWorkflowPage(
   }),
 ) {
   const onUrlUpdate = vi.fn<(event: UrlUpdateEvent) => void>();
-  const { unmount } = render(
+  const { unmount, rerender } = render(
+    <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate} />,
+    { queryClient },
+  );
+  rerender(
     <NuqsTestingAdapter hasMemory onUrlUpdate={onUrlUpdate}>
       <AgentLibraryPage />
     </NuqsTestingAdapter>,
-    { queryClient },
   );
 
   return {
