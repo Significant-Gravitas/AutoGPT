@@ -1,72 +1,160 @@
-name: Backend tool benchmark
-
-on:
-  workflow_dispatch:
-
+name: Verify integrated builder registry cache
+"on":
+  workflow_dispatch: {}
 permissions:
   contents: read
-
-concurrency:
-  group: backend-tool-benchmark-${{ github.ref }}
-  cancel-in-progress: true
-
+defaults:
+  run:
+    shell: bash
 jobs:
-  benchmark:
-    name: Benchmark tooling (${{ matrix.python-version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.12", "3.13"]
+  publish:
+    name: publish integrated-builder registry cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    env:
+      CACHE_REF:
+        ghcr.io/significant-gravitas/autogpt-platform-e2e-buildcache:ci-driver-contract-${{ github.run_id
+        }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
-        with:
-          version: "0.13.6"
-          enable-cache: false
-
-      - name: Test benchmark report validation
-        run: python -m unittest discover -s .github/scripts -p test_backend_tool_benchmark.py
-
-      - name: Lint benchmark scripts
+      - name: Set up Platform - Enable containerd image store
+        working-directory: /tmp
         run: |
-          version=$(python .github/workflows/scripts/get_package_version_from_lockfile.py ruff autogpt_platform/backend/poetry.lock)
-          uv tool run --from "ruff==$version" ruff check --select E4,E7,E9,F,I \
-            .github/scripts/benchmark_backend_tools.py \
-            .github/scripts/test_backend_tool_benchmark.py
-
-      - name: Install Poetry
-        working-directory: autogpt_platform/backend
-        run: |
-          version=$(python ../../.github/workflows/scripts/get_package_version_from_lockfile.py poetry)
-          bash "$GITHUB_WORKSPACE/.github/workflows/scripts/install_poetry.sh" "$version"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-
-      - name: Measure tools and retain compatibility diagnostics
-        run: python .github/scripts/benchmark_backend_tools.py run --output "$RUNNER_TEMP/tool-benchmark"
-        env:
-          CI: "true"
-          PLAIN_OUTPUT: "true"
-          POETRY_VIRTUALENVS_IN_PROJECT: "true"
-          POETRY_CACHE_DIR: ${{ runner.temp }}/poetry-benchmark-cache
-          UV_CACHE_DIR: ${{ runner.temp }}/uv-benchmark-cache
-          UV_TOOL_DIR: ${{ runner.temp }}/uv-benchmark-tools
-          BLACK_CACHE_DIR: ${{ runner.temp }}/black-benchmark-cache
-          NODE_OPTIONS: --max-old-space-size=8192
-
-      - name: Upload timings, inventories, and diagnostics
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          set -euo pipefail
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+          config = Path('/etc/docker/daemon.json')
+          settings = json.loads(config.read_text()) if config.exists() else {}
+          settings.setdefault('features', {})['containerd-snapshotter'] = True
+          config.parent.mkdir(parents=True, exist_ok=True)
+          config.write_text(json.dumps(settings) + '\n')
+          PY
+          sudo systemctl restart docker
+          docker info --format '{{json .}}' > "$RUNNER_TEMP/docker-info.json"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          info = json.loads((Path(os.environ['RUNNER_TEMP']) / 'docker-info.json').read_text())
+          assert ['driver-type', 'io.containerd.snapshotter.v1'] in info['DriverStatus'], info['DriverStatus']
+          print('Containerd image store:', info['DriverStatus'])
+          PY
+          docker version
+      - name: Set up Platform - Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
         with:
-          name: backend-tool-benchmark-${{ matrix.python-version }}
-          path: ${{ runner.temp }}/tool-benchmark
-          if-no-files-found: error
+          cleanup: false
+          driver: docker
+      - name: Set up Platform - Log in to the GHCR build cache
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create the deterministic cache fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/cache-fixture"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cache-fixture/input.txt"
+          cat > "$RUNNER_TEMP/cache-fixture/Dockerfile" <<EOF
+          FROM scratch
+          COPY input.txt /input.txt
+          LABEL org.opencontainers.image.revision=$GITHUB_SHA
+          EOF
+      - name: Require exact image and registry-cache behavior
+        run: |
+          set -euo pipefail
+          docker buildx build --progress=plain \
+            --output type=image,name=autogpt-ci-cache-contract:local,push=false \
+            --cache-to "type=registry,ref=$CACHE_REF,mode=max,oci-mediatypes=true,image-manifest=false" \
+            "$RUNNER_TEMP/cache-fixture" 2>&1 | tee "$RUNNER_TEMP/cache-build.log"
+          docker image inspect autogpt-ci-cache-contract:local \
+            --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' | grep -Fx "$GITHUB_SHA"
+          container=$(docker create autogpt-ci-cache-contract:local /probe)
+          docker cp "$container:/input.txt" "$RUNNER_TEMP/restored-input.txt"
+          docker rm "$container" >/dev/null
+          cmp "$RUNNER_TEMP/cache-fixture/input.txt" "$RUNNER_TEMP/restored-input.txt"
+          docker buildx imagetools inspect "$CACHE_REF" > /dev/null
+  restore:
+    name: restore integrated-builder registry cache
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    env:
+      CACHE_REF:
+        ghcr.io/significant-gravitas/autogpt-platform-e2e-buildcache:ci-driver-contract-${{ github.run_id
+        }}
+    steps:
+      - name: Set up Platform - Enable containerd image store
+        working-directory: /tmp
+        run: |
+          set -euo pipefail
+          sudo python3 - <<'PY'
+          import json
+          from pathlib import Path
+          config = Path('/etc/docker/daemon.json')
+          settings = json.loads(config.read_text()) if config.exists() else {}
+          settings.setdefault('features', {})['containerd-snapshotter'] = True
+          config.parent.mkdir(parents=True, exist_ok=True)
+          config.write_text(json.dumps(settings) + '\n')
+          PY
+          sudo systemctl restart docker
+          docker info --format '{{json .}}' > "$RUNNER_TEMP/docker-info.json"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          info = json.loads((Path(os.environ['RUNNER_TEMP']) / 'docker-info.json').read_text())
+          assert ['driver-type', 'io.containerd.snapshotter.v1'] in info['DriverStatus'], info['DriverStatus']
+          print('Containerd image store:', info['DriverStatus'])
+          PY
+          docker version
+      - name: Set up Platform - Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          cleanup: false
+          driver: docker
+      - name: Set up Platform - Log in to the GHCR build cache
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create the deterministic cache fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/cache-fixture"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/cache-fixture/input.txt"
+          cat > "$RUNNER_TEMP/cache-fixture/Dockerfile" <<EOF
+          FROM scratch
+          COPY input.txt /input.txt
+          LABEL org.opencontainers.image.revision=$GITHUB_SHA
+          EOF
+      - name: Require exact image and registry-cache behavior
+        run: |
+          set -euo pipefail
+          docker buildx build --progress=plain \
+            --output type=image,name=autogpt-ci-cache-contract:local,push=false \
+            --cache-from "type=registry,ref=$CACHE_REF" \
+            "$RUNNER_TEMP/cache-fixture" 2>&1 | tee "$RUNNER_TEMP/cache-build.log"
+          docker image inspect autogpt-ci-cache-contract:local \
+            --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' | grep -Fx "$GITHUB_SHA"
+          container=$(docker create autogpt-ci-cache-contract:local /probe)
+          docker cp "$container:/input.txt" "$RUNNER_TEMP/restored-input.txt"
+          docker rm "$container" >/dev/null
+          cmp "$RUNNER_TEMP/cache-fixture/input.txt" "$RUNNER_TEMP/restored-input.txt"
+          docker buildx imagetools inspect "$CACHE_REF" > /dev/null
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+          text = (Path(os.environ['RUNNER_TEMP']) / 'cache-build.log').read_text()
+          ids = re.findall(r'^(#\d+) \[.*?\] COPY input.txt /input.txt$', text, re.M)
+          assert len(ids) == 1, ids
+          assert re.search(r'^' + re.escape(ids[0]) + r' CACHED$', text, re.M), 'COPY did not restore from registry cache'
+          print('A fresh integrated-builder runner restored the exact COPY layer from the registry')
+          PY
+    needs: publish
