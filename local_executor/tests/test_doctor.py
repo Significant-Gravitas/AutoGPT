@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -14,11 +15,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from autogpt_local_executor import doctor
+from autogpt_local_executor import doctor, local_state
 from autogpt_local_executor.audit import AuditWriter
 from autogpt_local_executor.config import ShimConfig
 from autogpt_local_executor.daemon import DaemonPreflightError
-from autogpt_local_executor.protocol import ErrorCode
 from tests.cua_fakes import FAKE, fake_bridge, fake_log
 
 __all__ = ["fake_log"]  # a fixture, used by name
@@ -34,11 +34,61 @@ def _config(tmp_path: Path, **overrides) -> ShimConfig:
     )
 
 
-def test_doctor_returns_zero_when_computer_use_not_requested(tmp_path: Path, capsys) -> None:
+def test_doctor_returns_zero_when_computer_use_is_turned_off(tmp_path: Path, capsys) -> None:
     config = _config(tmp_path, enable_computer_use=False)
 
     assert doctor.run_doctor(config) == 0
-    assert "not requested in config" in capsys.readouterr().out
+    assert "turned off in config" in capsys.readouterr().out
+
+
+def test_doctor_warns_and_passes_where_computer_use_is_on_by_default_and_cant_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """Computer use is on unless something turns it off, so a computer
+    with no driver, or no desktop, has it on without anybody having asked.
+    The daemon connects there, for files and commands, and doctor failed
+    such a computer for a thing it was never asked to have. It says what
+    keeps computer use from working, as a warning, and passes."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "linux")
+    monkeypatch.setattr(doctor, "find_driver_binary", lambda _path=None: None)
+
+    assert doctor.run_doctor(_config(tmp_path)) == 0
+
+    report = _report(capsys.readouterr().out)
+    marker, detail = report["cua-driver"]
+    assert marker == "WARN" and "pipx inject --force autogpt-local-executor" in detail
+    marker, detail = report["computer_use"]
+    assert marker == "INFO"
+    assert "on by default, and not working here" in detail
+    assert "still connects, for files and commands" in detail
+    assert "enable_computer_use = false" in detail
+
+
+def test_doctor_still_fails_where_computer_use_was_asked_for_and_cant_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    """`enable_computer_use = true` in the settings says this computer is
+    meant to have it: what keeps it from working fails doctor, as before."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "linux")
+    monkeypatch.setattr(doctor, "find_driver_binary", lambda _path=None: None)
+
+    assert doctor.run_doctor(_config(tmp_path, enable_computer_use=True)) == doctor.EX_CONFIG
+
+    report = _report(capsys.readouterr().out)
+    assert report["cua-driver"][0] == "FAIL" and "computer_use" not in report
+
+
+def test_doctor_says_nothing_more_where_computer_use_is_on_by_default_and_works(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "linux")
+    working = [doctor.CheckResult("OK", "cua-driver", "0.38.0 at /somewhere")]
+    monkeypatch.setattr(doctor, "_check_computer_use", lambda _config, _plat: list(working))
+
+    assert doctor.run_doctor(_config(tmp_path)) == 0
+
+    report = _report(capsys.readouterr().out)
+    assert report["cua-driver"][0] == "OK" and "computer_use" not in report
 
 
 def test_control_doctor_checks_browser_without_creating_legacy_root(
@@ -77,17 +127,31 @@ class _Commands(list):
 
     def __init__(self) -> None:
         super().__init__()
-        self.state: dict[str, Any] = {"report": _driver_report()}
+        self.state: dict[str, Any] = {
+            "report": _driver_report(),
+            "version": "cua-driver 0.38.0\n",
+            # What `--version` exits with, and what running it raises.
+            "version_exit": 0,
+            "version_fails": None,
+        }
 
 
 @pytest.fixture
 def driver_commands(monkeypatch: pytest.MonkeyPatch) -> _Commands:
     ran = _Commands()
 
-    def run(argv, **_kwargs):
+    def run(argv, **kwargs):
         ran.append(list(argv[1:]))
-        stdout = ran.state["report"] if argv[1:] == ["doctor", "--json"] else ""
-        return subprocess.CompletedProcess(argv, 0, stdout, "")
+        if argv[1:] in (["doctor", "--json"], ["--version"]):
+            ran.state["env"] = kwargs.get("env")
+        stdout, exit_code = "", 0
+        if argv[1:] == ["doctor", "--json"]:
+            stdout = ran.state["report"]
+        elif argv[1:] == ["--version"]:
+            if ran.state["version_fails"] is not None:
+                raise ran.state["version_fails"]
+            stdout, exit_code = ran.state["version"], ran.state["version_exit"]
+        return subprocess.CompletedProcess(argv, exit_code, stdout, "")
 
     monkeypatch.setattr(doctor.subprocess, "run", run)
     return ran
@@ -203,6 +267,29 @@ def test_doctor_runs_the_drivers_own_probes_and_starts_it(
     assert "cua-driver binary" not in lines
     assert lines["cua-driver start"] == ("OK", "0.38.0, 38 tools offered")
     assert lines["display"] == ("OK", "1920x1080 (scale 1)")
+
+
+def test_the_drivers_own_doctor_runs_with_the_shims_folder(
+    tmp_path, monkeypatch, driver_commands, a_fake_driver
+) -> None:
+    """cua-driver's `doctor` reports on its telemetry, and to do that it
+    moves an older install's identity into the telemetry folder, under a
+    lock file it makes there. Run with no folder of the shim's, that was
+    the folder of a cua-driver the person installed themselves."""
+    from autogpt_local_executor.computer_use import driver
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "linux")
+    monkeypatch.setenv("CUA_DRIVER_TELEMETRY_HOME", "/home/me/.cua-driver")
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    assert driver_commands[0] == ["doctor", "--json"]
+    env = driver_commands.state["env"]
+    assert {name: env[name] for name in driver.DRIVER_STATE_SETTINGS} == (
+        driver.driver_state_settings()
+    )
+    assert env["CUA_DRIVER_TELEMETRY_HOME"] == str(driver.driver_state_folder())
+    assert env["DO_NOT_TRACK"] == "1"
 
 
 @pytest.mark.parametrize(
@@ -328,6 +415,183 @@ def test_doctor_keeps_the_probes_it_can_read(tmp_path, driver_commands) -> None:
 
     assert checks["cua-driver AT-SPI"] == "OK"
     assert checks["cua-driver probes"] == "FAIL"
+
+
+def test_the_drivers_own_doctor_is_not_run_on_macos(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver
+) -> None:
+    """On macOS cua-driver's `doctor` unloads and deletes the updater of an
+    older cua-driver install, which may be one the person installed
+    themselves. The shim's doctor ran it on every OS."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    monkeypatch.setattr(doctor, "_request_macos_grants", lambda _missing: None)
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert ["doctor", "--json"] not in driver_commands
+    # It is asked its version, which changes nothing.
+    assert driver_commands[0] == ["--version"]
+    assert lines["cua-driver"][0] == "OK"
+    assert lines["cua-driver"][1].startswith("0.38.0 at ")
+    assert lines["cua-driver probes"][0] == "INFO"
+    assert "is not run on macOS" in lines["cua-driver probes"][1]
+    # And it is still started and asked what it can see.
+    assert lines["cua-driver start"] == ("OK", "0.38.0, 38 tools offered")
+
+
+def test_a_driver_of_another_version_fails_doctor_on_macos(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver
+) -> None:
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    driver_commands.state["version"] = "cua-driver 0.39.1\n"
+
+    rc = doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert rc == doctor.EX_CONFIG
+    assert lines["cua-driver"][0] == "FAIL"
+    assert "0.39.1" in lines["cua-driver"][1]
+    assert "cua-driver start" not in lines
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        OSError("Bad CPU type in executable"),
+        subprocess.TimeoutExpired(["cua-driver", "--version"], 60),
+    ],
+    ids=["cannot-run", "no-answer"],
+)
+def test_a_driver_that_cannot_say_its_version_fails_doctor_on_macos(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver, failure
+) -> None:
+    """On macOS its version is all doctor asks the driver before starting
+    it. One that can't be run, or doesn't answer, is not started."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    driver_commands.state["version_fails"] = failure
+
+    rc = doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert rc == doctor.EX_CONFIG
+    assert driver_commands == [["--version"]]
+    assert lines["cua-driver"][0] == "FAIL"
+    assert "--version` failed" in lines["cua-driver"][1]
+    assert "cua-driver start" not in lines
+
+
+def test_a_driver_whose_version_command_fails_is_not_started_on_macos(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver
+) -> None:
+    """What a command that failed printed is not taken for a version."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    driver_commands.state["version_exit"] = 1
+
+    rc = doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert rc == doctor.EX_CONFIG
+    assert lines["cua-driver"][0] == "FAIL"
+    assert "an unknown version" in lines["cua-driver"][1]
+    assert "cua-driver start" not in lines
+
+
+@pytest.mark.parametrize(
+    "printed",
+    [
+        "cua-driver 0.38.0 (3f2a91c 2026-11-20)\n",
+        "cua-driver 0.38.0\nupdate check: off\n",
+        "0.38.0\n",
+        "cua-driver (0.38.0), direct runtime\n",
+        "cua-driver v0.38.0.\n",
+        "cua-driver-2 0.38.0\n",
+    ],
+    ids=[
+        "a-build-after-it",
+        "a-line-after-it",
+        "the-version-alone",
+        "in-brackets",
+        "a-v-and-a-full-stop",
+        "a-number-in-its-name",
+    ],
+)
+def test_the_drivers_version_is_found_with_more_printed_after_it(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver, printed: str
+) -> None:
+    """The version is the first thing written as one, whatever the driver
+    printed after it or put around it."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    monkeypatch.setattr(doctor, "_request_macos_grants", lambda _missing: None)
+    driver_commands.state["version"] = printed
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert lines["cua-driver"][0] == "OK"
+    assert lines["cua-driver"][1].startswith("0.38.0 at ")
+    assert lines["cua-driver start"] == ("OK", "0.38.0, 38 tools offered")
+
+
+@pytest.mark.parametrize(
+    "printed",
+    ["cua-driver 0.41.2 (9c1d07e)\n", "cua-driver 0.41.2, as 0.38.0 was\n"],
+    ids=["a-build-after-it", "the-shims-release-named-after-it"],
+)
+def test_a_driver_of_another_version_is_named_with_more_printed_after_it(
+    tmp_path, monkeypatch, capsys, driver_commands, a_fake_driver, printed: str
+) -> None:
+    """Only the driver's own version is held to the release the shim works
+    with, and not one that the rest of the line names."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    driver_commands.state["version"] = printed
+
+    rc = doctor.run_doctor(_with_driver(tmp_path))
+
+    lines = _report(capsys.readouterr().out)
+    assert rc == doctor.EX_CONFIG
+    assert lines["cua-driver"][0] == "FAIL"
+    assert " is 0.41.2; " in lines["cua-driver"][1]
+    assert "cua-driver start" not in lines
+
+
+def test_the_drivers_version_is_asked_with_the_shims_folder(
+    tmp_path, monkeypatch, driver_commands, a_fake_driver
+) -> None:
+    """Asked its version, the driver is given the shim's folders as it is
+    for every other run, and none the person set for their own."""
+    from autogpt_local_executor.computer_use import driver
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    a_fake_driver["platform"] = "darwin"
+    monkeypatch.setattr(doctor, "_request_macos_grants", lambda _missing: None)
+    monkeypatch.setenv("CUA_DRIVER_RS_HOME", "/Users/me/.cua-driver")
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    assert driver_commands[0] == ["--version"]
+    env = driver_commands.state["env"]
+    assert {name: env[name] for name in driver.DRIVER_STATE_SETTINGS} == (
+        driver.driver_state_settings()
+    )
+    assert env["CUA_DRIVER_RS_HOME"] == str(driver.driver_state_folder())
+
+
+@pytest.mark.parametrize("plat", ["linux", "windows"])
+def test_the_drivers_own_doctor_is_run_everywhere_else(
+    tmp_path, monkeypatch, driver_commands, a_fake_driver, plat: str
+) -> None:
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: plat)
+
+    doctor.run_doctor(_with_driver(tmp_path))
+
+    assert driver_commands[0] == ["doctor", "--json"]
 
 
 def test_doctor_reports_a_driver_error_instead_of_crashing(
@@ -558,14 +822,60 @@ async def test_daemon_preflight_passes_when_computer_use_off(tmp_path) -> None:
     await _daemon(config)._preflight_or_raise()
 
 
-async def test_daemon_preflight_stops_for_good_without_cua_driver(tmp_path, monkeypatch) -> None:
+def _warned(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+
+
+def _preflight_failures(tmp_path: Path) -> list[str]:
+    log = tmp_path / "_audit.log"
+    if not log.exists():
+        return []
+    return [
+        line
+        for line in log.read_text(encoding="utf-8").splitlines()
+        if "DAEMON_PREFLIGHT_FAILED" in line
+    ]
+
+
+async def test_daemon_preflight_goes_on_without_cua_driver_and_says_how_to_add_it(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """Computer use is on unless a person turned it off, so a computer
+    with no driver is an ordinary one. Its start stopped for good here,
+    and it never connected, for files or anything else."""
+    config = _config(tmp_path, enable_computer_use=True, cua_driver_path=str(tmp_path / "x"))
+    daemon = _daemon(config)
+
+    with caplog.at_level(logging.INFO, logger="autogpt_local_executor.daemon"):
+        await daemon._preflight_or_raise()
+
+    assert daemon._computer_use_problem == "missing"
+    [said] = _warned(caplog)
+    assert said.startswith("Going on without computer use, for files and commands: ")
+    assert "cua-driver is not installed." in said and doctor.COMPUTER_USE_INSTALL in said
+    # Nothing failed: the start is not recorded as one that did.
+    assert _preflight_failures(tmp_path) == []
+
+
+async def test_a_packaged_daemons_preflight_names_no_package_manager(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """The standalone download has no environment to add packages to, so
+    `pipx inject` is no answer there (tests/test_packaged.py)."""
+    import sys
+
+    from autogpt_local_executor.computer_use.driver import COMPUTER_USE_PACKAGED
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
     config = _config(tmp_path, enable_computer_use=True, cua_driver_path=str(tmp_path / "x"))
 
-    with pytest.raises(DaemonPreflightError) as raised:
+    with caplog.at_level(logging.INFO, logger="autogpt_local_executor.daemon"):
         await _daemon(config)._preflight_or_raise()
 
-    assert raised.value.permanent is True
-    assert "cua_driver" in (tmp_path / "_audit.log").read_text(encoding="utf-8")
+    [message] = _warned(caplog)
+    assert COMPUTER_USE_PACKAGED in message
+    assert "pipx" not in message
+    assert message.endswith(", then run `autogpt-shim doctor`.")
 
 
 async def test_daemon_preflight_needs_no_grants_off_macos(tmp_path, monkeypatch, fake_log) -> None:
@@ -587,14 +897,14 @@ async def test_daemon_preflight_looks_for_the_driver_off_the_event_loop(
     monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "linux")
     loop_thread = threading.get_ident()
     looked_from: list[int] = []
-    is_file = Path.is_file
+    stat = os.stat
 
-    def watched(self: Path) -> bool:
-        if self == FAKE.absolute():
+    def watched(path: Any, *args: Any, **more: Any) -> os.stat_result:
+        if isinstance(path, Path) and path == FAKE.absolute():
             looked_from.append(threading.get_ident())
-        return is_file(self)
+        return stat(path, *args, **more)
 
-    monkeypatch.setattr(Path, "is_file", watched)
+    monkeypatch.setattr(os, "stat", watched)
 
     await _daemon(_with_driver(tmp_path))._preflight_or_raise()
 
@@ -602,47 +912,332 @@ async def test_daemon_preflight_looks_for_the_driver_off_the_event_loop(
 
 
 @pytest.mark.parametrize(
-    ("grants", "missing"),
+    ("grants", "missing", "named"),
     [
-        ({"accessibility": False, "screen_recording": True}, ["accessibility"]),
-        ({"accessibility": True, "screen_recording": False}, ["screen_recording"]),
-        ({}, ["accessibility", "screen_recording"]),
+        ({"accessibility": False, "screen_recording": True}, ["accessibility"], "Accessibility"),
+        (
+            {"accessibility": True, "screen_recording": False},
+            ["screen_recording"],
+            "Screen Recording",
+        ),
+        ({}, ["accessibility", "screen_recording"], "Accessibility and Screen Recording"),
     ],
 )
-async def test_daemon_preflight_on_macos_needs_both_grants(
-    tmp_path, monkeypatch, fake_log, grants: dict, missing: list[str]
+async def test_daemon_on_macos_goes_on_without_computer_use_until_it_has_both_grants(
+    tmp_path, monkeypatch, fake_log, caplog, grants: dict, missing: list[str], named: str
 ) -> None:
     """Without Screen Recording a capture shows only the wallpaper and menu
-    bar; without Accessibility there is no input."""
+    bar; without Accessibility there is no input. So computer use is not
+    offered until macOS has given both. The start is not stopped for it:
+    a Mac that nobody has granted anything on connects for files and
+    commands, and says which grant is missing and what to do."""
     monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
     monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps(grants))
     daemon = _daemon(_with_driver(tmp_path))
     try:
-        with pytest.raises(DaemonPreflightError) as raised:
+        with caplog.at_level(logging.INFO, logger="autogpt_local_executor.daemon"):
             await daemon._preflight_or_raise()
+            hello = await daemon._build_hello()
     finally:
         await daemon._computer_handler.close()
 
-    assert raised.value.permanent is False
-    record = next(
-        json.loads(line)
-        for line in (tmp_path / "_audit.log").read_text(encoding="utf-8").splitlines()
-        if "DAEMON_PREFLIGHT_FAILED" in line
+    assert daemon._computer_handler.driver.permissions_granted is False
+    assert daemon._computer_use_problem == "+".join(missing)
+    offered = hello.payload.capabilities
+    assert "computer_use" not in offered and {"files", "shell"} <= set(offered)
+    assert hello.payload.computer_use_driver is None
+    # Said once, by the check, and not again by the HELLO that left it out.
+    [said] = _warned(caplog)
+    assert said.startswith(
+        "Going on without computer use, for files and commands: "
+        f"{named} permission not granted to the app that runs the local executor."
     )
-    assert record["details"]["missing_permissions"] == missing
-    assert record["result"]["error_code"] == ErrorCode.PERMISSION_PENDING.value
+    assert "`autogpt-shim doctor`" in said and "System Settings" in said
+    # In a person's words, for `status` and the tray.
+    assert local_state.NO_COMPUTER_USE[daemon._computer_use_problem] == (
+        "Computer use is not working: macOS has not allowed it. In System Settings, under "
+        f"Privacy & Security, allow {named}, then start AutoGPT again."
+    )
+    assert _preflight_failures(tmp_path) == []
 
 
-async def test_run_stops_the_driver_a_failed_preflight_started(
+async def test_a_grant_given_since_the_start_is_found_by_the_next_check(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """A check that passes later (a chat's session makes one when it
+    starts) is what lets HELLO offer computer use: nothing a start found
+    missing is held against the computer after that."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps({"accessibility": False}))
+    daemon = _daemon(_with_driver(tmp_path))
+    try:
+        await daemon._preflight_or_raise()
+        assert daemon._computer_use_problem == "accessibility+screen_recording"
+        without = await daemon._build_hello()
+
+        # The driver the check started reads its permissions from the
+        # environment it was started with: a new one, for the grant.
+        await daemon._computer_handler.close()
+        monkeypatch.delenv("FAKE_CUA_PERMISSIONS")
+        daemon._computer_handler._driver = fake_bridge(platform="darwin")
+        await daemon._preflight_or_raise()
+        with_it = await daemon._build_hello()
+    finally:
+        await daemon._computer_handler.close()
+
+    assert "computer_use" not in without.payload.capabilities
+    assert "computer_use" in with_it.payload.capabilities
+    assert daemon._computer_use_problem is None
+
+
+async def test_a_chats_check_that_passes_takes_back_what_the_machines_start_said(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """The machine's start found a grant missing, and said so to `status`
+    and the tray. A chat's session, started after the grant was given,
+    checks again and offers computer use: the line that says it is not
+    working would stand until the machine's next connection otherwise."""
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    said = DaemonState(tmp_path / "state")
+    said.computer_use_works("accessibility")
+    parent = _daemon(_with_driver(tmp_path))
+    child = _daemon(_with_driver(tmp_path, session_id="chat-1"))
+    parent._computer_handler.share_with(child._computer_handler)
+    # As the machine's daemon gives each chat's (_start_child_session).
+    child._chat_work = said
+    try:
+        await child._preflight_or_raise()
+    finally:
+        await parent._computer_handler.close()
+
+    assert parent._computer_handler.driver.permissions_granted is True
+    assert said._fields["computer_use_problem"] is None
+
+
+@pytest.mark.parametrize(
+    ("grants", "missing"),
+    [
+        ({"accessibility": False, "screen_recording": True}, "accessibility"),
+        ({"accessibility": True, "screen_recording": False}, "screen_recording"),
+        ({}, "accessibility+screen_recording"),
+    ],
+)
+async def test_a_grant_taken_away_since_an_earlier_check_is_no_longer_offered(
+    tmp_path, monkeypatch, fake_log, grants: dict, missing: str
+) -> None:
+    """HELLO offers computer use on macOS once a check has passed, by a
+    yes kept on the driver every session shares. A check that found a
+    grant missing ended the session, so the yes never outlived the grant.
+    It goes on now, and left the yes standing: a session whose own check
+    had just found Accessibility gone offered computer use, and took back
+    the line that said why it was not working."""
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    daemon = _daemon(_with_driver(tmp_path))
+    try:
+        await daemon._preflight_or_raise()
+        assert daemon._computer_handler.driver.permissions_granted is True
+        assert "computer_use" in (await daemon._build_hello()).payload.capabilities
+
+        # The grant is taken away in System Settings. (The fake reads its
+        # permissions when it starts, so it is a new one that says so, with
+        # the earlier yes as the driver in its place would have it.)
+        await daemon._computer_handler.close()
+        monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps(grants))
+        daemon._computer_handler._driver = fake_bridge(platform="darwin")
+        daemon._computer_handler.driver.permissions_granted = True
+
+        await daemon._preflight_or_raise()
+        hello = await daemon._build_hello()
+    finally:
+        await daemon._computer_handler.close()
+
+    assert daemon._computer_handler.driver.permissions_granted is False
+    assert "computer_use" not in hello.payload.capabilities
+    assert {"files", "shell"} <= set(hello.payload.capabilities)
+    assert daemon._computer_use_problem == missing
+
+
+async def test_a_chats_check_that_finds_a_grant_gone_tells_the_machines_state(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """The grants are the app's, not the chat's. The machine's start found
+    them, and says computer use works; a chat's session, started after one
+    was taken away, finds it missing. A chat has no state of its own, so
+    `status` and the tray went on saying nothing was wrong."""
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps({"accessibility": False}))
+    said = DaemonState(tmp_path / "state")
+    parent = _daemon(_with_driver(tmp_path))
+    parent._computer_handler.driver.permissions_granted = True
+    child = _daemon(_with_driver(tmp_path, session_id="chat-1"))
+    parent._computer_handler.share_with(child._computer_handler)
+    child._chat_work = said
+    try:
+        await child._preflight_or_raise()
+        hello = await child._build_hello()
+    finally:
+        await parent._computer_handler.close()
+
+    assert said.computer_use_problem == "accessibility+screen_recording"
+    assert parent._computer_handler.driver.permissions_granted is False
+    assert "computer_use" not in hello.payload.capabilities
+
+
+async def test_the_machines_next_hello_keeps_the_grant_a_chat_found_missing(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """The machine's own check passed when it started, so it has no word
+    of its own for why computer use is left out of its next HELLO: it
+    says the one the chat's check gave, by name, and not a vaguer one."""
+    from autogpt_local_executor.audit import AuditWriter
+    from autogpt_local_executor.daemon import ShimDaemon
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    config = _with_driver(tmp_path)
+    said = DaemonState(tmp_path / "state")
+    said.computer_use_works("screen_recording")
+    audit = AuditWriter(path=config.audit_log_path, audit_key=b"a" * 32)
+    machine = ShimDaemon(config=config, token_store=MagicMock(), audit=audit, local_state=said)
+    machine._computer_handler._driver = fake_bridge(platform="darwin")
+    try:
+        hello = await machine._build_hello()
+    finally:
+        await machine._computer_handler.close()
+
+    assert "computer_use" not in hello.payload.capabilities
+    assert said.computer_use_problem == "screen_recording"
+
+
+async def test_the_machines_next_hello_goes_by_the_newest_finding_and_not_its_own_old_one(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """The machine's start found Accessibility missing. It was granted,
+    and Screen Recording taken away: a chat's check told the state so. The
+    machine's next HELLO said its own word from its start again, over the
+    newer one."""
+    from autogpt_local_executor.audit import AuditWriter
+    from autogpt_local_executor.daemon import ShimDaemon
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    config = _with_driver(tmp_path)
+    said = DaemonState(tmp_path / "state")
+    audit = AuditWriter(path=config.audit_log_path, audit_key=b"a" * 32)
+    machine = ShimDaemon(config=config, token_store=MagicMock(), audit=audit, local_state=said)
+    machine._computer_handler._driver = fake_bridge(platform="darwin")
+    machine._computer_use_works("accessibility", "as its own start found it")
+    # A chat's check, since.
+    said.computer_use_works("screen_recording")
+    try:
+        await machine._build_hello()
+    finally:
+        await machine._computer_handler.close()
+
+    assert said.computer_use_problem == "screen_recording"
+    assert machine._computer_use_problem == "screen_recording"
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+async def test_a_chats_session_that_finds_the_driver_gone_tells_the_machines_state(
+    tmp_path, monkeypatch, fake_log, caplog, platform: str
+) -> None:
+    """The driver was there when the machine started, and is removed
+    since. The next chat's session looks for it, finds none, and leaves
+    computer use out of its HELLO. It told only its own log: a chat has no
+    state of its own, so `status` and the tray went on showing computer
+    use as working. What a chat's session finds of the computer is the
+    computer's to say."""
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: platform)
+    monkeypatch.setenv("DISPLAY", ":0")
+    said = DaemonState(tmp_path / "state")
+    gone = str(tmp_path / "removed-since")
+    without = {"enable_computer_use": True, "cua_driver_path": gone}
+    parent = _daemon(_config(tmp_path, **without))
+    child = _daemon(_config(tmp_path, session_id="chat-1", **without))
+    parent._computer_handler.share_with(child._computer_handler)
+    child._chat_work = said
+    try:
+        with caplog.at_level(logging.INFO, logger="autogpt_local_executor.daemon"):
+            await child._preflight_or_raise()
+            hello = await child._build_hello()
+    finally:
+        await parent._computer_handler.close()
+
+    assert "computer_use" not in hello.payload.capabilities
+    assert said.computer_use_problem == "missing"
+    # Said in the log too, and not as a warning for each chat.
+    assert "Going on without computer use" in caplog.text and _warned(caplog) == []
+
+
+async def test_a_chats_session_that_is_offered_computer_use_takes_the_reason_back(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """And the other way: the driver was added since the machine started
+    without it. A chat's HELLO that offers computer use says that it
+    works, to the state every other program reads."""
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "linux")
+    monkeypatch.setenv("DISPLAY", ":0")
+    said = DaemonState(tmp_path / "state")
+    said.computer_use_works("missing")
+    parent = _daemon(_with_driver(tmp_path))
+    parent._computer_handler._driver = fake_bridge(platform="linux")
+    child = _daemon(_with_driver(tmp_path, session_id="chat-1"))
+    parent._computer_handler.share_with(child._computer_handler)
+    child._chat_work = said
+    try:
+        await child._preflight_or_raise()
+        hello = await child._build_hello()
+    finally:
+        await parent._computer_handler.close()
+
+    assert "computer_use" in hello.payload.capabilities
+    assert said.computer_use_problem is None
+
+
+async def test_a_chats_hello_says_the_grant_the_state_names(
+    tmp_path, monkeypatch, fake_log
+) -> None:
+    """A chat's session whose own check could not be made (the driver was
+    busy with another chat's call) has no word of its own for why computer
+    use is left out. It read the machine's state through a name only the
+    machine's daemon has, found nothing, and said a vaguer reason over
+    the grant's name."""
+    from autogpt_local_executor.local_state import DaemonState
+
+    monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
+    said = DaemonState(tmp_path / "state")
+    said.computer_use_works("screen_recording")
+    parent = _daemon(_with_driver(tmp_path))
+    child = _daemon(_with_driver(tmp_path, session_id="chat-1"))
+    parent._computer_handler.share_with(child._computer_handler)
+    child._chat_work = said
+    try:
+        hello = await child._build_hello()
+    finally:
+        await parent._computer_handler.close()
+
+    assert "computer_use" not in hello.payload.capabilities
+    assert said.computer_use_problem == "screen_recording"
+    assert child._computer_use_problem == "screen_recording"
+
+
+async def test_run_stops_the_driver_its_check_started_when_the_start_then_fails(
     tmp_path, monkeypatch, fake_log
 ) -> None:
     """run() checked the macOS grants through cua-driver before the try
-    whose finally closes the driver, so a missing grant left the driver's
-    policy directory behind on every start launchd made."""
+    whose finally closes the driver, so a start that failed after the
+    check left the driver's policy directory behind on every start launchd
+    made. (A missing grant was such a failure, and is none now.)"""
     monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
-    monkeypatch.setenv(
-        "FAKE_CUA_PERMISSIONS", json.dumps({"accessibility": False, "screen_recording": True})
-    )
     daemon = _daemon(_with_driver(tmp_path))
     bridge = daemon._computer_handler.driver
     policies: list[Path] = []
@@ -662,6 +1257,11 @@ async def test_run_stops_the_driver_a_failed_preflight_started(
 
     monkeypatch.setattr(bridge, "_client_factory", client_factory)
 
+    async def no_audit_log() -> None:
+        raise DaemonPreflightError("the audit log can't be had")
+
+    monkeypatch.setattr(daemon, "_audit_shim_start", no_audit_log)
+
     with pytest.raises(DaemonPreflightError):
         await daemon.run()
 
@@ -672,27 +1272,28 @@ async def test_run_stops_the_driver_a_failed_preflight_started(
     assert client._process is not None and client._process.returncode is not None
 
 
-async def test_daemon_preflight_on_macos_fails_cleanly_on_a_driver_error(
-    tmp_path, monkeypatch, fake_log
+async def test_daemon_on_macos_goes_on_without_computer_use_on_a_driver_error(
+    tmp_path, monkeypatch, fake_log, caplog
 ) -> None:
     """A JSON-RPC error from the permission check left `start` with a
-    traceback, which launchd restarts, instead of the preflight's exit."""
+    traceback, which launchd restarts. It is no reason to keep the
+    computer from connecting either: computer use is left out, and the
+    log says why."""
     monkeypatch.setattr(doctor.platform_info, "detect_platform", lambda: "darwin")
     monkeypatch.setenv("FAKE_CUA_RPC_ERROR", "check_permissions")
     daemon = _daemon(_with_driver(tmp_path))
     try:
-        with pytest.raises(DaemonPreflightError) as raised:
+        with caplog.at_level(logging.INFO, logger="autogpt_local_executor.daemon"):
             await daemon._preflight_or_raise()
+            hello = await daemon._build_hello()
     finally:
         await daemon._computer_handler.close()
 
-    assert raised.value.permanent is False
-    record = next(
-        json.loads(line)
-        for line in (tmp_path / "_audit.log").read_text(encoding="utf-8").splitlines()
-        if "DAEMON_PREFLIGHT_FAILED" in line
-    )
-    assert record["result"]["error_code"] == ErrorCode.INTERNAL_ERROR.value
+    assert daemon._computer_use_problem == "not_starting"
+    assert "computer_use" not in hello.payload.capabilities
+    [said] = _warned(caplog)
+    assert "cua-driver could not check computer-use permissions" in said
+    assert _preflight_failures(tmp_path) == []
 
 
 async def test_daemon_preflight_on_macos_passes_with_both_grants(

@@ -16,6 +16,8 @@ its file, and say nothing when there is none.
 
 from __future__ import annotations
 
+import dataclasses
+import io
 import plistlib
 import re
 import shlex
@@ -109,6 +111,37 @@ def _run_cli(monkeypatch: pytest.MonkeyPatch, run: Any, *arguments: str) -> int:
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 1
     return 0
+
+
+def test_install_reports_a_path_its_output_cant_encode(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With its output piped on Windows, stdout is in the console's code
+    page, which has no character for most of the world's alphabets. The
+    entry is written before anything is printed, so a profile folder named
+    in one must not turn the command into an error: the path is printed
+    with what can't be carried written as escapes."""
+    written = install_mod.install_autostart(home=home, platform_name="darwin", run=_Launchd())
+    elsewhere = Path("/Users/山田/Library/LaunchAgents/co.agpt.shim.plist")
+    reported = dataclasses.replace(
+        written,
+        target_path=elsewhere,
+        enable_command=f"launchctl load {elsewhere}",
+        notes=("config is read from /Users/山田/config.toml",),
+    )
+    monkeypatch.setattr(install_mod, "install_autostart", lambda **_given: reported)
+    piped = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", newline="\n")
+    monkeypatch.setattr(sys, "stdout", piped)
+
+    assert _run_cli(monkeypatch, _Launchd(), "install") == 0
+
+    piped.flush()
+    out = piped.buffer.getvalue().decode("cp1252")
+    # The path as this OS spells it, with the two characters as escapes.
+    spelled = str(elsewhere).replace("山田", "\\u5c71\\u7530")
+    assert f"Wrote autostart entry: {spelled}\n" in out
+    assert f"  launchctl load {spelled}\n" in out
+    assert "Note: config is read from /Users/\\u5c71\\u7530/config.toml" in out
 
 
 # ── The label ────────────────────────────────────────────────────────────────

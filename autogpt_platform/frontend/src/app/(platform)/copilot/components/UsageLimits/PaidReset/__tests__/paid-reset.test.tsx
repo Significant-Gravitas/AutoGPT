@@ -169,7 +169,6 @@ describe("buying a usage reset", () => {
     await waitFor(() => expect(goToCheckout).toHaveBeenCalledTimes(1));
     const pay = screen.getByRole("button", {
       name: "Pay $80 by card",
-      exact: true,
     });
     expect(pay.hasAttribute("disabled")).toBe(true);
 
@@ -181,7 +180,7 @@ describe("buying a usage reset", () => {
     await waitFor(() =>
       expect(
         screen
-          .getByRole("button", { name: "Pay $80 by card", exact: true })
+          .getByRole("button", { name: "Pay $80 by card" })
           .hasAttribute("disabled"),
       ).toBe(false),
     );

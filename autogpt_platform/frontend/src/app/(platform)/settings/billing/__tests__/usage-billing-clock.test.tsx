@@ -49,7 +49,6 @@ it("shows nothing new for a plan without a reserve, reset or offer", async () =>
   expect(
     screen.queryByRole("button", {
       name: "Reset limits now · $80",
-      exact: true,
     }),
   ).toBeNull();
 });
@@ -81,7 +80,6 @@ it("shows a paid reset in force: no daily limit until the weekly reset", async (
   expect(
     screen.queryByRole("button", {
       name: "Reset limits now · $80",
-      exact: true,
     }),
   ).toBeNull();
 });

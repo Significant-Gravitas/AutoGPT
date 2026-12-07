@@ -41,6 +41,7 @@ from backend.blocks.io import (
 from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
+from backend.data.dynamic_fields import parse_execution_output
 from backend.data.graph import (
     SUBMITTED_TO_MARKETPLACE,
     BaseGraph,
@@ -804,12 +805,23 @@ def test_picked_files_of_a_removed_block_are_still_found():
     pickers, so any value embedding a `_credentials_id` counts as a picked
     file: exports strip it and a save keeps it only for its owner.
     """
-    node = Node(
-        id="gone",
-        block_id="00000000-0000-0000-0000-0000000dead00",
-        input_default={"file": _picked_file("cred-1"), "note": "plain"},
+    # Built as a stored graph is loaded: a save refuses a block that is gone.
+    graph = GraphModel(
+        id="test-graph",
+        name="Test",
+        description="Test",
+        user_id="test-user",
+        created_at=datetime.now(timezone.utc),
+        nodes=[
+            NodeModel(
+                id="gone",
+                block_id="00000000-0000-0000-0000-0000000dead00",
+                input_default={"file": _picked_file("cred-1"), "note": "plain"},
+                graph_id="test-graph",
+                graph_version=1,
+            )
+        ],
     )
-    graph = _graph_of(node)
 
     stripped = graph.nodes[0].stripped_for_export()
     cleared = graph.clear_auto_credentials(keep_ids={"own-cred"})
@@ -817,6 +829,31 @@ def test_picked_files_of_a_removed_block_are_still_found():
     assert stripped.input_default == {"file": None, "note": "plain"}
     assert [(n.id, field_name) for n, field_name, _ in cleared] == [("gone", "file")]
     assert graph.nodes[0].input_default == {"file": None, "note": "plain"}
+
+
+@pytest.mark.parametrize("in_sub_graph", [False, True])
+def test_a_save_naming_a_missing_block_is_refused_before_its_nodes_are_read(
+    in_sub_graph: bool, caplog: pytest.LogCaptureFixture
+):
+    missing = Node(id="missing", block_id="00000000-0000-0000-0000-0000000dead00")
+
+    with pytest.raises(ValueError, match="Invalid block .* for node #missing"):
+        if in_sub_graph:
+            _graph_of(sub_graph_nodes=[missing])
+        else:
+            _graph_of(missing)
+
+    assert "does not exist for Node" not in caplog.text
+
+
+def test_nodes_read_one_shared_block_and_run_their_own():
+    first, second = (
+        Node(id=node_id, block_id=StoreValueBlock().id) for node_id in ("a", "b")
+    )
+
+    assert first.block is second.block
+    assert first.new_block() is not first.block
+    assert first.new_block() is not first.new_block()
 
 
 def _sub_agent_node(user_id: str) -> Node:
@@ -1635,6 +1672,46 @@ def test_mcp_credential_combine_same_server():
         f"Expected 1 credential entry for 2 MCP blocks with same server, "
         f"got {len(combined)}: {list(combined.keys())}"
     )
+
+
+def test_mcp_credential_combine_collects_server_urls_without_pairwise_comparison():
+    """Combining many blocks on one MCP host must not compare each server URL
+    with every URL collected before it."""
+    from backend.data.model import CredentialsFieldInfo, CredentialsType
+    from backend.integrations.providers import ProviderName
+
+    comparisons = 0
+
+    class CountingURL(str):
+        def __eq__(self, other: object) -> bool:
+            nonlocal comparisons
+            comparisons += 1
+            return str.__eq__(self, other)
+
+        __hash__ = str.__hash__
+
+    oauth2_types: frozenset[CredentialsType] = frozenset(["oauth2"])
+    url_count = 2_000
+    fields = [
+        (
+            CredentialsFieldInfo(
+                credentials_provider=frozenset([ProviderName.MCP]),
+                credentials_types=oauth2_types,
+                credentials_scopes=None,
+                discriminator="server_url",
+                discriminator_values={CountingURL(f"https://mcp.example.com/{i}")},
+            ),
+            (f"node-{i}", "credentials"),
+        )
+        for i in range(url_count)
+    ]
+
+    combined = CredentialsFieldInfo.combine(*fields)
+
+    ((info, keys),) = combined.values()
+    assert len(info.discriminator_values) == url_count
+    assert len(keys) == url_count
+    assert comparisons < url_count
 
 
 def test_mcp_credential_combine_no_discriminator_values():
@@ -4661,11 +4738,52 @@ async def test_create_graph_rejects_unsafe_pin_names(server: SpinTestServer):
     with pytest.raises(ValueError, match="unsafe object attribute"):
         await create_graph_db(bad_link, DEFAULT_USER_ID)
 
-    # Nothing was written by either refusal.
+    bad_link.links[0].sink_name = "input"
+    for name, error in [
+        ("output_@___class__", "unsafe object attribute"),
+        ("output_$_10001", "out of range"),
+    ]:
+        bad_link.links[0].source_name = name
+        with pytest.raises(ValueError, match=error):
+            await create_graph_db(bad_link, DEFAULT_USER_ID)
+
+    # Nothing was written by these refusals.
     for refused in (bad_input, bad_link):
         assert (
             await get_graph(refused.id, refused.version, user_id=DEFAULT_USER_ID)
         ) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("location", ["source", "sink", "default"])
+async def test_create_graph_charges_list_padding_only_for_input_pins(
+    server: SpinTestServer, location: str
+):
+    path = "_$_0_$_10000"
+    block_id = StoreValueBlock().id
+    source = Node(block_id=block_id)
+    sink = Node(block_id=block_id)
+    link = Link(
+        source_id=source.id,
+        source_name="output" + (path if location == "source" else ""),
+        sink_id=sink.id,
+        sink_name="input" + (path if location == "sink" else ""),
+    )
+    if location == "default":
+        sink.input_default["input" + path] = None
+    graph = Graph(
+        name="nested lists", description="", nodes=[source, sink], links=[link]
+    )
+    if location == "source":
+        saved = await db_create_graph(graph, DEFAULT_USER_ID)
+        selector = saved.links[0].source_name
+        assert selector == "output" + path
+        assert (
+            parse_execution_output(("output", [list(range(10001))]), selector) == 10000
+        )
+    else:
+        with pytest.raises(ValueError, match="padding exceeds"):
+            await db_create_graph(graph, DEFAULT_USER_ID)
 
 
 @pytest.mark.asyncio(loop_scope="session")

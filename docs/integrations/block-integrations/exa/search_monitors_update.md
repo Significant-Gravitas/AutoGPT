@@ -1,7 +1,16 @@
+---
+description: Pause or resume an Exa Search Monitor, or change its search, schedule, output format or webhook.
+layout:
+  description:
+    visible: false
+---
+
 # Exa Search Monitors Update
 <!-- MANUAL: file_description -->
 Blocks for changing an Exa Search Monitor's status, search, schedule, output format or webhook.
 <!-- END MANUAL -->
+
+[Exa on AutoGPT](https://agpt.co/integrations/exa/)
 
 ## Exa Update Search Monitor
 

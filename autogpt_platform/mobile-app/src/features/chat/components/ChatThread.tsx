@@ -5,6 +5,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { FLOATING_HEADER_HEIGHT } from "@/components/FloatingHeader";
 import { Toast } from "@/components/Toast";
 import { useToast } from "@/components/useToast";
+import { PushPrimer } from "@/features/push/PushPrimer";
+import { usePushPrimer } from "@/features/push/usePushPrimer";
 import type { SessionDetail } from "@/lib/api/chat";
 import { tapSend, tapStop } from "@/lib/haptics";
 import { createStyles, spacing, type } from "@/lib/theme";
@@ -25,6 +27,7 @@ interface Props {
 }
 
 export function ChatThread({ sessionID, detail, isCached }: Props) {
+  const primer = usePushPrimer();
   const {
     messages,
     status,
@@ -35,7 +38,7 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
     hasEarlier,
     isLoadingEarlier,
     loadEarlier,
-  } = useChatThread({ sessionID, detail, isCached });
+  } = useChatThread({ sessionID, detail, isCached, onFirstSend: handleFirstSend });
   const files = useAttachments(sessionID);
   const { toast, show: showToast } = useToast();
   const insets = useSafeAreaInsets();
@@ -63,6 +66,10 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
     const isSent = sendAndAnchor(text, false);
     if (isSent) tapSend();
     return isSent;
+  }
+
+  function handleFirstSend() {
+    void primer.offer();
   }
 
   function handleAttach() {
@@ -122,6 +129,7 @@ export function ChatThread({ sessionID, detail, isCached }: Props) {
         </View>
       </KeyboardStickyView>
       {toast ? <Toast toast={toast} /> : null}
+      <PushPrimer isVisible={primer.isVisible} onDone={primer.close} />
     </View>
   );
 }

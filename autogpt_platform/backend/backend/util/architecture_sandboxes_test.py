@@ -2,7 +2,11 @@
 
 import ast
 
-from backend.util.architecture_test import BACKEND_ROOT, _iter_backend_py_files
+from backend.util.architecture_test import (
+    BACKEND_ROOT,
+    _iter_backend_py_files,
+    _parsed,
+)
 
 # ---------------------------------------------------------------------------
 # Rule: a block opens a box only through a runner told whose E2B key it is on
@@ -84,7 +88,7 @@ def _non_test_trees(under: str = ""):
             continue
         if py.name.endswith("_test.py") or py.name == "conftest.py":
             continue
-        yield rel, ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+        yield rel, _parsed(py)
 
 
 def _calls_with_enclosing_function(node: ast.AST, where: str):

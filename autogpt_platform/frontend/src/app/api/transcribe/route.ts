@@ -5,12 +5,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { UNREADABLE_RECORDING_CODE } from "./codes";
 
 const DEFAULT_TRANSCRIPTION_API_BASE_URL = "https://api.openai.com/v1";
-const DEFAULT_TRANSCRIPTION_MODEL = "whisper-1";
-const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB - Whisper's limit
+// OpenAI retires whisper-1 on 2027-02-26, so its own endpoint gets the new
+// model. A custom OpenAI-compatible server (LocalAI, a self-hosted install)
+// commonly serves only whisper-1, so it keeps that unless TRANSCRIPTION_MODEL
+// says otherwise.
+const DEFAULT_OPENAI_TRANSCRIPTION_MODEL = "gpt-transcribe";
+const DEFAULT_CUSTOM_ENDPOINT_TRANSCRIPTION_MODEL = "whisper-1";
+const MAX_FILE_SIZE = 25 * 1024 * 1024; // 25MB - the transcription API's limit
 // The composer sends its current draft as `context`; it rides upstream as
 // the transcription `prompt` so names already on screen are spelled the
-// same way in the transcript. Whisper only reads the last ~224 tokens of a
-// prompt, so a long draft is trimmed from the front rather than sent whole.
+// same way in the transcript. The model rejects a prompt over its length
+// limit, so a long draft is trimmed from the front rather than sent whole.
 const MAX_CONTEXT_CHARS = 800;
 // The upstream answers 400 when it cannot decode the audio. The same bytes
 // fail the same way every time, so the client offers a new recording, not a
@@ -31,7 +36,13 @@ function getTranscriptionApiUrl(): string {
 }
 
 function getTranscriptionModel(): string {
-  return process.env.TRANSCRIPTION_MODEL || DEFAULT_TRANSCRIPTION_MODEL;
+  if (process.env.TRANSCRIPTION_MODEL) {
+    return process.env.TRANSCRIPTION_MODEL;
+  }
+
+  return usesDefaultOpenAIEndpoint()
+    ? DEFAULT_OPENAI_TRANSCRIPTION_MODEL
+    : DEFAULT_CUSTOM_ENDPOINT_TRANSCRIPTION_MODEL;
 }
 
 function getTranscriptionApiKey(): string | undefined {
@@ -49,9 +60,18 @@ function usesDefaultOpenAIEndpoint(): boolean {
   );
 }
 
+// The model reads the audio format from the filename, and gpt-transcribe
+// refuses `.mpeg` and `.x-wav`, so those subtypes get their usual extension.
+const EXTENSION_FOR_SUBTYPE: Record<string, string> = {
+  mpeg: "mp3",
+  "x-wav": "wav",
+  wave: "wav",
+};
+
 function getExtensionFromMimeType(mimeType: string): string {
-  const subtype = mimeType.split("/")[1]?.split(";")[0];
-  return subtype || "webm";
+  const subtype = mimeType.split("/")[1]?.split(";")[0]?.trim().toLowerCase();
+  if (!subtype) return "webm";
+  return EXTENSION_FOR_SUBTYPE[subtype] ?? subtype;
 }
 
 export async function POST(request: NextRequest) {
@@ -97,9 +117,9 @@ export async function POST(request: NextRequest) {
     }
 
     const ext = getExtensionFromMimeType(audioFile.type);
-    const whisperFormData = new FormData();
-    whisperFormData.append("file", audioFile, `recording.${ext}`);
-    whisperFormData.append("model", getTranscriptionModel());
+    const upstreamFormData = new FormData();
+    upstreamFormData.append("file", audioFile, `recording.${ext}`);
+    upstreamFormData.append("model", getTranscriptionModel());
 
     const context = formData.get("context");
     const prompt =
@@ -107,7 +127,7 @@ export async function POST(request: NextRequest) {
         ? context.trim().slice(-MAX_CONTEXT_CHARS)
         : "";
     if (prompt) {
-      whisperFormData.append("prompt", prompt);
+      upstreamFormData.append("prompt", prompt);
     }
 
     const headers = new Headers();
@@ -118,7 +138,7 @@ export async function POST(request: NextRequest) {
     const response = await fetch(getTranscriptionApiUrl(), {
       method: "POST",
       headers,
-      body: whisperFormData,
+      body: upstreamFormData,
     });
 
     if (!response.ok) {

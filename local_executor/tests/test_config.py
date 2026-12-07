@@ -21,7 +21,10 @@ def test_default_values_present() -> None:
     assert cfg.max_concurrent == 4
     assert cfg.command_timeout_seconds == 30
     assert cfg.max_file_size_bytes == 10 * 1024 * 1024
-    assert cfg.enable_shell is False
+    # A connected computer has commands and computer use on unless one is
+    # turned off (tests/test_on_unless_turned_off.py).
+    assert cfg.enable_shell is True
+    assert cfg.enable_computer_use is True
     assert cfg.recording_retention_limit == 10
 
 
@@ -53,6 +56,30 @@ def test_load_config_overrides_win(tmp_path: Path) -> None:
         overrides={"oauth_redirect_port": 42050},
     )
     assert cfg.oauth_redirect_port == 42050
+
+
+def test_the_settings_can_be_read_without_this_processs_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """For working out what another start of the shim comes to: the model
+    itself reads the AUTOGPT_SHIM_* variables for every setting it is not
+    handed, so leaving them out of the layers was not enough."""
+    monkeypatch.setenv("AUTOGPT_SHIM_PLATFORM_URL", "https://from-the-environment.example.test")
+    monkeypatch.setenv("AUTOGPT_SHIM_MAX_CONCURRENT", "3")
+    file = tmp_path / "config.toml"
+    file.write_text('display_name = "from the file"\n', encoding="utf-8")
+
+    with_it = load_config(config_path=file)
+    without = load_config(config_path=file, environment=False)
+
+    assert with_it.platform_url == "https://from-the-environment.example.test"
+    assert without.platform_url == config_module.HOSTED_PLATFORM_URL
+    default = ShimConfig.model_fields["max_concurrent"].default
+    assert (with_it.max_concurrent, without.max_concurrent) == (3, default) and default != 3
+    assert without.display_name == "from the file" and isinstance(without, ShimConfig)
+    # What is handed over still wins.
+    given = load_config(config_path=file, overrides={"platform_url": "https://given.example.test"})
+    assert given.platform_url == "https://given.example.test"
 
 
 def test_the_environment_outranks_the_config_file(
@@ -108,13 +135,14 @@ def test_only_prefixed_variables_set_the_config(
     )
     monkeypatch.setenv("AUTOGPT_SHIM_ALLOWED_ROOT", str(tmp_path / "from-env"))
     monkeypatch.setenv("PLATFORM_URL", "https://elsewhere.example")
-    monkeypatch.setenv("ENABLE_SHELL", "true")
+    # Commands are on unless turned off, so off is what would show.
+    monkeypatch.setenv("ENABLE_SHELL", "false")
 
     config = load_config(config_path=toml_file)
 
     assert config.allowed_root == tmp_path / "from-env"
     assert config.platform_url == ShimConfig.model_fields["platform_url"].default
-    assert config.enable_shell is False
+    assert config.enable_shell is True
 
 
 def test_derived_ws_url_from_https() -> None:
@@ -381,6 +409,13 @@ def test_a_boolean_variable_outranks_the_config_file(
     monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_SHELL", "false")
 
     assert load_config(config_path=toml_file).enable_shell is False
+
+    # And a true from the environment beats a false in the file, which is
+    # the one of the two that the default no longer gives away.
+    toml_file.write_text("enable_shell = false\n", encoding="utf-8")
+    monkeypatch.setenv("AUTOGPT_SHIM_ENABLE_SHELL", "true")
+
+    assert load_config(config_path=toml_file).enable_shell is True
 
 
 @pytest.mark.parametrize(
