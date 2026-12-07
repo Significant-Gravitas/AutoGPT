@@ -74,6 +74,8 @@ class Action(StrEnum):
     COMPUTER_USE = "computer-use"
     COMMANDS = "commands"
     OPEN_LOGS = "open-logs"
+    # A Mac's window for what macOS has to allow (walk.py).
+    STEP = "step"
     START_AT_LOGIN = "start-at-login"
     UPDATE = "update"
     QUIT = "quit"
@@ -133,6 +135,12 @@ class Facts:
     # A dialog of the program's is up, or the first start's is about to be:
     # a person is at this computer, reading it or about to.
     dialog_up: bool = False
+    # On a Mac whose connection is the app's own and has computer use:
+    # whether macOS still has something to allow, by the app's own look
+    # (walk.py). None where that is not known, or there is no such look.
+    step_left: bool | None = None
+    # Whether something macOS allowed before was found taken back.
+    step_lost: bool = False
 
 
 @dataclass(frozen=True)
@@ -140,6 +148,9 @@ class View:
     icon: Icon
     tooltip: str
     menu: tuple[Entry, ...]
+    # A mark on the icon for something a person should look at: macOS
+    # took back what it had allowed.
+    attention: bool = False
 
 
 def view(facts: Facts, manner: Manner = Manner.WINDOWS) -> View:
@@ -187,7 +198,17 @@ def view(facts: Facts, manner: Manner = Manner.WINDOWS) -> View:
             Entry(),
             Entry("Quit", Action.QUIT),
         )
-    return View(icon, f"{NAME}\n{said}", menu)
+    tooltip = f"{NAME}\n{said}"
+    if facts.step_lost:
+        # The mark alone says nothing to someone who can't see it.
+        tooltip = f"{tooltip}\n{MAC_LOST}"
+    return View(icon, tooltip, menu, attention=facts.step_lost)
+
+
+def said(facts: Facts) -> str:
+    """Where the connection stands, in the sentence the menu's first line
+    has for it."""
+    return _headline(facts)[1]
 
 
 def other_connection(facts: Facts) -> bool:
@@ -274,6 +295,10 @@ class Asked:
     text: str
     buttons: tuple[str, ...]
     window: Window | None = None
+    # The buttons after which a window of the app's own stays up, for what
+    # follows in its place (a Mac's first window goes on to what macOS
+    # has to allow: walk.py). The question is answered all the same.
+    goes_on: frozenset[str] = frozenset()
 
 
 # What the first start after Setup shows. A person has just opened Setup,
@@ -330,6 +355,12 @@ MAC_WELCOME_NOT_AT_LOGIN = (
 # card's command) and the program can't read what it was set up with: it
 # may have been set up without one of them (app.Tray, which then holds
 # both off). The start of a sentence that goes on with what is off.
+# The menu's entry for a Mac's window for what macOS has to allow, while
+# something is left (step.py has the window's words), and what the icon
+# says where macOS took back something it had allowed.
+MAC_STEP_ENTRY = "Let Otto use this Mac's screen…"
+MAC_LOST = "macOS no longer allows something Otto needs."
+
 SERVICE_NOT_READ = f"{NAME} couldn't read the settings it was set up with in a terminal"
 SETTINGS_NOT_READ = f"{NAME} couldn't read its saved settings"
 
@@ -678,6 +709,12 @@ def _switch(
     return replace(entry, enabled=free, checked=setting)
 
 
+# The connection's words for a permission of macOS's that is missing.
+MACOS_HAS_NOT_ALLOWED = frozenset(
+    {"accessibility", "screen_recording", "accessibility+screen_recording"}
+)
+
+
 def _not_working(facts: Facts) -> tuple[Entry, ...]:
     """A line under the state for computer use that is on and can't work
     on this computer, in the daemon's words for why (and what to do): the
@@ -686,12 +723,17 @@ def _not_working(facts: Facts) -> tuple[Entry, ...]:
     state = facts.state
     if state is None or not state.live or not state.computer_use:
         return ()
-    if state.computer_use_problem is None:
-        return ()
-    why = local_state.NO_COMPUTER_USE.get(
-        state.computer_use_problem, local_state.NO_COMPUTER_USE["not_starting"]
-    )
-    return (Entry(why, enabled=False),)
+    # On a Mac the app looks for itself at what macOS allows, afresh: the
+    # connection's word for a permission that is missing can be a moment
+    # old, and names the switch as one version of macOS does. So in its
+    # place the menu has the entry that opens the window, while something
+    # is left, and nothing once nothing is.
+    entry = (Entry(MAC_STEP_ENTRY, Action.STEP),) if facts.step_left else ()
+    problem = state.computer_use_problem
+    if problem is None or (facts.step_left is not None and problem in MACOS_HAS_NOT_ALLOWED):
+        return entry
+    why = local_state.NO_COMPUTER_USE.get(problem, local_state.NO_COMPUTER_USE["not_starting"])
+    return (Entry(why, enabled=False), *entry)
 
 
 def _pause_or_resume(facts: Facts, free: bool) -> Entry:
@@ -725,6 +767,7 @@ __all__ = [
     "Window",
     "by_itself",
     "idle",
+    "said",
     "other_connection",
     "service_not_read",
     "settings_not_read",

@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -48,6 +49,7 @@ from ..config import ConfigFileError, load_config
 from . import hooks, model, updates
 from .model import Action, Asked, Doing, Facts, View
 from .updates import Updates
+from .walk import Shown, Walk
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +183,19 @@ class Shell(Protocol):
         the action of a menu entry a person picked."""
 
     def quit(self) -> None: ...
+
+
+class Walks(Protocol):
+    """What a Mac's tray does besides, for the window that says what macOS
+    has to allow (walk.py). An OS's tray that has no such window has no
+    `walk`, and the program then has no such step."""
+
+    def walk(self, shown: Shown | None, pressed: Callable[[str], None]) -> None:
+        """Show `shown` in the window, in place of what it held, and open
+        the window where it is not up; None takes it away. `pressed` is
+        called on the thread that draws: with a row's need for the row's
+        button, the title of a button under the rows, and "" for a window
+        closed by the button in its corner."""
 
 
 class Keeper:
@@ -538,6 +553,7 @@ class Tray:
         greeted: Callable[[], None] | None = None,
         computer_use_fixed: bool | None = None,
         commands_fixed: bool | None = None,
+        looks: dict[str, Any] | None = None,
     ) -> None:
         self.shell = shell
         # The OS's own manner: the order of its menu, and the words and
@@ -632,6 +648,19 @@ class Tray:
         # Whether what the tray shows was written down the last time.
         self._kept = False
         self.keeper = Keeper(self._daemon_command, where, logs, popen=popen, shell=shell)
+        # A Mac's step for what macOS has to allow, where the OS's tray
+        # draws its window: `looks` is how it finds out, for a test.
+        self._walk: Walk | None = None
+        self._walked: dict[str, Any] | None = None
+        draws: Callable[..., None] | None = getattr(shell, "walk", None)
+        if self._manner is model.Manner.MAC and draws is not None:
+            self._walk = Walk(
+                lambda shown: draws(shown, self._walk_pressed),
+                own=own,
+                where=where,
+                sign_in=lambda: self.choose(Action.SIGN_IN),
+                **(looks or {}),
+            )
 
     def _daemon_command(self) -> list[str]:
         """`start`, without each switch that is held off here, whatever
@@ -743,11 +772,19 @@ class Tray:
                 why_not_at_login=why,
                 service_not_read=off_for_service,
             )
+            walk = self._walk
+            if walk is not None and not another and self._allowed().computer_use:
+                # On a Mac the window goes on, once the Mac is connected,
+                # to what macOS has to allow: it stays up for a button
+                # that connects, and is the walk's from there.
+                asked = replace(asked, goes_on=frozenset({model.SIGN_IN_NOW, model.OK}))
             self._asking = asked
             try:
                 chosen = self.shell.ask(asked)
             finally:
                 self._asking = None
+            if walk is not None and chosen in asked.goes_on and not self._ended:
+                walk.take_over(asked, signing_in=chosen == model.SIGN_IN_NOW)
             self._note_greeted()
             if chosen == model.SIGN_IN_NOW and self._wait(lambda: self._doing is None):
                 self.choose(Action.SIGN_IN)
@@ -1177,6 +1214,8 @@ class Tray:
             self._keep()
         with contextlib.suppress(OSError):
             (self.own / "status.json").unlink(missing_ok=True)
+        if self._walk is not None:
+            self._walk.end()
 
     # ── What the tray shows ──────────────────────────────────────────────
 
@@ -1191,7 +1230,8 @@ class Tray:
             self._signed_out = False
         if self._signed_out or (state is not None and said and state.why == "signed_out"):
             signed_in = False
-        return Facts(
+        walk = self._walk
+        facts = Facts(
             state=state,
             now=self._clock(),
             keeping=self.keeper.keeping,
@@ -1204,8 +1244,18 @@ class Tray:
             computer_use_fixed=self._fixed_for(Action.COMPUTER_USE),
             commands=self._on[Action.COMMANDS],
             commands_fixed=self._fixed_for(Action.COMMANDS),
-            dialog_up=self._dialogs_up > 0,
+            # A person at the Mac's step is at a window of the program's.
+            dialog_up=self._dialogs_up > 0 or (walk is not None and walk.attended()),
         )
+        return facts if walk is None else walk.seen_in(facts)
+
+    def _walk_pressed(self, name: str) -> None:
+        """A button of the Mac's step was pressed: what it does shows at
+        once, and not at the next tick."""
+        walk = self._walk
+        if walk is not None and not self._leaving:
+            walk.pressed(name)
+            walk.tick(self.facts())
 
     def tick(self) -> None:
         if self._leaving:
@@ -1214,6 +1264,13 @@ class Tray:
             self.shell.quit()
             return
         facts = self.facts()
+        walked: dict[str, Any] | None = None
+        if self._walk is not None:
+            # The step's window is opened, changed and taken away here,
+            # and the menu and the icon say what it found by then.
+            self._walk.tick(facts)
+            facts = self._walk.seen_in(facts)
+            walked = self._walk.said()
         self._tell_what_is_off_for_a_service(facts.state)
         view, asking = model.view(facts, self._manner), self._asking
         drawn = self._said
@@ -1223,7 +1280,8 @@ class Tray:
         # Written down when what there is to say changed, and again, with
         # nothing drawn again, for as long as the last write failed: `--quit`
         # finds the program by what is written.
-        if drawn != self._said or not self._kept:
+        if drawn != self._said or walked != self._walked or not self._kept:
+            self._walked = walked
             self._say(*drawn)
         if self.updates is not None:
             self.updates.tick()
@@ -1247,9 +1305,13 @@ class Tray:
                 "text": asking.text,
                 "buttons": list(asking.buttons),
             }
+        if self._walked is not None:
+            said["step"] = self._walked
         if view is not None:
             self._said = (view, shown, asking)
             said.update(icon=view.icon.value, tooltip=view.tooltip)
+            if view.attention:
+                said["attention"] = True
             said["menu"] = [
                 {"label": entry.label, "enabled": entry.enabled, "checked": entry.checked}
                 for entry in view.menu
@@ -1270,6 +1332,9 @@ class Tray:
         elif action is Action.OPEN_LOGS:
             self.logs.mkdir(parents=True, exist_ok=True)
             self.shell.open_folder(self.logs)
+        elif action is Action.STEP:
+            if self._walk is not None:
+                self._walk.want()
         elif self._doing is None:
             question = None
             # Whether the update would stop a connection the program didn't
@@ -1368,6 +1433,10 @@ class Tray:
         """As `autogpt-shim auth` does it: the browser opens on the
         platform's sign-in page, and the command waits for its answer."""
         failed = self._command("auth") != 0
+        if self._walk is not None:
+            # A Mac's first window, where it is still up, says where the
+            # sign-in stands.
+            self._walk.signed_in(not failed)
         if failed:
             self._tell(SIGN_IN_FAILED)
         if not failed:
@@ -1821,6 +1890,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         greeted=greeted,
         computer_use_fixed=_fixed(config, "enable_computer_use"),
         commands_fixed=_fixed(config, "enable_shell"),
+        # The step proves computer use with the driver the connection uses.
+        looks={"driver": config.cua_driver_path},
     )
     try:
         tray.begin()

@@ -1,0 +1,621 @@
+"""A Mac's step for what macOS has to allow: when its window is up, what
+it holds, and what its buttons do.
+
+step.py has the words and the rows, macos_grants.py finds out what macOS
+allows, and tray/macos.py draws what this says to show (`Shown`). Nothing
+here calls into AppKit, so all of it runs, and is tested, on any OS.
+
+The window comes by itself:
+
+- at the first start, in the first window's own place: once Sign in was
+  pressed (or OK, on a Mac that is signed in), that window stays, says
+  where the sign-in stands, and goes on to the step when the Mac is
+  connected (`take_over`);
+- when the Mac connects and the step was never answered (a sign-in made
+  from the menu, computer use turned on later);
+- when the app starts and the step was up as it last ended: macOS quits
+  and reopens an app whose screen recording was switched on;
+- when something that worked is found taken back, at a start or later.
+
+It goes when a person presses Not now or Done, or closes it. It is never
+up with computer use turned off, and never for a connection the app did
+not start (one from a terminal): what macOS allows that one is another
+program's to ask for.
+
+Each look at what macOS allows is a process of its own, made in a thread
+here: every LOOK_SECONDS while the window is up, and otherwise once after
+the Mac connects and whenever the connection says something new about
+computer use. What a look found is taken up at the next tick, on the
+thread that draws.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Any
+
+from .. import local_state, macos_grants
+from . import model, step
+from .model import NOT_NOW, SIGN_IN_NOW, Asked, Doing, Facts
+from .step import Found, Need
+
+logger = logging.getLogger(__name__)
+
+# How often macOS is asked while the window is up: a row changes by itself
+# within this of a switch being turned on. A look that could not be made
+# is tried again after twice as long each time, up to LOOK_AGAIN_SECONDS.
+LOOK_SECONDS = 2.0
+LOOK_AGAIN_SECONDS = 60.0
+# How long a sign-in that was chosen in the window may take to begin,
+# before the window stops saying that it is under way. And how long the
+# connection may take to say that it is signed in, after a sign-in that
+# was made: its last word until then is that it is not.
+SIGN_IN_BEGINS_SECONDS = 15.0
+SIGNED_IN_SAID_SECONDS = 30.0
+# How long after a person last did something at the window (pressed a
+# button, switched something on) the app still takes one to be at it, and
+# puts no version in place unasked. A window nobody is at holds nothing
+# back: it comes back by itself after the app starts again.
+ATTENDED_SECONDS = 10 * 60.0
+# How often, at most, the connection is asked to look again.
+NUDGE_SECONDS = 10.0
+# The file the app keeps what it remembers of the step in (step.Kept).
+KEPT = "step.json"
+# The connection's words for a permission of macOS's that is missing.
+NOT_ALLOWED = model.MACOS_HAS_NOT_ALLOWED
+
+_ASKS = {
+    Need.CONTROL: macos_grants.ASK_CONTROL,
+    Need.SEE: macos_grants.ASK_SEE,
+    Need.FOLDERS: macos_grants.ASK_FOLDERS,
+    Need.SCRIPTS: macos_grants.ASK_SCRIPTS,
+}
+
+
+@dataclass(frozen=True)
+class Shown:
+    """What the window holds: the step, with the picture where it has its
+    proof, or the first start's window while the Mac signs in and
+    connects (`asked`, with the sentence and the buttons for that
+    moment)."""
+
+    step: step.Step | None = None
+    picture: bytes | None = None
+    asked: Asked | None = None
+
+
+class Walk:
+    """`tick`, `pressed`, `want` and `take_over` are called on the thread
+    that draws. Looks run in threads of their own."""
+
+    def __init__(
+        self,
+        show: Callable[[Shown | None], None],
+        *,
+        own: Path,
+        where: Path,
+        sign_in: Callable[[], None] = lambda: None,
+        driver: str | None = None,
+        look: Callable[..., macos_grants.Looked | None] = macos_grants.look,
+        open_settings: Callable[[str], bool] = macos_grants.open_settings,
+        version: Callable[[], tuple[int, int]] = macos_grants.macos_version,
+        monotonic: Callable[[], float] = time.monotonic,
+        in_a_thread: Callable[[Callable[[], None]], None] | None = None,
+    ) -> None:
+        self._show = show
+        self._own, self._where = own, where
+        self._sign_in = sign_in
+        self._driver = driver
+        self._look, self._open_settings, self._version_of = look, open_settings, version
+        self._monotonic = monotonic
+        self._in_a_thread = in_a_thread or _in_a_thread
+        self.kept = step.read(own / KEPT)
+        # What the last look found, and what it could not tell is as the
+        # look before had it. None until a look has come back.
+        self.found: Found | None = None
+        self._picture: bytes | None = None
+        # Which of control and see the last proof was made for, and
+        # whether one was asked for so that the window can come up.
+        self._proved: tuple[bool, bool] | None = None
+        self._proved_to_open = False
+        self._version: tuple[int, int] | None = None
+        self.up = False
+        # The first start's window, while the walk holds it.
+        self._first: Asked | None = None
+        # A sign-in chosen in the window: when it was chosen, until it is
+        # seen under way, and then whether it is.
+        self._sign_in_chosen: float | None = None
+        self._sign_in_under_way = False
+        # When a sign-in was made that the connection has not said yet.
+        self._sign_in_made: float | None = None
+        self._wanted = False
+        # What worked before and was found taken back.
+        self.lost: frozenset[Need] = frozenset()
+        self._looking = False
+        # When the last look began, and whether one has come back.
+        self._look_began: float | None = None
+        self._has_looked = False
+        self._pace = LOOK_SECONDS
+        # The connection's word about computer use at the last look.
+        self._said_at_look: object = self
+        self._asking: set[Need] = set()
+        self._nudged_at: float | None = None
+        # What looks and asks found, for the next tick to take up.
+        self._came = threading.Lock()
+        self._results: list[Callable[[], None]] = []
+        self._drawn: Shown | None = None
+        self._commands = True
+        self._ended = False
+        # When a person last did something at the window.
+        self._touched: float | None = None
+
+    # ── What the tray asks ───────────────────────────────────────────────
+
+    def take_over(self, asked: Asked, *, signing_in: bool) -> None:
+        """The first start's window was answered with a button that goes
+        on (Sign in, OK), and is still up: from here it is the walk's."""
+        self._first, self.up = asked, True
+        self._touched = self._monotonic()
+        if signing_in:
+            self._sign_in_chosen = self._touched
+
+    def signed_in(self, made: bool) -> None:
+        """A sign-in ended, from any thread: `made`, or not finished. One
+        that was made is not offered again while the connection is still
+        to say so, and one that was not is offered again at once."""
+        self._sign_in_chosen = None
+        self._sign_in_made = self._monotonic() if made else None
+
+    def want(self) -> None:
+        """The menu's entry was chosen."""
+        self._wanted = True
+        self._touched = self._monotonic()
+
+    def attended(self) -> bool:
+        """Whether a person is at the window, as far as can be told: it is
+        up, and something was done at it within ATTENDED_SECONDS."""
+        touched = self._touched
+        return self.up and touched is not None and self._monotonic() - touched < ATTENDED_SECONDS
+
+    def left(self) -> tuple[Need, ...] | None:
+        """The rows that are not done, or None while no look has said."""
+        if self.found is None:
+            return None
+        return self._step().left
+
+    def seen_in(self, facts: Facts) -> Facts:
+        """`facts` with what the menu and the icon say of the step."""
+        if not _on(facts):
+            return facts
+        left = self.left()
+        return replace(
+            facts,
+            step_left=None if left is None else bool(left),
+            step_lost=bool(self.lost),
+        )
+
+    def said(self) -> dict[str, Any] | None:
+        """What the window holds, for a check without a mouse."""
+        shown = self._drawn
+        if shown is None:
+            return None
+        if shown.step is None:
+            asked = shown.asked
+            assert asked is not None
+            lead = asked.window.lead if asked.window is not None else ""
+            return {"heading": asked.heading, "lead": lead, "buttons": list(asked.buttons)}
+        held = shown.step
+        return {
+            "heading": held.heading,
+            "text": held.text,
+            "rows": [
+                {
+                    "need": row.need.value,
+                    "name": row.name,
+                    "line": row.line,
+                    "done": row.done,
+                    "button": row.button,
+                }
+                for row in held.rows
+            ],
+            "buttons": list(held.buttons),
+            "done_enabled": held.done_enabled,
+            "proof": held.proof,
+            "picture_bytes": len(shown.picture or b""),
+        }
+
+    def end(self) -> None:
+        """The app is ending. What is kept stays as it is: a window that
+        was up comes back at the next start."""
+        self._ended = True
+
+    def tick(self, facts: Facts) -> None:
+        if self._ended:
+            return
+        self._take_what_came()
+        state = facts.state
+        on = _on(facts)
+        connected = on and state is not None and state.connected
+        self._commands = state.commands if state is not None and on else self._commands
+        now = self._monotonic()
+        if facts.doing is Doing.SIGNING_IN:
+            self._sign_in_chosen, self._sign_in_under_way = None, True
+        else:
+            self._sign_in_under_way = False
+            chosen = self._sign_in_chosen
+            if chosen is not None and now - chosen >= SIGN_IN_BEGINS_SECONDS:
+                self._sign_in_chosen = None
+
+        if self._first is not None and not connected:
+            if _wont_follow(facts):
+                # Computer use is off by now, or a connection the app did
+                # not start has this Mac: no step follows.
+                self._first = None
+                self._close()
+                return
+            self._draw(Shown(asked=self._waiting(self._first, facts)))
+            return
+        if self.up and not on:
+            # Turned off while the window was up: nothing to allow.
+            self._first = None
+            self._close(up=False)
+            return
+
+        said = state.computer_use_problem if state is not None else None
+        if connected and not self._looking:
+            began = self._look_began
+            due = began is None or said != self._said_at_look
+            # Again and again while the window is up or is waited for, and
+            # until a first look has come back: the step can't come before.
+            if (self.up or self._wanted or self.found is None) and began is not None:
+                due = due or now - began >= self._pace
+            if due:
+                # With the proof where the window is up, or will be: a row
+                # says Working for what was done.
+                coming = self.kept.up or self.kept.answered is None
+                self._start_a_look(said, prove=self.up or self._wanted or coming)
+        if self.found is None:
+            if self._first is not None:
+                # Connected, and the first look is on its way.
+                self._draw(Shown(asked=self._waiting(self._first, facts)))
+            return
+        if not self.up:
+            if not step.due(
+                self.kept,
+                self.found,
+                computer_use=on,
+                connected=connected,
+                wanted=self._wanted,
+            ):
+                return
+            if self._unproved():
+                # What macOS allows is checked by doing it before the
+                # window comes: its rows say Working, or they don't.
+                if self._looking:
+                    return
+                if not self._proved_to_open:
+                    self._proved_to_open = True
+                    self._start_a_look(said, prove=True)
+                    return
+            self.up = True
+            if self._touched is None or self.lost or self.kept.up:
+                # It came by itself: a person may be at this Mac.
+                self._touched = now
+        self._wanted = False
+        if self._first is not None or not self.kept.up:
+            self._first = None
+            self._keep(replace(self.kept, up=True))
+        held = self._step()
+        self._draw(Shown(step=held, picture=self._picture if held.proof else None))
+
+    def pressed(self, name: str) -> None:
+        """A button of the window was pressed: a row's, by the row's need,
+        or one under the rows, by its title. "" for a window that was
+        closed by the button in its corner."""
+        if self._ended:
+            return
+        self._touched = self._monotonic()
+        if self._first is not None and self._drawn is not None and self._drawn.step is None:
+            if name == SIGN_IN_NOW:
+                self._sign_in_chosen = self._monotonic()
+                self._sign_in()
+                return
+            # Not now, or closed: the step comes when the Mac connects, as
+            # it does after a sign-in from the menu.
+            self._first = None
+            self._close(drawn=name != "")
+            return
+        held = self._drawn.step if self._drawn is not None else None
+        if held is None:
+            return
+        if name in (NOT_NOW, ""):
+            self._answer(NOT_NOW, drawn=name != "")
+        elif name == step.DONE:
+            if held.done_enabled:
+                self._answer(step.DONE)
+        else:
+            for row in held.rows:
+                if row.need.value == name:
+                    self._row(row)
+
+    # ── What the window holds ────────────────────────────────────────────
+
+    def _step(self) -> step.Step:
+        assert self.found is not None
+        return step.step(
+            self.found,
+            asked=self.kept.asked,
+            version=self._version or step.BUILT_FOR,
+            commands=self._commands,
+        )
+
+    def _waiting(self, first: Asked, facts: Facts) -> Asked:
+        """The first start's window while this Mac signs in and connects:
+        as it was, with where things stand in place of its first sentence.
+        Signed out with nothing under way (a sign-in that did not finish),
+        it is the first window again, and Sign in starts another."""
+        signing_in = self._sign_in_under_way or self._sign_in_chosen is not None
+        made = self._sign_in_made
+        if facts.signed_in or (
+            made is not None and self._monotonic() - made >= SIGNED_IN_SAID_SECONDS
+        ):
+            made = self._sign_in_made = None
+        if not signing_in and made is None and facts.signed_in is False and facts.doing is None:
+            return replace(first, buttons=(SIGN_IN_NOW, NOT_NOW), goes_on=frozenset())
+        if signing_in:
+            lead = Doing.SIGNING_IN.value
+        elif made is not None:
+            # Signed in, and the connection is being started.
+            lead = Doing.STARTING.value
+        else:
+            lead = model.said(facts)
+        window = first.window
+        if window is not None:
+            window = replace(window, lead=lead)
+        return replace(first, window=window, buttons=(NOT_NOW,), goes_on=frozenset())
+
+    def _draw(self, shown: Shown) -> None:
+        if shown != self._drawn:
+            self._drawn = shown
+            self._show(shown)
+
+    def _unproved(self) -> bool:
+        """Whether macOS allows something that was not checked by doing it
+        since it was allowed."""
+        found = self.found
+        if found is None:
+            return False
+        allowed = (found.control, found.see)
+        return any(allowed) and self._proved != allowed
+
+    def _close(self, *, up: bool | None = None, drawn: bool = True) -> None:
+        """Take the window away (`drawn`: unless a person closed it), and
+        where `up` says so, keep whether it comes back by itself."""
+        self.up = False
+        self._proved_to_open = False
+        if self._drawn is not None:
+            self._drawn = None
+            if drawn:
+                self._show(None)
+        if up is not None and self.kept.up != up:
+            self._keep(replace(self.kept, up=up))
+
+    def _answer(self, answered: str, *, drawn: bool = True) -> None:
+        """A person closed the step: it does not come back by itself for
+        what was left, nor for what was found taken back, which they have
+        now seen."""
+        had = frozenset(need for need in Need if self.found is not None and self.found.has(need))
+        self.lost = frozenset()
+        self._keep(replace(self.kept, answered=answered, up=False, had=had))
+        self._close(drawn=drawn)
+
+    def _keep(self, kept: step.Kept) -> None:
+        self.kept = kept
+        try:
+            local_state.write_file(self._own / KEPT, step.written(kept))
+        except OSError as exc:
+            logger.warning("What the step was left at could not be kept: %s", exc)
+
+    # ── A row's button ───────────────────────────────────────────────────
+
+    def _row(self, row: step.Row) -> None:
+        need = row.need
+        if row.button == step.OPEN_SETTINGS:
+            self._in_a_thread(lambda: self._open(need))
+        elif row.button == step.ASK_NOW and need not in self._asking:
+            self._asking.add(need)
+            if need in (Need.CONTROL, Need.SEE):
+                # macOS shows its question for these once, and the switch
+                # is in System Settings from then on: asked is asked,
+                # whatever the answer.
+                self._keep(replace(self.kept, asked=self.kept.asked | {need}))
+            self._in_a_thread(lambda: self._ask(need))
+
+    def _open(self, need: Need) -> None:
+        if not self._open_settings(need.value):
+            logger.warning("System Settings did not open for %s", need.value)
+
+    def _ask(self, need: Need) -> None:
+        looked = self._look(_ASKS[need], (), self._driver)
+
+        def came() -> None:
+            self._asking.discard(need)
+            if need in (Need.CONTROL, Need.SEE) or looked is None:
+                return
+            answer = looked.folders if need is Need.FOLDERS else looked.scripts
+            if answer is None:
+                # Nobody answered macOS's question: it is asked again.
+                return
+            found = self.found or Found()
+            self.found = (
+                replace(found, folders=answer)
+                if need is Need.FOLDERS
+                else replace(found, scripts=answer)
+            )
+            self._keep(replace(self.kept, asked=self.kept.asked | {need}))
+            self._had()
+
+        self._hand_in(came)
+
+    # ── Looks ────────────────────────────────────────────────────────────
+
+    def _start_a_look(self, said: object, *, prove: bool) -> None:
+        self._looking = True
+        self._look_began = self._monotonic()
+        self._said_at_look = said
+        found = self.found
+        # What macOS was asked for from here is looked at as well: until
+        # it was, looking is what would have macOS ask.
+        also = [
+            name
+            for need, name, known in (
+                (Need.FOLDERS, macos_grants.FOLDERS, found.folders if found else None),
+                (Need.SCRIPTS, macos_grants.SCRIPTS, found.scripts if found else None),
+            )
+            if need in self.kept.asked and (known is not True or not self._has_looked)
+        ]
+        proved = self._proved
+        self._in_a_thread(lambda: self._make_a_look(also, prove, proved))
+
+    def _make_a_look(self, also: list[str], prove: bool, proved: tuple[bool, bool] | None) -> None:
+        version: tuple[int, int] | None = None
+        looked: macos_grants.Looked | None = None
+        proof: macos_grants.Looked | None = None
+        try:
+            if self._version is None:
+                version = self._version_of()
+            looked = self._look(macos_grants.GRANTS, also, self._driver)
+            if looked is not None and prove:
+                allowed = (looked.accessibility is True, looked.screen_recording is True)
+                if any(allowed) and allowed != proved:
+                    proof = self._look(macos_grants.PROVE, (), self._driver)
+                    proved = allowed
+        finally:
+            self._hand_in(lambda: self._looked(version, looked, proof, proved, also))
+
+    def _hand_in(self, came: Callable[[], None]) -> None:
+        with self._came:
+            self._results.append(came)
+
+    def _take_what_came(self) -> None:
+        with self._came:
+            came, self._results = self._results, []
+        for result in came:
+            result()
+
+    def _looked(
+        self,
+        version: tuple[int, int] | None,
+        looked: macos_grants.Looked | None,
+        proof: macos_grants.Looked | None,
+        proved: tuple[bool, bool] | None,
+        also: list[str],
+    ) -> None:
+        self._looking = False
+        if version is not None:
+            self._version = version
+        if looked is None:
+            self._pace = min(self._pace * 2, LOOK_AGAIN_SECONDS)
+            return
+        self._pace = LOOK_SECONDS
+        self._has_looked = True
+        was = self.found or Found()
+
+        def now(told: bool | None, before: bool | None) -> bool | None:
+            return before if told is None else told
+
+        control = bool(now(looked.accessibility, was.control))
+        see = bool(now(looked.screen_recording, was.see))
+        found = Found(
+            control=control,
+            see=see,
+            # Of these two, only what the look was told to look at.
+            folders=now(looked.folders if macos_grants.FOLDERS in also else None, was.folders),
+            scripts=now(looked.scripts if macos_grants.SCRIPTS in also else None, was.scripts),
+            # What was done to check stands for as long as macOS allows it.
+            read_a_window=was.read_a_window and control,
+            took_a_picture=was.took_a_picture and see,
+        )
+        if not see:
+            self._picture = None
+        if proved != self._proved:
+            self._proved = proved
+            if proof is not None:
+                read = proof.read_a_window is True and control
+                took = proof.took_a_picture is True and see and proof.picture is not None
+                found = replace(found, read_a_window=read, took_a_picture=took)
+                self._picture = proof.picture if took else None
+        if (control, see) != (was.control, was.see) or self.found is None:
+            if self.found is not None and self.up:
+                # A switch was turned: someone is at this Mac.
+                self._touched = self._monotonic()
+            self._nudge(control and see)
+        if not (control or see):
+            # Nothing to prove, and nothing proved: what macOS allows
+            # again later is checked again by doing it.
+            self._proved = None
+        self.found = found
+        self._had()
+
+    def _had(self) -> None:
+        """Keep what works now, and find what worked and no longer does."""
+        found = self.found
+        if found is None:
+            return
+        self.lost = self.kept.lost(found) | frozenset(
+            need for need in self.lost if not found.has(need)
+        )
+        has = frozenset(need for need in Need if found.has(need))
+        had = self.kept.had | has
+        if had != self.kept.had:
+            self._keep(replace(self.kept, had=had))
+
+    def _nudge(self, allowed: bool) -> None:
+        """Have the connection look now, where macOS allows what it may be
+        going without: the chat a person opens next is then given it."""
+        if not allowed or self._said_at_look not in NOT_ALLOWED:
+            return
+        now = self._monotonic()
+        if self._nudged_at is not None and now - self._nudged_at < NUDGE_SECONDS:
+            return
+        self._nudged_at = now
+        try:
+            local_state.ask_to_look_again(self._where)
+        except OSError as exc:
+            logger.warning("The connection could not be asked to look again: %s", exc)
+
+
+def _on(facts: Facts) -> bool:
+    """Whether the connection is the app's own and has computer use: the
+    one what macOS allows the app is for."""
+    state = facts.state
+    return bool(facts.keeping and state is not None and state.live and state.computer_use)
+
+
+def _wont_follow(facts: Facts) -> bool:
+    """Whether no step can follow the first start's window: computer use
+    is off, or a connection the app did not start has this Mac."""
+    state = facts.state
+    if not facts.computer_use or facts.computer_use_fixed is False:
+        return True
+    if model.other_connection(facts):
+        return True
+    return bool(facts.keeping and state is not None and state.live and not state.computer_use)
+
+
+def _in_a_thread(work: Callable[[], None]) -> None:
+    def run() -> None:
+        try:
+            work()
+        except Exception:
+            logger.exception("A look at what macOS allows could not be made")
+
+    threading.Thread(target=run, name="macos-look", daemon=True).start()
+
+
+__all__ = ["ATTENDED_SECONDS", "KEPT", "LOOK_SECONDS", "NOT_ALLOWED", "Shown", "Walk"]

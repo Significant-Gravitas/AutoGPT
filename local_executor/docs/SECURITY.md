@@ -390,7 +390,29 @@ nothing back. Only choosing the entry in the menu turns it on again.
   was first at a login).
 - **macOS.** A permission check that finds Accessibility or Screen
   Recording gone takes back the yes an earlier check gave, so computer use
-  stops being offered.
+  stops being offered. A yes is never assumed: the daemon offers computer
+  use only after its driver, started since macOS said yes, reports both.
+- **The Mac app's window for what macOS has to allow.** It asks macOS
+  nothing by itself: each of macOS's questions is set off by a button a
+  person presses, one question a press. Until macOS was asked for the
+  folders and for scripts, the app does not look at them at all, since a
+  look is what would put macOS's question up. The app can't answer a
+  question, and can't switch anything on: it opens System Settings on the
+  page, and a person turns the switch. What it finds out it finds out by
+  a process of the app's own, started for the look (`macos_grants.py`),
+  which takes the name of a look, what else to look at and the driver's
+  path, and no code and no folder to import from. The proof starts
+  computer use's driver, reads the front window with no picture and at
+  most five of its elements, and takes one picture of the screen at 480
+  pixels. The picture goes from the driver to the look's output to the
+  app's memory to the window. It is written to no file and no log, the
+  audit log among them, since no chat asked for it, and it is dropped
+  when the window closes or macOS stops allowing it. Otto is not shown
+  it. `tray/step.json` holds four things: how the window was last closed,
+  whether it was up, which questions macOS was asked, and which rows
+  worked. `look-again`, in the daemon's state folder, is an empty file
+  that asks the daemon to look at once; any program of the account can
+  write it, and all it does is one more look.
 - **`autogpt-shim connect`**, which the setup card's one command runs on a
   Mac and on Linux. It writes `--disable-shell` and
   `--disable-computer-use` into the start-at-login entry, where it is

@@ -27,6 +27,7 @@ from autogpt_local_executor.tray.model import (
     Entry,
     Facts,
     Icon,
+    Manner,
     by_itself,
     idle,
     other_connection,
@@ -329,6 +330,12 @@ def test_every_action_is_offered_in_some_state_and_once_in_a_menu() -> None:
         actions = [entry.action for entry in view(facts).menu if entry.action is not None]
         assert len(actions) == len(set(actions))
         reachable.update(actions)
+    # And a Mac's entry for what macOS has to allow, while the app's own
+    # look says that something is left.
+    left = replace(STATES["connected"][0], step_left=True)
+    actions = [entry.action for entry in view(left, Manner.MAC).menu if entry.action is not None]
+    assert len(actions) == len(set(actions))
+    reachable.update(actions)
 
     assert reachable == set(Action)
 

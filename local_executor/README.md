@@ -640,7 +640,35 @@ What it is today:
   **Quit AutoGPT**.
 - When it is opened on an account it shows a window that says what a
   connected Mac lets AutoGPT do, and offers the sign-in, until that window
-  was answered once.
+  was answered once. **Sign in** leaves the window up: it says that the
+  sign-in is in your browser, and once this Mac is connected it goes on to
+  what macOS has to allow.
+- **What macOS has to allow.** Before Otto can see the screen and work in
+  your apps, macOS asks you four things, and the window has a row for
+  each: controlling the mouse and keyboard, seeing the screen, your
+  Desktop, Documents and Downloads folders, and controlling System Events,
+  which Otto's scripts type and click through. A row's button has macOS
+  show its own question, or opens System Settings on the page with the
+  switch where macOS has no question to show (it asks once). The row
+  names the switch as your Mac's settings do. A row changes by itself
+  within a few seconds of the switch being turned on: nothing is pressed
+  for it, and nothing needs starting again. The first two rows say
+  **Working** only once AutoGPT has done the thing, with the part that
+  does computer use: read the front window, and taken a picture of the
+  screen. With nothing left, the window shows that picture, small. It is
+  not kept: not in a file and not in a log. For any other app a script
+  controls, macOS asks when a script first does: nothing can ask ahead for
+  an app nobody has named.
+- macOS quits and reopens an app as screen recording is switched on for
+  it (**Quit & Reopen**). The app comes back on the rows that are left.
+  **Not now** closes the window, and the menu has **Let Otto use this
+  Mac's screen…** for as long as something is left. With **Computer use**
+  turned off the window is not shown; it comes when this Mac is next
+  connected with it turned on.
+- The same is looked at every time the app starts, which is also after
+  every update, and whenever a chat finds computer use not working. Where
+  macOS has taken back something it had allowed, the icon carries a
+  warning mark and the window opens on that row.
 - **Start at login** is a file of the account's own,
   `~/Library/LaunchAgents/co.agpt.autogpt.localpc.plist`, which names the
   app where it is. Opened for the first time from `/Applications` or from
@@ -675,10 +703,9 @@ What it is today:
   Security. Each new version is a new program to macOS, so after every
   update the keychain asks again before the app may read the sign-in the
   version before stored, and what macOS was allowed for one version (the
-  screen, the mouse and keyboard) it asks for again.
-- It does not yet ask for the permissions computer use needs on a Mac.
-  Files and commands work without them, and the menu says when computer
-  use can't.
+  screen, the mouse and keyboard) is not the next version's: the window
+  above comes back on those rows. System Settings can still show AutoGPT
+  switched on there for the version before; switch it off and on again.
 
 To try a build, open the installer a run kept
 (`local-executor-app-installer-macos-arm64`). Or take the app alone, which

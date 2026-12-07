@@ -90,6 +90,11 @@ CALL_SECONDS = 20.0
 # The longest edge of the picture a proof takes, in pixels: enough for the
 # small picture the step shows, on a screen that counts two for one.
 PICTURE_PIXELS = 480
+# How many windows a proof tries to read, the front one first, and how
+# long each try has: a window of macOS's own (the menu bar) may be one
+# accessibility reads nothing of.
+WINDOWS_TRIED = 4
+READ_SECONDS = 8.0
 # How long a look that asked macOS for its question stays, so that the
 # question is up before its asker is gone.
 ASKED_SECONDS = 2.0
@@ -389,10 +394,12 @@ def _scripts_may(run: Any = subprocess.run) -> bool | None:
     return False if _NOT_ALLOWED in done.stderr else None
 
 
-def front_window(listed: dict[str, Any]) -> dict[str, Any] | None:
-    """The window in front, of those `list_windows` gave: the one highest
-    in the stack among ordinary windows (layer 0), by the driver's own
-    count. None where it listed none it could place."""
+def windows_to_read(listed: dict[str, Any]) -> list[dict[str, Any]]:
+    """The windows `list_windows` gave, in the order a proof tries them:
+    ordinary windows (layer 0) from the front, by the driver's own count,
+    and then the others (the app's own window, which floats above them,
+    the menu bar), also from the front. A desktop can have no ordinary
+    window open."""
     structured = listed.get("structuredContent")
     windows = structured.get("windows") if isinstance(structured, dict) else None
     placed = [
@@ -402,9 +409,17 @@ def front_window(listed: dict[str, Any]) -> dict[str, Any] | None:
         and isinstance(window.get("pid"), int)
         and isinstance(window.get("window_id"), int)
         and isinstance(window.get("z_index"), int)
-        and window.get("layer", 0) == 0
     ]
-    return max(placed, key=lambda window: window["z_index"], default=None)
+    placed.sort(key=lambda window: window["z_index"], reverse=True)
+    ordinary = [window for window in placed if window.get("layer", 0) == 0]
+    others = [window for window in placed if window.get("layer", 0) != 0]
+    return [*ordinary, *others]
+
+
+def front_window(listed: dict[str, Any]) -> dict[str, Any] | None:
+    """The window in front, of those `list_windows` gave: None where it
+    listed none it could place."""
+    return next(iter(windows_to_read(listed)), None)
 
 
 def picture_in(result: dict[str, Any]) -> str | None:
@@ -451,19 +466,26 @@ async def _through_the_driver(driver: str | None, bridge: Any = None) -> dict[st
             listed = await bridge.call_tool(
                 "list_windows", {"on_screen_only": True}, timeout=CALL_SECONDS
             )
-            front = front_window(listed) if _answered(listed) else None
-            if front is not None:
-                read = await bridge.call_tool(
-                    "get_window_state",
-                    {
-                        "pid": front["pid"],
-                        "window_id": front["window_id"],
-                        "include_screenshot": False,
-                        "max_elements": 5,
-                    },
-                    timeout=CALL_SECONDS,
-                )
-                found["read_a_window"] = _answered(read)
+            windows = windows_to_read(listed) if _answered(listed) else []
+            for window in windows[:WINDOWS_TRIED]:
+                try:
+                    read = await bridge.call_tool(
+                        "get_window_state",
+                        {
+                            "pid": window["pid"],
+                            "window_id": window["window_id"],
+                            "include_screenshot": False,
+                            "max_elements": 5,
+                        },
+                        timeout=READ_SECONDS,
+                    )
+                except TimeoutError:
+                    # This window gave nothing in time, and the driver is
+                    # being stopped for it: no other is tried.
+                    break
+                if _answered(read):
+                    found["read_a_window"] = True
+                    break
         if found["screen_recording"]:
             taken = await bridge.call_tool(
                 "get_desktop_state", {"max_image_dimension": PICTURE_PIXELS}, timeout=CALL_SECONDS
@@ -501,4 +523,5 @@ __all__ = [
     "picture_in",
     "read_answer",
     "version_of",
+    "windows_to_read",
 ]

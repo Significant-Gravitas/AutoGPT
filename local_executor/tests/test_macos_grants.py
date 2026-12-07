@@ -228,7 +228,7 @@ async def test_the_daemons_look_that_takes_too_long_is_ended_and_not_left_runnin
     )
     with pytest.raises(TimeoutError):
         await _look_within(3)
-    pid = int(began.read_text())
+    pid = int(began.read_text(encoding="ascii"))
     for _ in range(100):
         if not Path(f"/proc/{pid}").exists() or sys.platform != "linux":
             break
@@ -454,7 +454,20 @@ def test_the_front_window_is_the_highest_ordinary_one() -> None:
     menu_bar = {"pid": 12, "window_id": 3, "z_index": 40, "layer": 25, "title": "Menubar"}
     unplaced = {"pid": 13, "window_id": 4, "layer": 0, "title": "no z_index"}
     assert macos_grants.front_window(_windows(behind, menu_bar, front, unplaced)) == front
-    assert macos_grants.front_window(_windows(menu_bar)) is None
+    # With no ordinary window open there is still something to read: the
+    # app's own window, which floats above the others, or the menu bar.
+    floating = {"pid": 14, "window_id": 5, "z_index": 12, "layer": 3, "title": "AutoGPT"}
+    assert macos_grants.front_window(_windows(floating, menu_bar)) == menu_bar
+    assert macos_grants.front_window(_windows(floating, unplaced)) == floating
+    assert macos_grants.front_window(_windows(unplaced)) is None
+    # The order a proof tries them in: ordinary windows from the front,
+    # then the others from the front.
+    assert macos_grants.windows_to_read(_windows(floating, behind, menu_bar, front, unplaced)) == [
+        front,
+        behind,
+        menu_bar,
+        floating,
+    ]
     for nothing in ({}, {"structuredContent": None}, {"structuredContent": {"windows": "none"}}):
         assert macos_grants.front_window(nothing) is None
 
@@ -583,6 +596,59 @@ async def test_what_the_driver_was_allowed_and_could_not_do_is_not_working(
     found = await macos_grants._through_the_driver(None, _Driver(**answers))
     assert (found["accessibility"], found["screen_recording"]) == (True, True)
     assert (found["read_a_window"], found["took_a_picture"]) == (read, took)
+
+
+class _DriverThatReadsSome(_Driver):
+    """A driver that reads only the windows of the processes it is told."""
+
+    def __init__(self, reads: set[int], windows: int, slow: set[int] = frozenset()) -> None:
+        super().__init__(
+            list_windows=_windows(
+                *[
+                    {"pid": 100 + place, "window_id": place, "z_index": 50 - place, "layer": 0}
+                    for place in range(windows)
+                ]
+            )
+        )
+        self._reads, self._slow = reads, set(slow)
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], **how: Any) -> Any:
+        if name != "get_window_state":
+            return await super().call_tool(name, arguments, **how)
+        self.asked.append((name, arguments))
+        if arguments["pid"] in self._slow:
+            raise TimeoutError
+        if arguments["pid"] in self._reads:
+            return {"content": [{"type": "text", "text": "- [0] AXWindow"}]}
+        return {"isError": True, "content": [{"type": "text", "text": "no accessibility tree"}]}
+
+
+async def test_a_window_that_cant_be_read_is_not_the_end_of_the_proof() -> None:
+    """The window in front can be one of macOS's own that accessibility
+    reads nothing of (the menu bar, on a desktop with nothing open). The
+    proof goes on to the next, up to four, and has worked once one was
+    read."""
+    driver = _DriverThatReadsSome({102}, windows=6)
+    found = await macos_grants._through_the_driver(None, driver)
+    read = [arguments["pid"] for name, arguments in driver.asked if name == "get_window_state"]
+    assert found["read_a_window"] is True and read == [100, 101, 102]
+
+    none_reads = _DriverThatReadsSome(set(), windows=6)
+    found = await macos_grants._through_the_driver(None, none_reads)
+    tried = [name for name, _arguments in none_reads.asked if name == "get_window_state"]
+    assert found["read_a_window"] is False and len(tried) == macos_grants.WINDOWS_TRIED == 4
+    assert found["took_a_picture"] is True, "the picture is taken all the same"
+
+
+async def test_a_window_that_gives_nothing_in_time_ends_the_reading() -> None:
+    """The driver is stopped for a call that overran: no other window is
+    asked of it, and the proof goes on to the picture."""
+    driver = _DriverThatReadsSome({101}, windows=3, slow={100})
+    found = await macos_grants._through_the_driver(None, driver)
+    read = [arguments["pid"] for name, arguments in driver.asked if name == "get_window_state"]
+    assert found["read_a_window"] is False and read == [100]
+    assert found["took_a_picture"] is True and "why" not in found
+    assert macos_grants.READ_SECONDS * macos_grants.WINDOWS_TRIED < macos_grants.PROVE_SECONDS
 
 
 @pytest.mark.parametrize(
