@@ -162,17 +162,19 @@ def test_list_expert_templates(
     assert len(data) == 1
     assert data[0]["id"] == "template-1"
     assert data[0]["is_template"] is True
-    mock_list.assert_awaited_once_with(search_query=None, category=None)
+    mock_list.assert_awaited_once_with(search_query=None, category=None, user_id=None)
 
     configured_snapshot.assert_match(
         json.dumps(data, indent=2, sort_keys=True), "expert_templates_list"
     )
 
 
+@pytest.mark.parametrize("user_id", [None, "user-1"])
 def test_list_expert_templates_forwards_search_and_category(
-    mocker: pytest_mock.MockerFixture,
+    mocker: pytest_mock.MockerFixture, user_id: str | None
 ) -> None:
     """The chip and the search box only work if both reach the db layer."""
+    app.dependency_overrides[get_optional_user_id] = lambda: user_id
     mock_list = mocker.patch(
         "backend.api.features.experts.routes.experts_db.list_templates",
         new_callable=AsyncMock,
@@ -190,7 +192,9 @@ def test_list_expert_templates_forwards_search_and_category(
     )
 
     assert response.status_code == 200
-    mock_list.assert_awaited_once_with(search_query="Maria", category="marketing")
+    mock_list.assert_awaited_once_with(
+        search_query="Maria", category="marketing", user_id=user_id
+    )
 
 
 @pytest.mark.parametrize("user_id", [None, "user-1"])

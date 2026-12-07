@@ -21,14 +21,17 @@ import errno
 import json
 import logging
 import math
+import os
 import random
 import secrets
 import threading
+import time
 import urllib.parse
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Never, TypeVar, cast
 
@@ -48,14 +51,21 @@ from .audit import (
     get_or_create_audit_key,
 )
 from .auth import (
+    EXCHANGE_SECONDS,
     CredentialScope,
     CredentialScopeError,
     ExchangeTimeoutError,
     KeychainTokenStore,
+    RefreshNotSentError,
     SignInBusyError,
 )
 from .computer_use import DriverUnavailable
-from .computer_use.driver import COMPUTER_USE_INSTALL, without_the_driver
+from .computer_use.driver import (
+    COMPUTER_USE_INSTALL,
+    DriverSnapshot,
+    display_followed,
+    without_the_driver,
+)
 from .computer_use.mcp_client import McpError
 from .config import ShimConfig
 from .directory_browser import DirectoryBrowseError, DirectoryBrowser, DirectoryListing
@@ -66,6 +76,17 @@ from .handlers import (
     FileHandler,
     LocalLLMHandler,
     RecordingHandler,
+)
+from .local_state import (
+    CONNECTED,
+    CONNECTING,
+    FIRST_LOOKS,
+    PAUSED,
+    STOPPED,
+    TICK_SECONDS,
+    Asked,
+    DaemonState,
+    IdleStop,
 )
 from .protocol import (
     MAX_WEBSOCKET_MESSAGE_BYTES,
@@ -125,6 +146,7 @@ from .protocol import (
     VERSION as PROTOCOL_VERSION,
 )
 from .session_grants import RootBinding, RootGrantError, RootGrantSigner
+from .task_ends import cancel_and_wait
 
 _T = TypeVar("_T")
 
@@ -157,6 +179,13 @@ _CLOSE_CODE_LABELS: dict[int, str] = {
     WS_CLOSE_SESSION_REVOKED: "SESSION_REVOKED",
     WS_CLOSE_PLATFORM_SHUTDOWN: "PLATFORM_SHUTDOWN",
 }
+# Why a fatal close ended the connection, as local_state.WHY words it for
+# the person at this computer.
+_ENDED_WHY: dict[int, str] = {
+    WS_CLOSE_PROTOCOL_VERSION_MISMATCH: "outdated",
+    WS_CLOSE_SESSION_TAKEN_OVER: "replaced",
+    WS_CLOSE_SESSION_REVOKED: "revoked",
+}
 
 
 # How long cua-driver gets to report its macOS permissions at startup.
@@ -169,17 +198,15 @@ DRIVER_PREFLIGHT_SECONDS = 5.0
 
 
 class DaemonPreflightError(RuntimeError):
-    """Raised when daemon refuses to bind due to a missing OS permission.
+    """Raised when the daemon refuses to start: a setting it can't run
+    with, storage it can't do without. `start` exits with EX_CONFIG (78).
 
-    Per docs/COMPUTER_USE.md: when computer_use is requested but its
-    Accessibility or Screen Recording grant is missing (macOS), the daemon
-    emits a clear audit record and exits with EX_CONFIG (78). launchd's
-    KeepAlive: SuccessfulExit=false starts us again after each nonzero exit
-    (at most every ten seconds), each start checking again, so the one
-    after the grant comes up.
+    Not for computer use that can't work (no driver, a grant macOS has not
+    given): that is on unless a person turned it off, and a computer where
+    it can't work connects without it (_preflight_computer_use).
 
     `permanent` marks a failure no relaunch can fix (a preview that is
-    turned on, a missing package, an audit log that fails verification): a
+    turned on, an audit log that fails verification): a
     supervised `start` then stops instead. `transient` marks one that can
     clear on its own (audit storage that is full or not mounted yet, a
     keychain still locked): `start` exits 75 (EX_TEMPFAIL), which systemd and
@@ -193,6 +220,79 @@ class DaemonPreflightError(RuntimeError):
         super().__init__(message)
         self.permanent = permanent
         self.transient = transient
+
+
+# What the log says where computer use is turned on, the driver is there, and
+# there is no desktop it can drive.
+_NO_DISPLAY = "this session has no display cua-driver can drive"
+# The macOS grants a check can find missing, by the word the state has for
+# each finding (local_state.NO_COMPUTER_USE), as the log names them.
+_GRANTS = {
+    "accessibility": "Accessibility",
+    "screen_recording": "Screen Recording",
+    "accessibility+screen_recording": "Accessibility and Screen Recording",
+}
+
+
+# What the log says where the look for the driver was still under way when
+# HELLO had to go.
+_LOOK_TOOK_TOO_LONG = (
+    "looking for cua-driver took too long: a folder on PATH, or one Python imports from, "
+    "may be on a mount that isn't answering"
+)
+
+
+class _Until(Enum):
+    """What a HELLO that left computer use out waits for, where the reason
+    can change by itself (_LeftOut.until)."""
+
+    # The look for the driver, still under way when HELLO had to go.
+    THE_LOOK = "the look for the driver"
+    # The desktop's display, which a Linux service that started before the
+    # desktop takes from the user manager once it is exported.
+    A_DISPLAY = "the desktop's display"
+    # A macOS grant: a check that is still under way, one the machine's
+    # start never made, or one that found a grant missing which a later
+    # check may find given.
+    THE_GRANTS = "the macOS permissions"
+    # The driver's start, still under way when HELLO had to go.
+    THE_START = "the driver's start"
+
+
+@dataclass(frozen=True)
+class _LeftOut:
+    """Why a HELLO left computer use out, where it is turned on: the one
+    result of asking whether it can be offered (_computer_use_for_hello).
+
+    `problem` and `detail` are what `_computer_use_works` takes: the word
+    for this computer's other programs, and what the log says. `until` is
+    what it waits for, or None where nothing more will come by itself (no
+    driver, no desktop for this process, a driver that did not start).
+
+    The session watches from this alone: for as long as `until` names
+    something, something is waiting for it, and it stops only once
+    computer use is offered or `until` is None
+    (_hello_again_once_computer_use_can_be_offered). The watches were
+    decided from flags set here and there on the way through HELLO, and
+    from second looks at what a first look had found; each way one of them
+    could be left unset was a connection with computer use off for as
+    long as it lasted."""
+
+    problem: str
+    detail: str
+    until: _Until | None = None
+
+
+def _no_driver() -> str:
+    """What the log says where computer use is turned on and cua-driver
+    isn't installed: how to add it, for the kind of install this is."""
+    return (
+        "cua-driver is not installed. "
+        + without_the_driver(
+            f"Add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
+        )
+        + ", then run `autogpt-shim doctor`."
+    )
 
 
 def _audit_storage_failure(message: str, exc: OSError) -> DaemonPreflightError:
@@ -298,7 +398,8 @@ _PERMANENT_STORAGE_ERRNOS = frozenset(
 class TokenRefreshUnavailableError(RuntimeError):
     """The token endpoint couldn't be reached, didn't answer in the time an
     exchange gets, or answered with a server error, 408 (it stopped waiting
-    for the request) or 429.
+    for the request) or 429. Or it was sent nothing, because the daemon is
+    ending (ShimDaemon._refresh_access_token).
 
     That says nothing about the credentials, so the reconnect loop retries;
     only a refresh token the platform refuses ends the session for good.
@@ -323,6 +424,12 @@ _REFRESH_NEVER_SENT = (
     httpx.ProxyError,
     httpx.UnsupportedProtocol,
 )
+# What a refresh of the sign-in that was not sent says, under a daemon that
+# is ending (ShimDaemon._may_send_a_refresh).
+_STOPPING_NOT_REFRESHED = (
+    "This computer's connection to AutoGPT is stopping, so its sign-in was not refreshed. "
+    "The next start refreshes it."
+)
 _RETRY_MAY_BE_REFUSED = (
     "If the platform took the request before its answer was lost, it has replaced the "
     "stored sign-in's refresh token and will refuse the retry: `autogpt-shim auth` then "
@@ -341,6 +448,12 @@ class KeychainUnavailableError(RuntimeError):
 
 class DaemonAuthenticationError(RuntimeError):
     """Terminal WebSocket authentication or session-authorization failure."""
+
+
+class NoSignInError(DaemonAuthenticationError):
+    """No sign-in is kept for this deployment: there was nothing for the
+    platform to refuse, which is another thing to tell a person than that
+    the sign-in they made was not accepted."""
 
 
 class KeychainNotUpError(DaemonPreflightError):
@@ -427,6 +540,21 @@ CHILD_REAPER_INTERVAL_SECONDS = 30
 # first (handlers._run_to_completion); one that hangs is let go after this,
 # so the session still ends and the shim can reconnect.
 DISPATCH_DRAIN_SECONDS = 10.0
+# How long a daemon that is ending waits for a refresh of the sign-in whose
+# request is on its way (ShimDaemon._let_refreshes_end): as long as an
+# exchange may take, where nothing ends the process sooner. A terminal's
+# Ctrl+C doesn't, and systemd kills a service 90 s after its SIGTERM (its
+# default, which the unit leaves as it is).
+REFRESH_END_SECONDS = EXCHANGE_SECONDS
+# Less where something does, so that the wait and the rest of the stop fit
+# inside the time it gives. launchd kills a service 20 s after its SIGTERM
+# (its default ExitTimeOut, which the LaunchAgent leaves as it is).
+LAUNCHD_REFRESH_END_SECONDS = 10.0
+# And whatever asks for a stop through the state's folder (the tray
+# program) ends the process 10 s after it first asked
+# (tray.app.STOP_SECONDS), of which the daemon may take TICK_SECONDS to see
+# the ask.
+ASKED_REFRESH_END_SECONDS = 5.0
 # How long a chat's request waits for one of the machine's request slots
 # before it's refused with SHIM_OVERLOADED. Other chats' requests can hold
 # every slot, and one let go after DISPATCH_DRAIN_SECONDS keeps its slot
@@ -442,6 +570,14 @@ STABLE_SESSION_SECONDS = 60.0
 # How often a session whose HELLO went without the desktop's display looks
 # for it (SessionDisplay reads the systemd manager at most this often too).
 DISPLAY_WATCH_SECONDS = 10.0
+# How often a session that waits to say HELLO again, with nothing in the
+# way of computer use any more, looks whether anything is still under way
+# on it.
+HELLO_AGAIN_SECONDS = 1.0
+# How often a session whose HELLO went without a macOS grant looks whether a
+# check has found it since (every chat's session checks as it starts, and
+# tells the driver they share).
+GRANTS_WATCH_SECONDS = 10.0
 
 # When the shim received the request this task serves (loop time), set by
 # _dispatch: a computer-use call's deadline counts from it.
@@ -555,6 +691,7 @@ class ShimDaemon:
         machine_work_semaphore: MachineSlots | asyncio.Semaphore | None = None,
         computer_use_lock: asyncio.Lock | None = None,
         folder_checks: FolderChecks | None = None,
+        local_state: DaemonState | None = None,
     ) -> None:
         self.config = config
         # Before anything that carries it: the audit writer, the grants, the
@@ -628,10 +765,17 @@ class ShimDaemon:
         # Background task that emits periodic STATUS frames.
         self._status_task: asyncio.Task[None] | None = None
         self._child_reaper_task: asyncio.Task[None] | None = None
-        # Whether the last HELLO left computer use out only for want of the
-        # desktop's display, and the task that says HELLO again once it's up.
-        self._hello_waits_for_display = False
-        self._display_watch_task: asyncio.Task[None] | None = None
+        # What the last HELLO left computer use out for, where it did, and
+        # the task that says HELLO again once it can be offered
+        # (_hello_again_once_computer_use_can_be_offered).
+        self._hello_left_out: _LeftOut | None = None
+        self._hello_again_task: asyncio.Task[None] | None = None
+        # The machine's own check of the macOS grants, which its start
+        # waits for only so long (_preflight_computer_use).
+        self._grants_check: asyncio.Future[None] | None = None
+        # Why computer use, which is turned on, is not working here, as last
+        # said (_computer_use_works): a word of local_state.NO_COMPUTER_USE.
+        self._computer_use_problem: str | None = None
         self._connection_id: str | None = None
         self._directory_browser = DirectoryBrowser() if self._control_mode else None
         self._browser_lock = asyncio.Lock()
@@ -648,7 +792,7 @@ class ShimDaemon:
         self._detaching = False
         # Set once a session has decided to close its connection to say HELLO
         # again: from then on it refuses requests, until its next connection
-        # (_hello_again_once_a_display_is_up).
+        # (_say_hello_again).
         self._reconnecting = False
         # Set on every chat's session once the machine's connection has so
         # decided: the chat refuses requests until the machine's next session
@@ -658,6 +802,61 @@ class ShimDaemon:
         if not isinstance(audit_key, bytes):
             audit_key = secrets.token_bytes(32)
         self._root_grants = RootGrantSigner(audit_key, self.machine_id)
+        # What this computer's other programs are told of the machine's
+        # connection, and ask of it (local_state): the daemon `start` runs
+        # is given one, and its chats' sessions none. They tell the
+        # machine's of their work instead (_start_child_session).
+        self._local_state = local_state
+        self._chat_work: DaemonState | None = None
+        # Paused through the local state: no connection, and no chats.
+        self._paused = False
+        # For a chat's session, the machine's daemon that started it. A
+        # chat has no pause of its own: it goes by the machine's, from the
+        # moment that is on until the machine's daemon has stopped it.
+        self._machine_daemon: ShimDaemon | None = None
+        self._resumed = asyncio.Event()
+        self._stop_asked = False
+        # Set when a pause comes or goes, which cuts a wait to reconnect short.
+        self._pause_changed = asyncio.Event()
+        # Whether the run is ending: a stop was taken, or its clean-up began.
+        # On the machine's daemon, from then on no refresh of the sign-in
+        # sends its request, its own or a chat's (_refresh_access_token).
+        self._ending = False
+        # Whether the run is ending for a `stop` asked for through the local
+        # state: whatever asked gives the process a known time to end
+        # (_refresh_end_seconds). Not for a stop asked for if nothing is
+        # using this computer, which has no refresh under way to wait for.
+        self._stop_was_asked_here = False
+        # When the run began to end (time.monotonic()), for what its end
+        # may still wait for (_refresh_end_seconds).
+        self._ending_since: float | None = None
+        # Each refresh of the sign-in that has not ended, the machine's own
+        # and each chat's, on the machine's daemon (_get_access_token): what
+        # its end waits for (_let_refreshes_end). A chat that started one is
+        # stopped without it.
+        self._refreshes: set[asyncio.Future[str | None]] = set()
+        # The closing of the connection and the chats that a pause started,
+        # and of the chats alone: what a new connection and a new chat wait
+        # for, or don't (_stop_the_last_connections_chats, _start_child_session).
+        self._pausing: asyncio.Future[None] | None = None
+        self._paused_chats_ending: asyncio.Future[None] | None = None
+        # When the last request ended, the machine's own or a chat's, by a
+        # clock that only goes forward; None while there has been none. On
+        # the machine's daemon, which its chats tell (_dispatch).
+        self._last_request_ended: float | None = None
+        # Every request that has not ended, the machine's own and each
+        # chat's, on the machine's daemon (_on_frame). A session's own
+        # count forgets a request it has let go of (_drain_dispatch_tasks),
+        # and a chat that has ended is no longer among the chats, while the
+        # request may still be at work in a thread that can't be stopped.
+        self._requests_not_ended: set[asyncio.Task[None]] = set()
+        # Set on the machine's daemon once it has decided to stop because
+        # nothing is using this computer: from then on it and its chats
+        # refuse requests (_stop_if_idle).
+        self._stopping_idle = False
+        self._run_task: asyncio.Task[Any] | None = None
+        # Why the connection ended for good, as local_state.WHY words it.
+        self.ended_why: str | None = None
 
     @staticmethod
     def _build_audit_writer(config: ShimConfig) -> AuditWriter:
@@ -707,6 +906,326 @@ class ShimDaemon:
 
     async def run(self) -> None:
         """Connect → handshake → pump messages, retrying only transient failures."""
+        state = self._local_state
+        if state is None:
+            await self._run_to_its_end()
+            return
+        self._run_task = asyncio.current_task()
+        # Before anything connects: a daemon started while paused makes no
+        # connection at all.
+        asked = await state.tick()
+        # A stop is taken by the look that sees it, and seen once: one that
+        # an earlier look took must not be lost to a later look's answer.
+        stop, if_idle = asked.stop, asked.if_idle
+        for _look in range(FIRST_LOOKS):
+            if state.pause_known or stop:
+                break
+            # The folder couldn't be looked in (a network home that isn't
+            # up yet). A computer that was paused before a restart mustn't
+            # connect because of that: look again, for a few seconds.
+            await asyncio.sleep(TICK_SECONDS)
+            asked = await state.tick()
+            stop, if_idle = stop or asked.stop, asked.if_idle or if_idle
+        await self._do_as_asked(state, Asked(paused=asked.paused, stop=stop, if_idle=if_idle))
+        keeping = asyncio.create_task(self._keep_local_state(state))
+        try:
+            await self._run_to_its_end()
+        finally:
+            ending = [keeping] if self._pausing is None else [keeping, self._pausing]
+            for task in ending:
+                task.cancel()
+            await asyncio.gather(*ending, return_exceptions=True)
+
+    async def _run_to_its_end(self) -> None:
+        """Run, and however the run ended (a stop, a signal, a sign-in that
+        was refused, a failure), let a refresh of the sign-in end before the
+        daemon does (_let_refreshes_end). While the local state is still
+        kept: its heartbeat goes on, and a stop asked for again is not taken
+        (_do_as_asked)."""
+        try:
+            await self._run()
+        finally:
+            await self._let_refreshes_end()
+
+    async def _let_refreshes_end(self) -> None:
+        """Wait for each refresh of the sign-in that is under way, the
+        machine's own or a chat's, before the daemon ends.
+
+        The platform replaces the refresh token as it answers a refresh,
+        and only that answer holds the new pair. The task that waits for it
+        outlives the session that began it (_get_access_token), but not the
+        process: when `start` returns, the event loop closes and cancels
+        what is left. An answer lost so leaves the keychain a refresh token
+        that is used up, and the next start has to be signed in again.
+
+        For as long as an exchange may take and no longer
+        (_refresh_end_seconds): one that is never answered holds the stop
+        that long, and is then lost as it would have been. A refresh that
+        has sent nothing ends at once (_refresh_access_token), so the wait
+        is for an answer alone.
+
+        A chat's session ends without waiting. It keeps none of its own:
+        its refresh is the machine's daemon's to wait for, which runs on."""
+        under_way = {refresh for refresh in self._refreshes if not refresh.done()}
+        if not under_way:
+            return
+        seconds = self._refresh_end_seconds()
+        logger.info(
+            "Stopping once the sign-in's refresh has been answered, or after %.3g s", seconds
+        )
+        _, unanswered = await asyncio.wait(under_way, timeout=seconds)
+        if unanswered:
+            logger.warning(
+                "The sign-in's refresh was not answered within %.3g s; stopping without it. %s",
+                seconds,
+                _RETRY_MAY_BE_REFUSED,
+            )
+
+    def ending(self) -> None:
+        """Said by whatever is about to cancel the run from outside
+        (`start`, on its service manager's signal): it is ending from now.
+        The cancel itself is only seen once the session has closed."""
+        self._end_from_here()
+
+    def _end_from_here(self) -> None:
+        """The run is ending, from now: a stop was taken, or its clean-up
+        began. The first of them is the one that counts."""
+        if not self._ending:
+            self._ending_since = time.monotonic()
+        self._ending = True
+
+    def _refresh_end_seconds(self) -> float:
+        """How long the end of the daemon waits for a refresh of the
+        sign-in: the time an exchange may take, and less where what is
+        stopping the daemon ends its process sooner than that.
+
+        Where something does, its time runs from the stop and not from
+        this wait, and the stop may have used some of it already (requests
+        that were drained, chats that were closed). That comes off the
+        wait, down to none: a process ended in the middle of it would lose
+        the answer all the same, and its last state with it."""
+        if self._stop_was_asked_here:
+            limit = ASKED_REFRESH_END_SECONDS
+        elif os.environ.get("AUTOGPT_SHIM_SUPERVISOR") == "launchd":
+            limit = LAUNCHD_REFRESH_END_SECONDS
+        else:
+            return REFRESH_END_SECONDS
+        since = self._ending_since
+        spent = 0.0 if since is None else time.monotonic() - since
+        return max(0.0, limit - spent)
+
+    async def _keep_local_state(self, state: DaemonState) -> None:
+        """Write the machine's state when it changes and on its heartbeat,
+        and do what this computer's other programs ask through it."""
+        while True:
+            await asyncio.sleep(TICK_SECONDS)
+            try:
+                await self._do_as_asked(state, await state.tick())
+            except Exception:
+                logger.warning("Keeping the local state failed; trying again", exc_info=True)
+
+    async def _do_as_asked(self, state: DaemonState, asked: Asked) -> None:
+        """A stop ends `start` as its service manager's signal does, and
+        one asked for only if nothing is using this computer is the
+        daemon's to decide (_stop_if_idle). A pause closes the connection
+        and the chats, and none is made until the pause is taken away: the
+        daemon keeps running meanwhile, so that whatever started it
+        needn't start it again."""
+        # Once: a stop asked for again, or one that comes while the run is
+        # ending for another reason, would cancel its clean-up (the chats'
+        # stop, the audit log's last record) part way. A run a signal has
+        # cancelled is ending too, before it says so: its session is still
+        # letting its requests end.
+        run = self._run_task
+        if run is not None and not self._ending and not run.cancelling():
+            if asked.stop:
+                self._end_from_here()
+                self._stop_was_asked_here = True
+                run.cancel()
+            elif asked.if_idle is not None:
+                self._stop_if_idle(state, asked.if_idle, run)
+        if asked.paused == self._paused:
+            return
+        self._paused = asked.paused
+        self._pause_changed.set()
+        if not asked.paused:
+            logger.info("Resumed: connecting again")
+            state.set(CONNECTING)
+            self._resumed.set()
+            return
+        logger.info("Paused: no connection is kept until it is resumed")
+        self._resumed.clear()
+        state.set(PAUSED)
+        # At once, with nothing waited for: what the machine's connection
+        # and the chats are doing is cancelled the moment the pause is on,
+        # as it is when a session is revoked. A command that went on
+        # running while the connections closed, for seconds, ran on a
+        # computer whose state said paused.
+        # The machine's own requests are only cancelled here. The session
+        # that is closing waits for them and clears its own counts as it
+        # ends (_run_session): done from the pause's task, later, that would
+        # clear the counts of a session a resume had started meanwhile.
+        self._cancel_dispatch_requests()
+        chats = self._cancel_children()
+        # The chats are the pause's from here on, to close and to wait for,
+        # and no longer among the machine's: a connection that a resume
+        # makes before they have ended must not find one that only looks as
+        # if it ran, and answer for it that the chat is active.
+        for session_id, active, _ in chats:
+            if self._child_sessions.get(session_id) is active:
+                del self._child_sessions[session_id]
+        # In tasks of their own: closing the connections and waiting for the
+        # cancelled chats to end takes seconds, and the state's heartbeat is
+        # this task's.
+        ending = asyncio.ensure_future(self._close_paused_chats(chats, self._paused_chats_ending))
+        ending.add_done_callback(_retrieve_outcome)
+        self._paused_chats_ending = ending
+        self._pausing = asyncio.ensure_future(self._close_for_a_pause(ending))
+        self._pausing.add_done_callback(_retrieve_outcome)
+
+    def _stop_if_idle(self, state: DaemonState, ask: IdleStop, run: asyncio.Task[Any]) -> None:
+        """Stop as for a stop if nothing is using this computer, and say no
+        if something is.
+
+        The daemon's own to decide, here on its loop: what it says of
+        itself in its file is written a moment after the fact, and a
+        program that read "idle" there and then stopped the daemon cut off
+        a request that had begun in between. With nothing awaited between
+        the look at what is under way and the refusal of whatever comes
+        next: a request that arrives from here on is refused unserved
+        (_on_frame), and not started only for the stop to cut it off. A
+        refresh of the sign-in likewise: one that had not begun when the
+        look was taken sends nothing from here on (_refresh_access_token).
+
+        Either answer names the ask: a no at once (DaemonState.decline),
+        and a yes in the daemon's last word, when it has stopped
+        (DaemonState.accept)."""
+        if not state.stands(ask):
+            # Its asker waits no longer, and would take a stop for none of
+            # its asking.
+            logger.info("A stop asked for if nothing is using this computer came too late")
+            return
+        if not self._quiet_for(ask.quiet):
+            logger.info(
+                "Not stopping, as was asked if nothing is using this computer: it is in use"
+            )
+            state.decline(ask)
+            return
+        logger.info("Stopping, as was asked if nothing is using this computer")
+        self._stopping_idle = True
+        self._end_from_here()
+        # Its yes, which its last word gives once it has stopped: the asker
+        # takes no other end of this daemon for one.
+        state.accept(ask)
+        run.cancel()
+
+    def _quiet_for(self, seconds: float) -> bool:
+        """Whether nothing is using this computer: no request is under
+        way, the machine's own or a chat's, none ended within `seconds`,
+        no chat that a pause cancelled is still ending, and no refresh of
+        the sign-in is under way or waits to be stored.
+
+        A request counts until it has ended, and not only until its
+        session let go of it: one held up in a thread for longer than a
+        closing session waits (a file on a folder of the network that has
+        stopped answering) is still changing this computer.
+
+        A refresh of the sign-in counts from its first step to its last.
+        While one is under way (the refresh lock, which the chats'
+        sessions share), the platform may have replaced the refresh token
+        already, and only the answer on its way holds the new pair: the
+        task that waits for it ends with the process. And a pair that
+        came and could not be stored is in this process alone
+        (_holding_unsaved_tokens). Stopped at either, the next start would
+        find a refresh token the platform has used up.
+
+        One that has been asked for and has not taken the lock yet (its
+        task has not run) does not count, and needn't: it sends nothing
+        once the stop is decided (_refresh_access_token)."""
+        if self._requests_not_ended:
+            return False
+        if self._token_refresh_lock.locked() or self._holding_unsaved_tokens():
+            return False
+        if self._has_work() or any(
+            not active.task.done() and active.daemon._has_work()
+            for active in self._child_sessions.values()
+        ):
+            return False
+        ending = self._paused_chats_ending
+        if ending is not None and not ending.done():
+            return False
+        ended = self._last_request_ended
+        return ended is None or time.monotonic() - ended >= seconds
+
+    def _has_work(self) -> bool:
+        """Whether a request of this session is queued or running, or it
+        is recording."""
+        return (
+            self._pending_requests > 0
+            or bool(self._dispatch_tasks)
+            or self._recording_handler._active_recording_id is not None
+        )
+
+    async def _close_paused_chats(
+        self,
+        chats: tuple[tuple[str, _ActiveChild, Any], ...],
+        earlier: asyncio.Future[None] | None,
+    ) -> None:
+        """Close the chats a pause cancelled and wait for them to end, and
+        for those of a pause before it that still are: paused, resumed and
+        paused again within the time a chat takes to end, the first pause's
+        chats would otherwise be waited for by nothing."""
+        if earlier is None or earlier.done():
+            await self._close_and_drain_children(chats)
+        else:
+            await asyncio.gather(self._close_and_drain_children(chats), asyncio.wait({earlier}))
+
+    async def _close_for_a_pause(self, chats_ending: asyncio.Future[None]) -> None:
+        """Close the machine's connection, and wait for the chats, whose
+        work the pause has cancelled already, to be closed and to end. The
+        chats closed are the ones there were when the pause came: none
+        starts while it is on (_start_child_session), and one that starts
+        after a resume, on the new connection, is not among them."""
+        await asyncio.gather(_close_quietly(self._ws), chats_ending)
+
+    async def _wait_to_reconnect(self, delay: float) -> bool:
+        """Wait `delay` before the next connect. A pause or a resume ends
+        the wait, and is said by the answer: a computer that was resumed
+        connects now, not when a delay from before the pause runs out. One
+        that came while the session before this wait was still closing
+        counts as well: it is forgotten when the next session starts
+        (_run), not here."""
+        if self._local_state is None:
+            await asyncio.sleep(delay)
+            return False
+        try:
+            async with asyncio.timeout(delay):
+                await self._pause_changed.wait()
+        except TimeoutError:
+            return False
+        return True
+
+    def _report(self, phase: str | None = None, **said: Any) -> None:
+        """Tell this computer's other programs where the machine's
+        connection stands. Not while paused: what a connection does as it
+        closes isn't the state then."""
+        if self._local_state is not None and not (self._paused and phase is not None):
+            self._local_state.set(phase, **said)
+
+    def _report_the_session_over(self) -> None:
+        """Say that the connection is no longer there as soon as it isn't,
+        and not once what it was doing has been waited for: with requests
+        under way that takes seconds, and the state went on saying
+        `connected` to `status` and to the tray meanwhile. Where it ended
+        for good, the reason is the state at once. A pause's state is its
+        own (_report), and a daemon that is stopping says so when it has."""
+        if self._disable_reconnect:
+            if self.ended_why is not None:
+                self._report(STOPPED, why=self.ended_why)
+        elif self._running:
+            self._report(CONNECTING)
+
+    async def _run(self) -> None:
         try:
             # Fail closed on incomplete preview capabilities and missing OS
             # permissions before opening the WebSocket.
@@ -739,13 +1258,27 @@ class ShimDaemon:
         except BaseException:
             # On macOS the preflight starts cua-driver to check its grants,
             # and the finally below, which stops it, isn't reached from here.
+            self._end_the_grants_check()
             await self._computer_handler.close()
             raise
         self._running = True
         attempt = 0
+        self._report(CONNECTING)
         try:
             while self._running:
                 self._session_up_at = None
+                if self._paused:
+                    # Until the pause is taken away, or the daemon is told
+                    # to stop, which wakes this as well: whichever it was,
+                    # the loop is not gone round again without a wait.
+                    await self._resumed.wait()
+                    attempt = 0
+                    if self._stop_asked:
+                        break
+                    continue
+                # From here on a pause or a resume is news for the wait
+                # that follows this session (_wait_to_reconnect).
+                self._pause_changed.clear()
                 try:
                     await self._session()
                 except asyncio.CancelledError:
@@ -774,6 +1307,7 @@ class ShimDaemon:
                         exc.hint,
                     )
                     self._disable_reconnect = True
+                    self.ended_why = "outdated"
                     break
                 except Exception as exc:
                     if self._disable_reconnect:
@@ -784,10 +1318,18 @@ class ShimDaemon:
                         break
                     if not self._running:
                         break
+                    if self._paused:
+                        # Closed to pause, which is no failed connect.
+                        continue
                     if self._session_was_stable():
                         # The drop ended a working session, not a run of failed
                         # connects, so reconnect promptly.
                         attempt = 0
+                    if not self._pause_changed.is_set():
+                        # Not after a resume that came while this session was
+                        # closing: the next connect is made at once, and "can't
+                        # reach AutoGPT" is not what is happening.
+                        self._report(CONNECTING, why="retrying")
                     delay = self._backoff_delay(attempt)
                     logger.warning(
                         "Disconnected (%s). Reconnecting in %.1fs (attempt %d)",
@@ -795,33 +1337,45 @@ class ShimDaemon:
                         delay,
                         attempt + 1,
                     )
-                    await asyncio.sleep(delay)
-                    attempt += 1
+                    attempt = 0 if await self._wait_to_reconnect(delay) else attempt + 1
                 else:
                     if not self._running or self._disable_reconnect:
                         break
+                    if self._paused:
+                        continue
                     # A clean close (1000, 1001) counts as any other: one right
                     # after HELLO_ACK is a failed connect, and the delay grows.
                     if self._session_was_stable():
                         attempt = 0
+                    if not self._pause_changed.is_set():
+                        # Not after a resume that came while this session was
+                        # closing: the next connect is made at once, and "can't
+                        # reach AutoGPT" is not what is happening.
+                        self._report(CONNECTING, why="retrying")
                     delay = self._backoff_delay(attempt)
                     logger.warning(
                         "Connection closed cleanly. Reconnecting in %.1fs (attempt %d)",
                         delay,
                         attempt + 1,
                     )
-                    await asyncio.sleep(delay)
-                    attempt += 1
+                    attempt = 0 if await self._wait_to_reconnect(delay) else attempt + 1
         finally:
+            self._end_from_here()
             if self._control_mode:
                 await self._shutdown_children()
             await self._command_handler.close()
+            self._end_the_grants_check()
             await self._computer_handler.close()
             if self._manage_audit_lifecycle:
                 await self._audit_shim_stop("graceful")
 
     async def stop(self) -> None:
         self._running = False
+        # A paused run waits for this, and then finds that it is to stop:
+        # also one told so before it had begun to wait, which makes itself
+        # running again as it starts.
+        self._stop_asked = True
+        self._resumed.set()
         if self._control_mode:
             await self._shutdown_children()
         if self._ws is not None:
@@ -882,12 +1436,17 @@ class ShimDaemon:
     async def _session(self) -> None:
         url = self._connect_url()
         token = await self._get_access_token(refresh_on_fail=False)
+        if self._paused:
+            # Paused while the sign-in was looked up, which can take a
+            # while (a keychain, a refresh): no connection is made for it.
+            return
         self._ensure_credential_scope()
         if not token:
-            raise DaemonAuthenticationError(
+            raise NoSignInError(
                 "No credentials for this deployment. Run `autogpt-shim auth` "
                 "with the same deployment configuration before starting."
             )
+        self._report(signed_in=True)
         headers = self._auth_headers(token)
         try:
             async with CredentialBoundConnect(
@@ -911,11 +1470,17 @@ class ShimDaemon:
                 raise
             # A 401 may mean the access token expired. Refresh exactly once;
             # authorization denials (403) never rotate credentials.
+            if self._paused:
+                # Paused while the first attempt was refused: no refresh,
+                # and no second attempt, until the pause is taken away.
+                return
             logger.info("401 on WebSocket upgrade — refreshing token and retrying once")
             token = await self._get_access_token(
                 refresh_on_fail=True,
                 rejected_token=token,
             )
+            if self._paused:
+                return
             self._ensure_credential_scope()
             if not token:
                 raise DaemonAuthenticationError(
@@ -942,10 +1507,13 @@ class ShimDaemon:
                 raise
 
     async def _run_session(self, ws) -> None:
+        if self._paused:
+            # Paused while this connection was being made: it is closed unused.
+            return
         self._ws = ws
         self._session_started_at = now_ts()
         if self._control_mode and self._directory_browser is not None:
-            await self._shutdown_children()
+            await self._stop_the_last_connections_chats()
             self._directory_browser.reset()
             self._connection_id = None
         # Closed to say HELLO again, the last connection refused requests from
@@ -969,20 +1537,23 @@ class ShimDaemon:
                 disconnect_reason = f"handshake_failed: {exc.__class__.__name__}"
                 raise
             self._session_up_at = asyncio.get_running_loop().time()
+            self._report(CONNECTED)
             # Start the periodic STATUS ticker AFTER handshake — we want
             # max_concurrent from HELLO_ACK before announcing capacity.
             self._status_task = asyncio.create_task(self._status_ticker(ws))
             if self._control_mode:
                 self._child_reaper_task = asyncio.create_task(self._child_reaper(ws))
-            if self._hello_waits_for_display:
-                self._display_watch_task = asyncio.create_task(
-                    self._hello_again_once_a_display_is_up(ws)
+            left_out = self._hello_left_out
+            if left_out is not None and left_out.until is not None:
+                self._hello_again_task = asyncio.create_task(
+                    self._hello_again_once_computer_use_can_be_offered(ws, left_out)
                 )
             try:
                 async for raw in ws:
                     await self._on_frame(ws, raw)
                     if self._disable_reconnect:
                         break
+                self._report_the_session_over()
             except websockets.exceptions.ConnectionClosed as exc:
                 # Translate fatal application close codes into the
                 # _disable_reconnect flag so run() doesn't loop on us.
@@ -996,11 +1567,13 @@ class ShimDaemon:
                         label,
                     )
                     self._disable_reconnect = True
+                    self.ended_why = self.ended_why or _ENDED_WHY.get(code or -1)
                     # As for a SESSION_REVOKED frame: the session's requests
                     # and the machine's chats stop now, not once the record
                     # below is written.
                     cancelled = self._cancel_dispatch_requests()
                     chats = self._stop_chats_at_once()
+                    self._report_the_session_over()
                     await self._audit_session_revoked(
                         reason=label.lower(),
                         source="ws_close_code",
@@ -1008,45 +1581,49 @@ class ShimDaemon:
                     )
                     await chats
                     await self._drain_dispatch_tasks(cancelled)
+                else:
+                    self._report_the_session_over()
                 raise
             except Exception as exc:
                 disconnect_reason = f"loop_error: {exc.__class__.__name__}"
                 raise
         finally:
-            await self._cancel_dispatch_tasks()
-            # Cancel the periodic STATUS ticker first so it doesn't fight
-            # us for the dying WS.
-            await self._stop_status_ticker()
-            if self._child_reaper_task is not None:
-                self._child_reaper_task.cancel()
-                try:
-                    await self._child_reaper_task
-                except (asyncio.CancelledError, Exception):
-                    pass
-                self._child_reaper_task = None
-            if self._display_watch_task is not None:
-                self._display_watch_task.cancel()
-                try:
-                    await self._display_watch_task
-                except (asyncio.CancelledError, Exception):
-                    pass
-                self._display_watch_task = None
-            self._ws = None
-            self._session_started_at = None
-            if self.audit is not None:
-                try:
-                    await self.audit.ws_disconnected(disconnect_reason)
-                except Exception:
-                    logger.debug("WS_DISCONNECTED audit emit failed", exc_info=True)
+            # The session's own tasks are told to stop at once, with nothing
+            # awaited: the STATUS ticker so that it doesn't fight us for the
+            # dying WS, and all of them so that a stop of the daemon that
+            # lands during the waits below leaves none of them running.
+            own = [
+                task
+                for task in (self._status_task, self._child_reaper_task, self._hello_again_task)
+                if task is not None
+            ]
+            self._status_task = self._child_reaper_task = self._hello_again_task = None
+            for task in own:
+                task.cancel()
+            try:
+                await self._cancel_dispatch_tasks()
+                # Each waited for through cancel_and_wait: a stop of the
+                # daemon that lands during the wait is the daemon's, not the
+                # task's.
+                for task in own:
+                    await cancel_and_wait(task)
+            finally:
+                # Whatever cut those waits short, the session is over, and
+                # its record says so: a stop that landed there used to be
+                # swallowed, and now that it is the daemon's it must not
+                # take the session's last record with it.
+                self._ws = None
+                self._session_started_at = None
+                if self.audit is not None:
+                    try:
+                        await self.audit.ws_disconnected(disconnect_reason)
+                    except Exception:
+                        logger.debug("WS_DISCONNECTED audit emit failed", exc_info=True)
 
     async def _stop_status_ticker(self) -> None:
         if self._status_task is not None:
-            self._status_task.cancel()
-            try:
-                await self._status_task
-            except (asyncio.CancelledError, Exception):
-                pass
-            self._status_task = None
+            ticker, self._status_task = self._status_task, None
+            await cancel_and_wait(ticker)
 
     async def _cancel_dispatch_tasks(self) -> None:
         await self._drain_dispatch_tasks(self._cancel_dispatch_requests())
@@ -1110,10 +1687,24 @@ class ShimDaemon:
         # ends, so no other session sends the used-up token meanwhile.
         refresh = asyncio.ensure_future(self._refresh_access_token(rejected_token))
         refresh.add_done_callback(_retrieve_outcome)
+        # Kept where the machine's daemon finds it at its end, which waits
+        # for the answer (_let_refreshes_end): nothing else outlives this
+        # session and knows of the task.
+        under_way = (self._machine_daemon or self)._refreshes
+        under_way.add(refresh)
+        refresh.add_done_callback(under_way.discard)
         return await asyncio.shield(refresh)
 
     async def _refresh_access_token(self, rejected_token: str | None) -> str | None:
         async with self._token_refresh_lock:
+            if not self._may_send_a_refresh() and not self._holding_unsaved_tokens():
+                # Before the waits below, so that a refresh under a daemon
+                # that is ending takes no turn it has no use for. The look
+                # that counts is the one made once those waits are over
+                # (OAuthFlow.refresh_token's `may_send`). Not where a pair
+                # waits to be stored: storing it sends nothing, and a
+                # daemon that is ending is its last chance to be kept.
+                raise TokenRefreshUnavailableError(_STOPPING_NOT_REFRESHED)
             try:
                 # The lock above is this process's. The stored sign-in's turn
                 # is every process's for the record, so the look below and
@@ -1125,14 +1716,20 @@ class ShimDaemon:
                     # no exchange is sent.
                     current_token = await self._read_access_token()
                     if (
-                        rejected_token is not None
+                        # Not where a pair waits to be stored: the way out
+                        # below would leave it waiting, and a daemon that
+                        # is ending has no later refresh to store it in.
+                        not self._holding_unsaved_tokens()
+                        and rejected_token is not None
                         and current_token is not None
                         and current_token != rejected_token
                     ):
                         return current_token
                     from .auth import OAuthFlow
 
-                    flow = OAuthFlow(self.config, self.token_store)
+                    flow = OAuthFlow(
+                        self.config, self.token_store, may_send=self._may_send_a_refresh
+                    )
                     await flow.refresh_token()
                 if self.audit is not None:
                     try:
@@ -1146,6 +1743,8 @@ class ShimDaemon:
                 raise
             except CredentialScopeError as exc:
                 raise DaemonAuthenticationError(str(exc)) from None
+            except RefreshNotSentError:
+                raise TokenRefreshUnavailableError(_STOPPING_NOT_REFRESHED) from None
             except SignInBusyError as exc:
                 # Another process kept the stored sign-in's turn past this
                 # one's wait. Nothing was exchanged: it can clear on its own.
@@ -1200,6 +1799,32 @@ class ShimDaemon:
                     "then run `autogpt-shim auth` again."
                 )
                 return None
+
+    def _may_send_a_refresh(self) -> bool:
+        """Whether a refresh of the sign-in may send its request: not once
+        the machine's daemon is ending.
+
+        An answer that came once the process had gone would leave the
+        keychain a refresh token the platform has used up. A stop asked for
+        if nothing is using this computer got its yes because no refresh
+        held the lock (_quiet_for), so one that takes it afterwards (asked
+        for in that same step, or by a chat's connection before the stop
+        reached it) must send nothing. Any other stop waits for an answer
+        only as long as it can (_let_refreshes_end), so nothing is sent for
+        it either.
+
+        Asked twice: on taking the lock, and again at the last step before
+        the request (OAuthFlow.refresh_token). Between the two a refresh
+        waits for the stored sign-in's turn, which another process may
+        hold, and for the keychain to be read, and a stop that is decided
+        meanwhile must find the request unsent. One sent late in a stop
+        would have only what is left of the stop's wait to be answered in.
+
+        A refusal is said as an endpoint that couldn't be reached is
+        (TokenRefreshUnavailableError), and not as a sign-in the platform
+        refused, which signs this computer out: the stored sign-in is as
+        good as it was."""
+        return not (self._machine_daemon or self)._ending
 
     def _stored_sign_in_turn(self) -> contextlib.AbstractAsyncContextManager[None]:
         """The stored sign-in's turn across processes
@@ -1284,6 +1909,9 @@ class ShimDaemon:
             code = getattr(received, "code", None) or getattr(exc, "code", None)
             if code in _FATAL_CLOSE_CODES:
                 self._disable_reconnect = True
+                # The reason, as for one that comes once the connection is
+                # up: without it `start` ended with no more than "ended".
+                self.ended_why = self.ended_why or _ENDED_WHY.get(code or -1)
             raise
         try:
             ack = parse_message(raw_ack)
@@ -1407,59 +2035,76 @@ class ShimDaemon:
 
     async def _build_hello(self) -> HelloMessage:
         cfg = self.config
-        # The driver is looked for first, through the bridge's one look at a
-        # time and within HELLO's wait (driver_found_for_hello): one looked
-        # for in a thread of HELLO's own, waited for to the end, kept a
-        # stalled mount on PATH from letting HELLO out at all.
-        driver_found = None
-        if cfg.enable_computer_use:
-            driver_found = await self._computer_handler.driver_found_for_hello()
-            # On macOS, not before a session's check of the grants computer
-            # use needs has passed: a start that went on while its look for
-            # the driver stalled checked none (_preflight_computer_use).
-            if (
-                driver_found
-                and platform_info.detect_platform() == "darwin"
-                and not self._computer_handler.driver.permissions_granted
-            ):
-                driver_found = False
-        # Off the event loop, which carries every other session: the X
-        # display probe behind both can take seconds.
-        caps = await asyncio.to_thread(
-            platform_info.detect_capabilities,
+        handler = self._computer_handler
+        # Everything HELLO waits for is inside one deadline, taken here,
+        # once, as a time on the loop's clock, and handed down as it is:
+        # the platform closes a connection whose HELLO hasn't come in ten
+        # seconds, and with it the computer's files and commands. The look
+        # for the driver, the read of the desktop's display and the
+        # driver's start end by `hello_by` (handlers.HELLO_DRIVER_SECONDS),
+        # and the screen's size by `hello_ends`
+        # (handlers.HELLO_SCREEN_SECONDS after it).
+        #
+        # Nothing on the way is handed to a worker thread. What HELLO asked
+        # of the desktop's display went to one of the threads every
+        # session's file and audit work shares, with the time it had left
+        # counted from when the thread took it up: behind a queue of reads
+        # held by a mount that isn't answering, the wait began late, and
+        # nothing bounded the wait for the thread itself. The read of the
+        # display has a thread of its own (SessionDisplay.refresh), and
+        # HELLO waits for it here, on the loop, to the deadline.
+        hello_by = handler.hello_deadline()
+        hello_ends = hello_by + handlers.HELLO_SCREEN_SECONDS
+        # What the settings turn on, apart from computer use: this looks at
+        # nothing and waits for nothing.
+        caps = platform_info.detect_capabilities(
             enable_shell=cfg.enable_shell,
-            enable_computer_use=cfg.enable_computer_use,
             enable_local_llm=cfg.enable_local_llm,
             enable_hardware=cfg.enable_hardware,
             enable_recording=cfg.enable_recording,
-            cua_driver_path=cfg.cua_driver_path,
-            driver_found=driver_found,
         )
-        # HELLO is the only place computer use is offered, so a session that
-        # left it out for want of the desktop's display (the systemd service
-        # starts at login, before the desktop exports it) says HELLO again
-        # once it's up (_hello_again_once_a_display_is_up).
-        self._hello_waits_for_display = bool(
-            cfg.enable_computer_use
-            and "computer_use" not in caps
-            and await asyncio.to_thread(platform_info.computer_use_waits_for_a_display)
-        )
-        if self._control_mode:
-            caps.append("directory_browse")
         computer_use_driver = None
         computer_use_tools: list[str] = []
         screen = None
-        if "computer_use" in caps:
-            # Advertised only once cua-driver has started and listed its tools.
+        # Why this HELLO leaves computer use out, where it is turned on and
+        # it does: the one thing the session's watch goes by (_run_session).
+        left_out: _LeftOut | None = None
+        if cfg.enable_computer_use:
             try:
-                snapshot = await self._computer_handler.hello_snapshot()
-                computer_use_driver = snapshot.info
-                computer_use_tools = sorted(tool["name"] for tool in snapshot.tools)
-            except DriverUnavailable as exc:
-                logger.warning("Not advertising computer_use: %s", exc.message)
-                caps = [cap for cap in caps if cap != "computer_use"]
+                found = await self._computer_use_for_hello(hello_by)
+            except Exception as exc:
+                # Whatever asking about computer use raises is computer use
+                # that is not working, and nothing more: an error here
+                # failed the handshake, at every connection, and the
+                # computer's files and commands with it.
+                logger.warning("Asking whether computer use can be offered failed", exc_info=True)
+                found = _LeftOut("not_starting", f"asking whether it can be offered failed: {exc}")
+            if isinstance(found, _LeftOut):
+                left_out = found
             else:
-                screen = await self._computer_handler.screen_size()
+                screen = await handler.screen_size(by=hello_ends)
+                # The grants were there when the driver was asked for, and a
+                # check that came in while HELLO waited for it (a chat's
+                # session, starting) may have found one gone: looked at once,
+                # before the waits, HELLO offered computer use all the same
+                # and said that it works.
+                left_out = self._left_out_for_the_grants()
+                if left_out is None:
+                    caps.append("computer_use")
+                    computer_use_driver = found.info
+                    computer_use_tools = sorted(tool["name"] for tool in found.tools)
+                else:
+                    screen = None
+            # Said with nothing waited for since the reason was read, so it
+            # is the newest: a reason taken before a wait and written after
+            # it went over what a check had said in between.
+            if left_out is None:
+                self._computer_use_works()
+            else:
+                self._computer_use_works(left_out.problem, left_out.detail)
+        self._hello_left_out = left_out
+        if self._control_mode:
+            caps.append("directory_browse")
         # Local-model routing is not wired into the platform service yet.
         local_llm_models: list[str] = []
         caps = [cap for cap in caps if cap != "local_llm"]
@@ -1573,6 +2218,50 @@ class ShimDaemon:
             # We somehow got a request before HELLO_ACK; be defensive.
             self._semaphore = asyncio.Semaphore(self.config.max_concurrent)
 
+        if self._paused or (self._machine_daemon is not None and self._machine_daemon._paused):
+            # Paused, and this connection not closed yet (_close_for_a_pause
+            # is closing the machine's, and stops the chats after it): this
+            # computer's own state already says paused, and a request served
+            # now, a folder listing for the folder chooser or a chat's write
+            # to a file, would be work done by a computer that says it does
+            # none. Nothing ran, and the answer says so, as for a request
+            # that meets a reconnect. A chat's session has no pause of its
+            # own and goes by the machine's.
+            logger.info("Refused %s: this computer is paused", type(msg).__name__)
+            response = make_error(
+                msg.id,
+                ErrorCode.SHIM_OVERLOADED,
+                "This computer is paused; nothing runs on it until it is resumed.",
+                details={"reason": "paused"},
+            )
+            response.pending_capacity = 0
+            try:
+                await self._send_frame(ws, response)
+            except Exception:
+                # The connection is on its way out, which is the answer too.
+                logger.debug("The refusal of a paused computer was not sent", exc_info=True)
+            return
+
+        if (self._machine_daemon or self)._stopping_idle:
+            # The machine's daemon has decided to stop because nothing was
+            # using this computer (_stop_if_idle), and its connections are
+            # on their way out: a request started now would be cut off by
+            # the stop a moment later. Nothing ran, and the answer says so.
+            logger.info("Refused %s: this computer's connection is stopping", type(msg).__name__)
+            response = make_error(
+                msg.id,
+                ErrorCode.SHIM_OVERLOADED,
+                "This computer's connection is restarting; retry in a moment.",
+                details={"reason": "stopping"},
+            )
+            response.pending_capacity = 0
+            try:
+                await self._send_frame(ws, response)
+            except Exception:
+                # The connection is on its way out, which is the answer too.
+                logger.debug("The refusal of a stopping computer was not sent", exc_info=True)
+            return
+
         if self._detaching or self._reconnecting or self._machine_reconnecting:
             # Being detached for idleness, or reconnecting to say HELLO again:
             # a request started now would be cut off by the stop. Nothing ran,
@@ -1613,6 +2302,9 @@ class ShimDaemon:
         self._work_refused[task] = refused
         task.add_done_callback(self._dispatch_tasks.discard)
         task.add_done_callback(self._forget_work_refused)
+        not_ended = (self._machine_daemon or self)._requests_not_ended
+        not_ended.add(task)
+        task.add_done_callback(not_ended.discard)
 
     async def _handle_session_revoked(self, ws, msg: SessionRevokedMessage) -> None:
         """Per PROTOCOL.md → Session ownership: log, stop sending, close,
@@ -1622,12 +2314,17 @@ class ShimDaemon:
         # must not go out.
         self._revoked_ws = ws
         self._disable_reconnect = True
+        taken_over = msg.payload.reason == "another_shim_connected"
+        self.ended_why = "replaced" if taken_over else "revoked"
         # Nor may the revoked session's work go on: stop what is running and
         # what is queued behind it, and the machine's chats with it. A side
         # effect already running in a thread can't be stopped and may never
         # finish, so the record and the close come before any wait for it.
         cancelled = self._cancel_dispatch_requests()
         chats = self._stop_chats_at_once()
+        # Said now, as for a close code that ends the connection for good,
+        # and not once the record is written and the work has ended.
+        self._report_the_session_over()
         reason = msg.payload.reason
         new_machine = msg.payload.new_shim_machine_id
         logger.warning(
@@ -1758,44 +2455,204 @@ class ShimDaemon:
         except asyncio.CancelledError:
             raise
 
-    async def _hello_again_once_a_display_is_up(self, ws: Any) -> None:
-        """Close this connection, to say HELLO again, once the desktop has
-        exported the display its HELLO went without and nothing is under
-        way: the reconnect's HELLO offers computer use (PROTOCOL.md,
-        Reconnection). Work in progress is waited for: a request or a
-        recording, and for the machine's connection, whose next session
-        stops every chat's, a chat's too. Once it is decided, no new work
-        starts: the close and the reconnect's backoff take seconds."""
-        while self._running and self._ws is ws:
+    async def _computer_use_for_hello(self, by: float) -> DriverSnapshot | _LeftOut:
+        """What the driver offers, for a HELLO that offers computer use, or
+        what leaves it out of this one and what that waits for (_LeftOut).
+
+        What computer use needs is asked for in the order it is needed, and
+        the first thing that isn't there is the answer: the driver (the
+        bridge's one look), a desktop to drive (on Linux, after the read of
+        the user manager's display), on macOS the grants, and the driver's
+        start. Each is waited for to `by`, a time on the loop's clock, and
+        no longer: HELLO's own deadline, or the watch's when it asks again.
+        What isn't in by then goes on by itself.
+
+        One answer: whether it is offered, why not, and whether the reason
+        can change come from the same look at each thing. So whatever
+        leaves it out for a reason that can change says what to wait for,
+        with nothing in between that could decide otherwise."""
+        handler = self._computer_handler
+        plat = platform_info.detect_platform()
+        if plat == "wsl2":
+            # Never, with a driver or without: it has no desktop for
+            # Windows' apps, and there is nothing to look for.
+            return _LeftOut("no_desktop", _NO_DISPLAY)
+        if not await handler.driver_found_for_hello(by=by):
+            if handler.driver_look_stalled:
+                return _LeftOut("not_starting", _LOOK_TOOK_TOO_LONG, _Until.THE_LOOK)
+            return _LeftOut("missing", self._why_no_driver())
+        if plat == "linux":
+            # The newest the user manager has, where this process follows
+            # it, for as long as HELLO has. A read that isn't in by then
+            # goes on in its own thread, and the display is as it is.
+            with contextlib.suppress(TimeoutError):
+                await display_followed(by)
+            desktop = platform_info.desktop_for_computer_use()
+            if desktop is not platform_info.Desktop.THERE:
+                may_come = desktop is platform_info.Desktop.NOT_YET
+                return _LeftOut("no_desktop", _NO_DISPLAY, _Until.A_DISPLAY if may_come else None)
+        for_the_grants = self._left_out_for_the_grants()
+        if for_the_grants is not None:
+            return for_the_grants
+        try:
+            # Advertised only once cua-driver has started and listed its
+            # tools. A start is under way from here on, also where the time
+            # was used up before this: hello_snapshot begins one then.
+            return await handler.hello_snapshot(by=by)
+        except DriverUnavailable as exc:
+            # Still starting when the time was up: the start goes on. One
+            # that failed has nothing more to come.
+            still = handler.driver.starting
+            return _LeftOut("not_starting", exc.message, _Until.THE_START if still else None)
+
+    def _left_out_for_the_grants(self) -> _LeftOut | None:
+        """What a Mac's grants leave computer use out for, as things are
+        when this is called, or None where a check has passed (and off
+        macOS). Not before a session's check has passed: a start that went
+        on while its look for the driver stalled checked none, and one
+        that found a grant missing went on without it
+        (_preflight_computer_use).
+
+        What the last check found, where it said (a grant by name): as the
+        machine's state has it, which every session's check tells, and so
+        the newest. This session's own word is from its own check, at its
+        start, and may be of a grant that has been given since while
+        another was taken away. Its own where there is no such state.
+
+        Always something to wait for: a check that is under way, one the
+        machine's start never made, or the next that passes, since a
+        person can give a permission at any time and every chat's session
+        checks as it starts."""
+        handler = self._computer_handler
+        if platform_info.detect_platform() != "darwin" or handler.driver.permissions_granted:
+            return None
+        told = self._told_of_computer_use
+        said = (told.computer_use_problem if told is not None else None) or (
+            self._computer_use_problem
+        )
+        missing = _GRANTS.get(said or "")
+        if missing is None or said is None:
+            return _LeftOut(
+                "not_starting",
+                "no check of the macOS permissions has passed. Run `autogpt-shim doctor`.",
+                _Until.THE_GRANTS,
+            )
+        return _LeftOut(
+            said, f"macOS has not granted {missing}. Run `autogpt-shim doctor`.", _Until.THE_GRANTS
+        )
+
+    def _why_no_driver(self) -> str:
+        """What the log says where the look found no driver: what kept a
+        configured one from being found, where the look could say
+        (CuaDriverBridge.why_not_found), and otherwise how to add one."""
+        why = self._computer_handler.driver.why_not_found
+        if why is None:
+            return _no_driver()
+        return f"cua-driver was not found: {why}. Run `autogpt-shim doctor`."
+
+    async def _hello_again_once_computer_use_can_be_offered(
+        self, ws: Any, left_out: _LeftOut
+    ) -> None:
+        """Close this connection, to say HELLO again, once what its HELLO
+        left computer use out for has come and nothing is under way: the
+        reconnect's HELLO offers computer use (PROTOCOL.md, Reconnection).
+
+        HELLO is the only place computer use is offered, and it has only
+        so long (the platform closes a connection whose HELLO takes ten
+        seconds), so a HELLO goes without what isn't ready: a look for the
+        driver that is still under way, a desktop that hasn't exported its
+        display yet (the systemd service starts at login, before it), a
+        macOS grant no check has found yet, a driver that is still
+        starting. Each goes on by itself. Without this, the connection,
+        which can last for days, went without computer use for all of it.
+
+        One rule, from `left_out` alone: while computer use is left out
+        for a reason that can change, this waits for it (_wait_until),
+        then asks again what is in the way (_computer_use_for_hello, as
+        HELLO does), and says the newest reason. It ends only when nothing
+        is in the way, and HELLO is said again, or when the reason is one
+        that cannot change: no driver, no desktop for this process, a
+        driver that did not start. Those were said by whoever found them,
+        and the next connection's HELLO looks again.
+
+        Work in progress is waited for before the connection is closed: a
+        request or a recording, and for the machine's connection, whose
+        next session stops every chat's, a chat's too. Once it is decided,
+        no new work starts: the close and the reconnect's backoff take
+        seconds."""
+        waits: _LeftOut | None = left_out
+        try:
+            while waits is not None:
+                if waits.until is None or not await self._wait_until(waits.until):
+                    return
+                if not self._running or self._ws is not ws:
+                    return
+                found = await self._computer_use_for_hello(self._computer_handler.hello_deadline())
+                waits = found if isinstance(found, _LeftOut) else None
+                if waits is not None:
+                    self._computer_use_works(waits.problem, waits.detail)
+            while self._running and self._ws is ws:
+                if self._quiet_enough_for_a_new_hello():
+                    await self._say_hello_again(ws, "Computer use can be offered now")
+                    return
+                await asyncio.sleep(HELLO_AGAIN_SECONDS)
+        except Exception:
+            # Nothing here may take the connection down with it: files and
+            # commands go on, and the next connection's HELLO looks again.
+            logger.warning(
+                "The watch for computer use ended early; it stays off until the next "
+                "connection looks again",
+                exc_info=True,
+            )
+
+    async def _wait_until(self, until: _Until) -> bool:
+        """Wait for what a HELLO left computer use out for, for as long as
+        it takes: the session's own time, not HELLO's. False where the wait
+        came to nothing more that could change, which is said here."""
+        handler = self._computer_handler
+        driver = handler.driver
+        if until is _Until.THE_LOOK:
+            # The look under way, or its answer if that has come since.
+            await driver.find_binary()
+        elif until is _Until.A_DISPLAY:
             await asyncio.sleep(DISPLAY_WATCH_SECONDS)
-            # The driver, through the bridge's look (find_binary, one at a
-            # time), within DRIVER_LOOKUP_SECONDS as HELLO's is, then the
-            # display, told what it found. A look of the watch's own, in a
-            # worker thread it waited for to the end, was held by a stalled
-            # mount on sys.path or PATH, and the reconnect that cancelled the
-            # watch left the thread held: one more for each connection.
-            try:
-                async with asyncio.timeout(handlers.DRIVER_LOOKUP_SECONDS):
-                    found = await self._computer_handler.driver.find_binary() is not None
-            except TimeoutError:
-                continue
-            if not found or not await asyncio.to_thread(
-                platform_info.can_do_computer_use,
-                self.config.cua_driver_path,
-                driver_found=True,
-            ):
-                continue
-            if self._ws is not ws or not self._quiet_enough_for_a_new_hello():
-                continue
-            # Decided, with nothing awaited since the check: this session and
-            # its chats' refuse requests from now on, so none starts only for
-            # the next connection to stop it with them.
-            self._reconnecting = True
-            for active in self._child_sessions.values():
-                active.daemon._machine_reconnecting = True
-            logger.info("The desktop's display is up; reconnecting so HELLO offers computer use")
-            await ws.close(code=1000, reason="Computer use is available now")
-            return
+        elif until is _Until.THE_GRANTS:
+            while not driver.permissions_granted:
+                check = self._grants_check
+                if check is None and not handler.shares_a_driver:
+                    # The machine's start made none: its own look for the
+                    # driver outlasted its wait.
+                    check = self._the_machines_grants_check()
+                if check is not None and not check.done():
+                    await asyncio.wait({check})
+                else:
+                    # A check found one missing. The next that passes (a
+                    # chat's session, as it starts) tells the driver.
+                    await asyncio.sleep(GRANTS_WATCH_SECONDS)
+        else:
+            # A start that failed is not tried again by a watch that only
+            # waited for it.
+            await driver.start_under_way()
+            if driver.last_snapshot is None:
+                logger.warning(
+                    "cua-driver did not start; computer use stays off until the next "
+                    "connection tries again: %s",
+                    driver.last_failure or "it gave no reason",
+                )
+                return False
+        return True
+
+    async def _say_hello_again(self, ws: Any, why: str) -> None:
+        """Close the connection so that the reconnect's HELLO offers
+        computer use. Called with nothing awaited since the caller found
+        the session quiet: this session and its chats' refuse requests from
+        here on, so none starts only for the next connection to stop it
+        with them."""
+        self._reconnecting = True
+        for active in self._child_sessions.values():
+            active.daemon._machine_reconnecting = True
+        logger.info("%s; reconnecting so HELLO offers computer use", why)
+        await ws.close(code=1000, reason="Computer use is available now")
 
     def _quiet_enough_for_a_new_hello(self) -> bool:
         now = now_ts()
@@ -1873,6 +2730,10 @@ class ShimDaemon:
             asyncio.get_running_loop().time() if received_at is None else received_at
         )
         generation = self._dispatch_generation
+        # A chat's request, for this computer's own sign that one is using it.
+        chat_work = self._chat_work
+        if chat_work is not None:
+            chat_work.work_started()
 
         def counted() -> bool:
             """Whether this request still counts in the session's
@@ -1953,6 +2814,12 @@ class ShimDaemon:
                 if in_flight_owed:
                     self._in_flight -= 1
                 self._pending_requests = max(self._pending_requests - 1, 0)
+            if chat_work is not None:
+                chat_work.work_ended()
+            # For a stop that is asked for only once this computer has been
+            # left alone a while (_quiet_for): the machine's own requests
+            # count there as a chat's do.
+            (self._machine_daemon or self)._last_request_ended = time.monotonic()
 
         if response is None:
             return
@@ -2558,7 +3425,17 @@ class ShimDaemon:
                 raise RuntimeError("Local-executor session binding limit reached")
 
     async def _start_child_session(self, binding: RootBinding) -> None:
+        ending = self._paused_chats_ending
+        if ending is not None and not ending.done():
+            # Chats that a pause cancelled are still ending, perhaps the one
+            # for this very session: it has gone before another starts. (The
+            # lock below is theirs only once their connections are closed.)
+            await asyncio.wait({ending})
         async with self._children_lock:
+            if self._paused:
+                # An activation that was under way when the pause came: the
+                # chats were stopped, or are being, and this one would run on.
+                raise RuntimeError("This computer is paused; no chat is started on it")
             live_count = sum(not child.task.done() for child in self._child_sessions.values())
             if live_count >= MAX_ACTIVE_CHILD_SESSIONS:
                 raise RuntimeError("Active local-executor session limit reached")
@@ -2583,6 +3460,8 @@ class ShimDaemon:
             )
             self._command_handler.share_with(child._command_handler)
             self._computer_handler.share_with(child._computer_handler)
+            child._chat_work = self._local_state
+            child._machine_daemon = self
             child._local_llm_handler._inflight_lock = self._local_llm_handler._inflight_lock
             task = asyncio.create_task(child.run(), name=f"local-executor-{binding.session_id}")
             active = _ActiveChild(daemon=child, task=task)
@@ -2613,7 +3492,28 @@ class ShimDaemon:
             await asyncio.gather(active.task, return_exceptions=True)
 
     async def _shutdown_children(self) -> None:
+        """Stop every chat and wait until it has ended: the machine's, and
+        the ones a pause cancelled and is still closing, which are no longer
+        among the machine's (_do_as_asked). A stop that didn't wait for
+        those closed what the chats share, and wrote that the daemon had
+        stopped, while a chat's work could still be ending."""
         await self._close_and_drain_children(self._cancel_children())
+        ending = self._paused_chats_ending
+        if ending is not None and not ending.done():
+            await asyncio.wait({ending})
+
+    async def _stop_the_last_connections_chats(self) -> None:
+        """Before a new connection says HELLO: stop the chats the last one
+        had, and wait for them. Not while a pause is still closing chats.
+        Those are the pause's own (_do_as_asked), cancelled already and
+        waited for in its task, and a chat that is to start waits for them
+        there (_start_child_session). Waited for here as well, a computer
+        that was resumed said nothing to the platform until the last of
+        them had ended and written its records."""
+        ending = self._paused_chats_ending
+        if ending is not None and not ending.done():
+            return
+        await self._shutdown_children()
 
     def _cancel_children(self) -> tuple[tuple[str, _ActiveChild, Any], ...]:
         """Cancel every chat, with nothing awaited, for
@@ -2757,24 +3657,43 @@ class ShimDaemon:
             )
         if not self.config.enable_computer_use:
             return
-        await self._preflight_computer_use()
+        try:
+            await self._preflight_computer_use()
+        except Exception as exc:
+            # Nothing found of computer use keeps the computer from
+            # connecting, and nothing that goes wrong while looking does
+            # either: an error here ended the start before it connected.
+            logger.warning("The check of computer use at the start failed", exc_info=True)
+            self._computer_use_works("not_starting", f"its check at the start failed: {exc}")
 
     async def _preflight_computer_use(self) -> None:
         """Computer use needs cua-driver, and on macOS its Accessibility and
         Screen Recording grants: without Screen Recording a capture shows
-        only the wallpaper and menu bar."""
+        only the wallpaper and menu bar.
+
+        Nothing found here keeps the computer from connecting. Computer use
+        is on unless a person turned it off, so a computer where it can't
+        work (no driver, a driver that won't answer, a grant macOS has not
+        given) is an ordinary one: it connects for files and commands, and
+        says why computer use is not working (_computer_use_works). HELLO
+        leaves computer use out: it offers it only once it finds the
+        driver, and on macOS only once a session's check of the grants has
+        passed (permissions_granted)."""
         driver = self._computer_handler.driver
         child = self._computer_handler.shares_a_driver
-        on_macos = platform_info.detect_platform() == "darwin"
+        plat = platform_info.detect_platform()
+        if plat == "wsl2":
+            # Never offered there, with a driver or without: HELLO says so
+            # (_build_hello), and there is nothing to look for.
+            return
+        on_macos = plat == "darwin"
         # Looked for off the event loop, which the machine's other sessions
         # share, and once for all of them (CuaDriverBridge.find_binary). A
         # stalled mount on PATH or sys.path holds the look as long as it
         # stalls, and this comes before the session connects, its file and
         # shell work with it: past the wait (a chat's, or the machine's start)
         # the session goes on without the rest of this check. The look goes
-        # on, and HELLO, waiting for it within its own wait, offers computer
-        # use only once it finds the driver, and on macOS only once a
-        # session's check of the grants has passed (permissions_granted).
+        # on, and HELLO waits for it within its own wait.
         wait = handlers.CHILD_DRIVER_WAIT_SECONDS if child else DRIVER_PREFLIGHT_SECONDS
         try:
             async with asyncio.timeout(wait):
@@ -2789,18 +3708,56 @@ class ShimDaemon:
             )
             return
         if found is None:
-            await self._fail_preflight(
-                "Computer use is enabled but cua-driver is not installed. "
-                + without_the_driver(
-                    f"Add computer use's packages to this install with `{COMPUTER_USE_INSTALL}`"
-                )
-                + ", then run `autogpt-shim doctor`.",
-                missing_permissions=["cua_driver"],
-                error_code=ErrorCode.DEPENDENCY_MISSING,
-                permanent=True,
-            )
+            self._computer_use_works("missing", self._why_no_driver())
+            return
         if not on_macos:
             return
+        if child:
+            await self._check_the_macos_grants()
+            return
+        # The machine's own check is made in full, and waited for only so
+        # long here: this comes before the machine connects, and its files
+        # and commands with it. A driver that is slow to start, or to
+        # answer, held the start for as long as it took (a minute and a
+        # half, for one that hangs), on every Mac now that computer use is
+        # on unless turned off. Past the wait the machine connects without
+        # computer use; the check goes on, and HELLO is said again once it
+        # has passed (_hello_again_once_computer_use_can_be_offered).
+        check = self._the_machines_grants_check()
+        try:
+            await asyncio.wait({check}, timeout=DRIVER_PREFLIGHT_SECONDS)
+        except asyncio.CancelledError:
+            check.cancel()
+            raise
+        if not check.done():
+            self._computer_use_works(
+                "not_starting",
+                "cua-driver has not started, or has not answered for the macOS permissions, "
+                f"within {DRIVER_PREFLIGHT_SECONDS:g} s. It is still waited for, and HELLO "
+                "is said again once the check has passed.",
+            )
+        elif not check.cancelled():
+            # What the check raised, if it raised: as when it was awaited.
+            check.result()
+
+    def _the_machines_grants_check(self) -> asyncio.Future[None]:
+        """The machine's own check of the macOS grants: the one under way,
+        or a new one, which goes on whoever stops waiting for it (the
+        machine's start, past DRIVER_PREFLIGHT_SECONDS) until it is done or
+        the daemon ends (_end_the_grants_check)."""
+        check = self._grants_check
+        if check is None or check.done():
+            check = self._grants_check = asyncio.ensure_future(self._check_the_macos_grants())
+            check.add_done_callback(lambda done: done.cancelled() or done.exception())
+        return check
+
+    async def _check_the_macos_grants(self) -> None:
+        """Start the driver, if it isn't running, and ask it for the
+        Accessibility and Screen Recording grants (_preflight_computer_use).
+        What it finds is said (_computer_use_works) and kept on the driver
+        (permissions_granted), which HELLO goes by."""
+        driver = self._computer_handler.driver
+        child = self._computer_handler.shares_a_driver
         try:
             if child:
                 # Another chat's call can hold the shared driver far longer
@@ -2825,36 +3782,35 @@ class ShimDaemon:
             )
         except TimeoutError:  # CallNotStarted too
             if not child:
-                await self._fail_preflight(
+                self._computer_use_works(
+                    "not_starting",
                     "cua-driver did not report its permissions in time. Run `autogpt-shim doctor`.",
-                    missing_permissions=["accessibility_probe", "screen_recording_probe"],
-                    error_code=ErrorCode.PERMISSION_PENDING,
                 )
+                return
             # A child session's check waited behind another chat's call on the
             # shared driver, which is busy working, or the driver took it and
             # didn't answer in time: the grants are the app's, checked when the
-            # parent started, so the session goes ahead rather than end after
-            # activation reported it ready.
+            # parent started, so the session goes ahead with what that check
+            # came to rather than end after activation reported it ready.
             logger.info(
                 "Skipped the computer-use permission check: the shared driver didn't "
                 "answer it in time"
             )
             return
         except DriverUnavailable as exc:
-            await self._fail_preflight(
+            self._computer_use_works(
+                "missing" if exc.code == ErrorCode.DEPENDENCY_MISSING else "not_starting",
                 f"Could not check computer-use permissions: {exc.message} "
                 "Run `autogpt-shim doctor`.",
-                missing_permissions=["accessibility_probe", "screen_recording_probe"],
-                error_code=exc.code,
-                permanent=exc.code == ErrorCode.DEPENDENCY_MISSING,
             )
+            return
         except McpError as exc:
-            await self._fail_preflight(
+            self._computer_use_works(
+                "not_starting",
                 f"cua-driver could not check computer-use permissions: {exc.message}. "
                 "Run `autogpt-shim doctor`.",
-                missing_permissions=["accessibility_probe", "screen_recording_probe"],
-                error_code=ErrorCode.INTERNAL_ERROR,
             )
+            return
         structured = result.get("structuredContent")
         granted = {
             name: isinstance(structured, dict) and structured.get(name) is True
@@ -2863,15 +3819,78 @@ class ShimDaemon:
         missing = [name for name, ok in granted.items() if not ok]
         if not missing:
             driver.permissions_granted = True
+            if self._chat_work is not None:
+                # A chat's session found the grants that the machine's own
+                # start did not, and its HELLO offers computer use: what
+                # this computer's other programs were told then is no
+                # longer so. (The machine's own HELLO says it for itself.)
+                self._chat_work.computer_use_works()
             return
+        # HELLO goes by this, for every session that shares the driver. A
+        # grant that an earlier check found and this one doesn't (taken away
+        # in System Settings since) must not leave computer use offered: a
+        # check that found one missing used to end the session, and now
+        # goes on, so it takes the earlier yes back itself.
+        driver.permissions_granted = False
         labels = {"accessibility": "Accessibility", "screen_recording": "Screen Recording"}
-        await self._fail_preflight(
+        problem = "+".join(missing)
+        self._computer_use_works(
+            problem,
             f"{' and '.join(labels[name] for name in missing)} permission not granted to "
-            "the app that runs the local executor; computer use requires it. Run "
-            "`autogpt-shim doctor` to request it.",
-            missing_permissions=missing,
-            error_code=ErrorCode.PERMISSION_PENDING,
+            "the app that runs the local executor. Run `autogpt-shim doctor` to have macOS "
+            "ask for it, grant it in System Settings, under Privacy & Security, then start "
+            "the shim again.",
         )
+
+    def _end_the_grants_check(self) -> None:
+        """Cancel the machine's check of the macOS grants, if it is still
+        under way: the driver it asks is about to be stopped."""
+        check, self._grants_check = self._grants_check, None
+        if check is not None and not check.done():
+            check.cancel()
+
+    def _computer_use_works(self, problem: str | None = None, detail: str = "") -> None:
+        """Say whether computer use, which is turned on, works on this
+        computer: to its other programs (`autogpt-shim status`, the tray),
+        in a sentence a person reads (local_state.NO_COMPUTER_USE), and in
+        the log, with `detail`, which has what to do about it.
+
+        `problem` is why it doesn't. The session goes on either way: what
+        can't work is left out of HELLO, and files and commands are
+        untouched by it. Logged when it changes, and not at each HELLO of
+        a connection that comes and goes.
+
+        A chat's session tells the machine's state what it finds, as the
+        machine's own does (_told_of_computer_use): the driver, the
+        desktop and the grants are the computer's, not the chat's. A
+        driver that was removed since the machine started, or a grant
+        that was taken away, is found by the next chat's session and by
+        nothing else until the machine connects again."""
+        if problem != self._computer_use_problem:
+            was, self._computer_use_problem = self._computer_use_problem, problem
+            if problem is not None:
+                # A chat's session finds what the machine's own found, and
+                # said, when it started: not a warning for each chat.
+                again = self._computer_handler.shares_a_driver
+                logger.log(
+                    logging.INFO if again else logging.WARNING,
+                    "Going on without computer use, for files and commands: %s",
+                    detail,
+                )
+            elif was is not None:
+                logger.info("Computer use works on this computer now")
+        told = self._told_of_computer_use
+        if told is not None:
+            told.computer_use_works(problem)
+
+    @property
+    def _told_of_computer_use(self) -> DaemonState | None:
+        """The state this computer's other programs read, which is told
+        whether computer use works: the machine's own, and for a chat's
+        session the machine's that started it. None for a daemon that
+        keeps none (a connection for one chat alone, `--session-id`):
+        its log says it."""
+        return self._local_state if self._local_state is not None else self._chat_work
 
     async def _fail_preflight(
         self,

@@ -1,3 +1,10 @@
+---
+description: Post content to Bluesky through the Ayrshare social media management API.
+layout:
+  description:
+    visible: false
+---
+
 # Ayrshare Post To Bluesky
 <!-- MANUAL: file_description -->
 Blocks for posting content to Bluesky using the Ayrshare social media management API.
