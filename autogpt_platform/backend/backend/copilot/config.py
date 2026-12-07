@@ -495,7 +495,8 @@ class ChatConfig(BaseSettings):
     # Claude Agent SDK Configuration
     use_claude_agent_sdk: bool = Field(
         default=True,
-        description="Use Claude Agent SDK (True) or OpenAI-compatible LLM baseline (False)",
+        description="Use Claude Agent SDK (True) or OpenAI-compatible LLM baseline (False). "
+        "Where PostHog defines the copilot-sdk flag, the flag decides instead.",
     )
     claude_agent_model: str | None = Field(
         default=None,

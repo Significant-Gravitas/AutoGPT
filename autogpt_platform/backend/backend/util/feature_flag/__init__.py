@@ -40,7 +40,9 @@ class Flag(str, Enum):
     """
     Centralized enum for all feature flags.
 
-    Add new flags here to ensure consistency across the codebase.
+    Add new flags here to ensure consistency across the codebase, and create
+    each one in both PostHog projects: CI fails a flag either one lacks
+    (docs/engineering/feature-flags.md, "Adding a flag").
     """
 
     AUTOMOD = "AutoMod"

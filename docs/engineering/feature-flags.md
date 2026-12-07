@@ -56,7 +56,9 @@ flags there that it leaves out of the definitions (one in its newer config
 format, for instance). Once `/flags` has had no answer either, the backend
 serves the default without asking again for five minutes, so the read costs no
 network round trip. Creating the flag takes effect at the next definitions
-poll, or within those five minutes for a flag the definitions leave out.
+poll, or within those five minutes for a flag the definitions leave out. CI
+fails a pull request whose code declares a flag either project lacks; see
+[Adding a flag](#adding-a-flag).
 
 | | Dev | Prod |
 |---|---|---|
@@ -106,6 +108,68 @@ whom no decidable group matches gets the shared signed-out answer instead.
 shared `anonymous` key lands on. For a real 20% of visitors, add
 `is_anonymous` is not `true` to the rollout group: the shared answer is then
 off, and only each visitor's own bucket turns the flag on.
+
+## Adding a flag
+
+A flag the code declares has to exist in both PostHog projects, Dev and Prod,
+before its pull request merges. Without a definition every read is served the
+code default, and nobody can switch the flag without a deploy.
+
+1. Declare it in `Flag` (`backend/util/feature_flag/__init__.py`), in
+   `FrontendFlag` (`backend/util/feature_flag/frontend.py`) for a flag the
+   browser reads, or in `Experiment` (`backend/data/experiments.py`) for an
+   experiment. A roster expert's `access_flag` counts as declared too.
+2. Create it in [Dev](https://eu.posthog.com/project/281733/feature_flags) and
+   [Prod](https://eu.posthog.com/project/117338/feature_flags) with exactly that
+   key, in the state that matches the code default:
+   - default off, or a payload or experiment flag: switched off, one condition
+     at 0%, no payload;
+   - default on: switched on, one condition at 100%, saved in one step, so the
+     feature is never off in between.
+3. Once the snapshot has refreshed (below), re-run the pull request's
+   "PostHog defines every declared flag" check.
+
+Contributors without PostHog access ask a maintainer on the pull request to
+create the flag.
+
+**What CI checks.** `.github/workflows/platform-feature-flags-ci.yml` runs on
+pull requests that touch the backend or the experts catalog, and in the merge
+queue. It reads the keys the code declares from those three enums and the
+catalog, without importing the backend, and fails when:
+
+- either project lacks a declared key;
+- a project holds one the backend can't evaluate in memory: one with an
+  encrypted payload, in PostHog's newer rules format, or evaluated on the
+  client only;
+- backend code passes a flag reader a string literal instead of an enum
+  member, which the check couldn't see.
+
+The failure names each key, the file and line that declare it, and the
+projects to create it in. PostHog flags the code no longer declares don't fail
+it; the log counts them, and the [Tuesday audit](feature-flag-audit-prompt.md)
+decides what to retire.
+
+**Where it reads PostHog.** The check holds no secret, so a pull request from
+a fork gets the same answer as any other.
+`.github/workflows/platform-feature-flags-snapshot.yml` reads both projects'
+flag lists on every push to `dev` and `master` and every 30 minutes, and
+publishes the `posthog-flag-keys` artifact: SHA-256 digests of the keys and
+nothing else. The pull request check uses the newest one written on `dev` or
+`master`. A maintainer can run the snapshot workflow by hand right after
+creating a flag. With no snapshot, or one more than 24 hours old, the check
+warns and passes. The snapshot workflow also checks its own branch against
+what it read, so a flag deleted in PostHog turns `dev` red.
+
+**The key.** The snapshot reads PostHog with `POSTHOG_FLAG_CHECK_READ_KEY`, a
+personal API key whose only scope is reading feature flags, limited to
+projects 281733 and 117338. It is a secret of the `feature-flag-check`
+environment, which only `dev` and `master` can use. Without it the snapshot
+job writes nothing and passes. To rotate it, make a new key with the same scope
+and projects, replace the secret, and then delete the old key.
+
+**Removing a flag.** Remove the code first. Delete the PostHog definition once
+the release without that code is live, so a rolling deploy never reads a flag
+that has gone.
 
 ## Sharing PostHog's flag definitions
 
