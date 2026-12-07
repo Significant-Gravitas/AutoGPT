@@ -37,6 +37,46 @@ describe("Skip for now", () => {
     expect(within(card).getByText("Skipped")).toBeDefined();
   });
 
+  test("the line under the heading says where skipped cards went", async () => {
+    const user = userEvent.setup();
+    renderHomeTasks(busyDay);
+    expect(
+      screen.getByText("First is the one holding up the most work."),
+    ).toBeDefined();
+
+    // QuickBooks holds up two tasks; the refund now in front holds nothing.
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(
+      await screen.findByRole("heading", {
+        name: "OK to refund Brightline Studio $240?",
+      }),
+    ).toBeDefined();
+    expect(screen.getByText("Skipped ones wait at the back.")).toBeDefined();
+    expect(
+      screen.queryByText("Nothing is blocked, so the oldest is first."),
+    ).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(
+      await screen.findByRole("heading", {
+        name: "Which headline should the December newsletter go out with?",
+      }),
+    ).toBeDefined();
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+
+    expect(
+      await screen.findByText(
+        "You skipped them for now. They wait at the back.",
+      ),
+    ).toBeDefined();
+    expect(
+      screen.getByRole("heading", { name: "3 things need you" }),
+    ).toBeDefined();
+    expect(
+      screen.queryByText("First is the one holding up the most work."),
+    ).toBeNull();
+  });
+
   test("is not offered when only one card waits", () => {
     renderHomeTasks(nextMorning);
 

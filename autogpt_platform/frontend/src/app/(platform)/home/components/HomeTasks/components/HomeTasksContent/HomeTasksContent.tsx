@@ -51,7 +51,7 @@ export function HomeTasksContent({ view, callbacks, attention }: Props) {
         waitingOn: waitingNames(needs),
         working,
       })
-    : getHeading(view, queue.open);
+    : getHeading(view, queue.open, queue.isSkipped);
   const lists = getWorkLists(view, receipt);
   useFocusOnMount(headingId, queue.focusFor(FOCUS_HEADING));
   useFocusOnMount(headingId, trial.focus);

@@ -85,7 +85,7 @@ describe("A quiet day", () => {
 
     expect(
       screen.getByText(
-        "Max and Frankie are working. You'll get a message when something needs you.",
+        "Max and Frankie are working. It'll show here when something needs you.",
       ),
     ).toBeDefined();
   });

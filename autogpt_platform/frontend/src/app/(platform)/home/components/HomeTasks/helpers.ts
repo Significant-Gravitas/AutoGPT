@@ -33,10 +33,13 @@ export interface HomeTasksHeading {
   line: string;
 }
 
-/** The heading over the cards, worded like the prototype for each moment. */
+/** The heading over the cards, worded like the prototype for each moment.
+ *  *isSkipped* says which open cards were skipped, so the line never
+ *  describes a card that waits at the back. */
 export function getHeading(
   view: HomeTasksView,
   open: HomeTaskCardView[],
+  isSkipped: (card: HomeTaskCardView) => boolean = () => false,
 ): HomeTasksHeading {
   const needs = open.filter(needsAnswer);
   const results = open.filter((card) => !needsAnswer(card));
@@ -46,7 +49,7 @@ export function getHeading(
   if (needs.length > 0) {
     return {
       title: `${plural(needs.length, "thing needs", "things need")} you`,
-      line: getNeedsLine(needs),
+      line: getNeedsLine(needs, isSkipped),
     };
   }
   const rows = view.attentionCount ?? 0;
@@ -73,7 +76,7 @@ export function getHeading(
     const verb = working.length === 1 ? "is" : "are";
     return {
       title: "You're clear",
-      line: `${names} ${verb} working. You'll get a message when something needs you.`,
+      line: `${names} ${verb} working. It'll show here when something needs you.`,
     };
   }
   if (view.idea) {
@@ -102,8 +105,16 @@ export function getHeading(
   };
 }
 
-function getNeedsLine(needs: HomeTaskCardView[]) {
-  if (needs.length === 1) return "Then you're clear.";
+function getNeedsLine(
+  needs: HomeTaskCardView[],
+  isSkipped: (card: HomeTaskCardView) => boolean,
+) {
+  const active = needs.filter((card) => !isSkipped(card));
+  if (needs.length === 1) {
+    return active.length
+      ? "Then you're clear."
+      : "You skipped it for now. It waits at the back.";
+  }
   const approvals = needs.reduce(
     (sum, card) => sum + (card.approvals?.parts.length ?? 1),
     0,
@@ -112,11 +123,16 @@ function getNeedsLine(needs: HomeTaskCardView[]) {
     approvals > needs.length
       ? `${approvals} approvals in ${needs.length} cards. `
       : "";
-  const order =
-    (needs[0].holds ?? 0) > 0
-      ? "First is the one holding up the most work."
-      : "Nothing is blocked, so the oldest is first.";
-  return `${prefix}${order}`;
+  return `${prefix}${getOrderLine(needs, active)}`;
+}
+
+/** Why the first card that was not skipped is first. */
+function getOrderLine(needs: HomeTaskCardView[], active: HomeTaskCardView[]) {
+  const holds = (card: HomeTaskCardView) => (card.holds ?? 0) > 0;
+  if (!active.length) return "You skipped them for now. They wait at the back.";
+  if (holds(active[0])) return "First is the one holding up the most work.";
+  if (needs.some(holds)) return "Skipped ones wait at the back.";
+  return "Nothing is blocked, so the oldest is first.";
 }
 
 /** Cards still waiting, in feed order, with skipped ones at the back. */

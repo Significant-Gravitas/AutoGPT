@@ -63,7 +63,7 @@ describe("Home while someone works", () => {
 
     expect(
       await screen.findByText(
-        "Max is working. You'll get a message when something needs you.",
+        "Max is working. It'll show here when something needs you.",
       ),
     ).toBeDefined();
     expect(screen.queryByText("Want me to find 20 design studios?")).toBeNull();

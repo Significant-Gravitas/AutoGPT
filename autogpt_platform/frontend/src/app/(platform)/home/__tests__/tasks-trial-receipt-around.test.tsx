@@ -178,7 +178,7 @@ describe("a trial with nothing finished yet", () => {
     );
     expect(
       await screen.findByText(
-        "Max is working. You'll get a message when something needs you.",
+        "Max is working. It'll show here when something needs you.",
       ),
     ).toBeDefined();
     expect(screen.queryByRole("article", { name: NOT_DURING })).toBeNull();

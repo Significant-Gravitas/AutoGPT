@@ -5,10 +5,11 @@ import {
   giveTaskButton,
   tellWhatToWorkOnButton,
 } from "../components/TrialReceipt/helpers";
-import { stuckLongTask } from "../__fixtures__/edges";
-import { tenEmails } from "../__fixtures__/cards";
+import { newResults, stuckLongTask } from "../__fixtures__/edges";
+import { headline, quickBooks, refund, tenEmails } from "../__fixtures__/cards";
 import { busyDay, lotsWaiting, nextMorning } from "../__fixtures__/moments";
 import { getHeading } from "../helpers";
+import type { HomeTaskCardView } from "../types";
 
 describe("The heading over the cards", () => {
   test.each([
@@ -25,6 +26,47 @@ describe("The heading over the cards", () => {
     [nextMorning, "1 thing needs you", "Then you're clear."],
   ])("reads like the prototype", (view, title, line) => {
     expect(getHeading(view, view.cards)).toEqual({ title, line });
+  });
+
+  function skipping(...ids: string[]) {
+    return (card: HomeTaskCardView) => ids.includes(card.id);
+  }
+
+  test("with the blocking card skipped, says skipped ones wait at the back", () => {
+    const open = [refund, headline, quickBooks];
+
+    expect(getHeading(busyDay, open, skipping(quickBooks.id)).line).toBe(
+      "Skipped ones wait at the back.",
+    );
+  });
+
+  test("with every card skipped, says they wait at the back", () => {
+    const open = [quickBooks, refund, headline];
+
+    expect(
+      getHeading(busyDay, open, skipping(quickBooks.id, refund.id, headline.id))
+        .line,
+    ).toBe("You skipped them for now. They wait at the back.");
+  });
+
+  test("with the one need skipped behind a result, says it waits at the back", () => {
+    const [result] = newResults.cards;
+    const view = { ...busyDay, cards: [refund, result] };
+
+    expect(getHeading(view, [result, refund], skipping(refund.id))).toEqual({
+      title: "1 thing needs you",
+      line: "You skipped it for now. It waits at the back.",
+    });
+  });
+
+  test("with nothing blocked, a skip keeps the oldest first", () => {
+    const [first, ...rest] = lotsWaiting.cards;
+
+    expect(
+      getHeading(lotsWaiting, [...rest, first], skipping(first.id)).line,
+    ).toBe(
+      "14 approvals in 5 cards. Nothing is blocked, so the oldest is first.",
+    );
   });
 });
 
