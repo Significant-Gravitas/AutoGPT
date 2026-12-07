@@ -1,5 +1,6 @@
 "use client";
 
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Download01Icon } from "@hugeicons/core-free-icons";
 import { FileThumbnail } from "@/app/(platform)/artifacts/components/ArtifactsList/ArtifactsTable/FileThumbnail";
 import {
@@ -28,15 +29,13 @@ export function ExpertFileRow({ file }: Props) {
     >
       <FileThumbnail file={file} />
       <span className="flex min-w-0 flex-1 flex-col">
-        <Text
+        <OverflowText
+          value={file.name}
           variant="body-md"
           weight="medium"
           tone="primary"
-          as="span"
-          className="truncate"
-        >
-          {file.name}
-        </Text>
+          overflow="middle"
+        />
         <Text variant="small" tone="muted" as="span">
           {formatRelativeDate(file.created_at)} ·{" "}
           {formatFileSize(file.size_bytes)}
