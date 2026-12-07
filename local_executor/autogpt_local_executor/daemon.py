@@ -3561,6 +3561,7 @@ class ShimDaemon:
                 directory_ref=entry.directory_ref,
                 name=entry.name,
                 path=entry.path,
+                hidden=entry.hidden,
             )
 
         return DirectoryListResponsePayload(
@@ -3571,6 +3572,7 @@ class ShimDaemon:
             next_cursor=listing.next_cursor,
             truncated=listing.truncated,
             expires_at=listing.expires_at,
+            home_ref=listing.home_ref,
         )
 
     @staticmethod

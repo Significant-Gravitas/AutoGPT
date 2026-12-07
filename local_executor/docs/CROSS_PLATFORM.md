@@ -80,6 +80,10 @@ accepting a path from the platform.
 link (`/home/u -> /data/u`) is resolved first and offered under that path.
 Every other link is refused, as below.
 
+Among the roots, the listing names the one that is the canonical home
+(`home_ref`), which is where the folder chooser starts on every system. The
+roots stay one step up from it, under "Computer".
+
 Each request lists one immediate level with fixed host-side scan/response caps.
 Symlinks, junctions, inaccessible entries, files, and invalid wire names are
 skipped. The result includes directory display names and canonical absolute
@@ -129,6 +133,24 @@ to run as an administrator ([SECURITY.md](SECURITY.md)).
 
 These looks are part of a listing, so they share its time limit
 ([PROTOCOL.md](PROTOCOL.md#a-folder-that-doesnt-answer)).
+
+### Hidden folders
+
+A listing says of each folder whether the system's own file manager hides it
+until asked to show hidden ones (`hidden`), and the folder chooser leaves
+those out until the person asks for them. Each system goes by its own mark
+and no other:
+
+| Platform | A folder is hidden when |
+|---|---|
+| macOS | Its name begins with a dot, or it has the `hidden` flag (`UF_HIDDEN`, what `chflags hidden` sets and Finder goes by). `~/Library` has that flag as macOS ships; one a person has un-hidden with `chflags nohidden` shows, as it does in Finder. |
+| Linux, WSL2 | Its name begins with a dot. On WSL2 that is so on a Windows drive under `/mnt` too: the Windows attribute isn't read from there. |
+| Windows | It has the hidden attribute (`FILE_ATTRIBUTE_HIDDEN`), as `AppData` does. A name that begins with a dot is an ordinary name, as in Explorer: `.vscode` shows unless whatever made it also set the attribute, as Git does for `.git`. |
+
+The mark is read from the folder itself, never from what a link points at,
+and a folder whose mark can't be read is shown like any other. The system
+folders left out of a Windows listing altogether (above) are a separate
+matter: those can't be opened or chosen, and a hidden folder can.
 
 ### Shell selection
 

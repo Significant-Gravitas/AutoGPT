@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import stat
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -54,6 +55,9 @@ class DirectoryReference:
     directory_ref: str
     name: str
     path: str
+    # Whether the computer's own file manager leaves the folder out until
+    # asked to show hidden ones. A root never is, nor the folder listed.
+    hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,6 +69,10 @@ class DirectoryListing:
     next_cursor: str | None
     truncated: bool
     expires_at: float
+    # Among the roots, the person's home folder: where a folder chooser
+    # starts. None in a listing of a folder, and where the home folder is
+    # not among the roots.
+    home_ref: str | None = None
 
 
 @dataclass
@@ -229,8 +237,12 @@ class DirectoryBrowser:
         browse_id = secrets.token_urlsafe(24)
         session = _BrowseSession(expires_at=self._now() + BROWSE_TTL_SECONDS)
         entries: list[DirectoryReference] = []
+        home = Path(os.path.realpath(self.home))
+        home_ref: str | None = None
         for root in self._discover_roots():
             ref = self._add_ref(session, root, parent_ref=None)
+            if root == home:
+                home_ref = ref
             entries.append(
                 DirectoryReference(
                     directory_ref=ref,
@@ -247,6 +259,7 @@ class DirectoryBrowser:
             next_cursor=None,
             truncated=False,
             expires_at=session.expires_at,
+            home_ref=home_ref,
         )
 
     def _get_session(self, browse_id: str) -> _BrowseSession:
@@ -272,7 +285,7 @@ class DirectoryBrowser:
         current_ref: str,
         offset: int,
     ) -> tuple[list[DirectoryReference], bool, int | None]:
-        candidates: list[Path] = []
+        candidates: list[tuple[Path, bool]] = []
         scanned = 0
         hard_truncated = False
         at_drive_top = self.platform_name == "windows" and _is_drive_top(current)
@@ -289,13 +302,13 @@ class DirectoryBrowser:
                         child = self._canonical_accessible_directory(Path(entry.path))
                     except DirectoryBrowseError:
                         continue
-                    candidates.append(child)
+                    candidates.append((child, self._hidden(entry)))
         except OSError as exc:
             raise DirectoryBrowseError(
                 "DIRECTORY_UNAVAILABLE",
                 "The selected directory is not accessible",
             ) from exc
-        candidates.sort(key=lambda path: self._display_name(path).casefold())
+        candidates.sort(key=lambda found: self._display_name(found[0]).casefold())
         page = candidates[offset : offset + MAX_DIRECTORY_ENTRIES]
         next_offset = (
             offset + MAX_DIRECTORY_ENTRIES
@@ -303,7 +316,7 @@ class DirectoryBrowser:
             else None
         )
         entries: list[DirectoryReference] = []
-        for child in page:
+        for child, hidden in page:
             known = (str(child), current_ref) in session.ref_by_target
             if not known and len(session.refs) >= MAX_REFS_PER_BROWSE:
                 hard_truncated = True
@@ -315,6 +328,7 @@ class DirectoryBrowser:
                     directory_ref=ref,
                     name=self._display_name(child),
                     path=str(child),
+                    hidden=hidden,
                 )
             )
         return entries, hard_truncated, next_offset
@@ -355,6 +369,20 @@ class DirectoryBrowser:
             if at_drive_top and name in _WINDOWS_SPECIAL_AT_A_DRIVE_TOP:
                 return False
         return _valid_wire_name(entry.name)
+
+    def _hidden(self, entry: os.DirEntry[str]) -> bool:
+        """Whether this system's own file manager hides the folder until it
+        is asked to show hidden ones: on Windows the hidden attribute, which
+        is what Explorer goes by (a name that begins with a dot is an
+        ordinary name there); everywhere else a name that begins with a dot,
+        and on macOS also the `hidden` flag Finder goes by, which `~/Library`
+        carries. It is said of the folder alone: one inside a hidden folder
+        is not hidden for that."""
+        if self.platform_name == "windows":
+            return _lstat_has(entry.path, "st_file_attributes", stat.FILE_ATTRIBUTE_HIDDEN)
+        if entry.name.startswith("."):
+            return True
+        return self.platform_name == "darwin" and _lstat_has(entry.path, "st_flags", stat.UF_HIDDEN)
 
     def _canonical_accessible_directory(self, path: Path, *, to_share: bool = False) -> Path:
         """`path` as a folder the person can open: not a link, and one their
@@ -503,6 +531,17 @@ def _login_name() -> str | None:
         return pwd.getpwuid(os.getuid()).pw_name
     except (ImportError, KeyError, AttributeError):
         return None
+
+
+def _lstat_has(path: str, field: str, bit: int) -> bool:
+    """Whether the folder itself (never what a link points at) has `bit`
+    set in a field of its status that only some systems have. False where
+    the system has no such field, or the folder can't be looked at: it is
+    then shown like any other."""
+    try:
+        return bool(getattr(os.lstat(path), field, 0) & bit)
+    except OSError:
+        return False
 
 
 def _is_drive_top(path: PurePath) -> bool:
