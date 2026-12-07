@@ -26,20 +26,24 @@ apply      Checks the translations in --from again and copies them into the
            checkout. Sets changed, paths and files in GITHUB_OUTPUT.
 
 The checks are code, not AI. A translation must have README.md's links,
-images, code, headings, HTML tags and HTML comments; say "open source" only
-where README.md says it of Classic; leave no English sentence untranslated;
-and have its glossary's approved wording wherever README.md has the English.
+images, code, headings, tables, HTML tags and HTML comments, with each link to
+a heading on the page reaching the same heading; say "open source" only where
+README.md says it of Classic; leave no English sentence untranslated; and have
+its glossary's approved wording wherever README.md has the English, under the
+same heading.
 """
 
 from __future__ import annotations
 
 import argparse
+import bisect
 import dataclasses
 import difflib
 import hashlib
 import html
 import http.client
 import json
+import math
 import os
 import pathlib
 import re
@@ -68,6 +72,9 @@ READ_TIMEOUT = 300
 RETRY_STATUSES = {408, 409, 429, 500, 502, 503, 504, 529}
 RETRY_ERRORS = {"overloaded_error", "api_error", "rate_limit_error"}
 RETRIES = 2
+# The longest wait before trying the API again. When its Retry-After asks for
+# longer, the run stops and says so, as trying sooner would fail again.
+LONGEST_WAIT = 300
 
 # README.md's links carry this utm_campaign; each translation's carry its own.
 README_CAMPAIGN = "autogpt_readme"
@@ -229,8 +236,8 @@ def load_glossary(path: pathlib.Path) -> list:
 #
 # Enough of GitHub's Markdown to compare a translation with README.md: fenced
 # code, inline code, HTML comments and tags, links, images, bare URLs (GitHub
-# links those too), headings, and the plain text of each paragraph, heading,
-# table row and list item.
+# links those too), headings, tables, and the plain text of each paragraph,
+# heading, table row and list item.
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -273,6 +280,11 @@ _HTML_HEADING = re.compile(
 )
 _LIST_ITEM = re.compile(r"([-*+]|\d{1,9}[.)])(\s|$)")
 _BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
+# Where a block's links have their own places: between a table row's cells,
+# and between the parts of a line like the header's "A · B · C".
+_PLACE_BREAK = re.compile(r"\s[·|]\s")
+_CELL_BREAK = re.compile(r"(?<!\\)\|")
+_DELIMITER_CELL = re.compile(r":?-+:?")
 
 
 @dataclasses.dataclass
@@ -286,6 +298,14 @@ class Document:
     tags: Counter
     # The plain text of each paragraph, heading, table row, list item and alt text.
     blocks: list
+    # The heading each of those is under, by its place in headings; -1 before the first.
+    sections: list
+    # The links to headings on the page, as (text, targets) for each place that
+    # has them: a paragraph, heading, list item, table cell or part of a line
+    # split by " · ".
+    anchors: list
+    # Each table's rows: how many cells each has, and the delimiter row's alignments.
+    tables: list
 
 
 def _split_fences(text: str) -> tuple:
@@ -363,28 +383,79 @@ def _plain(text: str, spans: list) -> str:
 
 
 def _blocks(prose: str) -> list:
-    """The raw text of each paragraph, heading, table row and list item."""
+    """Each paragraph, heading, table row and list item: the number of the
+    line it starts on, and its raw text."""
     blocks, current = [], []
 
     def flush() -> None:
         if current:
-            blocks.append("\n".join(current))
+            blocks.append((current[0][0], "\n".join(row for _, row in current)))
             current.clear()
 
-    for line in prose.split("\n"):
+    for number, line in enumerate(prose.split("\n")):
         row = line.strip()
         if not row:
             flush()
         elif _ATX_HEADING.match(row) or row.startswith("|"):
             flush()
-            blocks.append(row)
-        elif _LIST_ITEM.match(row):
-            flush()
-            current.append(row)
+            blocks.append((number, row))
         else:
-            current.append(row)
+            if _LIST_ITEM.match(row):
+                flush()
+            current.append((number, row))
     flush()
     return blocks
+
+
+def _code_text(raw: str) -> str:
+    """A code span's text as GitHub shows it. A line break and the spaces
+    around it are one space, so rewrapping a paragraph changes nothing, and
+    one space comes off each end when both ends have one. Other spaces stay:
+    `printf 'a  b'` and `printf 'a b'` print different things."""
+    text = re.sub(r"[ \t]*\n[ \t]*", " ", raw)
+    if text.startswith(" ") and text.endswith(" ") and text.strip(" "):
+        text = text[1:-1]
+    return text
+
+
+def _hrefs(source: str) -> list:
+    """The targets of the links in this text, images aside."""
+    targets = [_target(m.group(3)) for m in _LINK.finditer(source) if not m.group(1)]
+    for tag in _TAG.finditer(source):
+        targets += [
+            value.strip()
+            for attribute, value in _attributes(tag.group(2))
+            if attribute == "href"
+        ]
+    return targets
+
+
+def _tables(prose: str) -> list:
+    """Each table as GitHub lays it out: how many cells each row has, and the
+    alignments in the delimiter row under the header, which makes it a table.
+    The cells' text is left out, as a translation changes it."""
+    tables, rows = [], []
+    for line in prose.split("\n") + [""]:
+        row = line.strip()
+        if not row.startswith("|"):
+            if rows:
+                tables.append(rows)
+                rows = []
+            continue
+        row = re.sub(r"^\||(?<!\\)\|$", "", row)
+        cells = [cell.strip() for cell in _CELL_BREAK.split(row)]
+        if len(rows) == 1 and all(_DELIMITER_CELL.fullmatch(c) for c in cells):
+            rows.append(
+                "|".join(
+                    (":" if c.startswith(":") else "")
+                    + "---"
+                    + (":" if c.endswith(":") else "")
+                    for c in cells
+                )
+            )
+        else:
+            rows.append(f"{len(cells)} cells")
+    return tables
 
 
 def parse(text: str) -> Document:
@@ -395,7 +466,7 @@ def parse(text: str) -> Document:
     spans = []
 
     def hold_span(match: re.Match) -> str:
-        spans.append(" ".join(match.group(2).split()))
+        spans.append(_code_text(match.group(2)))
         return f"\x00{len(spans) - 1}\x00"
 
     prose = _CODE_SPAN.sub(hold_span, prose)
@@ -419,7 +490,8 @@ def parse(text: str) -> Document:
                     value.strip()
                 )
             elif attribute in _TEXT_ATTRIBUTES and value.strip():
-                alt_texts.append(" ".join(value.split()))
+                line = prose.count("\n", 0, tag.start())
+                alt_texts.append((line, " ".join(value.split())))
 
     # What is left can still hold URLs and email addresses, which GitHub links.
     rest = _LINK.sub(" ", prose)
@@ -439,11 +511,39 @@ def parse(text: str) -> Document:
     for match in _HTML_HEADING.finditer(prose):
         number = prose.count("\n", 0, match.start())
         headings.append((number, match.start(), int(match.group(1)), match.group(2)))
-    headings = [(level, _plain(raw, spans)) for _, _, level, raw in sorted(headings)]
+    headings.sort()
+    heading_lines = [number for number, *_ in headings]
+    headings = [(level, _plain(raw, spans)) for _, _, level, raw in headings]
 
-    blocks = [_plain(block, spans) for block in _blocks(prose)]
-    blocks = [block for block in blocks if block] + alt_texts
-    return Document(code_blocks, spans, comments, links, images, headings, tags, blocks)
+    def section(line: int) -> int:
+        return bisect.bisect_right(heading_lines, line) - 1
+
+    blocks, sections, anchors = [], [], []
+    for line, raw in _blocks(prose):
+        plain = _plain(raw, spans)
+        if plain:
+            blocks.append(plain)
+            sections.append(section(line))
+        for place in _PLACE_BREAK.split(raw):
+            targets = [link for link in _hrefs(place) if link.startswith("#")]
+            if targets:
+                anchors.append((_plain(place, spans), targets))
+    for line, alt_text in alt_texts:
+        blocks.append(alt_text)
+        sections.append(section(line))
+    return Document(
+        code_blocks,
+        spans,
+        comments,
+        links,
+        images,
+        headings,
+        tags,
+        blocks,
+        sections,
+        anchors,
+        _tables(prose),
+    )
 
 
 def github_slug(text: str) -> str:
@@ -502,29 +602,51 @@ def _localize(target: str, language: Language) -> str:
 
 def _anchor_problems(english: Document, translation: Document) -> list:
     """Links within the page must reach the translated heading their English
-    link reaches. Headings match by position, which the heading check keeps."""
+    link reaches. Headings match by position, which the heading check keeps.
 
-    def reached(document: Document) -> tuple:
+    When both have their links to headings in the same places (paragraphs,
+    headings, list items, table cells and the parts of a line split by " · "),
+    each place is compared with README.md's, so two links that swap headings
+    show. Within one place links can change order, as a sentence's words can.
+    Otherwise the page is compared as a whole."""
+
+    def reached(document: Document, links: list) -> list:
         index = {slug: i for i, slug in enumerate(heading_slugs(document.headings))}
-        anchors = [link for link in document.links if link.startswith("#")]
-        return anchors, [index.get(urllib.parse.unquote(link[1:])) for link in anchors]
+        return [index.get(urllib.parse.unquote(link[1:])) for link in links]
 
-    english_anchors, english_reached = reached(english)
-    anchors, reaches = reached(translation)
+    def names(document: Document, reach: list) -> str:
+        return ", ".join(
+            "no heading" if i is None else f'"{document.headings[i][1]}"' for i in reach
+        )
+
+    english_anchors = [link for link in english.links if link.startswith("#")]
+    anchors = [link for link in translation.links if link.startswith("#")]
+    english_reached = reached(english, english_anchors)
+    reaches = reached(translation, anchors)
     problems = []
     if len(anchors) != len(english_anchors):
         problems.append(
             f"README.md has {len(english_anchors)} links to headings on the page, "
             f"the translation {len(anchors)}."
         )
-    missing = Counter(i for i in english_reached if i is not None)
-    missing -= Counter(i for i in reaches if i is not None)
-    for i in sorted(missing):
-        if i < len(translation.headings):
-            heading = translation.headings[i][1]
-            problems.append(
-                f'No link reaches the heading "{heading}", as README.md\'s link reaches "{english.headings[i][1]}".'
-            )
+    english_places = [reached(english, links) for _, links in english.anchors]
+    places = [reached(translation, links) for _, links in translation.anchors]
+    if [len(place) for place in places] == [len(place) for place in english_places]:
+        for (text, _), ours, theirs in zip(translation.anchors, english_places, places):
+            if Counter(ours) != Counter(theirs):
+                problems.append(
+                    f'Links to headings in "{_shorten(text, 60)}": the translation\'s '
+                    f"reach {names(translation, theirs)}, README.md's {names(english, ours)}."
+                )
+    else:
+        missing = Counter(i for i in english_reached if i is not None)
+        missing -= Counter(i for i in reaches if i is not None)
+        for i in sorted(missing):
+            if i < len(translation.headings):
+                heading = translation.headings[i][1]
+                problems.append(
+                    f'No link reaches the heading "{heading}", as README.md\'s link reaches "{english.headings[i][1]}".'
+                )
     broken = [anchor for anchor, i in zip(anchors, reaches) if i is None]
     if len(broken) > english_reached.count(None):
         problems.append(f"Links to no heading on the page: {', '.join(broken)}")
@@ -579,20 +701,38 @@ def _squash(text: str) -> str:
 
 
 def _glossary_problems(english: Document, translation: Document, terms: list) -> list:
-    english_blocks = [" ".join(block.split()) for block in english.blocks]
-    translated_blocks = [_squash(block) for block in translation.blocks]
+    """Under each heading, the approved wording as often as README.md has the
+    English there. Headings match by position, which the heading check keeps;
+    when they don't, the whole page counts as one."""
+    aligned = len(english.headings) == len(translation.headings)
+
+    def count(document: Document, phrase: str, squash: bool) -> Counter:
+        counts = Counter()
+        for block, section in zip(document.blocks, document.sections):
+            text = _squash(block) if squash else " ".join(block.split())
+            counts[section if aligned else None] += text.count(phrase)
+        return counts
+
     problems = []
     for term in terms:
-        wanted = sum(block.count(term.english) for block in english_blocks)
-        if not wanted:
+        wanted = count(english, term.english, squash=False)
+        if not sum(wanted.values()):
             continue
-        found = sum(
-            block.count(_squash(term.translation)) for block in translated_blocks
-        )
-        if found < wanted:
+        found = count(translation, _squash(term.translation), squash=True)
+        for section, times in sorted(wanted.items()):
+            if found[section] >= times:
+                continue
+            where = ""
+            if section is not None:
+                where = (
+                    " before the first heading"
+                    if section < 0
+                    else f' under the heading "{english.headings[section][1]}"'
+                )
             problems.append(
-                f'Glossary: README.md has "{term.english}" {wanted} time(s), so the '
-                f'translation needs "{term.translation}" as often; it has it {found} time(s).'
+                f'Glossary: README.md has "{term.english}" {times} time(s){where}, so the '
+                f'translation needs "{term.translation}" as often{" there" if where else ""}; '
+                f"it has it {found[section]} time(s)."
             )
     return problems
 
@@ -602,14 +742,28 @@ _WORD = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
 
 
 def _untranslated_problems(english: Document, translation: Document) -> list:
-    """An English sentence of six words or more, word for word in the
-    translation, was left untranslated."""
+    """An English sentence word for word in the translation was left
+    untranslated: one of six words or more, or a shorter one that reads as a
+    sentence, ending in . ! or ? with a word in lowercase, as "Create an
+    account." does. Names, file names and link text such as "GitHub Issues"
+    and "agpt.co/docs" stay in English, and none of them reads like that."""
     translated = "\n".join(" ".join(block.split()) for block in translation.blocks)
     problems = []
     for block in english.blocks:
         for sentence in _SENTENCE_END.split(block):
             sentence = " ".join(sentence.split()).strip(" |")
-            if len(_WORD.findall(sentence)) >= 6 and sentence in translated:
+            words = _WORD.findall(sentence)
+            short_sentence = (
+                len(words) >= 2
+                and sentence.endswith((".", "!", "?"))
+                and any(word[0].islower() for word in words)
+            )
+            if not (len(words) >= 6 or short_sentence):
+                continue
+            # As whole words: "It runs." isn't left in English in "Fit runs.".
+            if re.search(
+                rf"(?<![A-Za-z0-9]){re.escape(sentence)}(?![A-Za-z0-9])", translated
+            ):
                 problem = f'Left in English: "{_shorten(sentence)}"'
                 if problem not in problems:
                     problems.append(problem)
@@ -649,6 +803,20 @@ def check_translation(
             + (" ".join(f"h{n}" for n in levels) or "none")
             + "."
         )
+    if len(translation.tables) != len(english.tables):
+        problems.append(
+            f"README.md has {len(english.tables)} tables, "
+            f"the translation {len(translation.tables)}."
+        )
+    else:
+        for number, (ours, theirs) in enumerate(
+            zip(english.tables, translation.tables), 1
+        ):
+            if ours != theirs:
+                problems.append(
+                    f"Table {number} isn't laid out as README.md's: the translation's "
+                    f"rows are {', '.join(theirs)}; README.md's are {', '.join(ours)}."
+                )
 
     def outside(links: list) -> Counter:
         return Counter(link for link in links if not link.startswith("#"))
@@ -760,8 +928,9 @@ class StreamError(Exception):
 
 
 def assemble(lines) -> dict:
-    """The message a streamed Messages answer builds up."""
-    message, blocks = None, {}
+    """The message a streamed Messages answer builds up. Its last event is
+    message_stop: a stream that ends before it broke off."""
+    message, blocks, stopped = None, {}, False
     for name, data in _events(lines):
         kind = data.get("type", name)
         if kind == "message_start":
@@ -782,8 +951,9 @@ def assemble(lines) -> dict:
         elif kind == "error":
             raise StreamError(data.get("error") or {})
         elif kind == "message_stop":
+            stopped = True
             break
-    if message is None or message.get("stop_reason") is None:
+    if not stopped or message is None or message.get("stop_reason") is None:
         raise StreamError(
             {"type": "api_error", "message": "the stream ended before the message did"}
         )
@@ -1003,12 +1173,18 @@ class Claude:
                     and error.headers.get("x-should-retry") != "false"
                 )
                 if retry and not last:
-                    _pause(attempt, error.headers.get("retry-after"))
+                    wait = _retry_wait(attempt, error.headers.get("retry-after"))
+                    if wait > LONGEST_WAIT:
+                        raise SyncError(
+                            f"{self._failure(error)}. It asked for {wait:.0f} seconds "
+                            f"before another try, and this run waits {LONGEST_WAIT} at most."
+                        ) from None
+                    time.sleep(wait)
                     continue
                 raise SyncError(self._failure(error)) from None
             except StreamError as error:
                 if error.error.get("type") in RETRY_ERRORS and not last:
-                    _pause(attempt, None)
+                    time.sleep(_retry_wait(attempt, None))
                     continue
                 raise SyncError(
                     f"Claude API: the reply broke off: {_error_text({'error': error.error})}"
@@ -1020,7 +1196,7 @@ class Claude:
             # The connection, not the API, including one dropped mid-reply.
             except (OSError, http.client.HTTPException) as error:
                 if not last:
-                    _pause(attempt, None)
+                    time.sleep(_retry_wait(attempt, None))
                     continue
                 raise SyncError(f"Couldn't reach the Claude API: {error}") from None
             except (ValueError, KeyError, TypeError) as error:
@@ -1089,12 +1265,16 @@ class Claude:
         return differences
 
 
-def _pause(attempt: int, retry_after: str | None) -> None:
+def _retry_wait(attempt: int, retry_after: str | None) -> float:
+    """Seconds to wait before trying again: as many as the API's Retry-After
+    asks for, or else 15, then 30."""
     try:
-        delay = float(retry_after) if retry_after else 15 * 2**attempt
+        wait = float(retry_after or "nan")
     except ValueError:
-        delay = 15 * 2**attempt
-    time.sleep(min(max(delay, 1), 60))
+        wait = math.nan
+    if math.isfinite(wait) and wait >= 0:
+        return max(wait, 1.0)
+    return 15.0 * 2**attempt
 
 
 # --- Commands ---------------------------------------------------------------------

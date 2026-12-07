@@ -129,6 +129,11 @@ OLD_ENGLISH = ENGLISH.replace(", and Max researches prospects.", ".")
 
 TOKEN = "sk-ant-oat01-test-access-token"
 
+RATE_LIMITED = {
+    "type": "error",
+    "error": {"type": "rate_limit_error", "message": "Rate limited"},
+}
+
 
 def terms() -> list:
     with tempfile.TemporaryDirectory() as folder:
@@ -200,11 +205,42 @@ class Checks(unittest.TestCase):
     def test_links_on_the_page_reach_the_translated_heading(self) -> None:
         self.assertProblem(
             CHINESE.replace('href="#许可证"', 'href="#自托管-autogpt"'),
-            'No link reaches the heading "许可证"',
+            'Links to headings in "许可证": the translation\'s reach "自托管 AutoGPT", '
+            'README.md\'s "License".',
         )
         self.assertProblem(
             CHINESE.replace('href="#许可证"', 'href="#license"'),
             "Links to no heading on the page: #license",
+        )
+
+    def test_swapped_links_on_the_page_are_found(self) -> None:
+        # Each still reaches a heading, and each heading is still reached once.
+        self.assertProblem(
+            CHINESE.replace(
+                '<a href="#自托管-autogpt">自托管</a> · <a href="#许可证">许可证</a>',
+                '<a href="#许可证">自托管</a> · <a href="#自托管-autogpt">许可证</a>',
+            ),
+            'Links to headings in "自托管": the translation\'s reach "许可证", '
+            'README.md\'s "Self-host AutoGPT".',
+            'Links to headings in "许可证": the translation\'s reach "自托管 AutoGPT", '
+            'README.md\'s "License".',
+        )
+
+    def test_links_on_the_page_can_move_within_a_sentence(self) -> None:
+        # Chinese can put a clause first, and its link with it.
+        english = ENGLISH.replace(
+            "## License\n",
+            "Read [the license](#license) before you [self-host](#self-host-autogpt).\n\n"
+            "## License\n",
+        )
+        chinese = CHINESE.replace(
+            "## 许可证\n",
+            "在[自托管](#自托管-autogpt)之前，请阅读[许可证](#许可证)。\n\n## 许可证\n",
+        )
+        self.assertEqual(sync.check_translation(english, chinese, ZH, terms()), [])
+        # When the links aren't in the same places, the page is compared whole.
+        self.assertEqual(
+            problems(CHINESE.replace("自托管</a> · <a", "自托管</a>、<a")), []
         )
 
     def test_images_must_match(self) -> None:
@@ -225,12 +261,53 @@ class Checks(unittest.TestCase):
             "Inline code in README.md but not in the translation: classic/",
         )
 
+    def test_inline_code_keeps_its_spaces(self) -> None:
+        # These two commands print different things.
+        english = ENGLISH.replace("`classic/`", "`printf 'a  b'`")
+        self.assertIn(
+            "Inline code in README.md but not in the translation: printf 'a  b'",
+            sync.check_translation(
+                english, CHINESE.replace("`classic/`", "`printf 'a b'`"), ZH, terms()
+            ),
+        )
+        self.assertEqual(
+            sync.check_translation(
+                english, CHINESE.replace("`classic/`", "`printf 'a  b'`"), ZH, terms()
+            ),
+            [],
+        )
+        # A line break in it is a space, so rewrapping a paragraph changes
+        # nothing, and one space comes off each end when both have one.
+        self.assertEqual(
+            sync.parse("Run `printf\n  'a  b'` now.").code_spans, ["printf 'a  b'"]
+        )
+        self.assertEqual(sync.parse("Type `` `x` `` here.").code_spans, ["`x`"])
+
     def test_headings_keep_their_number_and_levels(self) -> None:
         self.assertProblem(
             CHINESE.replace("## 自托管 AutoGPT", "### 自托管 AutoGPT"),
             "Headings: README.md has h1 h2 h2 h2, the translation h1 h2 h3 h2",
         )
         self.assertProblem(CHINESE.replace("## 看看团队如何工作\n", ""), "Headings")
+
+    def test_tables_keep_their_rows_and_cells(self) -> None:
+        # Without the row under its header, GitHub shows no table, though all
+        # its links, code and wording are still there.
+        self.assertProblem(
+            CHINESE.replace("|---|---|---|\n", ""),
+            "Table 1 isn't laid out as README.md's: the translation's rows are "
+            "3 cells, 3 cells, 3 cells; README.md's are 3 cells, ---|---|---, "
+            "3 cells, 3 cells.",
+        )
+        self.assertProblem(
+            CHINESE.replace("| 组件 | 许可证 | 含义 |", "| 组件 | 许可证 含义 |"),
+            "Table 1 isn't laid out as README.md's",
+        )
+        # The cells' text can change, and so can the spacing of the row under
+        # the header.
+        self.assertEqual(
+            problems(CHINESE.replace("|---|---|---|", "| --- | --- | --- |")), []
+        )
 
     def test_html_tags_and_comments_must_match(self) -> None:
         self.assertProblem(
@@ -267,7 +344,19 @@ class Checks(unittest.TestCase):
         # The phrase can sit inside a link or a table header; each one counts.
         self.assertProblem(
             CHINESE.replace("| 组件 | 许可证 | 含义 |", "| 组件 | 授权 | 含义 |"),
-            '"License" 3 time(s)',
+            '"License" 2 time(s) under the heading "License"',
+        )
+
+    def test_glossary_wording_is_under_the_same_heading(self) -> None:
+        # The approved wording under another heading doesn't make up for the
+        # heading that has a synonym instead.
+        self.assertProblem(
+            CHINESE.replace("## 看看团队如何工作", "## 团队在工作").replace(
+                "自托管最快的方式", "看看团队如何工作。自托管最快的方式"
+            ),
+            'Glossary: README.md has "See the team at work" 1 time(s) under the '
+            'heading "See the team at work", so the translation needs "看看团队如何工作" '
+            "as often there; it has it 0 time(s).",
         )
 
     def test_no_english_sentence_is_left_untranslated(self) -> None:
@@ -279,10 +368,33 @@ class Checks(unittest.TestCase):
             'Left in English: "Maria prepares the article, and Max researches prospects."',
         )
 
+    def test_a_short_sentence_left_in_english_is_found(self) -> None:
+        # Under six words, but a sentence: it ends in a full stop and has a
+        # word in lowercase, as names don't.
+        self.assertProblem(
+            CHINESE.replace("一份发布简报交给 Otto。", "One launch brief to Otto. "),
+            'Left in English: "One launch brief to Otto."',
+        )
+
     def test_short_names_in_english_are_fine(self) -> None:
-        # Names, the Classic heading and short phrases stay in English.
+        # Names, the Classic heading and short phrases stay in English, and so
+        # does a name with a full stop in it.
         self.assertEqual(
             problems(CHINESE.replace("Docker Hub 上的镜像", "Docker Hub image")), []
+        )
+        self.assertEqual(
+            sync.check_translation(
+                ENGLISH.replace(
+                    "researches prospects.",
+                    "researches prospects. Example Ltd. makes AutoGPT.",
+                ),
+                CHINESE.replace(
+                    "调研潜在客户。", "调研潜在客户。AutoGPT 由 Example Ltd. 开发。"
+                ),
+                ZH,
+                terms(),
+            ),
+            [],
         )
 
 
@@ -459,6 +571,15 @@ class Stream(unittest.TestCase):
         with self.assertRaises(sync.StreamError):
             sync.assemble(sse("x")[:15])
 
+    def test_a_stream_ends_with_message_stop(self) -> None:
+        # Without message_stop, its last event, the stream broke off, even
+        # after message_delta said end_turn.
+        whole = sse(json.dumps({"differences": []}))
+        self.assertEqual(sync.assemble(whole)["stop_reason"], "end_turn")
+        with self.assertRaises(sync.StreamError) as raised:
+            sync.assemble(whole[:-3])
+        self.assertEqual(raised.exception.error["type"], "api_error")
+
 
 class FakeApi:
     """Stands in for the Claude API's streamed Messages calls."""
@@ -472,6 +593,8 @@ class FakeApi:
         # Errors to raise, in order, before a call of that kind gets its reply.
         self.failures = {"translate": [], "back": [], "compare": []}
         self.requests = []
+        # The seconds waited before each try again.
+        self.waits = []
 
     @staticmethod
     def kind(body: dict) -> str:
@@ -533,7 +656,7 @@ def running(
         "read_blob",
         lambda root, blob: OLD_ENGLISH if blob == sync.blob_id(OLD_ENGLISH) else None,
     ), unittest.mock.patch.object(
-        sync, "_pause", lambda attempt, retry_after: None
+        sync.time, "sleep", api.waits.append
     ):
         if actions:
             os.environ["GITHUB_ACTIONS"] = "true"
@@ -783,6 +906,49 @@ class Translate(unittest.TestCase):
             self.assertIn("HTTP 529", stderr)
             self.assertEqual(len(api.requests), 3)
 
+    def test_a_reply_cut_before_message_stop_never_passes(self) -> None:
+        # The meaning check's empty list of differences, without the stream's
+        # last event: tried again, then the run fails.
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Workspace(folder, CHINESE, source=OLD_ENGLISH)
+            api = FakeApi()
+            api.replies["compare"] = sse(json.dumps({"differences": []}))[:-3]
+            code, stdout, stderr = self.translate(workspace, api)
+            self.assertNothingOpened(workspace, code)
+            self.assertIn("the reply broke off", stderr)
+            self.assertEqual(
+                [api.kind(r["body"]) for r in api.requests].count("compare"), 3
+            )
+
+    def test_the_apis_retry_after_is_waited_out(self) -> None:
+        # Trying again sooner than the API says would only fail again.
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Workspace(folder, CHINESE, source=OLD_ENGLISH)
+            api = FakeApi()
+            api.failures["translate"] = [
+                sync.HttpError(429, {"retry-after": "150"}, RATE_LIMITED),
+                sync.HttpError(429, {"retry-after": "soon"}, RATE_LIMITED),
+            ]
+            code, stdout, stderr = self.translate(workspace, api)
+            self.assertEqual(code, 0, stderr)
+            # The API's 150 seconds, then the run's own 30 for a Retry-After
+            # it can't read.
+            self.assertEqual(api.waits, [150.0, 30.0])
+
+    def test_a_retry_after_longer_than_the_run_waits_stops_it(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Workspace(folder, CHINESE, source=OLD_ENGLISH)
+            api = FakeApi()
+            api.failures["translate"] = [
+                sync.HttpError(429, {"retry-after": "900"}, RATE_LIMITED)
+            ]
+            code, stdout, stderr = self.translate(workspace, api)
+            self.assertNothingOpened(workspace, code)
+            self.assertIn("HTTP 429", stderr)
+            self.assertIn("It asked for 900 seconds before another try", stderr)
+            self.assertEqual(len(api.requests), 1)
+            self.assertEqual(api.waits, [])
+
     def test_a_missing_token_stops_the_run(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             workspace = Workspace(folder, CHINESE, source=OLD_ENGLISH)
@@ -893,16 +1059,16 @@ class Workflow(unittest.TestCase):
             self.jobs["translate"]["permissions"],
             {"contents": "read", "id-token": "write"},
         )
+        self.assertEqual(self.jobs["pull-request"]["permissions"], {"contents": "read"})
         self.assertEqual(
-            self.jobs["pull-request"]["permissions"],
-            {"contents": "read", "pull-requests": "read"},
+            self.jobs["close-outdated"]["permissions"], {"pull-requests": "read"}
         )
 
     def test_an_open_sync_pr_closes_once_readme_matches_dev_again(self) -> None:
         # After README.md is reverted, the translation on dev matches it again
         # (stale is false), so an open sync PR would land a translation of
         # what README.md no longer says.
-        job = self.jobs["pull-request"]
+        job = self.jobs["close-outdated"]
         self.assertIn("needs.translate.outputs.stale == 'false'", job["if"])
         close = next(
             step
@@ -917,7 +1083,34 @@ class Workflow(unittest.TestCase):
         self.assertIn("--delete-branch", close["run"])
         find = next(step for step in job["steps"] if step.get("id") == "outdated")
         self.assertIn("automation/readme-translation-sync", find["run"])
-        self.assertEqual(find["if"], "needs.translate.outputs.changed != 'true'")
+        self.assertNotIn("if", find)
+
+    def test_a_failed_run_closes_the_open_sync_pr(self) -> None:
+        # The open sync PR may be for an earlier README.md or glossary. When a
+        # job of a later run fails, or times out (it then ends cancelled), the
+        # PR closes instead of merging a translation of what README.md may no
+        # longer say. A run someone cancels does nothing.
+        job = self.jobs["close-outdated"]
+        self.assertEqual(job["needs"], ["translate", "pull-request"])
+        self.assertTrue(job["if"].startswith("!cancelled() && ("), job["if"])
+        for result in ("failure", "cancelled"):
+            self.assertIn(f"contains(needs.*.result, '{result}')", job["if"])
+        close = next(
+            step
+            for step in job["steps"]
+            if step.get("name") == "Close the sync PR that README.md no longer matches"
+        )
+        self.assertEqual(
+            close["env"]["RUN_FAILED"],
+            "${{ contains(needs.*.result, 'failure')"
+            " || contains(needs.*.result, 'cancelled') }}",
+        )
+        self.assertIn("actions/runs/$GITHUB_RUN_ID", close["run"])
+        # Only a translate job that succeeded and changed a translation leads
+        # to opening or updating it.
+        self.assertEqual(
+            self.jobs["pull-request"]["if"], "needs.translate.outputs.changed == 'true'"
+        )
 
     def test_actions_are_pinned_and_the_pr_holds_only_translations(self) -> None:
         for job in self.jobs.values():
