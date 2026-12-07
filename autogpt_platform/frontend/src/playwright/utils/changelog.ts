@@ -29,8 +29,16 @@ const LATEST_RELEASES: LatestRelease[] = [
 
 // The "What's new" popup opens over the chat composer's buttons until the
 // browser has seen the latest entry, and a click's hover keeps it open.
-export async function markChangelogSeen(context: BrowserContext) {
-  await context.route(`**${CHANGELOG_INDEX_MD_URL}`, answerSeenIndex);
+export async function markChangelogSeen(
+  context: BrowserContext,
+  markdown = CHANGELOG_INDEX,
+) {
+  const [latest] = parseChangelogIndex(markdown);
+  if (!latest)
+    throw new Error("The changelog fixture no longer parses as an index");
+  await context.route(`**${CHANGELOG_INDEX_MD_URL}`, (route) =>
+    answerSeenIndex(route, markdown, latest.slug),
+  );
   await context.route(`**${LATEST_RELEASES_URL}`, (route) =>
     route.fulfill({ json: { releases: LATEST_RELEASES } }).catch(() => {}),
   );
@@ -38,20 +46,20 @@ export async function markChangelogSeen(context: BrowserContext) {
 
 // Marks the latest entry seen before the page reads the index, which it
 // checks the marker against.
-async function answerSeenIndex(route: Route) {
+async function answerSeenIndex(route: Route, markdown: string, slug: string) {
   await route
     .request()
     .frame()
     .evaluate(
       ([key, value]) => window.localStorage.setItem(key, value),
-      [STORAGE_KEY, LATEST.slug],
+      [STORAGE_KEY, slug],
     )
     .catch(() => {});
   // A test's context closing mid-answer can't be fulfilled.
   await route
     .fulfill({
       contentType: "text/markdown; charset=utf-8",
-      body: CHANGELOG_INDEX,
+      body: markdown,
     })
     .catch(() => {});
 }

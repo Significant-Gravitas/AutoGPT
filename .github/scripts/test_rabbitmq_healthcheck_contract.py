@@ -10,15 +10,17 @@ runs the CLI; until then there is nothing to ping anyway.
 The check is deliberately simple. A health command must start with the guard,
 so an equivalent guard written another way is refused, and nothing after the
 first CLI call is checked (a trailing `; rabbitmqctl ...` would pass). It reads
-Compose healthchecks and workflow service containers' `--health-cmd`, not a
-step's own `docker run` or a composite action.
+Compose healthchecks and literal `--health-cmd` options in workflow service
+containers and run steps. It does not follow scripts or composite actions.
 """
 
 import re
 import shlex
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -27,6 +29,9 @@ COOKIE_GUARD = "test -f /var/lib/rabbitmq/.erlang.cookie && "
 # Each of these starts an Erlang node, which writes a missing cookie.
 RABBITMQ_CLI = re.compile(
     r"\brabbitmq(?:ctl|-diagnostics|-plugins|-queues|-streams|-upgrade)\b"
+)
+HEALTH_OPTION = re.compile(
+    r"""(?<![\w-])--health-cmd(?:=|\s+)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s]+)"""
 )
 HOW_TO_COMPLY = (
     f"start the health command with `{COOKIE_GUARD}`, so a root probe never "
@@ -52,7 +57,7 @@ def compose_healthchecks() -> dict[str, str]:
 
 
 def workflow_healthchecks() -> dict[str, str]:
-    """Every workflow service container's `--health-cmd`."""
+    """Literal health commands in workflow services and shell steps."""
     commands = {}
     for path in sorted((REPO_ROOT / ".github/workflows").glob("*.y*ml")):
         workflow = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
@@ -62,6 +67,14 @@ def workflow_healthchecks() -> dict[str, str]:
                 for command in health_commands(options):
                     key = f"{path.relative_to(REPO_ROOT)}: {job_name}.{name}"
                     commands[key] = command
+            for index, step in enumerate((job or {}).get("steps") or []):
+                script = str(step.get("run", "")).replace("\\\n", "")
+                for option_index, match in enumerate(HEALTH_OPTION.finditer(script)):
+                    key = (
+                        f"{path.relative_to(REPO_ROOT)}: "
+                        f"{job_name}.steps[{index}].health[{option_index}]"
+                    )
+                    commands[key] = health_commands(match.group())[0]
     return commands
 
 
@@ -104,6 +117,35 @@ class RabbitMQHealthcheckContractTest(unittest.TestCase):
     def test_health_commands_are_read_in_either_option_form(self) -> None:
         options = '--health-cmd "a b" --health-interval 30s --health-cmd="c d"'
         self.assertEqual(health_commands(options), ["a b", "c d"])
+
+    def test_run_step_healthchecks_reject_a_missing_cookie_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflows = root / ".github/workflows"
+            workflows.mkdir(parents=True)
+            workflow = workflows / "services.yml"
+            for guard in (COOKIE_GUARD, ""):
+                for separator, quote in ((" \\\n", "'"), ("=", '"')):
+                    with self.subTest(guard=guard, separator=separator):
+                        command = guard + "rabbitmq-diagnostics -q check_running"
+                        script = (
+                            "python - <<'PY'\nprint(\"broker's startup\")\nPY\n"
+                            f"docker run --health-cmd{separator}{quote}{command}{quote} rabbitmq\n"
+                        )
+                        workflow.write_text(
+                            yaml.safe_dump(
+                                {"jobs": {"test": {"steps": [{"run": script}]}}}
+                            ),
+                            encoding="utf-8",
+                        )
+                        with patch(__name__ + ".REPO_ROOT", root):
+                            commands = workflow_healthchecks()
+                        self.assertEqual(list(commands.values()), [command])
+                        if guard:
+                            self._assert_guarded(commands)
+                        else:
+                            with self.assertRaises(AssertionError):
+                                self._assert_guarded(commands)
 
     def _assert_guarded(self, commands: dict[str, str]) -> None:
         probes = {

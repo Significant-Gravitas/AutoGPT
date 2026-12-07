@@ -104,7 +104,7 @@ test("builder happy path: user can save the created agent", async ({
     await buildPage.createAndSaveSimpleAgent("Smoke Save Agent");
 
   await expect(page).toHaveURL(/flowID=/);
-  expect(await buildPage.isRunButtonEnabled()).toBeTruthy();
+  await expect(buildPage.getRunButton()).toBeEnabled();
 
   const response = await page.request.get(
     `/api/proxy/api/graphs/${graphId}?version=${graphVersion}`,

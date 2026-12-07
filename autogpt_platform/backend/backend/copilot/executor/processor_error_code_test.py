@@ -49,6 +49,16 @@ def no_trial_attribution(mocker):
     )
 
 
+@pytest.fixture
+def cancel_background_tasks(mocker):
+    cancel = AsyncMock(return_value=[])
+    mocker.patch(
+        "backend.copilot.background_execution.background_task_db",
+        return_value=SimpleNamespace(cancel_background_tasks=cancel),
+    )
+    return cancel
+
+
 class _FailingClose(_TrackedStream):
     """The stream ends on a StreamError, then closing it fails."""
 
@@ -128,7 +138,9 @@ async def test_a_streamed_errors_code_reaches_the_turns_completion() -> None:
     ],
 )
 async def test_a_later_failure_does_not_inherit_the_earlier_code(
-    close_error: BaseException, told: FailureCategory
+    close_error: BaseException,
+    told: FailureCategory,
+    cancel_background_tasks: AsyncMock,
 ) -> None:
     mark_completed = AsyncMock()
     with pytest.raises(type(close_error)):
@@ -136,3 +148,7 @@ async def test_a_later_failure_does_not_inherit_the_earlier_code(
 
     assert mark_completed.await_args.kwargs["error_code"] is None
     assert _what_a_bot_user_is_told(mark_completed) is told
+    if isinstance(close_error, asyncio.CancelledError):
+        cancel_background_tasks.assert_awaited_once_with("user-1", "sess-1", "turn-1")
+    else:
+        cancel_background_tasks.assert_not_awaited()

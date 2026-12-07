@@ -17,6 +17,7 @@ from backend.blocks.autopilot import (
     _inherited_permissions,
     _reset_recursion,
 )
+from backend.copilot.model import ChatSessionMetadata
 from backend.copilot.permissions import ALL_TOOL_NAMES, CopilotPermissions
 from backend.data.execution import ExecutionContext
 
@@ -158,14 +159,21 @@ class TestRunValidation:
         input_data = block.Input(prompt="do something", max_recursion_depth=3)
         ctx = _make_context()
         outputs = {}
-        # The recovery re-run reads the session through the database manager,
-        # which this test doesn't start.
-        with patch("backend.blocks.autopilot._enqueue_for_recovery"):
+        with patch(
+            "backend.blocks.autopilot._enqueue_for_recovery", new_callable=AsyncMock
+        ) as enqueue:
             async for name, value in block.run(input_data, execution_context=ctx):
                 outputs[name] = value
 
         assert outputs["session_id"] == "sess-fail"
         assert "boom" in outputs.get("error", "")
+        enqueue.assert_awaited_once_with(
+            "sess-fail",
+            ctx.user_id,
+            "do something",
+            False,
+            permissions=CopilotPermissions(),
+        )
 
     @pytest.mark.asyncio
     async def test_cancelled_error_yields_error_and_reraises(self, block):
@@ -231,23 +239,25 @@ class TestRunValidation:
             prompt="test", session_id="existing-sid", max_recursion_depth=3
         )
         ctx = _make_context()
-        existing = SimpleNamespace(
-            expert_id=None,
-            metadata=SimpleNamespace(
-                origin="automation",
-                llm_auth_provider="platform",
-                llm_credential_id=None,
-            ),
+        existing_session = SimpleNamespace(
+            expert_id=None, metadata=ChatSessionMetadata(origin="automation")
         )
         with patch(
             "backend.copilot.model.get_chat_session_metadata",
-            new=AsyncMock(return_value=existing),
-        ):
-            async for _ in block.run(input_data, execution_context=ctx):
-                pass
+            new_callable=AsyncMock,
+            return_value=existing_session,
+        ) as get_session:
+            outputs = {
+                name: value
+                async for name, value in block.run(input_data, execution_context=ctx)
+            }
 
+        get_session.assert_awaited_once_with("existing-sid", ctx.user_id)
         block.create_session.assert_not_called()
         block.execute_copilot.assert_awaited_once()
+        assert outputs["session_id"] == "existing-sid"
+        assert outputs["response"] == "ok"
+        assert "error" not in outputs
 
 
 # ---------------------------------------------------------------------------

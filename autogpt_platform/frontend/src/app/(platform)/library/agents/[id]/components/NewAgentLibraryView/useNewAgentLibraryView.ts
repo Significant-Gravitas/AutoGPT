@@ -97,14 +97,6 @@ export function useNewAgentLibraryView() {
   const isTemplateLoading = templateQuery.isLoading;
   const templateError = onTemplatesTab ? templateQuery.error : null;
 
-  useEffect(() => {
-    if (!activeTabRaw && !activeItem) {
-      setQueryStates({
-        activeTab: "runs",
-      });
-    }
-  }, [activeTabRaw, activeItem, setQueryStates]);
-
   const [sidebarCounts, setSidebarCounts] = useState({
     runsCount: 0,
     schedulesCount: 0,

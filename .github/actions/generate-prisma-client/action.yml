@@ -1,5 +1,9 @@
 name: Generate Prisma client
-description: Generate the backend's Prisma client and type stub, with the Prisma CLI cached and its download retried
+description: Reuse a validated Prisma client or generate it with the cached CLI
+outputs:
+  cache-hit:
+    description: Whether a validated generated client was restored
+    value: ${{ steps.generated-check.outputs.valid == 'true' }}
 runs:
   using: composite
   steps:
@@ -20,10 +24,49 @@ runs:
         path: ${{ steps.cli.outputs.dir }}
         key: ${{ steps.cli.outputs.key }}
 
-    - name: Generate Prisma client
+    - name: Resolve the generated client cache
+      id: generated
       shell: bash
       working-directory: autogpt_platform/backend
+      run: >-
+        poetry run python "$GITHUB_WORKSPACE/.github/scripts/cache_prisma_client.py"
+        locate --root "$GITHUB_WORKSPACE" --output "$GITHUB_OUTPUT"
+
+    - name: Cache the generated Prisma client
+      id: generated-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ runner.temp }}/generated-prisma-client
+        key: ${{ steps.generated.outputs.key }}
+
+    - name: Validate the restored client
+      id: generated-check
+      if: steps.generated-cache.outputs.cache-hit == 'true'
+      shell: bash
+      working-directory: autogpt_platform/backend
+      env:
+        PRISMA_PACKAGE: ${{ steps.generated.outputs.directory }}
+        PRISMA_CACHE_KEY: ${{ steps.generated.outputs.key }}
+        PRISMA_CACHE_DIR: ${{ runner.temp }}/generated-prisma-client
+      run: >-
+        poetry run python "$GITHUB_WORKSPACE/.github/scripts/cache_prisma_client.py"
+        restore --package "$PRISMA_PACKAGE" --key "$PRISMA_CACHE_KEY"
+        --cache "$PRISMA_CACHE_DIR"
+        --output "$GITHUB_OUTPUT"
+
+    - name: Generate Prisma client
+      if: steps.generated-check.outputs.valid != 'true'
+      shell: bash
+      working-directory: autogpt_platform/backend
+      env:
+        PRISMA_PACKAGE: ${{ steps.generated.outputs.directory }}
+        PRISMA_CACHE_KEY: ${{ steps.generated.outputs.key }}
+        PRISMA_CACHE_DIR: ${{ runner.temp }}/generated-prisma-client
       run: |
         bash "$GITHUB_WORKSPACE/.github/scripts/install-prisma-cli-with-retry.sh"
         poetry run prisma generate
         poetry run gen-prisma-stub
+        poetry run python -m compileall -q --invalidation-mode checked-hash "$PRISMA_PACKAGE"
+        poetry run python "$GITHUB_WORKSPACE/.github/scripts/cache_prisma_client.py" \
+          stage --package "$PRISMA_PACKAGE" --key "$PRISMA_CACHE_KEY" \
+          --cache "$PRISMA_CACHE_DIR"

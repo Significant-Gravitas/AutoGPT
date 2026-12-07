@@ -74,7 +74,7 @@ The full rules are in `docs/engineering/design-system.md`; `pnpm lint` enforces 
 
 ## Architecture
 
-- **Framework**: Next.js 15 App Router (client-first approach)
+- **Framework**: Next.js 16 App Router (client-first approach)
 - **Data Fetching**: Type-safe generated API hooks via Orval + React Query
 - **State Management**: React Query for server state, co-located UI state in components/hooks
 - **Component Structure**: Separate render logic (`.tsx`) from business logic (`use*.ts` hooks)

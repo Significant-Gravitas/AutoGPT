@@ -13,13 +13,13 @@ name: "CodeQL"
 
 on:
   push:
-    branches: [ "master", "release-*", "dev" ]
+    branches: ["master", "release-*", "dev"]
   pull_request:
-    branches: [ "master", "release-*", "dev" ]
+    branches: ["master", "release-*", "dev"]
   merge_group:
   workflow_dispatch:
   schedule:
-    - cron: '15 4 * * 0'
+    - cron: "15 4 * * 0"
 
 permissions:
   actions: read
@@ -29,12 +29,15 @@ permissions:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }})
+    env:
+      CODEQL_BUNDLE_SHA256: 4d8da37ad4fc6527c95133c4097353cdc36d59c890be161d8c9efaa8c7381e91
+      CODEQL_BUNDLE_URL: https://github.com/github/codeql-action/releases/download/codeql-bundle-v2.27.6/codeql-bundle-linux-arm64.tar.zst
     # Runner size impacts CodeQL analysis time. To learn more, please see:
     #   - https://gh.io/recommended-hardware-resources-for-running-codeql
     #   - https://gh.io/supported-runners-and-hardware-resources
     #   - https://gh.io/using-larger-runners (GitHub.com only)
     # Consider using larger runners or machines with greater resources for possible analysis time improvements.
-    runs-on: ${{ (matrix.language == 'swift' && 'macos-latest') || 'ubuntu-latest' }}
+    runs-on: ${{ (matrix.language == 'python' && 'ubuntu-24.04-arm') || (matrix.language == 'swift' && 'macos-latest') || 'ubuntu-latest' }}
     permissions:
       # required for all workflows
       security-events: write
@@ -50,10 +53,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - language: typescript
-          build-mode: none
-        - language: python
-          build-mode: none
+          - language: typescript
+            build-mode: none
+          - language: python
+            build-mode: none
         # CodeQL supports the following values keywords for 'language': 'c-cpp', 'csharp', 'go', 'java-kotlin', 'javascript-typescript', 'python', 'ruby', 'swift'
         # Use `c-cpp` to analyze code written in C, C++ or both
         # Use 'java-kotlin' to analyze code written in Java, Kotlin or both
@@ -63,47 +66,108 @@ jobs:
         # If you are analyzing a compiled language, you can modify the 'build-mode' for that language to customize how
         # your codebase is analyzed, see https://docs.github.com/en/code-security/code-scanning/creating-an-advanced-setup-for-code-scanning/codeql-code-scanning-for-compiled-languages
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      with:
-        persist-credentials: false
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
-    # Initializes the CodeQL tools for scanning.
-    - name: Initialize CodeQL
-      uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
-      with:
-        languages: ${{ matrix.language }}
-        build-mode: ${{ matrix.build-mode }}
-        # If you wish to specify custom queries, you can do so here or in a config file.
-        # By default, queries listed here will override any specified in a config file.
-        # Prefix the list here with "+" to use these queries and those in the config file.
-        config: |
-          paths-ignore:
-            - classic/frontend/build/**
-            # Byte copies of upstream skill files, kept as the record of what was
-            # vendored. Nothing runs them; the live copies under skills/ are scanned.
-            - autogpt_platform/catalog/provenance/originals/**
+      - name: Plan Python database reuse
+        if: matrix.language == 'python'
+        id: cache-plan
+        run: |
+          python3 -m unittest discover -s .github/scripts -p test_codeql_cache.py
+          python3 .github/scripts/codeql_cache.py plan
 
-        # For more details on CodeQL's query packs, refer to: https://docs.github.com/en/code-security/code-scanning/automatically-scanning-your-code-for-vulnerabilities-and-errors/configuring-code-scanning#using-queries-in-ql-packs
-        # queries: security-extended,security-and-quality
+      - name: Restore the dev Python database
+        id: cache-database
+        if: steps.cache-plan.outputs.consumer == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/codeql_databases
+          key: ${{ steps.cache-plan.outputs.prefix }}${{ steps.cache-plan.outputs.commit }}
+          restore-keys: ${{ steps.cache-plan.outputs.prefix }}
 
-    # If the analyze step fails for one of the languages you are analyzing with
-    # "We were unable to automatically build your code", modify the matrix above
-    # to set the build mode to "manual" for that language. Then modify this step
-    # to build your code.
-    # ℹ️ Command-line programs to run using the OS shell.
-    # 📚 See https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
-    - if: matrix.build-mode == 'manual'
-      shell: bash
-      run: |
-        echo 'If you are using a "manual" build mode for one or more of the' \
-          'languages you are analyzing, replace this with the commands to build' \
-          'your code, for example:'
-        echo '  make bootstrap'
-        echo '  make release'
-        exit 1
+      - name: Prepare the pinned cache reader
+        if: steps.cache-plan.outputs.consumer == 'true' && steps.cache-database.outputs.cache-matched-key != ''
+        id: cache-reader
+        run: |
+          archive="$RUNNER_TEMP/codeql-bundle.tar.zst"
+          curl --fail --location --retry 3 --connect-timeout 20 --max-time 180 \
+            "$CODEQL_BUNDLE_URL" --output "$archive"
+          printf '%s  %s\n' "$CODEQL_BUNDLE_SHA256" "$archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/codeql-reader"
+          tar -I zstd -xf "$archive" -C "$RUNNER_TEMP/codeql-reader"
+          echo "codeql-path=$RUNNER_TEMP/codeql-reader/codeql/codeql" >> "$GITHUB_OUTPUT"
+          echo "archive=$archive" >> "$GITHUB_OUTPUT"
 
-    - name: Perform CodeQL Analysis
-      uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
-      with:
-        category: "/language:${{matrix.language}}"
+      - name: Select cached or full Python analysis
+        if: steps.cache-plan.outputs.consumer == 'true'
+        id: cache-mode
+        env:
+          CACHE_KEY: ${{ steps.cache-plan.outputs.prefix }}
+          CODEQL: ${{ steps.cache-reader.outputs.codeql-path }}
+        run: >-
+          python3 .github/scripts/codeql_cache.py select
+          --database "$RUNNER_TEMP/codeql_databases" --key "$CACHE_KEY" --codeql "$CODEQL"
+
+      # Initializes the CodeQL tools for scanning.
+      - name: Initialize CodeQL
+        id: codeql
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        env:
+          CODEQL_OVERLAY_DATABASE_MODE: ${{ steps.cache-plan.outputs.producer == 'true' && 'overlay-base' || steps.cache-mode.outputs.mode }}
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          db-location: ${{ runner.temp }}/codeql_databases
+          tools: ${{ matrix.language == 'python' && (steps.cache-reader.outputs.archive || env.CODEQL_BUNDLE_URL) || '' }}
+          # If you wish to specify custom queries, you can do so here or in a config file.
+          # By default, queries listed here will override any specified in a config file.
+          # Prefix the list here with "+" to use these queries and those in the config file.
+          config: |
+            paths-ignore:
+              - classic/frontend/build/**
+              # Byte copies of upstream skill files, kept as the record of what was
+              # vendored. Nothing runs them; the live copies under skills/ are scanned.
+              - autogpt_platform/catalog/provenance/originals/**
+
+          # For more details on CodeQL's query packs, refer to: https://docs.github.com/en/code-security/code-scanning/automatically-scanning-your-code-for-vulnerabilities-and-errors/configuring-code-scanning#using-queries-in-ql-packs
+          # queries: security-extended,security-and-quality
+
+      # If the analyze step fails for one of the languages you are analyzing with
+      # "We were unable to automatically build your code", modify the matrix above
+      # to set the build mode to "manual" for that language. Then modify this step
+      # to build your code.
+      # ℹ️ Command-line programs to run using the OS shell.
+      # 📚 See https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
+      - if: matrix.build-mode == 'manual'
+        shell: bash
+        run: |
+          echo 'If you are using a "manual" build mode for one or more of the' \
+            'languages you are analyzing, replace this with the commands to build' \
+            'your code, for example:'
+          echo '  make bootstrap'
+          echo '  make release'
+          exit 1
+
+      - name: Perform CodeQL Analysis
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          category: "/language:${{matrix.language}}"
+
+      - name: Prepare the reusable dev Python database
+        if: steps.cache-plan.outputs.producer == 'true'
+        env:
+          CODEQL: ${{ steps.codeql.outputs.codeql-path }}
+          CACHE_KEY: ${{ steps.cache-plan.outputs.prefix }}
+        run: |
+          "$CODEQL" database cleanup "$RUNNER_TEMP/codeql_databases/python" --cache-cleanup=overlay
+          python3 .github/scripts/codeql_cache.py record \
+            --database "$RUNNER_TEMP/codeql_databases" --key "$CACHE_KEY" --codeql "$CODEQL"
+
+      - name: Save the dev Python database
+        if: steps.cache-plan.outputs.producer == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/codeql_databases
+          key: ${{ steps.cache-plan.outputs.prefix }}${{ steps.cache-plan.outputs.commit }}

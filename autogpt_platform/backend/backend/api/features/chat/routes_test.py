@@ -4448,13 +4448,11 @@ class TestStripInjectedContext:
         return {"role": role, "content": content}
 
     def test_strips_well_formed_prefix(self) -> None:
-
         original = "<user_context>\nbiz ctx\n</user_context>\n\nhello world"
         result = _strip_injected_context(self._msg("user", original))
         assert result["content"] == "hello world"
 
     def test_passes_through_message_without_prefix(self) -> None:
-
         result = _strip_injected_context(self._msg("user", "just a question"))
         assert result["content"] == "just a question"
 
@@ -4477,7 +4475,6 @@ class TestStripInjectedContext:
         assert result["content"] == content
 
     def test_assistant_messages_pass_through(self) -> None:
-
         original = "<user_context>\nfoo\n</user_context>\n\nhi"
         result = _strip_injected_context(self._msg("assistant", original))
         assert result["content"] == original
@@ -4522,7 +4519,6 @@ class TestStripInjectedContext:
         assert result is not msg
 
     def test_no_role_field_does_not_crash(self) -> None:
-
         msg = {"content": "hello"}
         result = _strip_injected_context(msg)
         # Without a role, the helper short-circuits without touching content.
@@ -5071,7 +5067,7 @@ def test_delete_local_session_only_cleans_up_after_deletion(
 def _mock_validate_session(
     mocker: pytest_mock.MockerFixture, *, session_id: str = "sess-1"
 ):
-    """Mock _validate_and_get_session to return a dummy session."""
+    """Supply a session and isolate the pending-message storage boundary."""
     from backend.copilot.model import ChatSession
 
     dummy = ChatSession.new(TEST_USER_ID, dry_run=False)
@@ -5079,6 +5075,9 @@ def _mock_validate_session(
         "backend.api.features.chat.routes._validate_and_get_session",
         new_callable=AsyncMock,
         return_value=dummy,
+    )
+    return mocker.patch.object(
+        chat_routes, "clear_pending_messages_unsafe", new_callable=AsyncMock
     )
 
 
@@ -5088,6 +5087,9 @@ def test_cancel_session_no_active_task(mocker: pytest_mock.MockerFixture) -> Non
     DB ``chatStatus='idle'`` or a fresh admit racing this read).  The
     separate test below covers the orphan-release branch."""
     _mock_validate_session(mocker)
+    stop_follow_ups = mocker.patch.object(
+        chat_routes, "stop_follow_ups", new=AsyncMock(return_value=[])
+    )
     mocker.patch(
         "backend.copilot.turn_queue.cancel_queued_turn",
         new=AsyncMock(return_value=False),
@@ -5120,6 +5122,8 @@ def test_cancel_session_no_active_task(mocker: pytest_mock.MockerFixture) -> Non
     data = response.json()
     assert data["cancelled"] is True
     assert data["reason"] == "no_active_session"
+    assert data["discarded_messages"] == []
+    stop_follow_ups.assert_awaited_once_with("sess-1")
 
 
 def test_cancel_session_releases_orphan_running(

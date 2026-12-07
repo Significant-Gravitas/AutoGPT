@@ -133,11 +133,21 @@ class ComposeCredentialsTest(unittest.TestCase):
         (job,) = re.findall(r"(?ms)^  test:\n(.*?)(?=^  \S|\Z)", workflow)
         (env,) = re.findall(r"(?m)^    env:\n((?:^      .*\n)+)", job)
         job_env = dict(re.findall(r'(?m)^      ([A-Z_]+): "([^"]*)"$', env))
-        (falkordb,) = re.findall(r'REDIS_ARGS: "--requirepass ([^"]+)"', job)
+        (falkordb,) = re.findall(
+            r"(?ms)^          start_falkordb\(\) \{\n(.*?)^          \}", job
+        )
+        (rabbitmq,) = re.findall(
+            r"(?ms)^          start_rabbitmq\(\) \{\n(.*?)^          \}", job
+        )
 
-        self.assertEqual(job_env.get("GRAPHITI_FALKORDB_PASSWORD"), falkordb)
-        self.assertIn("RABBITMQ_DEFAULT_PASS: ${{ env.RABBITMQ_DEFAULT_PASS }}", job)
-        self.assertIn("RABBITMQ_DEFAULT_PASS", job_env)
+        self.assertTrue(job_env.get("GRAPHITI_FALKORDB_PASSWORD"))
+        self.assertIn(
+            '-e "REDIS_ARGS=--requirepass $GRAPHITI_FALKORDB_PASSWORD"', falkordb
+        )
+        self.assertIn('-e "REDISCLI_AUTH=$GRAPHITI_FALKORDB_PASSWORD"', falkordb)
+        self.assertIn("--health-cmd 'redis-cli ping || exit 1'", falkordb)
+        self.assertTrue(job_env.get("RABBITMQ_DEFAULT_PASS"))
+        self.assertIn('-e "RABBITMQ_DEFAULT_PASS=$RABBITMQ_DEFAULT_PASS"', rabbitmq)
 
     def test_database_containers_run_the_password_entrypoint(self) -> None:
         for name, script in (
