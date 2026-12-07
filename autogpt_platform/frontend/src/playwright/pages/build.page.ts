@@ -351,9 +351,8 @@ export class BuildPage extends BasePage {
 
   // --- Run ---
 
-  async isRunButtonEnabled(): Promise<boolean> {
-    const runButton = this.page.locator('[data-id="run-graph-button"]');
-    return await runButton.isEnabled();
+  getRunButton(): Locator {
+    return this.page.locator('[data-id="run-graph-button"]');
   }
 
   async clickRunButton(): Promise<void> {
@@ -363,8 +362,7 @@ export class BuildPage extends BasePage {
     // 5s and caused flakes here. The toast is optional (only after save), so
     // the dismissal is guarded.
     await this.dismissSaveToast();
-    const runButton = this.page.locator('[data-id="run-graph-button"]');
-    await runButton.click();
+    await this.getRunButton().click();
   }
 
   // --- Undo / Redo ---
