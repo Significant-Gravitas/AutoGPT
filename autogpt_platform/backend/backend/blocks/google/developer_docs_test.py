@@ -7,6 +7,7 @@ _developer_knowledge_api_test.py.
 
 import pytest
 
+from backend.blocks._base import Block
 from backend.blocks.google._developer_knowledge_api import (
     TEST_CREDENTIALS,
     TEST_CREDENTIALS_INPUT,
@@ -19,6 +20,7 @@ from backend.blocks.google.developer_docs import (
     SearchGoogleDeveloperDocsBlock,
     search_params,
 )
+from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError, BlockInputError
 
 
@@ -82,6 +84,33 @@ async def test_each_block_calls_its_api_method_once(monkeypatch, call, args, exp
     calls = _patch_client(monkeypatch)
     await call(*args)
     assert calls == [expected]
+
+
+_BAD_SITE = 'web.dev" OR data_source = "example.com'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "block_class, input_data",
+    [
+        (SearchGoogleDeveloperDocsBlock, {"query": "q", "sites": [_BAD_SITE]}),
+        (AskGoogleDeveloperDocsBlock, {"question": "q", "sites": [_BAD_SITE]}),
+        (GetGoogleDeveloperDocsBlock, {"document_names": [_BAD_SITE]}),
+    ],
+)
+async def test_blocks_refuse_sites_and_links_that_arent_host_names(
+    monkeypatch, block_class: type[Block], input_data: dict
+):
+    calls = _patch_client(monkeypatch)
+    block = block_class()
+    with pytest.raises(BlockExecutionError, match="isn't a host name"):
+        async for _ in block.execute(
+            {"credentials": TEST_CREDENTIALS_INPUT, **input_data},
+            execution_context=ExecutionContext(),
+            credentials=TEST_CREDENTIALS,
+        ):
+            pass
+    assert calls == []
 
 
 def _search_input(**fields) -> SearchGoogleDeveloperDocsBlock.Input:

@@ -5,6 +5,7 @@ public developer documentation. It takes a Google Cloud API key, sent in the
 ``X-Goog-Api-Key`` header so the key never ends up in a URL.
 """
 
+import re
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
@@ -20,6 +21,9 @@ MAX_DOCUMENTS = 20
 CORPUS_URL = "https://developers.google.com/knowledge/reference/corpus-reference"
 # Our own reason for a successful reply we can't read; Google never sends it.
 UNREADABLE_REPLY = "UNREADABLE_REPLY"
+# What a documentation site's host name may contain. Anything else, such as a
+# quote, could change the meaning of the filter it is written into.
+_HOST_NAME = re.compile(r"[a-z0-9.-]+")
 
 # Each user brings their own Google Cloud API key. The platform offers no
 # shared key: one would pool every user's daily answer quota.
@@ -226,15 +230,9 @@ def build_filter(sites: list[str], custom_filter: str) -> str:
 
 
 def site_host(value: str) -> str:
-    """Accept a site as a host name or a URL: both give ``firebase.google.com``.
-
-    Only the host name counts: a port or user name in a link would never match
-    a data source.
-    """
+    """Accept a site as a host name or a URL: both give ``firebase.google.com``."""
     value = value.strip()
-    if not value:
-        return ""
-    return urlsplit(value if "://" in value else f"https://{value}").hostname or ""
+    return host_and_path(value)[0] if value else ""
 
 
 def to_document_name(value: str) -> str:
@@ -242,8 +240,27 @@ def to_document_name(value: str) -> str:
     value = value.strip()
     if value.startswith("documents/"):
         return value
-    parts = urlsplit(value if "://" in value else f"https://{value}")
-    return f"documents/{parts.hostname or ''}{parts.path}"
+    host, path = host_and_path(value)
+    return f"documents/{host}{path}"
+
+
+def host_and_path(value: str) -> tuple[str, str]:
+    """The host name and path of a link or bare host name.
+
+    Only the host name counts, without any port or user name, and it must be a
+    plain host name: a ``ValueError`` names anything else.
+    """
+    try:
+        parts = urlsplit(value if "://" in value else f"https://{value}")
+        host, path = parts.hostname or "", parts.path
+    except ValueError:  # e.g. an unclosed "[" in the host
+        host, path = "", ""
+    if not _HOST_NAME.fullmatch(host):
+        raise ValueError(
+            f"{value!r} isn't a host name or a link to a page, "
+            "such as firebase.google.com"
+        )
+    return host, path
 
 
 def to_passage(chunk: dict[str, Any]) -> DeveloperDocPassage:

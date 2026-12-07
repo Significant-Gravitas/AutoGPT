@@ -31,6 +31,10 @@ from ._developer_knowledge_api import (
 _SITES_EXAMPLE = (
     "e.g. firebase.google.com, developer.android.com or docs.cloud.google.com"
 )
+_CUSTOM_FILTER_DESCRIPTION = (
+    "Extra filter in Google's filter syntax, ANDed with the sites, "
+    "e.g. 'update_time >= \"2026-01-01T00:00:00Z\"'"
+)
 _ANSWER_QUOTA_HINT = (
     "Answers have a small daily quota (50 per project by default). Use Search "
     "Google Developer Docs instead, or ask Google for more quota."
@@ -74,12 +78,7 @@ class SearchGoogleDeveloperDocsBlock(Block):
             default_factory=list,
         )
         custom_filter: str = SchemaField(
-            description=(
-                "Extra filter in Google's filter syntax, ANDed with the sites, "
-                "e.g. 'update_time >= \"2026-01-01T00:00:00Z\"'"
-            ),
-            default="",
-            advanced=True,
+            description=_CUSTOM_FILTER_DESCRIPTION, default="", advanced=True
         )
         max_results: int = SchemaField(
             description="Maximum number of passages to return",
@@ -176,12 +175,7 @@ class AskGoogleDeveloperDocsBlock(Block):
             default_factory=list,
         )
         custom_filter: str = SchemaField(
-            description=(
-                "Extra filter in Google's filter syntax, ANDed with the sites, "
-                "e.g. 'update_time >= \"2026-01-01T00:00:00Z\"'"
-            ),
-            default="",
-            advanced=True,
+            description=_CUSTOM_FILTER_DESCRIPTION, default="", advanced=True
         )
 
     class Output(BlockSchemaOutput):

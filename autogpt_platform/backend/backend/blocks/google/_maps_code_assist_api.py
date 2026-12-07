@@ -138,9 +138,12 @@ def to_maps_passage(context: dict[str, Any]) -> MapsPlatformDocPassage:
     part of the code (``fmt.Printf("%s\\n", name)``), so it is never unescaped.
     """
     uri = context.get("documentationUri")
+    url = None
+    if isinstance(uri, str) and uri:
+        url = uri if "://" in uri else f"https://{uri}"
     return MapsPlatformDocPassage(
         text=context.get("text") or "",
-        url=(uri if "://" in uri else f"https://{uri}") if uri else None,
+        url=url,
         relevance_score=context.get("score"),
         api_state=context.get("apiState"),
     )

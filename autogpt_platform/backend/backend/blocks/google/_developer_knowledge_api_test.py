@@ -307,6 +307,50 @@ def test_to_document_name(value: str, expected: str):
     assert to_document_name(value) == expected
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        # A quote would close the data_source string and rewrite the filter.
+        'web.dev" OR data_source = "example.com',
+        "web dev",
+        "https://[::1/docs",
+        "https:///docs/auth",
+    ],
+)
+def test_sites_and_links_must_be_plain_host_names(value: str):
+    with pytest.raises(ValueError, match="isn't a host name or a link"):
+        build_filter([value], "")
+    with pytest.raises(ValueError, match="isn't a host name or a link"):
+        to_document_name(value)
+
+
+def test_to_passage_maps_every_field():
+    passage = to_passage(
+        {
+            "parent": "documents/web.dev/vitals",
+            "id": "chunk_0",
+            "content": "LCP measures loading.",
+            "relevanceScore": 0.92,
+            "document": {
+                "name": "documents/web.dev/vitals",
+                "uri": "https://web.dev/vitals",
+                "title": "Web Vitals",
+                "dataSource": "web.dev",
+                "updateTime": "2026-09-01T00:00:00Z",
+            },
+        }
+    )
+    assert passage.model_dump() == {
+        "document_name": "documents/web.dev/vitals",
+        "title": "Web Vitals",
+        "url": "https://web.dev/vitals",
+        "content": "LCP measures loading.",
+        "relevance_score": 0.92,
+        "site": "web.dev",
+        "updated_at": "2026-09-01T00:00:00Z",
+    }
+
+
 def test_to_passage_falls_back_to_the_document_name():
     passage = to_passage(
         {"content": "Text", "document": {"name": "documents/web.dev/a", "title": "A"}}

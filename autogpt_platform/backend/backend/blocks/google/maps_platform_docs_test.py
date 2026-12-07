@@ -217,6 +217,7 @@ def test_to_maps_passage_adds_a_scheme_to_bare_links():
     )
     assert github.url == "https://github.com/googlemaps/js-samples"
     assert to_maps_passage({}).url is None
+    assert to_maps_passage({"text": "x", "documentationUri": 7}).url is None
 
 
 async def _outputs(block, input_data) -> dict[str, list]:
@@ -227,7 +228,13 @@ async def _outputs(block, input_data) -> dict[str, list]:
 
 
 @pytest.mark.asyncio
-async def test_search_sends_the_query_filter_and_source():
+@pytest.mark.parametrize(
+    "product_filter, sent_filter",
+    [(" Places API ", {"filter": "Places API"}), ("   ", {})],
+)
+async def test_search_sends_the_query_filter_and_source(
+    product_filter: str, sent_filter: dict
+):
     block = SearchGoogleMapsPlatformDocsBlock()
     sent: list[dict] = []
 
@@ -239,15 +246,11 @@ async def test_search_sends_the_query_filter_and_source():
     outputs = await _outputs(
         block,
         SearchGoogleMapsPlatformDocsBlock.Input(
-            query="place details", product_filter=" Places API "
+            query="place details", product_filter=product_filter
         ),
     )
     assert sent == [
-        {
-            "llmQuery": "place details",
-            "source": "autogpt-platform",
-            "filter": "Places API",
-        }
+        {"llmQuery": "place details", "source": "autogpt-platform", **sent_filter}
     ]
     assert [p.text for p in outputs["results"][0]] == ["A", "B"]
     assert len(outputs["result"]) == 2
