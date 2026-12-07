@@ -47,7 +47,7 @@ export function StepList({
     <div className="border-t border-separator pt-3">
       <Collapsible
         open={list.isOpen}
-        onOpenChange={list.setIsOpen}
+        onOpenChange={list.toggle}
         triggerClassName="justify-start"
         trigger={
           <Text as="span" variant="body" weight="medium" tone="secondary">

@@ -211,6 +211,62 @@ describe("ExpertTaskCard steps", () => {
   });
 });
 
+describe("ExpertTaskCard steps when the status changes", () => {
+  function card(props: Partial<ExpertTaskCardProps>) {
+    return (
+      <ExpertTaskCard
+        title="Find 20 design agencies in Berlin"
+        expert={MAX}
+        status="working"
+        steps={steps(3)}
+        {...props}
+      />
+    );
+  }
+
+  function toggle(done: number) {
+    return screen.getByRole("button", {
+      name: `Max's to-do list: ${done} of 4 done`,
+    });
+  }
+
+  test.each(["done", "stuck", "scheduled"] as const)(
+    "a list open while it works closes when it turns %s, as a reloaded card shows it",
+    (next) => {
+      const { rerender } = render(card({}));
+      expect(toggle(3).getAttribute("aria-expanded")).toBe("true");
+
+      rerender(card({ status: next, steps: steps(4) }));
+      expect(toggle(4).getAttribute("aria-expanded")).toBe("false");
+    },
+  );
+
+  test("a list the person opened stays open when it finishes", async () => {
+    const { rerender } = render(card({ defaultStepsOpen: false }));
+    await userEvent.click(toggle(3));
+    expect(toggle(3).getAttribute("aria-expanded")).toBe("true");
+
+    rerender(
+      card({ defaultStepsOpen: false, status: "done", steps: steps(4) }),
+    );
+    expect(toggle(4).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  test("a turn waiting on the person keeps the list as it was", () => {
+    const { rerender } = render(card({}));
+    rerender(card({ status: "needs_you" }));
+    expect(toggle(3).getAttribute("aria-expanded")).toBe("true");
+  });
+
+  test("a stopped task closes its list, even one the person opened", async () => {
+    const { rerender } = render(card({ defaultStepsOpen: false }));
+    await userEvent.click(toggle(3));
+
+    rerender(card({ defaultStepsOpen: false, status: "cancelled" }));
+    expect(toggle(3).getAttribute("aria-expanded")).toBe("false");
+  });
+});
+
 describe("ExpertTaskCard design pass", () => {
   test("a scheduled repeat with no steps lists no to-do line", () => {
     renderCard({ status: "scheduled", steps: [], nextRun: "Dec 8, 9:00 AM" });
