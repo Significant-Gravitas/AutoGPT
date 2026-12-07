@@ -9,7 +9,7 @@ RFC 6749 clients do, and then calls the MCP server with the token it got.
 import secrets
 import uuid
 from collections.abc import AsyncGenerator
-from typing import Optional
+from typing import Any, Optional
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlparse
 
@@ -139,10 +139,29 @@ async def test_an_mcp_client_registers_itself_and_signs_in(
 
 
 @pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize(
+    "auth_members",
+    [
+        {},
+        # ChatGPT's: it prefers private_key_jwt, which this server doesn't
+        # advertise, so it signs in with none, and it adds a grant type.
+        {
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+            "grant_types": [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:jwt-bearer",
+            ],
+        },
+    ],
+    ids=["a public client's document", "ChatGPT's document"],
+)
 async def test_an_mcp_client_signs_in_with_a_metadata_document(
     mcp_user: str,
     monkeypatch: pytest.MonkeyPatch,
     fresh_metadata_document_limits: None,
+    auth_members: dict[str, Any],
 ):
     """Given a metadata URL, the SDK's client uses it as its client ID once the
     server advertises support, with registration off. The server fetches the
@@ -160,6 +179,7 @@ async def test_an_mcp_client_signs_in_with_a_metadata_document(
         client_id=client_id,
         client_name="MCP test client",
         redirect_uris=["http://localhost/callback"],
+        **auth_members,
     )
     fetch = AsyncMock(return_value=(document, 300))
     monkeypatch.setattr(oauth_client_metadata, "_fetch", fetch)
