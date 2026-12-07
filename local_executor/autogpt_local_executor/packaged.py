@@ -20,6 +20,7 @@ what tells two installs apart.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import json
 import os
@@ -27,6 +28,7 @@ import re
 import subprocess
 import sys
 from collections.abc import MutableMapping, Sequence
+from pathlib import Path
 from typing import Any
 
 # How a packaged shim is asked for one of SCRIPTS, in place of a command
@@ -502,6 +504,24 @@ def _keychain_backend() -> str:
     return name
 
 
+def sealed_program() -> str:
+    """A name for this program as macOS tells one program from another,
+    while the app is not signed with an identity that stays: what its
+    signature seals, which is the program itself, the app's `Info.plist`
+    and the seal over the app's other files. Another build has another
+    name, and what macOS was asked and answered for the build before is
+    not this one's: macOS asks again."""
+    main = Path(sys.executable)
+    contents = main.parent.parent
+    seen = hashlib.sha256()
+    for part in (main, contents / "Info.plist", contents / "_CodeSignature" / "CodeResources"):
+        try:
+            seen.update(part.read_bytes())
+        except OSError:
+            seen.update(b"-")
+    return seen.hexdigest()
+
+
 def _macos_frameworks() -> list[str]:
     """The macOS frameworks computer use, recording and `doctor` call."""
     from AppKit import NSPasteboard  # type: ignore[import-not-found]
@@ -535,6 +555,7 @@ __all__ = [
     "run_helper",
     "script",
     "script_command",
+    "sealed_program",
     "shim_command",
     "tray_command",
     "version_line",

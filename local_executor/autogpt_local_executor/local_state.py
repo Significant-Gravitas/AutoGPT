@@ -123,9 +123,9 @@ STOPPED = "stopped"
 IDLE = "idle"
 
 # For macOS, which asks a person before a program may see the screen or
-# control it: which of the two it has not allowed, and what to do. Nothing
-# is said of starting again: the daemon finds what was allowed since by
-# itself (daemon._macos_allows_it_now).
+# control it: which of the two it has not allowed, and where a person
+# allows it. A daemon that runs takes up a permission given later by
+# itself, with nothing started again (daemon._wait_for_macos_grants).
 _NOT_ALLOWED = (
     "Computer use is not working: macOS has not allowed it. In System Settings, under "
     "Privacy & Security, allow {}."

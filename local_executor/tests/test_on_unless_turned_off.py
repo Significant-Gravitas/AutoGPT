@@ -1051,18 +1051,25 @@ async def test_a_look_that_could_not_tell_one_of_the_two_changes_nothing(
         await daemon._computer_handler.close()
 
 
-async def test_macos_is_asked_often_while_a_person_may_be_at_it_and_seldom_from_then_on(
+async def test_the_wait_before_each_look_goes_by_how_many_looks_were_made(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_log: Path
 ) -> None:
     """A connection lasts for days, and a Mac may be left without the
-    permissions for all of them: a look is a process started each time."""
+    permissions for all of them: a look is a process started each time.
+    So the wait before a look goes by the look's number
+    (_grants_wait_seconds), which the wait for the permissions hands on,
+    look after look."""
     from autogpt_local_executor import daemon as daemon_module
 
     monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
     monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps({"accessibility": False}))
-    monkeypatch.setattr(daemon_module, "GRANTS_WATCH_SECONDS", 0.02)
-    monkeypatch.setattr(daemon_module, "GRANTS_QUICK_LOOKS", 3)
-    monkeypatch.setattr(daemon_module, "GRANTS_SLOW_SECONDS", 0.6)
+    asked_for: list[int] = []
+
+    def wait_before(looks: int) -> float:
+        asked_for.append(looks)
+        return 0.02
+
+    monkeypatch.setattr(daemon_module, "_grants_wait_seconds", wait_before)
     made = _macos_says(monkeypatch, (False, True))
     daemon = _a_machine(tmp_path, platform="darwin")
     ws = _Socket()
@@ -1082,20 +1089,77 @@ async def test_macos_is_asked_often_while_a_person_may_be_at_it_and_seldom_from_
         daemon._end_the_grants_check()
         await daemon._computer_handler.close()
 
-    between = [later - earlier for earlier, later in zip(made, made[1:])]
     assert len(made) >= 5
-    assert all(gap < 0.5 for gap in between[:2]), between
-    assert all(gap >= 0.55 for gap in between[2:4]), between
-    assert (daemon_module.GRANTS_QUICK_LOOKS, daemon_module.GRANTS_SLOW_SECONDS) == (3, 0.6)
+    # One wait before each look, asked for by the look's number, from 0.
+    assert asked_for[:5] == [0, 1, 2, 3, 4]
 
 
 def test_the_pace_of_the_looks_at_what_macos_allows() -> None:
-    """Every ten seconds for the first ten minutes, then once a minute."""
+    """Every ten seconds for the first sixty looks, which is ten minutes,
+    then once a minute."""
     from autogpt_local_executor import daemon as daemon_module
 
-    assert daemon_module.GRANTS_WATCH_SECONDS == 10.0
-    assert daemon_module.GRANTS_QUICK_LOOKS == 60
-    assert daemon_module.GRANTS_SLOW_SECONDS == 60.0
+    waits = [daemon_module._grants_wait_seconds(look) for look in range(63)]
+
+    assert waits == [10.0] * 60 + [60.0] * 3
+    assert (
+        daemon_module.GRANTS_WATCH_SECONDS,
+        daemon_module.GRANTS_QUICK_LOOKS,
+        daemon_module.GRANTS_SLOW_SECONDS,
+    ) == (10.0, 60, 60.0)
+
+
+async def test_a_driver_that_goes_on_saying_no_is_not_started_again_at_every_look(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_log: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """macOS says yes, and the driver, started again, still says that a
+    permission is missing. It should not, and a person can do nothing
+    about it. The driver is asked again at each look and started again
+    once a minute at most: not a driver for every look, for as long as
+    the connection lasts. The log says so, once for each such start."""
+    from autogpt_local_executor import daemon as daemon_module
+
+    monkeypatch.setattr(platform_info, "detect_platform", lambda: "darwin")
+    # Every driver, the first and any started after, says the same.
+    monkeypatch.setenv("FAKE_CUA_PERMISSIONS", json.dumps({"screen_recording": True}))
+    monkeypatch.setattr(daemon_module, "GRANTS_WATCH_SECONDS", 0.02)
+    made = _macos_says(monkeypatch, (True, True))
+    daemon = _a_machine(tmp_path, platform="darwin")
+    ws = _Socket()
+    daemon._ws = ws
+    watch: asyncio.Task[None] | None = None
+    caplog.set_level(logging.WARNING, logger="autogpt_local_executor.daemon")
+    try:
+        await daemon._preflight_or_raise()
+        await daemon._build_hello()
+        watch = _watch(daemon, ws)
+        for _moment in range(600):
+            if len(made) >= 6:
+                break
+            await asyncio.sleep(0.05)
+        assert ws.closed_with is None and not watch.done()
+    finally:
+        if watch is not None:
+            watch.cancel()
+        daemon._end_the_grants_check()
+        await daemon._computer_handler.close()
+
+    assert len(made) >= 6
+    started = [
+        line
+        for line in fake_log.read_text(encoding="utf-8").splitlines()
+        if '"event": "initialize"' in line
+    ]
+    assert len(started) == 2, "the first driver, and one started again for macOS's yes"
+    disagreed = [
+        record
+        for record in caplog.records
+        if "still reports a permission missing" in record.message
+    ]
+    assert len(disagreed) == 1
 
 
 async def test_the_app_can_have_the_connection_look_now_and_not_at_its_next_turn(

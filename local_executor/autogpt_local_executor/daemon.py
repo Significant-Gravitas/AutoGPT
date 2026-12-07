@@ -235,6 +235,18 @@ _GRANTS = {
 }
 
 
+def _not_granted(problem: str) -> str:
+    """What the log says where macOS has not granted what computer use
+    needs (`problem`, a key of _GRANTS), and what to do: in one wording,
+    whichever check found it."""
+    return (
+        f"macOS has not granted {_GRANTS[problem]} to the app that runs the local executor. "
+        "Run `autogpt-shim doctor` to have macOS ask for it, and grant it in System Settings, "
+        "under Privacy & Security. The machine's connection looks for it from here on, and "
+        "offers computer use once macOS allows it."
+    )
+
+
 # What the log says where the look for the driver was still under way when
 # HELLO had to go.
 _LOOK_TOOK_TOO_LONG = (
@@ -586,6 +598,13 @@ GRANTS_QUICK_LOOKS = 60
 GRANTS_SLOW_SECONDS = 60.0
 # How long one such look has.
 GRANTS_LOOK_SECONDS = 15.0
+
+
+def _grants_wait_seconds(looks: int) -> float:
+    """How long the machine's connection waits before its look number
+    `looks`, from 0, at what macOS allows."""
+    return GRANTS_WATCH_SECONDS if looks < GRANTS_QUICK_LOOKS else GRANTS_SLOW_SECONDS
+
 
 # When the shim received the request this task serves (loop time), set by
 # _dispatch: a computer-use call's deadline counts from it.
@@ -2574,9 +2593,7 @@ class ShimDaemon:
                 "no check of the macOS permissions has passed. Run `autogpt-shim doctor`.",
                 _Until.THE_GRANTS,
             )
-        return _LeftOut(
-            said, f"macOS has not granted {missing}. Run `autogpt-shim doctor`.", _Until.THE_GRANTS
-        )
+        return _LeftOut(said, _not_granted(said), _Until.THE_GRANTS)
 
     def _why_no_driver(self) -> str:
         """What the log says where the look found no driver: what kept a
@@ -2642,6 +2659,64 @@ class ShimDaemon:
                 exc_info=True,
             )
 
+    async def _wait_for_macos_grants(self) -> None:
+        """Wait until a check has found the macOS permissions.
+
+        A check found one missing. A person can give it at any time, and
+        nothing tells the driver: macOS keeps a "no" in the process that
+        was told it, so the driver that heard it goes on saying it with
+        the switch on (a chat's check through that driver as well). So
+        the machine's own connection asks macOS afresh, by a process
+        started for the asking, and once macOS says yes the driver is
+        replaced and asked again. A chat's session leaves that to the
+        machine's, whose driver it shares."""
+        handler = self._computer_handler
+        driver = handler.driver
+        looks = 0
+        # When the driver was last started again for a yes of macOS's
+        # (loop time): not at every look, should a new driver go on
+        # saying no to what macOS says yes to.
+        replaced: float | None = None
+        while not driver.permissions_granted:
+            check = self._grants_check
+            if check is None and not handler.shares_a_driver:
+                # The machine's start made none: its own look for the
+                # driver outlasted its wait.
+                check = self._the_machines_grants_check()
+            if check is not None and not check.done():
+                await asyncio.wait({check})
+                continue
+            # Sooner where this computer's app has just seen macOS say
+            # yes: the chat a person opens next is then given it.
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(_grants_wait_seconds(looks)):
+                    await self._look_again.wait()
+            self._look_again.clear()
+            looks += 1
+            if handler.shares_a_driver or driver.permissions_granted:
+                continue
+            if not await self._macos_allows_it_now():
+                replaced = None
+                continue
+            now = asyncio.get_running_loop().time()
+            again = replaced is None or now - replaced >= GRANTS_SLOW_SECONDS
+            if again:
+                replaced = now
+                if await driver.start_afresh():
+                    logger.info(
+                        "macOS allows computer use now: cua-driver is started again, "
+                        "since the one that ran was told otherwise"
+                    )
+            self._end_the_grants_check()
+            await asyncio.wait({self._the_machines_grants_check()})
+            if again and not driver.permissions_granted:
+                logger.warning(
+                    "macOS says it allows computer use, and cua-driver, started again, still "
+                    "reports a permission missing. It is asked at each look, and started "
+                    "again once in %g s at most.",
+                    GRANTS_SLOW_SECONDS,
+                )
+
     async def _wait_until(self, until: _Until) -> bool:
         """Wait for what a HELLO left computer use out for, for as long as
         it takes: the session's own time, not HELLO's. False where the wait
@@ -2654,54 +2729,7 @@ class ShimDaemon:
         elif until is _Until.A_DISPLAY:
             await asyncio.sleep(DISPLAY_WATCH_SECONDS)
         elif until is _Until.THE_GRANTS:
-            looks = 0
-            # When the driver was last started again for a yes of macOS's
-            # (loop time): not at every look, should a new driver go on
-            # saying no to what macOS says yes to.
-            replaced: float | None = None
-            while not driver.permissions_granted:
-                check = self._grants_check
-                if check is None and not handler.shares_a_driver:
-                    # The machine's start made none: its own look for the
-                    # driver outlasted its wait.
-                    check = self._the_machines_grants_check()
-                if check is not None and not check.done():
-                    await asyncio.wait({check})
-                    continue
-                # A check found one missing. A person can give it at any
-                # time, and nothing tells the driver: macOS keeps a "no"
-                # in the process that was told it, so the driver that
-                # heard it goes on saying it with the switch on (a chat's
-                # check through that driver as well). So the machine's own
-                # connection asks macOS afresh, by a process started for
-                # the asking, and once macOS says yes the driver is
-                # replaced and asked again. A chat's session leaves that
-                # to the machine's, whose driver it shares.
-                quick = looks < GRANTS_QUICK_LOOKS
-                # Sooner where this computer's app has just seen macOS say
-                # yes: the chat a person opens next is then given it.
-                with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(
-                        GRANTS_WATCH_SECONDS if quick else GRANTS_SLOW_SECONDS
-                    ):
-                        await self._look_again.wait()
-                self._look_again.clear()
-                looks += 1
-                if handler.shares_a_driver or driver.permissions_granted:
-                    continue
-                if not await self._macos_allows_it_now():
-                    replaced = None
-                    continue
-                now = asyncio.get_running_loop().time()
-                if replaced is None or now - replaced >= GRANTS_SLOW_SECONDS:
-                    replaced = now
-                    if await driver.start_afresh():
-                        logger.info(
-                            "macOS allows computer use now: cua-driver is started again, "
-                            "since the one that ran was told otherwise"
-                        )
-                self._end_the_grants_check()
-                await asyncio.wait({self._the_machines_grants_check()})
+            await self._wait_for_macos_grants()
         else:
             # A start that failed is not tried again by a watch that only
             # waited for it.
@@ -3905,16 +3933,8 @@ class ShimDaemon:
         # check that found one missing used to end the session, and now
         # goes on, so it takes the earlier yes back itself.
         driver.permissions_granted = False
-        labels = {"accessibility": "Accessibility", "screen_recording": "Screen Recording"}
         problem = "+".join(missing)
-        self._computer_use_works(
-            problem,
-            f"{' and '.join(labels[name] for name in missing)} permission not granted to "
-            "the app that runs the local executor. Run `autogpt-shim doctor` to have macOS "
-            "ask for it, and grant it in System Settings, under Privacy & Security. The "
-            "machine's connection looks for it from here on, and offers computer use once "
-            "macOS allows it.",
-        )
+        self._computer_use_works(problem, _not_granted(problem))
 
     async def _macos_allows_it_now(self) -> bool:
         """Ask macOS afresh whether it allows what computer use needs
@@ -3936,11 +3956,7 @@ class ShimDaemon:
             return True
         problem = "+".join(missing)
         if problem != self._computer_use_problem:
-            self._computer_use_works(
-                problem,
-                f"macOS has not granted {_GRANTS[problem]} to the app that runs the local "
-                "executor. Grant it in System Settings, under Privacy & Security.",
-            )
+            self._computer_use_works(problem, _not_granted(problem))
         return False
 
     def _end_the_grants_check(self) -> None:

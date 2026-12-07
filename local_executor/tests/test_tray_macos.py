@@ -3663,6 +3663,12 @@ def test_the_checks_stand_in_answers_a_look_as_the_app_reads_one(
     )
     assert (looks.asked("grants"), looks.asked("prove"), looks.asked("ask-folders")) == (2, 2, 2)
     assert looks.asked("ask-scripts") == 0
+    assert looks.lines()[:2] == ["grants -", "prove -"] and "grants folders" in looks.lines()
+    # What macOS no longer says to a look that does not ask.
+    looks.forget("folders")
+    assert macos_grants.read_answer(look("grants").stdout) == macos_grants.Looked(
+        accessibility=True, screen_recording=True
+    )
 
     # With the app's real program beside it, and the check's word, a look
     # goes to that program, as it was asked.

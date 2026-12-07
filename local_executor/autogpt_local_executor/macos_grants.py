@@ -17,10 +17,21 @@ process started for the one look (`packaged.script_command`), which macOS
 counts as the app's own, since the app started it: what it is told is what
 macOS says now.
 
+A look nobody pressed a button for never has macOS put a question up.
+macOS asks a person the first time a program lists Desktop, Documents or
+Downloads, and the first time its script controls another app, and for
+the folders it has no way to say what it would answer without asking. So
+only a look that a row's button set off (`ask-…`) lists a folder or runs
+a script. A look made in the background asks macOS only what it answers
+with nobody asked: the two answers below, and of scripts what
+`AEDeterminePermissionToAutomateTarget` says when it is told not to ask.
+
 Three kinds of look, by what they cost:
 
 - `grants`: the two answers macOS gives at once (may this app control the
-  computer, may it record the screen), and nothing started but the look.
+  computer, may it record the screen), what it will say of scripts with
+  nobody asked, and nothing started but the look. The folders too where
+  the look is told to, which is once macOS has answered for them.
 - `prove`: the same asked of computer use's driver, started as the daemon
   starts it and for this look alone, and then done: the front window read
   through accessibility, a picture of the screen taken. The calls are the
@@ -112,6 +123,15 @@ SETTINGS = {
 _SCRIPT = 'tell application "System Events" to count processes'
 # What `osascript` says where macOS was told no for the app it asked.
 _NOT_ALLOWED = "-1743"
+# How long the script itself has, within the look that runs it: the look
+# then ends by reading the script's answer, and not by being ended.
+SCRIPT_SECONDS = ASK_SECONDS - 30.0
+# What macOS answers when it is asked, with no person asked, whether the
+# app's scripts may control another app: that they may not, and that it
+# would have to ask (errAEEventNotPermitted, errAEEventWouldRequireUserConsent).
+_NOT_PERMITTED, _WOULD_ASK = -1743, -1744
+_SYSTEM_EVENTS = b"com.apple.systemevents"
+_CORE_SERVICES = "/System/Library/Frameworks/CoreServices.framework/CoreServices"
 
 
 @dataclass(frozen=True)
@@ -131,6 +151,9 @@ class Looked:
     # scripts control System Events. None where that was not looked at.
     folders: bool | None = None
     scripts: bool | None = None
+    # macOS says it would have to ask a person about scripts: it has not
+    # been asked, or what it was told is no longer this program's.
+    scripts_unasked: bool = False
     # Why the driver could not be asked, in a look through it.
     why: str | None = None
 
@@ -182,6 +205,7 @@ def read_answer(output: bytes | str) -> Looked | None:
         picture=picture or None,
         folders=yes_or_no(FOLDERS),
         scripts=yes_or_no(SCRIPTS),
+        scripts_unasked=said.get("scripts_unasked") is True,
         why=why if isinstance(why, str) else None,
     )
 
@@ -289,30 +313,30 @@ def open_settings(page: str, run: Any = subprocess.run) -> bool:
 def answer(what: str, also: str, driver: str) -> int:
     """Make the look `what` here, in the process that was started for it,
     and print what it found as one line of JSON."""
-    extra = [name for name in also.split(",") if name in (FOLDERS, SCRIPTS)]
     path = None if driver == "-" else driver
     found: dict[str, Any]
     if what == GRANTS:
-        found = _the_two_answers()
+        # What macOS answers with nobody asked. The folders only where
+        # the look is told to: listing one is what has macOS ask, until
+        # it has its answer. Never a script, which asks the same way.
+        found = {**_the_two_answers(), **_scripts_quietly()}
+        if FOLDERS in also.split(","):
+            found[FOLDERS] = _into_the_folders()
     elif what == PROVE:
         packaged.restore_environment_for_children()
         found = asyncio.run(_through_the_driver(path))
     elif what == ASK_CONTROL:
         # One question a look, and nothing else looked at beside it.
-        found, extra = _ask_to_control(), []
+        found = _ask_to_control()
     elif what == ASK_SEE:
-        found, extra = _ask_to_see(), []
+        found = _ask_to_see()
     elif what == ASK_FOLDERS:
-        found, extra = {}, [FOLDERS]
+        found = {FOLDERS: _into_the_folders()}
     elif what == ASK_SCRIPTS:
-        found, extra = {}, [SCRIPTS]
+        found = {SCRIPTS: _scripts_may()}
     else:
         print(f"no look is named {what!r}", file=sys.stderr)
         return 2
-    if FOLDERS in extra:
-        found[FOLDERS] = _into_the_folders()
-    if SCRIPTS in extra:
-        found[SCRIPTS] = _scripts_may()
     print(json.dumps(found, sort_keys=True), flush=True)
     return 0
 
@@ -373,6 +397,53 @@ def _into_the_folders(home: Path | None = None) -> bool:
     return allowed
 
 
+def _scripts_quietly(library: Any = None) -> dict[str, Any]:
+    """What macOS says of the app's scripts controlling System Events
+    when it is told not to ask a person: `scripts` true or false where it
+    has an answer, `scripts_unasked` where it would have to ask, and
+    nothing where it can't say. It can't while System Events is not
+    running, which it mostly is not: it runs for a few minutes after a
+    script used it. So this confirms or takes back an answer; it is no
+    way to have one from the start."""
+    import ctypes
+
+    try:
+        services = library or ctypes.CDLL(_CORE_SERVICES)
+        create, ask, dispose = (
+            services.AECreateDesc,
+            services.AEDeterminePermissionToAutomateTarget,
+            services.AEDisposeDesc,
+        )
+    except (OSError, AttributeError):
+        return {}
+
+    def four(letters: bytes) -> int:
+        return int.from_bytes(letters, "big")
+
+    create.argtypes = [ctypes.c_uint32, ctypes.c_char_p, ctypes.c_long, ctypes.c_void_p]
+    create.restype = ctypes.c_int16
+    ask.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_ubyte]
+    ask.restype = ctypes.c_int32
+    dispose.argtypes = [ctypes.c_void_p]
+    dispose.restype = ctypes.c_int16
+    # Room for macOS's description of the app that is asked about, which
+    # is twelve bytes as its header packs it, and sixteen unpacked.
+    target = ctypes.create_string_buffer(16)
+    named = create(four(b"bund"), _SYSTEM_EVENTS, len(_SYSTEM_EVENTS), target)
+    if named != 0:
+        return {}
+    try:
+        # Any event, to that app, and the last word is "do not ask".
+        status = int(ask(target, four(b"****"), four(b"****"), 0))
+    finally:
+        dispose(target)
+    if status == 0:
+        return {SCRIPTS: True}
+    if status == _NOT_PERMITTED:
+        return {SCRIPTS: False}
+    return {"scripts_unasked": True} if status == _WOULD_ASK else {}
+
+
 def _scripts_may(run: Any = subprocess.run) -> bool | None:
     """Whether macOS lets the app's scripts control System Events, by
     having one ask it something, as Otto's do. Where macOS was not asked
@@ -384,7 +455,7 @@ def _scripts_may(run: Any = subprocess.run) -> bool | None:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=ASK_SECONDS - 30,
+            timeout=SCRIPT_SECONDS,
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):

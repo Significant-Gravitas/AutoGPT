@@ -52,8 +52,10 @@ there the stand-in also answers the app's looks at what macOS allows, with
 what the check says macOS allows at that moment (STAND_IN_THAT_LOOKS,
 check_the_step). The window, its buttons, System Settings opening on a
 row's page, the picture and the app coming back after it was ended are
-the app's own. One pass at the end asks macOS for real and starts the real
-driver (check_the_step_for_real).
+the app's own. One pass asks macOS for real and starts the real driver
+(check_the_step_for_real), and a last start is the app's as after an
+update, where it must ask macOS nothing by itself
+(check_the_step_after_an_update).
 
 macOS only, on Apple silicon.
 """
@@ -1963,13 +1965,24 @@ class Looks:
         temp.write_text(json.dumps(found) + "\n", encoding="utf-8")
         os.replace(temp, self.folder / look)
 
+    def lines(self) -> list[str]:
+        """Every look the app asked for, in order: which, and what else it
+        was told to look at ("-" for nothing)."""
+        try:
+            return (self.folder / "asked").read_text(encoding="utf-8").splitlines()
+        except OSError:
+            return []
+
     def asked(self, look: str) -> int:
         """How often the app asked for the look `look`."""
-        try:
-            lines = (self.folder / "asked").read_text(encoding="utf-8").splitlines()
-        except OSError:
-            return 0
-        return sum(1 for line in lines if line.split(" ")[0] == look)
+        return sum(1 for line in self.lines() if line.split(" ")[0] == look)
+
+    def forget(self, *names: str) -> None:
+        """macOS has nothing to say of `names` any more, to a look that
+        does not ask."""
+        for name in names:
+            self.allows.pop(name, None)
+        self.say()
 
     def for_real(self, real: bool) -> None:
         if real:
@@ -2331,9 +2344,10 @@ def check_the_step(app: App, pictures: Pictures) -> None:
             pressed = stood.press_said(f"Open Settings: {STEP_ROWS[3]}")
             on_page = until(lambda: settings_page() == SETTINGS_PAGES["scripts"], 60)
             expect(
-                pressed.returncode == 0 and on_page,
-                f"its button opens System Settings on {SETTINGS_PAGES['scripts']} "
-                f"({pressed.stderr.strip()!r}, {settings_page()!r})",
+                pressed.returncode == 0 and on_page and looks.asked("ask-scripts") == 1,
+                f"its button opens System Settings on {SETTINGS_PAGES['scripts']}, and macOS, "
+                f"which has its answer, is asked no second time "
+                f"({pressed.stderr.strip()!r}, {settings_page()!r}, {looks.asked('ask-scripts')})",
             )
             osascript(_QUIT_SETTINGS, seconds=30)
 
@@ -2428,11 +2442,118 @@ def check_the_step(app: App, pictures: Pictures) -> None:
                 (answered, ended) == (0, 0),
                 f"the app quits after the step (asked: {answered}, it: {ended})",
             )
+        check_the_step_after_an_update(stood, looks, where, pictures)
     finally:
         stood.end()
         osascript(_QUIT_SETTINGS, seconds=30)
         for line in stood.left_running():
             subprocess.run(["/bin/kill", "-9", line.split()[0]], check=False)
+
+
+def check_the_step_after_an_update(
+    stood: App, looks: Looks, where: Path, pictures: Pictures
+) -> None:
+    """The app started as another program than the one its answers were
+    kept for, which is what an update is to macOS while the app is not
+    signed with an identity that stays. Everything was allowed before.
+
+    The app must ask macOS nothing by itself: a folder listed, or a script
+    run, would put macOS's question up at a start nobody is at. So the
+    rows for the folders and for scripts are as never asked, until their
+    buttons are pressed, and every look the app made was one that can
+    have macOS ask nothing. Nothing was taken back, so nothing opens by
+    itself and the icon has no mark."""
+    kept = stood.own / "tray" / "step.json"
+    held = read_json(kept)
+    expect(
+        isinstance(held.get("program"), str) and len(held["program"]) == 64,
+        f"the app keeps which program macOS's answers were for "
+        f"({ {name: held.get(name) for name in ('program', 'asked', 'folders', 'scripts')} })",
+    )
+    everything = ["control", "folders", "scripts", "see"]
+    held.update(
+        program="the-version-before",
+        answered="Done",
+        up=False,
+        asked=everything,
+        had=everything,
+        folders=True,
+        scripts=True,
+    )
+    kept.write_text(json.dumps(held), encoding="utf-8")
+    # macOS allows the first two. Of the folders and of scripts it says
+    # nothing to a look that does not ask.
+    looks.say(accessibility=True, screen_recording=True)
+    looks.forget("folders", "scripts")
+    before = len(looks.lines())
+    stood.stand_in.unlink(missing_ok=True)
+    stood.says.unlink(missing_ok=True)
+    stood.start()
+    if not until(stood.stand_in.is_file, 60):
+        expect(False, "started as after an update, the app starts its connection")
+        return
+    pid = int(stood.stand_in.read_text(encoding="ascii").strip())
+    with Connection(where, pid):
+        offered = until(lambda: STEP_ENTRY in stood.menu_said(), 60)
+        time.sleep(3)
+        expect(
+            offered and not stood.step_said() and "attention" not in stood.said(),
+            f"after an update the menu has the way to the window, and nothing opens or is "
+            f"marked by itself: nothing was taken back ({stood.menu_said()}, "
+            f"{list(stood.said())})",
+        )
+        if stood.find_icon() is None:
+            expect(False, "the app's icon is in the menu bar, for its entry to be chosen")
+            return
+        stood.choose_in_the_menu(STEP_ENTRY, stood.open_menu())
+        want = {
+            "control": ("Working", ""),
+            "see": ("Working", ""),
+            "folders": ("", "Ask now"),
+            "scripts": ("", "Ask now"),
+        }
+
+        def rows_now() -> dict[str, tuple[str, str]]:
+            return {
+                need: (str(row["done"]), str(row["button"]))
+                for need, row in stood.step_rows().items()
+            }
+
+        settled = until(lambda: rows_now() == want, 60)
+        expect(
+            settled,
+            f"the first two rows are as macOS has them, and the folders and scripts are to "
+            f"be asked for again ({rows_now()})",
+        )
+        step_window(
+            stood,
+            pictures,
+            "30-step-after-an-update",
+            "the app started as after an update, with everything allowed before: the two "
+            "rows macOS can't be asked about without a question are to be asked for again",
+        )
+        time.sleep(2 * 2.5)
+        since = looks.lines()[before:]
+        expect(
+            bool(since) and set(since) <= {"grants -", "prove -"},
+            f"and every look the app made by itself was one that can have macOS ask nothing "
+            f"({sorted(set(since))}, {len(since)} looks)",
+        )
+        held = read_json(kept)
+        expect(
+            held.get("program") not in (None, "the-version-before")
+            and held.get("asked") == []
+            and (held.get("folders"), held.get("scripts")) == (None, None),
+            f"what was kept for the program before is not this one's "
+            f"({ {name: held.get(name) for name in ('asked', 'folders', 'scripts')} })",
+        )
+        stood.press("Not now")
+        until(lambda: not stood.step_said(), 30)
+        answered, ended = stood.quit()
+        expect(
+            (answered, ended) == (0, 0),
+            f"the app quits after that (asked: {answered}, it: {ended})",
+        )
 
 
 def check_the_step_for_real(stood: App, looks: Looks, pictures: Pictures) -> None:
@@ -2465,6 +2586,29 @@ def check_the_step_for_real(stood: App, looks: Looks, pictures: Pictures) -> Non
     )
     if direct.returncode != 0 or not isinstance(proved.get("accessibility"), bool):
         return
+    # The look the app makes by itself, for real: macOS's two answers, and
+    # of scripts what macOS says to a call that asks no person. Nothing of
+    # the folders, which it is not told to list.
+    quiet = run(
+        [str(shim), "--packaged-helper", "macos-look", "grants", "-", "-"],
+        env=stood.env,
+        cwd=stood.work,
+    )
+    try:
+        told = json.loads(quiet.stdout.splitlines()[-1])
+    except (ValueError, IndexError):
+        told = None
+    expect(
+        quiet.returncode == 0
+        and isinstance(told, dict)
+        and {"accessibility", "screen_recording"}
+        <= set(told)
+        <= {"accessibility", "screen_recording", "scripts", "scripts_unasked"},
+        f"the look nobody presses for asks macOS, for real, only what it answers with nobody "
+        f"asked: its two answers, and what it says of scripts, which here is "
+        f"{ {name: told[name] for name in ('scripts', 'scripts_unasked') if name in told} if isinstance(told, dict) else None} "
+        f"(exit {quiet.returncode}: {told})",
+    )
     # The window first, by the menu's entry, and then the real looks: it
     # looks every two seconds while it is up, and its rows follow.
     if stood.find_icon() is None:

@@ -426,3 +426,46 @@ def test_something_that_worked_and_was_taken_back_brings_the_window_up() -> None
 
 def test_the_menus_entry_is_the_windows_heading() -> None:
     assert step.MENU_ENTRY == "Let Otto use this Mac's screen…"
+
+
+def test_what_macos_answered_is_kept_with_the_program_it_answered_for(tmp_path: Path) -> None:
+    """macOS has no way to say what it allows of the folders without asking
+    a person, so between two starts the app goes by what it kept: for one
+    program, as macOS tells programs apart."""
+    kept = Kept(
+        answered=step.DONE,
+        asked=frozenset({Need.CONTROL}),
+        had=frozenset(Need),
+        program="0f" * 32,
+        folders=True,
+        scripts=False,
+    )
+    path = tmp_path / "step.json"
+    path.write_bytes(step.written(kept))
+    assert step.read(path) == kept
+
+    # A file an earlier version kept has none of the three.
+    path.write_text(json.dumps({"answered": "Done", "asked": [], "had": []}), encoding="utf-8")
+    assert step.read(path) == Kept(answered=step.DONE)
+    # And what is none of them is not read as one.
+    path.write_text(json.dumps({"program": 7, "folders": "yes", "scripts": 1}), encoding="utf-8")
+    assert step.read(path) == Kept()
+    path.write_text(json.dumps({"program": ""}), encoding="utf-8")
+    assert step.read(path).program is None
+
+
+def test_what_macos_was_not_asked_was_not_taken_back() -> None:
+    """Only what macOS is known to say no to was lost. After an update the
+    folders and scripts are not known until their buttons are pressed, and
+    that marks no icon and opens no window."""
+    kept = Kept(had=frozenset(Need))
+    allowed = Found(control=True, see=True)
+
+    assert kept.lost(allowed) == frozenset()
+    assert [allowed.lacks(need) for need in Need] == [False, False, False, False]
+    refused = Found(control=True, see=True, folders=False, scripts=False)
+    assert kept.lost(refused) == frozenset({Need.FOLDERS, Need.SCRIPTS})
+    assert kept.lost(Found(folders=True, scripts=True)) == frozenset({Need.CONTROL, Need.SEE})
+    assert not step.due(
+        Kept(answered=step.DONE, had=frozenset(Need)), allowed, computer_use=True, connected=True
+    )

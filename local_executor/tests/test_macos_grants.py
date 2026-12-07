@@ -321,6 +321,7 @@ def looks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     )
     monkeypatch.setattr(macos_grants, "_into_the_folders", stand_in("folders", True))
     monkeypatch.setattr(macos_grants, "_scripts_may", stand_in("scripts", False))
+    monkeypatch.setattr(macos_grants, "_scripts_quietly", stand_in("quietly", {}))
     return made
 
 
@@ -332,27 +333,163 @@ def _printed(capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
     return found
 
 
-def test_a_look_at_the_two_answers_asks_macos_nothing_else(
+def test_a_look_nobody_pressed_for_runs_nothing_that_can_have_macos_ask(
     looks: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The folders and scripts are looked at only where the look is told
-    to: for those, looking is what has macOS show its question."""
+    """Listing Desktop, Documents or Downloads is what has macOS ask, and
+    so is a script that controls another app. The look the app and the
+    connection make by themselves does neither: it asks macOS for its two
+    answers, and of scripts what it says with nobody asked."""
     assert macos_grants.answer("grants", "-", "-") == 0
     assert _printed(capsys) == {"accessibility": True, "screen_recording": False}
-    assert looks == ["answers"]
+    assert looks == ["answers", "quietly"]
 
 
-def test_a_look_takes_in_the_folders_and_scripts_where_it_is_told_to(
+def test_a_look_lists_the_folders_only_where_it_is_told_to_and_never_runs_a_script(
     looks: list[str], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """The app tells a look to list the folders once macOS has answered
+    for them, when listing can ask nothing. No look but the one a row's
+    button sets off runs a script, whatever it is told."""
     assert macos_grants.answer("grants", "folders,scripts,something-else", "-") == 0
     assert _printed(capsys) == {
         "accessibility": True,
         "screen_recording": False,
         "folders": True,
-        "scripts": False,
     }
-    assert looks == ["answers", "folders", "scripts"]
+    assert looks == ["answers", "quietly", "folders"]
+    # Told to look at scripts alone, it lists no folder either.
+    assert macos_grants.answer("grants", "scripts", "-") == 0
+    assert "folders" not in _printed(capsys)
+    assert looks == ["answers", "quietly", "folders", "answers", "quietly"]
+
+
+def test_what_macos_says_of_scripts_with_nobody_asked_is_part_of_the_answer(
+    looks: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(macos_grants, "_scripts_quietly", lambda: {"scripts": False})
+    assert macos_grants.answer("grants", "-", "-") == 0
+    assert _printed(capsys)["scripts"] is False
+    monkeypatch.setattr(macos_grants, "_scripts_quietly", lambda: {"scripts_unasked": True})
+    assert macos_grants.answer("grants", "-", "-") == 0
+    assert macos_grants.read_answer(json.dumps(_printed(capsys))) == macos_grants.Looked(
+        accessibility=True, screen_recording=False, scripts_unasked=True
+    )
+    assert looks == ["answers", "answers"]
+
+
+def test_a_proof_lists_no_folder_and_runs_no_script(
+    looks: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def through(driver: str | None, bridge: Any = None) -> dict[str, Any]:
+        return {"accessibility": True}
+
+    monkeypatch.setattr(macos_grants, "_through_the_driver", through)
+    monkeypatch.setattr(packaged, "restore_environment_for_children", lambda: None)
+    assert macos_grants.answer("prove", "folders,scripts", "-") == 0
+    assert _printed(capsys) == {"accessibility": True}
+    assert looks == []
+
+
+def test_that_macos_would_have_to_ask_about_scripts_is_read_as_that() -> None:
+    assert macos_grants.read_answer(_says(scripts_unasked=True)) == macos_grants.Looked(
+        scripts_unasked=True
+    )
+    for other in (False, "true", 1, None):
+        assert macos_grants.read_answer(_says(scripts_unasked=other)) == macos_grants.Looked()
+
+
+class _Call:
+    """A stand-in for one function of a library that ctypes loaded: it
+    takes the settings such a function takes, and keeps what it was
+    called with."""
+
+    def __init__(self, answers: int) -> None:
+        self.answers = answers
+        self.calls: list[tuple[Any, ...]] = []
+
+    def __call__(self, *arguments: Any) -> int:
+        self.calls.append(arguments)
+        return self.answers
+
+
+class _Services:
+    """macOS's own library, as far as the look calls it."""
+
+    def __init__(self, status: int, named: int = 0) -> None:
+        self.AECreateDesc = _Call(named)
+        self.AEDeterminePermissionToAutomateTarget = _Call(status)
+        self.AEDisposeDesc = _Call(0)
+
+
+@pytest.mark.parametrize(
+    ("status", "found"),
+    [
+        (0, {"scripts": True}),
+        (-1743, {"scripts": False}),
+        (-1744, {"scripts_unasked": True}),
+        # System Events is not running, or anything else: nothing is said.
+        (-600, {}),
+        (-1, {}),
+    ],
+)
+def test_macos_is_asked_of_scripts_in_the_way_that_asks_no_person(
+    status: int, found: dict[str, Any]
+) -> None:
+    """macOS says whether the app's scripts may control System Events, to
+    a call that tells it not to ask a person: yes, no, that it would have
+    to ask, or nothing. The call's last word is that "do not ask"."""
+    services = _Services(status)
+
+    assert macos_grants._scripts_quietly(services) == found
+
+    ((target, event_class, event_id, ask_a_person),) = (
+        services.AEDeterminePermissionToAutomateTarget.calls
+    )
+    assert ask_a_person == 0
+    any_event = int.from_bytes(b"****", "big")
+    assert (event_class, event_id) == (any_event, any_event)
+    ((kind, app, length, into),) = services.AECreateDesc.calls
+    assert (kind, app, length) == (int.from_bytes(b"bund", "big"), b"com.apple.systemevents", 22)
+    assert into is target
+    assert services.AEDisposeDesc.calls == [(target,)]
+
+
+def test_where_macos_cant_name_the_app_it_is_asked_nothing() -> None:
+    services = _Services(0, named=-50)
+
+    assert macos_grants._scripts_quietly(services) == {}
+    assert services.AEDeterminePermissionToAutomateTarget.calls == []
+
+
+def test_on_a_computer_without_macos_library_nothing_is_said_of_scripts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(macos_grants, "_CORE_SERVICES", "/no/such/library")
+    assert macos_grants._scripts_quietly() == {}
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS's own library")
+def test_on_a_mac_the_real_call_answers_in_a_process_of_its_own() -> None:
+    """The call itself, as a look makes it, on this Mac: it ends, and says
+    one of the four things. (That it asks nobody is macOS's word for the
+    call; a test can't see a question that is not there.)"""
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import json; from autogpt_local_executor import macos_grants; "
+            "print(json.dumps(macos_grants._scripts_quietly()))",
+        ],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-600:]
+    found = json.loads(done.stdout.splitlines()[-1])
+    assert found in ({}, {"scripts": True}, {"scripts": False}, {"scripts_unasked": True})
 
 
 @pytest.mark.parametrize(
@@ -425,6 +562,10 @@ def test_a_script_asks_system_events_and_a_no_is_told_from_a_failure() -> None:
     with is not known, and not a no: the row then stays as it was."""
     allowed = _Ran()
     assert macos_grants._scripts_may(allowed) is True
+    # The script has less time than the look that runs it, which then ends
+    # by reading the script's answer and not by being ended.
+    assert allowed.calls[0][1]["timeout"] == macos_grants.SCRIPT_SECONDS
+    assert 0 < macos_grants.SCRIPT_SECONDS < macos_grants.ASK_SECONDS
     assert allowed.calls[0][0] == [
         "/usr/bin/osascript",
         "-e",

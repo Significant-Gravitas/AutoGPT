@@ -23,10 +23,17 @@ not start (one from a terminal): what macOS allows that one is another
 program's to ask for.
 
 Each look at what macOS allows is a process of its own, made in a thread
-here: every LOOK_SECONDS while the window is up, and otherwise once after
-the Mac connects and whenever the connection says something new about
-computer use. What a look found is taken up at the next tick, on the
-thread that draws.
+here. While the window is up and something is left: every LOOK_SECONDS
+for a while after a person did something at it, then less and less often
+(`Walk._wait`). Otherwise once after the Mac connects and whenever the
+connection says something new about computer use. What a look found is
+taken up at the next tick, on the thread that draws.
+
+No look made here by itself can have macOS put a question up: the
+questions come from a row's button, in this run of the app. macOS has no
+way to say what it allows of the folders without asking a person, so
+between two starts the app goes by what macOS last answered, for the same
+program, and after an update those rows are to be asked for again.
 """
 
 from __future__ import annotations
@@ -39,17 +46,27 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from .. import local_state, macos_grants
+from .. import local_state, macos_grants, packaged
 from . import model, step
 from .model import NOT_NOW, SIGN_IN_NOW, Asked, Doing, Facts
 from .step import Found, Need
 
 logger = logging.getLogger(__name__)
 
-# How often macOS is asked while the window is up: a row changes by itself
-# within this of a switch being turned on. A look that could not be made
-# is tried again after twice as long each time, up to LOOK_AGAIN_SECONDS.
+# How often macOS is asked while the window is up and something is left.
+# Every LOOK_SECONDS for QUICK_LOOKS looks after a person last did
+# something at it (a button, a switch turned on): a row changes by itself
+# within two seconds of its switch. Then, as the connection's own look
+# does, every SLOWER_SECONDS for SLOWER_LOOKS looks, and every
+# SLOWEST_SECONDS from then on. Each look is a process started for it,
+# and a window nobody is at is not worth one every two seconds. With
+# every row done nothing is looked for. A look that could not be made is
+# tried again after twice as long each time, up to LOOK_AGAIN_SECONDS.
 LOOK_SECONDS = 2.0
+QUICK_LOOKS = 60
+SLOWER_SECONDS = 10.0
+SLOWER_LOOKS = 60
+SLOWEST_SECONDS = 60.0
 LOOK_AGAIN_SECONDS = 60.0
 # How long a sign-in that was chosen in the window may take to begin,
 # before the window stops saying that it is under way. And how long the
@@ -106,6 +123,7 @@ class Walk:
         look: Callable[..., macos_grants.Looked | None] = macos_grants.look,
         open_settings: Callable[[str], bool] = macos_grants.open_settings,
         version: Callable[[], tuple[int, int]] = macos_grants.macos_version,
+        program: Callable[[], str] = packaged.sealed_program,
         monotonic: Callable[[], float] = time.monotonic,
         in_a_thread: Callable[[Callable[[], None]], None] | None = None,
     ) -> None:
@@ -114,6 +132,10 @@ class Walk:
         self._sign_in = sign_in
         self._driver = driver
         self._look, self._open_settings, self._version_of = look, open_settings, version
+        self._program_of = program
+        # This program, as macOS tells programs apart, once the first look
+        # has worked it out: what is kept is for one program.
+        self._program: str | None = None
         self._monotonic = monotonic
         self._in_a_thread = in_a_thread or _in_a_thread
         self.kept = step.read(own / KEPT)
@@ -139,10 +161,17 @@ class Walk:
         # What worked before and was found taken back.
         self.lost: frozenset[Need] = frozenset()
         self._looking = False
-        # When the last look began, and whether one has come back.
+        # When the last look began.
         self._look_began: float | None = None
-        self._has_looked = False
+        # How long to wait after a look that could not be made.
         self._pace = LOOK_SECONDS
+        # How many looks were made since a person last did something at
+        # the window: what the pace goes by (_wait).
+        self._looks = 0
+        # The rows for the folders and for scripts that macOS has answered
+        # for in this run, by a look their own button set off, and when:
+        # until then no look goes near a folder or runs a script.
+        self._answered: dict[Need, float] = {}
         # The connection's word about computer use at the last look.
         self._said_at_look: object = self
         self._asking: set[Need] = set()
@@ -163,7 +192,7 @@ class Walk:
         """The first start's window was answered with a button that goes
         on (Sign in, OK), and is still up: from here it is the walk's."""
         self._first, self.up = asked, True
-        self._touched = self._monotonic()
+        self._touch()
         if signing_in:
             self._sign_in_chosen = self._touched
 
@@ -177,7 +206,14 @@ class Walk:
     def want(self) -> None:
         """The menu's entry was chosen."""
         self._wanted = True
+        self._touch()
+
+    def _touch(self) -> None:
+        """A person did something at the window, or it came up in front
+        of them: they are taken to be at it, and macOS is asked at the
+        quick pace again."""
         self._touched = self._monotonic()
+        self._looks = 0
 
     def attended(self) -> bool:
         """Whether a person is at the window, as far as can be told: it is
@@ -273,10 +309,8 @@ class Walk:
         if connected and not self._looking:
             began = self._look_began
             due = began is None or said != self._said_at_look
-            # Again and again while the window is up or is waited for, and
-            # until a first look has come back: the step can't come before.
-            if (self.up or self._wanted or self.found is None) and began is not None:
-                due = due or now - began >= self._pace
+            if began is not None and self._keeps_looking():
+                due = due or now - began >= self._wait()
             if due:
                 # With the proof where the window is up, or will be: a row
                 # says Working for what was done.
@@ -308,7 +342,7 @@ class Walk:
             self.up = True
             if self._touched is None or self.lost or self.kept.up:
                 # It came by itself: a person may be at this Mac.
-                self._touched = now
+                self._touch()
         self._wanted = False
         if self._first is not None or not self.kept.up:
             self._first = None
@@ -323,7 +357,7 @@ class Walk:
         closed by the button in its corner."""
         if self._ended:
             return
-        self._touched = self._monotonic()
+        self._touch()
         if self._first is not None and self._drawn is not None and self._drawn.step is None:
             if name == SIGN_IN_NOW:
                 self._sign_in_chosen = self._monotonic()
@@ -383,6 +417,27 @@ class Walk:
             window = replace(window, lead=lead)
         return replace(first, window=window, buttons=(NOT_NOW,), goes_on=frozenset())
 
+    def _keeps_looking(self) -> bool:
+        """Whether macOS is asked again and again: until a first look has
+        come back, since the step can't come before, while the window is
+        waited for, and while it is up with something left. With every
+        row done there is nothing to look for."""
+        if self.found is None or self._wanted:
+            return True
+        return self.up and bool(self._step().left)
+
+    def _wait(self) -> float:
+        """How long after one look began the next is made, by how many
+        were made since a person last did something at the window, and
+        longer after one that could not be made."""
+        if self._looks < QUICK_LOOKS:
+            pace = LOOK_SECONDS
+        elif self._looks < QUICK_LOOKS + SLOWER_LOOKS:
+            pace = SLOWER_SECONDS
+        else:
+            pace = SLOWEST_SECONDS
+        return max(pace, self._pace)
+
     def _draw(self, shown: Shown) -> None:
         if shown != self._drawn:
             self._drawn = shown
@@ -434,6 +489,15 @@ class Walk:
             self._aside = True
         if row.button == step.OPEN_SETTINGS:
             self._in_a_thread(lambda: self._open(need))
+            remembered = need in (Need.FOLDERS, Need.SCRIPTS) and need not in self._answered
+            if remembered and need not in self._asking:
+                # That macOS said no for this row is what the app kept
+                # from an earlier run. Now that its button was pressed,
+                # macOS is asked, which no look nobody pressed for does:
+                # it answers no again, and from then on the row is looked
+                # at, and changes by itself once its switch is on.
+                self._asking.add(need)
+                self._in_a_thread(lambda: self._ask(need))
         elif row.button == step.ASK_NOW and need not in self._asking:
             self._asking.add(need)
             self._in_a_thread(lambda: self._ask(need))
@@ -461,12 +525,16 @@ class Walk:
             if answer is None:
                 # Nobody answered macOS's question: it is asked again.
                 return
+            self._answered[need] = self._monotonic()
             found = self.found or Found()
             self.found = (
                 replace(found, folders=answer)
                 if need is Need.FOLDERS
                 else replace(found, scripts=answer)
             )
+            if self.found != found:
+                # They have just answered macOS: someone is at this Mac.
+                self._touch()
             self._keep(replace(self.kept, asked=self.kept.asked | {need}))
             self._had()
 
@@ -476,29 +544,30 @@ class Walk:
 
     def _start_a_look(self, said: object, *, prove: bool) -> None:
         self._looking = True
-        self._look_began = self._monotonic()
+        began = self._look_began = self._monotonic()
+        self._looks += 1
         self._said_at_look = said
-        found = self.found
-        # What macOS was asked for from here is looked at as well: until
-        # it was, looking is what would have macOS ask.
-        also = [
-            name
-            for need, name, known in (
-                (Need.FOLDERS, macos_grants.FOLDERS, found.folders if found else None),
-                (Need.SCRIPTS, macos_grants.SCRIPTS, found.scripts if found else None),
-            )
-            if need in self.kept.asked and (known is not True or not self._has_looked)
-        ]
+        # The folders are listed only once macOS has answered for them in
+        # this run: until it has, listing one is what has macOS ask, and
+        # a look nobody pressed for must never do that. What the app kept
+        # from an earlier run is no such answer (macOS may have forgotten
+        # it since: an update is another program). Never a script.
+        also = [macos_grants.FOLDERS] if Need.FOLDERS in self._answered else []
         proved = self._proved
-        self._in_a_thread(lambda: self._make_a_look(also, prove, proved))
+        self._in_a_thread(lambda: self._make_a_look(also, prove, proved, began))
 
-    def _make_a_look(self, also: list[str], prove: bool, proved: tuple[bool, bool] | None) -> None:
+    def _make_a_look(
+        self, also: list[str], prove: bool, proved: tuple[bool, bool] | None, began: float
+    ) -> None:
         version: tuple[int, int] | None = None
+        program: str | None = None
         looked: macos_grants.Looked | None = None
         proof: macos_grants.Looked | None = None
         try:
             if self._version is None:
                 version = self._version_of()
+            if self._program is None:
+                program = self._program_of()
             looked = self._look(macos_grants.GRANTS, also, self._driver)
             if looked is not None and prove:
                 allowed = (looked.accessibility is True, looked.screen_recording is True)
@@ -506,7 +575,9 @@ class Walk:
                     proof = self._look(macos_grants.PROVE, (), self._driver)
                     proved = allowed
         finally:
-            self._hand_in(lambda: self._looked(version, looked, proof, proved, also))
+            self._hand_in(
+                lambda: self._looked(version, program, looked, proof, proved, also, began)
+            )
 
     def _hand_in(self, came: Callable[[], None]) -> None:
         with self._came:
@@ -521,32 +592,60 @@ class Walk:
     def _looked(
         self,
         version: tuple[int, int] | None,
+        program: str | None,
         looked: macos_grants.Looked | None,
         proof: macos_grants.Looked | None,
         proved: tuple[bool, bool] | None,
         also: list[str],
+        began: float,
     ) -> None:
         self._looking = False
         if version is not None:
             self._version = version
+        if program is not None and self._program is None:
+            self._program = program
+            if self.kept.program != program:
+                # Another program to macOS than the one this was kept for:
+                # an update, while the app is not signed with an identity
+                # that stays. What macOS was asked, and what it answered
+                # for the folders and for scripts, was that program's.
+                self._keep(
+                    replace(
+                        self.kept, program=program, asked=frozenset(), folders=None, scripts=None
+                    )
+                )
         if looked is None:
             self._pace = min(self._pace * 2, LOOK_AGAIN_SECONDS)
             return
         self._pace = LOOK_SECONDS
-        self._has_looked = True
-        was = self.found or Found()
+        # Before the first look of a run: what macOS last answered for
+        # the folders and for scripts, for this program.
+        was = self.found or Found(folders=self.kept.folders, scripts=self.kept.scripts)
 
         def now(told: bool | None, before: bool | None) -> bool | None:
             return before if told is None else told
 
+        def since(need: Need) -> bool:
+            """Whether macOS answered a row's own question after this look
+            began: what the look says of that row is then the older."""
+            return self._answered.get(need, began - 1) >= began
+
+        folders, scripts = was.folders, was.scripts
+        if macos_grants.FOLDERS in also:
+            # Only where the look was told to look at them, which is
+            # after macOS answered for them.
+            folders = now(looked.folders, folders)
+        if not since(Need.SCRIPTS):
+            # What macOS says of scripts with nobody asked: an answer, or
+            # that it would have to ask, or nothing.
+            scripts = None if looked.scripts_unasked else now(looked.scripts, scripts)
         control = bool(now(looked.accessibility, was.control))
         see = bool(now(looked.screen_recording, was.see))
         found = Found(
             control=control,
             see=see,
-            # Of these two, only what the look was told to look at.
-            folders=now(looked.folders if macos_grants.FOLDERS in also else None, was.folders),
-            scripts=now(looked.scripts if macos_grants.SCRIPTS in also else None, was.scripts),
+            folders=folders,
+            scripts=scripts,
             # What was done to check stands for as long as macOS allows it.
             read_a_window=was.read_a_window and control,
             took_a_picture=was.took_a_picture and see,
@@ -561,10 +660,10 @@ class Walk:
                 found = replace(found, read_a_window=read, took_a_picture=took)
                 self._picture = proof.picture if took else None
         if (control, see) != (was.control, was.see) or self.found is None:
-            if self.found is not None and self.up:
-                # A switch was turned: someone is at this Mac.
-                self._touched = self._monotonic()
             self._nudge(control and see)
+        if self.up and self.found is not None and found != self.found:
+            # A switch was turned: someone is at this Mac.
+            self._touch()
         if not (control or see):
             # Nothing to prove, and nothing proved: what macOS allows
             # again later is checked again by doing it.
@@ -581,9 +680,11 @@ class Walk:
             need for need in self.lost if not found.has(need)
         )
         has = frozenset(need for need in Need if found.has(need))
-        had = self.kept.had | has
-        if had != self.kept.had:
-            self._keep(replace(self.kept, had=had))
+        kept = replace(
+            self.kept, had=self.kept.had | has, folders=found.folders, scripts=found.scripts
+        )
+        if kept != self.kept:
+            self._keep(kept)
 
     def _nudge(self, allowed: bool) -> None:
         """Have the connection look now, where macOS allows what it may be
@@ -624,4 +725,15 @@ def _in_a_thread(work: Callable[[], None]) -> None:
     threading.Thread(target=run, name="macos-look", daemon=True).start()
 
 
-__all__ = ["ATTENDED_SECONDS", "KEPT", "LOOK_SECONDS", "NOT_ALLOWED", "Shown", "Walk"]
+__all__ = [
+    "ATTENDED_SECONDS",
+    "KEPT",
+    "LOOK_SECONDS",
+    "NOT_ALLOWED",
+    "QUICK_LOOKS",
+    "SLOWER_LOOKS",
+    "SLOWER_SECONDS",
+    "SLOWEST_SECONDS",
+    "Shown",
+    "Walk",
+]

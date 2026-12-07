@@ -350,17 +350,17 @@ MAC_WELCOME_NOT_AT_LOGIN = (
     f"{MAC_ICON}, then Start at login."
 )
 
-# Why computer use and commands are off where a connection for this
-# computer was set up in a terminal (`autogpt-shim install`, the setup
-# card's command) and the program can't read what it was set up with: it
-# may have been set up without one of them (app.Tray, which then holds
-# both off). The start of a sentence that goes on with what is off.
 # The menu's entry for a Mac's window for what macOS has to allow, while
 # something is left (step.py has the window's words), and what the icon
 # says where macOS took back something it had allowed.
 MAC_STEP_ENTRY = "Let Otto use this Mac's screen…"
 MAC_LOST = "macOS no longer allows something Otto needs."
 
+# Why computer use and commands are off where a connection for this
+# computer was set up in a terminal (`autogpt-shim install`, the setup
+# card's command) and the program can't read what it was set up with: it
+# may have been set up without one of them (app.Tray, which then holds
+# both off). The start of a sentence that goes on with what is off.
 SERVICE_NOT_READ = f"{NAME} couldn't read the settings it was set up with in a terminal"
 SETTINGS_NOT_READ = f"{NAME} couldn't read its saved settings"
 

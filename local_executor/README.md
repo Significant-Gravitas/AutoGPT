@@ -669,6 +669,19 @@ What it is today:
   every update, and whenever a chat finds computer use not working. Where
   macOS has taken back something it had allowed, the icon carries a
   warning mark and the window opens on that row.
+- The app never has macOS ask you anything by itself: macOS's questions
+  come only from a row's button. macOS has no way to say what it allows of
+  your folders without asking, so for those the app goes by what macOS
+  last answered. After an update, which is a new program to macOS while
+  the app is not signed, the rows for the folders and for scripts are to
+  be asked for again, and the menu has **Let Otto use this Mac's screen…**
+  until they are. A folder switch you turn off in System Settings later
+  is noticed while the window is up in the same run, and otherwise not
+  until the row's button is pressed again.
+- While the window is up and something is left, the app looks every two
+  seconds for two minutes after you last did something at it, then every
+  ten seconds for ten minutes, then once a minute. With every row done it
+  looks no more.
 - **Start at login** is a file of the account's own,
   `~/Library/LaunchAgents/co.agpt.autogpt.localpc.plist`, which names the
   app where it is. Opened for the first time from `/Applications` or from

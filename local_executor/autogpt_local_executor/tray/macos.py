@@ -97,12 +97,12 @@ LOGO_POINTS = 64.0
 STEP_WIDTH = 480.0
 STEP_MARGIN = 28.0
 STEP_SIDE = 116.0
+PICTURE_POINTS = 132.0
 # How large a row's picture is drawn, in points.
 STEP_SYMBOL_POINTS = 17.0
 # How far from the screen's left edge the window stands once it stands
 # aside, in points.
 ASIDE_POINTS = 16.0
-PICTURE_POINTS = 132.0
 # The mark on the icon for something to look at, by macOS's name for it,
 # and its size in the icon's corner.
 ATTENTION_SYMBOL = "exclamationmark.triangle.fill"

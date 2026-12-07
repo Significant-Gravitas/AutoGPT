@@ -55,6 +55,14 @@ class _Macos:
         self.can_look = True
         # Whether the look that proves, through the driver, comes back.
         self.can_prove = True
+        # Whether System Events runs. Only then does macOS say anything of
+        # scripts with nobody asked, and a script that asks it starts it.
+        self.events_run = False
+        # This program, as macOS tells programs apart.
+        self.program = "this build"
+        # What macOS has answered for since the app last started: of the
+        # folders, only that may a look nobody pressed for look at.
+        self.answered_this_run: set[str] = set()
         self.looks: list[tuple[str, tuple[str, ...]]] = []
         self.opened: list[str] = []
         self.drivers: list[str | None] = []
@@ -84,24 +92,36 @@ class _Macos:
         if what == macos_grants.ASK_FOLDERS:
             return macos_grants.Looked(folders=self._asked("folders"))
         if what == macos_grants.ASK_SCRIPTS:
+            self.events_run = True
             return macos_grants.Looked(scripts=self._asked("scripts"))
         assert what == macos_grants.GRANTS
-        for name in also:
-            assert (
-                getattr(self, name) is not None
-            ), f"a look at {name} before macOS was asked: macOS puts its question up, unasked"
+        # A look nobody pressed for: it must not be able to have macOS ask.
+        assert set(also) <= {"folders"}, f"a look nobody pressed for was told to look at {also}"
+        if "folders" in also:
+            assert "folders" in self.answered_this_run, (
+                "a look at the folders before macOS answered for them in this run: "
+                "macOS may put its question up, unasked"
+            )
         return macos_grants.Looked(
             accessibility=self.control,
             screen_recording=self.see,
             folders=self.folders if "folders" in also else None,
-            scripts=self.scripts if "scripts" in also else None,
+            # What macOS says of scripts with nobody asked.
+            scripts=self.scripts if self.events_run else None,
+            scripts_unasked=self.events_run and self.scripts is None,
         )
 
     def _asked(self, name: str) -> bool | None:
         if getattr(self, name) is None:
             setattr(self, name, self.answers[name])
         answer: bool | None = getattr(self, name)
+        if answer is not None:
+            self.answered_this_run.add(name)
         return answer
+
+    def restarted(self) -> None:
+        """The app starts again: nothing was answered in its new run."""
+        self.answered_this_run.clear()
 
     def open_settings(self, page: str) -> bool:
         self.opened.append(page)
@@ -128,10 +148,12 @@ class _A:
     def again(self, **more: Any) -> Walk:
         """The app, started again: what it remembers is what it kept."""
         self.windows.clear()
+        self.macos.restarted()
         options: dict[str, Any] = {
             "look": self.macos.look,
             "open_settings": self.macos.open_settings,
             "version": lambda: self.macos.version,
+            "program": lambda: self.macos.program,
             "monotonic": lambda: self.now,
             # At once: what a look found is there for the next tick.
             "in_a_thread": lambda work: work(),
@@ -320,17 +342,67 @@ def test_a_row_changes_by_itself_once_macos_says_yes(tmp_path: Path) -> None:
     assert a.kept()["had"] == ["control"] and a.kept()["answered"] is None
 
 
-def test_macos_is_asked_every_two_seconds_while_the_window_is_up(tmp_path: Path) -> None:
-    a = _A(tmp_path)
-    a.tick()
-    looks = a.macos.made(macos_grants.GRANTS)
-
-    for _second in range(10):
+def _pass(a: _A, seconds: int) -> int:
+    """Let `seconds` pass, with a tick each second as the app has them,
+    and say how many looks at what macOS allows were made meanwhile."""
+    before = a.macos.made(macos_grants.GRANTS)
+    for _second in range(seconds):
         a.now += 1.0
         a.walk.tick(connected())
+    return a.macos.made(macos_grants.GRANTS) - before
 
-    assert walk.LOOK_SECONDS == 2.0
-    assert a.macos.made(macos_grants.GRANTS) == looks + 5
+
+def test_the_window_asks_macos_often_only_for_a_while_after_someone_was_at_it(
+    tmp_path: Path,
+) -> None:
+    """Each look is a process started for it. Every two seconds for two
+    minutes after a person last did something at the window, so that a row
+    changes as its switch is turned. Then every ten seconds for ten
+    minutes, as the connection's own look does, and once a minute from
+    then on: a window nobody is at is not worth a process every two
+    seconds for as long as it stays up."""
+    a = _A(tmp_path)
+    a.tick()
+
+    assert _pass(a, 120) == walk.QUICK_LOOKS == 60
+    assert _pass(a, 600) == walk.SLOWER_LOOKS == 60
+    assert _pass(a, 600) == 10
+    assert (walk.LOOK_SECONDS, walk.SLOWER_SECONDS, walk.SLOWEST_SECONDS) == (2.0, 10.0, 60.0)
+
+
+def test_someone_at_the_window_again_brings_the_quick_looks_back(tmp_path: Path) -> None:
+    """A switch that is turned on, and a button that is pressed, are a
+    person at this Mac: the rows follow within two seconds again."""
+    a = _A(tmp_path)
+    a.tick()
+    _pass(a, 120 + 600)
+    assert _pass(a, 60) == 1
+
+    # The switch is turned on. The slow look that is due next sees it.
+    a.macos.control = True
+    assert _pass(a, 60) == 1
+    assert _pass(a, 20) == 10
+    assert a.rows()[Need.CONTROL].done == step.WORKING
+
+    _pass(a, 120 + 600)
+    assert _pass(a, 60) == 1
+    a.walk.pressed(Need.FOLDERS.value)
+    assert _pass(a, 20) == 10
+
+
+def test_with_every_row_done_macos_is_asked_no_more(tmp_path: Path) -> None:
+    """The window can stay up on its last page for as long as a person
+    leaves it there. Nothing is left to look for, so no process is
+    started: not until the connection says something new."""
+    a = _A(tmp_path)
+    _all_done(a)
+    assert a.step.done_enabled and a.walk.up
+
+    assert _pass(a, 600) == 0
+
+    looks = a.macos.made(macos_grants.GRANTS)
+    a.walk.tick(connected(computer_use_problem="screen_recording"))
+    assert a.macos.made(macos_grants.GRANTS) == looks + 1
 
 
 def test_macos_is_asked_once_while_no_window_is_up(tmp_path: Path) -> None:
@@ -452,33 +524,253 @@ def test_ask_now_has_macos_show_its_question_and_the_row_then_opens_settings(
     assert [a.rows()[need].button for need in (Need.CONTROL, Need.SEE)] == [step.OPEN_SETTINGS] * 2
 
 
-@pytest.mark.parametrize(("need", "name"), [(Need.FOLDERS, "folders"), (Need.SCRIPTS, "scripts")])
-def test_the_folders_and_scripts_are_looked_at_only_once_macos_was_asked(
-    tmp_path: Path, need: Need, name: str
+def test_the_folders_are_listed_only_once_macos_has_answered_for_them_in_this_run(
+    tmp_path: Path,
 ) -> None:
-    """Looking is what has macOS ask, for these two. So no look goes near
-    them until a person pressed Ask now, and after that every look does:
-    a switch turned off in System Settings shows in the row."""
+    """Listing Desktop, Documents or Downloads is what has macOS ask. So no
+    look goes near them until a person pressed the row's button and macOS
+    has its answer; after that every look does, and a switch turned off in
+    System Settings shows in the row."""
     a = _A(tmp_path)
     for _look in range(5):
         a.tick()
     assert all(also == () for _what, also in a.macos.looks)
 
-    a.walk.pressed(need.value)
+    a.walk.pressed(Need.FOLDERS.value)
     a.walk.tick(connected())
 
-    assert a.macos.made(f"ask-{name}") == 1
-    assert (a.rows()[need].done, a.rows()[need].button) == (step.ALLOWED, "")
-    assert a.kept()["asked"] == [name]
+    assert a.macos.made(macos_grants.ASK_FOLDERS) == 1
+    assert (a.rows()[Need.FOLDERS].done, a.rows()[Need.FOLDERS].button) == (step.ALLOWED, "")
+    assert (a.kept()["asked"], a.kept()["folders"]) == (["folders"], True)
+    a.tick()
+    assert a.macos.looks[-1] == (macos_grants.GRANTS, ("folders",))
 
     # Turned off in System Settings, with the window up.
-    setattr(a.macos, name, False)
-    a.again()
+    a.macos.folders = False
     a.tick()
-    assert a.macos.looks[-1] == (macos_grants.GRANTS, (name,))
-    assert a.rows()[need].button == step.OPEN_SETTINGS
+    assert a.rows()[Need.FOLDERS].button == step.OPEN_SETTINGS
+    assert Need.FOLDERS in a.walk.lost and a.kept()["folders"] is False
+    # macOS has its answer: the row's button opens the page, and asks no more.
+    a.walk.pressed(Need.FOLDERS.value)
+    a.walk.tick(connected())
+    assert a.macos.opened == ["folders"] and a.macos.made(macos_grants.ASK_FOLDERS) == 1
+
+
+def test_after_a_restart_no_look_lists_a_folder_or_runs_a_script(tmp_path: Path) -> None:
+    """macOS has no way to say what it allows of the folders without asking
+    a person. So after a start the app goes by what macOS last answered,
+    for the same program: the rows are as they were, and every look the
+    app makes by itself asks only what macOS answers with nobody asked."""
+    a = _A(tmp_path)
+    _all_done(a)
+    a.walk.pressed(step.DONE)
+    assert (a.kept()["program"], a.kept()["folders"], a.kept()["scripts"]) == (
+        "this build",
+        True,
+        True,
+    )
+    a.again()
+    a.macos.looks.clear()
+
+    a.walk.want()
+    for _look in range(5):
+        a.tick()
+
+    assert set(a.macos.looks) == {(macos_grants.GRANTS, ()), (macos_grants.PROVE, ())}
+    assert [row.done for row in a.step.rows] == [
+        step.WORKING,
+        step.WORKING,
+        step.ALLOWED,
+        step.ALLOWED,
+    ]
+
+
+def test_after_an_update_the_folders_and_scripts_are_to_be_asked_for_again(
+    tmp_path: Path,
+) -> None:
+    """An update is another program to macOS while the app is not signed
+    with an identity that stays. What macOS allowed the one before is not
+    this one's, and a folder listed then would have macOS ask at once, at
+    a start nobody is at. The app asks nothing by itself: the two rows are
+    as never asked, until their buttons are pressed. The window comes
+    back for what macOS says no to, and not for what it was not asked."""
+    a = _A(tmp_path)
+    _all_done(a)
+    a.walk.pressed(step.DONE)
+    assert a.kept()["asked"] == ["control", "folders", "scripts", "see"]
+    # The update: another program, of which macOS knows nothing.
+    a.macos.program = "the next build"
+    a.macos.control = a.macos.see = False
+    a.macos.folders = a.macos.scripts = None
+    a.macos.events_run = False
+    a.again()
+    a.macos.looks.clear()
+
+    for _look in range(5):
+        a.tick()
+
+    assert set(a.macos.looks) == {(macos_grants.GRANTS, ())}
+    assert a.walk.up and a.walk.lost == frozenset({Need.CONTROL, Need.SEE})
+    assert [row.button for row in a.step.rows] == [step.ASK_NOW] * 4
+    assert (a.kept()["program"], a.kept()["asked"]) == ("the next build", [])
+    assert (a.kept()["folders"], a.kept()["scripts"]) == (None, None)
+    # Pressed, each row is asked for, by its own look, and no sooner.
+    a.walk.pressed(Need.FOLDERS.value)
+    a.walk.tick(connected())
+    assert a.macos.looks.count((macos_grants.ASK_FOLDERS, ())) == 1
+    assert a.rows()[Need.FOLDERS].done == step.ALLOWED
+
+
+def test_an_update_macos_takes_for_the_same_app_reopens_nothing(tmp_path: Path) -> None:
+    """Where macOS goes on allowing the newer app what it allowed the one
+    before, nothing was taken back: no window, no mark. The folders and
+    scripts are still not looked at unasked, so the menu keeps the way to
+    the two rows until their buttons are pressed."""
+    a = _A(tmp_path)
+    _all_done(a)
+    a.walk.pressed(step.DONE)
+    a.macos.program = "the next build"
+    a.macos.events_run = False
+    a.again()
+    a.macos.looks.clear()
+
+    for _look in range(5):
+        a.tick()
+
+    assert a.window is None and a.walk.lost == frozenset()
+    assert set(a.macos.looks) == {(macos_grants.GRANTS, ())}
+    seen = a.walk.seen_in(connected())
+    assert (seen.step_left, seen.step_lost) == (True, False)
+    a.walk.want()
+    a.tick()
+    assert [row.button for row in a.step.rows] == ["", "", step.ASK_NOW, step.ASK_NOW]
+    # Of scripts macOS answers with nobody asked, once System Events runs.
+    a.macos.events_run = True
+    a.tick()
+    assert [row.button for row in a.step.rows] == ["", "", step.ASK_NOW, ""]
+    assert all(what != macos_grants.ASK_SCRIPTS for what, _also in a.macos.looks)
+
+
+@pytest.mark.parametrize(("need", "name"), [(Need.FOLDERS, "folders"), (Need.SCRIPTS, "scripts")])
+def test_a_no_kept_from_an_earlier_run_is_asked_about_again_once_its_button_is_pressed(
+    tmp_path: Path, need: Need, name: str
+) -> None:
+    """The app kept that macOS said no. In a later run the row shows its
+    switch, and nothing looks at it. Open Settings opens the page and has
+    macOS asked, which answers no again with no question; from then on
+    the row is looked at, and changes by itself once its switch is on."""
+    a = _A(tmp_path)
+    a.macos.answers[name] = False
+    a.tick()
     a.walk.pressed(need.value)
-    assert a.macos.opened == [name]
+    a.walk.tick(connected())
+    a.walk.pressed(model.NOT_NOW)
+    a.macos.events_run = False
+    a.again()
+    a.macos.looks.clear()
+
+    a.walk.want()
+    for _look in range(3):
+        a.tick()
+    assert a.rows()[need].button == step.OPEN_SETTINGS
+    assert set(a.macos.looks) == {(macos_grants.GRANTS, ())}
+    # Switched on meanwhile, and nothing has looked: the row is as kept.
+    setattr(a.macos, name, True)
+    a.tick()
+    assert a.rows()[need].button == step.OPEN_SETTINGS
+
+    setattr(a.macos, name, False)
+    a.walk.pressed(need.value)
+    a.walk.pressed(need.value)
+    a.walk.tick(connected())
+    assert a.macos.opened == [name, name] and a.macos.made(f"ask-{name}") == 1
+    a.walk.pressed(need.value)
+    a.walk.tick(connected())
+    assert a.macos.made(f"ask-{name}") == 1, "macOS has its answer in this run"
+
+    setattr(a.macos, name, True)
+    a.tick()
+    assert a.rows()[need].done == step.ALLOWED
+
+
+def test_macos_says_of_scripts_what_it_will_with_nobody_asked(tmp_path: Path) -> None:
+    """Of scripts macOS answers without asking a person, while System
+    Events runs. A switch turned off there shows in the row within a look,
+    and so does macOS having to ask again, with no script run for either.
+    While System Events does not run macOS says nothing, and the row stays
+    as it was."""
+    a = _A(tmp_path)
+    a.tick()
+    a.walk.pressed(Need.SCRIPTS.value)
+    a.walk.tick(connected())
+    assert a.rows()[Need.SCRIPTS].done == step.ALLOWED
+
+    a.macos.scripts = False
+    a.tick()
+    assert a.rows()[Need.SCRIPTS].button == step.OPEN_SETTINGS
+    assert Need.SCRIPTS in a.walk.lost and a.kept()["scripts"] is False
+
+    a.macos.scripts = None
+    a.tick()
+    assert a.rows()[Need.SCRIPTS].button == step.ASK_NOW and a.kept()["scripts"] is None
+
+    a.macos.events_run = False
+    a.macos.scripts = True
+    a.tick()
+    assert a.rows()[Need.SCRIPTS].button == step.ASK_NOW
+    assert a.macos.made(macos_grants.ASK_SCRIPTS) == 1
+    assert all(also in ((), ("folders",)) for _what, also in a.macos.looks)
+
+
+def test_an_answer_to_macos_question_is_someone_at_the_mac(tmp_path: Path) -> None:
+    """A person can read macOS's question for a while. When they answer
+    it they are at this Mac, whenever the button was pressed."""
+    waiting: list[Callable[[], None]] = []
+    a = _A(tmp_path)
+    a.again(in_a_thread=waiting.append)
+    a.walk.tick(connected())
+    waiting.pop()()
+    a.walk.tick(connected())
+    a.walk.pressed(Need.FOLDERS.value)
+    (ask,) = waiting
+    a.now += walk.ATTENDED_SECONDS + 1
+    assert not a.walk.attended()
+
+    ask()
+    a.walk.tick(connected())
+
+    assert a.rows()[Need.FOLDERS].done == step.ALLOWED
+    assert a.walk.attended() and a.walk._looks <= 1
+
+
+def test_a_look_that_began_before_macos_answered_does_not_undo_the_answer(
+    tmp_path: Path,
+) -> None:
+    """A look takes a moment, and a person can answer macOS's question in
+    that moment. What the look saw of the row is older than the answer."""
+    waiting: list[Callable[[], None]] = []
+    a = _A(tmp_path)
+    a.macos.events_run = True
+    a.again(in_a_thread=waiting.append)
+    a.walk.tick(connected())
+    waiting.pop()()
+    a.walk.tick(connected())
+    assert a.rows()[Need.SCRIPTS].button == step.ASK_NOW
+
+    a.now += walk.LOOK_SECONDS
+    a.walk.tick(connected())
+    a.now += 0.5
+    a.walk.pressed(Need.SCRIPTS.value)
+    look, ask = waiting
+    # The look asked macOS before the person answered, and comes back after.
+    ask()
+    a.macos.scripts = None
+    look()
+    a.macos.scripts = True
+    a.walk.tick(connected())
+
+    assert a.rows()[Need.SCRIPTS].done == step.ALLOWED
+    assert a.kept()["scripts"] is True
 
 
 def test_a_look_that_was_not_told_to_look_at_the_folders_says_nothing_of_them(
@@ -496,7 +788,7 @@ def test_a_look_that_was_not_told_to_look_at_the_folders_says_nothing_of_them(
         looked = plain(what, also, driver)
         if looked is None or what != macos_grants.GRANTS:
             return looked
-        return replace(looked, folders=True, scripts=True)
+        return replace(looked, folders=True)
 
     a = _A(tmp_path, macos)
     a.again(look=says_too_much)
@@ -1006,7 +1298,7 @@ def test_what_is_kept_that_is_no_such_file_is_a_step_never_answered(tmp_path: Pa
     a.again()
     a.tick()
 
-    assert a.walk.up and a.walk.kept == step.Kept(up=True)
+    assert a.walk.up and a.walk.kept == step.Kept(up=True, program="this build")
 
 
 # ── A person is at it ────────────────────────────────────────────────────────
@@ -1303,6 +1595,7 @@ def _a_mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, macos: _Macos) -> _D
         "look": macos.look,
         "open_settings": macos.open_settings,
         "version": lambda: macos.version,
+        "program": lambda: macos.program,
         "in_a_thread": lambda work: work(),
     }
     desk.tray.end()
@@ -1441,6 +1734,9 @@ def test_the_menus_entry_opens_the_window_and_the_icon_carries_the_mark(
         answered=step.DONE,
         asked=frozenset(Need),
         had=frozenset(Need),
+        program=macos.program,
+        folders=True,
+        scripts=True,
     )
     local_state.write_file(desk.own / walk.KEPT, step.written(held))
     desk.tray.end()

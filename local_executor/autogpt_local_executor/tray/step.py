@@ -9,7 +9,7 @@ when the window is up.
 The words are the ones the product owner approved on 2026-12-06 (the
 heading, the paragraph, the first three rows, each row's line, the two
 buttons of a row and its two marks, the proof, Not now and Done). What was
-added since is marked NEW where it stands.
+not in that approval says so where it stands.
 
 A row keeps one name whatever the Mac. The line under it names the switch
 as that Mac's own System Settings shows it (`names_for`), since macOS has
@@ -66,21 +66,22 @@ CONTROL_CHECKED = f"Checked: {NAME} read the name of the front window."
 SEE_ROW = "See the screen"
 # A row whose switch a person turns on in System Settings, by the names
 # that Mac's settings have (Names). Approved for the second row; the first
-# row's is the same sentence with its own switch (NEW: the mock showed
-# that row only once it worked).
+# row's is the same sentence with its own switch (not in that approval:
+# the mock showed that row only once it worked).
 SWITCH_ON = (
     f"In {{settings}}, switch on {NAME} under {{switch}}. This row changes by itself when "
     "you have."
 )
 FOLDERS_ROW = "Desktop, Documents and Downloads"
 FOLDERS_LINE = "macOS asks once for each. Better now than in the middle of a chat."
-# NEW: where macOS was told no for one of the three. It does not ask twice.
+# Not in the approval of 2026-12-06: where macOS was told no for one of
+# the three. It does not ask twice.
 FOLDERS_SWITCH_ON = (
     f"In {{settings}}, switch on Desktop, Documents and Downloads for {NAME} under {{switch}}. "
     "This row changes by itself when you have."
 )
-# NEW, all three: the row for scripts (the owner asked for it on
-# 2026-12-07). macOS asks for each app a script controls, and only when a
+# Not in the approval of 2026-12-06, all three: the row for scripts (the
+# owner asked for it on 2026-12-07). macOS asks for each app a script controls, and only when a
 # script first controls it, so no question can be set off ahead for an app
 # nobody has named: the line says so.
 SCRIPTS_ROW = "Control System Events"
@@ -100,7 +101,7 @@ DONE = "Done"
 PROOF_TITLE = f"This is what {NAME} sees right now"
 PROOF_NOTE = "Taken a moment ago and not kept. Otto only looks while he is working for you."
 
-# NEW: the menu's entry that brings the window back while something is
+# Not in the approval of 2026-12-06: the menu's entry that brings the window back while something is
 # left. The heading's own words, as an entry that opens a window (kept in
 # model.py, which makes the menu).
 MENU_ENTRY = MAC_STEP_ENTRY
@@ -182,6 +183,17 @@ class Found:
             Need.SEE: self.see,
             Need.FOLDERS: self.folders is True,
             Need.SCRIPTS: self.scripts is True,
+        }[need]
+
+    def lacks(self, need: Need) -> bool:
+        """Whether macOS is known not to allow `need`. Of the folders and
+        of scripts that is not known while macOS has not answered: after
+        an update it has to be asked again, and nothing was taken back."""
+        return {
+            Need.CONTROL: not self.control,
+            Need.SEE: not self.see,
+            Need.FOLDERS: self.folders is False,
+            Need.SCRIPTS: self.scripts is False,
         }[need]
 
 
@@ -316,10 +328,21 @@ class Kept:
     # What worked at the last look: one of these that no longer does was
     # taken back.
     had: frozenset[Need] = field(default_factory=frozenset)
+    # The program all of the below was kept for, as macOS tells programs
+    # apart (packaged.sealed_program): what macOS was asked, and what it
+    # answered, was for that program. Another one (an update) starts with
+    # neither.
+    program: str | None = None
+    # What macOS last answered for the folders and for scripts, where it
+    # was asked. macOS has no way to say what it allows of the folders
+    # without asking a person, so between two starts of the app this is
+    # all there is to go by.
+    folders: bool | None = None
+    scripts: bool | None = None
 
     def lost(self, found: Found) -> frozenset[Need]:
-        """What worked before and does not now."""
-        return frozenset(need for need in self.had if not found.has(need))
+        """What worked before and is known not to now."""
+        return frozenset(need for need in self.had if found.lacks(need))
 
 
 def read(path: Path) -> Kept:
@@ -339,12 +362,20 @@ def read(path: Path) -> Kept:
             return frozenset()
         return frozenset(Need(entry) for entry in listed if entry in known)
 
+    def yes_or_no(name: str) -> bool | None:
+        value = held.get(name)
+        return value if isinstance(value, bool) else None
+
     answered = held.get("answered")
+    program = held.get("program")
     return Kept(
         answered=answered if answered in (DONE, NOT_NOW) else None,
         up=held.get("up") is True,
         asked=some("asked"),
         had=some("had"),
+        program=program if isinstance(program, str) and program else None,
+        folders=yes_or_no("folders"),
+        scripts=yes_or_no("scripts"),
     )
 
 
@@ -355,6 +386,9 @@ def written(kept: Kept) -> bytes:
             "up": kept.up,
             "asked": sorted(kept.asked),
             "had": sorted(kept.had),
+            "program": kept.program,
+            "folders": kept.folders,
+            "scripts": kept.scripts,
         },
         sort_keys=True,
     ).encode("utf-8")
