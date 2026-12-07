@@ -7,11 +7,9 @@ from backend.sdk import (
     BlockSchemaOutput,
     SchemaField,
 )
-from backend.util.exceptions import BlockExecutionError
 
 from ._maps_code_assist_api import (
     CLIENT_SOURCE,
-    MapsCodeAssistError,
     MapsPlatformDocPassage,
     call_maps_code_assist,
     to_maps_passage,
@@ -83,13 +81,7 @@ class SearchGoogleMapsPlatformDocsBlock(Block):
         arguments = {"llmQuery": input_data.query, "source": CLIENT_SOURCE}
         if product_filter := input_data.product_filter.strip():
             arguments["filter"] = product_filter
-        try:
-            result = await self._retrieve(arguments)
-        except MapsCodeAssistError as e:
-            raise BlockExecutionError(
-                message=str(e), block_name=self.name, block_id=self.id
-            ) from e
-
+        result = await self._retrieve(arguments)
         passages = [to_maps_passage(context) for context in result.get("contexts", [])]
         yield "results", passages
         for passage in passages:
@@ -141,12 +133,7 @@ class GetGoogleMapsPlatformCodingInstructionsBlock(Block):
         )
 
     async def run(self, input_data: Input, **kwargs) -> BlockOutput:
-        try:
-            result = await self._retrieve_instructions()
-        except MapsCodeAssistError as e:
-            raise BlockExecutionError(
-                message=str(e), block_name=self.name, block_id=self.id
-            ) from e
+        result = await self._retrieve_instructions()
         sections = result.get("systemInstructions") or []
         yield "instructions", "\n\n".join(section for section in sections if section)
 

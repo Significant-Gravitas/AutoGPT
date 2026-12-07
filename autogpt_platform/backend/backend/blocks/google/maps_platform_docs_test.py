@@ -8,6 +8,7 @@ import json
 
 import pytest
 
+from backend.blocks._base import Block
 from backend.blocks.google._maps_code_assist_api import (
     MapsCodeAssistError,
     call_maps_code_assist,
@@ -17,6 +18,7 @@ from backend.blocks.google.maps_platform_docs import (
     GetGoogleMapsPlatformCodingInstructionsBlock,
     SearchGoogleMapsPlatformDocsBlock,
 )
+from backend.data.execution import ExecutionContext
 from backend.util.exceptions import BlockExecutionError
 from backend.util.request import Requests
 
@@ -252,15 +254,31 @@ async def test_search_sends_the_query_filter_and_source():
 
 
 @pytest.mark.asyncio
-async def test_search_reports_mcp_errors_as_block_errors():
-    block = SearchGoogleMapsPlatformDocsBlock()
+@pytest.mark.parametrize(
+    "block_class, call, input_data",
+    [
+        (SearchGoogleMapsPlatformDocsBlock, "_retrieve", {"query": "q"}),
+        (GetGoogleMapsPlatformCodingInstructionsBlock, "_retrieve_instructions", {}),
+    ],
+)
+async def test_mcp_errors_reach_the_user_as_block_errors(
+    monkeypatch, block_class: type[Block], call: str, input_data: dict
+):
+    # The blocks don't catch MapsCodeAssistError: the executor turns it into a
+    # BlockExecutionError because it is a ValueError.
+    block = block_class()
 
-    async def retrieve(arguments: dict) -> dict:
+    async def fail(*args, **kwargs) -> dict:
         raise MapsCodeAssistError("Google Maps Code Assist returned HTTP 503.")
 
-    block._retrieve = retrieve
-    with pytest.raises(BlockExecutionError, match="HTTP 503"):
-        await _outputs(block, SearchGoogleMapsPlatformDocsBlock.Input(query="q"))
+    monkeypatch.setattr(block, call, fail)
+    with pytest.raises(BlockExecutionError, match="HTTP 503") as exc_info:
+        async for _ in block.execute(input_data, execution_context=ExecutionContext()):
+            pass
+    assert (exc_info.value.block_name, exc_info.value.block_id) == (
+        block.name,
+        block.id,
+    )
 
 
 @pytest.mark.asyncio

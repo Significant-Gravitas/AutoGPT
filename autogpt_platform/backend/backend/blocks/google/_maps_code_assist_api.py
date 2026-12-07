@@ -37,8 +37,12 @@ class MapsPlatformDocPassage(BaseModel):
     )
 
 
-class MapsCodeAssistError(Exception):
-    """Maps Code Assist failed or returned an error."""
+class MapsCodeAssistError(ValueError):
+    """Maps Code Assist failed or returned an error.
+
+    A ``ValueError``, so the block executor reports it to the user as a
+    ``BlockExecutionError`` with this message.
+    """
 
 
 async def call_maps_code_assist(tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
