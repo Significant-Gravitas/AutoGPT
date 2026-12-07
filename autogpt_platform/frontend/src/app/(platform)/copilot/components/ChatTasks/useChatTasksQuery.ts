@@ -59,6 +59,8 @@ export function useChatTasksQuery({ sessionId, enabled, chatRunning }: Args) {
   return {
     tasks: query.data?.tasks ?? NO_TASKS,
     pointers: query.data?.pointers ?? NO_TASKS,
+    // Unknown until the list answers, and unknown is no.
+    emailReachable: query.data?.email_reachable === true,
     // Answered, or failed for good: a 404 is a chat with no tasks.
     isLoaded: !query.isPending,
     isError: query.isError && !notFound,

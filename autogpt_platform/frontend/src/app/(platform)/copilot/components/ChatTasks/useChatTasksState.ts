@@ -69,6 +69,7 @@ export function useChatTasksState(args: ChatTasksArgs) {
     onCards: approvalsOnCards(tasks, placement, chatRunning),
     asksAbove: asksAboveEnd(tasks, chatRunning, { rows, placement, quotes }),
     tasks,
+    emailReachable: query.emailReachable,
     isLoaded: query.isLoaded,
     isError: query.isError,
     error: query.error,

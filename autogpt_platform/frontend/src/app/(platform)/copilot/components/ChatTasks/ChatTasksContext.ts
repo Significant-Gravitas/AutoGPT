@@ -23,6 +23,9 @@ export interface ChatTasksValue {
   /** Tasks whose card asks for an answer above the end of the chat. */
   asksAbove: TaskView[];
   tasks: TaskView[];
+  /** The server says Otto's task email can reach the person now. False
+   *  until the list answers. */
+  emailReachable: boolean;
   /** The list has answered, so the chat's queue knows what cards ask. */
   isLoaded: boolean;
   isError: boolean;

@@ -59,8 +59,9 @@ export function taskView(overrides: Partial<TaskView> = {}): TaskView {
 export function chatTasks(
   tasks: TaskView[] = [],
   pointers: TaskView[] = [],
+  emailReachable = true,
 ): ChatTasksResponse {
-  return { tasks, pointers, email_reachable: true };
+  return { tasks, pointers, email_reachable: emailReachable };
 }
 
 export function userRow(seq: number, text: string, metadata?: unknown) {

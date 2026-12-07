@@ -32,8 +32,8 @@ export interface ExpertTaskCardProps {
    *  the person, so it neither pulses nor tells them they can leave.
    *  Defaults to whether the status is working. */
   isLive?: boolean;
-  /** An email can reach the person when it is ready (Alerts on, address
-   *  verified); otherwise the card points to Home. */
+  /** The server says Otto's task email can reach the person when it is
+   *  ready; otherwise the card points to Home. */
   emailOn?: boolean;
   /** The record's steps with the running turn's ticks already merged in. */
   steps: ExpertTaskStep[];

@@ -3,8 +3,8 @@ import { Text } from "@/components/atoms/Text/Text";
 import { Mail01Icon } from "@hugeicons/core-free-icons";
 
 interface Props {
-  /** The finished task's email can reach them (Alerts on, address
-   *  verified); otherwise the result waits on Home. */
+  /** The finished task's email can reach them, as the server says;
+   *  otherwise the result waits on Home. */
   emailOn: boolean;
 }
 
