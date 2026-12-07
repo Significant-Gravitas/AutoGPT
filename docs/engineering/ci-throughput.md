@@ -22,6 +22,14 @@ This source includes `dev` at `a22f391859beeb8abb31aa2e9885ee797902f988`. It pre
 
 Validated generated-Prisma caching, dependency preloading before coverage, dependency freezing during tests, refreshed whole-file weights, 32 frontend shards and the CodeQL full-scan fallback passed in that complete run. Shared CodeQL overlay seeding still requires adoption on `dev`.
 
+### Full-stack dependency cache readers
+
+The platform workflow's smoke and journey callers now restore dependency caches without scheduling pnpm, Poetry or browser-cache saves. Direct full-stack runs on `dev`/`master` and nightly runs retain their writers. The pnpm reader uses the same store path, lock hash and Node architecture as `setup-node`; cache misses still install the locked dependencies normally.
+
+In the preceding PR run, browser jobs spent roughly 25–36 seconds compressing the same pnpm store before losing the cache reservation to another job. Read-only permissions alone did not prevent compression, so the readers use explicit restore actions and disable `setup-node`'s save hook. [Hosted validation](https://github.com/Significant-Gravitas/AutoGPT/actions/runs/47768507112) restored the actual 400 MB store on a fresh runner, rejected a forbidden cache write, and passed API contracts, all 38 smoke cases and all 124 journey cases with unchanged identities and expected outcomes, once each without skips or retries. The browser logs contain no pnpm or browser-cache compression. Small third-party tool-cache post actions can still attempt a denied save.
+
+That diagnostic took 15 minutes including its serial seed/reader harness; it is not a complete-PR speedup measurement. Head `6c988c4afd` passed the required aggregate after a dependency-trust retry. Sixteen fresh hosted resolutions, including eight against the exact failed merge, reproduced its unchanged lockfile; the transient peer-snapshot rewrite remains unexplained. That rerun is also not clean timing evidence. The next complete PR run must measure the cache-reader change with every required gate.
+
 ### Complete backend runner comparison
 
 The [combined backend candidate](https://github.com/Significant-Gravitas/AutoGPT/actions/runs/47721327563), `19247f054c5a49da9b21c7ff05a7c3f90ccd5039`, passed **all 100 jobs in 5m39s**, including all 94 test partitions and the complete skip/coverage gate. The longest test job took 4m35s. This is 30% below the earlier branch-only backend run's 8m07s; it combines partitioning, overlapping service setup, free ARM runners and parallel Pyright, so it is not an isolated attribution to any one change or a whole-PR speedup.
