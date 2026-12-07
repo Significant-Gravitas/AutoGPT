@@ -297,11 +297,10 @@ describe("Home's tasks while loading, empty or failing", () => {
     const user = userEvent.setup();
     renderTasksFeed();
 
-    expect(
-      await screen.findByText("Your tasks could not be loaded"),
-    ).toBeDefined();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Couldn't load your tasks.");
     fail = false;
-    await user.click(screen.getByRole("button", { name: /try again/i }));
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
     expect(
       await screen.findByRole("heading", { name: "You're clear" }),
     ).toBeDefined();

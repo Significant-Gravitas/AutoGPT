@@ -1,25 +1,28 @@
-import { screen } from "@/tests/integrations/test-utils";
+import { screen, within } from "@/tests/integrations/test-utils";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, test } from "vitest";
 import { firstVisit } from "../__fixtures__/moments";
 import { renderHomeTasks } from "./renderHomeTasks";
 
 describe("Loading, failing and the first visit", () => {
-  test("shows a skeleton while loading", () => {
+  test("shows a skeleton while loading, and says so to a screen reader", () => {
     renderHomeTasks(null, "loading");
 
-    expect(
-      screen.getByRole("status", { name: "Loading your tasks" }),
-    ).toBeDefined();
+    const status = screen.getByRole("status", { name: "Loading your tasks" });
+    expect(status.textContent).toBe("Loading your tasks");
   });
 
-  test("a failed load offers to try again", async () => {
+  test("a failed load says so in one line and offers to try again", async () => {
     const user = userEvent.setup();
     const { callbacks } = renderHomeTasks(null, "error");
 
-    expect(screen.getByText(/Your tasks could not be loaded/)).toBeDefined();
-    await user.click(screen.getByRole("button", { name: /try again/i }));
-    expect(callbacks.onRetry).toHaveBeenCalled();
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toContain("Couldn't load your tasks.");
+    expect(screen.queryByText("Report Error")).toBeNull();
+    expect(screen.queryByText("Something went wrong")).toBeNull();
+
+    await user.click(within(alert).getByRole("button", { name: "Try again" }));
+    expect(callbacks.onRetry).toHaveBeenCalledTimes(1);
   });
 
   test("the first visit starts with one starter and lists the others", async () => {

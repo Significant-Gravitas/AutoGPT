@@ -952,6 +952,12 @@ and asks for no tasks.
   not done ("8 folders approved. Max is on it."): the Expert's next turn
   runs them, and the result card later counts what came of them in each
   action's own past verb.
+- **Loading and failing.** While the feed loads, Home shows the cards'
+  shape in a status region that says "Loading your tasks" to a screen
+  reader. When it cannot be read, Home says "Couldn't load your tasks."
+  with one "Try again", in an alert, the same form as the chat's card
+  (`ExpertTaskCardError`); the shared `ErrorCard` and its report buttons
+  are not used here.
 - **While someone works** the heading says who ("Max is working. You'll get
   a message when something needs you.") and no idea is offered, though the
   feed may carry one.

@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { ErrorCard } from "@/components/molecules/ErrorCard/ErrorCard";
+import { ExpertTaskCardError } from "@/app/(platform)/copilot/components/ExpertTaskCard/components/ExpertTaskCardError/ExpertTaskCardError";
 import { HomeTasksSkeleton } from "./components/HomeTasksSkeleton/HomeTasksSkeleton";
 import { HomeTasksContent } from "./components/HomeTasksContent/HomeTasksContent";
 import type { HomeTasksView } from "./types";
@@ -36,11 +36,7 @@ export function HomeTasks({
         {status === "loading" ? (
           <HomeTasksSkeleton />
         ) : status === "error" || !view ? (
-          <ErrorCard
-            context="your tasks"
-            httpError={{ message: "Your tasks could not be loaded" }}
-            onRetry={onRetry}
-          />
+          <ExpertTaskCardError context="your tasks" onRetry={onRetry} />
         ) : (
           <HomeTasksContent
             view={view}

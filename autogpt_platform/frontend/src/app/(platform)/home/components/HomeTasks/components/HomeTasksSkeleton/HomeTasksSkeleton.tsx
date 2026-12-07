@@ -5,6 +5,7 @@ import { Skeleton } from "@/components/atoms/Skeleton/Skeleton";
 export function HomeTasksSkeleton() {
   return (
     <div aria-busy="true" aria-label="Loading your tasks" role="status">
+      <span className="sr-only">Loading your tasks</span>
       <div className="mb-3.5 flex flex-col gap-2 px-0.5">
         <Skeleton motion="still" className="h-6 w-48" />
         <Skeleton motion="still" className="h-4 w-80 max-w-full" />
