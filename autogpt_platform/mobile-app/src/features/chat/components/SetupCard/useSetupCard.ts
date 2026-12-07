@@ -7,6 +7,8 @@ import {
   useCardRun,
 } from "@/features/connections/connectedThisRun";
 import {
+  AYRSHARE_PROVIDER,
+  connectMethod,
   logoID,
   MCP_PROVIDER,
   requestHost,
@@ -39,6 +41,7 @@ import {
 const LIST_STALE_MS = 10_000;
 const SEND_TRIES = 10;
 const SEND_RETRY_MS = 500;
+const GRANT_PAYWALL_MESSAGE = "Allowing access needs an active plan. Finish this on the web.";
 
 interface Args {
   sessionID: string;
@@ -99,8 +102,8 @@ export function useSetupCard({ sessionID, toolCallID, setup, replyText, isBusy, 
   const canContinue =
     isAllConnected && run.followUp === "idle" && !setup.needsInputs && (hasPicks || replyText === null);
   // A sign-in from this card in this app run sends the reply by itself; a
-  // card whose accounts were already there waits for Continue.
-  // A card the chat has already moved past waits for Continue too.
+  // card whose accounts were already there, or that the chat has moved past,
+  // waits for Continue.
   const shouldAutoSend =
     canContinue &&
     hasPicks &&
@@ -111,6 +114,7 @@ export function useSetupCard({ sessionID, toolCallID, setup, replyText, isBusy, 
   const needsWeb =
     setup.needsInputs ||
     connect.needsPlan ||
+    run.error === GRANT_PAYWALL_MESSAGE ||
     rows.some(({ status }) => status.kind === "connect" && status.method === "web");
 
   async function grantNewAccounts() {
@@ -126,9 +130,7 @@ export function useSetupCard({ sessionID, toolCallID, setup, replyText, isBusy, 
       settleFollowUp(
         cardKey,
         false,
-        isPaywall
-          ? "Allowing access needs an active plan. Finish this on the web."
-          : "Couldn't allow access. Try again.",
+        isPaywall ? GRANT_PAYWALL_MESSAGE : "Couldn't allow access. Try again.",
       );
       return false;
     }
@@ -173,6 +175,10 @@ export function useSetupCard({ sessionID, toolCallID, setup, replyText, isBusy, 
 
   function handleRow(index: number) {
     const { request, name, logoID: rowLogoID, status } = rows[index];
+    if (status.kind === "connected" && request.provider === AYRSHARE_PROVIDER) {
+      void connect.linkAyrshare(request.key, name);
+      return;
+    }
     if (status.kind === "allow" || status.kind === "choose") {
       if (status.kind === "allow" && status.accounts.length === 1) {
         markConnected(cardKey, request.key, status.accounts[0]);
@@ -188,12 +194,16 @@ export function useSetupCard({ sessionID, toolCallID, setup, replyText, isBusy, 
       return;
     }
     if (status.kind === "reconnect") {
-      signInFor(request, name, status.credentialID);
+      if (connectMethod(request) === "device_code") {
+        connect.openDeviceLogin({ rowKey: request.key, providerName: name, credentialID: status.credentialID });
+      } else signInFor(request, name, status.credentialID);
       return;
     }
     if (status.kind !== "connect") return;
     const { method } = status;
     if (method === "oauth" || method === "mcp") signInFor(request, name);
+    else if (method === "ayrshare") void connect.linkAyrshare(request.key, name);
+    else if (method === "device_code") connect.openDeviceLogin({ rowKey: request.key, providerName: name });
     else if (method === "web") connect.openOnWeb();
     else {
       connect.openSheet({

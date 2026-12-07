@@ -14,7 +14,7 @@ _SYNC_CACHE_CALLS = {
     "cache_info",
     "clear_all_caches",
     "_clear_store_caches",
-    "_clear_user_caches",
+    "_delete_user_cache_keys",
     "forget_store_listings",
     "forget_refusal",
     "forget_personal_org_owner",

@@ -65,6 +65,10 @@ class AppProcess(ABC):
     def service_name(self) -> str:
         return self.__class__.__name__
 
+    def before_threads(self):
+        """Runs in the process before anything in it starts a thread or a connection."""
+        pass
+
     def cleanup(self):
         """
         Implement this method on a subclass to do post-execution cleanup,
@@ -87,6 +91,7 @@ class AppProcess(ABC):
 
             set_service_name(self.service_name)
             logger.info(f"[{self.service_name}] Starting...")
+            self.before_threads()
             if start_flags:
                 initialize_feature_flags()
             self.run()
@@ -166,16 +171,19 @@ class AppProcess(ABC):
             self.execute_run_command(silent)
             return 0
 
-        self.process = Process(
+        process = Process(
             name=self.__class__.__name__,
             target=self.execute_run_command,
             args=(silent,),
             **proc_args,
         )
-        self.process.start()
-        logger.info(f"[{self.service_name}] started with PID {self.process.pid}")
+        process.start()
+        # Kept only once started: stop() terminates the process kept here, and
+        # an unstarted one can't be terminated.
+        self.process = process
+        logger.info(f"[{self.service_name}] started with PID {process.pid}")
 
-        return self.process.pid or 0
+        return process.pid or 0
 
     def stop(self):
         """

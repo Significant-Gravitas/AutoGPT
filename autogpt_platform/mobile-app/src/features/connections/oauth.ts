@@ -11,7 +11,7 @@ import {
   startProviderLogin,
   type CredentialMeta,
 } from "@/lib/api/integrations";
-import { queryClient } from "@/lib/session";
+import { queryClient, sessionGeneration } from "@/lib/session";
 
 import {
   parseOAuthReturn,
@@ -119,13 +119,26 @@ export function rememberCredential(credential: CredentialMeta) {
 
 async function requestLogin(target: OAuthTarget) {
   if (target.kind === "mcp") return startMCPLogin(target.serverURL);
-  const options = { scopes: target.scopes, credentialID: target.credentialID };
+  return startProviderLoginWithFallback(target.provider, {
+    scopes: target.scopes,
+    credentialID: target.credentialID,
+  });
+}
+
+export async function startProviderLoginWithFallback(
+  provider: string,
+  options: Parameters<typeof startProviderLogin>[1],
+) {
+  const startedIn = sessionGeneration();
   try {
-    return await startProviderLogin(target.provider, options);
+    return await startProviderLogin(provider, options);
   } catch (error) {
-    // The account to widen may be gone by now; a fresh sign-in still works.
-    if (!target.credentialID || !isMissingUpgradeTarget(error)) throw error;
-    return startProviderLogin(target.provider, { scopes: target.scopes });
+    if (
+      !options.credentialID ||
+      !isMissingUpgradeTarget(error) ||
+      startedIn !== sessionGeneration()
+    ) throw error;
+    return startProviderLogin(provider, { scopes: options.scopes });
   }
 }
 
@@ -170,11 +183,14 @@ async function exchange(returned: OAuthReturn, target: OAuthTarget): Promise<OAu
     );
     return message ? failed(message) : { status: "cancelled" };
   }
+  const startedIn = sessionGeneration();
   try {
     const credential =
       target.kind === "mcp"
         ? await finishMCPLogin(returned.code, returned.state, returned.iss)
         : await finishProviderLogin(target.provider, returned.code, returned.state);
+    // Signed out meanwhile: the account belongs to whoever started this.
+    if (startedIn !== sessionGeneration()) return { status: "cancelled" };
     rememberCredential(credential);
     return { status: "connected", credential };
   } catch (error) {
