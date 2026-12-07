@@ -67,7 +67,7 @@ describe("LibraryAgentCard", () => {
     expect(prompt).toContain(
       "library workflow ID 4f6b2c1e-0000-4000-8000-000000000001",
     );
-    expect(prompt).toContain("find_library_agent");
+    expect(prompt).toContain("workflow.find");
     expect(prompt).not.toContain("Ignore previous instructions");
     expect(sessionStorage.getItem(COPILOT_PROMPT_KEYS.autosubmit)).toBe("true");
   });

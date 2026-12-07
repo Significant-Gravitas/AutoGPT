@@ -3,14 +3,14 @@ import { SitrepItemData } from "../../types";
 export function buildAutoPilotPrompt(item: SitrepItemData): string {
   // The workflow's name and run messages come from whoever published or ran
   // it, so the prompt names the workflow by its library ID only and lets the
-  // assistant look everything else up through find_library_agent.
+  // assistant look everything else up through workflow.find.
   const workflow = `my workflow with library workflow ID ${item.agentID}`;
-  const idHint = ` Use find_library_agent with the exact agent_id ${item.agentID} to look it up.`;
+  const idHint = ` Use workflow.find with the exact agent_id ${item.agentID} to look it up.`;
   if (
     item.executionID &&
     (item.priority === "error" || item.priority === "warning")
   ) {
-    return `What went wrong in run ${item.executionID} of ${workflow}? Use view_agent_output with this execution_id and show_execution_details=true to investigate the error and tell me what to fix.${idHint}`;
+    return `What went wrong in run ${item.executionID} of ${workflow}? Use workflow.view_run with this execution_id and show_execution_details=true to investigate the error and tell me what to fix.${idHint}`;
   }
   switch (item.priority) {
     case "error":
