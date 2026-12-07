@@ -11,6 +11,7 @@ export const PROTECTED_PAGES = [
   "/monitor",
   "/build",
   "/onboarding",
+  "/pages",
   "/profile",
   "/raise",
   "/library",
