@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -43,6 +44,19 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     benchmark = Benchmark(args.output)
+    capture = benchmark.output / "capture-eslint.cjs"
+    capture.write_text(
+        "const fs = require('node:fs');\n"
+        "const {createRequire} = require('node:module');\n"
+        "const localRequire = createRequire(process.cwd() + '/package.json');\n"
+        "const {ESLint} = localRequire('eslint');\n"
+        "const lintFiles = ESLint.prototype.lintFiles;\n"
+        "ESLint.prototype.lintFiles = async function (...args) {\n"
+        "  const results = await lintFiles.apply(this, args);\n"
+        "  fs.writeFileSync(process.env.NEXT_LINT_INVENTORY, JSON.stringify(results));\n"
+        "  return results;\n"
+        "};\n"
+    )
     names = (
         "package.json",
         "pnpm-lock.yaml",
@@ -60,6 +74,7 @@ def main():
             ).strip(),
             "next_versions": {"baseline": "15.5.28", "candidate": "16.4.6"},
             "scope": "Existing framework regressions and lint command parity",
+            "lint_source": "Identical router fixture for lint; candidate bfcacheId fixture is tested before lint",
         },
     )
     try:
@@ -130,6 +145,7 @@ def main():
                 )
                 if code == 0:
                     regressions[version] = read_test_inventory(junit)
+                (FRONTEND / ROUTER_TEST).write_bytes(original[ROUTER_TEST])
                 commands = {
                     "cli": [
                         "pnpm",
@@ -163,9 +179,18 @@ def main():
                 for command_name, command in commands.items():
                     key = f"{version}-{command_name}"
                     report = benchmark.output / f"{key}.json"
+                    inventory_report = report
+                    if command_name == "next":
+                        inventory_report = benchmark.output / f"{key}-full.json"
+                        command = [
+                            "env",
+                            f"NODE_OPTIONS={os.environ.get('NODE_OPTIONS', '')} --require={capture}",
+                            f"NEXT_LINT_INVENTORY={inventory_report}",
+                            *command,
+                        ]
                     code = benchmark.run(f"{key}-lint", [*command, str(report)])
                     benchmark.canaries[f"{key}-lint"] = code == 0
-                    inventories[key] = lint_inventory(report, FRONTEND)
+                    inventories[key] = lint_inventory(inventory_report, FRONTEND)
             except (OSError, ValueError, AssertionError, RuntimeError) as error:
                 errors[version] = str(error)
     finally:
