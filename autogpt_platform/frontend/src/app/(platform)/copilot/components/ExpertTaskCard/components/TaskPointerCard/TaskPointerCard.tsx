@@ -72,18 +72,11 @@ export function TaskPointerCard({
       data-testid="task-pointer-card"
       data-status={status}
       className={cn(
-        "flex w-full max-w-lg flex-col gap-3 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm focus-visible:outline-none",
+        "flex w-full max-w-xl flex-col gap-3 rounded-2xl bg-surface p-4 smooth-shadow-ring-sm focus-visible:outline-none",
         className,
       )}
     >
       <TaskHeader titleId={titleId} title={title} expert={expert} />
-      {showLine && currentLine ? (
-        <LiveLine
-          text={currentLine}
-          tone={status === "needs_you" ? "waiting" : "working"}
-          still={!(isLive && status === "working")}
-        />
-      ) : null}
       <TaskStatus
         status={status}
         expertName={name}
@@ -93,6 +86,13 @@ export function TaskPointerCard({
         onTrack={onTrack}
         isTracking={isTracking}
       />
+      {showLine && currentLine ? (
+        <LiveLine
+          text={currentLine}
+          tone={status === "needs_you" ? "waiting" : "working"}
+          still={!(isLive && status === "working")}
+        />
+      ) : null}
       {status === "done" && resultLine ? (
         <Text variant="body-md" tone="primary" className="break-words">
           {resultLine}

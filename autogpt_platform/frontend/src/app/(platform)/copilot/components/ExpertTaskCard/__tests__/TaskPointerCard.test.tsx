@@ -48,6 +48,15 @@ describe("TaskPointerCard", () => {
     expect(screen.queryByText(/^You can leave/)).toBeNull();
   });
 
+  test("puts the status above the step line, as the task card does", () => {
+    renderPointer();
+    const status = screen.getByText("Status: Working, stage 2 of 4");
+    const line = screen.getByTestId("expert-task-line");
+    expect(
+      status.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
   test("links to the Expert's chat", () => {
     renderPointer({ chatHref: "/copilot?sessionId=max-chat" });
     expect(
