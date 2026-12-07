@@ -135,6 +135,17 @@ def screen_size() -> tuple[int, int]:
     return int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
 
 
+def room_for_windows() -> tuple[int, int, int, int]:
+    """The part of the screen that windows have, which is all of it but
+    the taskbar: its left, top, right and bottom edges."""
+    if sys.platform != "win32":
+        raise OSError("Windows only")
+    box = wintypes.RECT()
+    # SPI_GETWORKAREA.
+    _user32().SystemParametersInfoW(0x0030, 0, ctypes.byref(box), 0)
+    return box.left, box.top, box.right, box.bottom
+
+
 def frame_of(window: int) -> tuple[int, int, int, int]:
     """Where a window is drawn on the screen: left, top, width, height.
     As it is seen, without the edge Windows keeps around it for resizing."""

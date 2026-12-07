@@ -221,10 +221,41 @@ def test_a_window_too_tall_for_its_screen_closes_up_and_keeps_its_letters() -> N
     # And no part over another, however little room there is.
     tightest, _least = fitted(held, 1.0, _measure(), 1)
     for above, below in zip(tightest, tightest[1:]):
-        assert below.top > above.top + above.height, (above.part, below.part)
+        beside = above.top == below.top and below.left >= above.left + above.width
+        assert beside or below.top > above.top + above.height, (above.part, below.part)
     # The loosest that fits is taken: not the tightest there is.
     assert less_tall > fitted(held, 1.0, _measure(), 1)[1]
     assert {width for _text, width in asked_for} <= {WIDTH - 2 * MARGIN, WIDTH - 2 * MARGIN - 32}
+
+
+def test_a_window_still_too_tall_with_the_least_room_has_its_buttons_side_by_side() -> None:
+    """The tallest window there is (the warning with both its sentences)
+    on a display with little room: a button under the taskbar is worse
+    than two on one line. Only then, and only where there are two."""
+    held = _held(administrator=model.Administrator.THIS_START)
+    closest, tall = lay_out(held, 1.0, _measure(), first_window.TIGHTER[-1])
+
+    assert fitted(held, 1.0, _measure(), tall) == (closest, tall)
+    beside, less_tall = fitted(held, 1.0, _measure(), tall - 1)
+
+    sign_in, not_now = (part for part in beside if part.part.kind == "button")
+    assert (sign_in.part.text, not_now.part.text) == ("Sign in", "Not now")
+    assert sign_in.top == not_now.top and sign_in.height == not_now.height == BUTTON_HEIGHT
+    # The first on the left, each half as wide, with room between them,
+    # from the text's left edge to its right one.
+    assert sign_in.left == MARGIN and not_now.left + not_now.width == WIDTH - MARGIN
+    assert sign_in.width == not_now.width
+    assert not_now.left - (sign_in.left + sign_in.width) >= first_window.BESIDE_ROOM
+    # Shorter by the one button and the room that was under it.
+    saved = BUTTON_HEIGHT + round(10 * first_window.TIGHTER[-1])
+    assert less_tall == tall - saved
+    # Everything above the buttons is where it was.
+    assert beside[:-2] == closest[:-2]
+    # A window with one button has it as wide as the text, however little
+    # room there is.
+    alone = _held(signed_in=True, administrator=model.Administrator.THIS_START)
+    [only] = [part for part in fitted(alone, 1.0, _measure(), 1)[0] if part.part.kind == "button"]
+    assert (only.left, only.width) == (MARGIN, WIDTH - 2 * MARGIN)
 
 
 # ── Its colours ──────────────────────────────────────────────────────────────
@@ -594,7 +625,13 @@ def test_on_windows_the_window_is_drawn_for_the_scaling_it_is_given(
     up: Callable[..., _Up], dpi: int
 ) -> None:
     """As wide inside as the scaling makes it, with every control inside
-    it and none over another."""
+    it and none over another.
+
+    Where this machine's screen has no room for the window at that
+    scaling, even with the least room between its parts (the letters of a
+    display at 200%, on a small display that is set to 100%), its two
+    buttons stand side by side: what the window does before it lets a
+    button go under the taskbar."""
     window = up(dpi=dpi)
     inside = (ctypes.c_long * 4)()
     window.user32.GetClientRect(window.window, ctypes.byref(inside))
@@ -602,6 +639,12 @@ def test_on_windows_the_window_is_drawn_for_the_scaling_it_is_given(
     assert inside[2] == round(WIDTH * dpi / 96)
     window.user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     window.user32.ScreenToClient.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    window.user32.SystemParametersInfoW.argtypes = [
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.c_void_p,
+        ctypes.c_uint,
+    ]
     boxes = []
     for control, _kind, text, _stops in window.controls():
         box = (ctypes.c_long * 4)()
@@ -609,12 +652,26 @@ def test_on_windows_the_window_is_drawn_for_the_scaling_it_is_given(
         corner = (ctypes.c_long * 2)(box[0], box[1])
         window.user32.ScreenToClient(window.window, ctypes.byref(corner))
         left, top = corner[0], corner[1]
-        boxes.append((top, top + box[3] - box[1], text))
+        boxes.append((left, top, left + box[2] - box[0], top + box[3] - box[1], text))
         assert left >= round(MARGIN * dpi / 96) - 1, text
         assert left + box[2] - box[0] <= inside[2] - round(MARGIN * dpi / 96) + 1, text
-    for (_top, bottom, above), (top, _bottom, below) in zip(boxes, boxes[1:]):
-        assert top >= bottom, (above, below)
-    assert boxes[-1][1] < inside[3]
+    for above, below in zip(boxes, boxes[1:]):
+        beside = below[1] == above[1] and below[0] >= above[2]
+        assert beside or below[1] >= above[3], (above, below)
+    # The part of the screen that windows have (SPI_GETWORKAREA), and the
+    # window with its frame.
+    room, outer = (ctypes.c_long * 4)(), (ctypes.c_long * 4)()
+    window.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(room), 0)
+    window.user32.GetWindowRect(window.window, ctypes.byref(outer))
+    sign_in, not_now = boxes[-2], boxes[-1]
+    if outer[3] - outer[1] <= room[3] - room[1]:
+        assert not_now[3] < inside[3]
+        if dpi == 96:
+            # Room enough on any screen: one button under the other.
+            assert not_now[1] >= sign_in[3]
+    else:
+        assert (sign_in[4], not_now[4]) == ("Sign in", "Not now")
+        assert sign_in[1] == not_now[1] and not_now[0] > sign_in[2]
 
 
 @on_windows

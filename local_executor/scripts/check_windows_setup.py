@@ -2174,16 +2174,19 @@ def check_the_first_window_in_each_case(app: App, looks: Looks, scratch: Path) -
             if scaling is not None:
                 drawn_for, inside = window_scaling(window)
                 left, top, width, height = desktop.frame_of(window)
-                across, down = desktop.screen_size()
+                room = desktop.room_for_windows()
                 expect(
                     drawn_for == round(96 * scaling / 100) and inside == round(440 * scaling / 100),
                     f"{where}: it is drawn for {scaling}%, and is that much larger "
                     f"({drawn_for} dots to the inch, {inside} pixels wide inside)",
                 )
                 expect(
-                    left >= 0 and top >= 0 and left + width <= across and top + height <= down,
-                    f"{where}: all of it is on the screen "
-                    f"({width} by {height} at {left}, {top}, on {across} by {down})",
+                    left >= room[0]
+                    and top >= room[1]
+                    and left + width <= room[2]
+                    and top + height <= room[3],
+                    f"{where}: all of it is on the screen, and none of it under the taskbar "
+                    f"({width} by {height} at {left}, {top}, in {room})",
                 )
             looks.take(f"first-window-{case}", where, window)
             buttons = list(dialog.get("buttons") or [])

@@ -132,6 +132,9 @@ WARNING_ROOM, WARNING_CORNER = (14, 11), 8
 # How much of that room is kept where the window would be taller than the
 # screen has room for: tried in turn (fitted).
 TIGHTER = (1.0, 0.8, 0.6, 0.45, 0.3)
+# The room between two buttons that stand side by side, which they do
+# where the window is too tall for its screen with the least room (fitted).
+BESIDE_ROOM = 10
 
 
 @dataclass(frozen=True)
@@ -150,11 +153,14 @@ def lay_out(
     scale: float,
     measure: Callable[[Part, int], int],
     tight: float = 1.0,
+    beside: bool = False,
 ) -> tuple[list[Placed], int]:
     """Where each part goes, one under the other, and how tall the
     window's inside is with them. `scale` is the display's (1.5 at 150%),
     `measure` how tall a part's text is at a width, and `tight` how much
-    of the room between the parts is kept."""
+    of the room between the parts is kept. With `beside`, two buttons
+    stand side by side, the first on the left, each half as wide: a
+    window with one button, or with three, is as it is without."""
 
     def sized(pixels: float) -> int:
         return round(pixels * scale)
@@ -167,7 +173,14 @@ def lay_out(
     placed: list[Placed] = []
     top = room(TOP)
     before: PartKind | None = None
+    beside = beside and [part.kind for part in held].count("button") == 2
     for part in held:
+        if beside and part.kind == "button" and before == "button":
+            # The second of the two, on the first one's line, to its right.
+            first = placed[-1]
+            left = margin + inner - first.width
+            placed.append(Placed(part, left, first.top, first.width, first.height))
+            continue
         if before is not None:
             top += room(ROOMS.get((before, part.kind), ROOM))
         left, width = margin, inner
@@ -176,6 +189,8 @@ def lay_out(
             left = margin + (inner - width) // 2
         elif part.kind == "button":
             height = sized(BUTTON_HEIGHT)
+            if beside:
+                width = (inner - sized(BESIDE_ROOM)) // 2
         else:
             if part.kind == "does":
                 left += sized(MARK + MARK_ROOM)
@@ -200,13 +215,17 @@ def fitted(
 ) -> tuple[list[Placed], int]:
     """`lay_out`, with as much room between the parts as `room_for`
     pixels of height allow: all of it, or less where the window would not
-    fit on the screen (a small display at a large scaling). The letters
-    are never made smaller."""
+    fit on the screen (a small display at a large scaling). Where it is
+    still too tall with the least room, its two buttons stand side by
+    side: one hidden under the taskbar is worse. The letters are never
+    made smaller."""
     placed, height = lay_out(held, scale, measure)
     for tight in TIGHTER[1:]:
         if room_for is None or height <= room_for:
             break
         placed, height = lay_out(held, scale, measure, tight)
+    if room_for is not None and height > room_for:
+        placed, height = lay_out(held, scale, measure, TIGHTER[-1], beside=True)
     return placed, height
 
 
