@@ -864,6 +864,52 @@ class TestRefusalStatus:
         assert output.success is not external_caller
 
 
+class TestSessionIdForTheCaller:
+    """An External API client's session is made for its one call, so its id
+    means nothing to the client and is left out; chat keeps it."""
+
+    @pytest.mark.parametrize("external_caller", [False, True])
+    @pytest.mark.parametrize("fails", [False, True], ids=["a result", "a failure"])
+    @pytest.mark.asyncio
+    async def test_only_chat_gets_the_session_id(
+        self, external_caller: bool, fails: bool
+    ):
+        class _Answers(BaseTool):
+            @property
+            def name(self) -> str:
+                return "answering_tool"
+
+            @property
+            def description(self) -> str:
+                return "answers"
+
+            @property
+            def parameters(self) -> dict:
+                return {"type": "object", "properties": {}}
+
+            async def _execute(self, user_id, session, **kwargs):
+                if fails:
+                    raise RuntimeError("the store is down")
+                return ErrorResponse(message="No", session_id=session.session_id)
+
+        session = ChatSession.new("u1", dry_run=False, origin="automation")
+        session.external_caller = external_caller
+
+        output = await _Answers().execute("u1", session, "call-1")
+
+        reply = json.loads(output.output)
+        assert reply["type"] == "error"
+        assert reply.get("session_id") == (
+            None if external_caller else session.session_id
+        )
+
+    def test_a_response_keeps_its_fields_in_the_json_schema(self):
+        """The OpenAPI document and the frontend's types are built from it."""
+        schema = ErrorResponse.model_json_schema(mode="serialization")
+
+        assert {"type", "message", "session_id"} <= set(schema["properties"])
+
+
 class TestGateEnforcement:
     """`BaseTool.execute` must consult the auto-mode gate, and must consult it
     AFTER the envelope check.
