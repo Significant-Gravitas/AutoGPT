@@ -7,14 +7,22 @@ import { uploadSessionFile } from "@/lib/api/workspace";
 import {
   admitPicks,
   CAMERA_BLOCKED_MESSAGE,
+  isTooLarge,
   MAX_ATTACHMENTS,
   readyFiles,
+  TOO_LARGE_MESSAGE,
   TOO_MANY_MESSAGE,
+  UPLOAD_FAILED_MESSAGE,
   uploadErrorMessage,
   type Attachment,
   type PickedFile,
 } from "./attachmentHelpers";
-import { CameraBlockedError, chooseAttachSource, pickFrom } from "./pickFiles";
+import {
+  CameraBlockedError,
+  chooseAttachSource,
+  pickFrom,
+  shrinkPhoto,
+} from "./pickFiles";
 
 type Item = Attachment & PickedFile;
 
@@ -30,17 +38,43 @@ export function useAttachments(sessionID: string | null) {
     );
   }
 
+  // The chip reads "uploading" while a photo shrinks too, so nothing sends early.
   async function upload(item: Item) {
+    const file = await prepare(item);
+    if (file) await send(item.id, file);
+  }
+
+  /** The file to send: a photo once shrunk, or null when it can't go. */
+  async function prepare(item: Item): Promise<PickedFile | null> {
     update(item.id, { status: "uploading", error: undefined });
+    let file: PickedFile = item;
+    if (item.shrinkFirst) {
+      try {
+        file = await shrinkPhoto(item);
+      } catch {
+        update(item.id, { status: "failed", error: UPLOAD_FAILED_MESSAGE });
+        return null;
+      }
+      const { name, uri, mimeType, size, shrinkFirst } = file;
+      update(item.id, { name, uri, mimeType, size, shrinkFirst });
+    }
+    if (isTooLarge(file)) {
+      update(item.id, { status: "failed", error: TOO_LARGE_MESSAGE });
+      return null;
+    }
+    return file;
+  }
+
+  async function send(id: string, file: PickedFile) {
     try {
-      const uploaded = await uploadSessionFile(sessionID, item);
-      update(item.id, { status: "ready", fileID: uploaded.file_id });
+      const uploaded = await uploadSessionFile(sessionID, file);
+      update(id, { status: "ready", fileID: uploaded.file_id });
     } catch (error) {
       const message =
         error instanceof ApiError
           ? uploadErrorMessage(error.status, error.message)
           : uploadErrorMessage(null);
-      update(item.id, { status: "failed", error: message });
+      update(id, { status: "failed", error: message });
     }
   }
 
@@ -67,7 +101,11 @@ export function useAttachments(sessionID: string | null) {
       status: "uploading",
     }));
     setItems((prev) => [...prev, ...fresh]);
-    for (const item of fresh) void upload(item);
+    // Photos shrink in turn, so the phone decodes one at a time; uploads overlap.
+    for (const item of fresh) {
+      const file = await prepare(item);
+      if (file) void send(item.id, file);
+    }
   }
 
   function retry(id: string) {

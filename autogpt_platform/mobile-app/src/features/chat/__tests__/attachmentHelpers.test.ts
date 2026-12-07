@@ -1,5 +1,6 @@
 import {
   admitPicks,
+  imageTypeFromName,
   MAX_ATTACHMENT_BYTES,
   messageFiles,
   nameFromUri,
@@ -38,6 +39,11 @@ describe("admitPicks", () => {
     const result = admitPicks(0, [big, ...picks(1)]);
     expect(result.accepted.map((pick) => pick.name)).toEqual(["f0"]);
     expect(result.notice).toBe(TOO_LARGE_MESSAGE);
+  });
+
+  it("lets a photo over 25 MB through, to be measured once shrunk", () => {
+    const photo = { name: "photo", size: MAX_ATTACHMENT_BYTES + 1, shrinkFirst: true };
+    expect(admitPicks(0, [photo]).accepted).toHaveLength(1);
   });
 
   it("lets a file of unknown size through", () => {
@@ -126,5 +132,21 @@ describe("withExtension", () => {
 
   it("keeps a leading dot as part of the name", () => {
     expect(withExtension(".hidden", "png")).toBe(".hidden.png");
+  });
+});
+
+describe("imageTypeFromName", () => {
+  it.each([
+    ["IMG_0001.HEIC", "image/heic"],
+    ["shot.PNG", "image/png"],
+    ["loop.gif", "image/gif"],
+    ["photo.jpeg", "image/jpeg"],
+  ])("reads %s as %s", (name, type) => {
+    expect(imageTypeFromName(name)).toBe(type);
+  });
+
+  it("gives nothing for a name it can't read", () => {
+    expect(imageTypeFromName("photo")).toBeUndefined();
+    expect(imageTypeFromName("notes.txt")).toBeUndefined();
   });
 });

@@ -34,14 +34,22 @@ export interface PickedFile {
   mimeType: string;
   size?: number;
   isImage: boolean;
+  /** A camera or library photo not yet shrunk; it shrinks before it uploads. */
+  shrinkFirst?: boolean;
 }
 
-/** The picks that fit beside `count` attachments, and the line for any left out. */
-export function admitPicks<T extends { size?: number }>(count: number, picks: T[]) {
+/**
+ * The picks that fit beside `count` attachments, and the line for any left
+ * out. A photo is measured once shrunk, so its original size can't refuse it.
+ */
+export function admitPicks<T extends { size?: number; shrinkFirst?: boolean }>(
+  count: number,
+  picks: T[],
+) {
   const accepted: T[] = [];
   let notice: string | null = null;
   for (const pick of picks) {
-    if (pick.size !== undefined && pick.size > MAX_ATTACHMENT_BYTES) {
+    if (isTooLarge(pick)) {
       notice ??= TOO_LARGE_MESSAGE;
     } else if (count + accepted.length >= MAX_ATTACHMENTS) {
       notice = TOO_MANY_MESSAGE;
@@ -50,6 +58,10 @@ export function admitPicks<T extends { size?: number }>(count: number, picks: T[
     }
   }
   return { accepted, notice };
+}
+
+export function isTooLarge(file: { size?: number; shrinkFirst?: boolean }) {
+  return !file.shrinkFirst && file.size !== undefined && file.size > MAX_ATTACHMENT_BYTES;
 }
 
 /**
@@ -88,6 +100,23 @@ export function shrinkFormat(mimeType: string): "png" | "jpeg" | null {
   if (!type.startsWith("image/")) return null;
   if (type === "image/gif" || type.startsWith("image/svg")) return null;
   return type === "image/png" ? "png" : "jpeg";
+}
+
+const IMAGE_TYPES: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  heic: "image/heic",
+  heif: "image/heif",
+};
+
+/** An image's type read from its extension, for a picker that gave none. */
+export function imageTypeFromName(name: string) {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return undefined;
+  return IMAGE_TYPES[name.slice(dot + 1).toLowerCase()];
 }
 
 /** The name with its extension swapped, or added when it had none. */
