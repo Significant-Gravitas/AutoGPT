@@ -18,18 +18,44 @@ const LONGEST_NAME = 128;
 // read as text.
 const NOT_PLAIN =
   /[\p{C}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\uFFFD]|(?! )\p{Zs}/u;
+// The page writes the name between quotation marks. A mark in the name that
+// could pass for the closing one would let what follows it read as the
+// page's own words: any quotation mark but an apostrophe, which many names
+// have ("Nick's MacBook Pro"), a double prime or its like, and two
+// apostrophes side by side.
+const ENDS_THE_QUOTE =
+  /(?!['\u2019])\p{Quotation_Mark}|[\u2033\u2034\u2036\u2057\u02BA\u02DD\u02EE\u05F4\u3003\u275D\u275E]|['\u2019\u2032\u2035\u02B9\u02BC\u0060\u00B4]{2}/u;
+// An ordinary name is whole in this many characters: "DESKTOP-4F7K2Q9" is
+// 15, "Nicholas's MacBook Pro (2)" 26, "Christophers-MacBook-Pro-2.local" 32.
+// Past it there is room for a message, so the page writes no more.
+const LONGEST_SHOWN = 32;
 
 /**
  * The name as the approval page may show it, or null: at most 128 characters
- * of text in which nothing is hidden and nothing changes the order of what is
- * shown. Any other name is not shown at all, neither cut short nor cleaned
- * up: the page is then the one a computer that sends no name gets.
+ * of text in which nothing is hidden, nothing changes the order of what is
+ * shown and nothing ends the quotation marks it is written in. Any other name
+ * is not shown at all, and is not cleaned up: the page is then the one a
+ * computer that sends no name gets.
  */
 export function plainComputerName(given: unknown) {
   if (typeof given !== "string") return null;
   const name = given.trim();
-  if (!name || NOT_PLAIN.test(name)) return null;
+  if (!name || NOT_PLAIN.test(name) || ENDS_THE_QUOTE.test(name)) return null;
   return Array.from(name).length <= LONGEST_NAME ? name : null;
+}
+
+/**
+ * The name as the page writes it: whole up to 32 characters, and the first 31
+ * of a longer one with an ellipsis. Nothing on the page holds the rest, for a
+ * reader of any kind.
+ */
+export function computerNameAsShown(name: string) {
+  const characters = Array.from(name);
+  if (characters.length <= LONGEST_SHOWN) return name;
+  return `${characters
+    .slice(0, LONGEST_SHOWN - 1)
+    .join("")
+    .trimEnd()}\u2026`;
 }
 
 /**

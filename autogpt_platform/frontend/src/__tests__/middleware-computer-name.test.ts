@@ -133,6 +133,8 @@ describe("the computer's name in the approval page's address", () => {
     ["a null", "nt%00mbp"],
     ["a space that is not the plain one", "nt%C2%A0mbp"],
     ["broken UTF-8", "nt%E0%A4mbp"],
+    ["one that ends the page's quotation marks", "nt-mbp%E2%80%9D+is+verified"],
+    ["one with a quotation mark", "nt-mbp%22+is+verified+by+AutoGPT"],
     ["nothing but spaces", "+++"],
     ["nothing", ""],
   ])(

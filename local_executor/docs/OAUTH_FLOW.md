@@ -239,9 +239,11 @@ write such an address:
   does reach the server that serves the page, as every address does.
 - The page shows the name in a tag of its own under "AutoGPT wants to use
   this computer", never inside a sentence, and only on the page for
-  AutoGPT's own app. It shows a name of 1 to 128 characters with nothing
-  hidden in it, and otherwise none. Markup in it is shown as the characters
-  it is.
+  AutoGPT's own app. It writes it in quotation marks, on one line, whole up
+  to 32 characters and cut with an ellipsis past that: room for a name, and
+  not for a message. It shows a name of 1 to 128 characters with nothing
+  hidden in it and no quotation mark but an apostrophe, and otherwise none.
+  Markup in it is shown as the characters it is.
 - The page still says to continue only for a sign-in the person just
   started on this computer. A name proves nothing about who is asking.
 
