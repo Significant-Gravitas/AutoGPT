@@ -36,6 +36,15 @@ def candidate_configuration(package, config):
     return package, config
 
 
+def candidate_postcss_configuration(config):
+    original = 'createRequire(import.meta.url).resolve(\n  "./postcss.tailwind3-compat.cjs",\n)'
+    assert config.count(original) == 1
+    return config.replace(
+        'import { createRequire } from "node:module";',
+        'import { resolve } from "node:path";',
+    ).replace(original, 'resolve("postcss.tailwind3-compat.cjs")')
+
+
 def marker_present():
     return any(
         MARKER in path.read_text(encoding="utf-8")
@@ -62,6 +71,7 @@ def main():
         "package.json",
         "pnpm-lock.yaml",
         "next.config.mjs",
+        "postcss.config.mjs",
         "tsconfig.json",
         "src/lib/keyboard.ts",
     )
@@ -102,6 +112,12 @@ def main():
                     )
                     write_json(FRONTEND / "package.json", package)
                     (FRONTEND / "next.config.mjs").write_text(config, encoding="utf-8")
+                    (FRONTEND / "postcss.config.mjs").write_text(
+                        candidate_postcss_configuration(
+                            original["postcss.config.mjs"].decode("utf-8")
+                        ),
+                        encoding="utf-8",
+                    )
                 benchmark.run(
                     f"{version}-install",
                     [
@@ -124,7 +140,12 @@ def main():
                 assert (
                     benchmark.output / f"{version}-installed-version.log"
                 ).read_text().strip() == expected
-                for name in ("package.json", "pnpm-lock.yaml", "next.config.mjs"):
+                for name in (
+                    "package.json",
+                    "pnpm-lock.yaml",
+                    "next.config.mjs",
+                    "postcss.config.mjs",
+                ):
                     shutil.copy2(
                         FRONTEND / name, benchmark.output / f"{version}-{name}"
                     )
@@ -134,6 +155,18 @@ def main():
                 benchmark.run(
                     f"{version}-vad-assets",
                     ["pnpm", "run", "copy:vad-assets"],
+                    required=True,
+                )
+                benchmark.run(
+                    f"{version}-css-compatibility",
+                    [
+                        "pnpm",
+                        "exec",
+                        "vitest",
+                        "run",
+                        "scripts/__tests__/tailwind3-compat.test.ts",
+                        "--coverage.enabled=false",
+                    ],
                     required=True,
                 )
                 for case in ("cold", "unchanged", "edited", "restored"):
