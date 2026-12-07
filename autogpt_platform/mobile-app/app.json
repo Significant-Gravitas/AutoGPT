@@ -3,7 +3,7 @@
     "name": "AutoGPT",
     "slug": "autogpt-mobile",
     "owner": "autogpt",
-    "version": "0.2.1",
+    "version": "0.3.1",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -21,6 +21,9 @@
       "usesAppleSignIn": true,
       "config": {
         "usesNonExemptEncryption": false
+      },
+      "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true
       }
     },
     "android": {
@@ -52,7 +55,7 @@
         "expo-image-picker",
         {
           "photosPermission": "Attach photos to your chats.",
-          "cameraPermission": false,
+          "cameraPermission": "Take photos to attach to your chats.",
           "microphonePermission": "Dictate your messages."
         }
       ],
@@ -64,6 +67,13 @@
         }
       ],
       "expo-sqlite",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/notification-icon.png",
+          "color": "#0B0B0D"
+        }
+      ],
       [
         "@sentry/react-native",
         {

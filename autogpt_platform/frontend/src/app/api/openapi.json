@@ -8626,6 +8626,32 @@
         "security": [{ "HTTPBearerJWT": [] }]
       }
     },
+    "/api/experts/starter-skills": {
+      "get": {
+        "tags": ["v2", "experts", "experts", "private"],
+        "summary": "List Starter Skills",
+        "description": "Each area an expert can be created in, with the skills it starts with.",
+        "operationId": "list_expert_starter_skills",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": { "$ref": "#/components/schemas/AreaStarterSkills" },
+                  "type": "array",
+                  "title": "Response List Expert Starter Skills"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/experts/templates": {
       "get": {
         "tags": ["v2", "experts", "experts"],
@@ -16542,6 +16568,68 @@
         }
       }
     },
+    "/api/push/devices": {
+      "delete": {
+        "tags": ["push"],
+        "summary": "Stop push notifications to a phone",
+        "operationId": "deletePushStop push notifications to a phone",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobilePushDeviceRemoveRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      },
+      "post": {
+        "tags": ["push"],
+        "summary": "Register the signed-in phone for push notifications",
+        "operationId": "postPushRegister the signed-in phone for push notifications",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobilePushDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": { "description": "Successful Response" },
+          "401": {
+            "$ref": "#/components/responses/HTTP401NotAuthenticatedError"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/HTTPValidationError" }
+              }
+            }
+          }
+        },
+        "security": [{ "HTTPBearerJWT": [] }]
+      }
+    },
     "/api/push/subscribe": {
       "post": {
         "tags": ["push"],
@@ -20054,7 +20142,7 @@
       "get": {
         "tags": ["v2", "store", "private"],
         "summary": "Read private submission media",
-        "description": "Serve a user's private media to them, to members of an organization they\nshare, and to admins. Anyone else gets a 404, as if it did not exist.",
+        "description": "Serve a user's private media to them, to admins, and to members of an\norganization whose own submission shows this file. Anyone else gets a 404,\nas if it did not exist.",
         "operationId": "getV2Read private submission media",
         "security": [{ "HTTPBearerJWT": [] }],
         "parameters": [
@@ -22222,6 +22310,33 @@
         "type": "object",
         "required": ["answer", "documents", "success"],
         "title": "ApiResponse"
+      },
+      "AreaStarterSkills": {
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": [
+              "marketing",
+              "sales",
+              "finance",
+              "support",
+              "operations",
+              "research",
+              "content",
+              "development",
+              "general"
+            ],
+            "title": "Category"
+          },
+          "skills": {
+            "items": { "$ref": "#/components/schemas/MarketplaceSkill" },
+            "type": "array",
+            "title": "Skills"
+          }
+        },
+        "type": "object",
+        "required": ["category", "skills"],
+        "title": "AreaStarterSkills"
       },
       "AssignPodRequest": {
         "properties": {
@@ -25362,7 +25477,28 @@
             "type": "array",
             "maxItems": 20,
             "title": "Attachments"
-          }
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "marketing",
+                  "sales",
+                  "finance",
+                  "support",
+                  "operations",
+                  "research",
+                  "content",
+                  "development",
+                  "general"
+                ]
+              },
+              { "type": "null" }
+            ],
+            "title": "Category"
+          },
+          "kickoff": { "type": "boolean", "title": "Kickoff", "default": false }
         },
         "type": "object",
         "required": ["name"],
@@ -33461,6 +33597,49 @@
         "required": ["tenant_id", "account_id", "account_type"],
         "title": "MicrosoftIdentity"
       },
+      "MobilePushDeviceRemoveRequest": {
+        "properties": {
+          "expo_push_token": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^Expo(nent)?PushToken\\[[A-Za-z0-9_-]{10,200}\\]$",
+            "title": "Expo Push Token"
+          }
+        },
+        "type": "object",
+        "required": ["expo_push_token"],
+        "title": "MobilePushDeviceRemoveRequest"
+      },
+      "MobilePushDeviceRequest": {
+        "properties": {
+          "expo_push_token": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^Expo(nent)?PushToken\\[[A-Za-z0-9_-]{10,200}\\]$",
+            "title": "Expo Push Token"
+          },
+          "platform": {
+            "type": "string",
+            "enum": ["ios", "android"],
+            "title": "Platform"
+          },
+          "app_version": {
+            "anyOf": [
+              { "type": "string", "maxLength": 64 },
+              { "type": "null" }
+            ],
+            "title": "App Version"
+          },
+          "show_previews": {
+            "type": "boolean",
+            "title": "Show Previews",
+            "default": true
+          }
+        },
+        "type": "object",
+        "required": ["expo_push_token", "platform"],
+        "title": "MobilePushDeviceRequest"
+      },
       "ModelInfo": {
         "properties": {
           "value": { "type": "string", "title": "Value" },
@@ -34075,6 +34254,12 @@
             "type": "boolean",
             "title": "Verified",
             "description": "client_host is one the instance lists as verified",
+            "default": false
+          },
+          "local_pc": {
+            "type": "boolean",
+            "title": "Local Pc",
+            "description": "The application is this instance's own app for connecting a computer as a Local PC, which signs in from that computer",
             "default": false
           }
         },
@@ -37402,7 +37587,10 @@
             "title": "Credentials"
           },
           "timezone": {
-            "anyOf": [{ "type": "string" }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 100 },
+              { "type": "null" }
+            ],
             "title": "Timezone",
             "description": "User's timezone for scheduling (e.g., 'America/New_York'). If not provided, will use user's saved timezone or UTC."
           },
@@ -37674,7 +37862,10 @@
             "title": "Credentials"
           },
           "timezone": {
-            "anyOf": [{ "type": "string", "minLength": 1 }, { "type": "null" }],
+            "anyOf": [
+              { "type": "string", "maxLength": 100, "minLength": 1 },
+              { "type": "null" }
+            ],
             "title": "Timezone",
             "description": "Timezone to evaluate the cron in (e.g., 'America/New_York'). If not provided, the schedule keeps its current timezone."
           }

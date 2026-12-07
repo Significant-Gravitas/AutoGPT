@@ -41,6 +41,7 @@ from backend.blocks.io import (
 from backend.blocks.llm import LEGACY_MODEL_MAPPINGS, LLMModel
 from backend.blocks.mcp.block import MCPToolBlock
 from backend.blocks.sql_query_block import SQLQueryBlock
+from backend.data.dynamic_fields import parse_execution_output
 from backend.data.graph import (
     SUBMITTED_TO_MARKETPLACE,
     BaseGraph,
@@ -4737,11 +4738,52 @@ async def test_create_graph_rejects_unsafe_pin_names(server: SpinTestServer):
     with pytest.raises(ValueError, match="unsafe object attribute"):
         await create_graph_db(bad_link, DEFAULT_USER_ID)
 
-    # Nothing was written by either refusal.
+    bad_link.links[0].sink_name = "input"
+    for name, error in [
+        ("output_@___class__", "unsafe object attribute"),
+        ("output_$_10001", "out of range"),
+    ]:
+        bad_link.links[0].source_name = name
+        with pytest.raises(ValueError, match=error):
+            await create_graph_db(bad_link, DEFAULT_USER_ID)
+
+    # Nothing was written by these refusals.
     for refused in (bad_input, bad_link):
         assert (
             await get_graph(refused.id, refused.version, user_id=DEFAULT_USER_ID)
         ) is None
+
+
+@pytest.mark.asyncio(loop_scope="session")
+@pytest.mark.parametrize("location", ["source", "sink", "default"])
+async def test_create_graph_charges_list_padding_only_for_input_pins(
+    server: SpinTestServer, location: str
+):
+    path = "_$_0_$_10000"
+    block_id = StoreValueBlock().id
+    source = Node(block_id=block_id)
+    sink = Node(block_id=block_id)
+    link = Link(
+        source_id=source.id,
+        source_name="output" + (path if location == "source" else ""),
+        sink_id=sink.id,
+        sink_name="input" + (path if location == "sink" else ""),
+    )
+    if location == "default":
+        sink.input_default["input" + path] = None
+    graph = Graph(
+        name="nested lists", description="", nodes=[source, sink], links=[link]
+    )
+    if location == "source":
+        saved = await db_create_graph(graph, DEFAULT_USER_ID)
+        selector = saved.links[0].source_name
+        assert selector == "output" + path
+        assert (
+            parse_execution_output(("output", [list(range(10001))]), selector) == 10000
+        )
+    else:
+        with pytest.raises(ValueError, match="padding exceeds"):
+            await db_create_graph(graph, DEFAULT_USER_ID)
 
 
 @pytest.mark.asyncio(loop_scope="session")

@@ -113,6 +113,9 @@ OPEN_WHILE_PAYWALLED = {
     "GET /api/platform-linking/user-links",
     "DELETE /api/platform-linking/user-links/{link_id}",
     "POST /api/platform-linking/user-tokens/{token}/confirm",
+    # A phone registers and leaves like a browser's Web Push subscription.
+    "DELETE /api/push/devices",
+    "POST /api/push/devices",
     "POST /api/push/subscribe",
     "POST /api/push/unsubscribe",
     "GET /api/store/profile",
@@ -339,6 +342,8 @@ OPEN_WHILE_PAYWALLED = {
     "POST /api/email/mailerlite/webhook",
     "GET /api/email/unsubscribe",
     "POST /api/email/unsubscribe",
+    # A read-only preview of marketplace skills. Creating the expert checks the paywall.
+    "GET /api/experts/starter-skills",
     "GET /api/experts/templates",
     "GET /api/feature-flags",
     "GET /api/integrations/providers",

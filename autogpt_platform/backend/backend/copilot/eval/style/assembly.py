@@ -21,6 +21,7 @@ from backend.api.features.experts.roster import load_roster
 from backend.api.features.experts.roster_types import RosterEntry
 from backend.api.features.store.skill_catalog_checkout import catalog_checkout
 from backend.copilot.config import ChatConfig
+from backend.copilot.context_blocks import ContextBlock, render_context_blocks
 from backend.copilot.engine import resolve_use_sdk
 from backend.copilot.expert_context import (
     render_account_standing_work_block,
@@ -127,18 +128,24 @@ def user_prefix(expert: Expert | None, roster: list[Expert]) -> str:
         # eval fixture has no account. ``<standing_work>`` is static text every
         # Otto turn carries, so leaving it out here would make this check pass
         # while production and the harness disagreed.
-        return render_team_context(roster) + render_account_standing_work_block()
+        return _render(
+            render_team_context(roster), render_account_standing_work_block()
+        )
     # ``<expert_computer>`` is only rendered when E2B actually backs the
     # sandbox, so it is empty wherever E2B is unconfigured — which is why its
     # absence here went unnoticed: CI has no E2B and both sides read "".
-    return (
-        render_expert_workflows_block(expert)
-        + render_expert_computer_block()
-        + render_team_context(
+    return _render(
+        render_expert_workflows_block(expert),
+        render_expert_computer_block(),
+        render_team_context(
             roster,
             exclude_expert_id=expert.id,
-        )
+        ),
     )
+
+
+def _render(*blocks: ContextBlock | None) -> str:
+    return render_context_blocks(block for block in blocks if block is not None)
 
 
 def chat_system_prompt(expert: Expert | None) -> str:
