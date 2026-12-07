@@ -212,8 +212,12 @@ jobs:
             - [x] Only the translations changed
             - [x] Checked against README.md in code, and for meaning through a back-translation
 
+      # The pull request is already open and up to date here. If auto-merge
+      # can't be turned on, it stays open to be merged by hand after review:
+      # failing this job would make close-outdated close it.
       - name: Turn on auto-merge
         if: steps.pr.outputs.pull-request-number != '' && steps.pr.outputs.pull-request-operation != 'closed'
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
