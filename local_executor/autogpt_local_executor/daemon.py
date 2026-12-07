@@ -28,7 +28,7 @@ import threading
 import time
 import urllib.parse
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from enum import Enum
@@ -81,6 +81,7 @@ from .local_state import (
     CONNECTED,
     CONNECTING,
     FIRST_LOOKS,
+    KEYCHAIN_SAID_AFTER_SECONDS,
     PAUSED,
     STOPPED,
     TICK_SECONDS,
@@ -1865,10 +1866,33 @@ class ShimDaemon:
             )
         return _keychain_not_up_yet(exc)
 
+    async def _answered_by_the_keychain(self, reading: Awaitable[_T]) -> _T:
+        """Wait for a read of the keychain. Where it takes longer than a
+        keychain that answers by itself, the machine's daemon says that the
+        keychain is what it waits for, until it has answered: macOS asks on
+        the screen before a build reads the sign-in another build stored,
+        and the state said "Connecting" for as long as that took."""
+        state = self._local_state
+        if state is None:
+            return await reading
+        read = asyncio.ensure_future(reading)
+        try:
+            done, _waiting = await asyncio.wait({read}, timeout=KEYCHAIN_SAID_AFTER_SECONDS)
+            if done:
+                return read.result()
+            state.waits_for_the_keychain(True)
+            try:
+                return await read
+            finally:
+                state.waits_for_the_keychain(False)
+        except asyncio.CancelledError:
+            read.cancel()
+            raise
+
     async def _read_access_token(self) -> str | None:
         self._ensure_credential_scope()
         try:
-            token = await self.token_store.get_access_token()
+            token = await self._answered_by_the_keychain(self.token_store.get_access_token())
         except CredentialScopeError as exc:
             raise DaemonAuthenticationError(str(exc)) from None
         except (keyring.errors.NoKeyringError, keyring.errors.InitError) as exc:

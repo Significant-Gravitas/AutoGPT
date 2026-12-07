@@ -2237,8 +2237,8 @@ def test_an_entry_launchd_has_loaded_with_no_file_is_an_entry_seen(
 @pytest.fixture
 def beside_a_service_that_is_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """A program beside the terminal's service for its own address, set up
-    without commands, whose command the program reads: as on a Mac once a
-    LaunchAgent is read (#17819), and on Windows today."""
+    without commands, whose command the program reads: as on a Mac, where
+    a LaunchAgent that `install` wrote is read, and on Windows."""
     made = _a_desk_for(tmp_path, monkeypatch, [*ARGUMENTS, "start", "--disable-shell"])
     _the_stand_ins_run(made, monkeypatch)
     yield made
@@ -2350,8 +2350,8 @@ def test_the_program_looks_for_a_macs_entries_with_the_packages_own_look() -> No
 
 
 def test_an_entry_the_reading_leaves_out_is_held_for_whatever_was_read(desk: _Desk) -> None:
-    """Once a Mac's own entry can be read (#17819), one under the earlier
-    label can be there beside it. What was read is this address's service,
+    """A Mac's own entry is read, and one under the earlier label can be
+    there beside it. What was read is this address's service,
     which the app would take the place of and remove, and removing it
     takes the other with it, unread. Both stay, and both switches are
     off, under the name of all that is there."""

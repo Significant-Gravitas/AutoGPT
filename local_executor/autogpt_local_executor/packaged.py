@@ -120,12 +120,19 @@ def version_line(version: str) -> str:
     return f"{version} ({made_for})" if made_for else version
 
 
+# What follows the Python in the command that starts a shim that is not
+# packaged (shim_command). Whatever reads such a command back, to find
+# where the shim's own arguments begin, goes by this
+# (install.autostart_arguments).
+AS_A_MODULE = ("-m", "autogpt_local_executor")
+
+
 def shim_command() -> list[str]:
     """The command that starts this shim again, for its arguments to
     follow."""
     if is_packaged():
         return [_beside("autogpt-shim") if _is_the_tray() else sys.executable]
-    return [sys.executable, "-m", "autogpt_local_executor"]
+    return [sys.executable, *AS_A_MODULE]
 
 
 def tray_command() -> list[str]:

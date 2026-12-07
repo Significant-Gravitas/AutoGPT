@@ -72,13 +72,13 @@ import secrets
 import sys
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import IO, Any, TypeVar
 
 from .audit import _fallback_path
-from .auth import _lock_without_waiting, _unlock
+from .auth import CredentialScope, _lock_without_waiting, _unlock
 from .config import ShimConfig, _canonical_endpoint
 from .fsops import temporary_sibling
 
@@ -131,10 +131,24 @@ _NOT_ALLOWED = (
     "Privacy & Security, allow {}."
 )
 
+# Why a daemon that is starting or connecting has not gone on: it asked the
+# keychain for something, and the keychain has not answered. A keychain
+# answers at once or asks a person first: macOS asks on the screen whether
+# this program may use an item that another build of it wrote, and waits
+# for as long as that takes.
+KEYCHAIN = "keychain"
+# How long a read of the keychain may take before the daemon says that it
+# is what it waits for: longer than a keychain that answers by itself.
+KEYCHAIN_SAID_AFTER_SECONDS = 2.0
+
 # Why the daemon isn't connected, by the word the file carries, in a
 # sentence a person reads, whatever shows it to them: none of them names a
 # part of the program.
 WHY: dict[str, str] = {
+    KEYCHAIN: (
+        "Waiting for the keychain, which may be asking on this computer's screen whether "
+        "AutoGPT may use it. AutoGPT connects once that is answered."
+    ),
     "retrying": "Can't reach AutoGPT right now. Trying again.",
     "waiting": "Waiting for this computer to be ready. Trying again.",
     "signed_out": "Not signed in.",
@@ -181,6 +195,57 @@ def own_folder() -> Path:
     return _fallback_path().parent
 
 
+def name_of_a_start(config: ShimConfig, arguments: Sequence[str]) -> str:
+    """A name for one start of the daemon: every setting it was given
+    (the AutoGPT it connects to and signs in at among them), the arguments
+    it is started with, and the program's version.
+
+    The daemon says it of its own start (DaemonState.started_as). `connect`
+    makes it for the start it would have the service manager make, and
+    takes what runs for that start only where the daemon says the same: a
+    daemon that connects to another AutoGPT, or runs with another setting
+    (a config file that was changed under it: the name this computer has
+    in AutoGPT, say), one started from an entry that has changed since,
+    and one of an earlier version each say another name. The entry's file
+    can't tell: it says what would be started, not what was.
+
+    The settings are the ones `config` was given, by its file, its
+    environment and its options, and not the ones it left at their
+    defaults: a default is worked out by each process for itself (the
+    folder a start is made in is part of one), and the daemon and
+    `connect` are two. For the same reason this is asked before a start
+    gives itself a setting (the computer's ID, daemon.resolve_machine_id).
+    What a setting comes to where it is left alone is the version's own,
+    and the version is part of the name.
+
+    A name and not the things themselves: the arguments can hold a folder,
+    and the state file holds none."""
+    from . import packaged
+    from ._version import __version__
+
+    start = [
+        config.model_dump(mode="json", exclude_unset=True),
+        list(arguments),
+        packaged.version_line(__version__),
+    ]
+    told = json.dumps(start, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(told.encode()).hexdigest()[:16]
+
+
+def name_of_a_sign_in(config: ShimConfig) -> str:
+    """A name for the sign-in a daemon with these settings uses: the
+    AutoGPT it connects to and the pages it signs in at, which is what a
+    stored sign-in is kept under (auth.CredentialScope).
+
+    A daemon's state is kept for each address it connects to (folder), and
+    one address can be signed in to through more than one set of pages. So
+    "connected", read from that folder, is not yet "with the sign-in this
+    run would use": `connect` takes it for that only where the daemon says
+    this name."""
+    told = json.dumps(asdict(CredentialScope.from_config(config)), sort_keys=True)
+    return hashlib.sha256(told.encode()).hexdigest()[:16]
+
+
 def folder(config: ShimConfig) -> Path:
     """Where the state of the daemon for `config`'s deployment is kept:
     `state/<a name made from the address it connects to>` in the shim's own
@@ -211,6 +276,14 @@ class State:
     # What the daemon made up for this run of it, which names it together
     # with `pid`; None in a state from before there was one.
     run: str | None = None
+    # What the daemon says it was started as (name_of_a_start): the AutoGPT
+    # it connects to and signs in at, the arguments it was started with and
+    # its version, as one name. None in a state from before there was one.
+    started_as: str | None = None
+    # The sign-in it uses (name_of_a_sign_in): the AutoGPT it connects to
+    # and the pages it signs in at, as one name. None in a state from
+    # before there was one.
+    signs_in_as: str | None = None
     # In a last word whose reason is IDLE: the ask the daemon stopped for
     # (IdleStop.id).
     answered: str | None = None
@@ -254,6 +327,8 @@ def describe(state: State | None, now: float | None = None) -> str:
         except (OverflowError, OSError, ValueError):
             # A time no clock gives, in a file something else wrote.
             return "Connected."
+    if state.why == KEYCHAIN:
+        return WHY[KEYCHAIN]
     if state.phase == CONNECTING and state.why:
         return WHY.get(state.why, WHY["retrying"])
     return "Connecting." if state.phase == CONNECTING else "Starting."
@@ -302,6 +377,8 @@ def read(
             written_at=written_at,
             live=held["phase"] != STOPPED and fresh and (runs or process_runs)(pid),
             run=_a_name(held.get("run")),
+            started_as=_a_name(held.get("started_as")),
+            signs_in_as=_a_name(held.get("signs_in_as")),
             answered=_a_name(held.get("answered")),
             commands=held.get("commands") is not False,
             computer_use_problem=_a_name(held.get("computer_use_problem")),
@@ -698,6 +775,9 @@ class DaemonState:
         }
         self._working = 0
         self._changed = True
+        # The reason the state gave before it gave the keychain as one
+        # (waits_for_the_keychain), to give again once the keychain answered.
+        self._why_before_the_keychain: str | None = None
         self._written_at = 0.0
         # The pause as last seen. A look that fails leaves it as it was: a
         # paused daemon that took "can't tell" for "not paused" connected
@@ -742,6 +822,15 @@ class DaemonState:
         state._put(state._payload())
         return state
 
+    def started_as(self, name: str, signs_in_as: str | None = None) -> None:
+        """Say what this daemon was started as (name_of_a_start) and which
+        sign-in it uses (name_of_a_sign_in), in every word it writes from
+        here on, its last one included."""
+        self._fields["started_as"] = name
+        if signs_in_as is not None:
+            self._fields["signs_in_as"] = signs_in_as
+        self._put(self._payload())
+
     def set(
         self,
         phase: str | None = None,
@@ -765,6 +854,58 @@ class DaemonState:
             fields["since"] = self._clock()
         fields["phase"], fields["why"] = phase, why
         self._changed = True
+
+    @contextlib.contextmanager
+    def reading_the_keychain(self) -> Iterator[None]:
+        """Say, at once, that the daemon waits for the keychain, and keep
+        the state young for as long as the read inside takes.
+
+        For a read made on the daemon's own thread before its event loop
+        writes anything (the audit log's key, as the daemon is built). The
+        keychain may ask a person first, and the read then lasts as long as
+        the person takes. Nothing wrote the state meanwhile, so ten seconds
+        into a question on the screen every reader took a daemon that ran
+        for one that did not. The writes here are made by a thread of their
+        own, which the read does not hold: it waits outside Python. They
+        go through the one writer (_write), so none lands beside another's
+        or after the last word of a daemon that has closed."""
+        before = self._fields["why"]
+        self._fields["why"] = KEYCHAIN
+        self._write(self._payload())
+        over = threading.Event()
+
+        def keep_it_young() -> None:
+            while not over.wait(HEARTBEAT_SECONDS):
+                self._write(self._payload())
+
+        keeping = threading.Thread(
+            target=keep_it_young, name="autogpt-shim-keychain-wait", daemon=True
+        )
+        keeping.start()
+        try:
+            yield
+        finally:
+            over.set()
+            keeping.join(CLOSE_WAIT_SECONDS)
+            if self._fields["why"] == KEYCHAIN:
+                self._fields["why"] = before
+            self._write(self._payload())
+
+    def waits_for_the_keychain(self, waiting: bool) -> None:
+        """Say that a read of the keychain is what the daemon waits for, or
+        that it no longer is. For a read the event loop is not held by,
+        which goes on writing the state: said once the read has taken
+        longer than a keychain that answers by itself
+        (KEYCHAIN_SAID_AFTER_SECONDS). Only of a daemon that is starting or
+        connecting: one that is connected, paused or stopped says that."""
+        fields = self._fields
+        if waiting and fields["phase"] in (STARTING, CONNECTING) and fields["why"] != KEYCHAIN:
+            self._why_before_the_keychain = fields["why"]
+            fields["why"] = KEYCHAIN
+            self._changed = True
+        elif not waiting and fields["why"] == KEYCHAIN:
+            fields["why"] = self._why_before_the_keychain
+            self._changed = True
 
     def computer_use_works(self, problem: str | None = None) -> None:
         """Say that computer use works, or why it doesn't (`problem`, a
@@ -933,6 +1074,8 @@ __all__ = [
     "HEARTBEAT_SECONDS",
     "IDLE",
     "IN_USE_SECONDS",
+    "KEYCHAIN",
+    "KEYCHAIN_SAID_AFTER_SECONDS",
     "NOT_RUNNING",
     "NO_COMPUTER_USE",
     "NO_SIGN_IN",
