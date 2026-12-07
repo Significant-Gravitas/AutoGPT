@@ -23,6 +23,8 @@ from collections import OrderedDict
 from time import monotonic
 from typing import Literal
 
+from cachetools import TTLCache
+
 from backend.copilot.trial_reads import forget_usage_state
 from backend.copilot.usage_activation import get_ready_usage_state
 from backend.data.db_accessors import usage_clock_db
@@ -102,9 +104,13 @@ def recent_state(user_id: str, now: int) -> UsageActivationState | None:
 
 def forget_recent_states() -> None:
     _recent_states.clear()
+    _no_subscription_cache.clear()
 
 
 _recent_states: OrderedDict[str, tuple[float, UsageActivationState]] = OrderedDict()
+_no_subscription_cache: TTLCache[tuple[str, int | None, int | None], bool] = TTLCache(
+    maxsize=RECENT_STATE_MAX_USERS, ttl=NO_SUBSCRIPTION_RETRY_SECONDS
+)
 
 
 async def _refresh_once(
@@ -115,6 +121,9 @@ async def _refresh_once(
     without an answer the caller holds the last window (or uses the account's
     clock)."""
     user_id = state.user_id
+    cache_key = (user_id, state.period_start, state.period_end)
+    if cache_key in _no_subscription_cache:
+        return "unconfirmed"
     gate = f"{REFRESH_GATE_PREFIX}:{user_id}"
     try:
         redis = await get_redis_async()
@@ -148,7 +157,8 @@ async def _refresh_once(
         return "saved"
     if outcome in ("no_subscription", "not_stripe_billed"):
         try:
-            await redis.expire(gate, NO_SUBSCRIPTION_RETRY_SECONDS)
+            if await redis.expire(gate, NO_SUBSCRIPTION_RETRY_SECONDS):
+                _no_subscription_cache[cache_key] = True
         except Exception:
             logger.warning("Could not extend the billing clock re-read gate")
     _track_unconfirmed(state, now, outcome)

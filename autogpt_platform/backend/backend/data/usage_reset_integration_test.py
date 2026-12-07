@@ -32,7 +32,6 @@ from backend.data.usage_reset_card import (
     CheckoutRefundDue,
     CheckoutUnsettled,
     card_reset_outcome,
-    fulfill_card_reset,
     start_card_reset,
 )
 from backend.util.exceptions import InsufficientBalanceError
@@ -359,6 +358,11 @@ def stripe_side(monkeypatch: pytest.MonkeyPatch) -> Stripe:
     return side
 
 
+async def _grant_checkout(session_id: str, now: int, *, user_id: str | None = None):
+    grant, _ = await card_reset_outcome(session_id, now, user_id=user_id)
+    return grant
+
+
 async def _open(user_id: str, key: str = "key-card-1", now: int = NOW):
     return await start_card_reset(
         user_id, key, tier=SubscriptionTier.PRO, price_credits=PRICE, now=now
@@ -421,7 +425,7 @@ async def test_an_unpaid_checkout_is_never_granted(billing_user, stripe_side: St
 
     assert await card_reset_outcome(session_id, NOW + 60) == (None, "not_paid")
     stripe_side.expires(session_id)
-    assert await fulfill_card_reset(session_id, NOW + 3600) is None
+    assert await _grant_checkout(session_id, NOW + 3600) is None
 
     assert await _resets_now(billing_user) == (None, 0)
     assert (await list_reset_purchases(billing_user))[0].status == "pending"
@@ -443,10 +447,10 @@ async def test_a_paid_checkout_is_granted_once_however_often_stripe_says_so(
     stripe_side.all_reading = asyncio.Barrier(6)
 
     grants = await asyncio.gather(
-        *(fulfill_card_reset(session_id, NOW + 90) for _ in range(6))
+        *(_grant_checkout(session_id, NOW + 90) for _ in range(6))
     )
     stripe_side.all_reading = None
-    late = await fulfill_card_reset(session_id, NOW + 5_000)
+    late = await _grant_checkout(session_id, NOW + 5_000)
 
     assert all(grant is not None for grant in grants)
     assert sum(1 for grant in grants if grant and grant.granted_now) == 1
@@ -486,10 +490,10 @@ async def test_a_session_that_is_not_a_reset_or_not_the_buyers_is_ignored(
         "unknown_session",
     )
     # Someone else returning with this session id.
-    assert await fulfill_card_reset(session_id, NOW, user_id="another-user") is None
+    assert await _grant_checkout(session_id, NOW, user_id="another-user") is None
     assert await _resets_now(billing_user) == (None, 0)
 
-    own = await fulfill_card_reset(session_id, NOW, user_id=billing_user)
+    own = await _grant_checkout(session_id, NOW, user_id=billing_user)
     assert own is not None and own.granted_now
 
 
@@ -519,7 +523,7 @@ async def test_a_session_that_does_not_pay_for_this_purchase_grants_nothing(
     stripe_side.pays(session_id)
     stripe_side.sessions[session_id].update(change)
 
-    assert await fulfill_card_reset(session_id, NOW) is None
+    assert await _grant_checkout(session_id, NOW) is None
     assert await _resets_now(billing_user) == (None, 0)
 
 
@@ -535,7 +539,7 @@ async def test_a_payment_confirmed_after_the_window_ended_resets_the_new_one(
     assert session_id
     stripe_side.pays(session_id)
 
-    grant = await fulfill_card_reset(session_id, WEEK_END + 120)
+    grant = await _grant_checkout(session_id, WEEK_END + 120)
 
     assert grant is not None and grant.granted_now
     state = await get_usage_activation_state(billing_user)
@@ -544,6 +548,38 @@ async def test_a_payment_confirmed_after_the_window_ended_resets_the_new_one(
     assert grant.purchase.week_start == WEEK_END
     assert grant.purchase.week_end == clock.windows.week_end
     assert await _resets_now(billing_user) == (WEEK_END, 1)
+
+
+@pytest.mark.asyncio
+async def test_late_card_payment_waits_for_a_confirmed_renewal(
+    billing_user, stripe_side
+):
+    await save_billing_clock(billing_user, PERIOD)
+    purchase_key = "late-renewal-reset"
+    checkout = await _open(billing_user, purchase_key)
+    session_id = checkout.purchase.checkout_session_id
+    assert session_id is not None
+    stripe_side.pays(session_id)
+    renewed_at = PERIOD["current_period_end"]
+    now = renewed_at + 120
+
+    assert await card_reset_outcome(session_id, now) == (None, "clock_unavailable")
+    pending = await find_reset_purchase(billing_user, purchase_key)
+    assert pending is not None and pending.status == "pending"
+    assert pending.payment_intent_id is not None and pending.sequence is None
+
+    await save_billing_clock(
+        billing_user,
+        {
+            **PERIOD,
+            "current_period_start": renewed_at,
+            "current_period_end": renewed_at + 30 * DAY,
+        },
+    )
+    grant, reason = await card_reset_outcome(session_id, now)
+
+    assert reason is None and grant is not None and grant.granted_now
+    assert grant.purchase.week_start == renewed_at
 
 
 @pytest.mark.asyncio
@@ -558,7 +594,7 @@ async def test_a_card_reset_after_a_credit_reset_is_the_windows_second(
     assert session_id
     stripe_side.pays(session_id)
 
-    grant = await fulfill_card_reset(session_id, NOW + 300)
+    grant = await _grant_checkout(session_id, NOW + 300)
 
     assert grant is not None and grant.purchase.sequence == 2
     assert await _resets_now(billing_user) == (START, 2)
@@ -595,8 +631,7 @@ async def test_an_expired_checkout_is_replaced_on_the_same_purchase(
     assert await UsageReset.prisma().count(where={"userId": billing_user}) == 1
     # The expired session can't grant anything any more.
     assert (
-        await fulfill_card_reset(first.purchase.checkout_session_id, NOW + 3_700)
-        is None
+        await _grant_checkout(first.purchase.checkout_session_id, NOW + 3_700) is None
     )
 
 
@@ -630,7 +665,7 @@ async def test_two_requests_replacing_an_expired_checkout_end_on_one_session(
     assert other.purchase.checkout_session_id == row.stripeCheckoutSessionId
     # Paying it grants the reset.
     stripe_side.pays(row.stripeCheckoutSessionId or "")
-    grant = await fulfill_card_reset(row.stripeCheckoutSessionId or "", NOW + 3_700)
+    grant = await _grant_checkout(row.stripeCheckoutSessionId or "", NOW + 3_700)
     assert grant is not None and grant.granted_now
 
 
@@ -739,7 +774,7 @@ async def test_an_old_price_checkout_paid_at_that_moment_is_not_replaced(
 
     row = await UsageReset.prisma().find_first_or_raise(where={"userId": billing_user})
     assert row.stripeCheckoutSessionId == session_id
-    grant = await fulfill_card_reset(session_id, NOW + 90)
+    grant = await _grant_checkout(session_id, NOW + 90)
     assert grant is not None and grant.granted_now
 
 
@@ -867,7 +902,7 @@ async def test_asking_again_after_paying_grants_instead_of_charging_again(
     # arrives afterwards finds it granted and counts nothing more.
     stripe_side.events.assert_called_once()
     assert stripe_side.events.call_args.args[1] == PostHogEvent.USAGE_RESET_PURCHASED
-    late = await fulfill_card_reset(first.purchase.checkout_session_id, NOW + 60)
+    late = await _grant_checkout(first.purchase.checkout_session_id, NOW + 60)
     assert late is not None and not late.granted_now
     stripe_side.events.assert_called_once()
 
@@ -883,7 +918,7 @@ async def test_a_payment_without_a_billing_clock_is_not_silently_dropped(
 
     # No Stripe period is stored, but the account's own monthly clock is
     # there, so the paid reset is still granted.
-    grant = await fulfill_card_reset(session_id, NOW)
+    grant = await _grant_checkout(session_id, NOW)
 
     assert grant is not None and grant.purchase.status == "granted"
 
@@ -927,7 +962,7 @@ async def test_a_settled_reversal_blocks_new_card_resets_without_taking_credits(
     session_id = checkout.purchase.checkout_session_id
     assert session_id
     stripe_side.pays(session_id)
-    grant = await fulfill_card_reset(session_id, NOW)
+    grant = await _grant_checkout(session_id, NOW)
     assert grant is not None and grant.purchase.payment_intent_id
     already_open = await _open(billing_user, "already-open-key")
 
@@ -980,10 +1015,10 @@ async def test_a_settled_reversal_blocks_new_card_resets_without_taking_credits(
     assert await _resets_now(billing_user) == (START, 1)
 
     from backend.api.features.admin.rate_limit_admin_routes import (
-        clear_card_reset_block,
+        admin_clear_card_reset_block,
     )
 
-    cleared = await clear_card_reset_block(billing_user, "admin-user")
+    cleared = await admin_clear_card_reset_block(billing_user, "admin-user")
     assert cleared.cleared == 1
     await credit.deduct_credits(event)  # A replay does not reapply a cleared block.
     assert await card_reset_outcome(session_id, NOW) == (None, "payment_reversed")
@@ -1036,7 +1071,7 @@ async def test_dispute_blocks_card_resets_until_won(billing_user, stripe_side):
     session_id = checkout.purchase.checkout_session_id
     assert session_id is not None
     stripe_side.pays(session_id)
-    grant = await fulfill_card_reset(session_id, NOW)
+    grant = await _grant_checkout(session_id, NOW)
     assert grant is not None and grant.purchase.payment_intent_id is not None
     intent = grant.purchase.payment_intent_id
 
@@ -1070,7 +1105,7 @@ async def test_refund_for_erased_accounts_paid_reset_is_acknowledged(
     session_id = checkout.purchase.checkout_session_id
     assert session_id is not None
     stripe_side.pays(session_id)
-    grant = await fulfill_card_reset(session_id, NOW)
+    grant = await _grant_checkout(session_id, NOW)
     assert grant is not None and grant.purchase.payment_intent_id is not None
     intent = grant.purchase.payment_intent_id
 

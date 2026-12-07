@@ -82,7 +82,7 @@ from backend.data.subscription_upgrade_models import (
 from backend.data.subscription_wallet_payment import (
     reconcile_wallet_payment_on_paid_invoice,
 )
-from backend.data.usage_reset_settlement import settle_card_reset
+from backend.data.usage_reset_settlement import CardSettlement, settle_card_reset
 from backend.data.user import get_user_by_id
 from backend.notifications import lifecycle
 from backend.notifications.queue import queue_pass_work
@@ -869,7 +869,16 @@ async def _recover_usage_reset(event_type: str, session: dict) -> None:
         return
     session_id = session.get("id")
     if session_id and _is_usage_reset_checkout(session):
-        await settle_card_reset(session_id)
+        await _settle_usage_reset_webhook(session_id)
+
+
+async def _settle_usage_reset_webhook(session_id: str) -> CardSettlement:
+    settled = await settle_card_reset(session_id)
+    if settled.ungranted == "clock_unavailable":
+        # A customer may leave before the billing period is confirmed.
+        # Have Stripe retry even if nobody polls the return page.
+        raise RuntimeError("A paid usage reset is waiting for its billing clock")
+    return settled
 
 
 def _is_usage_reset_checkout(session: dict) -> bool:
@@ -1054,7 +1063,7 @@ async def stripe_webhook(request: Request):
             if _is_usage_reset_checkout(data_object):
                 # Grants the reset this session paid for, once. The grant
                 # re-reads the session from Stripe: the event only routes.
-                settled = await settle_card_reset(session_id)
+                settled = await _settle_usage_reset_webhook(session_id)
                 unmatched = settled.ungranted in ("unknown_session", "not_paid")
                 if unmatched and data_object.get("payment_status") == "paid":
                     # Paid, yet no pending purchase has this session, or the

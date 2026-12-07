@@ -2104,6 +2104,22 @@ def test_no_card_reset_offer_without_an_existing_stripe_customer(
     assert client.get("/usage").json()["reset_offer"] is None
 
 
+@pytest.mark.parametrize(
+    "lookup", ["card_resets_blocked", "existing_card_reset_customer"]
+)
+def test_usage_still_loads_when_card_reset_eligibility_is_unavailable(
+    mocker: pytest_mock.MockerFixture, lookup: str
+) -> None:
+    mocker.patch.object(chat_routes.settings.config, "enable_credit", True)
+    _mock_reset_offer(mocker, 0)
+    mocker.patch.object(chat_routes, lookup, AsyncMock(side_effect=ConnectionError))
+
+    result = client.get("/usage")
+
+    assert result.status_code == 200
+    assert result.json()["reset_offer"] is None
+
+
 def test_usage_offers_no_reset_where_nothing_is_sold(
     mocker: pytest_mock.MockerFixture,
 ) -> None:

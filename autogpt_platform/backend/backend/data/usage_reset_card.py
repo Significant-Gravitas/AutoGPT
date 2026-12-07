@@ -144,24 +144,14 @@ async def start_card_reset(
     return resumed
 
 
-async def fulfill_card_reset(
-    session_id: str, now: int, *, user_id: str | None = None
-) -> CardGrant | None:
-    """Grant the reset a paid Checkout session bought, once.
-
-    Called for a completed Checkout session and when the buyer returns from
-    Checkout (then with ``user_id``: only their own session counts). Returns
-    the purchase when the session is one of ours and paid, granted now or
-    earlier; None when nothing was granted. Safe to call any number of times.
-    """
-    grant, _ = await card_reset_outcome(session_id, now, user_id=user_id)
-    return grant
-
-
 async def card_reset_outcome(
     session_id: str, now: int, *, user_id: str | None = None
 ) -> tuple[CardGrant | None, Ungranted | None]:
-    """``fulfill_card_reset``, with why nothing was granted when nothing was."""
+    """Grant a paid Checkout session once, or return why it cannot be granted.
+
+    Stripe's webhook and the returning buyer both use this operation. With
+    ``user_id``, only that buyer's session counts.
+    """
     row = await UsageReset.prisma().find_first(
         where={"stripeCheckoutSessionId": session_id}
     )
@@ -197,9 +187,9 @@ async def card_reset_outcome(
         sequence = None
     else:
         clock = clock_from_state(state, now)
-        if clock is None:
-            logger.error(
-                "A paid usage reset is pending because its billing clock is unavailable"
+        if clock is None or clock.windows.held:
+            logger.warning(
+                "A paid usage reset is pending until its billing clock is confirmed"
             )
             return None, "clock_unavailable"
         windows = clock.windows

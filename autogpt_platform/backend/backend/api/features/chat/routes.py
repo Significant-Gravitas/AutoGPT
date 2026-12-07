@@ -2064,9 +2064,13 @@ async def _priced_for(user_id: str, offer: UsageResetOffer) -> UsageResetOffer |
         covered = False
     if covered:
         return offer.model_copy(update={"pay_with": "credits"})
-    if await card_resets_blocked(user_id) or not await existing_card_reset_customer(
-        user_id
-    ):
+    try:
+        if await card_resets_blocked(user_id) or not await existing_card_reset_customer(
+            user_id
+        ):
+            return None
+    except (PrismaError, ConnectionError, TimeoutError):
+        logger.warning("Could not check card reset eligibility", exc_info=True)
         return None
     return offer.model_copy(update={"pay_with": "card"})
 

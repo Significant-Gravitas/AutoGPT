@@ -313,6 +313,11 @@ async def test_no_subscription_is_remembered_for_six_hours(redis, stripe_read, e
     assert events.call_args.args[1] == PostHogEvent.USAGE_CLOCK_MISSING
     assert events.call_count == 1
 
+    await resolve_clock(unpaid, NOW + 1)
+
+    assert redis.set.await_count == 2  # The first call claims and records the gate.
+    stripe_read.assert_awaited_once()
+
 
 @pytest.mark.asyncio
 async def test_with_redis_down_stripe_is_not_read_and_nothing_raises(stripe_read):

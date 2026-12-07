@@ -23,7 +23,7 @@ from backend.copilot.rate_limit import (
     set_user_tier,
 )
 from backend.data.usage_reset import ResetPurchase, list_reset_purchases
-from backend.data.usage_reset_card import clear_card_reset_block as clear_purchase_block
+from backend.data.usage_reset_card import clear_card_reset_block
 from backend.data.user import get_user_by_email, get_user_email_by_id, search_users
 from backend.util.usage_windows import ClockSource
 
@@ -354,13 +354,13 @@ class ClearCardResetBlockResponse(BaseModel):
     cleared: int
 
 
-@router.post("/rate_limit/clear_card_reset_block")
-async def clear_card_reset_block(
+@router.post("/rate_limit/clear_card_reset_block", name="clear_card_reset_block")
+async def admin_clear_card_reset_block(
     user_id: str = Body(embed=True),
     admin_user_id: str = Security(get_user_id),
 ) -> ClearCardResetBlockResponse:
     """Clear a user's card-reset purchase block while preserving payment history."""
-    cleared = await clear_purchase_block(user_id)
+    cleared = await clear_card_reset_block(user_id)
     logger.info(
         "Admin cleared %s card-reset reversal blocks (actor_sha256=%s, target_sha256=%s)",
         cleared,

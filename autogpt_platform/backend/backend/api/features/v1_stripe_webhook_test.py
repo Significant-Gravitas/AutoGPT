@@ -321,11 +321,15 @@ def test_a_delivery_that_died_before_granting_a_reset_grants_it_on_the_retry(
         settle_reset.assert_not_awaited()
 
 
+@pytest.mark.parametrize("held_clock", [False, True])
 def test_a_usage_reset_that_cannot_be_granted_makes_stripe_retry(
-    mocker: pytest_mock.MockFixture, settle_reset: AsyncMock
+    mocker: pytest_mock.MockFixture, settle_reset: AsyncMock, held_clock: bool
 ) -> None:
     """The customer has paid: a failure to grant must not be answered 200."""
-    settle_reset.side_effect = RuntimeError("database down")
+    if held_clock:
+        settle_reset.return_value = CardSettlement(ungranted="clock_unavailable")
+    else:
+        settle_reset.side_effect = RuntimeError("database down")
     event = _make_checkout_event("payment")
     event["data"]["object"]["metadata"] = {"usage_reset": "1"}
     mocker.patch("stripe.Webhook.construct_event", return_value=event)

@@ -13,7 +13,6 @@ from backend.data.usage_reset import ResetPurchase, announce_reset
 from backend.data.usage_reset_card import (
     CardResetsBlocked,
     card_reset_outcome,
-    fulfill_card_reset,
     start_card_reset,
 )
 
@@ -92,7 +91,7 @@ async def test_a_paid_reset_takes_the_next_number_when_its_own_was_just_taken(
     """Two paid resets confirmed at the same moment: both were paid for, so
     both are granted, one after the other."""
     monkeypatch.setattr(usage_reset_card, "get_usage_activation_state", _on_max())
-    windows = MagicMock(week_start=NOW - 86_400, week_end=NOW + 86_400)
+    windows = MagicMock(week_start=NOW - 86_400, week_end=NOW + 86_400, held=False)
     monkeypatch.setattr(
         usage_reset_card, "clock_from_state", lambda *_: MagicMock(windows=windows)
     )
@@ -100,7 +99,8 @@ async def test_a_paid_reset_takes_the_next_number_when_its_own_was_just_taken(
     # The payment intent is noted first; then the two tries at a number.
     table.update_many.side_effect = [1, TAKEN, 1]
 
-    grant = await fulfill_card_reset("cs_test_1", NOW)
+    grant, reason = await card_reset_outcome("cs_test_1", NOW)
+    assert reason is None
 
     assert grant is not None and grant.granted_now
     noted, first, second = table.update_many.await_args_list
@@ -116,11 +116,15 @@ async def test_a_paid_reset_that_cannot_be_numbered_is_an_error_stripe_retries(
     table: MagicMock, monkeypatch: pytest.MonkeyPatch
 ):
     monkeypatch.setattr(usage_reset_card, "get_usage_activation_state", _on_max())
-    monkeypatch.setattr(usage_reset_card, "clock_from_state", lambda *_: MagicMock())
+    monkeypatch.setattr(
+        usage_reset_card,
+        "clock_from_state",
+        lambda *_: MagicMock(windows=MagicMock(held=False)),
+    )
     table.update_many.side_effect = [1, TAKEN, TAKEN, TAKEN, TAKEN, TAKEN]
 
     with pytest.raises(RuntimeError):
-        await fulfill_card_reset("cs_test_1", NOW)
+        await card_reset_outcome("cs_test_1", NOW)
 
 
 @pytest.mark.asyncio
@@ -131,7 +135,7 @@ async def test_a_paid_reset_with_no_clock_is_logged_and_stays_pending(
     monkeypatch.setattr(usage_reset_card, "clock_from_state", lambda *_: None)
 
     assert await card_reset_outcome("cs_test_1", NOW) == (None, "clock_unavailable")
-    assert "billing clock is unavailable" in caplog.text
+    assert "billing clock is confirmed" in caplog.text
 
     # Only the payment's intent was noted; the purchase is still pending.
     assert [call.kwargs["data"] for call in table.update_many.await_args_list] == [

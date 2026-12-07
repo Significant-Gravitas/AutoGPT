@@ -55,7 +55,9 @@ async def test_a_granted_payment_is_answered_with_its_purchase(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("why", ["unknown_session", "not_paid", "refund_due"])
+@pytest.mark.parametrize(
+    "why", ["unknown_session", "not_paid", "refund_due", "payment_reversed"]
+)
 async def test_an_ungranted_payment_says_why(monkeypatch: pytest.MonkeyPatch, why: str):
     _outcome(monkeypatch, None, why)
 
