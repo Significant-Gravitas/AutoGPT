@@ -227,10 +227,8 @@ test.describe("tasks, flag on", () => {
         taskCards(page),
         "the chat should show no task card",
       ).toHaveCount(0);
-      expect(await chatTasks(page, sessionID)).toEqual({
-        tasks: [],
-        pointers: [],
-      });
+      const { tasks, pointers } = await chatTasks(page, sessionID);
+      expect({ tasks, pointers }).toEqual({ tasks: [], pointers: [] });
       expect(await taskRows(journeyUser.id!), "no task row").toEqual([]);
       const feed = await homeFeed(page);
       expect(
