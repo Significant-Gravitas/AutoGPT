@@ -1048,17 +1048,35 @@ not sent later, and its tasks stay on Home.
   address or its address is not proven or has bounced, the Alerts switch is
   off, the account is outside the product mail audience
   (`data/product_mail_audience.py`), its daily limit is zero or used up, or
-  the address is a preview one. The answer is true only when every one of
-  these that can be known before an email exists passes now, and it asks
-  the sender's own functions for them (`wants_notification`,
+  the address is a preview one, and it sends no email at all when Postmark
+  is not configured. The answer is true only when every one of these that
+  can be known before an email exists passes now, and it asks the sender's
+  own functions for them (`sends_email`, `wants_notification`,
   `is_product_mail_recipient`, the address proof, `is_preview_address`), so
-  no rule is written twice. With `enable_user_notifications` off it reads
-  nothing; otherwise it reads the account once, with its trial, and the
-  cached proof of the address last, only for an account that passed the
-  rest. It never fails the request: an error is logged and answers false,
-  so the card never promises an email that may not come. A true answer is
-  not a guarantee: the day's limit can be used up by the time the email is
-  due, and the email waits while the person writes in a chat.
+  no rule is written twice. With `enable_user_notifications` off, or no
+  Postmark, it reads nothing; otherwise it reads the account once, with its
+  trial, and the cached proof of the address last, only for an account that
+  passed the rest. It never fails the request: an error is logged and
+  answers false, so the card never promises an email that may not come. A
+  true answer is not a guarantee: the day's limit can be used up by the
+  time the email is due, the email waits while the person writes in a chat,
+  and a task that turns Stuck is not emailed; it waits on Home and in the
+  chat.
+- **The REST server answers from its own settings.** Before tasks, only the
+  notification service (and the Briefing pass, through the database
+  manager) read `ENABLE_USER_NOTIFICATIONS`, `USER_NOTIFICATIONS_AUDIENCE`
+  and `USER_NOTIFICATIONS_ALLOWLIST`; `email_reachable` reads them in the
+  REST server. So the REST server needs the same three values as the
+  notification service, or the card's answer drifts from what is sent. The
+  allowlist is the case to watch: set only on the notification service for
+  a canary, the REST server falls back to the audience and promises an
+  email to every paying account while only the listed inboxes get one.
+  Outside hosted production the REST server also reads the Postmark token
+  (`POSTMARK_SERVER_API_TOKEN`); hosted production never starts the
+  notification service without one, so there the answer does not read it.
+  docker-compose gives every backend service the same env file, so local
+  stacks agree; check the hosted environment's settings before the flag
+  goes on.
 - **Once.** Before the email is queued the account's tasks are locked and
   read again, and an `email_sent` event, with every item the task holds, is
   written only for a task whose state (its status, its words or result, and
