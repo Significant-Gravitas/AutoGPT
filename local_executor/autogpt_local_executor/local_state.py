@@ -696,7 +696,9 @@ def _make_for_the_account(folder: Path) -> None:
     the same account, started as any program is, has no way into such a
     folder (windows_private). Where Windows won't make the folder for the
     account by name, it is made by its mode, and the log says what that
-    can come to."""
+    can come to. Nothing leans on that way for who may open the folder: a
+    Python before 3.12.4 ignores the mode on Windows, and the folder then
+    has the entries of the folder above it."""
     refused: OSError | None = None
     if sys.platform == "win32":
         from . import windows_private
@@ -715,9 +717,10 @@ def _make_for_the_account(folder: Path) -> None:
         # Said once the folder is there: where it could not be made either
         # way (no folder above it, say), that error is the one to read.
         logger.warning(
-            "Windows would not make %s for this account by name (%s), so it is made for "
-            "its owner alone. If this start was made as an administrator, a later start "
-            "without an administrator's rights may not be able to open the folder.",
+            "Windows would not make %s for this account by name (%s), so it is made by "
+            "its mode: for its owner alone, where this Python gives the mode an effect on "
+            "Windows (3.12.4 and later). If this start was made as an administrator, a later "
+            "start without an administrator's rights may not be able to open the folder.",
             folder,
             refused,
         )

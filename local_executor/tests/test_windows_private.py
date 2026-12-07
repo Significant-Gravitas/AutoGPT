@@ -466,10 +466,14 @@ def test_on_windows_a_folder_made_by_its_mode_is_closed_to_the_account_until_it_
 
     assert _to_a_person(tmp_path, by_mode) == "PermissionError"
 
+    # The account as the documented line names it: with its computer or
+    # domain, so that no other account of the same name is the one given it.
+    account = f"{os.environ['USERDOMAIN']}\\{os.environ['USERNAME']}"
     subprocess.run(
-        ["icacls", str(by_mode), "/grant", f"{os.environ['USERNAME']}:(OI)(CI)F", "/T", "/Q"],
+        ["icacls", str(by_mode), "/grant", f"{account}:(OI)(CI)F", "/T", "/Q"],
         check=True,
         capture_output=True,
         timeout=60,
     )
+    assert _this_account() in {one for one, _rights, _inherited in _who_may(by_mode)[1]}
     assert _to_a_person(tmp_path, by_mode) == "open", _who_may(by_mode)

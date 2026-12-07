@@ -496,18 +496,26 @@ released and unchanged. What that means for trust:
   build made as an administrator stays closed, and the app does not open
   it by itself. The account the folder belongs to opens it, from a Command
   Prompt that account opened as an administrator, with
-  `icacls "%USERPROFILE%\.autogpt-local-executor" /grant "%USERNAME%:(OI)(CI)F" /T`,
+  `icacls "%USERPROFILE%\.autogpt-local-executor" /grant "%USERDOMAIN%\%USERNAME%:(OI)(CI)F" /T`,
   which gives it to the account by name, as a new one is given. That line
-  is Command Prompt's: PowerShell hands `%USERPROFILE%` and `%USERNAME%`
-  on as they are written, and there it is
-  `icacls "$env:USERPROFILE\.autogpt-local-executor" /grant "${env:USERNAME}:(OI)(CI)F" /T`
-  (with the braces: without them PowerShell drops the name). Both names
-  in either line are whoever opened the prompt: in a prompt opened with
-  another account's name and password, write the folder's path and the
-  account's name out in their place. Where Windows won't make a
-  folder for the account by name, it is made for its owner alone, and the
+  is Command Prompt's: PowerShell hands the names between `%` on as they
+  are written, and there it is
+  `icacls "$env:USERPROFILE\.autogpt-local-executor" /grant "${env:USERDOMAIN}\${env:USERNAME}:(OI)(CI)F" /T`
+  (with the braces: without them PowerShell drops the name). The account
+  is named with its computer or domain, so that an account of the same
+  name on the computer is not the one given it. The names in either line
+  are whoever opened the prompt: in a prompt opened with another
+  account's name and password, write the folder's path and the account's
+  name out in their place. Where `AUTOGPT_SHIM_FALLBACK_DIR` puts the
+  app's folder somewhere else, that folder is the one to give, and with
+  it any folder above it that the app made. Where Windows won't make a
+  folder for the account by name, it is made by `mkdir`'s mode, and the
   program says so, and that a later start without an administrator's
-  rights may then not be able to open it: in `tray.log` for the tray
+  rights may then not be able to open it. That mode is for the folder's
+  owner alone on Python 3.12.4 and later, which the app carries; an
+  earlier Python ignores it on Windows, and the folder then has the
+  entries of the folder above it, so nothing leans on this way for who
+  may open a folder. The program says it in `tray.log` for the tray
   program, which keeps what it logs before that log is open and writes it
   there first, and on the error stream for `autogpt-shim` (`shim.err.log`
   where the tray program runs it).
