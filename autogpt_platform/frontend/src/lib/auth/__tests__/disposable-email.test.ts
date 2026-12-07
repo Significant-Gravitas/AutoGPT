@@ -43,7 +43,12 @@ describe("assertNotDisposableEmail", () => {
     },
   );
 
-  test.each(["in.mail.tm.", "mx.smtp.is."])(
+  test.each([
+    "email.chatgpt.org.uk.",
+    "generator.email.",
+    "in.mail.tm.",
+    "mx.smtp.is.",
+  ])(
     "refuses an unlisted domain whose mail goes to the temporary-inbox host %s",
     async (exchange) => {
       const resolveMX = mx([{ exchange }]);
