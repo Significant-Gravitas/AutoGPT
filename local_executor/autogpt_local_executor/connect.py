@@ -89,6 +89,9 @@ Run as root it says so first, once, and goes on as for anybody: whose
 computer it is decides that, and nothing is refused, skipped or ended
 differently for it (root_warning). The installer says the same sentence
 before it downloads anything, and a run it starts does not say it again.
+Such a run goes by root's own home, whatever home folder sudo handed it
+(as_root): it is set up for root, and nothing of another account is
+written to.
 """
 
 from __future__ import annotations
@@ -114,7 +117,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 import keyring.errors
 from pydantic import ValidationError
 
-from . import install, local_state
+from . import as_root, install, local_state
 from .auth import CALLBACK_TIMEOUT_SECONDS
 
 if TYPE_CHECKING:
@@ -316,8 +319,8 @@ def says_how_to_unlock(platform: str, *, connects_by_itself: bool = False) -> st
 # goes to: what it says otherwise is word for word what anybody's run says.
 # install.sh says the same two sentences (a test holds them together).
 SAYS_AS_ROOT = (
-    "Warning: you are running this as root, so AutoGPT and anything a chat does on this "
-    "computer will have full control of it."
+    "Warning: you are running this as root, so AutoGPT will run as root on this computer, "
+    "and so will anything a chat does on it."
 )
 # After it, for somebody who put `sudo` in front: they have an account of
 # their own to run it from. Somebody logged in as root may have no other.
@@ -329,13 +332,6 @@ SAYS_WITHOUT_SUDO = "To set it up for your own account instead, run this again w
 WARNED_OF_ROOT_BY = "AUTOGPT_SHIM_WARNED_OF_ROOT_BY"
 
 
-def _effective_user() -> int | None:
-    """The ID of the account this run acts as. None on Windows, which has
-    no such ID, and has the app in this command's place."""
-    asked = getattr(os, "geteuid", None)
-    return None if asked is None else asked()
-
-
 def root_warning(environ: Mapping[str, str]) -> str | None:
     """What a run as root says first, or None where there is nothing to
     say: the run is not root's, or the installer that started it said it
@@ -343,7 +339,7 @@ def root_warning(environ: Mapping[str, str]) -> str | None:
 
     A warning and no more. Whoever sets a computer up as root may mean to,
     so the run goes on as any other does."""
-    if _effective_user() != 0:
+    if as_root.effective_user() != 0:
         return None
     if environ.get(WARNED_OF_ROOT_BY) == str(os.getppid()):
         return None
@@ -409,7 +405,7 @@ def run(args: Any) -> int:
     connect = Connect(
         computer,
         entry=entry,
-        kept=_kept_sign_in_of(config),
+        kept=_kept_sign_in_of(config, platform),
         sign_in=_sign_in_to(config),
         state=lambda: local_state.read(local_state.folder(config)),
         typed=typed,
@@ -852,10 +848,16 @@ def _what_the_service_will_not_get(
     return None if refused else notes
 
 
-def _kept_sign_in_of(config: ShimConfig) -> Callable[[], bool]:
+def _kept_sign_in_of(config: ShimConfig, platform: str) -> Callable[[], bool]:
     def kept() -> bool:
         from .auth import KeychainTokenStore
 
+        if as_root.has_no_keychain_on_a_mac(platform):
+            # Root on a Mac, which has no keychain of its own there. Said
+            # as any keychain that can't be reached, and before the
+            # sign-in: macOS would ask for one on the screen once there is
+            # a sign-in to keep, and wait on that for good.
+            raise keyring.errors.NoKeyringError("root has no keychain on this Mac")
         return KeychainTokenStore(config).signed_in()
 
     return kept

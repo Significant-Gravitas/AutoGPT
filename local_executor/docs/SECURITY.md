@@ -103,7 +103,9 @@ names a setting still decides it.
   any account ([README](../README.md#one-command-that-also-connects-the-computer)).
   The shim then runs as root, a chat's commands with it, and its file
   operations read and write as root in the folder chosen for the chat. The
-  other commands and the Windows app say nothing of it.
+  other commands and the Windows app say nothing of it. A run as root
+  goes by root's own home folder, whatever home folder `sudo` handed it,
+  and writes nothing into a home folder that belongs to another account.
 
 ---
 

@@ -33,18 +33,21 @@ from pathlib import Path
 
 import pytest
 
-from autogpt_local_executor import cli, config, connect
+from autogpt_local_executor import as_root, cli, config, connect
 from tests.test_install_scripts import (
     BACK_TO_AUTOGPT,
+    COMPANION,
     FAILED,
     IN_THIS_TERMINAL,
     INSTALL_SH,
     PROFILE_LINE,
+    PROFILE_MARK,
     ROOT,
     TO_CONNECT,
     VERSION,
     Computer,
     _archive,
+    _real,
     _refused,
     _text,
     posix,
@@ -54,8 +57,9 @@ from tests.test_install_scripts import (
 # A build that has `connect`. Every start is written down, one a line, with
 # \037 after each argument. Asked for the command's help it says nothing
 # is done, as the real one; asked to connect, it keeps what it was given to
-# read, writes down which run it was told had warned of root, says a last
-# line, and ends as STAND_IN_CONNECT_STATUS says.
+# read, writes down which run it was told had warned of root and the home
+# folder it was started with, says a last line, and ends as
+# STAND_IN_CONNECT_STATUS says.
 _HAS_CONNECT = r"""#!/bin/sh
 here=$(dirname "$0")
 if [ -n "${STAND_IN_LOG:-}" ]; then
@@ -76,6 +80,7 @@ for last in "$@"; do :; done
 if [ "$last" = connect ]; then
     cat > "$STAND_IN_LOG.read"
     echo "${AUTOGPT_SHIM_WARNED_OF_ROOT_BY-nothing}" > "$STAND_IN_LOG.warned-by"
+    echo "$HOME" > "$STAND_IN_LOG.home"
     echo "This computer is connected to AutoGPT."
     exit "${STAND_IN_CONNECT_STATUS:-0}"
 fi
@@ -1106,8 +1111,8 @@ case "$*" in
 esac
 exec "$STAND_IN_PYTHON" -c '
 import os, sys
-from autogpt_local_executor import connect
-connect._effective_user = lambda: 0
+from autogpt_local_executor import as_root, connect
+as_root.effective_user = lambda: 0
 warning = connect.root_warning(os.environ)
 if warning is not None:
     print(f"{warning}\n", file=sys.stderr)
@@ -1116,10 +1121,38 @@ print("This computer is connected to AutoGPT.")
 """
 
 
+# Who a folder belongs to, as a test says it: the script asks `find` to name
+# the folder where it is another account's than root's. Every folder at or
+# under $STAND_IN_ANOTHERS is, and no other. Anything else asked of `find`
+# is the computer's own to answer.
+_WHOSE_A_FOLDER_IS = r"""if [ "$1" = -L ] && [ "$3" = -prune ] && [ "$*" = "-L $2 -prune ! -user 0" ]; then
+    case "$2/" in
+        "${STAND_IN_ANOTHERS:-/nowhere}"/*) printf '%s\n' "$2" ;;
+    esac
+    exit 0
+fi
+exec REAL_FIND "$@"
+"""
+# Root's own home folder, as the account database has it, which the script
+# asks `getent` for.
+_ROOTS_OWN_HOME = r"""if [ "$*" = "passwd 0" ] && [ -n "${STAND_IN_ROOTS_HOME:-}" ]; then
+    echo "root:x:0:0:root:$STAND_IN_ROOTS_HOME:/bin/sh"
+    exit 0
+fi
+exit 2
+"""
+
+
 def run_by_root(computer: Computer) -> None:
     """Stand in for root on this computer: the script asks `id` who runs
-    it. No test is root's, and none needs to be."""
+    it. No test is root's, and none needs to be.
+
+    Every folder is root's own until a test says whose it is
+    (STAND_IN_ANOTHERS), and root's own home is where the test says
+    (STAND_IN_ROOTS_HOME): nothing here asks about the real one."""
     computer.stand_in("id", "echo 0")
+    computer.stand_in("find", _WHOSE_A_FOLDER_IS.replace("REAL_FIND", _real("find")))
+    computer.stand_in("getent", _ROOTS_OWN_HOME)
 
 
 def the_programs_own_python() -> dict[str, str]:
@@ -1222,7 +1255,7 @@ def test_the_script_tells_only_a_run_through_sudo_to_run_it_again_without(
     assert run.returncode == 1
     assert run.stderr.startswith(f"{warned}\n{FAILED} ")
     assert run.stderr.count(connect.SAYS_AS_ROOT) == 1
-    monkeypatch.setattr(connect, "_effective_user", lambda: 0)
+    monkeypatch.setattr(as_root, "effective_user", lambda: 0)
     assert f"{connect.root_warning({} if sudo_says is None else {'SUDO_UID': sudo_says})}\n\n" == (
         warned
     )
@@ -1344,6 +1377,212 @@ def test_a_build_that_is_root_under_a_script_that_was_not_warns_itself(
     assert run.stdout.endswith("\n\nThis computer is connected to AutoGPT.\n")
 
 
+# ── Root's own home ──────────────────────────────────────────────────────────
+
+
+def handed_anothers_home(computer: Computer) -> tuple[Path, dict[str, str | None]]:
+    """Root on this computer, handed the home folder of whoever ran sudo,
+    as a Mac's sudo hands it: the computer's home folder is that
+    account's, and root's own is another, which this returns with what
+    the run is given to say so."""
+    run_by_root(computer)
+    own = computer.folder / "roots-own-home"
+    own.mkdir()
+    return own, {
+        "STAND_IN_ANOTHERS": str(computer.home),
+        "STAND_IN_ROOTS_HOME": str(own),
+        "SUDO_UID": "1000",
+        # No folder of the run's own for the install: where it goes
+        # follows from the home folder.
+        "XDG_DATA_HOME": None,
+    }
+
+
+def _everything_in(folder: Path) -> dict[str, bytes | None]:
+    """Every file and folder under `folder`, with what each file holds."""
+    return {
+        found.relative_to(folder).as_posix(): found.read_bytes() if found.is_file() else None
+        for found in sorted(folder.rglob("*"))
+    }
+
+
+@posix
+def test_root_handed_anothers_home_sets_up_in_its_own_and_writes_nothing_of_theirs(
+    computer: Computer,
+) -> None:
+    """A run as root never writes into a home folder that belongs to
+    another account. Handed one, it installs under root's own home, adds
+    the PATH line to root's profile and starts the build with that home.
+    And the person's own run afterwards, without sudo, finds their home
+    as they left it and installs there as if the first had not happened."""
+    archive = _connects(computer)
+    (computer.home / ".bashrc").write_text("# theirs\n", encoding="utf-8")
+    theirs = _everything_in(computer.home)
+    own, as_sudo_hands_it = handed_anothers_home(computer)
+
+    run = computer.install("connect", **as_sudo_hands_it)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    # Said as to any root, and no more: where it was set up is in the lines
+    # that name the install.
+    assert run.stderr == WARNED_WITH_SUDO
+    link = own / ".local" / "bin" / "autogpt-shim"
+    build = own / ".local" / "share" / COMPANION / "standalone" / computer.build(archive).name
+    assert os.readlink(link) == str(build / "autogpt-shim" / "autogpt-shim")
+    assert f"Installed autogpt-shim {VERSION} (one):\n  {link}\n" in run.stdout
+    assert (own / ".bashrc").read_text(encoding="utf-8") == f"{PROFILE_LINE}\n"
+    assert f"{own}/.local/bin was added to your PATH in {own}/.bashrc" in run.stdout
+    assert _starts(computer) == [["connect", "--help"], TO_THAT_AUTOGPT]
+    assert Path(f"{computer.log}.home").read_text(encoding="utf-8") == f"{own}\n"
+    # Nothing of theirs was made, changed or removed.
+    assert _everything_in(computer.home) == theirs
+    assert str(computer.home) not in run.stdout
+
+    # Their own run, afterwards.
+    computer.stand_in("id", "echo 1000")
+    again = computer.install("connect", XDG_DATA_HOME=None)
+
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert again.stderr == ""
+    assert f"Installed autogpt-shim {VERSION} (one):\n  {computer.link}\n" in again.stdout
+    assert computer.says() == f"autogpt-shim {VERSION} (one)"
+    assert Path(f"{computer.log}.home").read_text(encoding="utf-8") == f"{computer.home}\n"
+    assert (computer.home / ".bashrc").read_text(encoding="utf-8") == (
+        f"# theirs\n{PROFILE_LINE}\n"
+    )
+
+
+@posix
+@pytest.mark.parametrize(
+    ("names", "shell", "profile"),
+    [
+        ("XDG_DATA_HOME", "/bin/bash", ".bashrc"),
+        ("XDG_CONFIG_HOME", "/usr/bin/fish", ".config/fish/config.fish"),
+        ("ZDOTDIR", "/bin/zsh", ".zshrc"),
+    ],
+)
+@pytest.mark.parametrize("there", [True, False], ids=["a folder that is there", "not there yet"])
+@pytest.mark.parametrize("home_is", ["theirs", "roots own"])
+def test_root_goes_by_no_folder_of_anothers_that_their_environment_names(
+    computer: Computer, names: str, shell: str, profile: str, there: bool, home_is: str
+) -> None:
+    """Besides the home folder, an environment names the folder the
+    install goes to, the one fish reads its profile from and the one zsh
+    does. Each that is another account's is left to its default under the
+    home folder, whether it is there yet or is still to be made, and
+    whether or not the home folder was that account's too: sudo can hand
+    over either without the other."""
+    _connects(computer)
+    own, as_sudo_hands_it = handed_anothers_home(computer)
+    named = computer.home / "named" / "by" / "them"
+    if there:
+        named.mkdir(parents=True)
+    theirs = _everything_in(computer.home)
+    if home_is == "roots own":
+        # As Debian's sudo hands it: root's own home, and the rest kept.
+        as_sudo_hands_it["HOME"] = str(own)
+
+    run = computer.install("connect", **{**as_sudo_hands_it, names: str(named), "SHELL": shell})
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert (own / ".local" / "bin" / "autogpt-shim").is_symlink()
+    assert (own / ".local" / "share" / COMPANION / "standalone").is_dir()
+    assert PROFILE_MARK in (own / profile).read_text(encoding="utf-8")
+    assert _everything_in(computer.home) == theirs
+    assert str(computer.home) not in run.stdout + run.stderr
+
+
+@posix
+def test_a_folder_root_owns_is_gone_by_wherever_it_is(computer: Computer) -> None:
+    """A root login's own home, or a folder root was given on purpose
+    (`HOME`, and a folder for the install): each is root's, and is used as
+    it is, whatever the account database says root's home is."""
+    archive = _connects(computer)
+    run_by_root(computer)
+    own = computer.folder / "roots-own-home"
+    own.mkdir()
+
+    run = computer.install("connect", STAND_IN_ROOTS_HOME=str(own))
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stderr == WARNED
+    assert os.readlink(computer.link) == str(
+        computer.build(archive) / "autogpt-shim" / "autogpt-shim"
+    )
+    assert Path(f"{computer.log}.home").read_text(encoding="utf-8") == f"{computer.home}\n"
+    assert list(own.iterdir()) == []
+
+
+@posix
+def test_an_account_that_is_not_root_is_left_the_folders_it_was_handed(
+    computer: Computer,
+) -> None:
+    """Only root's run is another matter: an ordinary account can't write
+    into a folder that is not its own to begin with, and is told so by
+    the system where it tries."""
+    archive = _connects(computer)
+    own, as_sudo_hands_it = handed_anothers_home(computer)
+    computer.stand_in("id", "echo 1000")
+
+    run = computer.install("connect", **as_sudo_hands_it)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stderr == ""
+    assert os.readlink(computer.link).startswith(str(computer.home))
+    assert computer.builds(computer.home / ".local" / "share") == [computer.build(archive).name]
+    assert list(own.iterdir()) == []
+
+
+@posix
+def test_where_there_is_no_getent_roots_home_is_what_the_account_database_says(
+    computer: Computer,
+) -> None:
+    """A Mac has no getent, and root's home there is /var/root. The
+    script then reads `~root`, as a shell does, which is the account
+    database's word too.
+
+    Nothing is installed to find that out: the run ends where it asks
+    which system this is, and what it had made of HOME by then is kept."""
+    import pwd
+
+    _connects(computer)
+    _own, as_sudo_hands_it = handed_anothers_home(computer)
+    computer.stand_in("getent", "exit 127")
+    computer.stand_in(
+        "uname",
+        'echo "$HOME" > "$STAND_IN_LOG.home-it-goes-by"\n'
+        'case "$1" in -s) echo Plan9 ;; -m) echo x86_64 ;; esac',
+    )
+
+    run = computer.install("connect", **{**as_sudo_hands_it, "STAND_IN_ROOTS_HOME": None})
+
+    _refused(run, "this installer has no build for Plan9 on x86_64")
+    goes_by = Path(f"{computer.log}.home-it-goes-by").read_text(encoding="utf-8")
+    assert goes_by == f"{pwd.getpwuid(0).pw_dir}\n"
+    assert list(computer.home.iterdir()) == []
+
+
+def test_the_script_goes_by_roots_own_before_it_reads_any_folder_it_was_handed() -> None:
+    """Every folder the script takes from its environment is one it asks
+    about first, and all of them before anything is read from one. The
+    build asks about its own (autogpt_local_executor/as_root.py), which
+    are these but zsh's, and more."""
+    script = _text(INSTALL_SH)
+    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+
+    handed = set(re.findall(r"\b(XDG_[A-Z]+_(?:HOME|DIR)|ZDOTDIR)\b", code))
+    assert handed == {"XDG_DATA_HOME", "XDG_CONFIG_HOME", "ZDOTDIR"}
+    for name in handed:
+        assert (
+            f'    if belongs_to_another "${{{name}:-}}"; then\n        unset {name}\n    fi\n'
+        ) in script, name
+    assert handed - {"ZDOTDIR"} <= set(as_root.FOLDERS)
+    assert '    if belongs_to_another "${HOME:-}"; then\n' in script
+    main = script[script.index("\nmain() {\n") :]
+    assert main.index("    warn_of_root\n") < main.index("    go_by_roots_own_home\n")
+    assert main.index("    go_by_roots_own_home\n") < main.index('    read_options "$@"\n')
+
+
 # ── The docs give the command, and the lines it ends with ────────────────────
 
 _README = ROOT / "README.md"
@@ -1394,6 +1633,13 @@ def test_the_readme_gives_the_command_that_connects_and_what_it_says() -> None:
     # then goes on.
     assert f"```text\n{connect.SAYS_AS_ROOT} {connect.SAYS_WITHOUT_SUDO}\n```" in section
     assert "it refuses nothing, leaves no step out and ends with the same status" in told
+    # And where a run as root sets itself up, with what sudo hands it.
+    assert "writes into no home folder that belongs to another account" in told
+    assert "use root's own home in its place" in told
+    for folder in (*as_root.FOLDERS, "ZDOTDIR"):
+        assert f"`{folder}`" in section, folder
+    assert "goes as if the first had not been run" in told
+    assert "chown" not in section
     # The statuses it ends with.
     assert (connect.CONNECTED, connect.NOT_CONNECTED, connect.SETTING) == (0, 1, 78)
     assert "It ends with status 0 when" in section and "1 when something is left" in section

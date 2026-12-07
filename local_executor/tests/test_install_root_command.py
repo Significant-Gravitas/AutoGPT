@@ -33,7 +33,9 @@ from tests.test_install_script_connect import (
     _SAYS_WHAT_THE_PROGRAM_SAYS_OF_ROOT,
     NOT_CONNECTED,
     WARNED_WITH_SUDO,
+    _everything_in,
     _starts,
+    handed_anothers_home,
     run_by_root,
     the_programs_own_python,
 )
@@ -118,7 +120,7 @@ class _Deployment:
         self.temporary.mkdir()
         self.settings = {"TMPDIR": str(self.temporary), **settings}
 
-    def paste(self, line: str, **settings: str) -> subprocess.CompletedProcess[str]:
+    def paste(self, line: str, **settings: str | None) -> subprocess.CompletedProcess[str]:
         """Run `line` as a person who pasted it into a terminal."""
         pasted = self.computer.folder / "pasted.sh"
         pasted.write_text(f"{line}\n", encoding="utf-8")
@@ -538,6 +540,34 @@ def test_pasted_by_root_the_command_shows_the_warning_once(over_https: _Deployme
         f"{ORIGIN}/install.sh",
         f"{ORIGIN}/local-pc/install.sh",
     ]
+    assert list(over_https.temporary.iterdir()) == []
+
+
+@posix
+def test_pasted_through_a_sudo_that_keeps_the_home_folder_nothing_of_theirs_is_written(
+    over_https: _Deployment,
+) -> None:
+    """A Mac's sudo hands the command the home folder of whoever ran it.
+    The whole of the pasted command then sets AutoGPT up under root's own
+    home, and that person's home folder is as it was: their next run,
+    without sudo, starts from where it would have."""
+    computer = over_https.computer
+    _release(computer)
+    (computer.home / ".bashrc").write_text("# theirs\n", encoding="utf-8")
+    theirs = _everything_in(computer.home)
+    own, as_sudo_hands_it = handed_anothers_home(computer)
+
+    run = over_https.paste(over_https.command(), **as_sudo_hands_it)
+
+    assert run.returncode == 0, run.stdout + run.stderr
+    assert run.stderr == WARNED_WITH_SUDO
+    assert (own / ".local" / "bin" / "autogpt-shim").is_symlink()
+    assert _starts(computer) == [
+        ["connect", "--help"],
+        [f"--platform-url={BACKEND}", f"--platform-oauth-url={SIGN_IN_PAGES}", "connect"],
+    ]
+    assert Path(f"{computer.log}.home").read_text(encoding="utf-8") == f"{own}\n"
+    assert _everything_in(computer.home) == theirs
     assert list(over_https.temporary.iterdir()) == []
 
 
