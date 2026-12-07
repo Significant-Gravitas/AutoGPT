@@ -45,7 +45,8 @@ pytestmark = fixtures.pytestmark
 DAY = 86_400
 PRICE = 1_250
 # The stored period is compared with the database's clock: it began two days
-# ago, so the first weekly window (7.5 days) has days left.
+# ago. The first weekly window lasts 7.5 days, so even a long CI run
+# after module import cannot hit the boundary.
 START = int(time.time()) - 2 * DAY
 NOW = START + 2 * DAY
 WEEK_END = START + 7 * DAY + 12 * 3600
@@ -297,7 +298,7 @@ class Stripe:
         monkeypatch.setattr(usage_reset_card, "stripe_call", self._call)
         monkeypatch.setattr(
             usage_reset_card,
-            "get_stripe_customer_id",
+            "existing_card_reset_customer",
             AsyncMock(return_value="cus_test"),
         )
 
@@ -1024,3 +1025,82 @@ async def test_admin_clear_only_updates_the_users_reversed_grants(billing_user):
         assert without_grant is not None and without_grant.status == "reversed"
     finally:
         await fixtures.remove_user(other_user)
+
+
+@pytest.mark.asyncio
+async def test_dispute_blocks_card_resets_until_won(billing_user, stripe_side):
+    from backend.data import credit
+
+    await save_billing_clock(billing_user, PERIOD)
+    checkout = await _open(billing_user)
+    session_id = checkout.purchase.checkout_session_id
+    assert session_id is not None
+    stripe_side.pays(session_id)
+    grant = await fulfill_card_reset(session_id, NOW)
+    assert grant is not None and grant.purchase.payment_intent_id is not None
+    intent = grant.purchase.payment_intent_id
+
+    def dispute(status: str) -> stripe.Dispute:
+        return stripe.Dispute.construct_from(
+            {
+                "id": "dp_test",
+                "payment_intent": intent,
+                "status": status,
+                "amount": PRICE,
+            },
+            None,
+        )
+
+    await credit.UserCredit().handle_dispute(dispute("needs_response"))
+    assert await usage_reset_card.card_resets_blocked(billing_user)
+    await credit.UserCredit().deduct_credits(dispute("won"))
+    assert not await usage_reset_card.card_resets_blocked(billing_user)
+    await credit.UserCredit().handle_dispute(dispute("needs_response"))
+    assert not await usage_reset_card.card_resets_blocked(billing_user)
+    assert await _resets_now(billing_user) == (START, 1)
+
+
+@pytest.mark.asyncio
+async def test_refund_for_erased_accounts_paid_reset_is_acknowledged(
+    billing_user, stripe_side, monkeypatch
+):
+    from backend.data import credit
+
+    checkout = await _open(billing_user)
+    session_id = checkout.purchase.checkout_session_id
+    assert session_id is not None
+    stripe_side.pays(session_id)
+    grant = await fulfill_card_reset(session_id, NOW)
+    assert grant is not None and grant.purchase.payment_intent_id is not None
+    intent = grant.purchase.payment_intent_id
+
+    await User.prisma().delete(where={"id": billing_user})
+    try:
+        assert await card_reset_outcome(session_id, NOW) == (None, "unknown_session")
+        monkeypatch.setattr(
+            credit,
+            "stripe_call",
+            AsyncMock(
+                return_value=stripe.Charge.construct_from(
+                    {"amount": PRICE, "amount_refunded": PRICE}, None
+                )
+            ),
+        )
+        refund = stripe.Refund.construct_from(
+            {
+                "id": "re_test",
+                "charge": "ch_test",
+                "payment_intent": intent,
+                "status": "succeeded",
+                "amount": PRICE,
+            },
+            None,
+        )
+        await credit.UserCredit().deduct_credits(refund)
+
+        row = await UsageReset.prisma().find_unique_or_raise(
+            where={"stripePaymentIntentId": intent}
+        )
+        assert row.userId is None and row.status == "reversed"
+    finally:
+        await UsageReset.prisma().delete_many(where={"stripePaymentIntentId": intent})

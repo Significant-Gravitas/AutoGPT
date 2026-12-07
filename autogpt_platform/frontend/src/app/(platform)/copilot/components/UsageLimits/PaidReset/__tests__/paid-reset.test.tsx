@@ -135,7 +135,7 @@ describe("buying a usage reset", () => {
 
     expect(
       await screen.findByText(
-        "Your credit balance doesn’t cover $80, so you pay the full $80 by card on the next page.",
+        "Your credit balance doesn’t cover $80, so you pay $80 plus any applicable tax by card on the next page.",
       ),
     ).toBeDefined();
     expect(

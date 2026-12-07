@@ -108,7 +108,7 @@ class Shop:
         monkeypatch.setattr(routes, "buy_reset_with_credits", self.buy)
         monkeypatch.setattr(routes, "start_card_reset", self.checkout)
         monkeypatch.setattr(routes, "settle_card_reset", self.settle)
-        monkeypatch.setattr(routes, "_check_card_rate", self.card_rate)
+        monkeypatch.setattr(routes, "_check_reset_rate", self.card_rate)
         monkeypatch.setattr(routes.posthog_client, "capture", self.events)
         monkeypatch.setattr(routes.settings.config, "enable_credit", True)
 
@@ -640,9 +640,9 @@ async def test_card_rate_gate_returns_a_retry_time(monkeypatch: pytest.MonkeyPat
     redis = MagicMock(set=AsyncMock(side_effect=[True, None]))
     monkeypatch.setattr(routes, "get_redis_async", AsyncMock(return_value=redis))
 
-    await routes._check_card_rate("user-1", "confirm")
+    await routes._check_reset_rate("user-1", "confirm")
     with pytest.raises(HTTPException) as throttled:
-        await routes._check_card_rate("user-1", "confirm")
+        await routes._check_reset_rate("user-1", "confirm")
 
     assert throttled.value.status_code == 429
     assert throttled.value.headers == {"Retry-After": "2"}

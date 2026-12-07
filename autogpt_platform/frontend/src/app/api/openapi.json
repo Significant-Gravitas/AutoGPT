@@ -6171,7 +6171,7 @@
             }
           },
           "429": {
-            "description": "A card checkout was checked recently. Try again shortly."
+            "description": "A usage reset was requested recently. Try again shortly."
           },
           "503": {
             "description": "Usage limits can't be read, or the card checkout can't be opened, right now; nothing was charged"
@@ -6219,7 +6219,7 @@
             }
           },
           "429": {
-            "description": "A card checkout was checked recently. Try again shortly."
+            "description": "A usage reset was requested recently. Try again shortly."
           },
           "503": {
             "description": "Usage limits can't be read, or the card checkout can't be opened, right now; nothing was charged"

@@ -76,6 +76,8 @@ class ResetPurchase(BaseModel):
 
     @classmethod
     def from_db(cls, row: UsageReset) -> "ResetPurchase":
+        if row.userId is None:
+            raise ValueError("An erased account cannot use a purchase")
         return cls.model_validate(
             dict(
                 id=row.id,

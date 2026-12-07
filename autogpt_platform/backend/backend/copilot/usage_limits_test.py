@@ -123,3 +123,11 @@ async def test_a_failing_flag_read_falls_back_to_the_defaults():
 async def test_plans_without_their_own_limits_have_none(tier: str):
     with _flag(None):
         assert await plan_limits_for(tier) is None
+
+
+@pytest.mark.asyncio
+async def test_missing_plan_limits_flag_is_cached():
+    with _flag(None) as flag:
+        assert await plan_limits_for("PRO") == DEFAULT_PLAN_LIMITS["PRO"]
+        assert await plan_limits_for("MAX") == DEFAULT_PLAN_LIMITS["MAX"]
+    flag.assert_awaited_once()

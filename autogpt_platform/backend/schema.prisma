@@ -382,8 +382,9 @@ model UsageBillingClock {
 // session (pending until Stripe confirms the payment). Unix seconds, UTC.
 model UsageReset {
   id                      String @id @default(uuid())
-  userId                  String
-  user                    User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Retain the Stripe payment record when the account is erased.
+  userId                  String?
+  user                    User? @relation(fields: [userId], references: [id], onDelete: SetNull)
   // The buyer's idempotency key: a retried purchase returns this row.
   purchaseKey             String
   tier                    SubscriptionTier
@@ -395,6 +396,7 @@ model UsageReset {
   status                  String
   stripeCheckoutSessionId String? @unique
   stripePaymentIntentId   String? @unique
+  cardDisputeStatus       String?
   // The weekly window it applies to, set when granted.
   weekStart               BigInt?
   weekEnd                 BigInt?

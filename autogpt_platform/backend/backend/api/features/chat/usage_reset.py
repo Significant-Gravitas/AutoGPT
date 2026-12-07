@@ -109,7 +109,7 @@ _RESPONSES: dict[int | str, dict[str, str]] = {
         "description": "The offer changed, a reset cannot be bought now, or an "
         "earlier payment for this purchase needs a refund."
     },
-    429: {"description": "A card checkout was checked recently. Try again shortly."},
+    429: {"description": "A usage reset was requested recently. Try again shortly."},
     503: {
         "description": "Usage limits can't be read, or the card checkout "
         "can't be opened, right now; nothing was charged"
@@ -132,6 +132,7 @@ async def buy_usage_reset(
     now = now_seconds()
     if not settings.config.enable_credit or not await billing_clock_live(now):
         _refuse(user_id, "not_live")
+    await _check_reset_rate(user_id, "checkout")
     earlier = await find_reset_purchase(user_id, request.purchase_key)
     try:
         daily, weekly, tier = await get_global_rate_limits(
@@ -222,7 +223,7 @@ async def confirm_usage_reset(
 ) -> UsageResetConfirmResponse:
     """Called when the customer returns from paying by card: grants the reset
     if Stripe says the payment went through and its webhook hasn't yet."""
-    await _check_card_rate(user_id, "confirm")
+    await _check_reset_rate(user_id, "confirm")
     settled = await settle_card_reset(request.session_id, user_id=user_id)
     purchase = settled.purchase
     if settled.ungranted == "refund_due":
@@ -309,7 +310,6 @@ async def _pay_by_card(
     now: int,
     limits: tuple[int, int],
 ) -> UsageResetResponse:
-    await _check_card_rate(user_id, "checkout")
     try:
         checkout = await start_card_reset(
             user_id,
@@ -355,7 +355,7 @@ CARD_RATE_COOLDOWN_SECONDS = 2
 CARD_RATE_REDIS_TIMEOUT_SECONDS = 2
 
 
-async def _check_card_rate(
+async def _check_reset_rate(
     user_id: str, action: Literal["checkout", "confirm"]
 ) -> None:
     try:
@@ -372,7 +372,7 @@ async def _check_card_rate(
     if not allowed:
         raise HTTPException(
             429,
-            "Please wait before checking the card payment again.",
+            "Please wait before trying the usage reset again.",
             headers={"Retry-After": str(CARD_RATE_COOLDOWN_SECONDS)},
         )
 

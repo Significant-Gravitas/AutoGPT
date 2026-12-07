@@ -11,6 +11,7 @@ from redis.exceptions import RedisError
 from backend.data import usage_reset, usage_reset_card
 from backend.data.usage_reset import ResetPurchase, announce_reset
 from backend.data.usage_reset_card import (
+    CardResetsBlocked,
     card_reset_outcome,
     fulfill_card_reset,
     start_card_reset,
@@ -63,9 +64,7 @@ def table(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
     table = MagicMock()
     table.find_first = AsyncMock(
         side_effect=lambda *, where, order=None: (
-            None
-            if "weekStart" in where or where.get("status") == "reversed"
-            else _row()
+            None if "weekStart" in where or "OR" in where else _row()
         )
     )
     table.find_unique_or_raise = AsyncMock(return_value=_row("granted"))
@@ -164,7 +163,9 @@ async def test_two_requests_opening_the_same_purchase_share_one_checkout(
         usage_reset_card, "stripe_call", AsyncMock(side_effect=[mine, theirs])
     )
     monkeypatch.setattr(
-        usage_reset_card, "get_stripe_customer_id", AsyncMock(return_value="cus_1")
+        usage_reset_card,
+        "existing_card_reset_customer",
+        AsyncMock(return_value="cus_1"),
     )
     table.create.side_effect = TAKEN
 
@@ -203,7 +204,9 @@ async def test_a_key_credits_paid_for_while_its_checkout_was_opening_is_not_sold
         AsyncMock(return_value=MagicMock(id="cs_test_mine", url="https://x.test")),
     )
     monkeypatch.setattr(
-        usage_reset_card, "get_stripe_customer_id", AsyncMock(return_value="cus_1")
+        usage_reset_card,
+        "existing_card_reset_customer",
+        AsyncMock(return_value="cus_1"),
     )
     table.create.side_effect = TAKEN
 
@@ -222,7 +225,9 @@ async def test_a_checkout_needs_a_price_and_a_url(
         usage_reset_card, "find_reset_purchase", AsyncMock(return_value=None)
     )
     monkeypatch.setattr(
-        usage_reset_card, "get_stripe_customer_id", AsyncMock(return_value="cus_1")
+        usage_reset_card,
+        "existing_card_reset_customer",
+        AsyncMock(return_value="cus_1"),
     )
     monkeypatch.setattr(
         usage_reset_card,
@@ -254,3 +259,23 @@ async def test_a_grant_stands_when_it_cannot_be_announced(
     )
 
     await announce_reset("user-1", 1_800_000_000, 1)
+
+
+@pytest.mark.asyncio
+async def test_card_checkout_requires_an_existing_customer(table, monkeypatch):
+    monkeypatch.setattr(
+        usage_reset_card, "find_reset_purchase", AsyncMock(return_value=None)
+    )
+    monkeypatch.setattr(
+        usage_reset_card, "existing_card_reset_customer", AsyncMock(return_value=None)
+    )
+    with pytest.raises(CardResetsBlocked):
+        await start_card_reset(
+            "user-1",
+            "key-card-1",
+            tier=SubscriptionTier.MAX,
+            price_credits=8_000,
+            now=NOW,
+        )
+    usage_reset_card.stripe_call.assert_not_awaited()
+    table.create.assert_not_awaited()

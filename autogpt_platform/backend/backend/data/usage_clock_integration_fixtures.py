@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from prisma.models import CreditTransaction, User, UserBalance
+from prisma.models import CreditTransaction, UsageReset, User, UserBalance
 
 from backend.data import db
 
@@ -53,4 +53,5 @@ async def remove_user(user_id: str) -> None:
     """Delete the user; the credit ledger doesn't cascade, so it goes first."""
     await CreditTransaction.prisma().delete_many(where={"userId": user_id})
     await UserBalance.prisma().delete_many(where={"userId": user_id})
+    await UsageReset.prisma().delete_many(where={"userId": user_id})
     await User.prisma().delete_many(where={"id": user_id})

@@ -2039,6 +2039,11 @@ def _mock_reset_offer(mocker: pytest_mock.MockerFixture, balance: object) -> Asy
         new_callable=AsyncMock,
         return_value=False,
     )
+    mocker.patch.object(
+        chat_routes,
+        "existing_card_reset_customer",
+        AsyncMock(return_value="cus_test"),
+    )
     credits = MagicMock()
     credits.get_credits = AsyncMock(
         side_effect=balance if isinstance(balance, Exception) else None,
@@ -2057,7 +2062,7 @@ def _mock_reset_offer(mocker: pytest_mock.MockerFixture, balance: object) -> Asy
         (8_000, "credits"),  # covers the whole price
         (7_999, "card"),  # a credit short: the whole price by card
         (0, "card"),
-        (RuntimeError("database down"), "card"),  # unknown balance: the card
+        (ConnectionError("database down"), "card"),  # unknown balance: the card
     ],
 )
 def test_usage_offers_a_reset_paid_by_credits_or_by_card_never_both(
@@ -2085,6 +2090,18 @@ def test_card_reset_block_only_suppresses_card_reset_offers(
     offer = client.get("/usage").json()["reset_offer"]
 
     assert (offer["pay_with"] if offer else None) == expected_offer
+
+
+def test_no_card_reset_offer_without_an_existing_stripe_customer(
+    mocker: pytest_mock.MockerFixture,
+) -> None:
+    mocker.patch.object(chat_routes.settings.config, "enable_credit", True)
+    _mock_reset_offer(mocker, 0)
+    mocker.patch.object(
+        chat_routes, "existing_card_reset_customer", AsyncMock(return_value=None)
+    )
+
+    assert client.get("/usage").json()["reset_offer"] is None
 
 
 def test_usage_offers_no_reset_where_nothing_is_sold(

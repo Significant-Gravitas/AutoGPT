@@ -1051,6 +1051,10 @@ class UserCredit(UserCreditBase):
             return
 
         if isinstance(request, stripe.Dispute) and request.status != "lost":
+            if request.payment_intent and await _paid_for_usage_reset(
+                request, reverse=True
+            ):
+                return
             logger.warning(
                 f"Skip processing dispute #{request.id} with status {request.status}"
             )
@@ -1803,6 +1807,29 @@ async def _paid_for_usage_reset(
     )
     if found is None:
         return False
+    if isinstance(request, stripe.Dispute):
+        if request.status in (
+            "needs_response",
+            "under_review",
+            "warning_needs_response",
+            "warning_under_review",
+        ):
+            await table.update_many(
+                where={"id": found.id, "cardDisputeStatus": None},
+                data={"cardDisputeStatus": "open"},
+            )
+            return True
+        if request.status in ("won", "warning_closed") or (
+            request.status == "lost"
+            and found.status in ("reversed", "reversed_cleared")
+        ):
+            await table.update_many(
+                where={"id": found.id},
+                data={"cardDisputeStatus": "closed"},
+            )
+            return True
+        if request.status != "lost":
+            return True
     if not reverse or found.status in ("reversed", "reversed_cleared"):
         return True
     if isinstance(request, stripe.Refund):
@@ -1815,14 +1842,16 @@ async def _paid_for_usage_reset(
         # A succession of partial refunds can add up to a full reversal.
         if charge.amount_refunded < charge.amount:
             return True
-    elif request.status != "lost":
-        return True
     await table.update_many(
         where={
             "id": found.id,
             "status": {"in": ["pending", "granted", "refund_due"]},
         },
-        data={"status": "reversed"},
+        data=(
+            {"status": "reversed", "cardDisputeStatus": "closed"}
+            if isinstance(request, stripe.Dispute)
+            else {"status": "reversed"}
+        ),
     )
     return True
 

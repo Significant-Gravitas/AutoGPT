@@ -109,10 +109,10 @@ def parse_plan_limits(raw: Any) -> dict[str, PlanLimits]:
     return parsed
 
 
-@cached(ttl_seconds=60, maxsize=1, cache_none=False)
-async def _fetch_plan_limits_flag() -> dict[str, PlanLimits] | None:
+@cached(ttl_seconds=60, maxsize=1)
+async def _fetch_plan_limits_flag() -> dict[str, PlanLimits]:
     raw = await get_feature_flag_value(Flag.USAGE_PLAN_LIMITS.value, "system", None)
     # None: no answer. False: the flag is off. Either way, the defaults.
     if raw is None or raw is False:
-        return None
-    return parse_plan_limits(raw) or None
+        return {}
+    return parse_plan_limits(raw)

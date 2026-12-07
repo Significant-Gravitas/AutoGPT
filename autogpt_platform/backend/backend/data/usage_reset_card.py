@@ -18,12 +18,12 @@ from prisma.types import UsageResetWhereInput
 from pydantic import BaseModel
 
 from backend.data.account_deletion import refuse_closed_account
-from backend.data.credit import get_stripe_customer_id
 from backend.data.pro_activation import get_usage_activation_state
 from backend.data.stripe_client import stripe_call
 from backend.data.stripe_invoice_payments import stripe_id
 from backend.data.subscription_checkout import expire_if_account_closed
 from backend.data.usage_reset import ResetPurchase, announce_reset, find_reset_purchase
+from backend.data.user import get_user_by_id
 from backend.util import posthog_client
 from backend.util.posthog_events import PostHogEvent
 from backend.util.settings import Settings
@@ -169,6 +169,8 @@ async def card_reset_outcome(
         return None, "unknown_session"
     if row.status in ("reversed", "reversed_cleared"):
         return None, "payment_reversed"
+    if row.status == "granted" and row.userId is None:
+        return None, "unknown_session"
     if row.status == "granted":
         return CardGrant(purchase=ResetPurchase.from_db(row), granted_now=False), None
     if row.status == "refund_due":
@@ -184,6 +186,9 @@ async def card_reset_outcome(
             "stripePaymentIntentId": stripe_id(session.get("payment_intent")) or None
         },
     )
+    if row.userId is None:
+        await _mark_refund_due(row, session)
+        return None, "refund_due"
     state = await get_usage_activation_state(row.userId)
     if state.tier.value != SubscriptionTier(
         row.tier
@@ -221,6 +226,8 @@ async def card_reset_outcome(
         return None, "refund_due"
     if current.status in ("reversed", "reversed_cleared"):
         return None, "payment_reversed"
+    if current.userId is None:
+        return None, "unknown_session"
     if current.status != "granted":
         return None, "not_paid"
     purchase = ResetPurchase.from_db(current)
@@ -243,7 +250,7 @@ async def _mark_refund_due(row: UsageReset, session: stripe.checkout.Session) ->
         # ERROR reaches Sentry: someone has to refund this payment.
         logger.error(
             "A paid usage reset was not granted and needs a refund: "
-            "its plan changed or card resets are blocked"
+            "its plan changed, card resets are blocked, or the account was erased"
         )
 
 
@@ -401,9 +408,20 @@ async def _require_card_resets_allowed(user_id: str) -> None:
 
 async def card_resets_blocked(user_id: str) -> bool:
     reversed_grant = await UsageReset.prisma().find_first(
-        where=_card_reset_block_filter(user_id)
+        where={
+            "OR": [
+                _card_reset_block_filter(user_id),
+                {"userId": user_id, "paidWith": "card", "cardDisputeStatus": "open"},
+            ]
+        }
     )
     return reversed_grant is not None
+
+
+async def existing_card_reset_customer(user_id: str) -> str | None:
+    # Creating a Stripe customer as a side effect of buying a reset would
+    # make the tier sweep treat a manually granted plan as Stripe-billed.
+    return (await get_user_by_id(user_id)).stripe_customer_id
 
 
 async def clear_card_reset_block(user_id: str) -> int:
@@ -436,12 +454,14 @@ async def _create_checkout(
         "purchase_key": purchase_key,
         "tier": tier.value,
     }
-    # Past the auth cache, before a Stripe customer is made: closing expires
-    # the open Checkouts, and a closed account must get none.
+    # Closing expires open Checkouts, and a closed account must get none.
     await refuse_closed_account(user_id)
+    customer_id = await existing_card_reset_customer(user_id)
+    if customer_id is None:
+        raise CardResetsBlocked
     session = await stripe_call(
         stripe.checkout.Session.create_async,
-        customer=await get_stripe_customer_id(user_id),
+        customer=customer_id,
         line_items=[
             {
                 "price_data": {
@@ -486,7 +506,7 @@ def _pays_for(session: stripe.checkout.Session, row: UsageReset) -> bool:
         session.get("mode") == "payment"
         and session.get("payment_status") == "paid"
         and metadata.get("usage_reset") == "1"
-        and metadata.get("user_id") == row.userId
+        and (row.userId is None or metadata.get("user_id") == row.userId)
         and metadata.get("purchase_key") == row.purchaseKey
         and session.get("amount_subtotal") == row.priceCredits
     )

@@ -46,9 +46,10 @@ Every message you send to Otto or an Expert uses part of your chat allowance, me
 Where paid resets are available, a fully refunded card payment or a lost
 dispute blocks future card-paid resets if the original reset was granted.
 Partial refunds only block card-paid resets once the charge is fully
-refunded. Contact support if you have questions about a payment.
+refunded. An open card dispute pauses new card-paid resets while it is
+being resolved. Contact support if you have questions about a payment.
 
-Starting or confirming a card-paid reset has a two-second cooldown per
+Buying a paid reset or confirming a card payment has a two-second cooldown per
 account and action. If you try again too soon, the API responds with `429`
 and a `Retry-After` header. If the payment check is unavailable, the API
 responds with `503`.
