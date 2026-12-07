@@ -9,6 +9,7 @@ from benchmark_frontend import FRONTEND, Benchmark
 from benchmark_frontend_builds import build_report, reset_output
 
 MARKER = "ci_next_cache_invalidation_882fdb3feb"
+ROUTER_TEST = "src/app/(platform)/PlatformChrome/__tests__/searchParamRenders.test.tsx"
 
 
 def write_json(path, value):
@@ -45,6 +46,28 @@ def candidate_postcss_configuration(config):
     ).replace(original, 'resolve("postcss.tailwind3-compat.cjs")')
 
 
+def candidate_router_fixture(content):
+    anchor = b"const router = {\n"
+    assert content.count(anchor) == 1
+    return content.replace(anchor, anchor + b'  bfcacheId: "ci-next16-router",\n')
+
+
+def application_routes(routes, version):
+    assert set(routes) == {"app-paths", "pages"}
+    app_paths = list(routes["app-paths"])
+    assert "/_not-found/page" in app_paths
+    if version == "baseline":
+        assert routes["pages"] == ["/_app", "/_document", "/_error"]
+        assert "/_global-error/page" not in app_paths
+    elif version == "candidate":
+        assert routes["pages"] == ["/500"]
+        assert app_paths.count("/_global-error/page") == 1
+        app_paths.remove("/_global-error/page")
+    else:
+        raise ValueError(f"Unknown Next version: {version}")
+    return app_paths
+
+
 def marker_present():
     return any(
         MARKER in path.read_text(encoding="utf-8")
@@ -74,6 +97,7 @@ def main():
         "postcss.config.mjs",
         "tsconfig.json",
         "src/lib/keyboard.ts",
+        ROUTER_TEST,
     )
     original = {name: (FRONTEND / name).read_bytes() for name in names}
     next_env = FRONTEND / "next-env.d.ts"
@@ -118,6 +142,9 @@ def main():
                         ),
                         encoding="utf-8",
                     )
+                    (FRONTEND / ROUTER_TEST).write_bytes(
+                        candidate_router_fixture(original[ROUTER_TEST])
+                    )
                 benchmark.run(
                     f"{version}-install",
                     [
@@ -149,6 +176,10 @@ def main():
                     shutil.copy2(
                         FRONTEND / name, benchmark.output / f"{version}-{name}"
                     )
+                shutil.copy2(
+                    FRONTEND / ROUTER_TEST,
+                    benchmark.output / f"{version}-router-fixture.tsx",
+                )
                 benchmark.run(
                     f"{version}-generate-api", ["pnpm", "generate:api"], required=True
                 )
@@ -158,13 +189,14 @@ def main():
                     required=True,
                 )
                 benchmark.run(
-                    f"{version}-css-compatibility",
+                    f"{version}-css-and-router-compatibility",
                     [
                         "pnpm",
                         "exec",
                         "vitest",
                         "run",
                         "scripts/__tests__/tailwind3-compat.test.ts",
+                        ROUTER_TEST,
                         "--coverage.enabled=false",
                     ],
                     required=True,
@@ -189,7 +221,7 @@ def main():
                     report["edited_marker_present"] = marker_present()
                     assert report["edited_marker_present"] == (case == "edited")
                     benchmark.records[-1].update(report)
-                    routes.append(report["routes"])
+                    routes.append(application_routes(report["routes"], version))
                 source.write_bytes(original["src/lib/keyboard.ts"])
                 type_command = [
                     "pnpm",
@@ -225,9 +257,9 @@ def main():
         benchmark.canaries[
             "eight-builds-standalone-sourcemaps-and-source-invalidation"
         ] = (len(routes) == 8)
-        benchmark.canaries["identical-route-inventories"] = len(routes) == 8 and all(
-            item == routes[0] for item in routes
-        )
+        benchmark.canaries[
+            "identical-app-routes-and-required-framework-error-routes"
+        ] = len(routes) == 8 and all(item == routes[0] for item in routes)
         benchmark.canaries["both-type-probes-executed"] = all(
             benchmark.canaries.get(f"{name}-types-negative", False)
             for name in ("baseline", "candidate")

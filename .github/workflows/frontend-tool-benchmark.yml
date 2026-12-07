@@ -36,6 +36,7 @@ jobs:
           cp .env.default .env
           printf '\nBETTER_AUTH_SECRET=ci-build-only-placeholder-000000000000000000\nDATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres\n' >> .env
           python3 -m unittest discover -s ../../.github/scripts -p test_frontend_build_benchmark.py
+          python3 -m unittest discover -s ../../.github/scripts -p test_next16_cache_benchmark.py
       - name: Compare cold, warm, edited and restored builds
         run: >-
           python3 ../../.github/scripts/benchmark_next16_cache.py
