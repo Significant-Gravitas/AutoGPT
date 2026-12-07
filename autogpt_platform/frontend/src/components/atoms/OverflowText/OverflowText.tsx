@@ -66,8 +66,12 @@ export function OverflowText({
     const available = tail && row ? row.clientWidth : element.clientWidth;
 
     // Widths are rounded to whole pixels, so text that fits a fractional
-    // width exactly can read as one pixel over.
-    setIsTruncated(needed - available > 1);
+    // width exactly can read as one pixel over. The fade and the middle cut
+    // are drawn from this state, so they wait for a real overflow; a plain
+    // ellipsis is drawn by the browser on any overflow, and its tooltip has
+    // to follow it.
+    const tolerance = overflow === "ellipsis" ? 0 : 1;
+    setIsTruncated(needed - available > tolerance);
   }
 
   function setupResizeListener() {

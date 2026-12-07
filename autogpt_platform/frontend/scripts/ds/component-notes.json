@@ -18,7 +18,7 @@
   "atoms/Label": "Use for a bare form label tied to a control by htmlFor. Not for general copy (use Text); Input and Select render their own labels.",
   "atoms/Link": "Use for inline text navigation, internal via Next link or isExternal for a new tab. Not for a link that looks like an action (use Button with as NextLink).",
   "atoms/LoadingSpinner": "Use for an indeterminate spinner, small, medium or large; cover centres it over the screen. Not for placeholder content while loading (use Skeleton).",
-  "atoms/OverflowText": "Use for one-line text that truncates with an ellipsis and shows the full value in a tooltip only when it is cut off. `overflow=\"fade\"` fades the cut-off end instead; `inherit` takes the surrounding text style.",
+  "atoms/OverflowText": "Use for one-line text that truncates with an ellipsis and shows the full value in a tooltip only when it is cut off. `overflow=\"fade\"` fades the cut-off end instead; `overflow=\"middle\"` is for file names and keeps the last characters and the extension in view; `inherit` takes the surrounding text style; `portalTooltip` for text inside a container that clips.",
   "atoms/Progress": "Use for a determinate bar of value over max, such as a usage or storage meter; tone colours it as it nears or passes a limit.",
   "atoms/RelativeTime": "Use for a date shown as time ago (5 minutes ago, or 5m ago with variant short). Safe in server-rendered pages and updates every minute.",
   "atoms/Reveal": "Use for a blur-and-rise entrance of page sections: RevealItem inside RevealGroup, each animating on mount. Not for a plain fade (use FadeIn).",

@@ -2,13 +2,24 @@
 const KEPT_BEFORE_EXTENSION = 3;
 const LONGEST_EXTENSION = 6;
 
+let cachedSegmenter: Intl.Segmenter | null = null;
+
+// One segmenter for every name on the page, made on first use.
+function getSegmenter() {
+  if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") {
+    return null;
+  }
+  cachedSegmenter ??= new Intl.Segmenter(undefined, {
+    granularity: "grapheme",
+  });
+  return cachedSegmenter;
+}
+
 /** A name as the characters a reader sees, so a cut never lands inside an
  *  emoji or between a letter and its accent. */
 function toCharacters(text: string): string[] {
-  if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
-    const segmenter = new Intl.Segmenter(undefined, {
-      granularity: "grapheme",
-    });
+  const segmenter = getSegmenter();
+  if (segmenter) {
     return Array.from(segmenter.segment(text), (part) => part.segment);
   }
   // Without a segmenter: a base character with the marks that combine onto

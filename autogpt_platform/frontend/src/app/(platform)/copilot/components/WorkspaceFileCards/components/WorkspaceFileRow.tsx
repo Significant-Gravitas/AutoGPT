@@ -7,6 +7,7 @@ import {
   formatFileSize,
   formatFullDate,
 } from "@/app/(platform)/artifacts/components/ArtifactsList/helpers";
+import { OverflowText } from "@/components/atoms/OverflowText/OverflowText";
 import { Text } from "@/components/atoms/Text/Text";
 import type { SessionFile } from "../../ContextPanel/components/FilesTab/useSessionFiles";
 import { FileRowActions } from "./FileRowActions";
@@ -40,15 +41,13 @@ export function WorkspaceFileRow({
       >
         <FileThumbnail file={item} />
         <span className="flex min-w-0 flex-col">
-          <Text
+          <OverflowText
+            value={item.name}
             tone="primary"
             variant="body"
             weight="medium"
-            as="span"
-            className="truncate"
-          >
-            {item.name}
-          </Text>
+            overflow="middle"
+          />
           <Text
             tone="muted"
             variant="small"

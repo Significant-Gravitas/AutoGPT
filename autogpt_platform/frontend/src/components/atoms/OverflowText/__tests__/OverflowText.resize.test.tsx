@@ -78,3 +78,23 @@ it("shows the ellipsis when only the container shrinks", () => {
 
   expect(screen.getByText("…")).toBeDefined();
 });
+
+it("does not read a one-pixel rounding difference as a cut", () => {
+  rowWidth = HEAD_WIDTH + TAIL_WIDTH - 1;
+  render(<OverflowText value="quarterly-report-final.png" overflow="middle" />);
+
+  expect(screen.queryByText("…")).toBeNull();
+});
+
+it("hides the drawn pieces from screen readers once the name is cut", () => {
+  rowWidth = 100;
+  const { container } = render(
+    <OverflowText value="quarterly-report-final.png" overflow="middle" />,
+  );
+
+  const ellipsis = screen.getByText("…");
+  expect(ellipsis.closest('[aria-hidden="true"]')).not.toBeNull();
+  expect(container.querySelector(".sr-only")?.textContent).toBe(
+    "quarterly-report-final.png",
+  );
+});
