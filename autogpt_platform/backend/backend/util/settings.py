@@ -1731,14 +1731,17 @@ class Secrets(UpdateTrackingModel["Secrets"], BaseSettings):
     vapid_claim_email: str = Field(
         default="mailto:push@agpt.co", description="VAPID contact email"
     )
+    expo_push_access_token: str = Field(
+        default="",
+        description="Access token for Expo's push service; blank sends no "
+        "mobile push",
+    )
 
     # OAuth server credentials for integrations
-    # --8<-- [start:OAuthServerCredentialsExample]
     github_client_id: str = Field(default="", description="GitHub OAuth client ID")
     github_client_secret: str = Field(
         default="", description="GitHub OAuth client secret"
     )
-    # --8<-- [end:OAuthServerCredentialsExample]
     google_client_id: str = Field(default="", description="Google OAuth client ID")
     google_client_secret: str = Field(
         default="", description="Google OAuth client secret"

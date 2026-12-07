@@ -36,6 +36,7 @@ from typing import IO, Any
 import httpx
 import keyring
 
+from . import sign_in_pages
 from .audit import _fallback_path
 from .config import ShimConfig, _canonical_endpoint
 
@@ -141,6 +142,21 @@ class OAuthDenied(ValueError):
     show, unlike other failures, whose text can hold a token."""
 
 
+class SignInTimedOut(ValueError):
+    """Nobody finished the sign-in in the browser within the time the
+    callback waits (CALLBACK_TIMEOUT_SECONDS)."""
+
+
+class CallbackPortsBusy(RuntimeError):
+    """Every port the sign-in may come back to on this computer is taken:
+    `first` to `last`, the ones that were tried."""
+
+    def __init__(self, first: int, last: int) -> None:
+        super().__init__(f"Could not bind OAuth callback on ports {first}-{last}")
+        self.first = first
+        self.last = last
+
+
 @dataclass(frozen=True)
 class CredentialScope:
     backend_url: str
@@ -198,6 +214,12 @@ class SignInBusyError(RuntimeError):
     """Another use of this deployment's stored sign-in, most likely another
     process's, kept its turn (KeychainTokenStore.turn) for as long as this
     one could wait. Its text is safe to show."""
+
+
+class RefreshNotSentError(RuntimeError):
+    """A refresh's caller said, at the last step before the request, that
+    nothing is to be sent (OAuthFlow's `may_send`, refresh_token). Nothing
+    was: the stored sign-in is as it was."""
 
 
 class ExchangeTimeoutError(TimeoutError):
@@ -550,6 +572,20 @@ class KeychainTokenStore:
             client_id=self.scope.client_id,
         )
 
+    def signed_in(self) -> bool:
+        """Whether a sign-in for this deployment is kept on this computer,
+        read in the caller's own thread. A record that can't be verified
+        is none: a new sign-in replaces it.
+
+        Not a coroutine like the reads below, for `connect`, which reads
+        it in a thread it can stop waiting for: a keychain that waits to
+        be unlocked holds the read, and a thread of the event loop's is one
+        the program's end waits for."""
+        try:
+            return self._read_record() is not None
+        except CredentialScopeError:
+            return False
+
     async def get_access_token(self) -> str | None:
         record = await asyncio.to_thread(self._read_record)
         return record["access_token"] if record is not None else None
@@ -890,9 +926,18 @@ class OAuthFlow:
     # and fetch through the External API.
     SCOPES = ["CONNECT_LOCAL_EXECUTOR"]
 
-    def __init__(self, config: ShimConfig, token_store: KeychainTokenStore) -> None:
+    def __init__(
+        self,
+        config: ShimConfig,
+        token_store: KeychainTokenStore,
+        *,
+        may_send: Callable[[], bool] | None = None,
+    ) -> None:
         self.config = config
         self.token_store = token_store
+        # Whether a refresh may still send its request, asked at the last
+        # step before it does (refresh_token). None: it always may.
+        self._may_send = may_send
         self._scope = CredentialScope.from_config(config)
         self._ensure_scope()
 
@@ -907,8 +952,15 @@ class OAuthFlow:
                 "Run `autogpt-shim auth` with the intended deployment configuration."
             )
 
-    def run(self) -> None:
-        """Execute the full auth flow interactively."""
+    def run(self, *, ask: Callable[[str, int], None] | None = None) -> None:
+        """Execute the full auth flow interactively.
+
+        `ask` sends the person to the sign-in page in the caller's own
+        way and words: it is given the page's address, and the port on
+        this computer the sign-in comes back to. With one, nothing is
+        printed here and no browser is opened (`connect`, which opens none
+        where there is no screen to open it on). Without, as `auth` does
+        it: the address is printed and a browser opened on it."""
         code_verifier, code_challenge = self._generate_pkce_pair()
         state = secrets.token_urlsafe(32)
         server, auth_code, oauth_error, callback_port = self._bind_callback_server(
@@ -920,18 +972,35 @@ class OAuthFlow:
             redirect_port=callback_port,
         )
 
-        print("\nOpening browser for AutoGPT authentication...")
-        print(f"If it doesn't open automatically, visit:\n  {auth_url}\n")
-        webbrowser.open(auth_url)
+        if ask is None:
+            print("\nOpening browser for AutoGPT authentication...")
+            print(f"If it doesn't open automatically, visit:\n  {auth_url}\n")
+            webbrowser.open(auth_url)
+        else:
+            try:
+                ask(auth_url, callback_port)
+            except BaseException:
+                # The wait below is what closes the port otherwise.
+                server.server_close()
+                raise
 
         code = self._wait_for_callback(server, auth_code, oauth_error)
         tokens = asyncio.run(self._exchange_code(code, code_verifier, redirect_port=callback_port))
         self._ensure_scope()
         asyncio.run(self.token_store.store_tokens(tokens["access_token"], tokens["refresh_token"]))
-        print("Authentication successful. Tokens stored in OS keychain.")
+        if ask is None:
+            print("Authentication successful. Tokens stored in OS keychain.")
 
     async def refresh_token(self) -> None:
         """Use the stored refresh token to obtain a new access token.
+
+        The flow's `may_send`, where it was given one, is asked immediately
+        before the exchange, with the record's turn held and the stored
+        token read: the last point at which nothing has been sent, however
+        long the waits before it took. Where it says no,
+        RefreshNotSentError is raised and nothing is exchanged. A pair that
+        an earlier exchange brought and that waits to be stored is stored
+        whatever it says: nothing is sent for it.
 
         The platform rotates the refresh token on every exchange, so once one
         goes through the token the keychain holds is used up, and sending it
@@ -960,6 +1029,8 @@ class OAuthFlow:
             if tokens is None:
                 if not refresh:
                     raise ValueError("No refresh token stored. Run `autogpt-shim auth` first.")
+                if self._may_send is not None and not self._may_send():
+                    raise RefreshNotSentError
                 tokens = await self._exchange_refresh_token(refresh)
                 self.token_store.unsaved_refresh = tokens
             self._ensure_scope()
@@ -1060,6 +1131,7 @@ class OAuthFlow:
     ) -> tuple[_CallbackServer, list[str], list[str], int]:
         auth_code: list[str] = []
         oauth_error: list[str] = []
+        autogpt = sign_in_pages.autogpt_address(self._scope.authorize_url)
 
         class CallbackHandler(BaseHTTPRequestHandler):
             timeout = CALLBACK_READ_TIMEOUT_SECONDS
@@ -1081,31 +1153,31 @@ class OAuthFlow:
                 state = params.get("state", [""])[0]
                 if parsed.path != "/callback":
                     self.send_response(404)
-                    message = b"Not found"
-                elif not secrets.compare_digest(state.encode(), expected_state.encode()):
+                    self.end_headers()
+                    self.wfile.write(b"Not found")
+                    return
+                if not secrets.compare_digest(state.encode(), expected_state.encode()):
                     # Not this sign-in's redirect: a tab left from an earlier
                     # attempt, or any page the browser loaded requesting this
                     # URL. Refused, and the wait goes on, so neither can end
                     # the sign-in.
-                    self.send_response(400)
-                    message = (
-                        b"This sign-in link is not from the current attempt. "
-                        b"Finish signing in from the newest browser tab."
-                    )
+                    page = sign_in_pages.NOT_THIS_SIGN_IN
                 elif "error" in params:
                     oauth_error.append(_oauth_error_text(params))
-                    self.send_response(400)
-                    message = b"Authentication was denied or failed."
+                    page = sign_in_pages.REFUSED
                 elif "code" in params and params["code"][0]:
                     auth_code.append(params["code"][0])
-                    self.send_response(200)
-                    message = b"<h1>Authenticated! You can close this tab.</h1>"
+                    page = sign_in_pages.APPROVED
                 else:
                     oauth_error.append("No authorization code received")
-                    self.send_response(400)
-                    message = b"Authentication failed: no authorization code."
+                    page = sign_in_pages.UNFINISHED
+                body = sign_in_pages.render(page, autogpt)
+                self.send_response(page.status)
+                for header, value in sign_in_pages.HEADERS:
+                    self.send_header(header, value)
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(message)
+                self.wfile.write(body)
 
             def log_message(self, *args):
                 pass
@@ -1131,7 +1203,7 @@ class OAuthFlow:
                     server.server_close()
                     continue
             return server, auth_code, oauth_error, port
-        raise RuntimeError(f"Could not bind OAuth callback on ports {first_port}-{last_port}")
+        raise CallbackPortsBusy(first_port, last_port)
 
     @staticmethod
     def _wait_for_callback(
@@ -1168,7 +1240,7 @@ class OAuthFlow:
         if not auth_code:
             if oauth_error:
                 raise OAuthDenied(oauth_error[0])
-            raise ValueError("OAuth callback timed out")
+            raise SignInTimedOut("OAuth callback timed out")
         return auth_code[0]
 
     async def _exchange_code(
