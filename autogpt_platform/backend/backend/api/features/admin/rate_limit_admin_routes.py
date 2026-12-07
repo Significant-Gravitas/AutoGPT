@@ -368,10 +368,5 @@ async def clear_card_reset_block(
         },
         data={"status": "reversed_cleared"},
     )
-    logger.info(
-        "Admin %s cleared %s card-reset reversal blocks for user %s",
-        admin_user_id,
-        cleared,
-        user_id,
-    )
+    logger.info("Admin cleared %s card-reset reversal blocks", cleared)
     return ClearCardResetBlockResponse(cleared=cleared)
