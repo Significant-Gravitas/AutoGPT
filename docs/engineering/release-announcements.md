@@ -88,10 +88,10 @@ A `sync` of a release with no Highlights section fails and says so. Releases old
 
 ## The webhook secret
 
-- The secret is available to `master` only.
-- After each release, open the `discord-announcements` environment's deployment history. Every entry should be on `master`. If any isn't, rotate the webhook.
-- **To rotate it:** delete the webhook in the channel's Integrations settings, create a new one, and replace the secret. The job can no longer edit posts made with the old webhook.
-- **To stop the job at once:** delete the webhook. Any server admin can do it.
+- The secrets are available to `master` only.
+- After each release, open the `discord-announcements` environment's deployment history. Every entry should be on `master`. If any isn't, rotate both webhooks.
+- **To rotate a webhook:** delete it in its channel's Integrations settings, create a new one, and replace its secret. The job can no longer edit posts made with the old post webhook.
+- **To stop the job at once:** delete the post webhook. Any server admin can do it. That also stops its team notices.
 
 ## What must stay stable
 

@@ -1345,6 +1345,26 @@ class TeamNotices(unittest.TestCase):
             self.assertTrue(world.newest_state(record["id"]).startswith("v1 posted"), mode)
             self.assertEqual(world.ledger(), [], mode)
 
+    def test_a_lost_notice_that_failed_is_sent_by_the_next_run(self):
+        release = self.world.add_release()
+        self.run_job()
+        release["body"] = fixture("v0.12.2")
+        self.world.notice_mode = "refuse"
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 1)
+        self.world.notice_mode = "ok"
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 0)  # the post is unchanged
+        self.assertEqual(self.run_job(ANNOUNCE_EVENT="edited"), 0)
+        self.assertEqual(len(self.world.notices), 1)
+        self.assertEqual(self.world.ledger(), ["v1 noticed lost"])
+
+    def test_a_notice_secret_in_the_wrong_form_is_flagged_on_every_run(self):
+        self.world.add_release()
+        wrong = f"https://discordapp.com/api/webhooks/{NOTICE_ID}/{NOTICE_TOKEN}"
+        self.assertEqual(self.runner.run(DISCORD_NOTICE_WEBHOOK_URL=wrong), 0)  # posted; nothing to notice
+        output = self.runner.out.getvalue()
+        self.assertIn("::warning::DISCORD_NOTICE_WEBHOOK_URL is not a Discord webhook URL", output)
+        self.assertNotIn("discordapp.com", output)
+
     def test_a_notice_whose_ledger_write_fails_is_sent_again(self):
         self.world.add_release(body=fixture("v0.12.2"))
         self.world.ledger_write_failures = 3

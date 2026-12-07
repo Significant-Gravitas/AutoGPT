@@ -1023,6 +1023,8 @@ def post(ctx: Context, release: dict, rendered: Rendered, record: Record | None)
 def edit(ctx: Context, release: dict, rendered: Rendered, record: Record) -> None:
     if record.digest == rendered.digest:
         ctx.say("Unchanged: the post already matches the release notes.")
+        if rendered.embed is None:
+            ctx.outcome = "lost"  # still cut to its headline; the ledger stops repeats
         return
     message = ctx.discord.edit(record.message_id, payload_for_edit(rendered))
     if message is None:
@@ -1395,6 +1397,10 @@ def run(
         notice_match = WEBHOOK_RE.fullmatch(notice_url)
         if notice_match:
             out.write(f"::add-mask::{notice_match.group(2)}\n")
+        elif notice_url:
+            text = "DISCORD_NOTICE_WEBHOOK_URL is not a Discord webhook URL, so team notices can't be sent."
+            out.write(f"::warning::{text}\n")
+            summary.append(text)
         ping_role, ignored = ping_role_for(env, environment)
         if ignored:
             text = "DISCORD_PING_ROLE_ID is not one of the allowed roles, so posts don't ping."
